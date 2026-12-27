@@ -217,3 +217,14 @@ impl Specializer<'_> {
         self.declares_prefix_dunder(peel_refs(operand), dunder)
     }
 }
+
+/// How a dispatched `copy()` reaches a receiver operand of type `ty` whose
+/// copy is a value read: `Some(false)` for the value itself, `Some(true)`
+/// for a receiver passed by address, as upstream's `read self` operand
+/// `!lit.ref<Self>` ([`mojito_checked::declarations::addressed_receiver`]);
+/// `None` for any other receiver.
+fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
+    let addressed = mojito_checked::declarations::addressed_receiver(ty);
+    let value = addressed.map_or(ty, |reference| &reference.referent);
+    mojito_types::types::builtin_copy_is_value_read(value.kind()).then_some(addressed.is_some())
+}

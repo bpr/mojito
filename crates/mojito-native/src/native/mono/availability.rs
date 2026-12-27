@@ -1,24 +1,36 @@
 //! Whether a conditional member belongs to an instance.
 //!
 //! A member's `where` clauses reach the elaborator on its declaration, and
-//! each struct carries its declared conformances and its synthesized lifecycle
-//! rows. The elaborator decides a clause under an instance's bindings from
-//! those and the trait declarations' parents when the clause asks it, as
-//! upstream decides a conformance from a type's declared conformances and the
-//! trait refinement graph: it selects nothing and ranks nothing.
+//! each struct's declaration op carries its declared conformances and its
+//! synthesized lifecycle tables. The elaborator decides a clause under an
+//! instance's bindings from those and the trait declarations' parents when
+//! the clause asks it, as upstream decides a conformance from a type's
+//! declared conformances and the trait refinement graph: it selects nothing
+//! and ranks nothing.
+//!
+//! A proposition a parameter holds (`conforms_to(T, Copyable)`) is decided the
+//! same way, and [`super::evaluator`] asks it where a clause's operand is one.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::InfixOp;
-use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::StructConformance;
-use mojito_types::conformance::{StructTraitRule, struct_trait_rule};
-use mojito_types::param_expr::fold::comparison_holds;
-use mojito_types::types::TyKind;
-use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, PackPredicateRef, TrivialLifecycle, template_spelled,
-    trivial_predicate_spelling,
+use mojito_dialect::conformance::{leaf_conforms, modeled_declares};
+use mojito_dialect::kgen::param::domain::{declared_struct, vector};
+use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::order::{same, same_value};
+use mojito_dialect::kgen::param::scalar;
+use mojito_dialect::kgen::param::{
+    PayloadLifecycle, PayloadNode, PayloadPackPredicate, PayloadPackQuery,
 };
+use mojito_dialect::kgen::pog::{
+    ConstraintKey, ConstraintPayload, PayloadOperand, import_constraint,
+};
+use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mojito::ComptimeListType;
+use mojito_types::conformance::{StructTraitRule, struct_trait_rule};
+use mojito_types::types::trivial_predicate_spelling;
 
 /// The verdict of a member's availability clauses under an instance's
 /// bindings.
@@ -32,6 +44,10 @@ pub(super) enum Availability {
     Undecided,
 }
 
+/// The conformances being decided, each a struct's name and a trait's, which
+/// one that depends on itself meets again.
+pub(super) type Visiting = RefCell<HashSet<(String, String)>>;
+
 impl Specializer<'_> {
     pub(super) fn availability(
         &self,
@@ -41,7 +57,7 @@ impl Specializer<'_> {
     ) -> Availability {
         let mut verdict = Availability::Proven;
         for clause in &declaration.availability {
-            match self.constraint_holds(ctx, clause, bindings, &mut HashSet::new()) {
+            match self.declared_holds(ctx, clause, bindings) {
                 Some(true) => {}
                 Some(false) => return Availability::Disproven(clause_message(clause)),
                 None => verdict = Availability::Undecided,
@@ -61,7 +77,11 @@ impl Specializer<'_> {
     ) -> Vec<StructConformance> {
         rows.iter()
             .filter_map(|row| {
-                let holds = self.any_holds(ctx, &row.conditions, bindings, &mut HashSet::new())?;
+                let holds = some(
+                    row.conditions
+                        .iter()
+                        .map(|condition| self.declared_holds(ctx, condition, bindings)),
+                )?;
                 Some(StructConformance {
                     trait_name: row.trait_name.clone(),
                     conditions: holds
@@ -73,173 +93,15 @@ impl Specializer<'_> {
             .collect()
     }
 
-    pub(super) fn constraint_holds(
+    /// Whether the declared clause `constraint` holds under `bindings`.
+    pub(super) fn declared_holds(
         &self,
         ctx: &Context,
         constraint: &GenericConstraint,
         bindings: &Bindings,
-        visiting: &mut HashSet<(String, String)>,
     ) -> Option<bool> {
-        use GenericConstraint::{
-            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
-            Trivial, WithMessage,
-        };
-        match constraint {
-            WithMessage(condition, _) => self.constraint_holds(ctx, condition, bindings, visiting),
-            Bool(value) => Some(*value),
-            Not(condition) => self
-                .constraint_holds(ctx, condition, bindings, visiting)
-                .map(|holds| !holds),
-            And(left, right) => every([
-                self.constraint_holds(ctx, left, bindings, visiting),
-                self.constraint_holds(ctx, right, bindings, visiting),
-            ]),
-            Or(left, right) => some([
-                self.constraint_holds(ctx, left, bindings, visiting),
-                self.constraint_holds(ctx, right, bindings, visiting),
-            ]),
-            Conforms {
-                operand: ConstraintOperand::Values(list),
-                trait_name,
-            } => every(
-                pack_operand_types(ctx, list, bindings)?
-                    .iter()
-                    .map(|ty| self.type_conforms(ctx, ty, trait_name, visiting)),
-            ),
-            Conforms {
-                operand,
-                trait_name,
-            } => match operand_value(ctx, operand, bindings)? {
-                TyArg::Ty(ty) => self.type_conforms(ctx, &ty, trait_name, visiting),
-                TyArg::Val(_) | TyArg::Origin(..) => Some(false),
-            },
-            // A predicate alias's body is the checker's; it does not reach the
-            // elaborator.
-            PackPredicate {
-                operand,
-                predicate: PackPredicateRef::Trivial(kind),
-                all,
-            } => {
-                let elements = pack_operand_types(ctx, operand, bindings)?;
-                let verdicts = elements
-                    .iter()
-                    .map(|ty| self.trivially(ctx, *kind, ty, visiting));
-                if *all {
-                    every(verdicts)
-                } else {
-                    some(verdicts)
-                }
-            }
-            PackPredicate { .. } => None,
-            PackContains { operand, element } => match operand_value(ctx, element, bindings)? {
-                TyArg::Ty(needle) => Some(
-                    pack_operand_types(ctx, operand, bindings)?
-                        .iter()
-                        .any(|ty| same_type_modulo_origins(ctx, ty, &needle)),
-                ),
-                TyArg::Val(_) | TyArg::Origin(..) => Some(false),
-            },
-            Trivial(kind, operand) => match operand_value(ctx, operand, bindings)? {
-                TyArg::Ty(ty) => self.trivially(ctx, *kind, &ty, visiting),
-                TyArg::Val(_) | TyArg::Origin(..) => Some(false),
-            },
-            Eq(left, right) | Ne(left, right) => {
-                // A proposition compared with a `Bool` (a struct's declared
-                // `__unsafe_is_trivially_movable =
-                // Self.Ts.all[IsTriviallyMovable]()` hook) is decided as the
-                // constraint it states.
-                if let Some((proposition, expected)) = bool_proposition(left, right) {
-                    return self
-                        .constraint_holds(ctx, &proposition, bindings, visiting)
-                        .map(|holds| (holds == expected) == matches!(constraint, Eq(..)));
-                }
-                let equal = match (
-                    operand_value(ctx, left, bindings)?,
-                    operand_value(ctx, right, bindings)?,
-                ) {
-                    // A value the folder does not compare (a tuple, a frozen
-                    // struct) compares structurally.
-                    (left @ TyArg::Val(_), right @ TyArg::Val(_)) => {
-                        match (left.as_value(), right.as_value()) {
-                            (Some(l), Some(r)) => {
-                                comparison_holds(InfixOp::Eq, l, r).unwrap_or(l == r)
-                            }
-                            _ => left == right,
-                        }
-                    }
-                    (TyArg::Ty(left), TyArg::Ty(right)) => {
-                        same_type_modulo_origins(ctx, &left, &right)
-                    }
-                    _ => false,
-                };
-                Some(equal == matches!(constraint, Eq(..)))
-            }
-            Lt(left, right) | Le(left, right) | Gt(left, right) | Ge(left, right) => {
-                let (left @ TyArg::Val(_), right @ TyArg::Val(_)) = (
-                    operand_value(ctx, left, bindings)?,
-                    operand_value(ctx, right, bindings)?,
-                ) else {
-                    return Some(false);
-                };
-                let op = match constraint {
-                    Lt(..) => InfixOp::Lt,
-                    Le(..) => InfixOp::Le,
-                    Gt(..) => InfixOp::Gt,
-                    _ => InfixOp::Ge,
-                };
-                match (left.as_value(), right.as_value()) {
-                    (Some(l), Some(r)) => comparison_holds(op, l, r),
-                    _ => None,
-                }
-            }
-        }
-    }
-
-    /// `IsTrivially*[ty]` for a concrete `ty`, as the checker's
-    /// `is_trivially` answers it: a struct by its row, an aggregate by its
-    /// elements, and any other type by its shape.
-    pub(super) fn trivially(
-        &self,
-        ctx: &Context,
-        kind: TrivialLifecycle,
-        ty: &Ty,
-        visiting: &mut HashSet<(String, String)>,
-    ) -> Option<bool> {
-        let capability = match kind {
-            TrivialLifecycle::Movable => "Movable",
-            TrivialLifecycle::Copyable => "Copyable",
-            TrivialLifecycle::Deinitable => "Deinitable",
-        };
-        match ty.kind() {
-            struct_ty if let Some(_) = struct_ty.as_non_simd_struct() => {
-                self.type_conforms(ctx, ty, trivial_predicate_spelling(kind), visiting)
-            }
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) | TyKind::Variant(elements) => {
-                every(
-                    elements
-                        .iter()
-                        .map(|element| self.trivially(ctx, kind, element, visiting)),
-                )
-            }
-            TyKind::ComptimeList(element) => self.trivially(ctx, kind, element, visiting),
-            _ if is_symbolic(ty) => None,
-            _ => self.type_conforms(ctx, ty, capability, visiting),
-        }
-    }
-
-    /// Whether any of a conformance row's conditions holds.
-    fn any_holds<'c>(
-        &self,
-        ctx: &Context,
-        conditions: impl IntoIterator<Item = &'c GenericConstraint>,
-        bindings: &Bindings,
-        visiting: &mut HashSet<(String, String)>,
-    ) -> Option<bool> {
-        some(
-            conditions
-                .into_iter()
-                .map(|condition| self.constraint_holds(ctx, condition, bindings, visiting)),
-        )
+        let constraint = import_constraint(ctx, constraint).ok()?;
+        self.constraint_holds(ctx, constraint, bindings, &Visiting::default())
     }
 
     /// Whether the concrete type `ty` conforms to `trait_name`: a struct by
@@ -249,17 +111,17 @@ impl Specializer<'_> {
     pub(super) fn type_conforms(
         &self,
         ctx: &Context,
-        ty: &Ty,
+        ty: TypeHandle,
         trait_name: &str,
-        visiting: &mut HashSet<(String, String)>,
+        visiting: &Visiting,
     ) -> Option<bool> {
-        let key = (ty.clone(), trait_name.to_string());
+        let key = (ty, trait_name.to_string());
         if let Some(answer) = self.conformance_answers.borrow().get(&key) {
             return *answer;
         }
         // Only an answer no enclosing conformance's cycle cut shaped is
         // every asker's answer.
-        let unconditional = visiting.is_empty();
+        let unconditional = visiting.borrow().is_empty();
         let answer = self.decide_type_conforms(ctx, ty, trait_name, visiting);
         if unconditional {
             self.conformance_answers.borrow_mut().insert(key, answer);
@@ -267,96 +129,362 @@ impl Specializer<'_> {
         answer
     }
 
+    /// Whether the proposition `key` holds under `bindings`
+    /// ([`Self::proposition_holds`]), no conformance being decided yet.
+    pub(super) fn decides(
+        &self,
+        ctx: &Context,
+        key: ParamKey,
+        bindings: &Bindings,
+    ) -> Option<bool> {
+        self.proposition_holds(ctx, key, bindings, &Visiting::default())
+    }
+
+    /// Whether the proposition `key` (a `conforms_to`, an `IsTrivially*`, or a
+    /// pack's test) holds under `bindings`; `None` for one they leave open,
+    /// and for any other parameter.
+    fn proposition_holds(
+        &self,
+        ctx: &Context,
+        key: ParamKey,
+        bindings: &Bindings,
+        visiting: &Visiting,
+    ) -> Option<bool> {
+        let subject = |subject| match self.closed(ctx, subject, bindings, visiting)? {
+            PayloadTyArg::Ty(ty) => Some(ty),
+            _ => None,
+        };
+        match &key.get(ctx).node {
+            PayloadNode::Conforms {
+                subject: ty,
+                trait_name,
+            } => self.type_conforms(ctx, subject(*ty)?, trait_name, visiting),
+            PayloadNode::Trivial {
+                lifecycle,
+                subject: ty,
+            } => self.trivially(ctx, *lifecycle, subject(*ty)?, visiting),
+            PayloadNode::PackQuery { pack, query } => {
+                let types = || {
+                    let list = self.closed(ctx, *pack, bindings, visiting)?;
+                    listed_types(ctx, &list)
+                };
+                match query {
+                    PayloadPackQuery::Conforms(trait_name) => {
+                        self.each_conforms(ctx, &types()?, trait_name, visiting)
+                    }
+                    PayloadPackQuery::Predicate { predicate, all } => {
+                        self.pack_predicate(ctx, predicate, &types()?, *all, visiting)
+                    }
+                    PayloadPackQuery::Contains(element) => {
+                        Some(contains(ctx, &types()?, subject(*element)?))
+                    }
+                    PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn constraint_holds(
+        &self,
+        ctx: &Context,
+        constraint: ConstraintKey,
+        bindings: &Bindings,
+        visiting: &Visiting,
+    ) -> Option<bool> {
+        use ConstraintPayload::{
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
+            Trivial, WithMessage,
+        };
+        let holds = |constraint| self.constraint_holds(ctx, constraint, bindings, visiting);
+        let operand = |operand| self.operand_value(ctx, operand, bindings, visiting);
+        let types = |list| self.pack_operand_types(ctx, list, bindings, visiting);
+        match constraint.get(ctx) {
+            WithMessage { condition, .. } => holds(*condition),
+            Bool(value) => Some(*value),
+            Not(condition) => holds(*condition).map(|holds| !holds),
+            And(left, right) => every([holds(*left), holds(*right)]),
+            Or(left, right) => some([holds(*left), holds(*right)]),
+            Conforms {
+                operand: PayloadOperand::Values(list),
+                trait_name,
+            } => self.each_conforms(ctx, &types(list.first()?)?, trait_name, visiting),
+            Conforms {
+                operand: subject,
+                trait_name,
+            } => match operand(subject)? {
+                PayloadTyArg::Ty(ty) => self.type_conforms(ctx, ty, trait_name, visiting),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => Some(false),
+            },
+            PackPredicate {
+                operand: list,
+                predicate,
+                all,
+            } => self.pack_predicate(ctx, predicate, &types(list)?, *all, visiting),
+            PackContains {
+                operand: list,
+                element,
+            } => match operand(element)? {
+                PayloadTyArg::Ty(needle) => Some(contains(ctx, &types(list)?, needle)),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => Some(false),
+            },
+            Trivial {
+                lifecycle,
+                operand: subject,
+            } => match operand(subject)? {
+                PayloadTyArg::Ty(ty) => self.trivially(ctx, *lifecycle, ty, visiting),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => Some(false),
+            },
+            Eq(left, right) => Some(equal(ctx, &operand(left)?, &operand(right)?)),
+            Ne(left, right) => Some(!equal(ctx, &operand(left)?, &operand(right)?)),
+            Lt(left, right) => compared(ctx, InfixOp::Lt, &operand(left)?, &operand(right)?),
+            Le(left, right) => compared(ctx, InfixOp::Le, &operand(left)?, &operand(right)?),
+            Gt(left, right) => compared(ctx, InfixOp::Gt, &operand(left)?, &operand(right)?),
+            Ge(left, right) => compared(ctx, InfixOp::Ge, &operand(left)?, &operand(right)?),
+        }
+    }
+
+    /// Whether every one of `types` conforms to `trait_name`.
+    fn each_conforms(
+        &self,
+        ctx: &Context,
+        types: &[TypeHandle],
+        trait_name: &str,
+        visiting: &Visiting,
+    ) -> Option<bool> {
+        every(
+            types
+                .iter()
+                .map(|ty| self.type_conforms(ctx, *ty, trait_name, visiting)),
+        )
+    }
+
+    /// Whether `predicate` holds of each of `types`, or of one unless `all`.
+    /// A predicate alias's body is the checker's; it does not reach the
+    /// elaborator.
+    fn pack_predicate(
+        &self,
+        ctx: &Context,
+        predicate: &PayloadPackPredicate,
+        types: &[TypeHandle],
+        all: bool,
+        visiting: &Visiting,
+    ) -> Option<bool> {
+        let PayloadPackPredicate::Trivial(lifecycle) = predicate else {
+            return None;
+        };
+        let verdicts = types
+            .iter()
+            .map(|ty| self.trivially(ctx, *lifecycle, *ty, visiting));
+        if all { every(verdicts) } else { some(verdicts) }
+    }
+
+    /// `IsTrivially*[ty]` for a concrete `ty`, as the checker's
+    /// `is_trivially` answers it: a struct by its row, an aggregate by its
+    /// elements, and any other type by its shape.
+    fn trivially(
+        &self,
+        ctx: &Context,
+        lifecycle: PayloadLifecycle,
+        ty: TypeHandle,
+        visiting: &Visiting,
+    ) -> Option<bool> {
+        if declared_struct(ctx, ty).is_some() {
+            let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+            return self.type_conforms(ctx, ty, predicate, visiting);
+        }
+        if let Some(elements) = positional_elements(ctx, ty) {
+            return every(
+                elements
+                    .into_iter()
+                    .map(|element| self.trivially(ctx, lifecycle, element, visiting)),
+            );
+        }
+        if let Some(element) = dyn_cast::<ComptimeListType>(ctx, ty).map(|list| list.0) {
+            return self.trivially(ctx, lifecycle, element, visiting);
+        }
+        if is_elaborated_parametric(ctx, ty) {
+            return None;
+        }
+        let capability = match lifecycle {
+            PayloadLifecycle::Movable => "Movable",
+            PayloadLifecycle::Copyable => "Copyable",
+            PayloadLifecycle::Deinitable => "Deinitable",
+        };
+        self.type_conforms(ctx, ty, capability, visiting)
+    }
+
     /// Whether the concrete type `ty` conforms to `trait_name`, decided
     /// afresh; see [`Specializer::type_conforms`].
     fn decide_type_conforms(
         &self,
         ctx: &Context,
-        ty: &Ty,
+        ty: TypeHandle,
         trait_name: &str,
-        visiting: &mut HashSet<(String, String)>,
+        visiting: &Visiting,
     ) -> Option<bool> {
         let declarations = self.source;
-        // A `SIMD`, a `Bool`, or a `Pointer` answers a trait its declaration
-        // lists, or one such a trait refines, as the struct it is.
-        let bridged = if ty.is_simd() {
-            Some(LangItem::Simd.linked())
-        } else if ty.kind().is_bool() {
-            Some(LangItem::Bool.linked())
-        } else if ty.is_pointer() {
-            Some(LangItem::Pointer.linked())
-        } else {
-            None
+        let by_program = declarations.declares_trait(trait_name);
+        let declares = |declared: &str| {
+            declared == trait_name || declarations.trait_refines(declared, trait_name)
         };
-        let declared_by_bridge = declarations.declares_trait(trait_name)
-            && bridged
-                .and_then(|name| self.structs.get(name))
-                .is_some_and(|template| {
-                    template.declared.iter().any(|declared| {
-                        declared.trait_name == trait_name
-                            || declarations.trait_refines(&declared.trait_name, trait_name)
+        // A `SIMD` answers a trait its declaration lists, or one such a trait
+        // refines, as the struct it is, and any other by its shape.
+        let by_declaration = |applied: &StructType| {
+            vector(ctx, ty).is_none()
+                || by_program
+                    && self.structs.get(&applied.symbol).is_some_and(|template| {
+                        template
+                            .declared
+                            .iter()
+                            .any(|row| declares(&row.trait_name))
                     })
-                });
-        let Some((name, arguments)) = mojito_types::types::nominal_parts(ty)
-            .filter(|_| declared_by_bridge || ty.kind().is_non_simd_struct())
+        };
+        let Some(applied) =
+            dyn_cast::<StructType>(ctx, ty).filter(|applied| by_declaration(applied))
         else {
             let mut undecided = false;
-            let mut element = |element: &Ty, required: &str| {
+            let mut element = |element: TypeHandle, required: &str| {
                 self.type_conforms(ctx, element, required, visiting)
                     .unwrap_or_else(|| {
                         undecided = true;
                         true
                     })
             };
-            let conforms = if declarations.declares_trait(trait_name) {
+            let conforms = if by_program {
                 // A compiler-known type conforms to a declared trait only as
                 // the upstream struct it models declares.
-                mojito_types::conformance::leaf_conforms(ty, trait_name, &mut |_, _| true)?;
-                mojito_types::conformance::modeled_declares(ty, trait_name, &mut element)
+                leaf_conforms(ctx, ty, trait_name, &mut |_, _| true)?;
+                modeled_declares(ctx, ty, trait_name, &mut element)
             } else {
-                mojito_types::conformance::leaf_conforms(ty, trait_name, &mut element)?
+                leaf_conforms(ctx, ty, trait_name, &mut element)?
             };
             // An undecided element counted as conforming, so only a
             // conforming aggregate is in doubt.
             return (!conforms || !undecided).then_some(conforms);
         };
-        let template = self.structs.get(nominal_template(name))?;
-        let conditions: Vec<&GenericConstraint> =
-            match struct_trait_rule(trait_name, declarations.declares_trait(trait_name)) {
-                StructTraitRule::Lifecycle => template
-                    .conformances
-                    .iter()
-                    .find(|row| row.trait_name == trait_name)?
-                    .conditions
-                    .iter()
-                    .collect(),
-                StructTraitRule::Declared => template
-                    .declared
-                    .iter()
-                    .filter(|declared| {
-                        declared.trait_name == trait_name
-                            || declarations.trait_refines(&declared.trait_name, trait_name)
-                    })
-                    .flat_map(|declared| &declared.conditions)
-                    .collect(),
-                StructTraitRule::Always => return Some(true),
-            };
+        let name = nominal_template(&applied.symbol);
+        let template = self.structs.get(name)?;
+        let rule = struct_trait_rule(trait_name, by_program);
+        if rule == StructTraitRule::Always {
+            return Some(true);
+        }
+        let op = self.struct_catalog.op(name)?;
+        let conditions: Vec<ConstraintKey> = if rule == StructTraitRule::Lifecycle {
+            op.conformance(ctx, trait_name)?
+        } else {
+            op.declared_conformances(ctx)
+                .into_iter()
+                .filter(|(declared, _)| declares(declared))
+                .flat_map(|(_, conditions)| conditions)
+                .collect()
+        };
         let mut bindings = self.base_bindings();
-        bind_struct_arguments(
-            ctx,
-            &template.argument_view(),
-            &template.view_arguments(&arguments),
-            &mut bindings,
-        )?;
+        bind_application(ctx, template, &applied.args, &mut bindings).ok()?;
         // A conformance that depends on itself proves nothing.
-        let key = (name.to_string(), trait_name.to_string());
-        if !visiting.insert(key.clone()) {
+        let key = (applied.symbol.clone(), trait_name.to_string());
+        if !visiting.borrow_mut().insert(key.clone()) {
             return Some(false);
         }
-        let holds = self.any_holds(ctx, conditions, &bindings, visiting);
-        visiting.remove(&key);
+        let holds = some(
+            conditions
+                .into_iter()
+                .map(|condition| self.constraint_holds(ctx, condition, &bindings, visiting)),
+        );
+        visiting.borrow_mut().remove(&key);
         holds
     }
+
+    /// The concrete type or value a clause operand denotes under `bindings`,
+    /// or `None` while it stays symbolic.
+    fn operand_value(
+        &self,
+        ctx: &Context,
+        operand: &PayloadOperand,
+        bindings: &Bindings,
+        visiting: &Visiting,
+    ) -> Option<PayloadTyArg> {
+        let value = |value| elaborated_constant(ctx, value).map(PayloadTyArg::Val);
+        match operand {
+            PayloadOperand::Param(binder) => {
+                let binder = binder.reference().ok()?;
+                let ty = bindings.types.get(&binder).copied().map(PayloadTyArg::Ty);
+                ty.or_else(|| bindings.values.get(&binder).copied().map(PayloadTyArg::Val))
+            }
+            PayloadOperand::Expr(key) => self.closed(ctx, *key, bindings, visiting),
+            PayloadOperand::Value(held) => value(held.clone()),
+            PayloadOperand::Type(ty) => closed_type(ctx, *ty, bindings).map(PayloadTyArg::Ty),
+            PayloadOperand::PackLength(list) => {
+                let types = self.pack_operand_types(ctx, list.first()?, bindings, visiting)?;
+                value(PayloadValue::Int(i64::try_from(types.len()).ok()?))
+            }
+            PayloadOperand::Values(list) => match list.first()? {
+                PayloadOperand::Param(binder) => bindings
+                    .values
+                    .get(&binder.reference().ok()?)
+                    .copied()
+                    .map(PayloadTyArg::Val),
+                list => self.operand_value(ctx, list, bindings, visiting),
+            },
+        }
+    }
+
+    /// The element types of a pack operand: a pack binder's bound list (its
+    /// value binding, not the runtime pack its type binding is), or a list the
+    /// operand itself holds.
+    fn pack_operand_types(
+        &self,
+        ctx: &Context,
+        operand: &PayloadOperand,
+        bindings: &Bindings,
+        visiting: &Visiting,
+    ) -> Option<Vec<TypeHandle>> {
+        let list = match operand {
+            PayloadOperand::Param(binder) => {
+                PayloadTyArg::Val(*bindings.values.get(&binder.reference().ok()?)?)
+            }
+            operand => self.operand_value(ctx, operand, bindings, visiting)?,
+        };
+        listed_types(ctx, &list)
+    }
+
+    /// The type or the value the parameter `key` closes to under `bindings`,
+    /// each proposition in it decided; `None` while they leave it open.
+    fn closed(
+        &self,
+        ctx: &Context,
+        key: ParamKey,
+        bindings: &Bindings,
+        visiting: &Visiting,
+    ) -> Option<PayloadTyArg> {
+        if let PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) =
+            &key.get(ctx).node
+        {
+            return closed_type(ctx, *ty, bindings).map(PayloadTyArg::Ty);
+        }
+        let holds = |key| self.proposition_holds(ctx, key, bindings, visiting);
+        let folded =
+            evaluator::folded(ctx, key, bindings, Reach::Substituted, Some(&holds)).ok()?;
+        match evaluator::settled(ctx, folded)? {
+            PayloadValue::Type(ty) => Some(PayloadTyArg::Ty(ty)),
+            value => elaborated_constant(ctx, value).map(PayloadTyArg::Val),
+        }
+    }
+}
+
+/// The type `ty` closes to under the solutions of `bindings`, one of a
+/// parameter the instance removed among them; `None` while they leave it open.
+fn closed_type(ctx: &Context, ty: TypeHandle, bindings: &Bindings) -> Option<TypeHandle> {
+    if !is_elaborated_parametric(ctx, ty) {
+        return Some(ty);
+    }
+    let solutions = Bindings {
+        removed: Vec::new(),
+        ..bindings.clone()
+    };
+    close_type(ctx, ty, &solutions)
+        .ok()
+        .filter(|ty| !is_elaborated_parametric(ctx, *ty))
 }
 
 /// Every verdict holds: one disproof decides, and otherwise one undecided
@@ -373,73 +501,6 @@ fn every(verdicts: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     all
 }
 
-/// Whether two clause operands are one type: a bound parameter's minted
-/// instance is the type its template spelling names.
-fn same_type_modulo_origins(ctx: &Context, left: &Ty, right: &Ty) -> bool {
-    imported(ctx, &template_spelled(left))
-        .ok()
-        .zip(imported(ctx, &template_spelled(right)).ok())
-        .is_some_and(|(left, right)| ty_equal_modulo_origins(ctx, left, right))
-}
-
-/// The concrete type or value a clause operand denotes under `bindings`, or
-/// `None` while it stays symbolic. A type keeps its template spelling, so two
-/// operands compare as the checker compares them.
-fn operand_value(ctx: &Context, operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyArg> {
-    match operand {
-        ConstraintOperand::Param(param) => bindings
-            .ty(ctx, param)
-            .map(TyArg::Ty)
-            .or_else(|| bindings.value(ctx, param).map(TyArg::expr)),
-        ConstraintOperand::Expr(expression) => {
-            eval_ct(ctx, expression, bindings).ok().map(TyArg::value)
-        }
-        ConstraintOperand::Value(value) => Some(TyArg::value(value.clone())),
-        ConstraintOperand::Type(ty) if !is_symbolic(ty) => Some(TyArg::Ty(ty.clone())),
-        ConstraintOperand::Type(ty) => {
-            let spelled = Bindings {
-                types: bindings.types.clone(),
-                values: bindings.values.clone(),
-                structs: Rc::clone(&bindings.structs),
-                applications: bindings.applications.clone(),
-                exports: Rc::clone(&bindings.exports),
-                ..Bindings::default()
-            };
-            substitute_ty(ctx, ty, &spelled)
-                .ok()
-                .filter(|ty| !is_symbolic(ty))
-                .map(TyArg::Ty)
-        }
-        ConstraintOperand::PackLength(list) => {
-            let length = i64::try_from(pack_operand_types(ctx, list, bindings)?.len()).ok()?;
-            Some(TyArg::value(CtValue::Int(length)))
-        }
-        ConstraintOperand::Values(list) => match list.as_ref() {
-            ConstraintOperand::Param(param) => bindings.value(ctx, param).map(TyArg::expr),
-            list => operand_value(ctx, list, bindings),
-        },
-    }
-}
-
-/// The element types a pack binder is bound to.
-fn pack_types(ctx: &Context, param: &ParamRef, bindings: &Bindings) -> Option<Vec<Ty>> {
-    TyArg::expr(bindings.value(ctx, param)?).type_list_elements()
-}
-
-/// The element types of a pack operand: a pack binder's bound list (its
-/// value binding, not the runtime pack its type binding is), or a list the
-/// operand itself holds.
-fn pack_operand_types(
-    ctx: &Context,
-    operand: &ConstraintOperand,
-    bindings: &Bindings,
-) -> Option<Vec<Ty>> {
-    match operand {
-        ConstraintOperand::Param(param) => pack_types(ctx, param, bindings),
-        operand => operand_value(ctx, operand, bindings)?.type_list_elements(),
-    }
-}
-
 /// Some verdict holds: one proof decides, and otherwise one undecided
 /// verdict leaves the whole undecided.
 fn some(verdicts: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
@@ -451,79 +512,54 @@ fn some(verdicts: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     .map(|none| !none)
 }
 
+/// Whether one of `types` is `needle`, a bound parameter's minted instance
+/// being the type its template spelling names.
+fn contains(ctx: &Context, types: &[TypeHandle], needle: TypeHandle) -> bool {
+    types
+        .iter()
+        .any(|ty| same_template_modulo_origins(ctx, *ty, needle))
+}
+
+/// The types the list `list` holds; `None` for any other argument.
+fn listed_types(ctx: &Context, list: &PayloadTyArg) -> Option<Vec<TypeHandle>> {
+    match list {
+        PayloadTyArg::Val(list) => known_types(ctx, *list, None),
+        PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => None,
+    }
+}
+
+/// Whether two closed operands are one type or one value.
+fn equal(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
+    match (left, right) {
+        (PayloadTyArg::Ty(left), PayloadTyArg::Ty(right)) => {
+            same_template_modulo_origins(ctx, *left, *right)
+        }
+        // A value the folder does not compare (a tuple, a frozen struct)
+        // compares structurally.
+        (PayloadTyArg::Val(l), PayloadTyArg::Val(r)) => compared(ctx, InfixOp::Eq, left, right)
+            .unwrap_or_else(
+                || match (ParamAttr(*l).value(ctx), ParamAttr(*r).value(ctx)) {
+                    (Some(left), Some(right)) => same_value(ctx, left, right),
+                    _ => same(ctx, *l, *r),
+                },
+            ),
+        _ => false,
+    }
+}
+
+/// Whether the source comparison `left op right` holds; `None` where the
+/// folder does not compare the operands, and `false` for one that is no value.
+fn compared(ctx: &Context, op: InfixOp, left: &PayloadTyArg, right: &PayloadTyArg) -> Option<bool> {
+    let (PayloadTyArg::Val(left), PayloadTyArg::Val(right)) = (left, right) else {
+        return Some(false);
+    };
+    let (left, right) = (ParamAttr(*left), ParamAttr(*right));
+    scalar::compare(op, left.value(ctx)?, right.value(ctx)?).ok()
+}
+
 fn clause_message(clause: &GenericConstraint) -> Option<String> {
     match clause {
         GenericConstraint::WithMessage(_, message) => Some(message.clone()),
         _ => None,
-    }
-}
-
-/// The constraint a proposition node on one side of `left == right` states
-/// ([`super::specializer::proposition_constraint`]), with the `Bool` on the
-/// other side; `None` for any other comparison.
-fn bool_proposition(
-    left: &ConstraintOperand,
-    right: &ConstraintOperand,
-) -> Option<(GenericConstraint, bool)> {
-    let proposition = |operand: &ConstraintOperand| match operand {
-        ConstraintOperand::Expr(expression) => {
-            super::specializer::proposition_constraint(expression)
-        }
-        _ => None,
-    };
-    match (left, right) {
-        (operand, ConstraintOperand::Value(CtValue::Bool(expected)))
-        | (ConstraintOperand::Value(CtValue::Bool(expected)), operand) => {
-            Some((proposition(operand)?, *expected))
-        }
-        _ => None,
-    }
-}
-
-/// Bind a struct's parameters to an application's arguments. A trailing
-/// variadic type parameter takes the remaining type arguments as its pack.
-fn bind_struct_arguments(
-    ctx: &Context,
-    decls: &[ParamDecl],
-    arguments: &[TyArg],
-    bindings: &mut Bindings,
-) -> Option<()> {
-    let arguments: Vec<TyArg> = arguments
-        .iter()
-        .filter(|argument| !matches!(argument, TyArg::Origin(..)))
-        .cloned()
-        .collect();
-    let bind =
-        |ctx: &Context, decls: &[ParamDecl], arguments: &[TyArg], bindings: &mut Bindings| {
-            bind_ty_args(ctx, decls, &imported_args(ctx, arguments).ok()?, bindings).ok()
-        };
-    if let Some(declared) = mojito_types::types::lone_pack_arguments(decls, &arguments) {
-        return bind(ctx, decls, &declared, bindings);
-    }
-    match decls.split_last() {
-        Some((pack @ ParamDecl::Type { variadic: true, .. }, leading))
-            if arguments.len() >= leading.len() =>
-        {
-            let (prefix, rest) = arguments.split_at(leading.len());
-            bind(ctx, leading, prefix, bindings)?;
-            let elements = match rest {
-                [packed] if let Some(elements) = packed.type_list_elements() => elements,
-                rest => rest
-                    .iter()
-                    .map(|argument| match argument {
-                        TyArg::Ty(ty) => Some(ty.clone()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?,
-            };
-            let elements = elements
-                .iter()
-                .map(|element| imported(ctx, element).ok())
-                .collect::<Option<Vec<_>>>()?;
-            bind_pack(ctx, &pack.binder(), &elements, bindings);
-            Some(())
-        }
-        _ if arguments.len() < decls.len() => None,
-        _ => bind(ctx, decls, &arguments, bindings),
     }
 }

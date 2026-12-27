@@ -12,11 +12,12 @@ use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::param::{PayloadNode, import_meta};
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
-use mojito_dialect::kgen::types::{ParamType, ParamTypeBody};
+use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::mojito::InferType;
+use mojito_dialect::types::isa;
 use mojito_types::types::CallableDefault;
 
 pub(super) fn ordered_arguments(
@@ -171,9 +172,12 @@ pub(super) fn bind_explicit_value_arguments(
                 // constant has evaluated ([`closed_argument`]); a pack's
                 // element list holds values.
                 let variadic = matches!(declaration, ParamDecl::Value { variadic: true, .. });
-                let residual = argument
+                let expr = argument
                     .expr
                     .as_ref()
+                    .map(|expr| imported_param(ctx, expr))
+                    .transpose()?;
+                let residual = expr
                     .filter(|_| !variadic)
                     .and_then(|expr| closed_argument(ctx, expr, enclosing).ok())
                     .filter(|closed| symbolic::is_closed_residual(ctx, *closed));
@@ -182,21 +186,17 @@ pub(super) fn bind_explicit_value_arguments(
                     function: Some(target.to_string()),
                     construct: format!("value parameter `{name}` is not compile-time constant"),
                 };
-                let value = match (residual, &argument.expr) {
+                let named = |mut error: MonoError| {
+                    error.function.get_or_insert_with(|| target.to_string());
+                    error
+                };
+                let value = match (residual, expr) {
                     (Some(residual), _) => residual,
                     (None, Some(expr)) if variadic => {
-                        let value = eval_ct(ctx, expr, enclosing).map_err(|mut error| {
-                            error.function.get_or_insert_with(|| target.to_string());
-                            error
-                        })?;
-                        value_binding(ctx, &value).ok_or_else(not_constant)?
+                        let value = evaluator::evaluate(ctx, expr, enclosing).map_err(named)?;
+                        elaborated_constant(ctx, value).ok_or_else(not_constant)?
                     }
-                    (None, Some(expr)) => {
-                        closed_argument(ctx, expr, enclosing).map_err(|mut error| {
-                            error.function.get_or_insert_with(|| target.to_string());
-                            error
-                        })?
-                    }
+                    (None, Some(expr)) => closed_argument(ctx, expr, enclosing).map_err(named)?,
                     // The checker's recorded solution for the call already
                     // bound the binder (a local `comptime` `DType` spelled in
                     // the brackets); the register is its runtime shadow.
@@ -219,9 +219,7 @@ pub(super) fn bind_explicit_value_arguments(
                 // list, every element of it an argument.
                 let values = match ParamAttr(value).value(ctx) {
                     Some(PayloadValue::Tuple(elements))
-                        if argument.expr.as_ref().is_some_and(|expr| {
-                            matches!(expr.meta(), mojito_types::param_expr::MetaTy::ParamList(_))
-                        }) =>
+                        if expr.is_some_and(|expr| isa::<ParamListType>(ctx, expr.get(ctx).ty)) =>
                     {
                         elements.clone()
                     }
@@ -283,7 +281,7 @@ pub(super) fn apply_defaults(
                 default: Some(default),
                 ..
             } if !bindings.types.contains_key(&decl.binder()) => {
-                let default = imported(ctx, &substitute_ty(ctx, default, bindings)?)?;
+                let default = close_type(ctx, imported(ctx, default)?, bindings)?;
                 bindings.types.insert(decl.binder(), default);
             }
             ParamDecl::Value {
@@ -293,7 +291,7 @@ pub(super) fn apply_defaults(
             } if !bindings.values.contains_key(&decl.binder()) => {
                 // A literal default binds at its declared type, as a supplied
                 // argument's constant register reads.
-                let closed = closed_argument(ctx, default, bindings)?;
+                let closed = closed_argument(ctx, imported_param(ctx, default)?, bindings)?;
                 let narrowed = match ParamAttr(closed).value(ctx) {
                     Some(PayloadValue::IntLiteral(digits)) if !ty.is_int_literal() => {
                         int_literal(digits)
@@ -642,9 +640,9 @@ fn resolve_callable_default(
             condition,
             then_value,
             else_value,
-        } => match eval_ct(ctx, condition, bindings)? {
-            CtValue::Bool(true) => resolve_callable_default(ctx, then_value, bindings),
-            CtValue::Bool(false) => resolve_callable_default(ctx, else_value, bindings),
+        } => match evaluator::evaluate(ctx, imported_param(ctx, condition)?, bindings)? {
+            PayloadValue::Bool(true) => resolve_callable_default(ctx, then_value, bindings),
+            PayloadValue::Bool(false) => resolve_callable_default(ctx, else_value, bindings),
             _ => Ok(None),
         },
     }

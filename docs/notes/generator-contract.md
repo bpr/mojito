@@ -25,7 +25,7 @@ The argument, per property:
 
 - **Typing.** Every fact in the generator either does not mention a
   parameter, or is a type over parameters that substitution rewrites
-  (`types::replace_parameters`, `mono/substitute.rs:substitute_ty`), or is an
+  (`types::replace_parameters`, `mono/closing.rs:close_type`), or is an
   operation whose meaning is read from its operand's substituted type. The
   third kind is listed operation by operation in §The inventory. Nothing
   else in a body may depend on the instance.
@@ -214,9 +214,10 @@ What the generator carries:
   and an importer adds nothing to it.
 - **The declared traits, on the program.** `MirDeclarations.traits` holds
   each with its parents; a package's resolve on first lookup. A compiler-known type conforms to none of them, and to a built-in
-  trait by its shape alone. That shape rule is one function,
-  `mojito_types::conformance::leaf_conforms`, which the checker's
-  `conforms_to` and the elaborator both call.
+  trait by its shape alone. That shape rule is
+  `mojito_types::conformance::leaf_conformance` for the checker's
+  `conforms_to` and its copy over a type handle,
+  `mojito_dialect::conformance::leaf_conforms`, for the elaborator.
 
 How the elaborator uses it:
 

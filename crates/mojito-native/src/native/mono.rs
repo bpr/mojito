@@ -8,15 +8,23 @@
 //! the elaborator clones ([`mojito_dialect::header`]) and the checked
 //! declarations, never a body: what needs one is the elaborator's.
 
+use bridge::{
+    closed_expr, ct_bindings, eval_ct, eval_reached_ct, exported_constant, exported_type,
+    is_symbolic, substitute_arg, substitute_declaration, substitute_field, substitute_func_ref,
+    substitute_ty,
+};
+#[allow(clippy::wildcard_imports, reason = "pages of this split module")]
+use closing::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
+use evaluator::{
+    PropositionAnswer, Reach, StructInstance, closed_argument, declared_struct_instance,
+};
 use mojito_types::symbol_ref::SymbolRef;
 use naming::{instance_name, table_name};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-#[allow(clippy::wildcard_imports, reason = "pages of this split module")]
-use substitute::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use symbolic::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -44,7 +52,7 @@ use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{
-    ExportContext, PayloadTyArg, dyn_cast, export_type, import_ty_args, import_type,
+    ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type, import_ty_args, import_type,
 };
 use mojito_dialect::value::Const;
 use mojito_native_core::layout::StructFieldIndex;
@@ -56,8 +64,7 @@ use mojito_types::param_expr::{
     ParamContext, ParamExpr, ParamKind, ParamRef,
 };
 use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg,
-    erase_origins, peel_refs,
+    ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, erase_origins, peel_refs,
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use seam::{
@@ -294,8 +301,8 @@ pub(in crate::native) struct Bindings {
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
     self_instance: Option<(String, TypeHandle)>,
-    /// What each solution was exported as, for the substitution, which reads
-    /// a [`Ty`] ([`Self::ty`], [`Self::value`]).
+    /// What each solution was exported as, for an instance's key and for a
+    /// demanded application, which hold a [`Ty`] and a [`ParamExpr`].
     exports: Rc<ExportContext>,
     /// Each source struct's parameters, unparameterized associated types,
     /// and fields. Substitution renames a concrete application of a generic
@@ -354,16 +361,6 @@ impl Bindings {
     /// The solution of the type binder `binder`.
     fn ty(&self, ctx: &Context, binder: &ParamRef) -> Option<Ty> {
         self.exported(ctx, *self.types.get(binder)?)
-    }
-
-    /// The element types of the runtime pack the type binder `binder` is
-    /// bound to.
-    fn runtime_elements(&self, ctx: &Context, binder: &ParamRef) -> Option<Vec<Ty>> {
-        let pack = dyn_cast::<RuntimePackType>(ctx, *self.types.get(binder)?)?;
-        pack.0
-            .iter()
-            .map(|element| self.exported(ctx, *element))
-            .collect()
     }
 
     /// The attribute of the value binder `binder`.
@@ -496,7 +493,7 @@ pub(in crate::native) struct Specializer<'a> {
     /// Each concrete type's conformance to a trait, as decided with no
     /// conformance under way: the answer depends on nothing else, so a
     /// nested type's conformance reads its level below's.
-    conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
+    conformance_answers: RefCell<HashMap<(TypeHandle, String), Option<bool>>>,
     /// What each type and parameter of the program was exported as
     /// ([`Bindings::exports`]).
     exports: Rc<ExportContext>,
@@ -626,16 +623,17 @@ struct Applications {
     declared: HashSet<String>,
     /// The package whose functions are lowered too.
     imported: Option<mojito_checked::declarations::ImportedDeclarations>,
-    answered: RefCell<HashMap<(String, Vec<ParamExpr>), CtValue>>,
-    pending: RefCell<Vec<(String, Vec<ParamExpr>)>>,
+    answered: RefCell<HashMap<(String, Vec<ParamKey>), PayloadValue>>,
+    pending: RefCell<Vec<(String, Vec<ParamKey>)>>,
 }
 
 impl Applications {
     /// The value of `function` applied to `args`, recording the application
     /// as pending when it is a lowered function's at constant arguments
     /// that nothing has run yet.
-    fn answer(&self, function: &str, args: &[ParamExpr]) -> Option<CtValue> {
-        if !self.lowers(function) || args.iter().any(|arg| arg.as_constant().is_none()) {
+    fn answer(&self, ctx: &Context, function: &str, args: &[ParamKey]) -> Option<PayloadValue> {
+        let open = |arg: &ParamKey| arg.get(ctx).node.as_constant().is_none();
+        if !self.lowers(function) || args.iter().any(open) {
             return None;
         }
         let key = (function.to_string(), args.to_vec());
@@ -762,11 +760,10 @@ impl InstanceLayouts<'_> {
     /// The fields of `instance`, each substituted and rewritten.
     fn instance_fields(&mut self, instance: &StructInstance<'_>) -> Result<Vec<Ty>, MonoError> {
         instance
-            .declaration
-            .fields
-            .iter()
+            .fields(self.ctx)?
+            .into_iter()
             .map(|(_, field)| {
-                let field = substitute_ty(self.ctx, field, &instance.bindings)?;
+                let field = exported_type(self.ctx, field, &instance.bindings)?;
                 mojito_types::types::rewrite_ty(&field, self).map_err(|error| MonoError {
                     kind: MonoErrorKind::Unsupported,
                     function: None,
@@ -790,7 +787,9 @@ impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
             structs: Rc::clone(self.catalog),
             ..Bindings::default()
         };
-        let instance = match declared_struct_instance(self.ctx, ty, &bindings) {
+        let instance =
+            imported(self.ctx, ty).and_then(|ty| declared_struct_instance(self.ctx, ty, &bindings));
+        let instance = match instance {
             Ok(instance) => instance?,
             Err(error) => {
                 self.error = Some(error);
@@ -837,8 +836,11 @@ impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
 }
 
 mod availability;
+mod bridge;
 mod catalog;
+mod closing;
 mod equiv;
+mod evaluator;
 mod gather;
 mod headers;
 mod indirect;
@@ -850,7 +852,6 @@ mod rebind;
 mod seam;
 mod select;
 mod specializer;
-mod substitute;
 mod symbolic;
 mod unify;
 mod unroll;

@@ -28,19 +28,22 @@ use mojito_dialect::construction::{InitializerConstruction, initializer_construc
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
 use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::domain::declared_struct;
+use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::{PayloadNode, PayloadPackQuery};
+use mojito_dialect::kgen::types::VariantType;
+use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_dialect::types::{export_ty_args, export_type, import_type};
+use mojito_dialect::types::{export_type, import_type};
 use mojito_dialect::value::GetWitness;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, FieldIndex, LaneMask,
-    TyKind, VariantIndex,
+    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, TyKind,
 };
 
 /// The context whose types an instance's ops hold, and what exporting one
@@ -633,7 +636,11 @@ impl<'a> Specializer<'a> {
     ) -> Result<DirectBinding, MonoError> {
         let applied = self.closing(ctx, |this| {
             let mut instantiated = export_ty_args(ctx, &this.exports, &facts.instantiated)
-                .map_err(|error| unexported(ctx, &error))?;
+                .map_err(|error| MonoError {
+                    kind: MonoErrorKind::Unsupported,
+                    function: None,
+                    construct: error.disp(ctx).to_string(),
+                })?;
             if let Some(declaration) = this.declarations.get(callee) {
                 instantiated =
                     ParamDecl::argument_view_arguments(&declaration.param_decls, &instantiated);
@@ -807,8 +814,8 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// `ty` closed under the instance `bindings` stand for: each
-    /// conformance it asks answered, then substituted.
+    /// `ty` closed under the instance `bindings` stand for, each proposition
+    /// it asks answered.
     ///
     /// # Errors
     ///
@@ -817,13 +824,13 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        ty: &Ty,
+        ty: TypeHandle,
         bindings: &Bindings,
-    ) -> Result<Closed<Ty>, MonoError> {
+    ) -> Result<Closed<TypeHandle>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.substituting(ctx, template, &bindings, |this| {
-            close_ty(ctx, ty, &bindings, &|subject, trait_name| {
-                this.subject_conforms(ctx, subject, trait_name, &bindings)
+            close_type_answering(ctx, ty, &bindings, &|proposition| {
+                this.decides(ctx, proposition, &bindings)
             })
         })
     }
@@ -841,18 +848,14 @@ impl<'a> Specializer<'a> {
         &mut self,
         held: HeldTypes<'_>,
         template: &str,
-        (value, ty): (&ParamExpr, Option<&Ty>),
+        (value, ty): (&ParamExpr, TypeHandle),
         bindings: &Bindings,
     ) -> Result<Closed<Option<Const>>, MonoError> {
         // The type is the register's, closed answering what it applies;
         // the value is closed past it.
-        let ty = match ty
-            .map(|ty| self.close_type(held.0, template, ty, bindings))
-            .transpose()?
-        {
-            Some(Closed::Blocked(blocker)) => return Ok(Closed::Blocked(blocker)),
-            Some(Closed::Value(ty)) => Some(ty),
-            None => None,
+        let ty = match self.close_type(held.0, template, ty, bindings)? {
+            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
+            Closed::Value(ty) => export_type(held.0, held.1, ty).ok(),
         };
         let bindings = self.instance_bindings(bindings);
         self.closing(held.0, |this| {
@@ -917,17 +920,12 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        index: &ParamExpr,
+        index: ParamKey,
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.substituting(ctx, template, &bindings, |_| {
-            let mut closed = FieldIndex::Expr(index.clone());
-            close_field_index(ctx, &mut closed, &bindings);
-            Ok(match closed {
-                FieldIndex::Known(index) => Some(index),
-                FieldIndex::Expr(_) => None,
-            })
+            Ok(evaluator::position(ctx, index, &bindings))
         })
     }
 
@@ -944,17 +942,12 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        index: &ParamExpr,
+        index: ParamKey,
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.substituting(ctx, template, &bindings, |_| {
-            let mut closed = VariantIndex::Expr(index.clone());
-            close_variant_index(ctx, &mut closed, &bindings)?;
-            Ok(match closed {
-                VariantIndex::Known(index) => Some(index),
-                VariantIndex::Expr(_) => None,
-            })
+            variant_position(ctx, index, &bindings)
         })
     }
 
@@ -995,31 +988,24 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        mask: &ParamExpr,
+        mask: ParamKey,
         bindings: &Bindings,
     ) -> Result<Closed<Option<Vec<usize>>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         let closed = self.substituting(ctx, template, &bindings, |_| {
-            let mut closed = LaneMask::Attribute(mask.clone());
-            close_lane_mask(ctx, &mut closed, &bindings);
-            Ok(closed)
+            Ok(evaluator::evaluate(ctx, mask, &bindings).ok())
         })?;
-        let closed = match closed {
-            Closed::Value(closed) => closed,
+        let mask = match closed {
+            Closed::Value(Some(mask)) => exported_constant(ctx, &mask, &bindings)?,
+            Closed::Value(None) => return Ok(Closed::Value(None)),
             Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
         };
-        let lanes = match &closed {
-            LaneMask::Known(lanes) => Some(lanes.clone()),
-            LaneMask::Attribute(value) => value
-                .as_constant()
-                .map(gather::mask_lanes)
-                .transpose()
-                .map_err(|message| MonoError {
+        gather::mask_lanes(&mask)
+            .map(|lanes| Closed::Value(Some(lanes)))
+            .map_err(|message| MonoError {
                 kind: MonoErrorKind::Instantiation,
                 ..self.error(Some(template), message)
-            })?,
-        };
-        Ok(Closed::Value(lanes))
+            })
     }
 
     /// The display the closed constant `k`, read at the type `ty`, is built
@@ -1112,14 +1098,9 @@ impl<'a> Specializer<'a> {
     ) -> Result<Closed<Option<InitializerConstruction>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.substituting(ctx, template, &bindings, |_| {
-            let Ok(ty) = substitute_ty(ctx, &witness.ty, &bindings) else {
+            let Ok(ty) = close_type(ctx, imported(ctx, &witness.ty)?, &bindings) else {
                 return Ok(None);
             };
-            let ty = import_type(ctx, &ty).map_err(|error| MonoError {
-                kind: MonoErrorKind::Unsupported,
-                function: None,
-                construct: format!("constructing `{ty}`: {}", error.disp(ctx)),
-            })?;
             Ok(initializer_construction(
                 ctx,
                 ty,
@@ -1528,17 +1509,6 @@ impl<'a> Specializer<'a> {
     }
 }
 
-/// `ty` with each conformance it asks answered by `conforms`, then
-/// substituted by `bindings`.
-fn close_ty(
-    ctx: &Context,
-    ty: &Ty,
-    bindings: &Bindings,
-    conforms: &ConformsAnswer<'_>,
-) -> Result<Ty, MonoError> {
-    substitute_ty(ctx, &answer_type_conformances(ty, conforms)?, bindings)
-}
-
 impl Specializer<'_> {
     /// The facts of a call closed under the instance `bindings` stand for
     /// ([`Self::close_call_facts`]): each valueless argument binding a
@@ -1554,16 +1524,8 @@ impl Specializer<'_> {
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        let exported =
-            |ty| export_type(ctx, &bindings.exports, ty).map_err(|error| unexported(ctx, &error));
-        let mut instantiated = export_ty_args(ctx, &bindings.exports, &facts.instantiated)
-            .map_err(|error| unexported(ctx, &error))?;
-        let mut spelled = facts.spelled.map(exported).transpose()?;
-        let receiver = facts
-            .receiver
-            .as_ref()
-            .map(|receiver| exported(receiver.ty))
-            .transpose()?;
+        let mut instantiated = facts.instantiated.clone();
+        let mut spelled = facts.spelled;
         if let Some((target, decls)) = erasing {
             self.erase_valueless_call_arguments(
                 ctx,
@@ -1575,32 +1537,24 @@ impl Specializer<'_> {
             );
         }
         let substituted = self.substituting(ctx, template, &bindings, |this| {
-            let conforms = |subject: &ParamExpr, trait_name: &str| {
-                this.subject_conforms(ctx, subject, trait_name, &bindings)
-            };
-            let close = |ty: &Ty| imported(ctx, &close_ty(ctx, ty, &bindings, &conforms)?);
-            let receiver = receiver
+            let holds = |proposition| this.decides(ctx, proposition, &bindings);
+            let close = |ty| close_type_answering(ctx, ty, &bindings, &holds);
+            let receiver = facts
+                .receiver
                 .as_ref()
-                .zip(facts.receiver.as_ref())
-                .map(|(ty, receiver)| {
-                    close(ty).map(|ty| CallReceiver {
+                .map(|receiver| {
+                    close(receiver.ty).map(|ty| CallReceiver {
                         ty,
                         result_slot: receiver.result_slot,
                     })
                 })
                 .transpose()?;
-            let spelled = spelled.as_ref().map(&close).transpose()?;
+            let spelled = spelled.map(close).transpose()?;
             let instantiated = instantiated
                 .iter()
-                .map(|argument| {
-                    substitute_arg(
-                        ctx,
-                        &answer_arg_conformances(argument, &conforms)?,
-                        &bindings,
-                    )
-                })
+                .map(|argument| close_argument_answering(ctx, argument, &bindings, &holds))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok((receiver, spelled, imported_args(ctx, &instantiated)?))
+            Ok((receiver, spelled, instantiated))
         })?;
         let (receiver, spelled, instantiated) = match substituted {
             Closed::Value(substituted) => substituted,
@@ -1637,12 +1591,101 @@ impl Specializer<'_> {
     }
 }
 
-/// The failure to export what a call holds.
-fn unexported(ctx: &Context, error: &mojito_dialect::pliron::result::Error) -> MonoError {
+/// The alternative a variant op's index `index` names at the instance: `T`'s
+/// position in the pack `Ts` for a `_get_type_index[T, *Ts]()`, and otherwise
+/// the integer the index is, an `enum` storage's case (`id` in
+/// `_unsafe_get_union_payload[id]`). `None` where the bindings leave it open.
+///
+/// A `T` the pack lacks fails the instance, as upstream's
+/// `Variant._check[T]()` does.
+fn variant_position(
+    ctx: &Context,
+    index: ParamKey,
+    bindings: &Bindings,
+) -> Result<Option<usize>, MonoError> {
+    let PayloadNode::PackQuery {
+        pack,
+        query: PayloadPackQuery::IndexOf(element),
+    } = &index.get(ctx).node
+    else {
+        return Ok(evaluator::position(ctx, index, bindings));
+    };
+    // The pack is its binder, bound to the instance's runtime pack, or the
+    // list of types a substitution above bound it to.
+    let alternatives = match &pack.get(ctx).node {
+        PayloadNode::DeclRef(binder) => binder
+            .reference()
+            .ok()
+            .and_then(|binder| pack_elements(ctx, *bindings.types.get(&binder)?)),
+        PayloadNode::Constant(_) => known_types(ctx, *pack, None),
+        _ => None,
+    };
+    let (
+        Some(alternatives),
+        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)),
+    ) = (alternatives, &element.get(ctx).node)
+    else {
+        return Ok(None);
+    };
+    let wanted = close_type(ctx, *ty, bindings)?;
+    let alternatives = alternatives
+        .into_iter()
+        .map(|alternative| close_type(ctx, alternative, bindings))
+        .collect::<Result<Vec<_>, _>>()?;
+    let open = |ty: &TypeHandle| is_elaborated_parametric(ctx, *ty);
+    if open(&wanted) || alternatives.iter().any(open) {
+        return Ok(None);
+    }
+    alternatives
+        .iter()
+        .position(|alternative| ty_equal_modulo_origins(ctx, *alternative, wanted))
+        .map(Some)
+        .ok_or_else(|| MonoError {
+            kind: MonoErrorKind::Instantiation,
+            function: None,
+            construct: format!(
+                "constraint failed: Type does not exist in Variant. ('{}' is not one of {})",
+                source(ctx, wanted),
+                source(
+                    ctx,
+                    TypeHandle::from(VariantType::get(ctx, alternatives.clone()))
+                )
+            ),
+        })
+}
+
+/// The element type and length of an `Array` instance, a mono-named one
+/// included.
+fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
+    let (name, arguments) = ty.kind().as_non_simd_struct()?;
+    if nominal_template(name) != LangItem::Array.linked() {
+        return None;
+    }
+    match arguments.as_slice() {
+        [TyArg::Ty(element), length] if let Some(CtValue::Int(length)) = length.as_value() => {
+            Some((element, *length))
+        }
+        _ => None,
+    }
+}
+
+/// The failure of an initializer witness call of `witness` an instance
+/// left unfolded ([`Specializer::unconstructed`]).
+fn unconstructed_error(witness: &GetWitness) -> MonoError {
+    let verb = if witness.requirement.as_str()
+        == mojito_checked::declaration::TraitDeclaration::copy_initializer().dispatch
+    {
+        "copying through"
+    } else {
+        "constructing"
+    };
     MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,
-        construct: error.disp(ctx).to_string(),
+        construct: format!(
+            "{verb} `{}` through the `{}` initializer without a concrete binding",
+            witness.ty, witness.trait_name
+        ),
     }
 }
 

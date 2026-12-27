@@ -93,6 +93,25 @@ pub fn known_space(ctx: &Context, space: &PayloadAddressSpace) -> Option<u32> {
     }
 }
 
+/// Whether `argument` is a list, as the implicit list parameter of a pack
+/// binds one: the types of a pack still open among them.
+pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    match argument {
+        PayloadTyArg::Val(key) => {
+            let payload = key.get(ctx);
+            match payload.node.as_constant() {
+                Some(value) => matches!(value, PayloadValue::Tuple(_)),
+                None => {
+                    isa::<kgen::ParamListType>(ctx, payload.ty)
+                        || matches!(payload.node, PayloadNode::ListLiteral { .. })
+                }
+            }
+        }
+        PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
+        PayloadTyArg::Origin { .. } => false,
+    }
+}
+
 impl Display for Source<'_, TypeHandle> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let (ctx, ty) = (self.ctx, self.part);
@@ -767,24 +786,14 @@ fn write_struct(
 /// A struct's arguments as its source spells them: a pack's list in the place
 /// of its visible parameter's value, and the list's own slot dropped.
 fn displayed_arguments<'a>(ctx: &Context, arguments: &'a [PayloadTyArg]) -> Vec<&'a PayloadTyArg> {
-    let is_list = |argument: &PayloadTyArg| match argument {
-        PayloadTyArg::Val(key) => {
-            let payload = key.get(ctx);
-            match payload.node.as_constant() {
-                Some(value) => matches!(value, PayloadValue::Tuple(_)),
-                None => {
-                    isa::<kgen::ParamListType>(ctx, payload.ty)
-                        || matches!(payload.node, PayloadNode::ListLiteral { .. })
-                }
-            }
-        }
-        PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
-        PayloadTyArg::Origin { .. } => false,
-    };
     let pack = arguments
         .iter()
         .position(|argument| is_pack_value(ctx, argument));
-    let list = pack.and_then(|_| arguments.iter().position(is_list));
+    let list = pack.and_then(|_| {
+        arguments
+            .iter()
+            .position(|argument| is_list_argument(ctx, argument))
+    });
     arguments
         .iter()
         .enumerate()

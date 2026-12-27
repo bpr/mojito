@@ -505,6 +505,143 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         Ok(Uniqued::new(ctx, node))
     }
 
+    /// A type whose replacer answers nothing, rebuilt over its replaced parts.
+    pub fn type_parts(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        let ctx = self.ctx;
+        if is_dataless(ctx, ty) || isa::<IntegerType>(ctx, ty) || isa::<TraitType>(ctx, ty) {
+            return Ok(ty);
+        }
+        if let Some(held) = dyn_cast::<StructType>(ctx, ty) {
+            return self.struct_type(ty, &held);
+        }
+        if let Some(held) = dyn_cast::<ParamType>(ctx, ty) {
+            return self.param_type(ty, &held.0);
+        }
+        if let Some(held) = dyn_cast::<kgen::SimdType>(ctx, ty) {
+            let width = match &held.width {
+                SimdWidthSlot::Expr(key) => width_slot(ctx, self.param(*key)?)?,
+                known @ SimdWidthSlot::Known(_) => known.clone(),
+            };
+            let dtype = match &held.dtype {
+                SimdDtypeSlot::Expr(key) => dtype_slot(ctx, self.param(*key)?)?,
+                known => known.clone(),
+            };
+            return Ok(kgen::SimdType::get(ctx, width, dtype).into());
+        }
+        if let Some(held) = dyn_cast::<kgen::PointerType>(ctx, ty) {
+            let element = self.ty(held.element)?;
+            let space = self.address_space(&held.address_space)?;
+            return Ok(kgen::PointerType::get(ctx, element, space).into());
+        }
+        if let Some(held) = dyn_cast::<lit::RefType>(ctx, ty) {
+            let referent = self.ty(held.referent)?;
+            let origin = self.typed_origin(&held.origin)?;
+            let space = self.address_space(&held.address_space)?;
+            return Ok(lit::RefType::get(ctx, referent, origin, space).into());
+        }
+        if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, ty) {
+            let elements = self.elements(&held.elements)?;
+            let origin = self.typed_origin(&held.origin)?;
+            return Ok(lit::RefPackType::get(ctx, elements, origin).into());
+        }
+        if let Some(held) = dyn_cast::<ArrayType>(ctx, ty) {
+            let size = match &held.size {
+                ArraySizeSlot::Expr(key) => array_size(ctx, self.param(*key)?)?,
+                known @ ArraySizeSlot::Known(_) => known.clone(),
+            };
+            return Ok(ArrayType::get(ctx, size, self.ty(held.element)?).into());
+        }
+        if let Some(held) = dyn_cast::<kgen::StructType>(ctx, ty) {
+            return Ok(kgen::StructType::get(ctx, self.elements(&held.0)?).into());
+        }
+        if let Some(held) = dyn_cast::<kgen::VariantType>(ctx, ty) {
+            return Ok(kgen::VariantType::get(ctx, self.elements(&held.0)?).into());
+        }
+        if let Some(held) = dyn_cast::<RuntimePackType>(ctx, ty) {
+            return Ok(RuntimePackType::get(ctx, self.elements(&held.0)?).into());
+        }
+        if let Some(held) = dyn_cast::<VariadicPackType>(ctx, ty) {
+            // A collector over a pack bound to its element types is the tuple
+            // of the elements.
+            let element = self.ty(held.0)?;
+            return Ok(
+                match dyn_cast::<RuntimePackType>(ctx, element)
+                    .filter(|_| spreads_pack(ctx, held.0))
+                {
+                    Some(elements) => kgen::StructType::get(ctx, elements.0.clone()).into(),
+                    None => VariadicPackType::get(ctx, element).into(),
+                },
+            );
+        }
+        if let Some(held) = dyn_cast::<ComptimeListType>(ctx, ty) {
+            return Ok(ComptimeListType::get(ctx, self.ty(held.0)?).into());
+        }
+        if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {
+            return Ok(ParamListType::get(ctx, self.ty(held.0)?).into());
+        }
+        if let Some(held) = dyn_cast::<MetaType>(ctx, ty) {
+            return Ok(MetaType::get(ctx, self.ty(held.0)?).into());
+        }
+        if let Some(held) = dyn_cast::<OriginType>(ctx, ty) {
+            return match &held.0 {
+                OriginMutSlot::Known(_) => Ok(ty),
+                OriginMutSlot::Expr(key) => {
+                    let replaced = self.param(*key)?;
+                    let slot = truth(ctx, replaced)
+                        .map_or(OriginMutSlot::Expr(replaced), OriginMutSlot::Known);
+                    Ok(OriginType::get(ctx, slot).into())
+                }
+            };
+        }
+        if let Some(held) = dyn_cast::<FuncType>(ctx, ty) {
+            return self.func_type(&held);
+        }
+        if let Some(held) = dyn_cast::<GeneratorType>(ctx, ty) {
+            return self.generator_type(ty, &held);
+        }
+        if [
+            isa::<MetaTupleType>(ctx, ty),
+            isa::<MetaListType>(ctx, ty),
+            isa::<MetaSetType>(ctx, ty),
+            isa::<MetaDictType>(ctx, ty),
+        ]
+        .contains(&true)
+        {
+            return self.declared(ty);
+        }
+        Err(self.unlisted(ty))
+    }
+
+    /// The types `ty` stands for, when it spreads a pack or a list whose
+    /// elements the replacement made known.
+    pub fn spread(&mut self, ty: TypeHandle) -> Result<Option<Vec<TypeHandle>>, ParamError> {
+        let ctx = self.ctx;
+        if spreads_pack(ctx, ty) {
+            let replaced = self.ty(ty)?;
+            return Ok(dyn_cast::<RuntimePackType>(ctx, replaced).map(|pack| pack.0.clone()));
+        }
+        let list = match dyn_cast::<ParamType>(ctx, ty).as_deref() {
+            Some(ParamType(ParamTypeBody::Expr(key)))
+                if isa::<ParamListType>(ctx, key.get(ctx).ty) =>
+            {
+                *key
+            }
+            _ => return Ok(None),
+        };
+        let replaced = self.param(list)?;
+        if replaced == list {
+            return Ok(None);
+        }
+        Ok(
+            list::elements(ctx, replaced, self.replacer.evaluation_context())?.map(|elements| {
+                elements
+                    .into_iter()
+                    .map(|element| resolve(ctx, element))
+                    .collect()
+            }),
+        )
+    }
+
     /// A parameter whose replacer answers nothing, rebuilt over its replaced
     /// parts.
     pub(super) fn param_parts(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
@@ -711,113 +848,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             self.declared(ty)?
         };
         Ok(constant(ctx, ty, replaced))
-    }
-
-    /// A type whose replacer answers nothing, rebuilt over its replaced parts.
-    pub(crate) fn type_parts(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
-        let ctx = self.ctx;
-        if is_dataless(ctx, ty) || isa::<IntegerType>(ctx, ty) || isa::<TraitType>(ctx, ty) {
-            return Ok(ty);
-        }
-        if let Some(held) = dyn_cast::<StructType>(ctx, ty) {
-            return self.struct_type(ty, &held);
-        }
-        if let Some(held) = dyn_cast::<ParamType>(ctx, ty) {
-            return self.param_type(ty, &held.0);
-        }
-        if let Some(held) = dyn_cast::<kgen::SimdType>(ctx, ty) {
-            let width = match &held.width {
-                SimdWidthSlot::Expr(key) => width_slot(ctx, self.param(*key)?)?,
-                known @ SimdWidthSlot::Known(_) => known.clone(),
-            };
-            let dtype = match &held.dtype {
-                SimdDtypeSlot::Expr(key) => dtype_slot(ctx, self.param(*key)?)?,
-                known => known.clone(),
-            };
-            return Ok(kgen::SimdType::get(ctx, width, dtype).into());
-        }
-        if let Some(held) = dyn_cast::<kgen::PointerType>(ctx, ty) {
-            let element = self.ty(held.element)?;
-            let space = self.address_space(&held.address_space)?;
-            return Ok(kgen::PointerType::get(ctx, element, space).into());
-        }
-        if let Some(held) = dyn_cast::<lit::RefType>(ctx, ty) {
-            let referent = self.ty(held.referent)?;
-            let origin = self.typed_origin(&held.origin)?;
-            let space = self.address_space(&held.address_space)?;
-            return Ok(lit::RefType::get(ctx, referent, origin, space).into());
-        }
-        if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, ty) {
-            let elements = self.elements(&held.elements)?;
-            let origin = self.typed_origin(&held.origin)?;
-            return Ok(lit::RefPackType::get(ctx, elements, origin).into());
-        }
-        if let Some(held) = dyn_cast::<ArrayType>(ctx, ty) {
-            let size = match &held.size {
-                ArraySizeSlot::Expr(key) => array_size(ctx, self.param(*key)?)?,
-                known @ ArraySizeSlot::Known(_) => known.clone(),
-            };
-            return Ok(ArrayType::get(ctx, size, self.ty(held.element)?).into());
-        }
-        if let Some(held) = dyn_cast::<kgen::StructType>(ctx, ty) {
-            return Ok(kgen::StructType::get(ctx, self.elements(&held.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<kgen::VariantType>(ctx, ty) {
-            return Ok(kgen::VariantType::get(ctx, self.elements(&held.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<RuntimePackType>(ctx, ty) {
-            return Ok(RuntimePackType::get(ctx, self.elements(&held.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<VariadicPackType>(ctx, ty) {
-            // A collector over a pack bound to its element types is the tuple
-            // of the elements.
-            let element = self.ty(held.0)?;
-            return Ok(
-                match dyn_cast::<RuntimePackType>(ctx, element)
-                    .filter(|_| spreads_pack(ctx, held.0))
-                {
-                    Some(elements) => kgen::StructType::get(ctx, elements.0.clone()).into(),
-                    None => VariadicPackType::get(ctx, element).into(),
-                },
-            );
-        }
-        if let Some(held) = dyn_cast::<ComptimeListType>(ctx, ty) {
-            return Ok(ComptimeListType::get(ctx, self.ty(held.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {
-            return Ok(ParamListType::get(ctx, self.ty(held.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<MetaType>(ctx, ty) {
-            return Ok(MetaType::get(ctx, self.ty(held.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<OriginType>(ctx, ty) {
-            return match &held.0 {
-                OriginMutSlot::Known(_) => Ok(ty),
-                OriginMutSlot::Expr(key) => {
-                    let replaced = self.param(*key)?;
-                    let slot = truth(ctx, replaced)
-                        .map_or(OriginMutSlot::Expr(replaced), OriginMutSlot::Known);
-                    Ok(OriginType::get(ctx, slot).into())
-                }
-            };
-        }
-        if let Some(held) = dyn_cast::<FuncType>(ctx, ty) {
-            return self.func_type(&held);
-        }
-        if let Some(held) = dyn_cast::<GeneratorType>(ctx, ty) {
-            return self.generator_type(ty, &held);
-        }
-        if [
-            isa::<MetaTupleType>(ctx, ty),
-            isa::<MetaListType>(ctx, ty),
-            isa::<MetaSetType>(ctx, ty),
-            isa::<MetaDictType>(ctx, ty),
-        ]
-        .contains(&true)
-        {
-            return self.declared(ty);
-        }
-        Err(self.unlisted(ty))
     }
 
     /// The struct type `ty`, `held`, over its replaced arguments. The argument
@@ -1280,36 +1310,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             return Ok(elements);
         }
         self.each(types, Self::ty)
-    }
-
-    /// The types `ty` stands for, when it spreads a pack or a list whose
-    /// elements the replacement made known.
-    fn spread(&mut self, ty: TypeHandle) -> Result<Option<Vec<TypeHandle>>, ParamError> {
-        let ctx = self.ctx;
-        if spreads_pack(ctx, ty) {
-            let replaced = self.ty(ty)?;
-            return Ok(dyn_cast::<RuntimePackType>(ctx, replaced).map(|pack| pack.0.clone()));
-        }
-        let list = match dyn_cast::<ParamType>(ctx, ty).as_deref() {
-            Some(ParamType(ParamTypeBody::Expr(key)))
-                if isa::<ParamListType>(ctx, key.get(ctx).ty) =>
-            {
-                *key
-            }
-            _ => return Ok(None),
-        };
-        let replaced = self.param(list)?;
-        if replaced == list {
-            return Ok(None);
-        }
-        Ok(
-            list::elements(ctx, replaced, self.replacer.evaluation_context())?.map(|elements| {
-                elements
-                    .into_iter()
-                    .map(|element| resolve(ctx, element))
-                    .collect()
-            }),
-        )
     }
 
     fn values(&mut self, values: &[PayloadValue]) -> Result<Vec<PayloadValue>, ParamError> {

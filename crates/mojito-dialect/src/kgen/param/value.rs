@@ -808,15 +808,9 @@ pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     (!is_symbolic(ctx, value, true)).then_some(key)
 }
 
-/// The constant `value` of the type `ty`.
-pub(crate) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
-    let node = PayloadNode::Constant(value);
-    Uniqued::new(ctx, ParamPayload { ty, node })
-}
-
 /// The constant `value`, typed by [`type_of`]. One that names a parameter
 /// is refused, since a constant has none anywhere below it.
-pub(crate) fn constant_of(
+pub fn constant_of(
     ctx: &Context,
     value: PayloadValue,
 ) -> std::result::Result<ParamKey, ParamError> {
@@ -830,7 +824,7 @@ pub(crate) fn constant_of(
 /// Whether `value` names a parameter, as
 /// [`ct_value_is_symbolic`] asks it; of an elaborated value when `keyed`
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
-pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
+pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
     let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value, keyed));
     match value {
         PayloadValue::Pointer { memory, .. } => match memory {
@@ -868,6 +862,17 @@ pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> b
     }
 }
 
+/// `value` as a diagnostic spells it.
+pub fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
+    source(ctx, value).to_string()
+}
+
+/// The constant `value` of the type `ty`.
+pub(crate) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
+    let node = PayloadNode::Constant(value);
+    Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
 /// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
 /// vector's constants, a `!kgen.dtype` a dtype, and a builtin `ui8` its
 /// lane. Any other type leaves the value typed by itself.
@@ -882,11 +887,6 @@ pub(super) fn typed_constant(
         return Ok(constant(ctx, ty, value));
     }
     constant_of(ctx, value)
-}
-
-/// `value` as a diagnostic spells it.
-pub(crate) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
-    source(ctx, value).to_string()
 }
 
 /// Whether the type `ty` of a parameter is parametric, a type a compile-time

@@ -816,6 +816,15 @@ pub fn same_space(
     }
 }
 
+/// Whether a struct type in `ty`, itself or nested, has an argument its
+/// instance's generator erased ([`PayloadValue::RemovedArg`]).
+pub fn erases_an_argument(ctx: &Context, ty: TypeHandle) -> bool {
+    mentions(ctx, ty, &|held| {
+        dyn_cast::<crate::lit::types::StructType>(ctx, held)
+            .is_some_and(|applied| applied.args.iter().any(|held| is_removed(ctx, held)))
+    })
+}
+
 /// [`named_origins`], into `out`.
 fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>) {
     if let Some(reference) = pointer_or_lit_ref(ctx, ty) {
@@ -1366,15 +1375,6 @@ fn slot_fits<T: PartialEq>(known: Option<T>, actual: Option<T>) -> bool {
         (Some(known), Some(actual)) => known == actual,
         _ => true,
     }
-}
-
-/// Whether a struct type in `ty`, itself or nested, has an argument its
-/// instance's generator erased ([`PayloadValue::RemovedArg`]).
-fn erases_an_argument(ctx: &Context, ty: TypeHandle) -> bool {
-    mentions(ctx, ty, &|held| {
-        dyn_cast::<crate::lit::types::StructType>(ctx, held)
-            .is_some_and(|applied| applied.args.iter().any(|held| is_removed(ctx, held)))
-    })
 }
 
 /// Whether `concrete` erases (`_REMOVED_ARG`) no struct argument

@@ -15,10 +15,12 @@ use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION
 
 use super::boolean::image;
 use super::domain::{LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector};
-use super::operator::{arithmetic, get, machine_type, map_polynomial};
+use super::operator::{arithmetic, closed_value, get, machine_type, map_polynomial};
 use super::polynomial::{Polynomial, ZeroTerms};
-use super::value::{PayloadValue, constant_of, spelled_value, typed_constant};
+use super::value::{PayloadValue, PayloadValueField, constant_of, spelled_value, typed_constant};
 use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, order, spelled_param};
+use crate::lit::types::StructType;
+use crate::types::dyn_cast;
 
 /// The field `name` of the struct value `base`, of the declared type `ty`.
 ///
@@ -206,6 +208,35 @@ pub fn storage_owner(ctx: &Context, storage: ParamKey) -> Option<ParamKey> {
             _ => None,
         },
     }
+}
+
+/// The struct constant the construction `key` of a struct that takes no
+/// parameter is once every field is constant (`SIMDLength(1)`).
+///
+/// A field may be such a construction too (`AddressSpace(SIMDLength(3))`).
+/// `None` for any other parameter.
+pub fn frozen(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
+    let payload = key.get(ctx);
+    let PayloadNode::StructValue { fields, .. } = &payload.node else {
+        return None;
+    };
+    let held = dyn_cast::<StructType>(ctx, payload.ty).filter(|held| held.args.is_empty())?;
+    let fields = fields
+        .iter()
+        .map(|field| {
+            let value = closed_value(ctx, field.value)
+                .and_then(|closed| closed.get(ctx).node.as_constant().cloned())
+                .or_else(|| frozen(ctx, field.value))?;
+            Some(PayloadValueField {
+                name: field.name.clone(),
+                value,
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some(PayloadValue::Struct {
+        name: held.symbol.clone(),
+        fields,
+    })
 }
 
 /// The value of a lone `_mlir_value` field.

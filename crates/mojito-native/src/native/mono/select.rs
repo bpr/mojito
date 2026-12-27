@@ -16,7 +16,7 @@ impl Specializer<'_> {
         bindings: &Bindings,
     ) -> Result<String, MonoError> {
         let applied = self.applied(ctx, template, expression, bindings)?;
-        let value = symbolic::eval_reached_ct(ctx, &applied, bindings)?;
+        let value = eval_reached_ct(ctx, &applied, bindings)?;
         message_text(&value).ok_or_else(|| {
             self.error(
                 Some(template),

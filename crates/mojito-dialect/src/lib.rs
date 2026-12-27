@@ -55,8 +55,10 @@
 //! [`aggregate_parts`]), and what inlining, instantiating, and folding a call
 //! read ([`inline_cost`], [`splice`], [`instantiation`], [`parameter_rules`],
 //! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
-//! [`display`] is what a type or an attribute reads as in source, and
-//! [`mangling`] the symbols one names.
+//! [`display`] is what a type or an attribute reads as in source,
+//! [`mangling`] the symbols one names, and [`reflected_names`] the name
+//! `reflect` answers; [`conformance`] is what a type's shape decides of its
+//! traits.
 //! Those that classify a type ([`type_facts`], [`lifecycle_rules`],
 //! [`storage_parts`], [`aggregate_parts`], [`effects`], [`kgen::utils`]), read a
 //! struct's fields and deaths ([`struct_reads`], [`destructor_rules`],
@@ -78,6 +80,7 @@ pub mod call_bindings;
 pub mod call_contract;
 pub mod call_order;
 pub mod callable_contract;
+pub mod conformance;
 pub mod construction;
 pub mod consumes;
 pub mod destructor_rules;
@@ -115,6 +118,7 @@ pub mod pop;
 pub mod print;
 pub mod read_only_memory;
 pub mod reconcile_unrealized_casts;
+pub mod reflected_names;
 pub mod register_loan_lattice;
 pub mod scalar_truth;
 pub mod slots;

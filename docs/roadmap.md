@@ -1343,29 +1343,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3558 The elaborator substitutes an instance's parameters over `Ty`**
-
-  Slice W6.21 of `docs/pliron-backend-pivot-plan.md`.
-  - `mono/substitute.rs` (1,120 lines) becomes calls of the
-    `ParameterEvaluator`. `mono/symbolic.rs` and `mono/availability.rs` move with it.
-  - Give the evaluator a context (`kgen::parameter_evaluation_context`) that
-    reads an answer from the ops: `reflection_answer`, `type_member_answer`,
-    `member_body`, and `subject_conforms` answer from `Declarations` today.
-  - Give one node one answer: the elaborator leaves an application it has not
-    reached yet and answers it later, so a parameter that repeats it could take
-    both (found by R3718's replay).
-  - `reflection_answer` spells a reflected name from a `Ty`
-    (`symbol::{reflected_type_name, unqualified_instance_name}`). Give both a
-    form over handles, beside `mojito_dialect::mangling`.
-  - A solution is a handle already (`Bindings::{types, values}`). Its readers
-    here export it (`Bindings::{ty, value, runtime_elements}`), and what they
-    give back is imported again (`imported`, `imported_args`). Both go.
-  - `Specializer::close_facts` (`mono/seam.rs`) exports a call's facts to
-    substitute them, and `erase_valueless_call_arguments` reads them as `Ty`.
-  - Done when `substitute.rs` is deleted and the other two name no `TyKind`.
-  - Depends on R3557 (W6.20).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3559 An instance is keyed by its parameters as Rust values**
 
   Slice W6.22 of `docs/pliron-backend-pivot-plan.md`.
@@ -1374,6 +1351,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     `unroll.rs`, `method_call.rs`, `rebind.rs`, and `select.rs`.
   - Key an instance by its parameter attributes, as upstream's elaborator
     does, whose equality is a pointer's.
+  - `mono/bridge.rs` holds the adapters that import a declaration's or a key's
+    `Ty` or `ParamExpr` and export the answer, and goes with them.
   - `mono/seam.rs` holds a copy over a `Ty` of `call_contract::owned_register`,
     which R3548 moved to handles.
   - An instance's teardown types a field through `Declarations::field_types`,
@@ -11918,6 +11897,10 @@ Track: `divergences`.
     each.
   - Probe: `True and b` as `b` and `b and b` as `b` stay accepted, as at
     the pin; the second needs R2069.
+  - Probe: `comptime ok = dt if mine(dt) or boom(dt) else DType.int` runs both
+    functions, where the pin runs `boom` only if `mine(dt)` is false. A `boom`
+    that aborts for the `dt` then fails the instance (found while landing
+    R3558, 2026-12-27).
   - Found while landing R1955 (2026-11-09).
   - Depends on R2069.
   - Model: Opus, Not Planned.
@@ -13160,8 +13143,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   Once an owned collector is an owned `VariadicPack`, the code that made it
   a tuple of values is dead and should go.
-  - `native::mono::substitute_ty`'s `VariadicPack(*Ts)` to `Tuple` arm
-    (`substitute.rs`) goes once `call_defaults::collector_type` closes the
+  - `Replacing::type_parts`'s `VariadicPack(*Ts)` to tuple arm
+    (`kgen/parameter_replacer.rs`) goes once `call_defaults::collector_type` closes the
     pack binder itself and returns `bound_variadic_pack_type`.
     `TyKind::VariadicPack` stays, as a value pack constant's type.
   - `pack_deaths`'s `owned_pack` parameter and reverse-order branch
@@ -13445,8 +13428,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Elaborator sites that wait on the checker: `declared_operator_receiver`
     and `witness_operator_receiver` keep a pointer's `+`/comparisons as
     builtin operators, since the checker lowers pointer arithmetic over a
-    normalized index; `substitute_ty`'s pointer-provenance arm runs ahead
-    of its struct arm (`mono/substitute.rs`), since the struct arm rebinds a
+    normalized index; `closing`'s `pointer` runs ahead of its
+    struct arm (`mono/closing.rs`), since the struct arm rebinds a
     pointer's `mut` and the pipeline-off path then fails "MakeRef
     destination recovers permission"; `unify`'s
     `pattern.is_pointer() != actual.is_pointer()` (`mono/unify.rs`); and
@@ -14256,7 +14239,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2065 The elaborator keeps a `StringLiteral[v]` type under its
   template name, where any other struct application names its instance**
 
-  `substitute_ty` (`mono/substitute.rs`) closes a literal's text but keeps
+  `close_type` (`mono/closing.rs`) closes a literal's text but keeps
   the type `StringLiteral[text]`, so its per-text instance is never in the
   type, as `List$mono$TInt` is for a list. Upstream's type is the instance.
   - So `infer_call` (`mono/infer.rs`) asks for a string literal where it names
@@ -14268,7 +14251,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     "c"); print("" or "a")` prints `c` and an empty line
     (`assets/ok/and_or_left_operand_converts.mojo`,
     `assets/ok/string_literal_generic_instances.mojo`).
-  - Probe: letting the struct arm of `substitute_ty` rename the type
+  - Probe: letting the struct arm of `close_type` rename the type
     (`StringLiteral$mono$V$22boom$22`) breaks every reader that keys on the
     `StringLiteral` name (`TyKind::string_literal_value`, the VM's
     `literal_text_argument`): `abort("boom")` reports "nominal String value
@@ -14282,7 +14265,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R3316 `mono` declares one struct instance per name, though two
   types can share the name**
 
-  `substitute_ty` (`mono/substitute.rs`) names a struct instance by its
+  `close_type` (`mono/closing.rs`) names a struct instance by its
   type and value arguments alone, and keeps a `Pointer` application under
   the template's name, so two types reach one name and its declaration
   holds whichever `discover_struct_types` (`mono/specializer.rs`) met

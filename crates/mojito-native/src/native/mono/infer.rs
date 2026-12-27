@@ -412,11 +412,9 @@ impl Specializer<'_> {
                     let elements = types
                         .iter()
                         .map(|ty| {
-                            let spelled = (!is_elaborated_parametric(ctx, *ty))
-                                .then(|| bindings.exported(ctx, *ty))
-                                .flatten()?;
-                            let named = substitute_ty(ctx, &spelled, bindings).ok()?;
-                            import_type(ctx, &named).ok()
+                            (!is_elaborated_parametric(ctx, *ty))
+                                .then(|| close_type(ctx, *ty, bindings).ok())
+                                .flatten()
                         })
                         .collect::<Option<Vec<_>>>();
                     if let Some(elements) = elements {
@@ -436,8 +434,7 @@ impl Specializer<'_> {
         if ParamAttr(value).value(ctx).is_some() {
             return Some(value);
         }
-        let expr = self.enclosing.exported_value(ctx, value)?;
-        closed_argument(ctx, &expr, &self.enclosing).ok()
+        closed_argument(ctx, value, &self.enclosing).ok()
     }
 
     /// The constant list a value pack's solution `list` is: itself, or what
@@ -450,10 +447,7 @@ impl Specializer<'_> {
                 .then(|| elaborated_constant(ctx, value.clone()))
                 .flatten();
         }
-        let evaluated = |key: ParamKey| {
-            let expr = self.enclosing.exported_value(ctx, key)?;
-            eval_ct(ctx, &expr, &self.enclosing).ok()
-        };
+        let evaluated = |key: ParamKey| evaluator::evaluate(ctx, key, &self.enclosing).ok();
         let value = evaluated(list).or_else(|| {
             let closed = self.closed_value(ctx, list)?;
             elements(ctx, closed, None)
@@ -461,9 +455,9 @@ impl Specializer<'_> {
                 .into_iter()
                 .map(evaluated)
                 .collect::<Option<Vec<_>>>()
-                .map(CtValue::Tuple)
+                .map(PayloadValue::Tuple)
         })?;
-        value_binding(ctx, &value)
+        elaborated_constant(ctx, value)
     }
 
     /// A method of a struct the elaborator mints no instance of (`SIMD`,
@@ -504,15 +498,13 @@ impl Specializer<'_> {
         declaration: &FunctionDeclaration,
         bindings: &mut Bindings,
     ) -> Result<Option<usize>, MonoError> {
-        let pattern = peel_refs(pattern);
-        let Some((name, arguments)) = pattern.kind().as_non_simd_struct() else {
+        let pattern = peeled(ctx, imported(ctx, pattern)?);
+        let Some(applied) = declared_struct(ctx, pattern).filter(|held| !held.args.is_empty())
+        else {
             return Ok(None);
         };
-        if arguments.is_empty() {
-            return Ok(None);
-        }
-        let template = nominal_template(name);
-        let concrete = imported(ctx, &substitute_ty(ctx, pattern, bindings)?)?;
+        let template = nominal_template(&applied.symbol);
+        let concrete = close_type(ctx, pattern, bindings)?;
         bindings.self_instance = Some((template.to_string(), concrete));
         Ok(self.structs.get(template).map(|struct_decl| {
             owner_covered_prefix(&struct_decl.argument_view(), &declaration.argument_view())

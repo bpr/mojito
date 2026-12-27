@@ -1401,7 +1401,8 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
     ));
     let book = Ty::new(TyKind::Struct(SymbolRef::new("Book"), Vec::new()));
     let conforms = |ty: &Ty, trait_name: &str| {
-        specializer.type_conforms(&program.ctx, ty, trait_name, &mut HashSet::new())
+        let visiting = availability::Visiting::default();
+        specializer.type_conforms(&program.ctx, held(&program.ctx, ty), trait_name, &visiting)
     };
     // The package answered no clause ahead of use: `List` decides
     // `Iterable` from its declared conformances.

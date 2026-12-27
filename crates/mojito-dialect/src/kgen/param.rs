@@ -390,7 +390,7 @@ impl PayloadLifecycle {
         }
     }
 
-    pub(crate) const fn lifecycle(self) -> TrivialLifecycle {
+    pub const fn lifecycle(self) -> TrivialLifecycle {
         match self {
             Self::Movable => TrivialLifecycle::Movable,
             Self::Copyable => TrivialLifecycle::Copyable,

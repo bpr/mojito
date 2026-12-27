@@ -198,6 +198,7 @@ use std::rc::Rc;
 use mojito_checked::declarations::Declarations;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::consumes::{DestroyLowering, is_destroy_requirement};
+use mojito_dialect::display::source;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::header::body_size;
@@ -269,7 +270,7 @@ use mojito_dialect::pop::atomic::{
 use mojito_dialect::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, CallLlvmIntrinsicOp};
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
-use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask};
+use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask, known_lanes};
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::kgen_verifier::KgenVerifier;
 use mojito_dialect::transforms::lifecycle_calls::{
@@ -1754,9 +1755,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
 
     /// The type `handle` closes to under `bindings`
     /// ([`Specializer::close_type`]), a compile-time application it applies run
-    /// ([`Self::answered`]), or its refusal: a substitution that fails, an
-    /// application whose fragment reaches a refused instance, or a closed type
-    /// the dialects do not import.
+    /// ([`Self::answered`]), or its refusal: a substitution that fails, or an
+    /// application whose fragment reaches a refused instance.
     fn close_handle(
         &mut self,
         handle: TypeHandle,
@@ -1765,33 +1765,27 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         if let Some(closed) = self.types.get(&handle) {
             return Ok(closed.clone());
         }
-        let closed = match export_type(self.ctx, self.params, handle) {
-            Err(error) => Err((Construct::NotAGeneratorOp, error.disp(self.ctx).to_string())),
-            Ok(ty) => {
-                let template = self.template.clone();
-                // A substitution's failure is the type's refusal; only a
-                // fragment member's build failing ends the run.
-                let closed = self.answered(|ctx, specializer| {
-                    Ok(
-                        match specializer.close_type(ctx, &template, &ty, bindings) {
-                            Ok(Closed::Value(closed)) => Closed::Value(Ok(closed)),
-                            Ok(Closed::Blocked(blocker)) => Closed::Blocked(blocker),
-                            Err(error) => Closed::Value(Err(error)),
-                        },
-                    )
-                })?;
-                match closed {
-                    Ok(Err(error)) => Err((Construct::SubstitutedType, format!("`{ty}`: {error}"))),
-                    Err((construct, detail)) => Err((construct, format!("`{ty}`: {detail}"))),
-                    Ok(Ok(closed)) if closed == ty => Ok(handle),
-                    Ok(Ok(closed)) => import_type(self.ctx, &closed).map_err(|error| {
-                        (
-                            Construct::SubstitutedType,
-                            format!("`{ty}` is `{closed}`: {}", error.disp(self.ctx)),
-                        )
-                    }),
-                }
-            }
+        let template = self.template.clone();
+        // A substitution's failure is the type's refusal; only a fragment
+        // member's build failing ends the run.
+        let closed = self.answered(|ctx, specializer| {
+            Ok(
+                match specializer.close_type(ctx, &template, handle, bindings) {
+                    Ok(Closed::Value(closed)) => Closed::Value(Ok(closed)),
+                    Ok(Closed::Blocked(blocker)) => Closed::Blocked(blocker),
+                    Err(error) => Closed::Value(Err(error)),
+                },
+            )
+        })?;
+        let refused = |construct, detail: &dyn std::fmt::Display| {
+            (
+                construct,
+                format!("`{}`: {detail}", source(self.ctx, handle)),
+            )
+        };
+        let closed = match closed {
+            Ok(closed) => closed.map_err(|error| refused(Construct::SubstitutedType, &error)),
+            Err((construct, detail)) => Err(refused(construct, &detail)),
         };
         self.types.insert(handle, closed.clone());
         Ok(closed)
@@ -1834,7 +1828,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let ty = export_type(ctx, self.params, result_type).ok();
         let template = self.template.clone();
         let answer = self.answered_over(|specializer, held| {
-            specializer.close_constant(held, &template, (&value, ty.as_ref()), bindings)
+            specializer.close_constant(held, &template, (&value, result_type), bindings)
         })?;
         let k = match answer {
             Err((construct, detail)) => {
@@ -1958,34 +1952,26 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         let ctx = &*self.ctx;
-        let mask = shuffle
-            .mask(ctx)
-            .map(|mask| export_mask(ctx, self.params, &mask));
-        let expr = match mask {
-            Some(Ok(LaneMask::Known(_))) => return Ok(true),
-            Some(Ok(LaneMask::Attribute(expr))) => expr,
-            Some(Err(error)) => {
-                let detail = error.disp(ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(false);
-            }
-            None => {
-                self.refuse(
-                    Construct::NotAGeneratorOp,
-                    "a `pop.simd_shuffle` without its mask".to_string(),
-                );
-                return Ok(false);
-            }
+        let Some(mask) = shuffle.mask(ctx) else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "a `pop.simd_shuffle` without its mask".to_string(),
+            );
+            return Ok(false);
         };
+        if known_lanes(ctx, &mask).is_some() {
+            return Ok(true);
+        }
         let template = self.template.clone();
         let lanes = match self
-            .answered(|ctx, specializer| specializer.close_mask(ctx, &template, &expr, bindings))?
+            .answered(|ctx, specializer| specializer.close_mask(ctx, &template, mask.0, bindings))?
         {
             Ok(Some(lanes)) => lanes,
             Ok(None) => {
+                let held = source(self.ctx, mask.0).to_string();
                 self.refuse(
                     Construct::ParameterAttribute,
-                    format!("`pop.simd_shuffle`'s `mask` holds `{expr}`"),
+                    format!("`pop.simd_shuffle`'s `mask` holds `{held}`"),
                 );
                 return Ok(false);
             }
@@ -2354,7 +2340,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             if let Some(attribute) = attribute.downcast_ref::<ParamAttr>() {
                 match export_param(self.ctx, self.params, attribute) {
                     Ok(expr) if expr.is_closed() && !applies(&expr) => {}
-                    Ok(expr) => open.push((key.clone(), expr)),
+                    Ok(expr) => open.push((key.clone(), attribute.0, expr)),
                     Err(error) => {
                         unexported.push(format!("`{key}`: {}", error.disp(self.ctx)));
                     }
@@ -2371,16 +2357,16 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let property = self.process_property(op, bindings)?;
         let field_indexed = Operation::is_op::<StructGepOp>(op, self.ctx);
         let variant_indexed = VARIANT_INDEXED.contains(&name.as_str());
-        for (key, expr) in open {
+        for (key, parameter, expr) in open {
             if property.as_ref() == Some(&key) {
                 continue;
             }
             if (field_indexed || variant_indexed) && key == ATTR_KEY_INDEX {
                 let closed = self.answered(|ctx, specializer| {
                     if field_indexed {
-                        specializer.close_index(ctx, &template, &expr, bindings)
+                        specializer.close_index(ctx, &template, parameter, bindings)
                     } else {
-                        specializer.close_variant_index(ctx, &template, &expr, bindings)
+                        specializer.close_variant_index(ctx, &template, parameter, bindings)
                     }
                 })?;
                 match closed {

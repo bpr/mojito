@@ -549,6 +549,20 @@ pub fn import_mask(ctx: &Context, mask: &LaneMask) -> Result<ParamAttr> {
     }
 }
 
+/// The lanes of a known mask: a constant `!pop.array` of `index` lanes.
+pub fn known_lanes(ctx: &Context, attr: &ParamAttr) -> Option<Vec<usize>> {
+    match attr.value(ctx)? {
+        PayloadValue::PopArray { elements, .. } => elements
+            .iter()
+            .map(|lane| match lane {
+                PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
 /// The lane mask `attr` stands for, the inverse of [`import_mask`].
 pub fn export_mask(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<LaneMask> {
     if let Some(lanes) = known_lanes(ctx, attr) {
@@ -683,20 +697,6 @@ fn verify_lane(
         op_name(ctx, op.get_operation()),
         ty.disp(ctx)
     )
-}
-
-/// The lanes of a known mask: a constant `!pop.array` of `index` lanes.
-fn known_lanes(ctx: &Context, attr: &ParamAttr) -> Option<Vec<usize>> {
-    match attr.value(ctx)? {
-        PayloadValue::PopArray { elements, .. } => elements
-            .iter()
-            .map(|lane| match lane {
-                PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
-                _ => None,
-            })
-            .collect(),
-        _ => None,
-    }
 }
 
 /// A lane position is upstream's `IndexScalar`, `!kgen.scalar<index>`.

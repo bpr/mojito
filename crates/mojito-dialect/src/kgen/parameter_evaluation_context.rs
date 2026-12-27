@@ -12,8 +12,8 @@
 //! - [`CallEvaluation`] gives each operator a replacement left unfolded
 //!   (`4 // 2`) its value.
 //! - [`QueryEvaluationContext`] answers the queries only a phase that knows
-//!   the program's declarations can. The elaborator asks it from R3558 and the
-//!   checker from R3583.
+//!   the program's declarations can. The elaborator answers from the
+//!   ops, and the checker is to ask it from R3583.
 //!
 //! `mojito_types::param_expr::ParamContext::{answer_reflections,
 //! answer_conformances, answer_propositions, answer_type_conformances,

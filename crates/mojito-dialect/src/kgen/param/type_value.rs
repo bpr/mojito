@@ -9,14 +9,15 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
+use mojito_types::param_expr::ReflectError;
 use mojito_types::types::Ty;
 
-use super::domain::closed_type;
+use super::domain::{closed_type, spelled_type};
 use super::value::{PayloadValue, constant};
-use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect};
+use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect, PayloadTypeName};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::has_free_parameters;
-use crate::lit::types::TraitType;
+use crate::lit::types::{StructType, TraitType};
 use crate::types::dyn_cast;
 
 /// The type `ty` as a parameter of the type `kind`, `!kgen.type` or a trait:
@@ -65,6 +66,60 @@ pub fn reflect(ctx: &Context, subject: ParamKey, query: PayloadReflect) -> Param
     };
     let node = PayloadNode::Reflect { subject, query };
     Uniqued::new(ctx, ParamPayload { ty, node })
+}
+
+/// The answer to the reflection `query` of the closed type `subject`.
+///
+/// `fields` are a struct's, their types at the subject's arguments. Any other
+/// type has none and answers `is_struct()` alone, `True`, beside the type-name
+/// queries, which `type_name` spells for every type.
+pub fn reflection_value(
+    ctx: &Context,
+    subject: TypeHandle,
+    query: &PayloadReflect,
+    fields: Option<&[(String, TypeHandle)]>,
+    type_name: &dyn Fn(TypeHandle, &PayloadTypeName) -> String,
+) -> Result<PayloadValue, ReflectError> {
+    match query {
+        PayloadReflect::IsStruct => return Ok(PayloadValue::Bool(true)),
+        PayloadReflect::TypeName(form) => {
+            return Ok(PayloadValue::KgenString(type_name(subject, form)));
+        }
+        _ => {}
+    }
+    let fields = fields.ok_or_else(|| ReflectError::NotStruct {
+        subject: spelled_type(ctx, subject),
+        query: query.query().to_string(),
+    })?;
+    let position = |wanted: &str| {
+        fields
+            .iter()
+            .position(|(name, _)| name == wanted)
+            .ok_or_else(|| ReflectError::NoField {
+                owner: dyn_cast::<StructType>(ctx, subject)
+                    .map_or_else(|| spelled_type(ctx, subject), |held| held.symbol.clone()),
+                field: wanted.to_string(),
+            })
+    };
+    Ok(match query {
+        PayloadReflect::FieldNames => PayloadValue::Tuple(
+            fields
+                .iter()
+                .map(|(name, _)| PayloadValue::Str(name.clone()))
+                .collect(),
+        ),
+        PayloadReflect::FieldTypes => PayloadValue::Tuple(
+            fields
+                .iter()
+                .map(|(_, ty)| PayloadValue::Type(*ty))
+                .collect(),
+        ),
+        PayloadReflect::FieldIndex(name) => PayloadValue::Int(position(name)? as i64),
+        PayloadReflect::FieldNamed(name) => PayloadValue::Type(fields[position(name)?].1),
+        PayloadReflect::FieldCount | PayloadReflect::IsStruct | PayloadReflect::TypeName(_) => {
+            PayloadValue::Int(fields.len() as i64)
+        }
+    })
 }
 
 /// The compile-time member `name` of the type `subject`, applied to `args`

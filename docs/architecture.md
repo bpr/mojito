@@ -81,8 +81,12 @@ one through `display`. The walk that spells a key is `mojito-symbol`'s, one for
 the check's types and for the handles (`type_key::KeyForm`). The elaborator
 binds an instance's parameters to type handles and parameter attributes, and
 compares two types an instance holds as handles (`native::mono::Bindings`,
-R3557), as upstream's elaborator binds its attributes; it substitutes them
-over a `Ty` until R3558. The
+R3557), as upstream's elaborator binds its attributes. It substitutes them
+with the one `ParameterReplacer` and `ParameterEvaluator`
+(`native::mono::{closing, evaluator}`, R3558), whose context reads a
+reflection, a member, and a conformance from the declaration ops, as
+upstream's `IREvaluatorContext` does. A declaration and an instance key hold a
+`Ty` still, until R3559. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
@@ -2733,7 +2737,7 @@ origins alone (a reference, or a partial binding leaving them `_`) is a runtime
 value of the generator over them (`GenericFuncTy::binds_only_origins`), so a
 runtime parameter may declare one and each call through it binds them in the
 one solve. Elaboration erases those origins, as it erases every origin: an
-instance holds the generator's signature as a `Func` (`mono::substitute_ty`),
+instance holds the generator's signature as a `Func` (`mono::close_type`),
 and an indirect call through it keeps no compile-time metadata. Every parameter
 list the emitter lowers holds the whole list too: a function's and method's
 (`CheckedSignature::parameters`), a struct row, an initializer's struct prefix,
@@ -4247,7 +4251,7 @@ instance's arguments through `ParamDecl::instance_argument_view`
 skipping arguments by kind. An elaborated instance keeps each `mut=` slot, as
 upstream's `Q[True, o]` and `Q[False, o]` are distinct types: the elaborator
 keys it on every binder but the origins (`ParamDecl::instance_binders`,
-`StructDeclaration::instance_view`), `substitute_ty` closes the slot
+`StructDeclaration::instance_view`), `close_type` closes the slot
 (`StructCatalog::closed_mutability`) to the `Bool` its origin decides or a
 binder the instance binds (a member's receiver, or a declaration's own `mut=`
 binder beside an origin the instance erased), and erases one no binding
@@ -5897,7 +5901,7 @@ trait from its row, an operation trait never, and any other compiler-known
 trait always. A compiler-modeled type that is not a struct (a `SIMD`
 scalar, a tuple, a pack) conforms to a library-declared trait only as the
 upstream struct it stands in for lists it
-(`mojito_types::conformance::modeled_declares`): all of them `Sized`. It ranks and re-derives nothing. A member its instance disproves is skipped when struct
+(`mojito_dialect::conformance::modeled_declares`): all of them `Sized`. It ranks and re-derives nothing. A member its instance disproves is skipped when struct
 discovery reaches it and is an error when a call demands it. An instance that
 fails to materialize fails the compilation. The text schema carries the three
 fields from 1.9, and an older artifact reads as carrying none. Schema 1.10
@@ -5909,7 +5913,7 @@ A struct's unparameterized associated types ride the same way:
 `StructDeclaration.associated_types` holds each member's type over the struct's
 own binders (`ConformanceFacts::associated`, text schema 1.12). The elaborator
 substitutes a signature's `C.Element` from the member of the struct `C` is
-bound to (`declared_associated_type`, `mono/substitute.rs`), never from a
+bound to (`StructInstance::associated_type`, `mono/evaluator.rs`), never from a
 call's types. A parameterized member rides in
 `StructDeclaration.parameterized_associated_types`
 (`ConformanceFacts::parameterized_associated`, text schema 1.46): its template
@@ -9892,7 +9896,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   type whose argument names a removed parameter with that argument erased, as
   upstream's generator spells it `_REMOVED_ARG` (R976): `Bindings::removed`
   holds the template's removed binders, which stay bound for the forwards that
-  still evaluate them, and `substitute_ty`'s struct arm replaces each argument
+  still evaluate them, and `close_type`'s struct arm replaces each argument
   naming one by `CtValue::RemovedArg`, erasing whole a value argument or a type
   argument that names it outside a struct type, while a struct type argument
   erases its own (`List[Box[n]]` is `List[Box[_REMOVED_ARG]]`). So one instance

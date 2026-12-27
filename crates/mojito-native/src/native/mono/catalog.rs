@@ -6,6 +6,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::declarations::ImportedDeclarations;
+use mojito_dialect::kgen::module::KgenModule;
+use mojito_dialect::lit::origin::OriginKey;
+use mojito_dialect::lit::structs::StructDeclOp;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
@@ -92,11 +95,14 @@ impl<T: Declared> std::ops::Index<&str> for Catalog<'_, T> {
 pub(super) struct StructCatalog {
     own: HashMap<String, StructDeclaration>,
     imported: Option<ImportedDeclarations>,
+    /// The module holding each declaration's op, the package's behind it.
+    symbols: Option<Rc<KgenModule>>,
 }
 
 impl StructCatalog {
-    pub(super) fn new(declarations: &Declarations) -> Self {
+    pub(super) fn new(declarations: &Declarations, symbols: &Rc<KgenModule>) -> Self {
         Self {
+            symbols: Some(Rc::clone(symbols)),
             own: declarations
                 .structs
                 .iter()
@@ -150,6 +156,7 @@ impl StructCatalog {
                 })
                 .collect(),
             imported: None,
+            symbols: None,
         }
     }
 
@@ -159,6 +166,11 @@ impl StructCatalog {
         self.own
             .get(name)
             .or_else(|| self.imported.as_ref()?.structure(name))
+    }
+
+    /// The op declaring the struct `name`.
+    pub(super) fn op(&self, name: &str) -> Option<StructDeclOp> {
+        self.symbols.as_ref()?.lookup_struct(name)
     }
 
     /// Join to `index` each non-generic struct `ty` reaches, through its
@@ -189,49 +201,47 @@ impl StructCatalog {
     /// `mut=` argument closed: a known `Bool` stays, and any other slot is
     /// what `close` answers from the slot and the origin argument it
     /// governs (a member's `Self`, whose receiver bound the binder), or
-    /// erased ([`CtValue::RemovedArg`]) where it answers nothing, as
+    /// erased ([`PayloadValue::RemovedArg`]) where it answers nothing, as
     /// upstream's generator spells a parameter it does not bind. An
     /// elaborated instance is keyed on the closed slot and on no origin.
     /// `arguments` as they stand when they hold no such slot.
-    pub(super) fn closed_mutability<'a>(
+    pub(super) fn closed_mutability(
         &self,
+        ctx: &Context,
         name: &str,
-        arguments: &'a [TyArg],
-        close: impl Fn(&TyArg, Option<&mojito_types::origin::Origin>) -> Option<TyArg>,
-    ) -> std::borrow::Cow<'a, [TyArg]> {
-        let Some(declaration) = self.declaration(name).filter(|declaration| {
-            declaration.param_decls.len() == arguments.len()
-                && declaration
-                    .param_decls
-                    .iter()
-                    .any(|decl| decl.is_origin_mutability_binder(&declaration.param_decls))
-        }) else {
-            return std::borrow::Cow::Borrowed(arguments);
-        };
-        let decls = &declaration.param_decls;
+        arguments: &[PayloadTyArg],
+        close: impl Fn(&PayloadTyArg, Option<OriginKey>) -> Option<PayloadTyArg>,
+    ) -> Vec<PayloadTyArg> {
+        let decls = self
+            .declaration(name)
+            .map_or(&[][..], |declaration| &declaration.param_decls);
+        if decls.len() != arguments.len() {
+            return arguments.to_vec();
+        }
         let governed = |decl: &ParamDecl| match &arguments
             [ParamDecl::governing_origin_position(decls, decl.id())?]
         {
-            TyArg::Origin(origin, ..) => Some(origin),
+            PayloadTyArg::Origin { origin, .. } => Some(*origin),
             _ => None,
         };
-        std::borrow::Cow::Owned(
-            decls
-                .iter()
-                .zip(arguments)
-                .map(|(decl, argument)| match argument {
-                    TyArg::Val(_) if decl.is_origin_mutability_binder(decls) => {
-                        if argument.as_bool().is_some() || argument.is_removed() {
-                            argument.clone()
-                        } else {
-                            close(argument, governed(decl))
-                                .unwrap_or_else(|| TyArg::value(CtValue::RemovedArg))
-                        }
-                    }
-                    _ => argument.clone(),
-                })
-                .collect(),
-        )
+        let known = |key: &ParamKey| {
+            matches!(
+                ParamAttr(*key).value(ctx),
+                Some(PayloadValue::Bool(_) | PayloadValue::RemovedArg)
+            )
+        };
+        decls
+            .iter()
+            .zip(arguments)
+            .map(|(decl, argument)| match argument {
+                PayloadTyArg::Val(key)
+                    if !known(key) && decl.is_origin_mutability_binder(decls) =>
+                {
+                    close(argument, governed(decl)).unwrap_or_else(|| removed_argument(ctx))
+                }
+                _ => argument.clone(),
+            })
+            .collect()
     }
 
     /// Whether the struct `name` is a generic template, which substitution

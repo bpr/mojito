@@ -69,7 +69,9 @@ use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::func::{export_generator, import_generator};
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param, import_param};
+use crate::kgen::param::{
+    ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, export_param, import_param,
+};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{ConstraintKey, export_constraint, import_constraint};
@@ -250,27 +252,54 @@ impl StructDeclOp {
         let generator = self.generator(ctx)?;
         let mut evaluator = DeclaredParams::new(ctx, &generator).instance(ctx, arguments)?;
         evaluator.set_evaluation_context(context);
-        let alias = args
-            .is_empty()
-            .then(|| self.alias_type(ctx, name))
-            .flatten();
-        let template = if let Some(alias) = alias {
-            alias
-        } else {
-            let operation = self.get_operation().deref(ctx);
-            let member = operation
-                .attributes
-                .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)?
-                .parameterized_associated_types
-                .iter()
-                .find(|member| member.name == name)
-                .filter(|member| member.params.len() == args.len())?;
-            for (param, argument) in member.params.iter().zip(args) {
-                bind_member(ctx, param, argument, &mut evaluator)?;
-            }
-            member.template
-        };
+        let (params, template) = self.associated_member(ctx, name, args.len())?;
+        for (param, argument) in params.iter().zip(args) {
+            bind_member(ctx, param, argument, &mut evaluator)?;
+        }
         evaluator.rebound_type(ctx, template).ok()
+    }
+
+    /// The associated type `name` taking `arity` arguments, as the struct
+    /// declares it over its own parameters, beside the parameters of its own.
+    /// `None` when the struct declares none.
+    pub fn associated_member(
+        &self,
+        ctx: &Context,
+        name: &str,
+        arity: usize,
+    ) -> Option<(Vec<PayloadAssociatedParameter>, TypeHandle)> {
+        if arity == 0
+            && let Some(alias) = self.alias_type(ctx, name)
+        {
+            return Some((Vec::new(), alias));
+        }
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)?
+            .parameterized_associated_types
+            .iter()
+            .find(|member| member.name == name)
+            .filter(|member| member.params.len() == arity)
+            .map(|member| (member.params.clone(), member.template))
+    }
+
+    /// The value of the compile-time member `name`, one taking no arguments,
+    /// as the struct declares it over its own parameters.
+    pub fn associated_value(&self, ctx: &Context, name: &str) -> Option<ParamKey> {
+        self.aliases(ctx)
+            .into_iter()
+            .find_map(|alias| {
+                let named = alias.param_decl(ctx)?.binder.name == name;
+                named.then(|| alias.param_value(ctx)).flatten()
+            })
+            .map(|value| value.0)
+    }
+
+    /// The compile-time value member `name` with parameters of its own.
+    pub fn parameterized_value(&self, ctx: &Context, name: &str) -> Option<PayloadAssociatedValue> {
+        let (_, values) = self.parameterized_members(ctx);
+        values.into_iter().find(|member| member.name == name)
     }
 
     /// Each field's name and type, in declaration order.

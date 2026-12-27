@@ -85,7 +85,7 @@ impl Specializer<'_> {
             return Ok(());
         }
         let closed = ParamContext::detached()
-            .replace(value, &symbolic::ct_bindings(held.0, bindings))
+            .replace(value, &ct_bindings(held.0, bindings))
             .unwrap_or_else(|_| value.clone());
         let imported = |ty: &Ty| import_type(held.0, ty).ok();
         let mut mismatch = None;

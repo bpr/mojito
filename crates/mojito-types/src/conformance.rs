@@ -2,8 +2,10 @@
 //!
 //! A struct answers by its declaration and a type parameter by its bounds;
 //! both belong to whoever holds those. What is left — the scalars, SIMD
-//! values, tuples, callables — conforms by its shape alone, so the checker
-//! and the elaborator ask the same predicate here.
+//! values, tuples, callables — conforms by its shape alone.
+//!
+//! `mojito_dialect::conformance` is the elaborator's copy over a type handle,
+//! and a change to one goes in both.
 
 use std::borrow::Cow;
 
@@ -219,18 +221,6 @@ pub fn leaf_conformance(
     })
 }
 
-/// [`leaf_conformance`] where only a proof counts.
-pub fn leaf_conforms(
-    ty: &Ty,
-    trait_name: &str,
-    element: &mut dyn FnMut(&Ty, &str) -> bool,
-) -> Option<bool> {
-    leaf_conformance(ty, trait_name, &mut |item, trait_name| {
-        element(item, trait_name).into()
-    })
-    .map(Conformance::is_proven)
-}
-
 /// How the compiler-modeled type `ty` conforms to the library trait
 /// `trait_name`, as the upstream struct it stands in for declares.
 ///
@@ -331,18 +321,6 @@ pub fn modeled_conformance(
     declares.into()
 }
 
-/// [`modeled_conformance`] where only a proof counts.
-pub fn modeled_declares(
-    ty: &Ty,
-    trait_name: &str,
-    element: &mut dyn FnMut(&Ty, &str) -> bool,
-) -> bool {
-    modeled_conformance(ty, trait_name, &mut |item, trait_name| {
-        element(item, trait_name).into()
-    })
-    .is_proven()
-}
-
 /// Whether `ty` is a non-numeric scalar value type — what `==`/`!=` compare once
 /// the numeric cases are out of the way.
 pub fn is_scalar(ty: &Ty) -> bool {
@@ -436,7 +414,10 @@ mod tests {
             LangItem::TrivialRegisterPassable,
             LangItem::RegisterPassable,
         ] {
-            assert!(modeled_declares(&list, item.linked(), &mut |_, _| false));
+            assert!(
+                modeled_conformance(&list, item.linked(), &mut |_, _| Conformance::Refuted)
+                    .is_proven()
+            );
         }
     }
 
@@ -447,13 +428,13 @@ mod tests {
     fn a_literal_struct_is_trivially_register_passable_by_its_items() {
         let trp = LangItem::TrivialRegisterPassable.linked();
         let items = &mut |item: &Ty, trait_name: &str| {
-            modeled_declares(item, trait_name, &mut |_, _| false)
+            modeled_conformance(item, trait_name, &mut |_, _| Conformance::Refuted)
         };
         let registers: Ty =
             TyKind::Tuple(vec![TyKind::Index.into(), TyKind::KgenString.into()]).into();
-        assert!(modeled_declares(&registers, trp, items));
+        assert!(modeled_conformance(&registers, trp, items).is_proven());
         let with_type: Ty =
             TyKind::Tuple(vec![TyKind::Index.into(), TyKind::TypeType.into()]).into();
-        assert!(!modeled_declares(&with_type, trp, items));
+        assert!(!modeled_conformance(&with_type, trp, items).is_proven());
     }
 }

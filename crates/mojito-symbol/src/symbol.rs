@@ -1588,6 +1588,9 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
 /// SIMD[DType.int, 1]`), a `Bool` or `DType` bare, an origin `{}`. A
 /// base name is the base type's declared name alone (`List` for
 /// `List[Int]`), and an unqualified name is [`unqualified_instance_name`].
+///
+/// `mojito_dialect::reflected_names` is the elaborator's copy of both over a
+/// type handle, and a change to one goes in both.
 pub fn reflected_type_name(
     ty: &Ty,
     form: mojito_types::param_expr::TypeNameForm,

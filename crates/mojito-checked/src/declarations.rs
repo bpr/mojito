@@ -64,7 +64,7 @@ pub struct Declarations {
     /// imported package's resolve through [`Self::trait_declaration`]. A
     /// compiler-known type conforms to a trait [`Self::declares_trait`]
     /// names to none, and to any other by its shape
-    /// (`mojito_types::conformance::leaf_conforms`).
+    /// (`mojito_types::conformance::leaf_conformance`).
     pub traits: Vec<TraitDeclaration>,
     /// The imported package's declarations, attached by
     /// [`link_declarations`].

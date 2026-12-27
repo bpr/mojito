@@ -4,11 +4,13 @@
 //! function values named at their instances, struct discovery, and the
 //! lifecycle members and by-parts expansions an instance demands.
 
+use super::availability::Visiting;
 use super::seam::LifecycleDemand;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::param::domain::is_numeric_literal;
+use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal};
 use mojito_dialect::lit::type_decl_info::is_string_literal;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::pop::memory::holds_reference;
@@ -55,7 +57,7 @@ impl<'a> Specializer<'a> {
                 source.structs.iter().map(|d| (d.name.as_str(), d)),
                 source.imported.as_ref(),
             ),
-            struct_catalog: Rc::new(StructCatalog::new(source)),
+            struct_catalog: Rc::new(StructCatalog::new(source, generators.symbols())),
             queue: VecDeque::new(),
             instances: Vec::new(),
             instance_index: HashMap::new(),
@@ -885,8 +887,8 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         target: &str,
         decls: &[ParamDecl],
-        instantiated_args: &mut [TyArg],
-        receiver: Option<&mut Ty>,
+        instantiated_args: &mut [PayloadTyArg],
+        receiver: Option<&mut TypeHandle>,
         bindings: &Bindings,
     ) {
         let removed = self.removed_params(target, true);
@@ -899,20 +901,16 @@ impl<'a> Specializer<'a> {
         };
         // An origin's `mut=` argument reading a parameter this instance
         // erased erases too, as the slot of a struct type it holds does
-        // ([`super::substitute::substitute_ty`]): no origin decided it.
-        let reads_erased = |argument: &TyArg| {
-            argument.as_residual().is_some_and(|read| {
-                read.free_parameters()
-                    .iter()
-                    .any(|parameter| bindings.removed.contains(parameter))
-            })
+        // ([`super::closing`]): no origin decided it.
+        let reads_erased = |argument: &PayloadTyArg| {
+            matches!(argument, PayloadTyArg::Val(_)) && names_removed(ctx, argument, bindings)
         };
-        let erase = |decls: &[ParamDecl], arguments: &mut [TyArg]| {
+        let erase = |decls: &[ParamDecl], arguments: &mut [PayloadTyArg]| {
             for (decl, argument) in decls.iter().zip(arguments) {
                 let erasable = removed.contains(decl.id())
                     || (decl.is_origin_mutability_binder(decls) && reads_erased(argument));
-                if erasable && substitute_arg(ctx, argument, &probe).is_err() {
-                    *argument = TyArg::value(CtValue::RemovedArg);
+                if erasable && close_argument(ctx, argument, &probe).is_err() {
+                    *argument = removed_argument(ctx);
                 }
             }
         };
@@ -920,11 +918,11 @@ impl<'a> Specializer<'a> {
             erase(decls, instantiated_args);
         }
         if let Some(receiver) = receiver
-            && let Some((name, arguments)) = receiver.kind().as_non_simd_struct()
-            && let Some(owner) = self.structs.get(name.as_str())
-            && substitute_ty(ctx, receiver, &probe).is_err()
+            && let Some(applied) = declared_struct(ctx, *receiver)
+            && let Some(owner) = self.structs.get(applied.symbol.as_str())
+            && close_type(ctx, *receiver, &probe).is_err()
         {
-            let mut arguments = arguments.clone();
+            let mut arguments = applied.args.clone();
             let view = owner.argument_view();
             erase(
                 if arguments.len() == owner.param_decls.len() {
@@ -934,7 +932,7 @@ impl<'a> Specializer<'a> {
                 },
                 &mut arguments,
             );
-            *receiver = TyKind::Struct(name.clone(), arguments).into();
+            *receiver = StructType::get(ctx, applied.symbol.clone(), arguments).into();
         }
     }
 
@@ -950,7 +948,16 @@ impl<'a> Specializer<'a> {
         let pending = std::mem::take(&mut *self.applications.pending.borrow_mut());
         let mut answered = false;
         for (function, args) in pending {
-            let value = self.demand_application(ctx, template, &function, &args, bindings)?;
+            let demanded = args
+                .iter()
+                .map(|arg| bindings.exported_value(ctx, *arg))
+                .collect::<Option<Vec<_>>>();
+            let Some(demanded) = demanded else {
+                continue;
+            };
+            let value = self.demand_application(ctx, template, &function, &demanded, bindings)?;
+            let value =
+                import_value(ctx, &value).map_err(|error| unimported(ctx, &value, &error))?;
             self.applications
                 .answered
                 .borrow_mut()
@@ -1036,11 +1043,12 @@ impl<'a> Specializer<'a> {
             trait_name,
         } = expr.kind()
         {
-            let Ok(CtValue::Type(ty)) = eval_ct(ctx, subject, bindings) else {
+            let subject = imported_param(ctx, subject)?;
+            let Ok(PayloadValue::Type(ty)) = evaluator::evaluate(ctx, subject, bindings) else {
                 return Ok(None);
             };
             return Ok(self
-                .type_conforms(ctx, &ty, trait_name, &mut HashSet::new())
+                .type_conforms(ctx, ty, trait_name, &Visiting::default())
                 .map(CtValue::Bool));
         }
         let ParamKind::Apply { function, args } = expr.kind() else {
@@ -1953,13 +1961,12 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         let cond = self.resolve_applications(ctx, template, leaf, bindings)?;
-        self.constraint_holds(ctx, &cond, bindings, &mut HashSet::new())
-            .ok_or_else(|| {
-                self.error(
-                    Some(template),
-                    format!("comptime if condition `{cond:?}` the instance does not decide"),
-                )
-            })
+        self.declared_holds(ctx, &cond, bindings).ok_or_else(|| {
+            self.error(
+                Some(template),
+                format!("comptime if condition `{cond:?}` the instance does not decide"),
+            )
+        })
     }
 
     /// Close the property `constant` of an op in `template`'s instance, as
@@ -1975,7 +1982,7 @@ impl<'a> Specializer<'a> {
     ) -> Result<(), MonoError> {
         if let Const::Param(value) = constant {
             let value = self.applied(ctx, template, value, bindings)?;
-            match symbolic::eval_reached_ct(ctx, &value, bindings) {
+            match eval_reached_ct(ctx, &value, bindings) {
                 Ok(closed) => *constant = Const::Value(closed),
                 Err(error) if error.kind == MonoErrorKind::Instantiation => return Err(error),
                 Err(_) => {}
@@ -2071,7 +2078,7 @@ impl<'a> Specializer<'a> {
         // alias `conforms_to(T, Copyable)`) is its body there.
         let applied = match value.kind() {
             ParamKind::BindParams { .. } => mojito_types::param_expr::ParamContext::detached()
-                .replace(value, &symbolic::ct_bindings(ctx, bindings))
+                .replace(value, &ct_bindings(ctx, bindings))
                 .ok(),
             _ => None,
         };
@@ -2087,9 +2094,8 @@ impl<'a> Specializer<'a> {
                         subject,
                         trait_name,
                     } => self.subject_conforms(ctx, subject, trait_name, bindings),
-                    _ => proposition_constraint(node).and_then(|proposition| {
-                        self.constraint_holds(ctx, &proposition, bindings, &mut HashSet::new())
-                    }),
+                    _ => proposition_constraint(node)
+                        .and_then(|proposition| self.declared_holds(ctx, &proposition, bindings)),
                 },
             )
             .ok();
@@ -2104,9 +2110,9 @@ impl<'a> Specializer<'a> {
             .unwrap_or(value);
         match proposition {
             Some(proposition) => Ok(self
-                .constraint_holds(ctx, &proposition, bindings, &mut HashSet::new())
+                .declared_holds(ctx, &proposition, bindings)
                 .map(Const::Bool)),
-            None => match symbolic::eval_reached_ct(ctx, value, bindings) {
+            None => match eval_reached_ct(ctx, value, bindings) {
                 // A value pack spread whole into a bracket (`f[*vs]()`) is
                 // its bound list, which the callee's instance keys.
                 Ok(list @ CtValue::Tuple(_))
@@ -2145,12 +2151,15 @@ impl<'a> Specializer<'a> {
         trait_name: &str,
         bindings: &Bindings,
     ) -> Option<bool> {
-        let ty = match (subject.kind(), eval_ct(ctx, subject, bindings)) {
-            (_, Ok(CtValue::Type(ty))) => ty,
-            (ParamKind::TypeShape(ty), _) => substitute_ty(ctx, ty, bindings).ok()?,
-            _ => return None,
+        let subject = imported_param(ctx, subject).ok()?;
+        let ty = match evaluator::evaluate(ctx, subject, bindings) {
+            Ok(PayloadValue::Type(ty)) => ty,
+            _ => match &subject.get(ctx).node {
+                PayloadNode::TypeShape(ty) => close_type(ctx, *ty, bindings).ok()?,
+                _ => return None,
+            },
         };
-        self.type_conforms(ctx, &ty, trait_name, &mut HashSet::new())
+        self.type_conforms(ctx, ty, trait_name, &Visiting::default())
     }
 
     /// A parameter defaulting to a recorded constructor over a generic struct
@@ -2185,7 +2194,7 @@ impl<'a> Specializer<'a> {
             let Some((struct_name, arguments)) = param_ty.kind().as_non_simd_struct() else {
                 continue;
             };
-            if is_symbolic(param_ty) {
+            if is_symbolic(ctx, param_ty) {
                 continue;
             }
             // A non-generic constructor needs no instance, but this default may
@@ -2868,7 +2877,7 @@ impl<'a> Specializer<'a> {
         // struct's parameters is named off the template. An `__init__`
         // being run constructs the struct, which is declared for it, and
         // a method taking `self` reads a value of it, which is laid out.
-        if template.fields.iter().any(|(_, ty)| is_symbolic(ty))
+        if template.fields.iter().any(|(_, ty)| is_symbolic(ctx, ty))
             && self.demand_stack.iter().any(|demanded| {
                 !mojito_symbol::symbol::is_initializer_symbol(demanded)
                     && !self.takes_receiver(demanded)
@@ -2893,7 +2902,7 @@ impl<'a> Specializer<'a> {
                 .map(|(field, ty)| Ok((field.clone(), substitute_field(ctx, ty, &bindings)?)))
                 .collect::<Result<Vec<_>, MonoError>>();
             if !self.answer_pending(ctx, owner, &bindings)? {
-                break self.erased_layout(owner, template, &bindings, fields);
+                break self.erased_layout(ctx, owner, template, &bindings, fields);
             }
         };
         // An erased instance no value holds needs no layout, as upstream
@@ -2987,7 +2996,7 @@ impl<'a> Specializer<'a> {
             .map(|(field, field_ty)| {
                 let substituted = substitute_field(ctx, field_ty, &bindings)
                     .ok()
-                    .filter(|substituted| !is_symbolic(substituted))
+                    .filter(|substituted| !is_symbolic(ctx, substituted))
                     .unwrap_or_else(|| mojito_types::types::kgen_simd_ty(dtype, width));
                 (field.clone(), substituted)
             })
@@ -3074,6 +3083,7 @@ impl<'a> Specializer<'a> {
     /// instance taking it removed a parameter its layout needs.
     fn erased_layout(
         &self,
+        ctx: &Context,
         owner: &str,
         template: &StructDeclaration,
         bindings: &Bindings,
@@ -3084,7 +3094,7 @@ impl<'a> Specializer<'a> {
         }
         if fields
             .as_ref()
-            .is_ok_and(|fields| !fields.iter().any(|(_, ty)| is_symbolic(ty)))
+            .is_ok_and(|fields| !fields.iter().any(|(_, ty)| is_symbolic(ctx, ty)))
         {
             return fields;
         }
@@ -3626,4 +3636,36 @@ fn instance_struct(ctx: &Context, ty: TypeHandle) -> Option<String> {
     dyn_cast::<StructType>(ctx, ty)
         .map(|applied| applied.symbol.clone())
         .filter(|name| *name != LangItem::Simd.linked())
+}
+
+/// Add each type directly within `ty` to `output`: a struct's type arguments,
+/// an aggregate's elements, or a pointee.
+fn collect_nested_types(ty: &Ty, output: &mut Vec<Ty>) {
+    match ty.kind() {
+        struct_ty if let Some((_, args)) = struct_ty.as_non_simd_struct() => {
+            output.extend(args.iter().filter_map(|a| {
+                if let TyArg::Ty(t) = a {
+                    Some(t.clone())
+                } else {
+                    None
+                }
+            }));
+        }
+        TyKind::Tuple(v)
+        | TyKind::RuntimePack(v)
+        | TyKind::Variant(v)
+        | TyKind::Overload(v)
+        | TyKind::LitRefPack { elements: v, .. } => {
+            output.extend(v.iter().cloned());
+        }
+        TyKind::ComptimeList(v)
+        | TyKind::ParamList(v)
+        | TyKind::VariadicPack(v)
+        | TyKind::PopArray { element: v, .. }
+        | TyKind::KgenPointer { element: v, .. }
+        | TyKind::Ref(mojito_types::origin::RefTy { referent: v, .. }) => {
+            output.push((*v).clone());
+        }
+        _ => {}
+    }
 }

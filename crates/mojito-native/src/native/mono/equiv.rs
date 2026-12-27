@@ -6,12 +6,14 @@
 use super::*;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::order::{self, same_type};
+use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::pog::PogDefault;
 use mojito_dialect::kgen::types::{
     FuncType, ParamListType, PointerType, StructType as TupleType, VariantType,
 };
 use mojito_dialect::kgen::utils::signature_types;
-use mojito_dialect::lit::types::{RefPackType, RefType};
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
 use mojito_dialect::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pliron::r#type::Type;
 use mojito_dialect::pop::memory::pointer_layout;
@@ -93,6 +95,41 @@ pub(super) fn ty_equal_modulo_origins(ctx: &Context, a: TypeHandle, b: TypeHandl
         return paired(&a, &b, same);
     }
     applications_agree(ctx, a, b, same).unwrap_or_else(|| same_type(ctx, a, b))
+}
+
+/// Whether two types are one but for their origins, a struct's instance being
+/// the struct it instantiates applied to the instance's arguments.
+pub(super) fn same_template_modulo_origins(ctx: &Context, a: TypeHandle, b: TypeHandle) -> bool {
+    let spelled = |ty| Replacing::new(ctx, &TemplateSpelling).ty(ty).ok();
+    spelled(a)
+        .zip(spelled(b))
+        .is_some_and(|(a, b)| ty_equal_modulo_origins(ctx, a, b))
+}
+
+/// The replacer that spells a struct's instance by its template.
+struct TemplateSpelling;
+
+impl ParameterReplacer for TemplateSpelling {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let Some(applied) = dyn_cast::<StructType>(ctx, ty) else {
+            return Ok(None);
+        };
+        let template = nominal_template(&applied.symbol);
+        if template == applied.symbol {
+            return Ok(None);
+        }
+        let args = applied
+            .args
+            .iter()
+            .map(|argument| walk.ty_arg(argument))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(application(ctx, template, args)))
+    }
 }
 
 /// Both types as a `T`, when each is one.
