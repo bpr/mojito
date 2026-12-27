@@ -26,7 +26,6 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
-use mojito_types::types::Ty;
 
 use crate::attr_type_walker::{AttrPart, attribute_parts};
 use crate::export::export_function_declaration;
@@ -141,7 +140,7 @@ pub struct SymbolUses<'s, 'c> {
     /// among them.
     pub named: Vec<&'s str>,
     /// The type of each value copied with no call naming its constructor.
-    pub copied: Vec<Ty>,
+    pub copied: Vec<TypeHandle>,
     /// The types values have, each searched once.
     value_types: HSet<TypeHandle>,
     /// The types and expressions attributes hold, each searched once.
@@ -286,10 +285,10 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             self.referenced.extend(self.table.lookup(&gap.resolved));
         } else if Operation::is_op::<ValueCopyOp>(op, ctx) {
             let copy = op.deref(ctx).get_result(0).get_type(ctx);
-            self.copied.push(export_type(ctx, &self.params, copy)?);
+            self.copied.push(copy);
         } else if Operation::is_op::<VariantCreateOp>(op, ctx) {
             let payload = op.deref(ctx).get_operand(0).get_type(ctx);
-            self.copied.push(export_type(ctx, &self.params, payload)?);
+            self.copied.push(payload);
         }
         Ok(())
     }

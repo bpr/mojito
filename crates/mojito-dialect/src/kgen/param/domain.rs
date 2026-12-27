@@ -5,6 +5,8 @@
 //! parameter names ([`named_type`]) is the first operand of an operator
 //! whose result the operands do not type.
 
+use std::cell::{Cell, Ref};
+
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
 use pliron::printable::Printable;
@@ -22,6 +24,7 @@ use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdType, SimdWidthSlot, StringType, TypeType,
 };
+use crate::kgen::utils::mentions;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{
     IndexType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
@@ -192,6 +195,12 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
     Some(SimdType { width, dtype })
 }
 
+/// The struct application `ty` is, any but a `SIMD`'s, whose copies and lanes
+/// are the compiler's own rules.
+pub fn declared_struct(ctx: &Context, ty: TypeHandle) -> Option<Ref<'_, StructType>> {
+    dyn_cast::<StructType>(ctx, ty).filter(|_| vector(ctx, ty).is_none())
+}
+
 /// The dtype and lane count of a vector whose slots are both known.
 pub fn known(ctx: &Context, vector: &SimdType) -> Option<(Dtype, i64)> {
     known_dtype(ctx, vector).zip(known_width(ctx, vector))
@@ -217,12 +226,16 @@ pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
 /// The dtype of a vector or storage in `ty`, itself or nested, that no lane
 /// exists for ([`Dtype::has_lane`]).
 pub fn laneless_dtype(ctx: &Context, ty: TypeHandle) -> Option<Dtype> {
-    match storage(ctx, ty) {
-        Some(storage) => known_dtype(ctx, &storage).filter(|dtype| !dtype.has_lane()),
-        None => export_type(ctx, &ExportContext::default(), ty)
-            .ok()
-            .and_then(|ty| mojito_types::types::laneless_simd_dtype(&ty)),
-    }
+    let found = Cell::new(None);
+    mentions(ctx, ty, &|held| {
+        let laneless = storage(ctx, held)
+            .or_else(|| vector(ctx, held))
+            .and_then(|storage| known_dtype(ctx, &storage))
+            .filter(|dtype| !dtype.has_lane());
+        found.set(found.get().or(laneless));
+        laneless.is_some()
+    });
+    found.get()
 }
 
 /// Whether a value of the type `ty` is a type: `ty` is `!kgen.type`, a
@@ -299,17 +312,6 @@ pub fn is_function(ctx: &Context, ty: TypeHandle) -> bool {
 /// Whether `ty` is the `SIMDLength` struct.
 pub fn is_simd_length(ctx: &Context, ty: TypeHandle) -> bool {
     is_struct(ctx, ty, LangItem::SimdLength)
-}
-
-/// Whether `ty` names a parameter that nothing inside it binds, as
-/// [`mojito_types::types::has_free_parameters`] asks it.
-///
-/// A generic function type binds its own. One whose signature holds a
-/// `!kgen.param` expression is open even over its own, where
-/// [`is_parametric`](crate::kgen::memory::is_parametric) is false.
-pub fn has_free_parameters(ctx: &Context, ty: TypeHandle) -> bool {
-    export_type(ctx, &ExportContext::default(), ty)
-        .is_ok_and(|ty| mojito_types::types::has_free_parameters(&ty))
 }
 
 /// Whether a type binder types a value of the type `ty`, at any depth: a bare

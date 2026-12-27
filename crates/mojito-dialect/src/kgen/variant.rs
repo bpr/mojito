@@ -35,10 +35,11 @@ use pliron::verify_err;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::kgen::call::FuncSymbolAttr;
-use crate::kgen::memory::{GepIndex, gep_index, is_parametric, set_gep_index};
+use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::types::VariantType;
+use crate::kgen::utils::is_parametric;
 use crate::mojito::variant::{constructor, constructor_effects, set_constructor};
-use crate::pop::memory::accessible_as;
+use crate::type_facts::accessible_as;
 use crate::types::dyn_cast;
 
 /// `kgen.variant.create`: a `!kgen.variant` holding its operand as

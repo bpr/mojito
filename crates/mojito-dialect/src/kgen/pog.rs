@@ -292,6 +292,16 @@ pub enum DeclExtra {
     },
 }
 
+impl DeclExtra {
+    /// The declared binder's identity: its owner, and its slot there.
+    pub fn id(&self) -> (&str, u64) {
+        let (Self::Type { owner, slot, .. }
+        | Self::Value { owner, slot }
+        | Self::Origin { owner, slot, .. }) = self;
+        (owner, *slot)
+    }
+}
+
 /// An optional binder.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]

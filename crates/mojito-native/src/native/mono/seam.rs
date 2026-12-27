@@ -25,10 +25,14 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
+use mojito_dialect::kgen::param::domain::declared_struct;
+use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
+use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
+use mojito_dialect::types::{export_type, import_type};
 use mojito_dialect::value::GetWitness;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
@@ -36,6 +40,18 @@ use mojito_types::types::{
     ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, FieldIndex, LaneMask,
     VariantIndex,
 };
+
+/// The context whose types an instance's ops hold, and what exporting one
+/// reads.
+pub(in crate::native) type HeldTypes<'c> = (&'c Context, &'c ExportContext);
+
+/// The struct instances whose lifecycle `member` an instance runs without
+/// naming it, and whether it runs one of a type no walk of its types resolves.
+pub(super) struct LifecycleDemand {
+    pub(super) member: &'static str,
+    pub(super) structs: Vec<Ty>,
+    pub(super) symbolic: bool,
+}
 
 /// What a closing needs of the elaborator before it is closed again, as
 /// upstream's evaluator registers a blocker when a callee it would
@@ -352,10 +368,11 @@ impl<'a> Specializer<'a> {
     }
 
     /// Enqueue the members an instance of `owner` runs without naming
-    /// them ([`Self::enqueue_lifecycle_demands`]): the destructor of each struct
-    /// `torn_down` reaches, the copy constructor of each `copied` reaches,
-    /// and the move constructor of each `moved` reaches, each closed over
-    /// the fields of a struct recording none. `types` are the types the
+    /// them ([`Self::enqueue_lifecycle_demands`]), of the types it tears down,
+    /// copies, and moves, `runs`: the destructor of each struct the first
+    /// reach, the copy constructor of each the second reach, and the move
+    /// constructor of each the third reach, each closed over the fields of a
+    /// struct recording none. `types` are the types the
     /// instance holds.
     ///
     /// # Errors
@@ -363,49 +380,41 @@ impl<'a> Specializer<'a> {
     /// A member's binding failure.
     pub(in crate::native) fn demand_lifecycle_members(
         &mut self,
+        held: HeldTypes<'_>,
         owner: &str,
-        torn_down: &[Ty],
-        (copied, moved): (&[Ty], &[Ty]),
+        runs: [&Vec<TypeHandle>; 3],
         types: &[Ty],
     ) -> Result<Closed<()>, MonoError> {
         self.closing(|this| {
-            this.enqueue_lifecycle_members_of(
-                owner,
-                torn_down.to_vec(),
-                (copied.to_vec(), moved.to_vec()),
-                types.to_vec(),
-            )
+            let demands = this.lifecycle_demands(held, runs.map(Clone::clone));
+            this.enqueue_lifecycle_demands(owner, demands, types.to_vec())
         })
     }
 
-    /// [`Self::demand_lifecycle_members`], run once.
-    fn enqueue_lifecycle_members_of(
-        &mut self,
-        owner: &str,
-        torn_down: Vec<Ty>,
-        (copied, moved): (Vec<Ty>, Vec<Ty>),
-        types: Vec<Ty>,
-    ) -> Result<(), MonoError> {
-        let structs = |name: &str| {
-            self.output_struct_positions
-                .get(name)
-                .map(|&position| &self.output_structs[position])
-        };
-        let fields = |name: &str| structs(name).map(|declaration| declaration.fields.as_slice());
-        let destroyed = mojito_dialect::lifecycle_rules::close_over_fields(
-            torn_down.into_iter().map(|ty| (ty, true)).collect(),
-            &fields,
-        );
-        let (copied, copied_symbolic) =
-            mojito_dialect::lifecycle_rules::relocated_types(copied, "__copyinit__", &structs);
-        let (moved, moved_symbolic) =
-            mojito_dialect::lifecycle_rules::relocated_types(moved, "__moveinit__", &structs);
-        let relocated = mojito_dialect::lifecycle_rules::Relocated {
-            copied,
-            moved,
-            symbolic: copied_symbolic || moved_symbolic,
-        };
-        self.enqueue_lifecycle_demands(owner, destroyed, relocated, types)
+    /// The struct instances whose members the types `[torn_down, copied,
+    /// moved]` demand.
+    fn lifecycle_demands(
+        &self,
+        (ctx, params): HeldTypes<'_>,
+        [torn_down, copied, moved]: [Vec<TypeHandle>; 3],
+    ) -> [LifecycleDemand; 3] {
+        let destroyed = close_over_fields(ctx, torn_down, self);
+        let (copied, copied_symbolic) = relocated_types(ctx, copied, "__copyinit__", self);
+        let (moved, moved_symbolic) = relocated_types(ctx, moved, "__moveinit__", self);
+        let relocates = copied_symbolic || moved_symbolic;
+        [
+            ("__deinit__", destroyed.structs, destroyed.symbolic),
+            ("__copyinit__", copied, relocates),
+            ("__moveinit__", moved, relocates),
+        ]
+        .map(|(member, structs, symbolic)| LifecycleDemand {
+            member,
+            structs: structs
+                .into_iter()
+                .filter_map(|ty| export_type(ctx, params, ty).ok())
+                .collect(),
+            symbolic,
+        })
     }
 
     /// The struct instances declared so far, in declaration order.
@@ -772,10 +781,10 @@ impl<'a> Specializer<'a> {
     /// with no answer.
     pub(in crate::native) fn close_constant(
         &mut self,
+        held: HeldTypes<'_>,
         template: &str,
-        value: &ParamExpr,
+        (value, ty): (&ParamExpr, Option<&Ty>),
         bindings: &Bindings,
-        ty: Option<&Ty>,
     ) -> Result<Closed<Option<Const>>, MonoError> {
         // The type is the register's, closed answering what it applies;
         // the value is closed past it.
@@ -790,7 +799,7 @@ impl<'a> Specializer<'a> {
         let bindings = self.instance_bindings(bindings);
         self.closing(|this| {
             this.answer_conformance_subjects(template, value, &bindings)?;
-            this.judge_param_rebinds(template, value, &bindings)?;
+            this.judge_param_rebinds(held, template, value, &bindings)?;
             let value = this.applied(template, value, &bindings)?;
             this.param_constant(&value, &bindings, ty.as_ref())
         })
@@ -1058,12 +1067,13 @@ impl<'a> Specializer<'a> {
     /// A destructor's binding failure.
     pub(in crate::native) fn storage_destruction(
         &mut self,
+        held: HeldTypes<'_>,
         owner: &str,
-        element: &Ty,
+        element: TypeHandle,
     ) -> Result<Closed<Option<Destruction>>, MonoError> {
         self.closing(|this| {
-            let mut parts = InstanceParts::new(this, owner);
-            let destruction = destruction(element, &mut parts);
+            let mut parts = InstanceParts::new(this, held, owner);
+            let destruction = destruction(held.0, element, &mut parts);
             parts.finish(destruction)
         })
     }
@@ -1078,12 +1088,13 @@ impl<'a> Specializer<'a> {
     /// A copy constructor's binding failure.
     pub(in crate::native) fn payload_constructors(
         &mut self,
+        held: HeldTypes<'_>,
         owner: &str,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Closed<Option<Vec<Option<SymbolRef>>>>, MonoError> {
         self.closing(|this| {
-            let mut parts = InstanceParts::new(this, owner);
-            let constructors = payload_constructors(ty, &mut parts);
+            let mut parts = InstanceParts::new(this, held, owner);
+            let constructors = payload_constructors(held.0, ty, &mut parts);
             parts.finish(constructors)
         })
     }
@@ -1523,19 +1534,39 @@ impl Specializer<'_> {
     }
 }
 
+impl StructTable for Specializer<'_> {
+    fn declared_fields(&self, ctx: &Context, name: &str) -> Option<Vec<TypeHandle>> {
+        let fields = self.output_struct(name)?.fields.iter();
+        fields
+            .map(|(_, field)| import_type(ctx, field).ok())
+            .collect()
+    }
+
+    fn records_member(&self, _: &Context, name: &str, member: &str) -> bool {
+        self.output_struct(name)
+            .is_some_and(|declaration| declaration.member(member).is_some())
+    }
+}
+
 /// What the parts of a storage run in an instance of `owner`, as the
 /// specializer answers it: each member instance demanded, and the first
 /// error a demand raised kept.
 struct InstanceParts<'s, 'a> {
     specializer: &'s mut Specializer<'a>,
+    held: HeldTypes<'s>,
     owner: &'s str,
     error: Option<MonoError>,
 }
 
 impl<'s, 'a> InstanceParts<'s, 'a> {
-    const fn new(specializer: &'s mut Specializer<'a>, owner: &'s str) -> Self {
+    const fn new(
+        specializer: &'s mut Specializer<'a>,
+        held: HeldTypes<'s>,
+        owner: &'s str,
+    ) -> Self {
         Self {
             specializer,
+            held,
             owner,
             error: None,
         }
@@ -1546,10 +1577,16 @@ impl<'s, 'a> InstanceParts<'s, 'a> {
         self.error.map_or(Ok(answer), Err)
     }
 
+    /// The specializer's own type `ty` is.
+    fn exported(&self, ty: TypeHandle) -> Option<Ty> {
+        export_type(self.held.0, self.held.1, ty).ok()
+    }
+
     /// The one `member` instance of `ty`, demanded.
-    fn member(&mut self, ty: &Ty, member: &str) -> Option<SymbolRef> {
+    fn member(&mut self, ty: TypeHandle, member: &str) -> Option<SymbolRef> {
+        let ty = self.exported(ty)?;
         self.specializer
-            .lifecycle_instance(self.owner, ty, member)
+            .lifecycle_instance(self.owner, &ty, member)
             .unwrap_or_else(|error| {
                 self.error.get_or_insert(error);
                 None
@@ -1559,9 +1596,9 @@ impl<'s, 'a> InstanceParts<'s, 'a> {
 }
 
 impl DropParts for InstanceParts<'_, '_> {
-    fn trivially_deinitable(&mut self, ty: &Ty) -> bool {
-        self.specializer
-            .instance_struct(ty)
+    fn trivially_deinitable(&mut self, ty: TypeHandle) -> bool {
+        declared_struct(self.held.0, ty)
+            .and_then(|applied| self.specializer.output_struct(&applied.symbol))
             .is_some_and(|declaration| {
                 declaration.conformances.iter().any(|row| {
                     row.trait_name == "IsTriviallyDeinitable"
@@ -1570,32 +1607,29 @@ impl DropParts for InstanceParts<'_, '_> {
             })
     }
 
-    fn destructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
+    fn destructor(&mut self, ty: TypeHandle) -> Option<SymbolRef> {
         self.member(ty, "__deinit__")
     }
 
-    fn fields(&mut self, ty: &Ty) -> Option<Vec<Ty>> {
-        let declaration = self.specializer.instance_struct(ty)?;
-        Some(
-            declaration
-                .fields
-                .iter()
-                .map(|(_, field)| field.clone())
-                .collect(),
-        )
+    fn fields(&mut self, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+        let ctx = self.held.0;
+        self.specializer
+            .declared_fields(ctx, &declared_struct(ctx, ty)?.symbol)
     }
 
-    fn passes_in_register(&mut self, ty: &Ty) -> bool {
-        self.specializer.register_passable(ty)
+    fn passes_in_register(&mut self, ty: TypeHandle) -> bool {
+        self.exported(ty)
+            .is_some_and(|ty| self.specializer.register_passable(&ty))
     }
 }
 
 impl CopyParts for InstanceParts<'_, '_> {
-    fn copy_runs_no_code(&mut self, ty: &Ty) -> bool {
-        self.specializer.source.copy_runs_no_code(ty)
+    fn copy_runs_no_code(&mut self, ty: TypeHandle) -> bool {
+        self.exported(ty)
+            .is_some_and(|ty| self.specializer.source.copy_runs_no_code(&ty))
     }
 
-    fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
+    fn copy_constructor(&mut self, ty: TypeHandle) -> Option<SymbolRef> {
         self.member(ty, "__copyinit__")
     }
 }

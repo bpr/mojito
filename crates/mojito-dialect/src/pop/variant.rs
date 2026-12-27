@@ -26,9 +26,10 @@ use pliron::verify_err;
 
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
-use crate::kgen::memory::{GepIndex, gep_index, is_parametric, set_gep_index};
+use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::types::{PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, VariantType};
-use crate::pop::memory::accessible_as;
+use crate::kgen::utils::is_parametric;
+use crate::type_facts::accessible_as;
 use crate::types::dyn_cast;
 
 /// `pop.variant.bitcast`: the `!kgen.pointer` to alternative `index`'s

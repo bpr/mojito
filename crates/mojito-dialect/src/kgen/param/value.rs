@@ -23,13 +23,11 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::param_expr::ParamError;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    GeneratorTy, Ty, TyKind, canonical_simd_ty, ct_value_is_symbolic, is_nominal_instance,
-};
+use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal_instance};
 
 use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, generator, import_key};
-use crate::kgen::memory::is_parametric;
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
+use crate::kgen::utils::{is_parametric, is_parametric_argument};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{
     IndexType, InferType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
@@ -816,8 +814,9 @@ pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
             payload,
             ..
         } => alternatives.iter().any(|ty| is_parametric(ctx, *ty)) || any(payload),
-        PayloadValue::FuncSymbol { .. } => export_value(ctx, &ExportContext::default(), value)
-            .is_ok_and(|value| ct_value_is_symbolic(&value)),
+        PayloadValue::FuncSymbol { arguments, .. } => arguments
+            .iter()
+            .any(|argument| is_parametric_argument(ctx, argument)),
         _ => false,
     }
 }

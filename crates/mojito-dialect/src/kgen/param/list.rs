@@ -19,8 +19,8 @@ use mojito_types::types::Ty;
 
 use super::boolean::bool_constant;
 use super::domain::{
-    LiteralKind, closed_type, has_free_parameters, holds_value, int_domain, is_function,
-    is_list_of, is_simd_length, is_trait, is_type, is_type_list, literal_slot, named_type, spelled,
+    LiteralKind, closed_type, holds_value, int_domain, is_function, is_list_of, is_simd_length,
+    is_trait, is_type, is_type_list, literal_slot, named_type, spelled,
 };
 use super::operator::{closed_value, get, node};
 use super::proposition::conforms;
@@ -34,6 +34,7 @@ use super::{
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
 use crate::kgen::types::{ParamListType, PointerType, TypeType};
+use crate::kgen::utils::has_free_parameters;
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, dyn_cast, isa};

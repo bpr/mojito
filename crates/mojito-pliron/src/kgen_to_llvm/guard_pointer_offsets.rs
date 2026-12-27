@@ -213,11 +213,7 @@ impl Guards<'_> {
             return Ok(());
         }
         for result in op.deref(ctx).results() {
-            let holds_address = self
-                .converter
-                .ty(ctx, result.get_type(ctx))
-                .map_or(true, |ty| !lane_type(&ty));
-            if holds_address {
+            if !lane_type(ctx, result.get_type(ctx)) {
                 self.roots.insert(result, derived.clone());
             }
         }

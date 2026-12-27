@@ -476,6 +476,11 @@ pub fn holds_loan(ctx: &Context, origin: OriginKey) -> bool {
     }
 }
 
+/// Whether `origin` names static storage, under any mutability cast.
+pub fn is_static_storage(ctx: &Context, origin: OriginKey) -> bool {
+    is_static(ctx, uncast(ctx, origin))
+}
+
 /// Whether `origin` is cast to a binder's mutability.
 pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
     let OriginPayload::MutCast { ty, .. } = origin.get(ctx) else {

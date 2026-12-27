@@ -21,15 +21,16 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::Ty;
 
 use crate::hlcf::ops::{IfOp, YieldOp};
 use crate::import::pointer_conversion;
 use crate::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, StructGepOp};
+use crate::kgen::types::{NoneType, PointerType};
 use crate::kgen::variant::VariantIsOp;
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::location::value_location;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::variant::VariantCopyOp;
@@ -38,7 +39,7 @@ use crate::pop::variant::VariantBitcastOp;
 use crate::rewriter::PatternRewriter;
 use crate::storage_parts::{DestroyedPart, Destruction};
 use crate::transforms::lifecycle_calls::{member_symbol, plain_gap};
-use crate::types::import_type;
+use crate::types::{PayloadAddressSpace, import_type};
 
 /// Write the destroy `call`, of storage of type `element` through the
 /// reference it passes, as the `destruction` its parts run, and erase it.
@@ -49,12 +50,12 @@ use crate::types::import_type;
 ///
 /// # Errors
 ///
-/// When the call passes no reference, or a type does not import.
+/// When the call passes no reference.
 pub fn destroy_storage(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     call: CallParamOp,
-    (element, destruction): (&Ty, &Destruction),
+    (element, destruction): (TypeHandle, &Destruction),
 ) -> Result<Vec<(CallOp, SymbolRef)>> {
     let site = call.get_operation();
     let Some(reference) = call
@@ -70,7 +71,7 @@ pub fn destroy_storage(
         calls: Vec::new(),
     };
     if *destruction != Destruction::Nothing {
-        let pointer = pointer_to(ctx, element)?;
+        let pointer = pointer_to(ctx, element);
         let address = pointer_conversion(ctx, reference, pointer);
         let address = parts.define(ctx, Place::Site, address);
         parts.destroy(ctx, Place::Site, address, (element, destruction))?;
@@ -168,7 +169,7 @@ impl PartWriter<'_, '_> {
         ctx: &mut Context,
         place: Place,
         address: Value,
-        (ty, destruction): (&Ty, &Destruction),
+        (ty, destruction): (TypeHandle, &Destruction),
     ) -> Result<()> {
         match destruction {
             Destruction::Nothing => Ok(()),
@@ -176,15 +177,14 @@ impl PartWriter<'_, '_> {
                 destructor,
                 reading,
             } => {
-                let reference = import_type(ctx, &mutable_reference(ty))?;
+                let reference = mutable_reference(ctx, ty);
                 let reference = pointer_conversion(ctx, address, reference);
                 let mut receiver = self.define(ctx, place, reference);
                 if *reading {
-                    let ty = import_type(ctx, ty)?;
                     let load = LoadOp::new(ctx, receiver, ty).get_operation();
                     receiver = self.define(ctx, place, load);
                 }
-                let none = import_type(ctx, &Ty::none())?;
+                let none = NoneType::get(ctx).into();
                 let callee = member_symbol(ctx, destructor.as_str());
                 let call = CallOp::new(ctx, callee, plain_gap(), vec![receiver], vec![none]);
                 self.define(ctx, place, call.get_operation());
@@ -192,14 +192,13 @@ impl PartWriter<'_, '_> {
                 Ok(())
             }
             Destruction::Elements(parts) => parts.iter().try_for_each(|part| {
-                let pointer = pointer_to(ctx, &part.ty)?;
+                let pointer = pointer_to(ctx, part.ty);
                 let gep = StructGepOp::new(ctx, address, index(part), pointer).get_operation();
                 let element = self.define(ctx, place, gep);
-                self.destroy(ctx, place, element, (&part.ty, &part.destruction))
+                self.destroy(ctx, place, element, (part.ty, &part.destruction))
             }),
             Destruction::Alternatives(parts) => {
-                let storage = import_type(ctx, ty)?;
-                let load = LoadOp::new(ctx, address, storage).get_operation();
+                let load = LoadOp::new(ctx, address, ty).get_operation();
                 let storage = self.define(ctx, place, load);
                 parts
                     .iter()
@@ -222,10 +221,10 @@ impl PartWriter<'_, '_> {
         self.rewriter.locate_at(ctx, self.site, test);
         self.insert(ctx, place, test);
         let arm = new_arm(ctx, test, 0);
-        let pointer = pointer_to(ctx, &part.ty)?;
+        let pointer = pointer_to(ctx, part.ty);
         let payload = VariantBitcastOp::new(ctx, address, index(part), pointer).get_operation();
         let payload = self.define(ctx, Place::Arm(arm), payload);
-        self.destroy(ctx, Place::Arm(arm), payload, (&part.ty, &part.destruction))?;
+        self.destroy(ctx, Place::Arm(arm), payload, (part.ty, &part.destruction))?;
         self.yield_from(ctx, arm, Vec::new());
         let otherwise = new_arm(ctx, test, 1);
         self.yield_from(ctx, otherwise, Vec::new());
@@ -299,20 +298,11 @@ const fn index(part: &DestroyedPart) -> GepIndex {
 }
 
 /// The `!kgen.pointer` type of the address of a `ty`.
-fn pointer_to(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
-    import_type(
-        ctx,
-        &Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC),
-    )
+fn pointer_to(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    PointerType::get(ctx, ty, PayloadAddressSpace::Known(0)).into()
 }
 
 /// An untracked mutable reference to a `ty`, which its destructor consumes.
-fn mutable_reference(ty: &Ty) -> Ty {
-    TyKind::Ref(RefTy {
-        referent: ty.clone(),
-        origin: Origin::Untracked { mutable: true },
-        mutability: Mutability::Mutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    })
-    .into()
+fn mutable_reference(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    RefType::untracked(ctx, ty, OriginMutSlot::Known(true))
 }

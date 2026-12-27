@@ -5,6 +5,7 @@
 //! symbols reach, a generic body's calls resolving as the elaborator
 //! resolves them, by overload family and by type.
 
+use pliron::r#type::TypeHandle;
 use std::collections::{HashMap, HashSet};
 
 use pliron::builtin::ops::ModuleOp;
@@ -14,7 +15,6 @@ use pliron::result::Result;
 
 use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
 use mojito_symbol::symbol::{MODULE_INITIALIZER, OV_SEP, split_method_symbol};
-use mojito_types::types::Ty;
 
 use super::callee_reads::LifecycleRuns;
 use super::callees::function_ops;
@@ -22,6 +22,7 @@ use super::symbol_uses::SymbolUses;
 use crate::export::export_function_declaration;
 use crate::kgen::module::{links_package, struct_decls, trait_decls};
 use crate::kgen::ops::Signature;
+use crate::kgen::param::domain::declared_struct;
 use crate::lifecycle_rules::{close_over_fields, relocated_types};
 use crate::lit::structs::DeclaredStruct;
 use crate::lit::traits::export_trait;
@@ -190,8 +191,8 @@ impl<'p> Symbols<'p> {
             {
                 let declaration = self.declarations.get(name);
                 uses.generator(op, declaration)?;
-                let runs = LifecycleRuns::of(ctx, &uses.params, nested_ops(ctx, op))?;
-                let run = self.run_members(ctx, &uses.params, runs);
+                let runs = LifecycleRuns::of(ctx, nested_ops(ctx, op));
+                let run = self.run_members(ctx, runs);
                 if run.symbolic && !every_member {
                     every_member = true;
                     for &owner in &live_structs {
@@ -233,29 +234,21 @@ impl<'p> Symbols<'p> {
 
     /// The destructor and constructors a body's `runs` reach with no op
     /// naming them, as its structs' member tables name them.
-    fn run_members(
-        &self,
-        ctx: &Context,
-        params: &ExportContext,
-        runs: LifecycleRuns,
-    ) -> RunMembers<'p> {
-        // The type of a value a live body holds names its struct, which is
-        // live by it, so an export that fails here is reported where that
-        // struct is walked.
-        let structs = |name: &str| self.structs.get(name)?.declaration(ctx, params).ok();
-        let destroyed = close_over_fields(
-            runs.destroyed.into_iter().map(|ty| (ty, true)).collect(),
-            &|name| structs(name).map(|declaration| declaration.fields.as_slice()),
-        );
+    fn run_members(&self, ctx: &Context, runs: LifecycleRuns) -> RunMembers<'p> {
+        let structs = |name: &str| self.structs.get(name).map(|structure| structure.op());
+        let destroyed = close_over_fields(ctx, runs.destroyed, &structs);
         let mut copies = runs.copied;
         copies.extend(runs.adapted);
-        let (copied, copied_symbolic) = relocated_types(copies, "__copyinit__", &structs);
-        let (moved, moved_symbolic) = relocated_types(runs.moved, "__moveinit__", &structs);
-        let named = |member: &'static str, types: &[Ty]| -> Vec<&'p str> {
+        let (copied, copied_symbolic) = relocated_types(ctx, copies, "__copyinit__", &structs);
+        let (moved, moved_symbolic) = relocated_types(ctx, runs.moved, "__moveinit__", &structs);
+        let named = |member: &'static str, types: &[TypeHandle]| -> Vec<&'p str> {
             types
                 .iter()
-                .filter_map(|ty| ty.kind().as_non_simd_struct())
-                .filter_map(|(name, _)| self.lifecycle.get(&(name.as_str(), member)).copied())
+                .filter_map(|ty| declared_struct(ctx, *ty))
+                .filter_map(|applied| {
+                    let named = (applied.symbol.as_str(), member);
+                    self.lifecycle.get(&named).copied()
+                })
                 .collect()
         };
         let mut members = named("__deinit__", &destroyed.structs);

@@ -1,4 +1,4 @@
-//! The type facts the ops' verifiers ask.
+//! The type facts the ops' verifiers ask, upstream's `LITUtils`.
 //!
 //! They ask whether two types agree for the verifier
 //! ([`types_compatible`]), what a rebind, an access, or an atomic op judges
@@ -8,40 +8,67 @@
 //! [`reference_capability`]), and what LLVM translation rejects
 //! ([`is_untranslatable`], [`llvm_index_finding`]).
 
-use mojito_types::ct::CtValue;
-use mojito_types::llvm_intrinsic::LlvmIntrinsic;
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{
-    FuncTy, Ty, TyArg, TyKind, has_no_llvm_type, literal_struct_elements, tuple_elements,
-};
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
+use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
+use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+use mojito_types::types::{is_nominal_instance, struct_template};
+
+use crate::kgen::declared_params::{is_removed, type_arguments};
+use crate::kgen::func::PayloadConvention;
+use crate::kgen::param::boolean::read_binder;
+use crate::kgen::param::domain::{
+    declared_struct, is_struct, known_dtype, known_width, literal_slot, storage, vector,
+};
+use crate::kgen::param::list::known_types;
+use crate::kgen::param::order::{same, same_lowered, same_type, same_value};
 use crate::kgen::param::value::{PayloadLane, PayloadValue};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
+use crate::kgen::parameter_evaluator::parameter_references;
+use crate::kgen::pog::{DeclExtra, VariadicKind};
+use crate::kgen::types::{
+    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, PointerType,
+    SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType,
+};
+use crate::kgen::utils::{elements, function, mentions, signature_types};
+use crate::lit::origin::is_static_storage;
+use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
+use crate::lit::types::{OriginMutSlot, OriginType, RefPackType, RefType};
+use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use crate::pop::memory::{address_element, address_space, pointer_struct};
+use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 use crate::value::IntrinsicSubscript;
 
 /// The reference a value holds: what it addresses, and whether it may be
 /// written through ([`reference_capability`]).
 #[derive(Clone)]
-pub struct ReferenceCapability<'a> {
-    pub target: &'a Ty,
+pub struct ReferenceCapability {
+    pub target: TypeHandle,
     pub permission: ReferencePermission,
 }
 
 /// Whether a reference may be written through.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum ReferencePermission {
     Immutable,
     Mutable,
-    Param(ParamId),
+    Param(PayloadBinder),
 }
 
 impl ReferencePermission {
-    pub fn from_mutability(mutability: &Mutability) -> Self {
-        match mutability {
-            Mutability::Immutable => Self::Immutable,
-            Mutability::Mutable => Self::Mutable,
-            Mutability::Param(parameter) => Self::Param(parameter.id.clone()),
-        }
+    /// The permission of a reference whose origin is of the type `ty`, a
+    /// `!lit.origin<m>`.
+    ///
+    /// `None` for an `m` that is no binder's read, which no reference has.
+    pub fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
+        Some(match dyn_cast::<OriginType>(ctx, ty)?.0 {
+            OriginMutSlot::Known(false) => Self::Immutable,
+            OriginMutSlot::Known(true) => Self::Mutable,
+            OriginMutSlot::Expr(read) => Self::Param(read_binder(ctx, read)?.clone()),
+        })
     }
 
     pub const fn allows_write(&self) -> bool {
@@ -57,15 +84,14 @@ impl ReferencePermission {
             Self::Mutable => self.allows_write(),
             Self::Param(target) => match self {
                 Self::Mutable => true,
-                Self::Param(found) => found == target,
+                Self::Param(found) => (&found.owner, found.slot) == (&target.owner, target.slot),
                 Self::Immutable => false,
             },
         }
     }
 }
 
-/// Compatibility for verification purposes: either direction of the checker's
-/// coercion predicate.
+/// Compatibility for verification purposes.
 ///
 /// Lowering emits checker-approved conversions before values flow, so
 /// remaining differences are representational (erased origins, generic
@@ -74,226 +100,155 @@ impl ReferencePermission {
 /// A type mentioning an unsubstituted parameter is not compared —
 /// instantiation is the checker's domain and the verifier never
 /// re-derives it.
-pub fn types_compatible(found: &Ty, expected: &Ty) -> bool {
-    pub(super) fn callable_environment(
-        ty: &Ty,
-    ) -> Option<&mojito_types::origin::CallableEnvironment> {
-        ty.callable().map(|func| &func.environment)
-    }
-    // Some semantic-only sum types (notably unresolved overload sets) are not
-    // ordinary value-coercion sources or destinations. Identity is still the
-    // strongest possible compatibility proof and must precede those structural
-    // special cases.
-    if found == expected {
+pub fn types_compatible(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
+    if same_type(ctx, found, expected) {
         return true;
     }
+    let open = || contains_type_param(ctx, found) || contains_type_param(ctx, expected);
     // A literal is used only at its own type, as upstream's
     // `StringLiteral[v]`, `IntLiteral[v]`, and `FloatLiteral[v]` are: two
     // texts are two types, and a numeric conversion is an explicit
     // `mojito.literal_materialize` (`#pop.int_literal_convert`). A side
     // mentioning a parameter is the instance's to bind, possibly to the
     // literal itself.
-    let is_literal = |ty: &Ty| ty.is_numeric_literal() || ty.is_string_literal();
-    if is_literal(found) || is_literal(expected) {
-        return contains_type_param(found) || contains_type_param(expected);
+    if literal_slot(ctx, found).is_some() || literal_slot(ctx, expected).is_some() {
+        return open();
     }
-    if let (Some(found), Some(expected)) =
-        (callable_environment(found), callable_environment(expected))
-        && !mojito_types::types::callable_environment_coerces(found, expected)
+    let functions = function(ctx, found).zip(function(ctx, expected));
+    // Environment differences are semantic, not a representational detail
+    // that lowering may erase. In particular, an inference/default
+    // contract is not a general wildcard for a concrete capture set. Once
+    // the environments agree the rest of the contract compares structurally: a
+    // capturing closure stored in the unqualified callable storage of a
+    // specialized instance is one value.
+    if let Some((found, expected)) = &functions
+        && !environment_coerces(environment(found), environment(expected))
     {
-        // Environment differences are semantic, not a representational detail
-        // that lowering may erase. In particular, an inference/default
-        // contract is not a general wildcard for a concrete capture set. This
-        // is deliberately the permissive bound-channel predicate: the
-        // checker's strict value-coercion rule (no capturing closure into an
-        // unqualified `def(...)` value) has already run, and comptime callable
-        // bounds legitimately ground `Capturing` values against `Default`
-        // contracts here.
         return false;
-    }
-    // Once the environments agree by that predicate, the rest of the
-    // contract compares structurally: a capturing closure stored in the
-    // unqualified callable storage of a specialized instance is one value.
-    if let (Some(found_environment), Some(expected_environment)) =
-        (callable_environment(found), callable_environment(expected))
-        && found_environment != expected_environment
-    {
-        let mut respelled = found.clone();
-        respelled.update(|kind| {
-            if let Some(func) = kind.callable_mut() {
-                func.environment = expected_environment.clone();
-            }
-        });
-        return types_compatible(&respelled, expected);
     }
     // Two residual sizes over the same binders are one type only when they
     // are one canonical expression: a parameter occurring in both does not
     // make `Buf[n + 1]` and `Buf[n + 2]` interchangeable.
-    if !found.is_simd() && !expected.is_simd() && residual_arguments_conflict(found, expected) {
+    if residual_arguments_conflict(ctx, found, expected) {
         return false;
     }
-    if contains_type_param(found) || contains_type_param(expected) {
+    if open() {
         return true;
     }
     // A vector whose lane dtype or width is still a parameter expression is
     // a generator's pattern: it stands for every vector whose known slots
     // agree with its known ones, a native scalar (`Int`, `Float64`, a
     // `Bool` lane) included.
-    if let Some(compatible) = symbolic_simd_compatible(found, expected)
-        .or_else(|| symbolic_simd_compatible(expected, found))
+    if let Some(compatible) = symbolic_simd_compatible(ctx, found, expected)
+        .or_else(|| symbolic_simd_compatible(ctx, expected, found))
     {
         return compatible;
     }
     // So is an array whose size is still a parameter expression.
-    if let (
-        TyKind::PopArray {
-            size: found_size,
-            element: found_element,
-        },
-        TyKind::PopArray {
-            size: expected_size,
-            element: expected_element,
-        },
-    ) = (found.kind(), expected.kind())
-    {
-        return (found_size.is_symbolic()
-            || expected_size.is_symbolic()
-            || found_size.known() == expected_size.known())
-            && types_compatible(found_element, expected_element);
+    if let (Some(found), Some(expected)) = (
+        dyn_cast::<ArrayType>(ctx, found),
+        dyn_cast::<ArrayType>(ctx, expected),
+    ) {
+        let sizes = match (&found.size, &expected.size) {
+            (ArraySizeSlot::Known(found), ArraySizeSlot::Known(expected)) => found == expected,
+            _ => true,
+        };
+        return sizes && types_compatible(ctx, found.element, expected.element);
     }
     // Two pointers in different known address spaces are distinct types;
     // only a `pop.pointer.bitcast` moves a pointer between them.
-    if let (Some(found_space), Some(expected_space)) = (
-        found.kind().pointer_address_space(),
-        expected.kind().pointer_address_space(),
-    ) && let (Some(found_space), Some(expected_space)) =
-        (found_space.known(), expected_space.known())
-        && found_space != expected_space
+    let spaces = address_space(ctx, found).zip(address_space(ctx, expected));
+    if let Some((PayloadAddressSpace::Known(found), PayloadAddressSpace::Known(expected))) = spaces
+        && found != expected
     {
         return false;
     }
     // A `!kgen.pointer` is its element's address.
-    if let (
-        TyKind::KgenPointer {
-            element: found_element,
-            ..
-        },
-        TyKind::KgenPointer {
-            element: expected_element,
-            ..
-        },
-    ) = (found.kind(), expected.kind())
-    {
-        return types_compatible(found_element, expected_element);
+    if let (Some(found), Some(expected)) = (
+        dyn_cast::<PointerType>(ctx, found),
+        dyn_cast::<PointerType>(ctx, expected),
+    ) {
+        return types_compatible(ctx, found.element, expected.element);
     }
     // Pointer provenance erases from the runtime ABI: `unsafe_origin_cast` retypes
     // a pointer without any runtime operation (lowering forwards the
     // receiver register), so ABI compatibility compares elements only. The
     // checker and ownership analysis own origin discipline.
-    if let (Some(found_element), Some(expected_element)) = (
-        found.pointer_layout().map(|(element, _)| element),
-        expected.pointer_layout().map(|(element, _)| element),
-    ) {
-        return types_compatible(found_element, expected_element);
+    if let (Some(found), Some(expected)) =
+        (pointer_struct(ctx, found), pointer_struct(ctx, expected))
+    {
+        return types_compatible(ctx, found.element, expected.element);
     }
     // So do a callable's signature origins: a function value specialized at
     // a caller's origin (`borrow[origin_of(x)]`) and one relative to its
-    // argument slots are one runtime value.
-    if let (TyKind::Func(_), TyKind::Func(_)) = (found.kind(), expected.kind())
-        && signature_origins_erased(found) == signature_origins_erased(expected)
-    {
-        return true;
-    }
-    // So does a generator over origin binders alone, the runtime closure a
-    // reference to such a function is: its binders erase like any origin,
-    // so two whose signatures agree slot by slot are one value.
-    if let (Some(found), Some(expected)) = (
-        origin_generator_signature(found),
-        origin_generator_signature(expected),
-    ) {
-        return types_compatible(&found, &expected);
+    // argument slots are one runtime value. So does a generator over origin
+    // binders alone, the runtime closure a reference to such a function is:
+    // its binders erase like any origin.
+    if let Some((found_function, expected_function)) = &functions {
+        let generic = isa::<GeneratorType>(ctx, found);
+        return generic == isa::<GeneratorType>(ctx, expected)
+            && (!generic || binds_only_origins(ctx, found) && binds_only_origins(ctx, expected))
+            && signatures_agree(ctx, found_function, expected_function);
     }
     // So does a reference's: a specialized instance erases the origins of
     // its type arguments, so a `ref T` element slot holds a reference of any
     // origin in the same address space at no more than the permission held.
     // A symbolic `mut` binder on either side is the instance's to bind, as
     // an origin is.
-    if let (Some(found_reference), Some(expected_reference)) =
-        (reference_record(found), reference_record(expected))
-        && mutability_weakens(&found_reference.mutability, &expected_reference.mutability)
-        && found_reference.address_space == expected_reference.address_space
-    {
-        return types_compatible(&found_reference.referent, &expected_reference.referent);
+    if let (Some(found), Some(expected)) = (
+        dyn_cast::<RefType>(ctx, found),
+        dyn_cast::<RefType>(ctx, expected),
+    ) {
+        return same_space(ctx, &found.address_space, &expected.address_space)
+            && (mutability_weakens(ctx, found.origin.ty, expected.origin.ty)
+                || found.origin.origin == expected.origin.origin)
+            && types_compatible(ctx, found.referent, expected.referent);
     }
-    // So do a tuple's elements' origins, element by element.
-    if let (TyKind::Tuple(found_elements), TyKind::Tuple(expected_elements))
-    | (TyKind::RuntimePack(found_elements), TyKind::RuntimePack(expected_elements))
-    | (
-        TyKind::LitRefPack {
-            elements: found_elements,
-            ..
-        },
-        TyKind::LitRefPack {
-            elements: expected_elements,
-            ..
-        },
-    ) = (found.kind(), expected.kind())
-        && found_elements.len() == expected_elements.len()
-        && found_elements
-            .iter()
-            .zip(expected_elements)
-            .all(|(found, expected)| types_compatible(found, expected))
-    {
-        return true;
+    // So do the elements' origins, element by element.
+    if let Some((found, expected)) = paired_elements(ctx, found, expected) {
+        return found.len() == expected.len()
+            && found
+                .iter()
+                .zip(&expected)
+                .all(|(found, expected)| types_compatible(ctx, *found, *expected));
     }
-    // The origin arguments erase from the runtime ABI like a pointer
-    // origin: the checker owns origin identity, so two
-    // instantiations that differ only in their origin arguments, or spell
-    // them on one side alone (an instance's own spelling holds none), are
-    // one type here.
-    if let (Some((found_name, found_args)), Some((expected_name, expected_args))) = (
-        found.kind().as_non_simd_struct(),
-        expected.kind().as_non_simd_struct(),
-    ) && found_name == expected_name
+    if let (Some(found_struct), Some(expected_struct)) =
+        (declared_struct(ctx, found), declared_struct(ctx, expected))
     {
-        let binding = |arguments: &'_ [TyArg]| {
-            arguments
-                .iter()
-                .filter(|argument| !matches!(argument, TyArg::Origin(..)))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        let (found_args, expected_args) = (binding(found_args), binding(expected_args));
-        if found_args.len() == expected_args.len()
-            && found_args
-                .iter()
-                .zip(&expected_args)
-                .all(|(found, expected)| match (found, expected) {
-                    (TyArg::Ty(found), TyArg::Ty(expected)) => types_compatible(found, expected),
-                    (TyArg::Val(_), TyArg::Val(_)) => arguments_compatible(found, expected),
+        // The origin arguments erase from the runtime ABI like a pointer
+        // origin: the checker owns origin identity, so two
+        // instantiations that differ only in their origin arguments, or spell
+        // them on one side alone (an instance's own spelling holds none), are
+        // one type here.
+        let agree = found_struct.symbol == expected_struct.symbol
+            && every_pair(
+                &kept_arguments(&found_struct.args),
+                &kept_arguments(&expected_struct.args),
+                |found, expected| match (found, expected) {
+                    (PayloadTyArg::Ty(found), PayloadTyArg::Ty(expected)) => {
+                        types_compatible(ctx, *found, *expected)
+                    }
+                    (PayloadTyArg::Val(found), PayloadTyArg::Val(expected)) => {
+                        arguments_compatible(ctx, *found, *expected)
+                    }
                     _ => false,
-                })
-        {
-            return true;
-        }
-    }
-    if erased_struct_agrees(found, expected) {
-        return true;
-    }
-    // A contextual selection narrows an overload set to one member.
-    if let TyKind::Overload(members) = found.kind() {
-        return members
-            .iter()
-            .any(|member| types_compatible(member, expected));
+                },
+            );
+        return agree || erased_struct_agrees(ctx, found, expected);
     }
     // A struct may nominally conform to a `def(...)` callable trait; the
     // conformance is checker-verified and not yet recorded in declarations, so
     // the verifier does not re-check it here.
-    if found.kind().is_non_simd_struct() && matches!(expected.kind(), TyKind::Func(_)) {
+    if declared_struct(ctx, found).is_some() && isa::<FuncType>(ctx, expected) {
         return true;
     }
-    mojito_types::types::value_coerces(found, expected)
-        || mojito_types::types::value_coerces(expected, found)
+    // Upstream's `@implicit SIMD.__init__(out self: SIMD[.bool, Self.length],
+    // value: Bool)` takes a `Bool` into a mask.
+    let masks = |scalar, mask| {
+        is_struct(ctx, scalar, LangItem::Bool)
+            && vector(ctx, mask).and_then(|mask| known_dtype(ctx, &mask)) == Some(Dtype::Bool)
+    };
+    masks(found, expected) || masks(expected, found)
 }
 
 /// Whether two types agree for the elaborator's judge of an instance's
@@ -305,12 +260,21 @@ pub fn types_compatible(found: &Ty, expected: &Ty) -> bool {
 /// attribute in `std.utils.numerics.nan`), or a `!lit.ref.pack` and the
 /// `!kgen.struct` of `!kgen.pointer`s it lowers to
 /// (`VariadicPack.get_as_kgen_pack`'s `rebind`).
-pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
-    let lowered = |ty: &Ty| {
-        mojito_types::types::ref_pack_pointers(ty)
-            .unwrap_or_else(|| mojito_types::types::storage_ty(ty))
+pub fn types_agree(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
+    let lowered = |ty: TypeHandle| {
+        dyn_cast::<RefPackType>(ctx, ty).map_or_else(
+            || storage_type(ctx, ty),
+            |pack| {
+                let elements = pack.elements.iter();
+                let pointers = elements.map(|element| {
+                    PointerType::get(ctx, *element, PayloadAddressSpace::Known(0)).into()
+                });
+                StructType::get(ctx, pointers.collect()).into()
+            },
+        )
     };
-    types_compatible(found, expected) || types_compatible(&lowered(found), &lowered(expected))
+    types_compatible(ctx, found, expected)
+        || types_compatible(ctx, lowered(found), lowered(expected))
 }
 
 /// The types a `kgen.rebind` from `input` to `result` judges.
@@ -320,50 +284,43 @@ pub fn types_agree(found: &Ty, expected: &Ty) -> bool {
 /// `!lit.ref`'s referents, which `LowerLIT` makes the elements of the
 /// `!kgen.pointer` the pin judges, so origins and their `mut=` are not
 /// compared, or the value's own types.
-pub fn rebound_types<'a>(input: &'a Ty, result: &'a Ty) -> (&'a Ty, &'a Ty) {
-    use mojito_types::origin::RefTy;
-    use mojito_types::types::TyKind;
-    match (input.kind(), result.kind()) {
-        (
-            TyKind::KgenPointer { element: input, .. },
-            TyKind::KgenPointer {
-                element: result, ..
-            },
-        )
-        | (
-            TyKind::Ref(RefTy {
-                referent: input, ..
-            }),
-            TyKind::Ref(RefTy {
-                referent: result, ..
-            }),
-        ) => (input, result),
-        _ => (input, result),
-    }
+pub fn rebound_types(
+    ctx: &Context,
+    input: TypeHandle,
+    result: TypeHandle,
+) -> (TypeHandle, TypeHandle) {
+    let element = |ty| dyn_cast::<PointerType>(ctx, ty).map(|pointer| pointer.element);
+    let referent = |ty| dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
+    element(input)
+        .zip(element(result))
+        .or_else(|| referent(input).zip(referent(result)))
+        .unwrap_or((input, result))
 }
 
 /// Whether a `pop.load` or `pop.store` moves a value of type `found`
 /// through an address of `element`, or a `kgen.struct.gep` addresses a
 /// field of type `element` as `found`.
 ///
-/// It does when the types agree as the verifier compares them
-/// (`types_compatible`), or when `LowerLIT` makes them one type
-/// ([`mojito_types::types::lit_lowered_type`]). A pointer whose pointee an
+/// Upstream compares its lowered types, which hold no origins, by identity.
+/// Mojito's keep their origins, so it does when the types agree as the
+/// verifier compares them (`types_compatible`), or when `LowerLIT` makes them
+/// one type ([`same_lowered`]). A pointer whose pointee an
 /// erased struct instance removed is any pointer in its address space:
 /// the elaborator lays out such a field as a pointer to `None`, since the
 /// layout holds the address alone, while a register keeps the pointee,
 /// origin, and mutability its template spells.
-pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
-    use mojito_types::types::lit_lowered_type;
-    let erased_pointee = |field: &Ty, other: &Ty| {
-        field
-            .pointer_lit_ref()
-            .filter(|field| matches!(field.referent.kind(), mojito_types::types::TyKind::None))
-            .zip(other.pointer_lit_ref())
-            .is_some_and(|(field, other)| field.address_space == other.address_space)
+pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
+    let reference = |ty| pointer_struct(ctx, ty)?.reference(ctx);
+    let erased_pointee = |field, other| {
+        reference(field)
+            .filter(|field| isa::<NoneType>(ctx, field.referent))
+            .zip(reference(other))
+            .is_some_and(|(field, other)| {
+                same_space(ctx, &field.address_space, &other.address_space)
+            })
     };
-    types_compatible(found, element)
-        || lit_lowered_type(found) == lit_lowered_type(element)
+    types_compatible(ctx, found, element)
+        || same_lowered(ctx, found, element)
         || erased_pointee(element, found)
         || erased_pointee(found, element)
 }
@@ -371,13 +328,13 @@ pub fn accessible_as(found: &Ty, element: &Ty) -> bool {
 /// Whether an atomic op's value or result of type `found` is held at an
 /// address of `element`.
 ///
-/// It is when the types agree as the verifier compares them
-/// (`types_compatible`), or when `found` is the element's storage: the
-/// pin's `Atomic` passes a `Scalar`'s `_mlir_value` through a pointer to
-/// the `Scalar`, a one-field struct `LowerLIT` flattens to that field.
-pub fn atomic_holds(found: &Ty, element: &Ty) -> bool {
-    use mojito_types::types::storage_ty;
-    types_compatible(found, element) || storage_ty(found) == storage_ty(element)
+/// It is when it is accessed as the element ([`accessible_as`]), or is the
+/// element's storage: the pin's `Atomic` passes a `Scalar`'s `_mlir_value`
+/// through a pointer to the `Scalar`, a one-field struct `LowerLIT` flattens
+/// to that field.
+pub fn atomic_holds(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
+    accessible_as(ctx, found, element)
+        || same_type(ctx, storage_type(ctx, found), storage_type(ctx, element))
 }
 
 /// Whether the erased struct instance `erased` (`_REMOVED_ARG`) and
@@ -388,12 +345,11 @@ pub fn atomic_holds(found: &Ty, element: &Ty) -> bool {
 /// erased instance only where no field reads an erased argument, so it
 /// lays out as every instance agreeing on its kept arguments, as the pin's
 /// lowered struct is its fields' `!kgen.struct`.
-pub fn erased_instance_of(erased: &Ty, concrete: &Ty) -> bool {
-    use mojito_types::types::erase_origins;
-    erase_origins(erased) != erase_origins(concrete)
-        && mojito_types::types::erases_an_argument(erased)
-        && keeps_every_argument_of(erased, concrete)
-        && erased_struct_agrees(erased, concrete)
+pub fn erased_instance_of(ctx: &Context, erased: TypeHandle, concrete: TypeHandle) -> bool {
+    !same_lowered(ctx, erased, concrete)
+        && erases_an_argument(ctx, erased)
+        && keeps_every_argument_of(ctx, erased, concrete)
+        && erased_struct_agrees(ctx, erased, concrete)
 }
 
 /// Whether two instances of one struct template agree once either side's
@@ -401,46 +357,38 @@ pub fn erased_instance_of(erased: &Ty, concrete: &Ty) -> bool {
 ///
 /// An instance whose
 /// generator removed a parameter takes the struct with each argument naming
-/// it erased ([`CtValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
+/// it erased ([`PayloadValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
 /// elaborator declares only where no field reads an erased argument, so it
 /// lays out as every instance agreeing on the kept ones. Origin arguments
 /// erase from the layout, and an instance that removed every parameter
 /// keeps none. A kept type argument agrees either way round: the reduced generator is keyed by the
 /// elaborator's instance identity, which spells a callable without its
 /// environment, so its `self` holds the struct a `thin` instance names.
-pub fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
+pub fn erased_struct_agrees(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
     // A symbolic `SIMD` pattern is judged slot-wise
     // (`symbolic_simd_compatible`).
-    let (Some((found_name, found_args)), Some((expected_name, expected_args))) = (
-        found.kind().as_non_simd_struct(),
-        expected.kind().as_non_simd_struct(),
-    ) else {
+    let (Some(found_struct), Some(expected_struct)) =
+        (declared_struct(ctx, found), declared_struct(ctx, expected))
+    else {
         return false;
     };
-    let erased = TyArg::is_removed;
-    let kept = |args: &'_ [TyArg]| -> Vec<TyArg> {
-        args.iter()
-            .filter(|arg| !matches!(arg, TyArg::Origin(..)))
-            .cloned()
-            .collect()
-    };
-    let (found_args, expected_args) = (kept(found_args), kept(expected_args));
-    mojito_types::types::struct_template(found_name)
-        == mojito_types::types::struct_template(expected_name)
-        && found_args.len() == expected_args.len()
-        && (mojito_types::types::erases_an_argument(found)
-            || mojito_types::types::erases_an_argument(expected))
-        && found_args
-            .iter()
-            .zip(&expected_args)
-            .all(|(found, expected)| match (found, expected) {
-                _ if erased(found) || erased(expected) => true,
-                (TyArg::Ty(found), TyArg::Ty(expected)) => {
-                    types_compatible(found, expected) || types_compatible(expected, found)
+    struct_template(&found_struct.symbol) == struct_template(&expected_struct.symbol)
+        && (erases_an_argument(ctx, found) || erases_an_argument(ctx, expected))
+        && every_pair(
+            &kept_arguments(&found_struct.args),
+            &kept_arguments(&expected_struct.args),
+            |found, expected| match (found, expected) {
+                _ if is_removed(ctx, found) || is_removed(ctx, expected) => true,
+                (PayloadTyArg::Ty(found), PayloadTyArg::Ty(expected)) => {
+                    types_compatible(ctx, *found, *expected)
+                        || types_compatible(ctx, *expected, *found)
                 }
-                (TyArg::Val(_), TyArg::Val(_)) => found == expected,
+                (PayloadTyArg::Val(found), PayloadTyArg::Val(expected)) => {
+                    same(ctx, *found, *expected)
+                }
                 _ => false,
-            })
+            },
+        )
 }
 
 /// Whether two instantiations of one struct hold, in the same slot, distinct
@@ -451,89 +399,66 @@ pub fn erased_struct_agrees(found: &Ty, expected: &Ty) -> bool {
 /// binders (a caller's `n + 1` against a callee's `m + 1`) are not judged,
 /// and neither is one over a type that is still a pattern (`G[k].f()`
 /// against `G[2].f()`), whose binders sit inside the type.
-pub fn residual_arguments_conflict(found: &Ty, expected: &Ty) -> bool {
-    use mojito_types::param_expr::{ParamExpr, ParamKind};
-    use mojito_types::types::TyArg;
-    fn over_type_pattern(expr: &ParamExpr) -> bool {
-        let mut pattern = false;
-        expr.visit(&mut |node| pattern |= matches!(node.kind(), ParamKind::TypeShape(_)));
-        pattern
-    }
+pub fn residual_arguments_conflict(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
     // A symbolic `SIMD` pattern is judged slot-wise
     // (`symbolic_simd_compatible`).
-    let (Some((found_name, found_args)), Some((expected_name, expected_args))) = (
-        found.kind().as_non_simd_struct(),
-        expected.kind().as_non_simd_struct(),
-    ) else {
+    let (Some(found), Some(expected)) =
+        (declared_struct(ctx, found), declared_struct(ctx, expected))
+    else {
         return false;
     };
-    found_name == expected_name
-        && found_args.len() == expected_args.len()
-        && found_args.iter().zip(expected_args).any(|pair| match pair {
-            (TyArg::Ty(left), TyArg::Ty(right)) => residual_arguments_conflict(left, right),
-            (left, right) => match (left.as_residual(), right.as_residual()) {
-                _ if left.as_type_value().is_some() || right.as_type_value().is_some() => false,
-                (Some(left), Some(right)) => {
-                    left != right
-                        && left.free_parameters() == right.free_parameters()
-                        && !over_type_pattern(left)
-                        && !over_type_pattern(right)
+    found.symbol == expected.symbol
+        && found.args.len() == expected.args.len()
+        && found
+            .args
+            .iter()
+            .zip(&expected.args)
+            .any(|pair| match pair {
+                (PayloadTyArg::Ty(left), PayloadTyArg::Ty(right)) => {
+                    residual_arguments_conflict(ctx, *left, *right)
+                }
+                (PayloadTyArg::Val(left), PayloadTyArg::Val(right)) => {
+                    let judged = |key: ParamKey| {
+                        key.get(ctx).node.as_constant().is_none() && !over_type_pattern(ctx, key)
+                    };
+                    judged(*left)
+                        && judged(*right)
+                        && !same(ctx, *left, *right)
+                        && named_parameters(ctx, *left) == named_parameters(ctx, *right)
                 }
                 _ => false,
-            },
-        })
-}
-
-pub fn contains_type_param(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::Param { .. } | TyKind::Assoc { .. } | TyKind::Dependent(_) => true,
-        TyKind::ComptimeList(inner)
-        | TyKind::ParamList(inner)
-        | TyKind::VariadicPack(inner)
-        | TyKind::PopArray { element: inner, .. }
-        | TyKind::KgenPointer { element: inner, .. }
-        | TyKind::Ref(mojito_types::origin::RefTy {
-            referent: inner, ..
-        }) => contains_type_param(inner),
-        pointer if let Some((inner, _)) = pointer.pointer_layout() => contains_type_param(inner),
-        TyKind::Tuple(elements)
-        | TyKind::RuntimePack(elements)
-        | TyKind::Variant(elements)
-        | TyKind::LitRefPack { elements, .. } => elements.iter().any(contains_type_param),
-        kind if let Some(value) = kind
-            .string_literal_value()
-            .or_else(|| kind.numeric_literal_slot()) =>
-        {
-            value.as_residual().is_some()
-        }
-        struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => {
-            arguments.iter().any(|argument| match argument {
-                mojito_types::types::TyArg::Ty(inner) => contains_type_param(inner),
-                // A symbolic value argument (`Counter[Self.length]` in an erased
-                // method's signature) is an ABI slot the instance binds.
-                argument @ mojito_types::types::TyArg::Val(_) => argument
-                    .as_type_value()
-                    .map_or_else(|| argument.as_residual().is_some(), contains_type_param),
-                mojito_types::types::TyArg::Origin(..) => false,
             })
-        }
-        TyKind::Func(_) | TyKind::GenericFunc(_) => ty
-            .callable()
-            .is_some_and(|func| func.types().any(contains_type_param)),
-        _ => false,
-    }
 }
 
-/// The reference record of a source `ref` or a `!lit.ref`.
-///
-/// Upstream spells both as the one `!lit.ref` type: every rule over a
-/// reference type reads this record, and whether a slot binds a reference from
-/// its declaration (a function's `binds_reference`), never from the tag.
-pub fn reference_record(ty: &Ty) -> Option<&RefTy> {
-    match ty.kind() {
-        mojito_types::types::TyKind::Ref(reference) => Some(reference),
-        _ => None,
+/// Whether `ty` still holds a type or a struct argument an instance binds. An
+/// origin, a size, and an address space are none: each erases or is judged
+/// where it stands.
+pub fn contains_type_param(ctx: &Context, ty: TypeHandle) -> bool {
+    let any = |held: &[TypeHandle]| held.iter().any(|ty| contains_type_param(ctx, *ty));
+    if isa::<ParamType>(ctx, ty) {
+        return true;
     }
+    if let Some(element) = address_element(ctx, ty) {
+        return contains_type_param(ctx, element);
+    }
+    if let Some(applied) = declared_struct(ctx, ty) {
+        return applied.args.iter().any(|argument| match argument {
+            PayloadTyArg::Ty(held) => contains_type_param(ctx, *held),
+            // A symbolic value argument (`Counter[Self.length]` in an erased
+            // method's signature) is an ABI slot the instance binds.
+            PayloadTyArg::Val(key) => match &key.get(ctx).node {
+                PayloadNode::Constant(PayloadValue::Type(held)) | PayloadNode::TypeShape(held) => {
+                    contains_type_param(ctx, *held)
+                }
+                node => node.as_constant().is_none(),
+            },
+            PayloadTyArg::Origin { .. } => false,
+        });
+    }
+    if let Some(func) = function(ctx, ty) {
+        return any(&signature_types(ctx, &func));
+    }
+    held_types(ctx, ty).is_some_and(|held| any(&held))
 }
 
 /// The reference a value of type `ty` holds.
@@ -541,18 +466,15 @@ pub fn reference_record(ty: &Ty) -> Option<&RefTy> {
 /// It is a reference's own record, or a `Pointer`'s `!lit.ref` at the
 /// permission its `mut` argument declares, whatever its origin but the
 /// static one: static storage holds no frame or slot handle.
-pub fn reference_capability(ty: &Ty) -> Option<ReferenceCapability<'_>> {
-    if let Some(reference) = reference_record(ty) {
-        return Some(ReferenceCapability {
-            target: &reference.referent,
-            permission: ReferencePermission::from_mutability(&reference.mutability),
-        });
-    }
-    let target = ty.pointer_element()?;
-    let reference = ty.pointer_lit_ref()?;
-    (!matches!(reference.origin.uncast(), Origin::Static)).then(|| ReferenceCapability {
-        target,
-        permission: ReferencePermission::from_mutability(&reference.mutability),
+pub fn reference_capability(ctx: &Context, ty: TypeHandle) -> Option<ReferenceCapability> {
+    let held = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.clone());
+    let reference = held.or_else(|| {
+        let reference = pointer_struct(ctx, ty)?.reference(ctx)?;
+        (!is_static_storage(ctx, reference.origin.origin)).then_some(reference)
+    })?;
+    Some(ReferenceCapability {
+        target: reference.referent,
+        permission: ReferencePermission::of(ctx, reference.origin.ty)?,
     })
 }
 
@@ -562,15 +484,15 @@ pub fn reference_capability(ty: &Ty) -> Option<ReferenceCapability<'_>> {
 /// A nominal collection's subscript is the call of its accessor, never a
 /// step. A public `Tuple` is accepted for the storage bridge a projected
 /// place already is.
-pub fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
-    match base.kind() {
-        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => Some(elements.clone()),
-        TyKind::VariadicPack(element) | TyKind::ComptimeList(element) => {
-            Some(vec![element.clone()])
-        }
-        pointer if let Some((element, _)) = pointer.pointer_layout() => Some(vec![element.clone()]),
-        other => tuple_elements(other).map(|elements| elements.into_iter().cloned().collect()),
+pub fn indexed_place_element_types(ctx: &Context, base: TypeHandle) -> Option<Vec<TypeHandle>> {
+    if let Some(elements) = struct_elements(ctx, base).or_else(|| pack_elements(ctx, base)) {
+        return Some(elements);
     }
+    collected_element(ctx, base)
+        .or_else(|| comptime_element(ctx, base))
+        .or_else(|| pointer_struct(ctx, base).map(|pointer| pointer.element))
+        .map(|element| vec![element])
+        .or_else(|| tuple_elements(ctx, base))
 }
 
 /// The element types a read of the `intrinsic` storage of type `base` may have.
@@ -578,49 +500,29 @@ pub fn indexed_place_element_types(base: &Ty) -> Option<Vec<Ty>> {
 /// A `!lit.ref.pack` yields the references it holds. `None` when `base` is no
 /// such storage. An elaborated `*args` is the tuple its call site collected,
 /// and an empty one keeps no element type.
-pub fn storage_element_types(intrinsic: IntrinsicSubscript, base: &Ty) -> Option<Vec<Ty>> {
-    match (intrinsic, base.kind()) {
-        (IntrinsicSubscript::TupleStorage, TyKind::RuntimePack(elements)) => Some(elements.clone()),
-        (IntrinsicSubscript::TupleStorage, _) => literal_struct_elements(base).or_else(|| {
-            tuple_elements(base).map(|elements| elements.into_iter().cloned().collect())
-        }),
-        (IntrinsicSubscript::VariadicStorage, TyKind::VariadicPack(element))
-        | (IntrinsicSubscript::ComptimeList, TyKind::ComptimeList(element)) => {
-            Some(vec![element.clone()])
+pub fn storage_element_types(
+    ctx: &Context,
+    intrinsic: IntrinsicSubscript,
+    base: TypeHandle,
+) -> Option<Vec<TypeHandle>> {
+    let tuple = || struct_elements(ctx, base).or_else(|| pack_elements(ctx, base));
+    match intrinsic {
+        IntrinsicSubscript::TupleStorage => tuple()
+            .or_else(|| dyn_cast::<RefPackType>(ctx, base).map(|pack| pack.references(ctx)))
+            .or_else(|| tuple_elements(ctx, base)),
+        IntrinsicSubscript::VariadicStorage => collected_element(ctx, base)
+            .map(|element| vec![element])
+            .or_else(tuple),
+        IntrinsicSubscript::ComptimeList => {
+            comptime_element(ctx, base).map(|element| vec![element])
         }
-        (
-            IntrinsicSubscript::VariadicStorage,
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements),
-        ) => Some(elements.clone()),
-        _ => None,
     }
 }
 
 /// Whether `ty` holds a `RuntimePack`, the type of a heterogeneous `*args`
 /// in a signature alone: a body binds it as the tuple of its elements.
-pub fn contains_runtime_pack(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::RuntimePack(_) => true,
-        TyKind::ComptimeList(inner)
-        | TyKind::PopArray { element: inner, .. }
-        | TyKind::KgenPointer { element: inner, .. }
-        | TyKind::Ref(RefTy {
-            referent: inner, ..
-        }) => contains_runtime_pack(inner),
-        pointer if let Some((inner, _)) = pointer.pointer_layout() => contains_runtime_pack(inner),
-        TyKind::Tuple(elements)
-        | TyKind::Variant(elements)
-        | TyKind::Overload(elements)
-        | TyKind::LitRefPack { elements, .. } => elements.iter().any(contains_runtime_pack),
-        struct_ty if let Some((_, arguments)) = struct_ty.as_non_simd_struct() => arguments
-            .iter()
-            .any(|argument| matches!(argument, TyArg::Ty(inner) if contains_runtime_pack(inner))),
-        TyKind::Assoc { base, .. } => contains_runtime_pack(base),
-        TyKind::Func(_) | TyKind::GenericFunc(_) => ty
-            .callable()
-            .is_some_and(|func| func.types().any(contains_runtime_pack)),
-        _ => false,
-    }
+pub fn contains_runtime_pack(ctx: &Context, ty: TypeHandle) -> bool {
+    mentions(ctx, ty, &|held| isa::<RuntimePackType>(ctx, held))
 }
 
 /// What LLVM translation rejects in a call of `called` returning
@@ -630,9 +532,10 @@ pub fn contains_runtime_pack(ty: &Ty) -> bool {
 /// It rejects an `immarg` index no constant defines, and an index
 /// [`LlvmIntrinsic::index_error`] refuses.
 pub fn llvm_index_finding(
+    ctx: &Context,
     called: LlvmIntrinsic,
-    result: Option<&Ty>,
-    operands: &[(Option<Ty>, Option<i128>)],
+    result: Option<TypeHandle>,
+    operands: &[(Option<TypeHandle>, Option<i128>)],
 ) -> Option<String> {
     let (position, _) = called.index_operand()?;
     let head = format!("'{}'", called.name());
@@ -641,16 +544,15 @@ pub fn llvm_index_finding(
             .index_is_immediate()
             .then(|| format!("{head}: immarg operand has non-immediate parameter"));
     };
-    let width = |ty: &Ty| {
-        mojito_types::types::kgen_simd_slots(mojito_types::types::storage_ty(ty).kind())
-            .and_then(|(_, width)| width.known())
-            .and_then(|width| usize::try_from(width).ok())
+    let width = |ty: TypeHandle| {
+        let held = storage(ctx, ty).or_else(|| vector(ctx, ty))?;
+        usize::try_from(known_width(ctx, &held)?).ok()
     };
     let widths = operands
         .iter()
         .enumerate()
         .filter(|(operand, _)| *operand != position)
-        .map(|(_, (ty, _))| ty.as_ref().and_then(width))
+        .map(|(_, (ty, _))| ty.and_then(width))
         .collect::<Option<Vec<_>>>()?;
     called
         .index_error(result.and_then(width)?, &widths, index)
@@ -670,9 +572,15 @@ pub fn integer_constant(value: &PayloadValue) -> Option<i128> {
     }
 }
 
-/// Whether `ty` mentions a type LLVM has none for ([`has_no_llvm_type`]).
-pub fn is_untranslatable(ty: &Ty) -> bool {
-    mojito_types::types::mentions(ty, &|ty| has_no_llvm_type(ty.kind()))
+/// Whether `ty` mentions a type LLVM has none for: one whose values are
+/// attributes only, which upstream's LLVM type converter does not convert.
+pub fn is_untranslatable(ctx: &Context, ty: TypeHandle) -> bool {
+    mentions(ctx, ty, &|held| {
+        isa::<DeferredType>(ctx, held)
+            || isa::<TargetType>(ctx, held)
+            || isa::<IntLiteralType>(ctx, held)
+            || isa::<FloatLiteralType>(ctx, held)
+    })
 }
 
 /// Whether a value of `ty` can hold a reference to storage outside itself.
@@ -681,68 +589,285 @@ pub fn is_untranslatable(ty: &Ty) -> bool {
 /// callable (its captures), a type not yet bound, or an aggregate one of
 /// whose arguments names an origin or such a type.
 #[must_use]
-pub fn carries_references(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::Ref { .. }
-        | TyKind::LitRefPack { .. }
-        | TyKind::Func(_)
-        | TyKind::GenericFunc(_)
-        | TyKind::Overload(_)
-        | TyKind::Param { .. }
-        | TyKind::Assoc { .. }
-        | TyKind::Dependent(_)
-        | TyKind::SelfType
-        | TyKind::Infer => true,
-        pointer if pointer.is_pointer() => true,
-        struct_ty if let Some((_, args)) = struct_ty.as_non_simd_struct() => {
-            args.iter().any(|arg| match arg {
-                TyArg::Ty(ty) => carries_references(ty),
-                TyArg::Origin(..) => true,
-                TyArg::Val(_) => false,
-            })
+pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
+    if isa::<RefType>(ctx, ty)
+        || isa::<RefPackType>(ctx, ty)
+        || isa::<ParamType>(ctx, ty)
+        || isa::<InferType>(ctx, ty)
+        || function(ctx, ty).is_some()
+    {
+        return true;
+    }
+    if let Some(applied) = declared_struct(ctx, ty) {
+        return applied.args.iter().any(|argument| match argument {
+            PayloadTyArg::Ty(held) => carries_references(ctx, *held),
+            PayloadTyArg::Origin { .. } => true,
+            PayloadTyArg::Val(_) => false,
+        });
+    }
+    elements(ctx, ty).is_some_and(|elements| {
+        elements
+            .iter()
+            .any(|element| carries_references(ctx, *element))
+    })
+}
+
+/// The elements of a `!kgen.struct`.
+fn struct_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    dyn_cast::<StructType>(ctx, ty).map(|held| held.0.clone())
+}
+
+/// The elements of a runtime pack.
+fn pack_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    dyn_cast::<RuntimePackType>(ctx, ty).map(|held| held.0.clone())
+}
+
+/// The element type of a homogeneous `*args`.
+fn collected_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    dyn_cast::<VariadicPackType>(ctx, ty).map(|held| held.0)
+}
+
+/// The element type of a compile-time list.
+fn comptime_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    dyn_cast::<ComptimeListType>(ctx, ty).map(|held| held.0)
+}
+
+/// The types within the unnamed aggregate `ty`: its [`elements`], or the
+/// referents of a `!lit.ref.pack`.
+fn held_types(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    let referents = || Some(dyn_cast::<RefPackType>(ctx, ty)?.elements.clone());
+    elements(ctx, ty).or_else(referents)
+}
+
+/// The elements of two aggregates of one kind.
+fn paired_elements(
+    ctx: &Context,
+    found: TypeHandle,
+    expected: TypeHandle,
+) -> Option<(Vec<TypeHandle>, Vec<TypeHandle>)> {
+    let one_kind = found.deref(ctx).get_type_id() == expected.deref(ctx).get_type_id();
+    one_kind
+        .then(|| held_types(ctx, found).zip(held_types(ctx, expected)))
+        .flatten()
+}
+
+/// The element types of a public `Tuple` application spelled element by
+/// element.
+fn tuple_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    let applied = declared_struct(ctx, ty)?;
+    is_nominal_instance(&applied.symbol, LangItem::Tuple.linked())
+        .then(|| type_arguments(&applied.args))
+        .flatten()
+}
+
+/// The type LLVM translation sees for a vector, its `!kgen.simd` storage,
+/// as upstream's `LowerKGENToLLVM` lowers the `SIMD` struct to its field;
+/// any other type itself.
+fn storage_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    vector(ctx, ty).map_or(ty, |SimdType { width, dtype }| {
+        SimdType::get(ctx, width, dtype).into()
+    })
+}
+
+/// Whether two address spaces are one.
+fn same_space(ctx: &Context, found: &PayloadAddressSpace, expected: &PayloadAddressSpace) -> bool {
+    match (found, expected) {
+        (PayloadAddressSpace::Known(found), PayloadAddressSpace::Known(expected)) => {
+            found == expected
         }
-        TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
-            items.iter().any(carries_references)
+        (PayloadAddressSpace::Expr(found), PayloadAddressSpace::Expr(expected)) => {
+            same(ctx, *found, *expected)
         }
-        TyKind::VariadicPack(item)
-        | TyKind::ComptimeList(item)
-        | TyKind::PopArray { element: item, .. } => carries_references(item),
         _ => false,
     }
+}
+
+/// Whether a reference whose origin is of the type `found` may stand where one
+/// of the type `expected` is declared: a mutable one weakens to an immutable
+/// one, and a symbolic binder on either side is an instance's to bind.
+fn mutability_weakens(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
+    let known = |ty| dyn_cast::<OriginType>(ctx, ty).and_then(|held| held.0.known());
+    (known(found), known(expected)) != (Some(false), Some(true))
+}
+
+const fn environment(func: &FuncType) -> &PayloadEnvironment {
+    &func.metadata.origins.environment
+}
+
+/// Whether a callable of the environment `found` satisfies a contract of the
+/// environment `expected`.
+///
+/// This is deliberately the permissive bound-channel predicate: the
+/// checker's strict value-coercion rule (no capturing closure into an
+/// unqualified `def(...)` value) has already run, and comptime callable
+/// bounds legitimately ground capturing values against unqualified
+/// contracts. A non-capturing callable satisfies every `capturing[...]`
+/// contract, its capture set being empty.
+fn environment_coerces(found: &PayloadEnvironment, expected: &PayloadEnvironment) -> bool {
+    match (found, expected) {
+        (_, PayloadEnvironment::Default)
+        | (PayloadEnvironment::Thin, PayloadEnvironment::Thin | PayloadEnvironment::Capturing(_)) => {
+            true
+        }
+        (PayloadEnvironment::Capturing(found), PayloadEnvironment::Capturing(expected)) => {
+            found.iter().all(|capture| expected.contains(capture))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the parameters the generator `ty` declares are all origins.
+fn binds_only_origins(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<GeneratorType>(ctx, ty).is_some_and(|generator| {
+        generator
+            .decls
+            .iter()
+            .all(|decl| matches!(decl, DeclExtra::Origin { .. }))
+    })
+}
+
+/// Whether two function types are one contract, their environments and the
+/// origins of their arguments, results, and references aside.
+///
+/// A call through a function value names its keywords' slots and fills its
+/// defaults before this is asked, so neither an argument's name nor its default
+/// is compared, and a raising callable stands for one that does not raise.
+fn signatures_agree(ctx: &Context, found: &FuncType, expected: &FuncType) -> bool {
+    let (found_args, found_error) = passed(ctx, found);
+    let (expected_args, expected_error) = passed(ctx, expected);
+    let (found_origins, expected_origins) = (&found.metadata.origins, &expected.metadata.origins);
+    every_pair(&found_args, &expected_args, |found, expected| {
+        found.convention == expected.convention
+            && found.variadic == expected.variadic
+            && same_lowered(ctx, found.ty, expected.ty)
+    }) && errors_agree(ctx, found_error, expected_error)
+        && every_pair(
+            &found_origins.ref_args,
+            &expected_origins.ref_args,
+            |found, expected| contracts_agree(ctx, found, expected),
+        )
+        && contracts_agree(ctx, &found_origins.ref_result, &expected_origins.ref_result)
+}
+
+/// An argument of a function type, or its result.
+struct Passed {
+    ty: TypeHandle,
+    convention: PayloadConvention,
+    variadic: VariadicKind,
+}
+
+/// The arguments of `func`, then its result, beside the type of the error it
+/// declares.
+fn passed(ctx: &Context, func: &FuncType) -> (Vec<Passed>, Option<TypeHandle>) {
+    let mut error = None;
+    let conventions = func.metadata.conventions.iter().copied().map(Some);
+    let variadics = func.args.pogs.iter().map(|pog| pog.variadic);
+    let result = (
+        Some(PayloadConvention::ByrefResult),
+        VariadicKind::NotVararg,
+    );
+    let kinds = conventions.zip(variadics).chain(std::iter::once(result));
+    let args = signature_types(ctx, func)
+        .into_iter()
+        .zip(kinds)
+        .filter_map(|(ty, (convention, variadic))| match convention {
+            Some(PayloadConvention::ByrefError) => {
+                error = Some(ty);
+                None
+            }
+            // A collector with no spelled convention borrows.
+            Some(PayloadConvention::Unspelled) if variadic != VariadicKind::NotVararg => {
+                Some((ty, PayloadConvention::Imm, variadic))
+            }
+            convention => Some((ty, convention?, variadic)),
+        })
+        .map(|(ty, convention, variadic)| Passed {
+            ty,
+            convention,
+            variadic,
+        })
+        .collect();
+    (args, error)
+}
+
+/// Whether two declared errors are one, either is absent, or one is the
+/// `Error` any other but `Never` converts to.
+fn errors_agree(ctx: &Context, found: Option<TypeHandle>, expected: Option<TypeHandle>) -> bool {
+    let (Some(found), Some(expected)) = (found, expected) else {
+        return true;
+    };
+    let widens = |from, to| is_struct(ctx, to, LangItem::Error) && !isa::<NeverType>(ctx, from);
+    same_type(ctx, found, expected) || widens(found, expected) || widens(expected, found)
+}
+
+/// Whether two arguments or results are both values, or both references of one
+/// mutability in one address space.
+fn contracts_agree(ctx: &Context, found: &PayloadRefArg, expected: &PayloadRefArg) -> bool {
+    match (found, expected) {
+        (PayloadRefArg::Plain, PayloadRefArg::Plain) => true,
+        (PayloadRefArg::Ref(found), PayloadRefArg::Ref(expected)) => {
+            found.mutability == expected.mutability
+                && same_space(ctx, &found.address_space, &expected.address_space)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `left` and `right` are as long and `holds` answers yes for each
+/// pair.
+fn every_pair<T>(left: &[T], right: &[T], holds: impl Fn(&T, &T) -> bool) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| holds(left, right))
+}
+
+/// The arguments but the origins, which erase from a struct's layout.
+fn kept_arguments(arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
+    arguments
+        .iter()
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+        .cloned()
+        .collect()
 }
 
 /// Whether two compile-time arguments are one value at run time: equal, or
 /// a type or a list of them (a `VariadicPack`'s element types) that agrees
 /// by [`types_compatible`], so the origins it erases inside a struct's
 /// argument erase inside a type-valued one too.
-fn arguments_compatible(found: &TyArg, expected: &TyArg) -> bool {
-    if let (Some(found), Some(expected)) =
-        (found.type_list_elements(), expected.type_list_elements())
-    {
-        return found.len() == expected.len()
-            && found
-                .iter()
-                .zip(&expected)
-                .all(|(found, expected)| types_compatible(found, expected));
+fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> bool {
+    if let (Some(found), Some(expected)) = (
+        known_types(ctx, found, None),
+        known_types(ctx, expected, None),
+    ) {
+        return every_pair(&found, &expected, |found, expected| {
+            types_compatible(ctx, *found, *expected)
+        });
     }
-    if let (Some(found), Some(expected)) = (found.spelled_value(), expected.spelled_value()) {
-        return values_compatible(&found, &expected);
+    let spelled = |key: ParamKey| match &key.get(ctx).node {
+        PayloadNode::Constant(value) => Some(value.clone()),
+        PayloadNode::TypeShape(ty) => Some(PayloadValue::Type(*ty)),
+        _ => None,
+    };
+    match (spelled(found), spelled(expected)) {
+        (Some(found), Some(expected)) => values_compatible(ctx, &found, &expected),
+        _ => same(ctx, found, expected),
     }
-    found == expected
 }
 
-fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
+fn values_compatible(ctx: &Context, found: &PayloadValue, expected: &PayloadValue) -> bool {
     match (found, expected) {
-        (CtValue::Type(found), CtValue::Type(expected)) => types_compatible(found, expected),
-        (CtValue::Tuple(found), CtValue::Tuple(expected))
-        | (CtValue::List(found), CtValue::List(expected)) => {
-            found.len() == expected.len()
-                && found
-                    .iter()
-                    .zip(expected)
-                    .all(|(found, expected)| values_compatible(found, expected))
+        (PayloadValue::Type(found), PayloadValue::Type(expected)) => {
+            types_compatible(ctx, *found, *expected)
         }
-        (found, expected) => found == expected,
+        (PayloadValue::Tuple(found), PayloadValue::Tuple(expected))
+        | (PayloadValue::List(found), PayloadValue::List(expected)) => {
+            every_pair(found, expected, |found, expected| {
+                values_compatible(ctx, found, expected)
+            })
+        }
+        _ => same_value(ctx, found, expected),
     }
 }
 
@@ -750,99 +875,37 @@ fn values_compatible(found: &CtValue, expected: &CtValue) -> bool {
 /// one of the pattern's slots is symbolic, read in the pattern's own form:
 /// a vector's slots off a vector (a `Bool` one lane of `bool`), a
 /// storage's off a storage; `None` when the pattern is neither.
-fn symbolic_simd_compatible(pattern: &Ty, actual: &Ty) -> Option<bool> {
-    let storage = matches!(pattern.kind(), TyKind::KgenSimd { .. });
-    let slots = |ty: &Ty| {
-        if storage {
-            mojito_types::types::kgen_simd_slots(ty.kind())
+fn symbolic_simd_compatible(
+    ctx: &Context,
+    pattern: TypeHandle,
+    actual: TypeHandle,
+) -> Option<bool> {
+    let stored = storage(ctx, pattern);
+    let slots = |ty| {
+        if stored.is_some() {
+            storage(ctx, ty)
         } else {
-            ty.kind().as_simd()
+            vector(ctx, ty)
         }
     };
-    let (dtype, width) = slots(pattern)?;
-
-    if !dtype.is_symbolic() && !width.is_symbolic() {
+    let pattern = slots(pattern)?;
+    if !matches!(pattern.dtype, SimdDtypeSlot::Expr(_))
+        && !matches!(pattern.width, SimdWidthSlot::Expr(_))
+    {
         return None;
     }
-    let (actual_dtype, actual_width) = match actual.kind() {
-        kind if kind.is_bool() && !storage => (
-            mojito_types::types::SimdDtype::Known(mojito_ast::ast::Dtype::Bool),
-            mojito_types::types::SimdWidth::Known(1),
-        ),
-        _ => match slots(actual) {
-            Some(slots) => slots,
-            None => return Some(false),
-        },
+    let (dtype, width) = if stored.is_none() && is_struct(ctx, actual, LangItem::Bool) {
+        (Some(Dtype::Bool), Some(1))
+    } else {
+        let Some(actual) = slots(actual) else {
+            return Some(false);
+        };
+        (known_dtype(ctx, &actual), known_width(ctx, &actual))
     };
     Some(
-        slot_fits(dtype.known(), actual_dtype.known())
-            && slot_fits(width.known(), actual_width.known()),
+        slot_fits(known_dtype(ctx, &pattern), dtype)
+            && slot_fits(known_width(ctx, &pattern), width),
     )
-}
-
-/// Whether a reference held at `found` mutability may stand where one at
-/// `expected` is declared: a mutable one weakens to an immutable one, and a
-/// symbolic binder on either side is an instance's to bind.
-const fn mutability_weakens(found: &Mutability, expected: &Mutability) -> bool {
-    !matches!(
-        (found, expected),
-        (Mutability::Immutable, Mutability::Mutable)
-    )
-}
-
-/// Whether `concrete` erases (`_REMOVED_ARG`) no struct argument
-/// `erased` keeps, at any depth.
-fn keeps_every_argument_of(erased: &Ty, concrete: &Ty) -> bool {
-    use mojito_types::types::TyArg;
-    let (Some((_, erased_args)), Some((_, concrete_args))) = (
-        erased.kind().as_non_simd_struct(),
-        concrete.kind().as_non_simd_struct(),
-    ) else {
-        return true;
-    };
-    erased_args
-        .iter()
-        .zip(concrete_args)
-        .all(|(erased, concrete)| match (erased, concrete) {
-            _ if concrete.is_removed() => erased.is_removed(),
-            (TyArg::Ty(erased), TyArg::Ty(concrete)) => keeps_every_argument_of(erased, concrete),
-            _ => true,
-        })
-}
-
-/// `ty` with every reference origin in its callable signature spelled alike,
-/// keeping each reference's mutability.
-/// The signature of `ty` when it is a generator whose declared binders are
-/// all origins, with binders numbered by position.
-fn origin_generator_signature(ty: &Ty) -> Option<Ty> {
-    let generic = ty.as_generic_func()?;
-    generic
-        .binds_only_origins()
-        .then(|| TyKind::Func(Box::new(generic.func.clone())).into())
-}
-
-fn signature_origins_erased(ty: &Ty) -> Ty {
-    let mut erased = ty.clone();
-    if erased.as_func().is_none() {
-        return erased;
-    }
-    erased.update(|kind| {
-        if let Some(FuncTy {
-            ref_params,
-            ref_return,
-            ..
-        }) = kind.as_func_mut()
-        {
-            for signature in ref_params
-                .iter_mut()
-                .flatten()
-                .chain(ref_return.iter_mut().map(AsMut::as_mut))
-            {
-                signature.origin = mojito_types::origin::SigOrigin::Static;
-            }
-        }
-    });
-    erased
 }
 
 /// Whether two vector slots agree where both are known.
@@ -851,4 +914,53 @@ fn slot_fits<T: PartialEq>(known: Option<T>, actual: Option<T>) -> bool {
         (Some(known), Some(actual)) => known == actual,
         _ => true,
     }
+}
+
+/// Whether a struct type in `ty`, itself or nested, has an argument its
+/// instance's generator erased ([`PayloadValue::RemovedArg`]).
+fn erases_an_argument(ctx: &Context, ty: TypeHandle) -> bool {
+    mentions(ctx, ty, &|held| {
+        dyn_cast::<crate::lit::types::StructType>(ctx, held)
+            .is_some_and(|applied| applied.args.iter().any(|held| is_removed(ctx, held)))
+    })
+}
+
+/// Whether `concrete` erases (`_REMOVED_ARG`) no struct argument
+/// `erased` keeps, at any depth.
+fn keeps_every_argument_of(ctx: &Context, erased: TypeHandle, concrete: TypeHandle) -> bool {
+    let (Some(erased), Some(concrete)) =
+        (declared_struct(ctx, erased), declared_struct(ctx, concrete))
+    else {
+        return true;
+    };
+    erased
+        .args
+        .iter()
+        .zip(&concrete.args)
+        .all(|(erased, concrete)| match (erased, concrete) {
+            _ if is_removed(ctx, concrete) => is_removed(ctx, erased),
+            (PayloadTyArg::Ty(erased), PayloadTyArg::Ty(concrete)) => {
+                keeps_every_argument_of(ctx, *erased, *concrete)
+            }
+            _ => true,
+        })
+}
+
+/// Whether a type is written into the parameter `key`, an operand's included.
+fn over_type_pattern(ctx: &Context, key: ParamKey) -> bool {
+    let node = &key.get(ctx).node;
+    matches!(node, PayloadNode::TypeShape(_))
+        || node
+            .operands()
+            .iter()
+            .any(|operand| over_type_pattern(ctx, *operand))
+}
+
+/// The identity of each declared parameter `key` names.
+fn named_parameters(ctx: &Context, key: ParamKey) -> Vec<(String, u64)> {
+    parameter_references(ctx, &PayloadTyArg::Val(key))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|binder| (binder.owner, binder.slot))
+        .collect()
 }

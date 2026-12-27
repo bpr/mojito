@@ -61,8 +61,9 @@ use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::slot::{ATTR_KEY_MOJITO_SLOTS, PlaceAttr, carried_place, is_slot, set_place};
 use crate::mojito::variant::{constructor, constructor_effects, set_constructor};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use crate::pop::memory::{StackAllocationOp, accessible_as};
+use crate::pop::memory::StackAllocationOp;
 use crate::rewriter::nested_ops;
+use crate::type_facts::accessible_as;
 use crate::types::{ExportContext, export_type};
 
 pliron::dict_key!(

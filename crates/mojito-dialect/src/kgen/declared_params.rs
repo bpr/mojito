@@ -11,6 +11,7 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_types::types::binds_pack_elementwise;
@@ -19,7 +20,7 @@ use super::param::boolean::read_binder;
 use super::param::domain::is_function;
 use super::param::list::{known_types, type_list};
 use super::param::value::{PayloadValue, constant, is_symbolic};
-use super::param::{ParamKey, PayloadBinder, PayloadNode};
+use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
 use super::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use super::parameter_replacer::is_pack_value;
 use super::pog::{DeclExtra, PogDefault, PogMetadata, VariadicKind};
@@ -277,10 +278,7 @@ pub struct DeclaredParam<'g> {
 impl DeclaredParam<'_> {
     /// The declaration that owns the parameter, and its slot there.
     pub fn id(&self) -> (&str, u64) {
-        let (DeclExtra::Type { owner, slot, .. }
-        | DeclExtra::Value { owner, slot }
-        | DeclExtra::Origin { owner, slot, .. }) = self.decl;
-        (owner, *slot)
+        self.decl.id()
     }
 
     /// Whether `binder` names the parameter.
@@ -347,11 +345,34 @@ impl DeclaredParam<'_> {
 
     /// Whether the parameter is a type pack's visible one, whose value is the
     /// field-less `TypeList` its list is the type of.
-    fn is_visible_type_pack(&self, ctx: &Context) -> bool {
+    pub fn is_visible_type_pack(&self, ctx: &Context) -> bool {
         self.is_variadic()
             && matches!(self.decl, DeclExtra::Value { .. })
             && dyn_cast::<StructType>(ctx, self.input)
                 .is_some_and(|list| list.symbol == LangItem::TypeList.linked())
+    }
+
+    /// The value a type pack's visible parameter holds, its `TypeList`.
+    pub fn visible_pack(&self, ctx: &Context) -> PayloadTyArg {
+        let list = PayloadValue::Struct {
+            name: LangItem::TypeList.linked().to_string(),
+            fields: Vec::new(),
+        };
+        PayloadTyArg::Val(constant(ctx, self.input, list))
+    }
+
+    /// The parameter's own read, which its slot holds while no argument
+    /// decides it.
+    pub fn own_read(&self, ctx: &Context) -> ParamKey {
+        let (owner, slot) = self.id();
+        let binder = PayloadBinder {
+            owner: owner.to_string(),
+            slot,
+            name: self.pog.name.trim_start_matches('*').to_string(),
+        };
+        let node = PayloadNode::DeclRef(binder);
+        let ty = self.input;
+        Uniqued::new(ctx, ParamPayload { ty, node })
     }
 
     /// Bind the parameter to `argument`, one that is not closed included, and
@@ -375,7 +396,7 @@ impl DeclaredParam<'_> {
             (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
                 evaluator.set_type_binding(ctx, (owner, slot), *ty);
             }
-            (DeclExtra::Value { .. }, PayloadTyArg::Val(key)) if !is_removed(ctx, *key) => {
+            (DeclExtra::Value { .. }, PayloadTyArg::Val(key)) if !is_removed(ctx, argument) => {
                 evaluator.set_decl_binding(owner, slot, *key);
             }
             _ => return false,
@@ -429,21 +450,34 @@ pub fn type_arguments(arguments: &[PayloadTyArg]) -> Option<Vec<TypeHandle>> {
         .collect()
 }
 
-const fn is_origin(argument: &PayloadTyArg) -> bool {
-    matches!(argument, PayloadTyArg::Origin { .. })
-}
-
-/// Whether the argument `key` is a removed argument's.
-fn is_removed(ctx: &Context, key: ParamKey) -> bool {
-    matches!(
-        key.get(ctx).node.as_constant(),
-        Some(PayloadValue::RemovedArg)
-    )
+/// Whether `argument` is one the elaborator removed (upstream's
+/// `_REMOVED_ARG`).
+pub fn is_removed(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    matches!(argument, PayloadTyArg::Val(key)
+        if matches!(key.get(ctx).node.as_constant(), Some(PayloadValue::RemovedArg)))
 }
 
 /// Whether `argument` is one the application leaves unsolved.
-fn is_open(ctx: &Context, argument: &PayloadTyArg) -> bool {
+pub fn is_open(ctx: &Context, argument: &PayloadTyArg) -> bool {
     matches!(argument, PayloadTyArg::Val(key) if matches!(key.get(ctx).node, PayloadNode::Unsolved))
+}
+
+/// The list `ty` spreads, when it is one computed from packs still open
+/// (`*Ts.reverse()`); a pack itself is [`spread_list`]'s.
+pub fn computed_spread(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
+    match &dyn_cast::<ParamType>(ctx, ty)?.0 {
+        ParamTypeBody::Expr(key) if isa::<ParamListType>(ctx, key.get(ctx).ty) => Some(*key),
+        _ => None,
+    }
+}
+
+/// Whether the type `ty` stands for the types of an open list: a pack's, or
+/// those of one computed from packs.
+pub fn is_spread(ctx: &Context, ty: TypeHandle) -> bool {
+    computed_spread(ctx, ty).is_some()
+        || dyn_cast::<ParamType>(ctx, ty).is_some_and(|held| {
+            matches!(&held.0, ParamTypeBody::Binder { binder, .. } if binder.name.starts_with('*'))
+        })
 }
 
 /// The arguments `arguments` of an application of the struct `name`, one for
@@ -453,7 +487,7 @@ fn is_open(ctx: &Context, argument: &PayloadTyArg) -> bool {
 /// (`Tuple[Int, Bool]`) are gathered into the list its pack binds, beside its
 /// visible parameter's `TypeList`. A spread stays the one argument it is, and
 /// any other list is returned as it came.
-fn declared_pack_arguments(
+pub fn declared_pack_arguments(
     ctx: &Context,
     name: &str,
     params: &[&DeclaredParam<'_>],
@@ -492,14 +526,13 @@ fn declared_pack_arguments(
     declared.push(list);
     declared.extend_from_slice(&arguments[position + count..]);
     if let Some(visible) = visible.filter(|visible| *visible <= declared.len()) {
-        let list = PayloadValue::Struct {
-            name: LangItem::TypeList.linked().to_string(),
-            fields: Vec::new(),
-        };
-        let input = params[visible].input;
-        declared.insert(visible, PayloadTyArg::Val(constant(ctx, input, list)));
+        declared.insert(visible, params[visible].visible_pack(ctx));
     }
     declared
+}
+
+const fn is_origin(argument: &PayloadTyArg) -> bool {
+    matches!(argument, PayloadTyArg::Origin { .. })
 }
 
 /// The list `argument` gives a type pack: its types' where each is known and
@@ -515,16 +548,6 @@ fn pack_list(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
         PayloadTyArg::Origin { .. } => return None,
     };
     (!types.iter().any(|ty| spread_list(ctx, *ty).is_some())).then(|| type_list(ctx, &types))
-}
-
-/// Whether the type `ty` stands for the types of an open list: a pack's, or
-/// those of one computed from packs.
-fn is_spread(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<ParamType>(ctx, ty).is_some_and(|held| match &held.0 {
-        ParamTypeBody::Binder { binder, .. } => binder.name.starts_with('*'),
-        ParamTypeBody::Expr(key) => isa::<ParamListType>(ctx, key.get(ctx).ty),
-        _ => false,
-    })
 }
 
 #[cfg(test)]

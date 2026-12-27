@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rules that classify a type are asked of the dialects' own type handles, as
+  upstream's `LITUtils` and `KGENUtils` are, where each asker exported the type to
+  a `Ty` first (R3546): `type_facts`, `lifecycle_rules`, `storage_parts`,
+  `aggregate_parts`, `effects::lane_type`, and the new `kgen::utils`. A body's
+  destructors are named from the module's `KgenModule`, not `Declarations`. A
+  debugging line the check printed to standard error, for an origin argument
+  beside an origin set, is gone. No program's output changes.
+
 - The passes ask the module's own declarations how a type is copied, dropped,
   and passed, and what fields it has, as upstream's `TypeDeclInfo` does (R3704):
   `lit::type_decl_info::TypeDeclInfo`, over type handles and `KgenModule`, where

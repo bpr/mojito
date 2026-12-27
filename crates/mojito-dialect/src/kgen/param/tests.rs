@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 use std::hash::Hasher;
 
+use crate::kgen::utils;
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
@@ -1667,7 +1668,7 @@ fn types_are_built_as_the_checks_are() {
     for ty in shapes(&params) {
         let handle = import_type(&ctx, &ty).expect("imports");
         assert_eq!(
-            domain::has_free_parameters(&ctx, handle),
+            utils::has_free_parameters(&ctx, handle),
             mojito_types::types::has_free_parameters(&ty),
             "{ty}"
         );
@@ -1683,8 +1684,8 @@ fn types_are_built_as_the_checks_are() {
     }
     for dependent in [false, true] {
         let generic = import_type(&ctx, &generic_identity(dependent)).expect("imports");
-        assert!(!crate::kgen::memory::is_parametric(&ctx, generic));
-        assert_eq!(domain::has_free_parameters(&ctx, generic), dependent);
+        assert!(!utils::is_parametric(&ctx, generic));
+        assert_eq!(utils::has_free_parameters(&ctx, generic), dependent);
     }
     let name = |form| ReflectQuery::TypeName(form);
     let queries = [

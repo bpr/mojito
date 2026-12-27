@@ -38,6 +38,7 @@ use pliron::verify_err;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_types::mlir::AtomicOp;
+
 use mojito_types::types::{Ty, storage_ty};
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
@@ -54,10 +55,14 @@ use crate::kgen::constant::{
 use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
 use crate::kgen::param::domain::is_struct;
 use crate::kgen::types::PointerType;
-use crate::lit::origin::{OriginKey, holds_loan, is_symbolic_cast};
-use crate::lit::types::{OriginMutSlot, RefType, StructType};
+use crate::lit::application::address_space_slot;
+use crate::lit::origin::{
+    OriginKey, TypedOrigin, holds_loan, is_symbolic_cast, pointer_parts, reference_mutability,
+};
+use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
-use crate::types::{PayloadTyArg, dyn_cast, export_pair, import_type, isa};
+use crate::type_facts::{accessible_as, atomic_holds};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, import_type, isa};
 use crate::value::Const;
 
 pliron::dict_key!(
@@ -639,6 +644,17 @@ pub fn address_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
         .or_else(|| pointer_struct(ctx, ty).map(|pointer| pointer.element))
 }
 
+/// The address space of an address of type `ty` ([`address_element`]).
+pub fn address_space(ctx: &Context, ty: TypeHandle) -> Option<PayloadAddressSpace> {
+    dyn_cast::<PointerType>(ctx, ty)
+        .map(|pointer| pointer.address_space.clone())
+        .or_else(|| dyn_cast::<RefType>(ctx, ty).map(|held| held.address_space.clone()))
+        .or_else(|| match pointer_struct(ctx, ty)?.address_space {
+            PayloadTyArg::Val(space) => address_space_slot(ctx, space).ok(),
+            _ => None,
+        })
+}
+
 /// A `Pointer[mut, T, origin, address_space]`'s arguments.
 pub struct PointerStruct {
     pub mutability: PayloadTyArg,
@@ -648,6 +664,53 @@ pub struct PointerStruct {
 }
 
 impl PointerStruct {
+    /// The parts of a `Pointer` applied to `args`, its provenance spelled or
+    /// erased, as `TyKind::pointer_layout` reads them.
+    pub fn of_arguments(args: &[PayloadTyArg]) -> Option<Self> {
+        let [
+            mutability,
+            PayloadTyArg::Ty(element),
+            PayloadTyArg::Origin { origin, .. },
+            address_space,
+        ] = args
+        else {
+            return None;
+        };
+        Some(Self {
+            mutability: mutability.clone(),
+            element: *element,
+            origin: *origin,
+            address_space: address_space.clone(),
+        })
+    }
+
+    /// The `!lit.ref` the pointer holds: its element, at the origin and the
+    /// mutability its canonical form spells ([`pointer_parts`]).
+    ///
+    /// `None` for an erased argument, for a `mut` that is neither known nor a
+    /// binder's read, for a binder's over a symbolic cast, whose own mutability
+    /// the application keeps until it folds, and for an origin no pointer holds.
+    pub fn reference(&self, ctx: &Context) -> Option<RefType> {
+        let (PayloadTyArg::Val(mutability), PayloadTyArg::Val(space)) =
+            (&self.mutability, &self.address_space)
+        else {
+            return None;
+        };
+        let mutability = reference_mutability(ctx, *mutability)?;
+        if mutability.known().is_none() && is_symbolic_cast(ctx, self.origin) {
+            return None;
+        }
+        let (origin, mutability) = pointer_parts(ctx, self.origin, mutability)?;
+        Some(RefType {
+            referent: self.element,
+            origin: TypedOrigin {
+                origin,
+                ty: OriginType::get(ctx, mutability).into(),
+            },
+            address_space: address_space_slot(ctx, *space).ok()?,
+        })
+    }
+
     /// The permission of the reference the pointer lends on the storage its
     /// origin names, its `mut` argument: a `Bool`, or the read of the binder
     /// deciding it.
@@ -674,51 +737,13 @@ impl PointerStruct {
     }
 }
 
-/// The parts of `ty` when it is a `Pointer` application, its provenance
-/// spelled or erased, as `TyKind::pointer_layout` reads one.
+/// The parts of `ty` when it is a `Pointer` application
+/// ([`PointerStruct::of_arguments`]).
 pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
     let pointer = dyn_cast::<StructType>(ctx, ty)?;
-    if pointer.symbol != LangItem::Pointer.linked() {
-        return None;
-    }
-    let [
-        mutability,
-        PayloadTyArg::Ty(element),
-        PayloadTyArg::Origin { origin, .. },
-        address_space,
-    ] = pointer.args.as_slice()
-    else {
-        return None;
-    };
-    Some(PointerStruct {
-        mutability: mutability.clone(),
-        element: *element,
-        origin: *origin,
-        address_space: address_space.clone(),
-    })
-}
-
-/// Whether a value of type `found` is accessed as `element`.
-///
-/// It is when the types are the same, or one `LowerLIT` makes the same.
-/// Upstream compares its lowered types, which hold no origins, by identity;
-/// Mojito's keep their origins (the note's §Memory).
-pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
-    found == element
-        || export_pair(ctx, found, element)
-            .is_some_and(|(found, element)| crate::type_facts::accessible_as(&found, &element))
-}
-
-/// Whether an atomic access's value or result, of type `found`, is held at
-/// an address of `element`.
-///
-/// It is when it is accessed as the element ([`accessible_as`]) or is the
-/// element's storage: the pin's `Atomic.store` stores a `Scalar`'s
-/// `_mlir_value` through a pointer to the `Scalar`.
-pub fn atomically_held(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
-    accessible_as(ctx, found, element)
-        || export_pair(ctx, found, element)
-            .is_some_and(|(found, element)| crate::type_facts::atomic_holds(&found, &element))
+    (pointer.symbol == LangItem::Pointer.linked())
+        .then(|| PointerStruct::of_arguments(&pointer.args))
+        .flatten()
 }
 
 /// `value` as upstream's `index`-typed integer attribute, 64 bits wide.
@@ -747,11 +772,11 @@ fn verify_accessed(
         );
     };
     let held = if is_atomic_access(ctx, op.get_operation()) {
-        atomically_held
+        atomic_holds(ctx, accessed, element)
     } else {
-        accessible_as
+        accessible_as(ctx, accessed, element)
     };
-    if !held(ctx, accessed, element) {
+    if !held {
         return verify_err!(
             op.loc(ctx),
             "`{name}`'s {what} is a {}, not the element type {}",

@@ -173,14 +173,14 @@ pub fn generator_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
     let positions = signature.decls.iter().zip(0..);
     let owned = positions
         .clone()
-        .all(|(decl, position)| declared(decl) == (GENERATOR_BINDER_OWNER, position));
+        .all(|(decl, position)| decl.id() == (GENERATOR_BINDER_OWNER, position));
     if owned || isa::<FuncType>(ctx, signature.body) {
         return declared_type(ctx, signature);
     }
     let renaming = Reowned {
         slots: positions
             .map(|(decl, position)| {
-                let (owner, slot) = declared(decl);
+                let (owner, slot) = decl.id();
                 ((owner.to_string(), slot), position)
             })
             .collect(),
@@ -227,7 +227,7 @@ fn bindings<'c>(
         let Some(value) = slot_value(value) else {
             continue;
         };
-        let (owner, slot) = declared(decl);
+        let (owner, slot) = decl.id();
         bindings.set_decl_binding(owner, slot, value);
         if let DeclExtra::Origin { origin, .. } = decl
             && let PayloadNode::Origin(value) = value.get(ctx).node
@@ -304,14 +304,6 @@ const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {
         PayloadSlot::Bound(value) => Some(*value),
         PayloadSlot::Unbound => None,
     }
-}
-
-/// The identity of the parameter `decl` declares.
-const fn declared(decl: &DeclExtra) -> (&str, u64) {
-    let (DeclExtra::Type { owner, slot, .. }
-    | DeclExtra::Value { owner, slot }
-    | DeclExtra::Origin { owner, slot, .. }) = decl;
-    (owner.as_str(), *slot)
 }
 
 /// Renames the parameters of a generator type to its own, each to the one at

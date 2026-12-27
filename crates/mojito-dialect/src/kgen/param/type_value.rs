@@ -11,10 +11,11 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_types::types::Ty;
 
-use super::domain::{closed_type, has_free_parameters};
+use super::domain::closed_type;
 use super::value::{PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
+use crate::kgen::utils::has_free_parameters;
 use crate::lit::types::TraitType;
 use crate::types::dyn_cast;
 

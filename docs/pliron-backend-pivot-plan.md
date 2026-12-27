@@ -1257,7 +1257,7 @@ package's checked syntax.
 | W6.8a | R3704 (landed 2026-12-26) | A rule that classifies a struct type reads the struct from `Declarations`. Landed as `lit::type_decl_info::TypeDeclInfo`, upstream's: a `KgenModule` asked of a type handle, its answers kept, over `kgen::declared_params::DeclaredParams::application`, which binds a struct's parameters to an application's arguments. Contrary to the entry: `ParameterEvaluator` alone does not bind a pack or an open argument, so `application` does; and the folds, `kgen/aggregate.rs`, `mojito/aggregate.rs`, `pop/array.rs`, `pop/memory.rs`, and `read_only_memory.rs` moved with the passes, since each holds its operand's handle. | No file under `transforms/` asks `Declarations` about a type. What was measured is below. | W6.4, W6.8 |
 | W6.8b | R3717 (landed 2026-12-26) | An inlined call's parameters are replaced by exporting each type. Landed as the trait `Replacement` over handles, `Instantiation` over a `ParameterEvaluator`, `kgen::declared_params::DeclaredParams`, which pairs a generator's parameters with an application's arguments, `StructDeclOp::associated_type`, and `StorageBinders::replacement`. Contrary to the entry: `SelectedShapes` has no handle form, since the evaluator folds a type's shape as it replaces one; and `bind_origin_params` is no later step, since an origin is bound with the other parameters at once, which changes what the splice of some calls prints. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function of `instantiation` takes a `Ty`; those of `callable_contract` are W6.11's. What was measured is below. | W6.8 |
 | W6.8c | R3718 (landed 2026-12-26) | A query in a parameter is answered over a `ParamExpr`. Landed as `kgen::parameter_evaluation_context`: the trait `ParameterEvaluationContext`, upstream's, which the `ParameterEvaluator` asks once a parameter's or a type's parts are replaced, with `KgenModule` as the symbol table's context, `CallEvaluation`, and `QueryEvaluationContext`. `ParameterEvaluator::evaluated_param` and `parameter_evaluator::folded` are the forms of `evaluate` and `fold`. `ClosedProjections` is the module's answer for a type. Both copies replace only the taken arm of a `cond`. Contrary to the entry: a chain of propositions needs no rule of its own, since Mojito builds `and` and `or` as a `cond`; and the check's `answer_queries` had to change to agree. | Each query agrees with the check's over the corpus. What was measured is below. | W6.8 |
-| W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
+| W6.9 | R3546 (landed 2026-12-26) | The rules that classify a type take a `Ty`, so each pass exports to ask one. Landed over type handles: `type_facts` with `accessible_as` and `atomic_holds`, upstream's `LITUtils`; the new `kgen::utils` (`is_parametric`, `has_free_parameters`, `mentions`), its `KGENUtils`; and `lifecycle_rules`, `storage_parts`, `aggregate_parts`, and `effects::lane_type`. A struct is asked of `TypeDeclInfo` or `KgenModule`, and `lifecycle_rules::StructTable` lets the elaborator answer for the instances it declares. Beyond the entry: the splice, the rebinds, and the verifiers that ask these rules moved with them. | No function of the five takes or returns a `Ty`. What was measured is below. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
 | W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
 | W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
@@ -1647,6 +1647,32 @@ package's checked syntax.
   - The run output of all fixtures is byte-identical, and so is the module text
     of the 459 that were compared.
   - Six fixtures take 0.998 of the time in a release build, warm, 0.31 to 1.1 s.
+- What R3546 (W6.9) found, on 2026-12-26:
+  - Every question asked of `type_facts`, `kgen::utils`, and
+    `reference_capability` was replayed against the old rule over 2,296 fixtures
+    and the bundled library. All agree. No fixture reaches
+    `storage_element_types`, and `lane_type` is asked only of a native lowering.
+  - The old `types_compatible` ended by asking the check's value coercion. Over
+    the corpus only 18 pairs reached it, each two `def(...) thin` types whose
+    difference is not shown, so the new one states that comparison itself: a
+    signature's names, defaults, and `raises` aside.
+  - A value reached "whole" or by its fields alone was one question by now: every
+    caller asked it of whole values, so `close_over_fields` takes types alone.
+  - `initializer_arguments` reads which parameters are the struct's from the
+    callee's own `!kgen.generator`, by identity, where the old one read both
+    declarations.
+  - The elaborator still exports to answer: its instances are keyed by `Ty`
+    (R3559), and it copies by `Declarations`. `construction` still takes a `Ty`
+    (R3547), and `rebind`'s translated type is the specializer's (R3558).
+  - A part `sroa` splits an aggregate into now names the aggregate's own origin,
+    as the address of the field already did: `Declarations` typed the `_data` of
+    a `StringSpan` over the static origin with the declaration's open one. A
+    `Pointer` is then no longer taken apart and rebuilt to change that origin.
+  - The run output of all fixtures is byte-identical. The module text of 474 of
+    the 483 compared differs by those origins alone: with the old part types put
+    back, all 483 are byte-identical.
+  - Six fixtures take the same time in a release build, warm, within 2%:
+    `hello_world` 258 ms, `writable_trait_library` 1.83 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

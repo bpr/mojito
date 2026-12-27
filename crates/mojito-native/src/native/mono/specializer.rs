@@ -4,6 +4,7 @@
 //! function values named at their instances, struct discovery, and the
 //! lifecycle members and by-parts expansions an instance demands.
 
+use super::seam::LifecycleDemand;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
@@ -3001,19 +3002,18 @@ impl<'a> Specializer<'a> {
     }
 
     /// Enqueue the lifecycle members of what an instance of `owner` tears
-    /// down (`destroyed`) and copies and moves (`relocated`) without naming
-    /// a member ([`Self::demand_lifecycle_members`]); `types`, the types the
-    /// instance holds, name the structs a symbolic teardown, copy, or move
-    /// demands every member of.
+    /// down, copies, and moves (`demands`) without naming a member
+    /// ([`Self::demand_lifecycle_members`]); `types`, the types the instance
+    /// holds, name the structs a symbolic teardown, copy, or move demands
+    /// every member of.
     pub(super) fn enqueue_lifecycle_demands(
         &mut self,
         owner: &str,
-        destroyed: Destroyed,
-        relocated: Relocated,
+        demands: [LifecycleDemand; 3],
         mut types: Vec<Ty>,
     ) -> Result<(), MonoError> {
         let mut named = Vec::new();
-        if destroyed.symbolic || relocated.symbolic {
+        if demands.iter().any(|demand| demand.symbolic) {
             while let Some(ty) = types.pop() {
                 collect_nested_types(&ty, &mut types);
                 if ty.kind().is_non_simd_struct() {
@@ -3021,12 +3021,12 @@ impl<'a> Specializer<'a> {
                 }
             }
         }
-        let demands = [
-            ("__deinit__", destroyed.structs, destroyed.symbolic),
-            ("__copyinit__", relocated.copied, relocated.symbolic),
-            ("__moveinit__", relocated.moved, relocated.symbolic),
-        ];
-        for (method, mut structs, symbolic) in demands {
+        for demand in demands {
+            let LifecycleDemand {
+                member: method,
+                mut structs,
+                symbolic,
+            } = demand;
             if symbolic {
                 structs.extend(named.iter().cloned());
             }
@@ -3109,10 +3109,9 @@ impl<'a> Specializer<'a> {
                 })
     }
 
-    /// The laid-out declaration of the struct instance `ty`.
-    pub(super) fn instance_struct(&self, ty: &Ty) -> Option<&StructDeclaration> {
-        let (name, _) = ty.kind().as_non_simd_struct()?;
-        let position = *self.output_struct_positions.get(name.as_str())?;
+    /// The declaration of the struct instance `name`, when one is declared.
+    pub(super) fn output_struct(&self, name: &str) -> Option<&StructDeclaration> {
+        let position = *self.output_struct_positions.get(name)?;
         Some(&self.output_structs[position])
     }
 

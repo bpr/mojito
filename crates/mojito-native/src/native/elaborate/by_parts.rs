@@ -22,7 +22,9 @@
 use mojito_dialect::PatternRewriter;
 use mojito_dialect::kgen::call::{CallParamOp, RaiseEdgeInterface};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
+use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::printable::Printable;
+use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::transforms::storage_parts::{copy_storage, destroy_storage};
 use mojito_types::types::Ty;
 
@@ -50,9 +52,12 @@ impl Instantiation<'_, '_, '_, '_> {
                 );
                 continue;
             }
-            let destruction = match self
-                .answered(|specializer| specializer.storage_destruction(&template, &element))?
-            {
+            let Some(storage) = call.callee(self.ctx).map(|witness| witness.type_value) else {
+                continue;
+            };
+            let destruction = match self.answered_over(|specializer, held| {
+                specializer.storage_destruction(held, &template, storage)
+            })? {
                 Ok(Some(destruction)) => destruction,
                 Ok(None) => {
                     self.refuse(
@@ -68,7 +73,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     continue;
                 }
             };
-            match destroy_storage(self.ctx, rewriter, call, (&element, &destruction)) {
+            match destroy_storage(self.ctx, rewriter, call, (storage, &destruction)) {
                 Ok(calls) => self.calls.extend(
                     calls
                         .into_iter()
@@ -90,13 +95,18 @@ impl Instantiation<'_, '_, '_, '_> {
     pub(super) fn copy_by_parts(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
-        copies: Vec<(ValueCopyOp, Ty)>,
+        copies: Vec<ValueCopyOp>,
     ) -> Result<(), MonoError> {
         let template = self.template.clone();
-        for (copy, ty) in copies {
-            let constructors = match self
-                .answered(|specializer| specializer.payload_constructors(&template, &ty))?
-            {
+        for copy in copies {
+            let storage = copy
+                .get_operation()
+                .deref(self.ctx)
+                .get_result(0)
+                .get_type(self.ctx);
+            let constructors = match self.answered_over(|specializer, held| {
+                specializer.payload_constructors(held, &template, storage)
+            })? {
                 Ok(Some(constructors)) => constructors,
                 Ok(None) => continue,
                 Err((construct, detail)) => {

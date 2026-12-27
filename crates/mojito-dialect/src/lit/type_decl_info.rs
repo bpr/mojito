@@ -7,7 +7,7 @@
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the emitter, the
 //! elaborator, and the backends ask over a `Ty`, and a change to one goes in
-//! both. R3546 to R3554 move what still asks those.
+//! both. R3547 to R3554 move what still asks those.
 
 use std::cell::RefCell;
 
@@ -27,7 +27,7 @@ use super::types::{RefPackType, RefType, StructType};
 use crate::kgen::declared_params::{DeclaredParams, type_arguments};
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::domain::{
-    LiteralKind, is_numeric_literal, is_struct, known, literal_slot, vector,
+    LiteralKind, declared_struct, is_numeric_literal, is_struct, known, literal_slot, vector,
 };
 use crate::kgen::param::order::same_value;
 use crate::kgen::param::scalar::integer_value;
@@ -358,10 +358,7 @@ impl TypeDeclInfo {
     /// for a `SIMD`, whose copies and lanes are the compiler's own rules, and
     /// for any other type.
     fn nominal(&self, ctx: &Context, ty: TypeHandle) -> Option<(StructDeclOp, Vec<PayloadTyArg>)> {
-        let applied = dyn_cast::<StructType>(ctx, ty)?;
-        if vector(ctx, ty).is_some() {
-            return None;
-        }
+        let applied = declared_struct(ctx, ty)?;
         let declaration = self.module.lookup_struct(&applied.symbol)?;
         Some((declaration, applied.args.clone()))
     }
@@ -536,6 +533,17 @@ pub fn has_no_destructor(ctx: &Context, ty: TypeHandle) -> bool {
         || is_value_generator(ctx, ty)
 }
 
+/// Whether `ty` is an `index`, an `i1`, or a `ui8`.
+pub fn is_machine_scalar(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<IndexType>(ctx, ty)
+        || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|integer| {
+            matches!(
+                (integer.width(), integer.signedness()),
+                (1, Signedness::Signless) | (8, Signedness::Unsigned)
+            )
+        })
+}
+
 /// A rule of [`TypeDeclInfo`] whose answers it keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Rule {
@@ -566,7 +574,7 @@ fn all<T>(
 }
 
 /// The elements of a `!kgen.struct` or of a runtime pack.
-fn literal_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+pub fn literal_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
     let elements = dyn_cast::<kgen::StructType>(ctx, ty).map(|held| held.0.clone());
     elements.or_else(|| Some(dyn_cast::<RuntimePackType>(ctx, ty)?.0.clone()))
 }
@@ -586,15 +594,7 @@ fn parameter_bounds(ctx: &Context, ty: TypeHandle) -> Option<Vec<String>> {
 
 /// Whether `ty` is a scalar of a type the machine has, or a `!kgen.simd`.
 fn is_scalar_storage(ctx: &Context, ty: TypeHandle) -> bool {
-    isa::<IndexType>(ctx, ty)
-        || isa::<DTypeType>(ctx, ty)
-        || isa::<SimdType>(ctx, ty)
-        || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|integer| {
-            matches!(
-                (integer.width(), integer.signedness()),
-                (1, Signedness::Signless) | (8, Signedness::Unsigned)
-            )
-        })
+    is_machine_scalar(ctx, ty) || isa::<DTypeType>(ctx, ty) || isa::<SimdType>(ctx, ty)
 }
 
 /// Whether `ty` is an address: a pointer, a reference, or a pack of them.

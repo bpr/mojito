@@ -42,7 +42,7 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, TyKind, is_symbolic, lit_lowered_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
 use crate::call_bindings::addressed_operand;
 use crate::consumes::is_destroy_requirement;
@@ -64,7 +64,7 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::{ExportContext, export_type, import_ty_args, import_type, isa};
+use crate::types::{ExportContext, PayloadTyArg, export_type, import_type, isa};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -510,12 +510,12 @@ pub fn forward(ctx: &mut Context, op: Ptr<Operation>) {
 ///
 /// # Errors
 ///
-/// When no declaration declares `symbol`, or an argument does not import.
+/// When no declaration declares `symbol`.
 pub(crate) fn lifecycle_member(
     ctx: &Context,
     symbols: &KgenModule,
     symbol: &str,
-    arguments: &[TyArg],
+    arguments: Vec<PayloadTyArg>,
 ) -> Result<FuncSymbolAttr> {
     let Some(signature) = symbols.function_type(ctx, symbol)? else {
         return pliron::input_err_noloc!(
@@ -524,7 +524,7 @@ pub(crate) fn lifecycle_member(
     };
     Ok(FuncSymbolAttr {
         symbol: symbol.to_string(),
-        arguments: import_ty_args(ctx, arguments)?,
+        arguments,
         signature,
     })
 }

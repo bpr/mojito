@@ -31,7 +31,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::Ty;
 
 use super::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface, op_name,
@@ -41,11 +41,13 @@ use crate::kgen::constant::constant_bool;
 use crate::kgen::ops::{
     FuncOp, FunctionLikeInterface, GeneratorOp, body_function_type, returns_reference,
 };
+use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::{ParamAttr, ParamDeclAttr};
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
+use crate::mojito::slot::referent;
 use crate::place::LoopLabel;
 use crate::type_facts::types_compatible;
-use crate::types::{PayloadDtype, dyn_cast, export_pair, import_type, isa};
+use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a loop's, a `break`'s, a `continue`'s, a `lit.try`'s, or
@@ -968,18 +970,19 @@ impl Verify for ReturnOp {
             );
         }
         for (value, result) in returned.iter().zip(results) {
-            let Some((found, expected)) = export_pair(ctx, value.get_type(ctx), result) else {
-                continue;
+            let found = value.get_type(ctx);
+            let returned = if by_reference {
+                referent(ctx, found)
+            } else {
+                Some(found)
             };
-            let returned = match found.kind() {
-                TyKind::Ref(reference) if by_reference => Some(&reference.referent),
-                _ => (!by_reference).then_some(&found),
-            };
-            if !returned.is_some_and(|returned| types_compatible(returned, &expected)) {
+            if !returned.is_some_and(|returned| types_compatible(ctx, returned, result)) {
                 return verify_err!(
                     self.loc(ctx),
-                    "`hlcf.return` returns a {found}, but its function returns {}{expected}",
-                    if by_reference { "a reference to " } else { "" }
+                    "`hlcf.return` returns a {}, but its function returns {}{}",
+                    spelled_type(ctx, found),
+                    if by_reference { "a reference to " } else { "" },
+                    spelled_type(ctx, result)
                 );
             }
         }

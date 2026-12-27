@@ -15,9 +15,12 @@ use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
 use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 
-use mojito_types::types::{Ty, TyKind};
+use mojito_ast::lang_items::LangItem;
 
+use crate::kgen::param::domain::{is_struct, storage, vector};
+use crate::lit::type_decl_info::is_machine_scalar;
 use crate::place::UseMode;
 
 /// What an op may do besides computing its results from its operands, as
@@ -118,13 +121,11 @@ pub const fn side_effects(effects: Effects) -> bool {
 }
 
 /// Whether `ty` is lanes of one scalar or SIMD storage type, or `Bool`.
-pub fn lane_type(ty: &Ty) -> bool {
-    *ty == Ty::bool()
-        || ty.is_simd()
-        || matches!(
-            ty.kind(),
-            TyKind::KgenSimd { .. } | TyKind::Index | TyKind::I1 | TyKind::Ui8
-        )
+pub fn lane_type(ctx: &Context, ty: TypeHandle) -> bool {
+    is_struct(ctx, ty, LangItem::Bool)
+        || vector(ctx, ty).is_some()
+        || storage(ctx, ty).is_some()
+        || is_machine_scalar(ctx, ty)
 }
 
 /// What a use of a slot in `mode` may do: a copy or a borrow reads the

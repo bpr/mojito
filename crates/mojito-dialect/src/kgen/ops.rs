@@ -45,11 +45,12 @@ use pliron::verify_err;
 use mojito_checked::declaration::InlineLevel;
 
 use mojito_types::origin::CallableEnvironment;
-use mojito_types::types::{TransferSet, TyKind};
+use mojito_types::types::TransferSet;
 
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
+use super::param::domain::spelled_type;
 use super::pog::{PogList, VariadicKind};
-use super::types::{FuncType, GeneratorType};
+use super::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, PointerType};
 use crate::lit::signature::FnOriginMetadata;
 use crate::location::without_arguments;
 use crate::mojito::slot::{ATTR_KEY_MOJITO_SLOTS, referent};
@@ -57,8 +58,8 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL,
     ATTR_KEY_MOJITO_SYMBOL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
-use crate::type_facts::{accessible_as, reference_record};
-use crate::types::{ExportContext, dyn_cast, export_type};
+use crate::type_facts::accessible_as;
+use crate::types::dyn_cast;
 
 pliron::dict_key!(
     /// The key of a generator's `!kgen.generator` signature.
@@ -650,7 +651,6 @@ fn verify_signed_body(
             "a `kgen.generator` carrying no `mojito_fn_decl` takes no argument and raises nothing"
         );
     }
-    let params = ExportContext::default();
     let keeps_slots = operation
         .deref(ctx)
         .attributes
@@ -660,9 +660,10 @@ fn verify_signed_body(
         if pog.is_some_and(|pog| pog.variadic != VariadicKind::NotVararg) {
             continue;
         }
-        let input = export_type(ctx, &params, input)?;
-        let signed = reference_record(&input).map_or(&input, |reference| &reference.referent);
-        if matches!(signed.kind(), TyKind::SelfType) {
+        let signed = referent(ctx, input).unwrap_or(input);
+        if dyn_cast::<ParamType>(ctx, signed)
+            .is_some_and(|parameter| matches!(parameter.0, ParamTypeBody::SelfType))
+        {
             continue;
         }
         let held = if keeps_slots {
@@ -670,18 +671,18 @@ fn verify_signed_body(
         } else {
             argument
         };
-        let held = export_type(ctx, &params, held)?;
-        let addressed = reference_record(&held)
-            .map(|reference| &reference.referent)
-            .or_else(|| held.kind().kgen_pointee());
-        if ![Some(&held), addressed]
+        let addressed = referent(ctx, held)
+            .or_else(|| dyn_cast::<PointerType>(ctx, held).map(|pointer| pointer.element));
+        if ![Some(held), addressed]
             .into_iter()
             .flatten()
-            .any(|held| accessible_as(held, signed) || accessible_as(held, &input))
+            .any(|held| accessible_as(ctx, held, signed) || accessible_as(ctx, held, input))
         {
             return verify_err!(
                 generator.loc(ctx),
-                "'kgen.generator' op argument #{index} type is {held} but `funcTypeGenerator` expected {input}"
+                "'kgen.generator' op argument #{index} type is {} but `funcTypeGenerator` expected {}",
+                spelled_type(ctx, held),
+                spelled_type(ctx, input)
             );
         }
     }

@@ -63,6 +63,7 @@ use crate::instantiation::replace_abstract_self;
 use crate::kgen::decl::{RECEIVER, export_declaration, import_declaration};
 use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::ops::{Signature, signature_func};
+use crate::kgen::param::domain::spelled_type;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType, PointerType};
 use crate::lit::traits::requirement_declaration;
@@ -74,8 +75,9 @@ use crate::mojito::call::{
 };
 use crate::mojito::slot::referent;
 use crate::mojito::{FnDeclAttr, OptionalName};
+use crate::pop::memory::address_element;
 use crate::type_facts::types_compatible;
-use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type};
+use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_type};
 use crate::value::{CallParamArg, GetWitness};
 
 /// A `kgen.call` is held to the signature of the `callee` it names: its
@@ -302,15 +304,14 @@ pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr)
                 "captures the parameter {index} its callee does not borrow"
             ));
         };
-        let found = export_type(ctx, &params, value.get_type(ctx))?;
-        let addresses = types_compatible(&found, expected)
-            || found
-                .kind()
-                .address_parts()
-                .is_some_and(|(held, _)| types_compatible(held, expected));
+        let found = value.get_type(ctx);
+        let input = import_type(ctx, expected)?;
+        let addresses = types_compatible(ctx, found, input)
+            || address_element(ctx, found).is_some_and(|held| types_compatible(ctx, held, input));
         if !addresses {
             return refuse(format!(
-                "captures a {found} as its parameter {index}, a {expected}"
+                "captures a {} as its parameter {index}, a {expected}",
+                spelled_type(ctx, found)
             ));
         }
     }
@@ -371,6 +372,16 @@ impl<'a> Call<'a> {
 
     fn ty(&self, value: Value) -> Result<Ty> {
         export_type(self.ctx, self.params, value.get_type(self.ctx))
+    }
+
+    /// Whether a value of the type `found` agrees with the type `expected`
+    /// ([`types_compatible`]).
+    fn agree(&self, found: &Ty, expected: &Ty) -> Result<bool> {
+        let (found, expected) = (
+            import_type(self.ctx, found)?,
+            import_type(self.ctx, expected)?,
+        );
+        Ok(types_compatible(self.ctx, found, expected))
     }
 
     fn refuse<T>(&self, finding: &str) -> Result<T> {
@@ -625,7 +636,7 @@ impl<'a> Call<'a> {
             let value = addressed_operand(&found, expected)
                 .filter(|_| !by_value)
                 .map_or(&found, |reference| &reference.referent);
-            if !types_compatible(value, expected) {
+            if !self.agree(value, expected)? {
                 return self.refuse(&format!(
                     "passes a {found} as argument #{index}, declared {expected}"
                 ));
@@ -642,7 +653,7 @@ impl<'a> Call<'a> {
             return Ok(());
         };
         let found = self.error_type(slot)?;
-        if types_compatible(&found, expected) {
+        if self.agree(&found, expected)? {
             return Ok(());
         }
         self.refuse(&format!(
@@ -663,7 +674,7 @@ impl<'a> Call<'a> {
         } else {
             Some(&found)
         };
-        if value.is_some_and(|value| types_compatible(value, expected)) {
+        if value.map_or(Ok(false), |value| self.agree(value, expected))? {
             return Ok(());
         }
         self.refuse(&format!(
@@ -1190,7 +1201,7 @@ impl CallUses<'_> {
         }
         if convention == Some(ArgConvention::Var)
             && reference.is_some()
-            && !types_compatible(found, expected)
+            && !call.agree(found, expected)?
             && !owned_in_memory(expected, self.declarations)
         {
             return call.refuse(&format!(

@@ -1336,24 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3546 The rules that classify a type take a `Ty`, so each pass exports
-  to ask one**
-
-  Slice W6.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `type_facts` (74 matches), `lifecycle_rules` (27),
-    `storage_parts`, `aggregate_parts`, and `effects`' `lane_type`. Upstream's
-    are `LITUtils` and `KGENUtils`.
-  - `kgen::memory::is_parametric` and
-    `kgen::param::domain::has_free_parameters` each export the type they are
-    asked about.
-  - `lifecycle_rules::destroyed_by` takes `Declarations` until then. It takes
-    `KgenModule` after.
-  - A rule asks `lit::type_decl_info::TypeDeclInfo` about a struct (R3704), not
-    `Declarations`.
-  - Done when no function of the five takes or returns a `Ty`.
-  - Depends on R3543 (W6.6), R3544 (W6.7).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
 
   Slice W6.10 of `docs/pliron-backend-pivot-plan.md`.

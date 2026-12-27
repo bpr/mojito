@@ -11,10 +11,15 @@
 //! array. Any other type is a scalar, whose round-trip bitcasts the pass
 //! folds (`ReplaceStack`'s `foldRoundTrips`).
 
-use mojito_checked::declarations::Declarations;
-use mojito_types::types::{
-    ArraySize, Ty, TyKind, list_spread, literal_struct_elements, pack_spread, simd_storage,
-};
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use crate::kgen::declared_params::{DeclaredParams, is_spread};
+use crate::kgen::param::domain::vector;
+use crate::lit::type_decl_info::{TypeDeclInfo, literal_elements};
+use crate::mojito::RuntimePackType;
+use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::types::{dyn_cast, isa};
 
 /// Upstream's `loopLimit`: the most rounds one run of `sroa` splits.
 pub const LOOP_LIMIT: usize = 10;
@@ -43,7 +48,7 @@ pub enum Shape {
 /// aggregate is an array.
 #[derive(Clone, Debug)]
 pub struct Part {
-    pub ty: Ty,
+    pub ty: TypeHandle,
     pub label: String,
     pub extract: Extract,
     pub array: bool,
@@ -60,16 +65,16 @@ pub enum Extract {
 }
 
 /// The [`Shape`] of an allocation of `ty`.
-pub fn shape(ty: &Ty, declarations: &Declarations) -> Shape {
-    if matches!(ty.kind(), TyKind::RuntimePack(_)) {
+pub fn shape(ctx: &Context, ty: TypeHandle, types: &TypeDeclInfo) -> Shape {
+    if isa::<RuntimePackType>(ctx, ty) {
         return Shape::Whole;
     }
-    if let TyKind::PopArray { size, element } = ty.kind() {
-        return match size {
-            ArraySize::Known(size) if *size <= MAX_NUM_ELEMENTS => Shape::Aggregate {
-                parts: (0..*size)
+    if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
+        return match array.size {
+            ArraySizeSlot::Known(size) if size <= MAX_NUM_ELEMENTS => Shape::Aggregate {
+                parts: (0..size)
                     .map(|index| Part {
-                        ty: element.clone(),
+                        ty: array.element,
                         label: index.to_string(),
                         extract: Extract::Element(index as i64),
                         array: true,
@@ -80,23 +85,22 @@ pub fn shape(ty: &Ty, declarations: &Declarations) -> Shape {
             _ => Shape::Whole,
         };
     }
-    let Some(fields) = declarations.struct_gep_fields(ty) else {
+    let Some(fields) = types.struct_gep_fields(ctx, ty) else {
         return Shape::Scalar;
     };
     // A runtime pack stays whole, and so does a field list spreading a
     // pack or list still open (`Tuple[*Ts]`), whose length only
     // elaboration closes.
-    if fields.iter().any(|field| {
-        matches!(field.kind(), TyKind::RuntimePack(_))
-            || pack_spread(std::slice::from_ref(field)).is_some()
-            || list_spread(field).is_some()
-    }) {
+    if fields
+        .iter()
+        .any(|field| isa::<RuntimePackType>(ctx, *field) || is_spread(ctx, *field))
+    {
         return Shape::Whole;
     }
     // A struct whose declaration is not at hand has no field to name, and
     // only a literal struct's elements extract by index.
-    let names = declarations.field_types(ty);
-    if names.is_none() && literal_struct_elements(ty).is_none() {
+    let names = types.field_types(ctx, ty);
+    if names.is_none() && literal_elements(ctx, ty).is_none() {
         return Shape::Scalar;
     }
     let parts = fields
@@ -117,7 +121,7 @@ pub fn shape(ty: &Ty, declarations: &Declarations) -> Shape {
         .collect();
     Shape::Aggregate {
         parts,
-        shared: shares_template_declaration(ty, declarations),
+        shared: shares_template_declaration(ctx, ty, types),
     }
 }
 
@@ -128,11 +132,17 @@ pub fn shape(ty: &Ty, declarations: &Declarations) -> Shape {
 /// but in pointer element types, so its fields type no other application's
 /// parts exactly. A `SIMD` splits into its storage, which its own type
 /// spells.
-pub fn shares_template_declaration(ty: &Ty, declarations: &Declarations) -> bool {
-    simd_storage(ty).is_none()
-        && declarations
-            .struct_instance(ty)
-            .is_some_and(|(declaration, arguments)| {
-                !arguments.is_empty() && declaration.argument_binders().next().is_none()
-            })
+pub fn shares_template_declaration(ctx: &Context, ty: TypeHandle, types: &TypeDeclInfo) -> bool {
+    if vector(ctx, ty).is_some() {
+        return false;
+    }
+    types
+        .struct_instance(ctx, ty)
+        .is_some_and(|(declaration, arguments)| {
+            !arguments.is_empty()
+                && declaration.generator(ctx).is_none_or(|generator| {
+                    let declared = DeclaredParams::new(ctx, &generator);
+                    declared.arguments_params().next().is_none()
+                })
+        })
 }

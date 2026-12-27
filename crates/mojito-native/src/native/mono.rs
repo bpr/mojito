@@ -10,7 +10,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
-use mojito_dialect::lifecycle_rules::{Destroyed, Relocated};
 use mojito_types::symbol_ref::SymbolRef;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -35,6 +34,7 @@ use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
+use mojito_dialect::types::ExportContext;
 use mojito_dialect::value::Const;
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
@@ -49,8 +49,8 @@ use mojito_types::types::{
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use seam::{
-    Blocker, CallFacts, Closed, ConstantDisplay, DirectBinding, FragmentRequest, NamedValue,
-    calls_operator_method,
+    Blocker, CallFacts, Closed, ConstantDisplay, DirectBinding, FragmentRequest, HeldTypes,
+    NamedValue, calls_operator_method,
 };
 
 /// What the elaboration multiplied: each generator it reached and the

@@ -41,13 +41,13 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, lit_lowered_type, names_any_binder};
+use mojito_types::types::names_any_binder;
 
 use super::callees::Callees;
 use super::pointer_uses::{PointerUse, pointee, pointer_use};
@@ -58,15 +58,19 @@ use crate::export::{body_removals, value_register};
 use crate::fold::{FoldAdaptor, defining_constant};
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::param::ParamAttr;
+use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
+use crate::kgen::types::PointerType;
 use crate::mojito::IndexType;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp};
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
+    address_element, address_space,
 };
+use crate::pop::types::ArrayType;
 use crate::rewriter::{PatternRewriter, error_slots, nested_ops, operands};
-use crate::types::import_type;
+use crate::types::{PayloadAddressSpace, isa};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "sroa";
@@ -105,6 +109,31 @@ fn defining(value: Value) -> Result<Ptr<Operation>> {
     )
 }
 
+/// Whether `value` holds a value of `ty` as upstream's types after
+/// `LowerLIT` see it: origins aside, and a reference as its pointer.
+fn typed(ctx: &Context, value: Value, ty: TypeHandle) -> bool {
+    same_lowered(ctx, value.get_type(ctx), ty)
+}
+
+/// Whether `pointer` is of an allocation's own pointer type `slot`, origins
+/// aside.
+fn returns_to(ctx: &Context, pointer: Value, slot: TypeHandle) -> bool {
+    isa::<PointerType>(ctx, pointer.get_type(ctx)) && typed(ctx, pointer, slot)
+}
+
+/// Whether a load or store through `pointer` accesses the element of the
+/// allocation of pointer type `slot`, once `LowerLIT` types both: a
+/// reference cast of an address is that address, and a `Pointer` is its one
+/// `!kgen.pointer` field (`SingletonTypeHelper`).
+fn addresses_alike(ctx: &Context, pointer: Value, slot: TypeHandle) -> bool {
+    let addressed = |ty| Some((address_element(ctx, ty)?, address_space(ctx, ty)?));
+    addressed(pointer.get_type(ctx))
+        .zip(addressed(slot))
+        .is_some_and(|((found, found_space), (element, space))| {
+            found_space == space && same_lowered(ctx, found, element)
+        })
+}
+
 /// Split each allocation of `function` that upstream's `SROA` would split,
 /// and fold each round-trip bitcast of an allocation it would fold; returns
 /// whether any was.
@@ -120,19 +149,21 @@ fn replace_aggregates(
     let (_, removed) = body_removals(ctx, function);
     let mut changed = false;
     for _ in 0..LOOP_LIMIT {
-        let census = Census::of(ctx, function, types);
+        let census = Census::of(ctx, function);
         let mut rewrite = Rewrite::default();
         for &allocation in &census.allocations {
-            let Some(element) = census.pointee(ctx, allocation) else {
+            let Some(element) = pointee(ctx, allocation) else {
                 continue;
             };
-            match shape(&element, types.declarations()) {
+            match shape(ctx, element, types.type_decl_info()) {
                 Shape::Aggregate { parts, shared } => {
-                    if census.splittable(ctx, allocation, &element, &parts)
+                    if census.splittable(ctx, allocation, element, &parts)
                         && (!shared || census.gep_witnessed(ctx, allocation, &parts))
-                        && !parts
-                            .iter()
-                            .any(|part| names_any_binder(&part.ty, &removed))
+                        && !parts.iter().any(|part| {
+                            types
+                                .export(ctx, part.ty)
+                                .is_ok_and(|ty| names_any_binder(&ty, &removed))
+                        })
                     {
                         rewrite.split(ctx, &mut rewriter, &census, allocation, parts)?;
                     } else {
@@ -154,16 +185,15 @@ fn replace_aggregates(
 
 /// One round's view of a function: its ops in preorder, its allocations in
 /// that order, and its error slots, which a raise hands out.
-struct Census<'a> {
-    types: &'a TrivialTypes,
+struct Census {
     ops: Vec<Ptr<Operation>>,
     order: HMap<Ptr<Operation>, usize>,
     allocations: Vec<Value>,
     error_slots: HSet<u32>,
 }
 
-impl<'a> Census<'a> {
-    fn of(ctx: &Context, function: Ptr<Operation>, types: &'a TrivialTypes) -> Self {
+impl Census {
+    fn of(ctx: &Context, function: Ptr<Operation>) -> Self {
         let ops = nested_ops(ctx, function);
         let order = ops.iter().enumerate().map(|(at, op)| (*op, at)).collect();
         let allocations = ops
@@ -172,7 +202,6 @@ impl<'a> Census<'a> {
             .map(|op| op.deref(ctx).get_result(0))
             .collect();
         Self {
-            types,
             ops,
             order,
             allocations,
@@ -194,23 +223,6 @@ impl<'a> Census<'a> {
             .collect()
     }
 
-    /// The [`Ty`] of `value`.
-    fn ty(&self, ctx: &Context, value: Value) -> Option<Ty> {
-        self.types.export(ctx, value.get_type(ctx)).ok()
-    }
-
-    /// The [`Ty`] of the element the `!kgen.pointer` `value` addresses.
-    fn pointee(&self, ctx: &Context, value: Value) -> Option<Ty> {
-        pointee(ctx, value).and_then(|ty| self.types.export(ctx, ty).ok())
-    }
-
-    /// Whether `value` holds a value of `ty` as upstream's types after
-    /// `LowerLIT` see it: origins aside, and a reference as its pointer.
-    fn typed(&self, ctx: &Context, value: Value, ty: &Ty) -> bool {
-        self.ty(ctx, value)
-            .is_some_and(|found| lit_lowered_type(&found) == lit_lowered_type(ty))
-    }
-
     /// Whether `allocation` is an error slot, which a raise hands out.
     fn escapes(&self, ctx: &Context, allocation: Value) -> bool {
         value_register(ctx, allocation).is_ok_and(|reg| self.error_slots.contains(&reg))
@@ -222,7 +234,13 @@ impl<'a> Census<'a> {
     /// An allocation only stored to is dead, which `mem-2-reg` erases
     /// whole: split, the spill of a parameter `remove-unused-params`
     /// removed would read the parameter's entry value into each part.
-    fn splittable(&self, ctx: &Context, allocation: Value, element: &Ty, parts: &[Part]) -> bool {
+    fn splittable(
+        &self,
+        ctx: &Context,
+        allocation: Value,
+        element: TypeHandle,
+        parts: &[Part],
+    ) -> bool {
         let array = parts.first().is_some_and(|part| part.array);
         let uses = self.uses_of(ctx, allocation);
         !self.escapes(ctx, allocation)
@@ -239,8 +257,8 @@ impl<'a> Census<'a> {
                             .is_some_and(|at| usize::try_from(at).is_ok_and(|at| at < parts.len()))
                         && self.element_users_safe(ctx, result(ctx, *user))
                 }
-                PointerUse::Load => self.typed(ctx, result(ctx, *user), element),
-                PointerUse::Store { value } => self.typed(ctx, *value, element),
+                PointerUse::Load => typed(ctx, result(ctx, *user), element),
+                PointerUse::Store { value } => typed(ctx, *value, element),
                 PointerUse::Lifetime => true,
                 _ => false,
             })
@@ -259,10 +277,8 @@ impl<'a> Census<'a> {
                     let at = usize::try_from(*index).unwrap_or(usize::MAX);
                     let exact = parts
                         .get(at)
-                        .zip(self.pointee(ctx, result(ctx, *user)))
-                        .is_some_and(|(part, found)| {
-                            lit_lowered_type(&found) == lit_lowered_type(&part.ty)
-                        });
+                        .zip(pointee(ctx, result(ctx, *user)))
+                        .is_some_and(|(part, found)| same_lowered(ctx, found, part.ty));
                     if exact {
                         witnessed[at] = true;
                     }
@@ -294,11 +310,11 @@ impl<'a> Census<'a> {
     /// is itself of `slot`'s type: `LowerLIT` makes each reference cast its
     /// operand, so a chain of casts back to the allocation's type is the
     /// allocation, whatever then uses it.
-    fn round_trips(&self, ctx: &Context, pointer: Value, slot: &Ty) -> bool {
-        if self.returns_to(ctx, pointer, slot) {
+    fn round_trips(&self, ctx: &Context, pointer: Value, slot: TypeHandle) -> bool {
+        if returns_to(ctx, pointer, slot) {
             return true;
         }
-        let own = self.addresses_alike(ctx, pointer, slot);
+        let own = addresses_alike(ctx, pointer, slot);
         self.uses_of(ctx, pointer)
             .iter()
             .all(|(user, used)| match used {
@@ -312,31 +328,6 @@ impl<'a> Census<'a> {
                 }
                 _ => false,
             })
-    }
-
-    /// Whether `pointer` is of the allocation's own pointer type `slot`,
-    /// origins aside.
-    fn returns_to(&self, ctx: &Context, pointer: Value, slot: &Ty) -> bool {
-        self.ty(ctx, pointer).is_some_and(|found| {
-            matches!(found.kind(), TyKind::KgenPointer { .. })
-                && lit_lowered_type(&found) == lit_lowered_type(slot)
-        })
-    }
-
-    /// Whether a load or store through `pointer` accesses the element of
-    /// the allocation of pointer type `slot`, once `LowerLIT` types both: a
-    /// reference cast of an address is that address, and a `Pointer` is its
-    /// one `!kgen.pointer` field (`SingletonTypeHelper`).
-    fn addresses_alike(&self, ctx: &Context, pointer: Value, slot: &Ty) -> bool {
-        let element = |ty: &Ty| {
-            ty.kind()
-                .address_parts()
-                .map(|(element, space)| (lit_lowered_type(element), space))
-        };
-        self.ty(ctx, pointer)
-            .as_ref()
-            .and_then(element)
-            .is_some_and(|found| Some(found) == element(slot))
     }
 }
 
@@ -383,7 +374,7 @@ impl Rewrite {
         &mut self,
         ctx: &mut Context,
         rewriter: &mut PatternRewriter<'_>,
-        census: &Census<'_>,
+        census: &Census,
         allocation: Value,
         parts: Vec<Part>,
     ) -> Result<()> {
@@ -394,8 +385,7 @@ impl Rewrite {
         };
         let mut allocations = Vec::with_capacity(parts.len());
         for part in &parts {
-            let pointer = Ty::kgen_pointer(part.ty.clone(), AddressSpaceSlot::GENERIC);
-            let ty = import_type(ctx, &pointer)?;
+            let ty = PointerType::get(ctx, part.ty, PayloadAddressSpace::Known(0)).into();
             let made = StackAllocationOp::new(ctx, ty).get_operation();
             allocations.push(rewriter.define_unspanned(ctx, at, made));
             if let Some(name) = &name {
@@ -436,7 +426,7 @@ impl Rewrite {
         &mut self,
         ctx: &mut Context,
         rewriter: &mut PatternRewriter<'_>,
-        census: &Census<'_>,
+        census: &Census,
         load: Ptr<Operation>,
         parts: &[Part],
         allocations: &[Value],
@@ -446,8 +436,7 @@ impl Rewrite {
             if let Some((_, value)) = loaded.iter().find(|(part, _)| *part == at) {
                 return Ok(*value);
             }
-            let ty = import_type(ctx, &parts[at].ty)?;
-            let made = LoadOp::new(ctx, allocations[at], ty).get_operation();
+            let made = LoadOp::new(ctx, allocations[at], parts[at].ty).get_operation();
             let value = rewriter.define_unspanned(ctx, load, made);
             loaded.push((at, value));
             Ok(value)
@@ -491,21 +480,19 @@ impl Rewrite {
 
     /// Plan the fold of each bitcast of `allocation` that round trips back
     /// to it (upstream's `foldRoundTrips`).
-    fn fold_round_trips(&mut self, ctx: &Context, census: &Census<'_>, allocation: Value) {
-        let Some(slot) = census.ty(ctx, allocation) else {
-            return;
-        };
+    fn fold_round_trips(&mut self, ctx: &Context, census: &Census, allocation: Value) {
+        let slot = allocation.get_type(ctx);
         let puns: Vec<Ptr<Operation>> = census
             .uses_of(ctx, allocation)
             .into_iter()
             .filter_map(|(user, used)| {
                 (matches!(used, PointerUse::Bitcast)
-                    && census.round_trips(ctx, result(ctx, user), &slot))
+                    && census.round_trips(ctx, result(ctx, user), slot))
                 .then_some(user)
             })
             .collect();
         for pun in puns {
-            self.rewrite_round_trip(ctx, census, result(ctx, pun), allocation, &slot);
+            self.rewrite_round_trip(ctx, census, result(ctx, pun), allocation, slot);
             self.erased.insert(pun);
         }
     }
@@ -516,12 +503,12 @@ impl Rewrite {
     fn rewrite_round_trip(
         &mut self,
         ctx: &Context,
-        census: &Census<'_>,
+        census: &Census,
         pointer: Value,
         target: Value,
-        slot: &Ty,
+        slot: TypeHandle,
     ) {
-        if census.returns_to(ctx, pointer, slot) {
+        if returns_to(ctx, pointer, slot) {
             self.replaced.insert(pointer, target);
             return;
         }
@@ -534,7 +521,7 @@ impl Rewrite {
                 self.erased.insert(user);
             }
         }
-        if census.addresses_alike(ctx, pointer, slot) {
+        if addresses_alike(ctx, pointer, slot) {
             self.replaced.insert(pointer, target);
         }
     }
@@ -545,7 +532,7 @@ impl Rewrite {
         mut self,
         ctx: &mut Context,
         rewriter: &mut PatternRewriter<'_>,
-        census: &Census<'_>,
+        census: &Census,
     ) -> Result<()> {
         for &op in &census.ops {
             if Operation::is_op::<StackAllocationOp>(op, ctx) {
@@ -560,7 +547,7 @@ impl Rewrite {
             {
                 self.split_marker(ctx, op);
             } else if Operation::is_op::<StoreOp>(op, ctx) {
-                self.split_store(ctx, rewriter, op)?;
+                self.split_store(ctx, rewriter, op);
             } else if let Some(load) = self.loads.get(&op) {
                 for (_, value) in &load.parts {
                     defining(*value)?.insert_before(ctx, op);
@@ -569,10 +556,7 @@ impl Rewrite {
                     let values = load.parts.iter().map(|(_, value)| *value).collect();
                     let loaded = result(ctx, op);
                     let ty = loaded.get_type(ctx);
-                    let array = census
-                        .ty(ctx, loaded)
-                        .is_some_and(|ty| matches!(ty.kind(), TyKind::PopArray { .. }));
-                    let made = if array {
+                    let made = if isa::<ArrayType>(ctx, ty) {
                         ArrayCreateOp::new(ctx, values, ty).get_operation()
                     } else {
                         StructCreateOp::new(ctx, values, ty).get_operation()
@@ -636,16 +620,16 @@ impl Rewrite {
         ctx: &mut Context,
         rewriter: &mut PatternRewriter<'_>,
         op: Ptr<Operation>,
-    ) -> Result<()> {
+    ) {
         let [value, pointer] = operands(ctx, op)[..] else {
-            return Ok(());
+            return;
         };
         let Some(split) = self.splits.get(&pointer) else {
-            return Ok(());
+            return;
         };
         let location = op.deref(ctx).loc().clone();
         for (part, allocation) in split.parts.iter().zip(&split.allocations) {
-            let made = extraction(ctx, part, value)?;
+            let made = extraction(ctx, part, value);
             let element = rewriter.define_unspanned(ctx, op, made);
             made.insert_before(ctx, op);
             let store = StoreOp::new(ctx, element, *allocation).get_operation();
@@ -653,14 +637,13 @@ impl Rewrite {
             store.insert_before(ctx, op);
         }
         Operation::erase(op, ctx);
-        Ok(())
     }
 }
 
 /// The extraction of `part` of the whole `value`, unplaced.
-fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Result<Ptr<Operation>> {
-    let ty = import_type(ctx, &part.ty)?;
-    Ok(match &part.extract {
+fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Ptr<Operation> {
+    let ty = part.ty;
+    match &part.extract {
         Extract::Field(field) => FieldGetOp::new(ctx, value, field, ty).get_operation(),
         Extract::Element(index) => {
             let index = PayloadValue::Int(*index);
@@ -671,7 +654,7 @@ fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Result<Ptr<Operat
                 StructExtractOp::new(ctx, value, index, ty).get_operation()
             }
         }
-    })
+    }
 }
 
 /// The closed index a constant defining `value` holds.

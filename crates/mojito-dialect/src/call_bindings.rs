@@ -32,7 +32,6 @@ use std::collections::HashMap;
 use crate::call_contract::callable_bound_requirement;
 use crate::memory_rules::{EntryRebinding, entry_rebinding};
 use crate::slots::returns_out_self;
-use crate::type_facts::reference_record;
 use crate::value::Reg;
 
 /// How a call operand binds the parameter its call's selected callee
@@ -529,7 +528,7 @@ pub fn address_parameters_of(
             } else {
                 ArgConvention::Imm
             });
-            reference_record(ty).is_none()
+            !matches!(ty.kind(), TyKind::Ref(_))
                 && (by_address(convention, reference, ty, declarations).is_some()
                     || owned && owned_in_memory(ty, declarations))
         })

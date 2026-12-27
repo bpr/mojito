@@ -41,6 +41,7 @@ use crate::mojito::{
     ComptimeListType, MetaDictType, MetaListType, MetaSetType, MetaTupleType, RuntimePackType,
     VariadicPackType,
 };
+use crate::pop::memory::pointer_struct;
 use crate::pop::types as pop;
 use crate::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast};
 
@@ -80,10 +81,24 @@ pub fn same_type(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
 /// it instantiates.
 pub fn same_template(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
     let templates = KeyOrder {
-        ctx,
-        templates: true,
+        naming: Naming::Template,
+        ..KeyOrder::new(ctx)
     };
     order::compare(&templates, &Node::Type(left), &Node::Type(right)).is_eq()
+}
+
+/// Whether two handles are one type after `LowerLIT`, so a load or store of one
+/// through an address of the other needs no bitcast.
+///
+/// No origin is compared, a `!lit.ref` is the `!kgen.pointer` to its referent,
+/// a `!lit.ref.pack` the `!kgen.struct` of its elements' pointers, and a
+/// `Pointer` keeps of its mutability whether it is known to be mutable.
+pub fn same_lowered(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    let lowered = KeyOrder {
+        naming: Naming::Lowered,
+        ..KeyOrder::new(ctx)
+    };
+    order::compare(&lowered, &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
 /// The canonical order of two origin paths, step by step, a prefix first.
@@ -103,15 +118,25 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
 /// The order over the keys and the type handles of one context.
 struct KeyOrder<'c> {
     ctx: &'c Context,
-    /// Whether a struct is named by the template it instantiates.
-    templates: bool,
+    naming: Naming,
+}
+
+/// What a type is compared as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// Itself.
+    Exact,
+    /// Itself, a struct named by the template it instantiates.
+    Template,
+    /// What `LowerLIT` makes of it ([`same_lowered`]).
+    Lowered,
 }
 
 impl<'c> KeyOrder<'c> {
     const fn new(ctx: &'c Context) -> Self {
         Self {
             ctx,
-            templates: false,
+            naming: Naming::Exact,
         }
     }
 }
@@ -138,7 +163,10 @@ impl Order for KeyOrder<'_> {
     fn open(&self, node: &Node) -> Part {
         match node {
             Node::Param(key) => key_term(self.ctx, *key),
-            Node::Type(handle) => type_term(self.ctx, *handle, self.templates),
+            Node::Type(handle) => (self.naming == Naming::Lowered)
+                .then(|| lowered_term(self.ctx, *handle))
+                .flatten()
+                .unwrap_or_else(|| type_term(self.ctx, *handle, self.naming == Naming::Template)),
         }
     }
 }
@@ -410,7 +438,11 @@ fn symbol_parts(ctx: &Context, symbol: &str, arguments: &[PayloadTyArg]) -> [Par
 }
 
 fn arguments_term(ctx: &Context, arguments: &[PayloadTyArg]) -> Part {
-    list(arguments, |argument| match argument {
+    list(arguments, |argument| argument_term(ctx, argument))
+}
+
+fn argument_term(ctx: &Context, argument: &PayloadTyArg) -> Part {
+    match argument {
         PayloadTyArg::Ty(handle) => form(0, [ty(*handle)]),
         PayloadTyArg::Val(key) => form(1, [param(*key)]),
         PayloadTyArg::Origin { origin, kind } => form(
@@ -423,7 +455,7 @@ fn arguments_term(ctx: &Context, arguments: &[PayloadTyArg]) -> Part {
                 }),
             ],
         ),
-    })
+    }
 }
 
 /// A type: its Pliron type's name, then the parts it holds. A struct is
@@ -531,6 +563,50 @@ fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Part {
         // No parameter is of such a type: export refuses one by name.
         typed(name, [text(&handle.disp(ctx).to_string())])
     }
+}
+
+/// The term of a type `LowerLIT` replaces or whose arguments hold an origin
+/// ([`same_lowered`]); `None` for any other, whose parts alone may differ.
+fn lowered_term(ctx: &Context, handle: TypeHandle) -> Option<Part> {
+    let pointer = |element, space| kgen::PointerType::get(ctx, element, space).into();
+    let replaced = if let Some(held) = dyn_cast::<lit::RefType>(ctx, handle) {
+        pointer(held.referent, held.address_space.clone())
+    } else if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, handle) {
+        let elements = held.elements.iter();
+        let pointers = elements.map(|element| pointer(*element, PayloadAddressSpace::Known(0)));
+        kgen::StructType::get(ctx, pointers.collect()).into()
+    } else {
+        let held = dyn_cast::<lit::StructType>(ctx, handle)?;
+        let name = handle.deref(ctx).get_type_id().to_string();
+        let mutability = pointer_struct(ctx, handle)
+            .and_then(|pointer| pointer.reference(ctx))
+            .and_then(|reference| {
+                Some(
+                    dyn_cast::<lit::OriginType>(ctx, reference.origin.ty)?
+                        .0
+                        .known(),
+                )
+            });
+        let arguments = held
+            .args
+            .iter()
+            .enumerate()
+            .map(|(at, argument)| match argument {
+                PayloadTyArg::Origin { .. } => form(2, []),
+                PayloadTyArg::Val(_)
+                    if at == 0
+                        && let Some(known) = mutability =>
+                {
+                    form(3, [number(known == Some(true))])
+                }
+                argument => argument_term(ctx, argument),
+            });
+        return Some(typed(
+            &name,
+            [text(&held.symbol), order::Term::List(arguments.collect())],
+        ));
+    };
+    Some(type_term(ctx, replaced, false))
 }
 
 fn body_term(ctx: &Context, body: &kgen::ParamTypeBody) -> Part {

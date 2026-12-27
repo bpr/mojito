@@ -35,6 +35,7 @@ use super::generator_liveness::live_symbols;
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::kgen::module::struct_decls;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
+use crate::kgen::param::domain::declared_struct;
 use crate::lifecycle_rules::relocated_types;
 use crate::lit::structs::{DeclaredStruct, StructDeclOp};
 use crate::lit::traits::export_trait;
@@ -329,17 +330,13 @@ impl<'s, 'c> Walk<'s, 'c> {
         if copied.is_empty() {
             return;
         }
-        // A copied value's type names its struct, which is live by it, so
-        // an export that fails here is reported where that struct is
-        // walked.
-        let (ctx, params, structs) = (self.ctx, &self.uses.params, &self.structs);
-        let declaration = |name: &str| structs.get(name)?.declaration(ctx, params).ok();
-        let (reached, _) = relocated_types(copied, "__copyinit__", &declaration);
+        let (ctx, member) = (self.ctx, "__copyinit__");
+        let structure = |name: &str| self.structs.get(name).map(DeclaredStruct::op);
+        let (reached, _) = relocated_types(ctx, copied, member, &structure);
         let constructors: Vec<_> = reached
-            .iter()
-            .filter_map(|ty| ty.kind().as_non_simd_struct())
-            .filter_map(|(name, _)| declaration(name.as_str())?.member("__copyinit__"))
-            .filter_map(|constructor| self.uses.lookup(constructor))
+            .into_iter()
+            .filter_map(|ty| structure(&declared_struct(ctx, ty)?.symbol)?.member(ctx, member))
+            .filter_map(|constructor| self.uses.lookup(&constructor))
             .collect();
         self.uses.named.extend(constructors);
     }

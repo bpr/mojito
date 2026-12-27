@@ -11,7 +11,7 @@
 //!
 //! The dialects' `lit::type_decl_info::TypeDeclInfo` has the copies of the
 //! rules over a struct type that the passes ask of a type handle, and a change
-//! to one goes in both. R3546 to R3554 move what still asks the ones here.
+//! to one goes in both. R3547 to R3554 move what still asks the ones here.
 //!
 //! An importer lowers only its own declarations; the declarations a package
 //! compiled come from the package, so a call into it, a type it declares,

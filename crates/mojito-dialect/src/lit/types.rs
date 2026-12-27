@@ -126,3 +126,12 @@ pub struct RefPackType {
     pub elements: Vec<TypeHandle>,
     pub origin: TypedOrigin,
 }
+
+impl RefPackType {
+    /// The reference the pack holds to each element.
+    pub fn references(&self, ctx: &Context) -> Vec<TypeHandle> {
+        let space = PayloadAddressSpace::Known(0);
+        let reference = |&held| RefType::get(ctx, held, self.origin.clone(), space.clone()).into();
+        self.elements.iter().map(reference).collect()
+    }
+}

@@ -429,18 +429,21 @@ impl<'a> Splice<'a> {
             bound.push((stored_ty(&signature.ret_ty()), stored_ty(result_ty)));
         }
         let held = body_types(ctx, types, callee, &entries)?;
-        let mut instances = caller_instances(&bound, |mentions| held.iter().any(mentions));
+        let mut instances = caller_instances(ctx, &bound, |mentions| held.iter().any(mentions));
         let entry_tys: Vec<Ty> = entry_tys
             .iter()
             .map(|ty| retyped(&mut instances, ty))
             .collect();
-        let typed_operands: Vec<(Value, Option<Ty>)> = args
-            .iter()
-            .copied()
-            .zip(operand_tys.into_iter().map(Some))
-            .collect();
-        let optional_entries: Vec<Option<Ty>> = entry_tys.iter().cloned().map(Some).collect();
-        let Some(bindings) = entry_bindings(&bindings, &optional_entries, &typed_operands) else {
+        let typed_operands: Vec<_> = args.iter().map(|arg| (*arg, arg.get_type(ctx))).collect();
+        let entry_handles = if instances.is_empty() {
+            entries.iter().map(|entry| entry.get_type(ctx)).collect()
+        } else {
+            entry_tys
+                .iter()
+                .map(|ty| import_type(ctx, ty))
+                .collect::<Result<Vec<_>>>()?
+        };
+        let Some(bindings) = entry_bindings(ctx, &bindings, &entry_handles, &typed_operands) else {
             return Ok(None);
         };
         // An initializer's `out self` the call passes no slot for never

@@ -15,7 +15,6 @@ use pliron::value::Value;
 use mojito_checked::checked::{CheckedExpr, VariantOp};
 use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
-use mojito_dialect::lifecycle_rules::variant_payload_ty;
 use mojito_dialect::mojito::variant::{VariantTagOp, VariantTakeOp};
 use mojito_dialect::place::UseMode;
 use mojito_dialect::types::import_type;
@@ -148,13 +147,14 @@ impl Emitter<'_> {
         payload: Value,
     ) -> Result<Value, EmitError> {
         let dest = self.fresh(&node.location(), None);
-        let moved_by = match variant_payload_ty(alternatives, index) {
-            Some(ty) => self.constructor(ctx, ty, UseMode::Move)?,
-            None => None,
-        };
         let ty = Ty::new(TyKind::Variant(alternatives.to_vec()));
         let into = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let index = GepIndex::import(ctx, index).map_err(|error| self.failed(&error))?;
+        let payload_ty = index.known().and_then(|at| alternatives.get(at));
+        let moved_by = match payload_ty {
+            Some(ty) => self.constructor(ctx, ty, UseMode::Move)?,
+            None => None,
+        };
         let op = VariantCreateOp::new(ctx, payload, index, moved_by, into).get_operation();
         self.define(ctx, op, &[dest]);
         Ok(op.deref(ctx).get_result(0))

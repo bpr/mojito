@@ -42,30 +42,32 @@ use pliron::printable::Printable;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
-
 use crate::import::pointer_conversion;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::ops::FuncOp;
+use crate::kgen::param::domain::spelled_type;
+use crate::kgen::param::order::same_type;
+use crate::kgen::types::{PointerType, StructType};
+use crate::lit::types::RefType;
 use crate::mojito::lifecycle::ValueCopyOp;
+use crate::mojito::slot::referent;
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
-    StackAllocationOp, StoreOp,
+    StackAllocationOp, StoreOp, address_element, address_space,
 };
 use crate::rewriter::{PatternRewriter, nested_ops};
 use crate::type_facts::{accessible_as, rebound_types};
-use crate::types::{ExportContext, export_type, import_type};
+use crate::types::{PayloadAddressSpace, dyn_cast, isa};
 
 /// Why an instance's rebinds were not discharged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Undischarged {
     /// The first rebind in body order whose input and result types
     /// disagree, as the judge compares them.
-    Mismatch(Ty, Ty),
-    /// A shape no program reaches, or a type that does not export: what it
-    /// is.
+    Mismatch(TypeHandle, TypeHandle),
+    /// A shape no program reaches: what it is.
     Refused(String),
 }
 
@@ -80,14 +82,13 @@ pub enum Undischarged {
 ///
 /// # Errors
 ///
-/// The first mismatch in body order, a shape refused by name, or a type
-/// that does not export or import; nothing is rewritten then.
+/// The first mismatch in body order, or a shape refused by name; nothing is
+/// rewritten then.
 pub fn discharge_rebinds(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    params: &ExportContext,
-    judge: &dyn Fn(&Ty, &Ty) -> bool,
+    judge: &dyn Fn(&Context, TypeHandle, TypeHandle) -> bool,
 ) -> Result<(), Undischarged> {
     let ops = nested_ops(ctx, function);
     let mut rebinds = Vec::new();
@@ -98,23 +99,21 @@ pub fn discharge_rebinds(
         let operation = op.deref(ctx);
         let (value, dest) = (operation.get_operand(0), operation.get_result(0));
         drop(operation);
-        let input = exported(ctx, params, value.get_type(ctx))?;
-        let result = exported(ctx, params, dest.get_type(ctx))?;
         rebinds.push(Judged {
             op: rebind.get_operation(),
             value,
             dest,
-            input,
-            result,
+            input: value.get_type(ctx),
+            result: dest.get_type(ctx),
         });
     }
     if rebinds.is_empty() {
         return Ok(());
     }
     for rebind in &rebinds {
-        let (input, result) = rebound_types(&rebind.input, &rebind.result);
-        if !judge(input, result) {
-            return Err(Undischarged::Mismatch(input.clone(), result.clone()));
+        let (input, result) = rebound_types(ctx, rebind.input, rebind.result);
+        if !judge(ctx, input, result) {
+            return Err(Undischarged::Mismatch(input, result));
         }
     }
     let mut kinds = Vec::with_capacity(rebinds.len());
@@ -123,16 +122,20 @@ pub fn discharge_rebinds(
             .value
             .defining_op()
             .is_some_and(|op| Operation::is_op::<ParamConstantOp>(op, ctx));
-        if constant && rebind.value.num_uses(ctx) > 1 && rebind.input != rebind.result {
+        if constant
+            && rebind.value.num_uses(ctx) > 1
+            && !same_type(ctx, rebind.input, rebind.result)
+        {
             return Err(Undischarged::Refused(format!(
                 "`kgen.rebind` of a constant other ops read, from `{}` to `{}`",
-                rebind.input, rebind.result
+                spelled_type(ctx, rebind.input),
+                spelled_type(ctx, rebind.result)
             )));
         }
         kinds.push(
-            if retypes(&rebind.input, &rebind.result, Retyped::Address) {
+            if retypes(ctx, rebind.input, rebind.result, Retyped::Address) {
                 Kind::AddressBitcast
-            } else if retypes(&rebind.input, &rebind.result, Retyped::Reference) {
+            } else if retypes(ctx, rebind.input, rebind.result, Retyped::Reference) {
                 Kind::ReferenceBitcast
             } else {
                 Kind::Alias
@@ -149,40 +152,34 @@ pub fn discharge_rebinds(
     let mut roots = HashMap::with_capacity(retyped.len());
     let mut constants = Vec::new();
     let mut loaded = HashMap::new();
-    for (root, handle) in retyped {
-        let ty = exported(ctx, params, handle)?;
-        if let Some(root) = loaded_root(ctx, params, root, &ty)? {
+    for (root, ty) in retyped {
+        if let Some(root) = loaded_root(ctx, root, ty) {
             loaded.insert(root.load, root);
         }
         if let Some(constant) = root
             .defining_op()
             .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))
         {
-            constants.push((constant, retyped_constant(ctx, constant, handle)?));
+            constants.push((constant, retyped_constant(ctx, constant, ty)?));
         }
-        roots.insert(root, (handle, ty));
+        roots.insert(root, ty);
     }
     let mut bitcasts = Vec::new();
     for (rebind, kind) in rebinds.iter().zip(&kinds) {
         if *kind != Kind::ReferenceBitcast {
             continue;
         }
-        let address = |ty: &Ty| {
-            ty.kind()
-                .address_parts()
-                .map(|(referent, space)| Ty::kgen_pointer(referent.clone(), space))
-        };
-        if let (Some(from), Some(to)) = (address(&rebind.input), address(&rebind.result)) {
-            bitcasts.push((rebind, imported(ctx, &from)?, imported(ctx, &to)?));
+        let addresses = address(ctx, rebind.input).zip(address(ctx, rebind.result));
+        if let Some((from, to)) = addresses {
+            bitcasts.push((rebind, from, to));
         }
     }
     let mut viewed = HashMap::new();
     for rebind in &aliases {
         let kept = !roots.contains_key(&chain_root(&aliases, rebind.value));
-        if kept && !accessible_as(&rebind.result, &rebind.input) {
-            let pointer = |ty: &Ty| Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC);
-            let held = imported(ctx, &pointer(&rebind.input))?;
-            viewed.insert(rebind.op, (held, imported(ctx, &pointer(&rebind.result))?));
+        if kept && !accessible_as(ctx, rebind.result, rebind.input) {
+            let pointer = |ty| PointerType::get(ctx, ty, PayloadAddressSpace::Known(0)).into();
+            viewed.insert(rebind.op, (pointer(rebind.input), pointer(rebind.result)));
         }
     }
     let mut created = Vec::new();
@@ -191,20 +188,19 @@ pub fn discharge_rebinds(
             continue;
         };
         let root = create.get_result(ctx);
-        if let Some((_, ty)) = roots.get(&root)
-            && let TyKind::Tuple(elements) = ty.kind()
+        if let Some(ty) = roots.get(&root)
+            && let Some(tuple) = dyn_cast::<StructType>(ctx, *ty)
         {
-            let mut fields = Vec::new();
-            let operands: Vec<Value> = op.deref(ctx).operands().collect();
-            for (index, (field, element)) in operands.iter().zip(elements).enumerate() {
-                let reference = matches!(
-                    exported(ctx, params, field.get_type(ctx))?.kind(),
-                    TyKind::Ref(_)
-                );
-                if reference && matches!(element.kind(), TyKind::KgenPointer { .. }) {
-                    fields.push((index, *field, imported(ctx, element)?));
-                }
-            }
+            let operation = op.deref(ctx);
+            let fields: Vec<_> = operation
+                .operands()
+                .zip(&tuple.0)
+                .enumerate()
+                .filter(|(_, (field, element))| {
+                    isa::<RefType>(ctx, field.get_type(ctx)) && isa::<PointerType>(ctx, **element)
+                })
+                .map(|(index, (field, element))| (index, field, *element))
+                .collect();
             created.push((create, root, fields));
         }
     }
@@ -245,8 +241,8 @@ pub fn discharge_rebinds(
         let viewed = viewed.deref(ctx).get_result(0);
         Operation::replace_operand(site, ctx, 0, viewed);
     }
-    for (root, (handle, _)) in &roots {
-        root.set_type(ctx, *handle);
+    for (root, ty) in &roots {
+        root.set_type(ctx, *ty);
     }
     for (constant, value) in constants {
         constant.set_constant(ctx, value);
@@ -287,13 +283,13 @@ pub fn discharge_rebinds(
     Ok(())
 }
 
-/// A `kgen.rebind` and its exported types.
+/// A `kgen.rebind` and its types, as they are judged.
 struct Judged {
     op: Ptr<Operation>,
     value: Value,
     dest: Value,
-    input: Ty,
-    result: Ty,
+    input: TypeHandle,
+    result: TypeHandle,
 }
 
 /// What a judged rebind becomes.
@@ -327,14 +323,11 @@ enum Retyped {
     Reference,
 }
 
-/// The type `ty` exports to, or its refusal.
-fn exported(ctx: &Context, params: &ExportContext, ty: TypeHandle) -> Result<Ty, Undischarged> {
-    export_type(ctx, params, ty).map_err(|error| {
-        Undischarged::Refused(format!(
-            "a `kgen.rebind`'s type does not export: {}",
-            error.disp(ctx)
-        ))
-    })
+/// The `!kgen.pointer` standing for an address of type `ty`; `None` for any
+/// other type.
+fn address(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let (element, space) = address_element(ctx, ty).zip(address_space(ctx, ty))?;
+    Some(PointerType::get(ctx, element, space).into())
 }
 
 /// The value of `constant`, a retyped chain root, at the type `ty` its
@@ -348,13 +341,6 @@ fn retyped_constant(
         Undischarged::Refused("a retyped `kgen.param_constant` holds no value".to_string())
     })?;
     Ok(value.retyped(ctx, ty))
-}
-
-/// The type `ty` imports to, or its refusal.
-fn imported(ctx: &Context, ty: &Ty) -> Result<TypeHandle, Undischarged> {
-    import_type(ctx, ty).map_err(|error| {
-        Undischarged::Refused(format!("`{ty}` does not import: {}", error.disp(ctx)))
-    })
 }
 
 /// Give the rebind's result's name, span, and readers to `made`'s one
@@ -411,15 +397,14 @@ fn chain_root(aliases: &[&Judged], mut value: Value) -> Value {
 /// address: both are `kind`, and their pointees agree only as LLVM
 /// translation sees them, not as `LowerLIT` types them (`View[True, o]`
 /// and `View[False, o]`).
-fn retypes(input: &Ty, result: &Ty, kind: Retyped) -> bool {
-    let pointee = |ty: &Ty| match (kind, ty.kind()) {
-        (Retyped::Address, TyKind::KgenPointer { element, .. }) => Some(element.clone()),
-        (Retyped::Reference, TyKind::Ref(reference)) => Some(reference.referent.clone()),
-        _ => None,
+fn retypes(ctx: &Context, input: TypeHandle, result: TypeHandle, kind: Retyped) -> bool {
+    let pointee = |ty| match kind {
+        Retyped::Address => dyn_cast::<PointerType>(ctx, ty).map(|pointer| pointer.element),
+        Retyped::Reference => referent(ctx, ty),
     };
     pointee(input)
         .zip(pointee(result))
-        .is_some_and(|(input, result)| !accessible_as(&result, &input))
+        .is_some_and(|(input, result)| !accessible_as(ctx, result, input))
 }
 
 /// Each chain root the aliases `aliases` retype, with the type the program
@@ -488,38 +473,20 @@ fn retyped_roots(
 /// `root` is retyped to `ty`, when its address's pointee is not `ty` as
 /// `LowerLIT` types it: the `!kgen.pointer` the address converts to first,
 /// unless it is one, and the bitcast of that pointer to `ty`.
-fn loaded_root(
-    ctx: &Context,
-    params: &ExportContext,
-    root: Value,
-    ty: &Ty,
-) -> Result<Option<LoadedRoot>, Undischarged> {
-    let Some(load) = root
+fn loaded_root(ctx: &Context, root: Value, ty: TypeHandle) -> Option<LoadedRoot> {
+    let load = root
         .defining_op()
-        .filter(|op| Operation::is_op::<LoadOp>(*op, ctx))
-    else {
-        return Ok(None);
-    };
-    let address = load.deref(ctx).get_operand(0);
-    let pointer = exported(ctx, params, address.get_type(ctx))?;
-    let Some((element, space)) = pointer.kind().address_parts() else {
-        return Ok(None);
-    };
-    if accessible_as(ty, element) {
-        return Ok(None);
+        .filter(|op| Operation::is_op::<LoadOp>(*op, ctx))?;
+    let pointer = load.deref(ctx).get_operand(0).get_type(ctx);
+    let (element, space) = address_element(ctx, pointer).zip(address_space(ctx, pointer))?;
+    if accessible_as(ctx, ty, element) {
+        return None;
     }
-    let converted = match pointer.kind() {
-        TyKind::KgenPointer { .. } => None,
-        _ => Some(imported(
-            ctx,
-            &Ty::kgen_pointer(element.clone(), space.clone()),
-        )?),
-    };
-    let viewed = imported(ctx, &Ty::kgen_pointer(ty.clone(), space))?;
-    Ok(Some(LoadedRoot {
+    let converted = address(ctx, pointer).filter(|_| !isa::<PointerType>(ctx, pointer));
+    Some(LoadedRoot {
         load,
         root,
         converted,
-        viewed,
-    }))
+        viewed: PointerType::get(ctx, ty, space).into(),
+    })
 }

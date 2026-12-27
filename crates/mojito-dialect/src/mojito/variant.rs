@@ -41,7 +41,7 @@ use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::{selected, verify_selected};
-use crate::pop::memory::accessible_as;
+use crate::type_facts::accessible_as;
 use crate::types::{import_type, isa};
 
 pliron::dict_key!(

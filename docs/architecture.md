@@ -59,7 +59,10 @@ unused parameters, over declarations, types, and constants alone
 `instantiation`, `memory_rules`, `parameter_rules`, `struct_reads`,
 `symbol_table`, `call_order`), sit in `mojito-dialect` beside the ops, as
 upstream's sit in its dialect libraries (`LITUtils`, `KGENUtils`, the ops'
-folders). The rules only the emitter reads (`call_shape`, `call_defaults`,
+folders). The rules that classify a type (`type_facts`, `lifecycle_rules`,
+`storage_parts`, `aggregate_parts`, `kgen::utils`) are asked of a Pliron type
+handle, and of a struct through `TypeDeclInfo` or the module's `KgenModule`. The
+rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser. `mojito-ir` holds the four functions that ask
 `mojito-native-core` for a layout, among them whether an owned argument stays in

@@ -7518,11 +7518,6 @@ fn arguments_coerce(
             (TyArg::Origin(a, OriginKind::Origin), TyArg::Origin(b, OriginKind::Origin)) => {
                 origins(a, b)
             }
-            (TyArg::Origin(..), TyArg::Origin(..)) => {
-                eprintln!("DEBUG kind mismatch {a:?} vs {b:?}");
-                false
-            }
-
             _ => false,
         })
 }

@@ -55,11 +55,11 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::param::order::same_type;
 use crate::lit::structs::StructDeclOp;
+use crate::lit::type_decl_info::literal_elements;
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
 use crate::mojito::lifecycle::ValueCopyOp;
-use crate::pop::memory::accessible_as;
-use crate::type_facts::types_compatible;
+use crate::type_facts::{accessible_as, types_compatible};
 use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 /// The elements of a literal struct type.
@@ -445,7 +445,7 @@ impl Verify for StructConcatOp {
             && expected
                 .iter()
                 .zip(&elements)
-                .all(|(expected, found)| crate::type_facts::accessible_as(found, expected));
+                .all(|(expected, found)| accessible_as(ctx, *found, *expected));
         if !agree {
             return verify_err!(
                 self.loc(ctx),
@@ -609,11 +609,9 @@ fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
 /// The values a literal struct of type `ty` holds: a `!kgen.struct`'s
 /// elements, or a reference to each referent of a reference pack
 /// (`mojito_types::types::literal_struct_elements`).
-fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
-    export_type(ctx, &ExportContext::default(), ty)
-        .ok()
-        .as_ref()
-        .and_then(literal_struct_elements)
+fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    literal_elements(ctx, ty)
+        .or_else(|| dyn_cast::<RefPackType>(ctx, ty).map(|pack| pack.references(ctx)))
 }
 
 /// Whether `ty` is upstream's `index`, or the `Int` struct.
@@ -692,7 +690,7 @@ fn verify_nominal_creation(
     };
     for (index, (operand, field)) in operands.iter().zip(&fields).enumerate() {
         let found = operand.get_type(ctx);
-        if !types_compatible(&export_type(ctx, &params, found)?, field) {
+        if !types_compatible(ctx, found, import_type(ctx, field)?) {
             return verify_err!(
                 create.loc(ctx),
                 "`kgen.struct_create`'s operand {index} is a {}, not field {index} of `{ty}`",

@@ -1374,13 +1374,9 @@ struct Memo {
 
 /// The binders a declaration binds: its own, and an origin's number.
 fn declared_binders(decl: &DeclExtra) -> Vec<ScopedBinder> {
-    let (DeclExtra::Type { owner, slot, .. }
-    | DeclExtra::Value { owner, slot }
-    | DeclExtra::Origin { owner, slot, .. }) = decl;
-    let own = ScopedBinder::Param {
-        owner: owner.clone(),
-        slot: *slot,
-    };
+    let (owner, slot) = decl.id();
+    let owner = owner.to_string();
+    let own = ScopedBinder::Param { owner, slot };
     match decl {
         DeclExtra::Origin { origin, .. } => vec![own, ScopedBinder::Origin(*origin)],
         _ => vec![own],
@@ -1396,7 +1392,7 @@ fn spread_binder(ctx: &Context, ty: TypeHandle) -> bool {
 
 /// Whether `argument` is a pack's visible binder's value, the field-less
 /// `ParameterList` or `TypeList`.
-pub(super) fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
+pub(crate) fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
     let PayloadTyArg::Val(key) = argument else {
         return false;
     };

@@ -11,6 +11,9 @@
 //! - [`scoped_declaration`]: whether a callee declared in a region is in
 //!   scope at the call.
 
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
 use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
 use mojito_types::types::{
     ParamDecl, Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
@@ -20,8 +23,12 @@ use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 
 use crate::call_bindings::ParameterBinding;
-use crate::inline_cost::is_address;
+use crate::kgen::param::order::same_type;
+use crate::kgen::types::PointerType;
+use crate::lit::types::RefType;
+use crate::pop::memory::address_element;
 use crate::type_facts::{accessible_as, erased_instance_of};
+use crate::types::{import_type, isa};
 
 /// How the splice binds one entry of a callee, to an operand `T` of the
 /// call.
@@ -42,38 +49,39 @@ pub enum EntryBinding<T> {
 ///
 /// The call passes `operands`, each beside its type, to a callee whose
 /// entries `entry_tys` types and whose parameters it passes as `bindings`
-/// says. `None` when an operand is missing, untyped, or left over, an entry
-/// is untyped, or a reference reaches a parameter the callee takes by
-/// value.
+/// says. `None` when an operand is missing or left over, or a reference
+/// reaches a parameter the callee takes by value.
 #[must_use]
 pub fn entry_bindings<T: Copy>(
+    ctx: &Context,
     bindings: &[ParameterBinding],
-    entry_tys: &[Option<Ty>],
-    operands: &[(T, Option<Ty>)],
+    entry_tys: &[TypeHandle],
+    operands: &[(T, TypeHandle)],
 ) -> Option<Vec<EntryBinding<T>>> {
+    let is_address = |ty| isa::<PointerType>(ctx, ty) || isa::<RefType>(ctx, ty);
     let mut operands = operands.iter();
     let bound = bindings
         .iter()
         .zip(entry_tys)
         .map(|(binding, entry_ty)| {
-            let entry_ty = entry_ty.as_ref()?;
+            let entry_ty = *entry_ty;
             if *binding == ParameterBinding::Out {
                 return Some(EntryBinding::Out);
             }
-            let (operand, operand_ty) = operands.next()?;
-            let operand_ty = operand_ty.as_ref()?;
+            let (operand, operand_ty) = *operands.next()?;
             Some(match binding {
                 ParameterBinding::Value if is_address(operand_ty) && !is_address(entry_ty) => {
                     return None;
                 }
-                ParameterBinding::Value => accessible_as(operand_ty, entry_ty)
-                    .then_some(EntryBinding::Operand(*operand))?,
+                ParameterBinding::Value => accessible_as(ctx, operand_ty, entry_ty)
+                    .then_some(EntryBinding::Operand(operand))?,
                 _ if !is_address(operand_ty) => {
-                    let storage = entry_ty.kind().address_parts()?.0;
-                    accessible_as(operand_ty, storage).then_some(EntryBinding::Stored(*operand))?
+                    let storage = address_element(ctx, entry_ty)?;
+                    accessible_as(ctx, operand_ty, storage)
+                        .then_some(EntryBinding::Stored(operand))?
                 }
-                _ if operand_ty == entry_ty => EntryBinding::Operand(*operand),
-                _ => EntryBinding::Converted(*operand),
+                _ if same_type(ctx, operand_ty, entry_ty) => EntryBinding::Operand(operand),
+                _ => EntryBinding::Converted(operand),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -160,6 +168,7 @@ pub fn caller_scope<'d>(declarations: &'d Declarations, caller: &str) -> Vec<&'d
 /// the callee's values hold.
 #[must_use]
 pub fn caller_instances(
+    ctx: &Context,
     bound: &[(Ty, Ty)],
     held: impl Fn(&dyn Fn(&Ty) -> bool) -> bool,
 ) -> CallerInstances {
@@ -167,12 +176,14 @@ pub fn caller_instances(
         bound
             .iter()
             .filter(|(erased, concrete)| {
-                erased_instance_of(erased, concrete)
+                specializes(ctx, erased, concrete)
                     && bound.iter().all(|(other, instance)| {
                         erase_origins(other) != erase_origins(erased)
                             || erase_origins(instance) == erase_origins(concrete)
                     })
-                    && !held(&|ty| mentions(ty, &|held| other_instance(held, erased, concrete)))
+                    && !held(&|ty| {
+                        mentions(ty, &|held| other_instance(ctx, held, erased, concrete))
+                    })
             })
             .cloned()
             .collect(),
@@ -239,15 +250,25 @@ impl TyRewrite for CallerInstances {
 /// Whether `held` is an instance of the template of `erased` other than
 /// `erased` and `concrete`, origins aside, that `concrete` does not
 /// specialize ([`erased_instance_of`]).
-fn other_instance(held: &Ty, erased: &Ty, concrete: &Ty) -> bool {
-    let template = |ty: &Ty| {
-        ty.kind()
-            .as_non_simd_struct()
-            .map(|(name, _)| struct_template(name.as_str()).to_string())
-    };
+fn other_instance(ctx: &Context, held: &Ty, erased: &Ty, concrete: &Ty) -> bool {
     let held_origins = erase_origins(held);
-    template(held).is_some_and(|name| Some(name) == template(erased))
+    template(held).is_some()
+        && template(held) == template(erased)
         && held_origins != erase_origins(erased)
         && held_origins != erase_origins(concrete)
-        && !erased_instance_of(held, concrete)
+        && !specializes(ctx, held, concrete)
+}
+
+/// [`erased_instance_of`] of two types of the callee's and the caller's.
+fn specializes(ctx: &Context, erased: &Ty, concrete: &Ty) -> bool {
+    template(erased) == template(concrete)
+        && import_type(ctx, erased)
+            .and_then(|erased| Ok((erased, import_type(ctx, concrete)?)))
+            .is_ok_and(|(erased, concrete)| erased_instance_of(ctx, erased, concrete))
+}
+
+/// The template of the struct `ty` is an instance of.
+fn template(ty: &Ty) -> Option<&str> {
+    let (name, _) = ty.kind().as_non_simd_struct()?;
+    Some(struct_template(name.as_str()))
 }

@@ -55,7 +55,9 @@
 //! [`aggregate_parts`]), and what inlining, instantiating, and folding a call
 //! read ([`inline_cost`], [`splice`], [`instantiation`], [`parameter_rules`],
 //! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
-//! They are asked of a `Ty` still, which stage W6 of
+//! Those that classify a type ([`type_facts`], [`lifecycle_rules`],
+//! [`storage_parts`], [`aggregate_parts`], [`effects`], [`kgen::utils`]) are
+//! asked of a type handle. The rest are asked of a `Ty` still, which stage W6 of
 //! `docs/pliron-backend-pivot-plan.md` replaces with the dialects' types.
 //!
 //! The crate never depends on LLVM, so the default build holds it: the VM

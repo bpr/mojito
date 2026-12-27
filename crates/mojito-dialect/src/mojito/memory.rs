@@ -29,12 +29,13 @@ use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::kgen::param::domain::spelled_type;
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
 use crate::mojito::slot::referent;
-use crate::pop::memory::address_element;
+use crate::pop::memory::{address_element, address_space};
 use crate::type_facts::types_compatible;
-use crate::types::{ExportContext, export_type, import_type};
+use crate::types::{PayloadAddressSpace, import_type};
 
 /// `mojito.pointer_convert`: its operand's address retyped among a `Pointer`,
 /// a `!kgen.pointer`, and a `!lit.ref` of one element, where no
@@ -102,28 +103,25 @@ impl Verify for PointerConvertOp {
                 from.disp(ctx)
             );
         }
-        let params = ExportContext::default();
-        let (found, made) = (
-            export_type(ctx, &params, from)?,
-            export_type(ctx, &params, to)?,
-        );
-        let (Some((from_element, from_space)), Some((to_element, to_space))) =
-            (found.kind().address_parts(), made.kind().address_parts())
-        else {
-            return Ok(());
-        };
-        if !types_compatible(from_element, to_element) {
+        let spelled = |ty| spelled_type(ctx, ty);
+        let elements = address_element(ctx, from).zip(address_element(ctx, to));
+        if elements.is_some_and(|(from, to)| !types_compatible(ctx, from, to)) {
             return verify_err!(
                 self.loc(ctx),
-                "`mojito.pointer_convert` from {found} to {made} changes the element type"
+                "`mojito.pointer_convert` from {} to {} changes the element type",
+                spelled(from),
+                spelled(to)
             );
         }
-        if let (Some(from), Some(to)) = (from_space.known(), to_space.known())
-            && from != to
+        let spaces = address_space(ctx, from).zip(address_space(ctx, to));
+        if let Some((PayloadAddressSpace::Known(held), PayloadAddressSpace::Known(made))) = spaces
+            && held != made
         {
             return verify_err!(
                 self.loc(ctx),
-                "`mojito.pointer_convert` from {found} to {made} changes the address space"
+                "`mojito.pointer_convert` from {} to {} changes the address space",
+                spelled(from),
+                spelled(to)
             );
         }
         Ok(())

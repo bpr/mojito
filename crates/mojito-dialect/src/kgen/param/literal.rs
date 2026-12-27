@@ -25,8 +25,8 @@ use super::value::{
     PayloadValue, constant, constant_of, float_literal, int_literal, spelled_value, typed_constant,
 };
 use super::{ParamKey, ParamPayload, PayloadField, PayloadNode};
-use crate::kgen::memory::is_parametric;
 use crate::kgen::types::{SimdType, TypeType};
+use crate::kgen::utils::is_parametric;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 
 /// `op`, `#pop.int_literal_convert` or `#pop<float_literal_convert>`, of

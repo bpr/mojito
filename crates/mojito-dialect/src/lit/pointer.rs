@@ -25,7 +25,7 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::mojito::memory::fold_conversion;
-use crate::pop::memory::accessible_as;
+use crate::type_facts::accessible_as;
 use crate::types::{dyn_cast, isa};
 
 /// `lit.ref.to_pointer`: the `!kgen.pointer` its `!lit.ref` operand is.

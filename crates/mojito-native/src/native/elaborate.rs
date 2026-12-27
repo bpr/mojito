@@ -207,8 +207,8 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::import::{GeneratorModule, repick_pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface,
-    verify_recorded_members, verify_symbol_uses,
+    CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
+    RaiseEdgeInterface, verify_recorded_members, verify_symbol_uses,
 };
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
@@ -221,6 +221,7 @@ use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_ge
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
+use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::DeferredType;
@@ -288,8 +289,8 @@ use mojito_types::types::{LaneMask, Ty, TyKind, laneless_simd_dtype, laneless_si
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, ConstantDisplay, DirectBinding,
-    DirectReceiver, ElaborationCounts, InstanceKey, MonoError, MonoErrorKind, Specializer,
-    calls_operator_method, on_elaborator_stack,
+    DirectReceiver, ElaborationCounts, HeldTypes, InstanceKey, MonoError, MonoErrorKind,
+    Specializer, calls_operator_method, on_elaborator_stack,
 };
 
 mod by_parts;
@@ -1040,8 +1041,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
         let (mut torn_down, mut copied, mut moved) = (Vec::new(), Vec::new(), Vec::new());
         for &site in &self.lifecycle {
-            if let Some(element) = self.destroyed_element(site) {
-                torn_down.push(element);
+            if let Some(witness) = self.destroy_witness(site) {
+                torn_down.push(witness.type_value);
                 continue;
             }
             let operation = site.deref(self.ctx);
@@ -1056,10 +1057,11 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             } else {
                 continue;
             };
-            into.extend(export_type(self.ctx, self.params, value.get_type(self.ctx)).ok());
+            into.push(value.get_type(self.ctx));
         }
-        let demanded = self.answered(|specializer| {
-            specializer.demand_lifecycle_members(&template, &torn_down, (&copied, &moved), &types)
+        let demanded = self.answered_over(|specializer, held| {
+            let runs = [&torn_down, &copied, &moved];
+            specializer.demand_lifecycle_members(held, &template, runs, &types)
         })?;
         if let Err((construct, detail)) = demanded {
             self.refuse(construct, format!("a lifecycle member it runs: {detail}"));
@@ -1151,9 +1153,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
         let copies = copies
             .into_iter()
-            .filter_map(|(site, ty, _)| {
-                Some((Operation::get_op::<ValueCopyOp>(site, self.ctx)?, ty))
-            })
+            .filter_map(|(site, ..)| Operation::get_op::<ValueCopyOp>(site, self.ctx))
             .collect();
         self.copy_by_parts(&mut rewriter, copies)?;
         let (drops, uses): (Vec<_>, Vec<_>) = named
@@ -1437,8 +1437,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// The element the destroy `site` destroys, as its witness names it;
     /// `None` for any other site.
     fn destroyed_element(&self, site: Ptr<Operation>) -> Option<Ty> {
-        let witness = Operation::get_op::<CallParamOp>(site, self.ctx)?.callee(self.ctx)?;
+        let witness = self.destroy_witness(site)?;
         export_type(self.ctx, self.params, witness.type_value).ok()
+    }
+
+    /// The witness the destroy `site` calls; `None` for any other site.
+    fn destroy_witness(&self, site: Ptr<Operation>) -> Option<GetWitnessAttr> {
+        Operation::get_op::<CallParamOp>(site, self.ctx)?.callee(self.ctx)
     }
 
     /// Judge and erase every `kgen.rebind` of `instance` once its walk has
@@ -1455,16 +1460,22 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
         let mut rewriter = PatternRewriter::numbered_from(adaptor, self.next_register);
         let specializer = &*self.specializer;
-        let judge = |input: &Ty, result: &Ty| specializer.rebind_types_agree(input, result);
-        match discharge_rebinds(self.ctx, &mut rewriter, instance, self.params, &judge) {
+        let params = self.params;
+        let judge = |ctx: &Context, input, result| {
+            specializer.rebind_types_agree((ctx, params), input, result)
+        };
+        match discharge_rebinds(self.ctx, &mut rewriter, instance, &judge) {
             Ok(()) => {
                 self.next_register = rewriter.next_register();
                 Ok(())
             }
             Err(Undischarged::Mismatch(input, result)) => {
-                Err(self
-                    .specializer
-                    .rebind_mismatch(&self.template, &input, &result))
+                let spelled = |ty| spelled_type(self.ctx, ty);
+                Err(self.specializer.rebind_mismatch(
+                    &self.template,
+                    &spelled(input),
+                    &spelled(result),
+                ))
             }
             Err(Undischarged::Refused(detail)) => {
                 self.refuse(Construct::Rebind, detail);
@@ -1804,8 +1815,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         };
         let ty = export_type(ctx, self.params, result_type).ok();
         let template = self.template.clone();
-        let answer = self.answered(|specializer| {
-            specializer.close_constant(&template, &value, bindings, ty.as_ref())
+        let answer = self.answered_over(|specializer, held| {
+            specializer.close_constant(held, &template, (&value, ty.as_ref()), bindings)
         })?;
         let k = match answer {
             Err((construct, detail)) => {
@@ -2558,8 +2569,17 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         mut close: impl FnMut(&mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
     ) -> Result<Result<T, (Construct, String)>, MonoError> {
+        self.answered_over(|specializer, _| close(specializer))
+    }
+
+    /// [`Self::answered`], for a `close` that reads the types the instance's
+    /// ops hold.
+    fn answered_over<T>(
+        &mut self,
+        mut close: impl FnMut(&mut Specializer<'a>, HeldTypes<'_>) -> Result<Closed<T>, MonoError>,
+    ) -> Result<Result<T, (Construct, String)>, MonoError> {
         loop {
-            match close(self.specializer)? {
+            match close(self.specializer, (self.ctx, self.params))? {
                 Closed::Value(value) => return Ok(Ok(value)),
                 Closed::Blocked(blocker) => {
                     if let Some(refusal) = self.answer(blocker)? {

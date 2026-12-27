@@ -22,16 +22,18 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::{FieldIndex, is_symbolic};
+use mojito_types::types::FieldIndex;
 
 use super::param::scalar::integer_value;
 use super::param::{ParamAttr, export_param, import_param};
 use super::types::{ParamType, PointerType, StructType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
+use crate::kgen::utils::is_parametric;
 use crate::lit::types::StructType as NominalStructType;
-use crate::pop::memory::{accessible_as, index_attr};
-use crate::types::{ExportContext, dyn_cast, export_type, isa};
+use crate::pop::memory::index_attr;
+use crate::type_facts::accessible_as;
+use crate::types::{ExportContext, dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `kgen.struct_gep`'s field index.
@@ -122,13 +124,6 @@ pub fn gep_index(ctx: &Context, op: Ptr<Operation>) -> Option<GepIndex> {
                 .cloned()
                 .map(GepIndex::Expr)
         })
-}
-
-/// Whether `ty` is parametric, so its fields or alternatives are not all
-/// known until it elaborates (a `!kgen.struct` over a pack, upstream's
-/// struct without `getNumElements`).
-pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
-    export_type(ctx, &ExportContext::default(), ty).is_ok_and(|ty| is_symbolic(&ty))
 }
 
 /// `kgen.struct.gep`: the `!kgen.pointer` to field `index` of the struct

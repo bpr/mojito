@@ -8,10 +8,9 @@
 
 use mojito_checked::declaration::TraitDeclaration;
 use mojito_checked::declarations::Declarations;
-use mojito_types::types::{Ty, TyArg, TyKind, builtin_copy_is_value_read, is_symbolic};
+use mojito_types::types::{Ty, TyKind, builtin_copy_is_value_read, is_symbolic};
 use std::fmt;
 
-use crate::lifecycle_rules::initializer_arguments;
 use crate::value::Const;
 
 /// The construction an initializer's witness call is at a closed type.
@@ -19,12 +18,10 @@ use crate::value::Const;
 pub enum InitializerConstruction<'d> {
     /// A scalar's zero value.
     Zero(Const),
-    /// A call of the struct's member `initializer` on the call's operands,
-    /// the struct's arguments passed as `arguments`.
-    Call {
-        initializer: &'d str,
-        arguments: Vec<TyArg>,
-    },
+    /// A call of the member `initializer` of the struct `ty` on the call's
+    /// operands, `ty`'s arguments passed
+    /// ([`crate::lifecycle_rules::initializer_arguments`]).
+    Call { initializer: &'d str, ty: Ty },
     /// A copy of the one operand's value, read through a reference that
     /// passes it by address.
     Copy,
@@ -90,7 +87,7 @@ pub fn initializer_construction<'d>(
     match ty.kind() {
         TyKind::Struct(..) => Ok(declarations
             .witness(ty, requirement)
-            .map(|initializer| initializer_call(ty, initializer, declarations))),
+            .map(|initializer| initializer_call(ty, initializer))),
         _ => Err(TypeConstructionError::NotAStruct(ty.clone())),
     }
 }
@@ -107,17 +104,13 @@ pub fn copy_construction<'d>(
     declarations
         .copy_initializer(ty)
         .map_or(InitializerConstruction::Copy, |initializer| {
-            initializer_call(ty, initializer, declarations)
+            initializer_call(ty, initializer)
         })
 }
 
-fn initializer_call<'d>(
-    ty: &Ty,
-    initializer: &'d str,
-    declarations: &Declarations,
-) -> InitializerConstruction<'d> {
+fn initializer_call<'d>(ty: &Ty, initializer: &'d str) -> InitializerConstruction<'d> {
     InitializerConstruction::Call {
         initializer,
-        arguments: initializer_arguments(ty, initializer, declarations),
+        ty: ty.clone(),
     }
 }

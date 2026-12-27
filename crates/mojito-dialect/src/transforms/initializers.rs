@@ -30,13 +30,14 @@ use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
 use crate::kgen::module::KgenModule;
+use crate::lifecycle_rules::initializer_arguments;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::PatternRewriter;
 use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::plain_gap;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{ExportContext, export_type, import_ty_args, import_type};
+use crate::types::{ExportContext, export_type, import_type};
 use crate::value::{GetWitness, Reg};
 
 /// An initializer witness call as a fold reads it, its registers and types
@@ -190,16 +191,17 @@ pub fn construct(
         }
         InitializerConstruction::Call {
             initializer,
-            arguments,
+            ty: constructed,
         } => {
             let Some(signature) = symbols.function_type(ctx, initializer)? else {
                 return input_err_noloc!(
                     "an initializer witness's member `{initializer}` is declared by nothing"
                 );
             };
+            let constructed = import_type(ctx, &constructed)?;
             let callee = FuncSymbolAttr {
                 symbol: initializer.to_string(),
-                arguments: import_ty_args(ctx, &arguments)?,
+                arguments: initializer_arguments(ctx, constructed, signature),
                 signature,
             };
             CallOp::new(ctx, callee, plain_gap(), operands, vec![ty]).get_operation()

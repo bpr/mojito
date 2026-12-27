@@ -41,9 +41,10 @@ use pliron::input_err;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
+use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_types::types::{Ty, is_symbolic};
+use mojito_types::types::is_symbolic;
 
 use crate::consumes::DestroyLowering;
 use crate::export::ordered_ops;
@@ -92,7 +93,7 @@ pub fn name_spliced_lifecycles(
     lower_destroys(ctx, &mut rewriter, function, types)?;
     lower_copies_and_moves(ctx, &mut rewriter, function, types, Naming::ByType)?;
     pass_result_slots(ctx, &mut rewriter, function)?;
-    forward_trivial_lifecycles(ctx, &rewriter, function, types);
+    forward_trivial_lifecycles(ctx, function, types)?;
     *next = rewriter.next_register();
     Ok(())
 }
@@ -116,7 +117,7 @@ pub(crate) fn forward_trivial_copies_and_moves(
 ) -> Result<bool> {
     let called = lower_copies_and_moves(ctx, rewriter, function, types, Naming::Carried)?;
     let passed = pass_result_slots(ctx, rewriter, function)?;
-    let forwarded = forward_trivial_lifecycles(ctx, rewriter, function, types);
+    let forwarded = forward_trivial_lifecycles(ctx, function, types)?;
     Ok(called || passed || forwarded)
 }
 
@@ -156,7 +157,7 @@ pub(crate) fn name_constructors(
             .and_then(|ty| types.struct_member(ctx, &ty, "__moveinit__"));
         match named {
             Some(symbol) => {
-                let moved_by = lifecycle_member(ctx, types.module(), &symbol, &[])?;
+                let moved_by = lifecycle_member(ctx, types.module(), &symbol, Vec::new())?;
                 set_constructor(ctx, op, Some(moved_by));
             }
             None => clear_constructor(ctx, op),
@@ -209,7 +210,7 @@ fn lower_drops(
         let Some(destructor) = named else {
             continue;
         };
-        let callee = lifecycle_member(ctx, types.module(), &destructor, &[])?;
+        let callee = lifecycle_member(ctx, types.module(), &destructor, Vec::new())?;
         lower_drop(ctx, rewriter, drop, callee)?;
     }
     Ok(())
@@ -259,7 +260,7 @@ fn lower_destroys(
         };
         let destroy = match (reading, destructor) {
             (Some(reading), Some(destructor)) => Destroy::Call {
-                destructor: lifecycle_member(ctx, types.module(), destructor, &[])?,
+                destructor: lifecycle_member(ctx, types.module(), destructor, Vec::new())?,
                 reading,
             },
             _ => Destroy::Nothing,
@@ -315,11 +316,8 @@ fn lower_copies_and_moves(
         let Some(constructor) = constructor else {
             continue;
         };
-        let declaration = types.module().declaration(ctx, &constructor)?;
-        let arguments = rewriter
-            .adaptor
-            .ty(ctx, value)
-            .and_then(|ty| constructor_call_arguments(&constructor, &|_| declaration, &ty, true));
+        let ty = value.get_type(ctx);
+        let arguments = constructor_call_arguments(ctx, &constructor, types.module(), ty)?;
         let Some(arguments) = arguments else {
             if naming == Naming::Carried {
                 continue;
@@ -330,7 +328,7 @@ fn lower_copies_and_moves(
                 Operation::get_opid(op, ctx)
             );
         };
-        let callee = lifecycle_member(ctx, types.module(), &constructor, &arguments)?;
+        let callee = lifecycle_member(ctx, types.module(), &constructor, arguments)?;
         let site = match Operation::get_op::<ValueCopyOp>(op, ctx) {
             Some(copy) => Named::Copy(copy, copy_source(ctx, rewriter, copy)),
             None => match Operation::get_op::<ValueMoveOp>(op, ctx) {
@@ -359,35 +357,32 @@ fn lower_copies_and_moves(
 /// ([`forwards_trivially`]): whether any was.
 fn forward_trivial_lifecycles(
     ctx: &mut Context,
-    rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
     types: &TrivialTypes,
-) -> bool {
-    let forwarded: Vec<Ptr<Operation>> = ordered_ops(ctx, function)
-        .into_iter()
-        .filter(|&op| {
-            if constructor(ctx, op).is_some() {
-                return false;
-            }
-            let site = if Operation::is_op::<ValueCopyOp>(op, ctx) {
-                LifecycleSite::Copy
-            } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
-                LifecycleSite::Move
-            } else {
-                return false;
-            };
-            let (value, result) = operand_and_result(ctx, op);
-            let ty = |value: Value| -> Option<Ty> { rewriter.adaptor.ty(ctx, value) };
-            ty(result).zip(ty(value)).is_some_and(|(dest, value)| {
-                forwards_trivially(site, (&dest, &value), types.declarations())
-            })
-        })
-        .collect();
+) -> Result<bool> {
+    let mut forwarded = Vec::new();
+    for op in ordered_ops(ctx, function) {
+        if constructor(ctx, op).is_some() {
+            continue;
+        }
+        let site = if Operation::is_op::<ValueCopyOp>(op, ctx) {
+            LifecycleSite::Copy
+        } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
+            LifecycleSite::Move
+        } else {
+            continue;
+        };
+        let (value, result) = operand_and_result(ctx, op);
+        let agreeing = (result.get_type(ctx), value.get_type(ctx));
+        if forwards_trivially(ctx, site, agreeing, types.type_decl_info())? {
+            forwarded.push(op);
+        }
+    }
     let any = !forwarded.is_empty();
     for op in forwarded {
         forward(ctx, op);
     }
-    any
+    Ok(any)
 }
 
 /// The one operand and the one result of the lifecycle op `op`.

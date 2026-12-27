@@ -160,7 +160,7 @@ fn name(
             .and_then(|ty| types.struct_member(ctx, &ty, member));
         match named {
             Some(symbol) => {
-                let member = lifecycle_member(ctx, types.module(), &symbol, &[])?;
+                let member = lifecycle_member(ctx, types.module(), &symbol, Vec::new())?;
                 set_constructor(ctx, op, Some(member));
             }
             None => clear_constructor(ctx, op),
@@ -543,14 +543,11 @@ impl Planner<'_> {
                 return Ok(());
             }
             let storage = slot_storage(ctx, slot)?;
-            let ty = self.types.export(ctx, storage)?;
-            let declaration = module.declaration(ctx, &constructor)?;
-            let Some(arguments) =
-                constructor_call_arguments(&constructor, &|_| declaration, &ty, true)
-            else {
+            let arguments = constructor_call_arguments(ctx, &constructor, module, storage)?;
+            let Some(arguments) = arguments else {
                 return Ok(());
             };
-            let callee = lifecycle_member(ctx, module, &constructor, &arguments)?;
+            let callee = lifecycle_member(ctx, module, &constructor, arguments)?;
             if mode == UseMode::Move {
                 self.sites.push(Site::UseMove { op, var, callee });
                 return Ok(());
@@ -581,14 +578,12 @@ impl Planner<'_> {
             return Ok(());
         };
         let value = op.deref(ctx).get_operand(0);
-        let ty = self.types.export(ctx, value.get_type(ctx))?;
-        let declaration = module.declaration(ctx, &constructor.symbol)?;
-        let Some(arguments) =
-            constructor_call_arguments(&constructor.symbol, &|_| declaration, &ty, true)
-        else {
+        let ty = value.get_type(ctx);
+        let arguments = constructor_call_arguments(ctx, &constructor.symbol, module, ty)?;
+        let Some(arguments) = arguments else {
             return Ok(());
         };
-        let callee = lifecycle_member(ctx, module, &constructor.symbol, &arguments)?;
+        let callee = lifecycle_member(ctx, module, &constructor.symbol, arguments)?;
         let Some(copy) = copy else {
             if let Some(op) = moved {
                 self.sites.push(Site::Move { op, callee });

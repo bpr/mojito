@@ -21,8 +21,7 @@ use mojito_types::types::{
     ADDRESS_SPACE_VALUE_FIELD, address_space_value, dtype_value, simd_length_ty, simd_length_value,
 };
 
-use super::origin::{is_symbolic_cast, pointer_parts, reference_mutability};
-use super::types::{OriginMutSlot, StructType};
+use super::types::{OriginMutSlot, OriginType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
     closed_type, dtype_value as dtype_of_value, is_simd_length, is_struct, spelled,
@@ -34,7 +33,8 @@ use crate::kgen::param::struct_value::field;
 use crate::kgen::param::value::{PayloadValue, constant_of, import_value, spelled_value};
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
-use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
+use crate::pop::memory::PointerStruct;
+use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast};
 
 /// The struct `symbol` applied to `args`.
 ///
@@ -138,39 +138,23 @@ fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadT
 }
 
 /// The arguments of `Pointer[mut, element, origin, address_space]` in the form
-/// every pointer to `element` with its provenance has.
-///
-/// `None` for a `mut` that is neither known nor a binder's read, for a
-/// binder's over a symbolic cast, whose own mutability the application keeps
-/// until it folds, and for an origin no pointer holds.
+/// every pointer to `element` with its provenance has; `None` where it decodes
+/// to no reference ([`PointerStruct::reference`]).
 fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyArg>> {
-    let [
-        PayloadTyArg::Val(mutability),
-        element @ PayloadTyArg::Ty(_),
-        PayloadTyArg::Origin { origin, .. },
-        PayloadTyArg::Val(space),
-    ] = args
-    else {
-        return None;
-    };
-    let mutability = reference_mutability(ctx, *mutability)?;
-    if mutability.known().is_none() && is_symbolic_cast(ctx, *origin) {
-        return None;
-    }
-    let (origin, mutability) = pointer_parts(ctx, *origin, mutability)?;
-    let space = match address_space_slot(ctx, *space).ok()? {
+    let held = PointerStruct::of_arguments(args)?.reference(ctx)?;
+    let space = match held.address_space {
         PayloadAddressSpace::Known(known) => closed(ctx, &address_space_value(known))?,
         PayloadAddressSpace::Expr(space) => space,
     };
-    let mutability = match mutability {
+    let mutability = match dyn_cast::<OriginType>(ctx, held.origin.ty)?.0 {
         OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
         OriginMutSlot::Expr(read) => read,
     };
     Some(vec![
         PayloadTyArg::Val(mutability),
-        element.clone(),
+        PayloadTyArg::Ty(held.referent),
         PayloadTyArg::Origin {
-            origin,
+            origin: held.origin.origin,
             kind: PayloadOriginKind::Origin,
         },
         PayloadTyArg::Val(space),

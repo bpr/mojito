@@ -26,7 +26,6 @@ use pliron::verify_err;
 
 use mojito_types::types::TyKind;
 
-use super::memory::accessible_as;
 use super::types::ArrayType;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
@@ -36,6 +35,7 @@ use crate::kgen::aggregate::index_value;
 use crate::kgen::constant::{Constant, constant_of, replace_constant, set_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
+use crate::type_facts::accessible_as;
 use crate::types::{ExportContext, dyn_cast, export_type};
 
 /// `pop.array.create`: an array of known size from one value per element,

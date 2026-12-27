@@ -13,34 +13,41 @@
 //! here what those members run ([`destruction`], [`payload_constructors`])
 //! and the dialects write it as ops (`transforms/storage_parts.rs`).
 
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
+
+use crate::kgen::param::domain::declared_struct;
+use crate::kgen::types::VariantType;
+use crate::kgen::utils::positional_elements;
+use crate::types::{dyn_cast, isa};
 
 /// What [`destruction`] asks of the elaborator about a type.
 pub trait DropParts {
     /// Whether the struct instance `ty` is `IsTriviallyDeinitable`, so its
     /// destroy calls nothing, as upstream calls no destructor whose
     /// `__unsafe_is_trivially_deinitable` witness holds.
-    fn trivially_deinitable(&mut self, ty: &Ty) -> bool;
+    fn trivially_deinitable(&mut self, ty: TypeHandle) -> bool;
     /// The destructor instance of the struct `ty`, demanded, or `None` when
     /// it has none.
-    fn destructor(&mut self, ty: &Ty) -> Option<SymbolRef>;
+    fn destructor(&mut self, ty: TypeHandle) -> Option<SymbolRef>;
     /// The types of the fields of the struct `ty` at its arguments, in
     /// declaration order, or `None` when its layout is unknown.
-    fn fields(&mut self, ty: &Ty) -> Option<Vec<Ty>>;
+    fn fields(&mut self, ty: TypeHandle) -> Option<Vec<TypeHandle>>;
     /// Whether a value of `ty` passes in a register, so its destructor
     /// takes the value read out of its storage rather than the address.
-    fn passes_in_register(&mut self, ty: &Ty) -> bool;
+    fn passes_in_register(&mut self, ty: TypeHandle) -> bool;
 }
 
 /// What [`payload_constructors`] asks of the elaborator about a type.
 pub trait CopyParts {
     /// Whether copying a value of `ty` runs no code, so it is a bit copy,
     /// as upstream's `IsTriviallyCopyable` answers.
-    fn copy_runs_no_code(&mut self, ty: &Ty) -> bool;
+    fn copy_runs_no_code(&mut self, ty: TypeHandle) -> bool;
     /// The copy constructor instance of the struct `ty`, demanded, or
     /// `None` when it has none.
-    fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef>;
+    fn copy_constructor(&mut self, ty: TypeHandle) -> Option<SymbolRef>;
 }
 
 /// What destroying a value in storage runs.
@@ -67,7 +74,7 @@ pub enum Destruction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DestroyedPart {
     pub index: usize,
-    pub ty: Ty,
+    pub ty: TypeHandle,
     pub destruction: Destruction,
 }
 
@@ -77,28 +84,30 @@ pub struct DestroyedPart {
 /// A struct calls its destructor, and one with none destroys its fields.
 /// Tuple and pack storage destroys its elements, and `Variant` storage its
 /// active payload. Any other type runs no code.
-pub fn destruction(ty: &Ty, parts: &mut dyn DropParts) -> Option<Destruction> {
-    let elements = match ty.kind() {
-        struct_ty if struct_ty.as_non_simd_struct().is_some() => {
-            if parts.trivially_deinitable(ty) {
-                return Some(Destruction::Nothing);
-            }
-            if let Some(destructor) = parts.destructor(ty) {
-                return Some(Destruction::Call {
-                    destructor,
-                    reading: parts.passes_in_register(ty),
-                });
-            }
-            parts.fields(ty)?
+pub fn destruction(
+    ctx: &Context,
+    ty: TypeHandle,
+    parts: &mut dyn DropParts,
+) -> Option<Destruction> {
+    let elements = if declared_struct(ctx, ty).is_some() {
+        if parts.trivially_deinitable(ty) {
+            return Some(Destruction::Nothing);
         }
-        TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => items.clone(),
-        _ => return Some(Destruction::Nothing),
+        if let Some(destructor) = parts.destructor(ty) {
+            return Some(Destruction::Call {
+                destructor,
+                reading: parts.passes_in_register(ty),
+            });
+        }
+        parts.fields(ty)?
+    } else {
+        positional_elements(ctx, ty).unwrap_or_default()
     };
     let destroyed = elements
         .into_iter()
         .enumerate()
         .map(|(index, ty)| {
-            destruction(&ty, parts).map(|destruction| DestroyedPart {
+            destruction(ctx, ty, parts).map(|destruction| DestroyedPart {
                 index,
                 ty,
                 destruction,
@@ -108,10 +117,12 @@ pub fn destruction(ty: &Ty, parts: &mut dyn DropParts) -> Option<Destruction> {
         .into_iter()
         .filter(|part| part.destruction != Destruction::Nothing)
         .collect::<Vec<_>>();
-    Some(match ty.kind() {
-        _ if destroyed.is_empty() => Destruction::Nothing,
-        TyKind::Variant(_) => Destruction::Alternatives(destroyed),
-        _ => Destruction::Elements(destroyed),
+    Some(if destroyed.is_empty() {
+        Destruction::Nothing
+    } else if isa::<VariantType>(ctx, ty) {
+        Destruction::Alternatives(destroyed)
+    } else {
+        Destruction::Elements(destroyed)
     })
 }
 
@@ -121,15 +132,17 @@ pub fn destruction(ty: &Ty, parts: &mut dyn DropParts) -> Option<Destruction> {
 /// `None` for a copy that stays: of no `Variant` storage, of storage whose
 /// copy runs no code, or of storage an alternative of which runs code in
 /// its copy but names no constructor.
-pub fn payload_constructors(ty: &Ty, parts: &mut dyn CopyParts) -> Option<Vec<Option<SymbolRef>>> {
-    let TyKind::Variant(alternatives) = ty.kind() else {
-        return None;
-    };
+pub fn payload_constructors(
+    ctx: &Context,
+    ty: TypeHandle,
+    parts: &mut dyn CopyParts,
+) -> Option<Vec<Option<SymbolRef>>> {
+    let alternatives = dyn_cast::<VariantType>(ctx, ty)?.0.clone();
     if parts.copy_runs_no_code(ty) {
         return None;
     }
     alternatives
-        .iter()
+        .into_iter()
         .map(|alternative| {
             let constructor = parts.copy_constructor(alternative);
             (constructor.is_some() || parts.copy_runs_no_code(alternative)).then_some(constructor)
@@ -141,65 +154,73 @@ pub fn payload_constructors(ty: &Ty, parts: &mut dyn CopyParts) -> Option<Vec<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kgen::types::StringType;
+    use crate::lit::types::StructType;
+    use crate::mojito::IndexType;
 
     /// `Noisy` names a destructor and a copy constructor, `Small` is a
     /// `Noisy` passed in a register, `Plain` holds a `Noisy` field and no
     /// destructor, `Empty` is trivially deinitable though it names one,
     /// `Open` has no known layout, and `Bare` runs code in its copy but
     /// names no constructor.
-    struct Parts;
+    struct Parts<'c>(&'c Context);
 
-    impl DropParts for Parts {
-        fn trivially_deinitable(&mut self, ty: &Ty) -> bool {
-            named(ty) == Some("Empty")
+    impl DropParts for Parts<'_> {
+        fn trivially_deinitable(&mut self, ty: TypeHandle) -> bool {
+            named(self.0, ty).as_deref() == Some("Empty")
         }
 
-        fn destructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
-            named(ty)
-                .filter(|name| matches!(*name, "Noisy" | "Small" | "Empty"))
+        fn destructor(&mut self, ty: TypeHandle) -> Option<SymbolRef> {
+            named(self.0, ty)
+                .filter(|name| matches!(name.as_str(), "Noisy" | "Small" | "Empty"))
                 .map(|name| SymbolRef::new(format!("{name}.__deinit__")))
         }
 
-        fn fields(&mut self, ty: &Ty) -> Option<Vec<Ty>> {
-            match named(ty)? {
-                "Plain" => Some(vec![Ty::int(), structure("Noisy")]),
+        fn fields(&mut self, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+            match named(self.0, ty)?.as_str() {
+                "Plain" => Some(vec![scalar(self.0), structure(self.0, "Noisy")]),
                 "Open" => None,
                 _ => Some(Vec::new()),
             }
         }
 
-        fn passes_in_register(&mut self, ty: &Ty) -> bool {
-            named(ty) == Some("Small")
+        fn passes_in_register(&mut self, ty: TypeHandle) -> bool {
+            named(self.0, ty).as_deref() == Some("Small")
         }
     }
 
-    impl CopyParts for Parts {
-        fn copy_runs_no_code(&mut self, ty: &Ty) -> bool {
-            match ty.kind() {
-                TyKind::Variant(alternatives) => alternatives
-                    .iter()
-                    .all(|alternative| self.copy_runs_no_code(alternative)),
-                _ => !matches!(named(ty), Some("Noisy" | "Bare")),
-            }
+    impl CopyParts for Parts<'_> {
+        fn copy_runs_no_code(&mut self, ty: TypeHandle) -> bool {
+            positional_elements(self.0, ty).map_or_else(
+                || !matches!(named(self.0, ty).as_deref(), Some("Noisy" | "Bare")),
+                |alternatives| {
+                    alternatives
+                        .into_iter()
+                        .all(|alternative| self.copy_runs_no_code(alternative))
+                },
+            )
         }
 
-        fn copy_constructor(&mut self, ty: &Ty) -> Option<SymbolRef> {
-            (named(ty) == Some("Noisy")).then(|| SymbolRef::new("Noisy.__copyinit__"))
+        fn copy_constructor(&mut self, ty: TypeHandle) -> Option<SymbolRef> {
+            (named(self.0, ty).as_deref() == Some("Noisy"))
+                .then(|| SymbolRef::new("Noisy.__copyinit__"))
         }
     }
 
-    fn named(ty: &Ty) -> Option<&str> {
-        ty.kind()
-            .as_non_simd_struct()
-            .map(|(name, _)| name.as_str())
+    fn named(ctx: &Context, ty: TypeHandle) -> Option<String> {
+        declared_struct(ctx, ty).map(|applied| applied.symbol.clone())
     }
 
-    fn structure(name: &str) -> Ty {
-        Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()))
+    fn scalar(ctx: &Context) -> TypeHandle {
+        IndexType::get(ctx).into()
     }
 
-    fn variant(alternatives: Vec<Ty>) -> Ty {
-        TyKind::Variant(alternatives).into()
+    fn structure(ctx: &Context, name: &str) -> TypeHandle {
+        StructType::get(ctx, name.to_string(), Vec::new()).into()
+    }
+
+    fn variant(ctx: &Context, alternatives: Vec<TypeHandle>) -> TypeHandle {
+        VariantType::get(ctx, alternatives).into()
     }
 
     fn call(name: &str, reading: bool) -> Destruction {
@@ -209,7 +230,7 @@ mod tests {
         }
     }
 
-    fn part(index: usize, ty: Ty, destruction: Destruction) -> DestroyedPart {
+    fn part(index: usize, ty: TypeHandle, destruction: Destruction) -> DestroyedPart {
         DestroyedPart {
             index,
             ty,
@@ -219,56 +240,82 @@ mod tests {
 
     #[test]
     fn a_destroy_running_no_code_is_nothing() {
+        let ctx = Context::new();
         for ty in [
-            Ty::int(),
-            Ty::new(TyKind::KgenString),
-            structure("Empty"),
-            structure("Fieldless"),
-            variant(vec![Ty::int(), structure("Empty")]),
+            scalar(&ctx),
+            StringType::get(&ctx).into(),
+            structure(&ctx, "Empty"),
+            structure(&ctx, "Fieldless"),
+            variant(&ctx, vec![scalar(&ctx), structure(&ctx, "Empty")]),
         ] {
-            assert_eq!(destruction(&ty, &mut Parts), Some(Destruction::Nothing));
+            assert_eq!(
+                destruction(&ctx, ty, &mut Parts(&ctx)),
+                Some(Destruction::Nothing)
+            );
         }
     }
 
     #[test]
     fn a_struct_without_a_destructor_destroys_its_fields() {
-        let fields = Destruction::Elements(vec![part(1, structure("Noisy"), call("Noisy", false))]);
-        assert_eq!(destruction(&structure("Plain"), &mut Parts), Some(fields));
+        let ctx = Context::new();
+        let fields = Destruction::Elements(vec![part(
+            1,
+            structure(&ctx, "Noisy"),
+            call("Noisy", false),
+        )]);
+        assert_eq!(
+            destruction(&ctx, structure(&ctx, "Plain"), &mut Parts(&ctx)),
+            Some(fields)
+        );
     }
 
     #[test]
     fn variant_storage_destroys_each_payload_that_runs_code() {
-        let ty = variant(vec![Ty::int(), structure("Noisy"), structure("Small")]);
+        let ctx = Context::new();
+        let ty = variant(
+            &ctx,
+            vec![
+                scalar(&ctx),
+                structure(&ctx, "Noisy"),
+                structure(&ctx, "Small"),
+            ],
+        );
         let payloads = Destruction::Alternatives(vec![
-            part(1, structure("Noisy"), call("Noisy", false)),
-            part(2, structure("Small"), call("Small", true)),
+            part(1, structure(&ctx, "Noisy"), call("Noisy", false)),
+            part(2, structure(&ctx, "Small"), call("Small", true)),
         ]);
-        assert_eq!(destruction(&ty, &mut Parts), Some(payloads));
+        assert_eq!(destruction(&ctx, ty, &mut Parts(&ctx)), Some(payloads));
     }
 
     #[test]
     fn a_part_of_unknown_layout_leaves_the_destroy() {
-        let ty = variant(vec![structure("Noisy"), structure("Open")]);
-        assert_eq!(destruction(&ty, &mut Parts), None);
+        let ctx = Context::new();
+        let ty = variant(
+            &ctx,
+            vec![structure(&ctx, "Noisy"), structure(&ctx, "Open")],
+        );
+        assert_eq!(destruction(&ctx, ty, &mut Parts(&ctx)), None);
     }
 
     #[test]
     fn a_copy_names_the_constructor_of_each_payload_that_runs_code() {
-        let ty = variant(vec![Ty::int(), structure("Noisy")]);
+        let ctx = Context::new();
+        let ty = variant(&ctx, vec![scalar(&ctx), structure(&ctx, "Noisy")]);
         assert_eq!(
-            payload_constructors(&ty, &mut Parts),
+            payload_constructors(&ctx, ty, &mut Parts(&ctx)),
             Some(vec![None, Some(SymbolRef::new("Noisy.__copyinit__"))])
         );
     }
 
     #[test]
     fn a_copy_that_runs_no_code_or_names_no_constructor_stays() {
+        let ctx = Context::new();
         for ty in [
-            structure("Noisy"),
-            variant(vec![Ty::int(), Ty::bool()]),
-            variant(vec![Ty::int(), structure("Bare")]),
+            structure(&ctx, "Noisy"),
+            variant(&ctx, vec![scalar(&ctx), structure(&ctx, "Empty")]),
+            variant(&ctx, vec![scalar(&ctx), structure(&ctx, "Bare")]),
         ] {
-            assert_eq!(payload_constructors(&ty, &mut Parts), None);
+            assert_eq!(payload_constructors(&ctx, ty, &mut Parts(&ctx)), None);
         }
     }
 }

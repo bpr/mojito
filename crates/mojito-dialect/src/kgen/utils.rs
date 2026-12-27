@@ -1,0 +1,384 @@
+//! What a type mentions, upstream's `KGENUtils`.
+//!
+//! [`is_parametric`] and [`has_free_parameters`] ask whether an instantiation
+//! still has something to resolve in a type, and [`mentions`] whether any type
+//! within one is of a kind.
+//!
+//! `mojito_types::types` has the check's copies (`is_symbolic`,
+//! `has_free_parameters`, `mentions`), and a change to one goes in both.
+
+use std::cell::Cell;
+
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use super::declared_params::is_open;
+use super::param::boolean::as_bool;
+use super::param::value::{PayloadValue, is_symbolic};
+use super::param::{ParamKey, PayloadNode};
+use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
+use super::types::{
+    FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
+    SimdType, SimdWidthSlot, StructType, VariantType,
+};
+use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
+use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, RefPackType, RefType};
+use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use crate::pop::memory::pointer_struct;
+use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
+
+/// Whether `ty` is parametric, so its fields or alternatives are not all
+/// known until it elaborates (a `!kgen.struct` over a pack, upstream's
+/// struct without `getNumElements`).
+///
+/// A type parameter, an associated or dependent projection, `Self`, or an
+/// unsolved inference variable, at any depth, makes it parametric. A pointer's
+/// or a reference's provenance and an unsolved `mut=` slot never do, since
+/// both erase, and a generator binds the parameters it declares.
+pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
+    let any = |held: &[TypeHandle]| held.iter().any(|ty| is_parametric(ctx, *ty));
+    if isa::<ParamType>(ctx, ty) || isa::<InferType>(ctx, ty) {
+        return true;
+    }
+    if let Some(pointer) = pointer_struct(ctx, ty)
+        && let Some(reference) = pointer.reference(ctx)
+    {
+        return space_expr(&reference.address_space).is_some()
+            || is_parametric(ctx, pointer.element);
+    }
+    if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
+        return applied
+            .args
+            .iter()
+            .any(|argument| !is_open(ctx, argument) && is_parametric_argument(ctx, argument));
+    }
+    if let Some(func) = dyn_cast::<FuncType>(ctx, ty) {
+        return any(&signature_types(ctx, &func));
+    }
+    if isa::<GeneratorType>(ctx, ty) {
+        return has_free_binders(ctx, ty);
+    }
+    if let Some(origin) = dyn_cast::<OriginType>(ctx, ty) {
+        return matches!(origin.0, OriginMutSlot::Expr(_));
+    }
+    if let Some(storage) = dyn_cast::<SimdType>(ctx, ty) {
+        return matches!(storage.width, SimdWidthSlot::Expr(_))
+            || matches!(storage.dtype, SimdDtypeSlot::Expr(_));
+    }
+    let Parts { types, params } = Parts::of(ctx, ty);
+    !params.is_empty() || any(&types)
+}
+
+/// Whether the argument `argument` is parametric: a type that is, any value
+/// but a constant naming no parameter, or an origin holding an open
+/// mutability cast, interior tag, or element index.
+pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    match argument {
+        PayloadTyArg::Ty(ty) => is_parametric(ctx, *ty),
+        PayloadTyArg::Val(key) => match &key.get(ctx).node {
+            PayloadNode::Constant(value) => is_symbolic(ctx, value),
+            PayloadNode::TypeShape(ty) => is_parametric(ctx, *ty),
+            _ => true,
+        },
+        PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
+            .iter()
+            .any(|read| as_bool(ctx, *read).get(ctx).node.as_constant().is_none()),
+    }
+}
+
+/// Whether `ty` names a parameter that nothing inside it binds.
+///
+/// A generic function type binds its own. One whose signature holds a
+/// `!kgen.param` expression is open even over its own, where
+/// [`is_parametric`] is false.
+pub fn has_free_parameters(ctx: &Context, ty: TypeHandle) -> bool {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, ty) else {
+        return is_parametric(ctx, ty);
+    };
+    if !isa::<FuncType>(ctx, generator.body) {
+        return is_parametric(ctx, ty);
+    }
+    let binds = |owner: &str, slot: u64| {
+        generator
+            .decls
+            .iter()
+            .any(|decl| decl.id() == (owner, slot))
+    };
+    mentions(ctx, ty, &|held| {
+        dyn_cast::<ParamType>(ctx, held).is_some_and(|parameter| match &parameter.0 {
+            ParamTypeBody::Binder { binder, .. } => !binds(&binder.owner, binder.slot),
+            _ => true,
+        }) || isa::<InferType>(ctx, held)
+    })
+}
+
+/// Whether `holds` answers yes for `ty` or for a type nested in it.
+///
+/// Those are a struct's or associated type's arguments, an element, a type a
+/// parameter expression holds, and a function's arguments and result. The
+/// parameters a generator declares and its body, unless that is a function,
+/// are not walked.
+pub fn mentions(ctx: &Context, ty: TypeHandle, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
+    if holds(ty) {
+        return true;
+    }
+    let Parts { types, params } = Parts::of(ctx, ty);
+    types.iter().any(|ty| mentions(ctx, *ty, holds))
+        || params.iter().any(|key| param_mentions(ctx, *key, holds))
+}
+
+/// The function type `ty` is, or the one the generator `ty` yields.
+pub fn function(ctx: &Context, ty: TypeHandle) -> Option<FuncType> {
+    let body = dyn_cast::<GeneratorType>(ctx, ty).map_or(ty, |generator| generator.body);
+    dyn_cast::<FuncType>(ctx, body).map(|func| func.clone())
+}
+
+/// The types of a function type's arguments, collectors and error included,
+/// and of its result.
+pub fn signature_types(ctx: &Context, func: &FuncType) -> Vec<TypeHandle> {
+    dyn_cast::<FunctionType>(ctx, func.values).map_or_else(Vec::new, |values| {
+        values
+            .arg_types()
+            .into_iter()
+            .chain(values.res_types())
+            .collect()
+    })
+}
+
+/// The element types of a `!kgen.struct` or a runtime pack, or the
+/// alternatives of a `!kgen.variant`; `None` for any other type.
+pub fn positional_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    dyn_cast::<StructType>(ctx, ty)
+        .map(|held| held.0.clone())
+        .or_else(|| Some(dyn_cast::<RuntimePackType>(ctx, ty)?.0.clone()))
+        .or_else(|| Some(dyn_cast::<VariantType>(ctx, ty)?.0.clone()))
+}
+
+/// The types of the values a value of the unnamed aggregate `ty` holds: its
+/// [`positional_elements`], or an array's or a list's one element type.
+/// `None` for any other type.
+pub fn elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    positional_elements(ctx, ty).or_else(|| {
+        let element = dyn_cast::<ArrayType>(ctx, ty)
+            .map(|held| held.element)
+            .or_else(|| Some(dyn_cast::<VariadicPackType>(ctx, ty)?.0))
+            .or_else(|| Some(dyn_cast::<ComptimeListType>(ctx, ty)?.0))?;
+        Some(vec![element])
+    })
+}
+
+/// The parameter expression of a symbolic address space.
+pub const fn space_expr(space: &PayloadAddressSpace) -> Option<ParamKey> {
+    match space {
+        PayloadAddressSpace::Known(_) => None,
+        PayloadAddressSpace::Expr(key) => Some(*key),
+    }
+}
+
+/// The types and the parameters directly within a type.
+#[derive(Default)]
+struct Parts {
+    types: Vec<TypeHandle>,
+    params: Vec<ParamKey>,
+}
+
+impl Parts {
+    fn of(ctx: &Context, ty: TypeHandle) -> Self {
+        let types = |types: &[TypeHandle]| Self {
+            types: types.to_vec(),
+            params: Vec::new(),
+        };
+        let both = |ty: TypeHandle, param: Option<ParamKey>| Self {
+            types: vec![ty],
+            params: param.into_iter().collect(),
+        };
+        if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
+            Self::default().with_arguments(ctx, &applied.args)
+        } else if let Some(pointer) = dyn_cast::<PointerType>(ctx, ty) {
+            both(pointer.element, space_expr(&pointer.address_space))
+        } else if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
+            both(reference.referent, space_expr(&reference.address_space))
+        } else if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
+            types(&pack.elements)
+        } else if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
+            let size = match &array.size {
+                ArraySizeSlot::Known(_) => None,
+                ArraySizeSlot::Expr(size) => Some(*size),
+            };
+            both(array.element, size)
+        } else if let Some(origin) = dyn_cast::<OriginType>(ctx, ty) {
+            Self {
+                types: Vec::new(),
+                params: match &origin.0 {
+                    OriginMutSlot::Known(_) => Vec::new(),
+                    OriginMutSlot::Expr(read) => vec![*read],
+                },
+            }
+        } else if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
+            match &parameter.0 {
+                ParamTypeBody::Binder { .. } | ParamTypeBody::SelfType => Self::default(),
+                ParamTypeBody::Assoc { base, args, .. } => {
+                    both(*base, None).with_arguments(ctx, args)
+                }
+                ParamTypeBody::Expr(key) => Self {
+                    types: Vec::new(),
+                    params: vec![*key],
+                },
+            }
+        } else if let Some(held) = dyn_cast::<StructType>(ctx, ty) {
+            types(&held.0)
+        } else if let Some(held) = dyn_cast::<RuntimePackType>(ctx, ty) {
+            types(&held.0)
+        } else if let Some(held) = dyn_cast::<VariantType>(ctx, ty) {
+            types(&held.0)
+        } else if let Some(held) = dyn_cast::<ComptimeListType>(ctx, ty) {
+            types(&[held.0])
+        } else if let Some(held) = dyn_cast::<VariadicPackType>(ctx, ty) {
+            types(&[held.0])
+        } else if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {
+            types(&[held.0])
+        } else if let Some(held) = dyn_cast::<MetaType>(ctx, ty) {
+            types(&[held.0])
+        } else if let Some(func) = function(ctx, ty) {
+            types(&signature_types(ctx, &func))
+        } else {
+            Self::default()
+        }
+    }
+
+    fn with_arguments(mut self, ctx: &Context, arguments: &[PayloadTyArg]) -> Self {
+        for argument in arguments {
+            match argument {
+                PayloadTyArg::Ty(ty) => self.types.push(*ty),
+                PayloadTyArg::Val(key) => self.params.push(*key),
+                PayloadTyArg::Origin { origin, .. } => {
+                    self.params.extend(origin_params(ctx, *origin));
+                }
+            }
+        }
+        self
+    }
+}
+
+/// Whether `ty` mentions anything no signature inside it binds: a binder
+/// outside the declared list of a generator around it, an inference hole, an
+/// associated projection, or `Self`.
+fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
+    struct Finder(Cell<bool>);
+    impl Finder {
+        fn found(&self, walk: &Replacing<'_, Self>, owner: &str, slot: u64) {
+            let owner = owner.to_string();
+            if !walk.hides(&ScopedBinder::Param { owner, slot }) {
+                self.0.set(true);
+            }
+        }
+    }
+    impl ParameterReplacer for Finder {
+        fn try_replace_param(
+            &self,
+            walk: &mut Replacing<'_, Self>,
+            key: ParamKey,
+        ) -> Replaced<ParamKey> {
+            if let PayloadNode::DeclRef(binder) = &key.get(walk.context()).node {
+                self.found(walk, &binder.owner, binder.slot);
+            }
+            Ok(self.0.get().then_some(key))
+        }
+
+        fn try_replace_type(
+            &self,
+            walk: &mut Replacing<'_, Self>,
+            ty: TypeHandle,
+        ) -> Replaced<TypeHandle> {
+            let ctx = walk.context();
+            if isa::<InferType>(ctx, ty) {
+                self.0.set(true);
+            } else if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
+                match &parameter.0 {
+                    ParamTypeBody::Binder { binder, .. } => {
+                        self.found(walk, &binder.owner, binder.slot);
+                    }
+                    ParamTypeBody::SelfType | ParamTypeBody::Assoc { .. } => self.0.set(true),
+                    ParamTypeBody::Expr(_) => {}
+                }
+            }
+            Ok(self.0.get().then_some(ty))
+        }
+
+        fn binds(&self, _: &ScopedBinder) -> bool {
+            true
+        }
+    }
+    let finder = Finder(Cell::new(false));
+    // The walk replaces nothing, so only what it found matters.
+    let _ = Replacing::new(ctx, &finder).ty(ty);
+    finder.0.get()
+}
+
+/// The parameters `origin` holds: each open mutability cast, interior tag,
+/// and element index.
+fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
+    let mut params = Vec::new();
+    let mut pending = vec![origin];
+    while let Some(origin) = pending.pop() {
+        match origin.get(ctx) {
+            OriginPayload::MutCast { operand, ty } => {
+                pending.push(*operand);
+                params.extend(Parts::of(ctx, *ty).params);
+            }
+            OriginPayload::Union(members) => pending.extend(members.iter().rev()),
+            OriginPayload::Element { base, index } => {
+                pending.push(*base);
+                if let PayloadIndex::Expr(index) = index {
+                    params.push(*index);
+                }
+            }
+            OriginPayload::Interior { base, tag } => {
+                pending.push(*base);
+                if let PayloadTag::Expr(tag) = tag {
+                    params.push(*tag);
+                }
+            }
+            OriginPayload::Field { base, .. }
+            | OriginPayload::Subtree(base)
+            | OriginPayload::AnyIndex(base) => pending.push(*base),
+            OriginPayload::Binder(_)
+            | OriginPayload::SelfRef
+            | OriginPayload::Local(_)
+            | OriginPayload::OriginOf(_)
+            | OriginPayload::StaticRoot
+            | OriginPayload::Untracked(_)
+            | OriginPayload::Any(_)
+            | OriginPayload::Unbound => {}
+        }
+    }
+    params
+}
+
+/// [`mentions`] of the types within the parameter `key`.
+fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
+    let any = |types: &[TypeHandle]| types.iter().any(|ty| mentions(ctx, *ty, holds));
+    let node = &key.get(ctx).node;
+    let held = match node {
+        PayloadNode::TypeShape(ty) => any(&[*ty]),
+        PayloadNode::Select { elements, .. } => any(elements),
+        PayloadNode::Constant(value) => value_mentions(ctx, value, holds),
+        _ => false,
+    };
+    held || node
+        .operands()
+        .iter()
+        .any(|operand| param_mentions(ctx, *operand, holds))
+}
+
+/// [`mentions`] of a constant that is a type or a list of types.
+fn value_mentions(ctx: &Context, value: &PayloadValue, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
+    match value {
+        PayloadValue::Type(ty) => mentions(ctx, *ty, holds),
+        PayloadValue::Tuple(values) => values.iter().any(|value| value_mentions(ctx, value, holds)),
+        _ => false,
+    }
+}

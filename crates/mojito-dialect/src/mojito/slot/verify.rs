@@ -32,7 +32,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::declarations::{Declarations, Signature};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::param_expr::domain::IntDomain;
 
 use super::{
     ATTR_KEY_MOJITO_SLOTS, PayloadIntrinsic, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp,
@@ -44,19 +44,26 @@ use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature as OpSignature};
+use crate::kgen::param::domain::{declared_struct, int_domain, spelled_type};
+use crate::kgen::param::order::same_type;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::types::{ParamType, ParamTypeBody, StructType, VariantType};
 use crate::lit::ops::TryOp;
+use crate::lit::origin::holds_loan;
+use crate::lit::types::RefType;
 use crate::lit::var::{GerElement, RefStructGerOp, VarDeclOp};
 use crate::mojito::call::CallMethodOp;
 use crate::mojito::lifecycle::verify::verify_member_use;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
+use crate::pop::memory::pointer_struct;
+use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::type_facts::{
     ReferenceCapability, ReferencePermission, contains_runtime_pack, indexed_place_element_types,
-    reference_capability, reference_record, storage_element_types, types_compatible,
+    reference_capability, storage_element_types, types_compatible,
 };
-use crate::types::{ExportContext, export_type};
+use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 
 /// A `lit.ref_struct_ger` to an element by its index steps off storage
 /// that has it, to the element's type. One at a parameter index, whose
@@ -67,40 +74,43 @@ pub fn verify_element_step(ctx: &Context, op: RefStructGerOp, element: &GerEleme
     let GerElement::Index(index) = element else {
         return Ok(());
     };
-    let params = ExportContext::default();
-    let step = Step::of(ctx, &params, op.get_operation())?;
-    let base = &step.base;
+    let step = Step::of(ctx, op.get_operation());
+    let base = step.base;
+    let spelled = || spelled_type(ctx, base);
     let GepIndex::Known(index) = index else {
-        let selects = base.kind().as_non_simd_struct().is_some()
-            || matches!(
-                base.kind(),
-                TyKind::Param { .. } | TyKind::Dependent(_) | TyKind::SelfType
-            );
+        let parameter = dyn_cast::<ParamType>(ctx, base)
+            .is_some_and(|held| !matches!(held.0, ParamTypeBody::Assoc { .. }));
+        let selects = parameter || declared_struct(ctx, base).is_some();
         return if selects {
             Ok(())
         } else {
             step.refuse(&format!(
-                "selects a field at a parameter index of a {base}, no struct or type parameter"
+                "selects a field at a parameter index of a {}, no struct or type parameter",
+                spelled()
             ))
         };
     };
     let index = usize::try_from(*index).unwrap_or(usize::MAX);
-    let (declared, count) = match base.kind() {
-        TyKind::Tuple(elements) => (elements.get(index), Some(elements.len())),
-        TyKind::PopArray { size, element } => {
-            let count = size.known().and_then(|size| usize::try_from(size).ok());
-            let held = count.is_none_or(|count| index < count);
-            (held.then_some(element), count)
-        }
-        _ => {
-            return step.refuse(&format!(
-                "selects element {index} of a {base}, no tuple or array"
-            ));
-        }
+    let tuple = dyn_cast::<StructType>(ctx, base).map(|held| held.0.clone());
+    let (declared, count) = if let Some(elements) = tuple {
+        (elements.get(index).copied(), Some(elements.len()))
+    } else if let Some(array) = dyn_cast::<ArrayType>(ctx, base) {
+        let count = match array.size {
+            ArraySizeSlot::Known(size) => usize::try_from(size).ok(),
+            ArraySizeSlot::Expr(_) => None,
+        };
+        let held = count.is_none_or(|count| index < count);
+        (held.then_some(array.element), count)
+    } else {
+        return step.refuse(&format!(
+            "selects element {index} of a {}, no tuple or array",
+            spelled()
+        ));
     };
     match declared {
         None => step.refuse(&format!(
-            "selects element {index} of a {base}, which has {}",
+            "selects element {index} of a {}, which has {}",
+            spelled(),
             count.unwrap_or_default()
         )),
         Some(declared) => step.verify_result(&format!("element {index}"), declared),
@@ -127,16 +137,14 @@ pub fn verify_loaded(
     reference: Value,
     loaded: Loaded,
 ) -> Result<()> {
-    let params = ExportContext::default();
     let held = match loaded {
-        Loaded::Place => designated_type(ctx, &params, reference)?,
-        Loaded::Slot | Loaded::Referent => referent_type(ctx, &params, reference)?,
+        Loaded::Place => designated_type(ctx, reference),
+        Loaded::Slot | Loaded::Referent => referent_type(ctx, reference),
     };
     let result = op.deref(ctx).get_result(0).get_type(ctx);
-    let result = export_type(ctx, &params, result)?;
     let holds = match loaded {
-        Loaded::Referent => result == held,
-        Loaded::Slot | Loaded::Place => types_compatible(&result, &held),
+        Loaded::Referent => same_type(ctx, result, held),
+        Loaded::Slot | Loaded::Place => types_compatible(ctx, result, held),
     };
     if holds {
         Ok(())
@@ -144,7 +152,11 @@ pub fn verify_loaded(
         refuse(
             ctx,
             op,
-            &format!("reads a {result} through a reference to {held}"),
+            &format!(
+                "reads a {} through a reference to {}",
+                spelled_type(ctx, result),
+                spelled_type(ctx, held)
+            ),
         )
     }
 }
@@ -170,9 +182,10 @@ pub fn verify_stored(
     reference: Value,
     stored: Stored<'_>,
 ) -> Result<()> {
-    let params = ExportContext::default();
-    let found = export_type(ctx, &params, value.get_type(ctx))?;
-    let into = |held: &Ty| {
+    let found = value.get_type(ctx);
+    let spelled = |ty| spelled_type(ctx, ty);
+    let into = |held| {
+        let (found, held) = (spelled(found), spelled(held));
         refuse(
             ctx,
             op,
@@ -181,27 +194,26 @@ pub fn verify_stored(
     };
     match stored {
         Stored::Place => {
-            let held = designated_type(ctx, &params, reference)?;
+            let held = designated_type(ctx, reference);
             // Storage of a reference type takes a reference, or a value
             // written through the one it holds.
-            let written = types_compatible(&found, &held)
-                || reference_record(&held)
-                    .is_some_and(|inner| types_compatible(&found, &inner.referent));
-            if written { Ok(()) } else { into(&held) }
+            let written = types_compatible(ctx, found, held)
+                || referent(ctx, held).is_some_and(|inner| types_compatible(ctx, found, inner));
+            if written { Ok(()) } else { into(held) }
         }
         Stored::Referent => {
-            let ty = export_type(ctx, &params, reference.get_type(ctx))?;
-            let Some(capability) = reference_capability(&ty) else {
+            let ty = reference.get_type(ctx);
+            let Some(capability) = reference_capability(ctx, ty) else {
                 return Ok(());
             };
             if !capability.permission.allows_write() {
                 return refuse(
                     ctx,
                     op,
-                    &format!("writes through a {ty}, which is immutable"),
+                    &format!("writes through a {}, which is immutable", spelled(ty)),
                 );
             }
-            if types_compatible(&found, capability.target) {
+            if types_compatible(ctx, found, capability.target) {
                 Ok(())
             } else {
                 into(capability.target)
@@ -212,12 +224,13 @@ pub fn verify_stored(
             in_place,
         }) => {
             if let OptionalType::Some(binding) = binding_ty {
-                let binding = export_type(ctx, &params, *binding)?;
-                let slot = referent_type(ctx, &params, reference)?;
-                if !types_compatible(&found, &binding) {
+                let slot = referent_type(ctx, reference);
+                if !types_compatible(ctx, found, *binding) {
+                    let (found, binding) = (spelled(found), spelled(*binding));
                     return refuse(ctx, op, &format!("binds a {found} as a {binding}"));
                 }
-                if !types_compatible(&binding, &slot) {
+                if !types_compatible(ctx, *binding, slot) {
+                    let (binding, slot) = (spelled(*binding), spelled(slot));
                     return refuse(
                         ctx,
                         op,
@@ -239,19 +252,18 @@ pub fn verify_stored(
 
 /// The slot `decl` declares holds a reference when it binds one.
 pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
-    let params = ExportContext::default();
     let slot = decl.get_result(ctx);
     if !binds_reference(ctx, slot) {
         return Ok(());
     }
-    let held = referent_type(ctx, &params, slot)?;
-    if reference_record(&held).is_some() {
+    let held = referent_type(ctx, slot);
+    if isa::<RefType>(ctx, held) {
         Ok(())
     } else {
         refuse(
             ctx,
             decl.get_operation(),
-            &format!("binds a reference, but holds a {held}"),
+            &format!("binds a reference, but holds a {}", spelled_type(ctx, held)),
         )
     }
 }
@@ -286,7 +298,7 @@ pub fn verify_place_uses(
             params,
             declarations,
             signature: declarations.signature(&symbol),
-            slots: body_slots(ctx, params, op, entry, &symbol)?,
+            slots: body_slots(ctx, op, entry, &symbol)?,
         };
         body.verify_slots(op)?;
         body.verify_beneath(op, &mut packs)?;
@@ -304,46 +316,39 @@ pub(super) fn verify_projected_step(
     project: PayloadProject,
 ) -> Result<()> {
     let operation = op.get_operation();
-    let params = ExportContext::default();
+    let spelled = |ty| spelled_type(ctx, ty);
     match project {
         PayloadProject::Rebind => Ok(()),
         PayloadProject::Index => {
-            let step = Step::of(ctx, &params, operation)?;
+            let step = Step::of(ctx, operation);
             let index = operation.deref(ctx).get_operand(1).get_type(ctx);
-            let index = export_type(ctx, &params, index)?;
-            if index != Ty::int() {
-                return step.refuse(&format!("subscripts by a {index}, not an Int"));
+            if int_domain(ctx, index) != Some(IntDomain::Int) {
+                return step.refuse(&format!("subscripts by a {}, not an Int", spelled(index)));
             }
-            let Some(elements) = indexed_place_element_types(&step.base) else {
+            let Some(elements) = indexed_place_element_types(ctx, step.base) else {
                 return step.refuse(&format!(
                     "subscripts a {}, which no step indexes",
-                    step.base
+                    spelled(step.base)
                 ));
             };
             // An empty pack's instance keeps no element type: its every
             // index is out of range.
-            let selects = elements.is_empty()
-                || elements.iter().any(|element| {
-                    types_compatible(&step.result, element)
-                        || reference_record(element).is_some_and(|reference| {
-                            types_compatible(&step.result, &reference.referent)
-                        })
-                });
-            if selects {
+            if elements.is_empty() || selects(ctx, step.result, &elements) {
                 Ok(())
             } else {
                 step.refuse(&format!(
                     "refers to a {}, no element of a {}",
-                    step.result, step.base
+                    spelled(step.result),
+                    spelled(step.base)
                 ))
             }
         }
         PayloadProject::Variant => {
-            let step = Step::of(ctx, &params, operation)?;
-            let TyKind::Variant(alternatives) = step.base.kind() else {
+            let step = Step::of(ctx, operation);
+            let Some(variant) = dyn_cast::<VariantType>(ctx, step.base) else {
                 return step.refuse(&format!(
                     "selects an alternative of a {}, no variant",
-                    step.base
+                    spelled(step.base)
                 ));
             };
             let Some(GepIndex::Known(index)) = gep_index(ctx, operation) else {
@@ -351,14 +356,14 @@ pub(super) fn verify_projected_step(
             };
             let declared = usize::try_from(index)
                 .ok()
-                .and_then(|index| alternatives.get(index));
+                .and_then(|index| variant.0.get(index));
             match declared {
                 None => step.refuse(&format!(
                     "selects alternative {index} of a {}, which has {}",
-                    step.base,
-                    alternatives.len()
+                    spelled(step.base),
+                    variant.0.len()
                 )),
-                Some(declared) => step.verify_result(&format!("alternative {index}"), declared),
+                Some(declared) => step.verify_result(&format!("alternative {index}"), *declared),
             }
         }
     }
@@ -371,56 +376,63 @@ pub(super) fn verify_storage_read(
     op: StorageGetOp,
     intrinsic: PayloadIntrinsic,
 ) -> Result<()> {
-    let params = ExportContext::default();
     let operation = op.get_operation();
-    let ty = |value: Value| export_type(ctx, &params, value.get_type(ctx));
     let (base, index) = {
         let operation = operation.deref(ctx);
         (operation.get_operand(0), operation.get_operand(1))
     };
-    let (base, index, result) = (ty(base)?, ty(index)?, ty(op.get_result(ctx))?);
-    if index != Ty::int() {
+    let result = op.get_result(ctx).get_type(ctx);
+    let (base, index) = (base.get_type(ctx), index.get_type(ctx));
+    let spelled = |ty| spelled_type(ctx, ty);
+    if int_domain(ctx, index) != Some(IntDomain::Int) {
+        let index = spelled(index);
         return refuse(ctx, operation, &format!("reads at a {index}, not an Int"));
     }
-    let Some(elements) = storage_element_types(intrinsic.export(), &base) else {
+    let Some(elements) = storage_element_types(ctx, intrinsic.export(), base) else {
         return refuse(
             ctx,
             operation,
-            &format!("reads a {base}, which is no {intrinsic:?}"),
+            &format!("reads a {}, which is no {intrinsic:?}", spelled(base)),
         );
     };
-    let holds = elements.is_empty()
-        || elements.iter().any(|element| {
-            types_compatible(&result, element)
-                || reference_record(element)
-                    .is_some_and(|reference| types_compatible(&result, &reference.referent))
-        });
-    if holds {
+    if elements.is_empty() || selects(ctx, result, &elements) {
         Ok(())
     } else {
         refuse(
             ctx,
             operation,
-            &format!("reads a {result}, no element of a {base}"),
+            &format!(
+                "reads a {}, no element of a {}",
+                spelled(result),
+                spelled(base)
+            ),
         )
     }
+}
+
+/// Whether a value of `ty` is one of `elements`, or a reference element's
+/// referent.
+fn selects(ctx: &Context, ty: TypeHandle, elements: &[TypeHandle]) -> bool {
+    elements.iter().any(|element| {
+        types_compatible(ctx, ty, *element)
+            || referent(ctx, *element).is_some_and(|referent| types_compatible(ctx, ty, referent))
+    })
 }
 
 /// The type of the storage the place reference `reference` designates,
 /// which the next step applies to: its referent, or, of the slot of a
 /// `ref` binding, the referent of the reference the slot holds.
-fn designated_type(ctx: &Context, params: &ExportContext, reference: Value) -> Result<Ty> {
-    let held = referent_type(ctx, params, reference)?;
-    Ok(match reference_record(&held) {
-        Some(bound) if binds_reference(ctx, reference) => bound.referent.clone(),
-        _ => held,
-    })
+fn designated_type(ctx: &Context, reference: Value) -> TypeHandle {
+    let held = referent_type(ctx, reference);
+    referent(ctx, held)
+        .filter(|_| binds_reference(ctx, reference))
+        .unwrap_or(held)
 }
 
 /// The type `reference`, a `!lit.ref`, refers to.
-fn referent_type(ctx: &Context, params: &ExportContext, reference: Value) -> Result<Ty> {
+fn referent_type(ctx: &Context, reference: Value) -> TypeHandle {
     let ty = reference.get_type(ctx);
-    export_type(ctx, params, referent(ctx, ty).unwrap_or(ty))
+    referent(ctx, ty).unwrap_or(ty)
 }
 
 /// Whether `value` is the slot of a `ref` binding, by its `mojito.var` or
@@ -476,7 +488,6 @@ fn refuse<T>(ctx: &Context, op: Ptr<Operation>, finding: &str) -> Result<T> {
 /// for a body that keeps none.
 fn body_slots(
     ctx: &Context,
-    params: &ExportContext,
     function: Ptr<Operation>,
     entry: Ptr<BasicBlock>,
     symbol: &str,
@@ -489,50 +500,52 @@ fn body_slots(
     let Some(kept) = kept else {
         return Ok(Vec::new());
     };
-    slot_values(ctx, entry, &kept, symbol)?
+    let slots = slot_values(ctx, entry, &kept, symbol)?;
+    Ok(slots
         .into_iter()
-        .map(|(value, var)| {
-            Ok(Slot {
-                value,
-                ty: referent_type(ctx, params, value)?,
-                ref_binding: var.ref_binding,
-                name: var.name,
-            })
+        .map(|(value, var)| Slot {
+            value,
+            ty: referent_type(ctx, value),
+            ref_binding: var.ref_binding,
+            name: var.name,
         })
-        .collect()
+        .collect())
 }
 
 /// A place's step: the storage it is off, and what it refers to.
 struct Step<'a> {
     ctx: &'a Context,
     op: Ptr<Operation>,
-    base: Ty,
-    result: Ty,
+    base: TypeHandle,
+    result: TypeHandle,
 }
 
 impl<'a> Step<'a> {
-    fn of(ctx: &'a Context, params: &ExportContext, op: Ptr<Operation>) -> Result<Self> {
+    fn of(ctx: &'a Context, op: Ptr<Operation>) -> Self {
         let (base, result) = {
             let operation = op.deref(ctx);
             (operation.get_operand(0), operation.get_result(0))
         };
-        Ok(Self {
+        Self {
             ctx,
             op,
-            base: designated_type(ctx, params, base)?,
-            result: referent_type(ctx, params, result)?,
-        })
+            base: designated_type(ctx, base),
+            result: referent_type(ctx, result),
+        }
     }
 
     /// The step refers to a value of the type `declared` of the `selected`
     /// part of its base.
-    fn verify_result(&self, selected: &str, declared: &Ty) -> Result<()> {
-        if types_compatible(&self.result, declared) {
+    fn verify_result(&self, selected: &str, declared: TypeHandle) -> Result<()> {
+        if types_compatible(self.ctx, self.result, declared) {
             Ok(())
         } else {
+            let spelled = |ty| spelled_type(self.ctx, ty);
             self.refuse(&format!(
-                "refers to a {}, but {selected} of its {} is a {declared}",
-                self.result, self.base
+                "refers to a {}, but {selected} of its {} is a {}",
+                spelled(self.result),
+                spelled(self.base),
+                spelled(declared)
             ))
         }
     }
@@ -547,17 +560,17 @@ struct Slot {
     value: Value,
     name: String,
     /// The type of the value it holds, a `ref` binding's a reference.
-    ty: Ty,
+    ty: TypeHandle,
     ref_binding: bool,
 }
 
 impl Slot {
     /// The type of the storage the whole slot designates
     /// ([`designated_type`]).
-    fn designated(&self) -> &Ty {
-        reference_record(&self.ty)
+    fn designated(&self, ctx: &Context) -> TypeHandle {
+        referent(ctx, self.ty)
             .filter(|_| self.ref_binding)
-            .map_or(&self.ty, |bound| &bound.referent)
+            .unwrap_or(self.ty)
     }
 }
 
@@ -565,8 +578,8 @@ impl Slot {
 struct Place {
     slot: usize,
     /// Each step's referent, and whether it subscripts.
-    steps: Vec<(bool, Ty)>,
-    ty: Ty,
+    steps: Vec<(bool, TypeHandle)>,
+    ty: TypeHandle,
     /// The slot of the reference the place is accessed through.
     through: Option<usize>,
 }
@@ -593,23 +606,26 @@ impl Body<'_> {
             .map(|body| body.error_slot);
         self.verify_error_slots(function, error_slot.as_slice())?;
         for slot in &self.slots {
-            if slot.ref_binding && reference_record(&slot.ty).is_none() {
+            let spelled = || spelled_type(self.ctx, slot.ty);
+            if slot.ref_binding && !isa::<RefType>(self.ctx, slot.ty) {
                 return refuse(
                     self.ctx,
                     function,
                     &format!(
                         "binds a reference to its slot `{}`, which holds a {}",
-                        slot.name, slot.ty
+                        slot.name,
+                        spelled()
                     ),
                 );
             }
-            if contains_runtime_pack(&slot.ty) {
+            if contains_runtime_pack(self.ctx, slot.ty) {
                 return refuse(
                     self.ctx,
                     function,
                     &format!(
                         "holds a {} in its slot `{}`, a type only a signature has",
-                        slot.ty, slot.name
+                        spelled(),
+                        slot.name
                     ),
                 );
             }
@@ -664,12 +680,12 @@ impl Body<'_> {
             let holds = if let Some(holds) = packs.get(&handle) {
                 *holds
             } else {
-                let holds = contains_runtime_pack(&export_type(self.ctx, self.params, handle)?);
+                let holds = contains_runtime_pack(self.ctx, handle);
                 packs.insert(handle, holds);
                 holds
             };
             if holds {
-                let ty = export_type(self.ctx, self.params, handle)?;
+                let ty = spelled_type(self.ctx, handle);
                 return self.refuse(op, &format!("yields a {ty}, a type only a signature has"));
             }
         }
@@ -706,8 +722,8 @@ impl Body<'_> {
     /// Upstream's `verifyStructFieldAndType`: the step `op` is off a struct
     /// that declares `field`, to its type at the struct's arguments.
     fn verify_field(&self, op: Ptr<Operation>, field: &str) -> Result<()> {
-        let step = Step::of(self.ctx, self.params, op)?;
-        let base = &step.base;
+        let step = Step::of(self.ctx, op);
+        let base = &export_type(self.ctx, self.params, step.base)?;
         let declared = self
             .declarations
             .struct_instance(base)
@@ -725,7 +741,10 @@ impl Body<'_> {
             .flat_map(|fields| fields.iter())
             .find(|(name, _)| name == field);
         match declared {
-            Some((_, declared)) => step.verify_result(&format!("field `{field}`"), declared),
+            Some((_, declared)) => {
+                let declared = import_type(self.ctx, declared)?;
+                step.verify_result(&format!("field `{field}`"), declared)
+            }
             None => step.refuse(&format!(
                 "selects `{field}` of a {base}, whose arguments are not its struct's"
             )),
@@ -737,17 +756,18 @@ impl Body<'_> {
     /// reference the place goes through may.
     fn verify_reference(&self, make: RefMakeOp, place: &Place) -> Result<()> {
         let result = make.get_result(self.ctx).get_type(self.ctx);
-        let result = export_type(self.ctx, self.params, result)?;
-        let Some(made) = reference_capability(&result) else {
+        let Some(made) = reference_capability(self.ctx, result) else {
             return Ok(());
         };
         let designated = if place.steps.is_empty() {
-            self.slots[place.slot].designated()
+            self.slots[place.slot].designated(self.ctx)
         } else {
-            &place.ty
+            place.ty
         };
         let op = make.get_operation();
-        if !types_compatible(made.target, designated) {
+        let spelled = |ty| spelled_type(self.ctx, ty);
+        if !types_compatible(self.ctx, made.target, designated) {
+            let (result, designated) = (spelled(result), spelled(designated));
             return self.refuse(
                 op,
                 &format!("makes a {result} of a place holding a {designated}"),
@@ -759,7 +779,10 @@ impl Body<'_> {
         {
             return self.refuse(
                 op,
-                &format!("makes a {result} of a place it may not write through"),
+                &format!(
+                    "makes a {} of a place it may not write through",
+                    spelled(result)
+                ),
             );
         }
         Ok(())
@@ -770,14 +793,14 @@ impl Body<'_> {
     /// storage reached through neither.
     fn permission(&self, place: &Place) -> Option<ReferencePermission> {
         let root = &self.slots[place.slot];
-        let bound = reference_capability(&root.ty)
+        let bound = reference_capability(self.ctx, root.ty)
             .filter(|_| root.ref_binding)
             .map(|capability| capability.permission);
-        std::iter::once(root.designated())
-            .chain(place.steps.iter().map(|(_, ty)| ty))
+        std::iter::once(root.designated(self.ctx))
+            .chain(place.steps.iter().map(|(_, ty)| *ty))
             .zip(&place.steps)
             .filter(|(_, (subscripts, _))| *subscripts)
-            .filter_map(|(base, _)| reference_capability(base))
+            .filter_map(|(base, _)| reference_capability(self.ctx, base))
             .last()
             .map_or(bound, |pointer| Some(pointer.permission))
     }
@@ -816,18 +839,20 @@ impl Body<'_> {
             let Some(through) = through else {
                 continue;
             };
-            let designates = std::iter::once(self.slots[place.slot].designated())
-                .chain(place.steps.iter().flat_map(|(_, ty)| {
-                    std::iter::once(ty)
-                        .chain(reference_record(ty).map(|reference| &reference.referent))
-                }))
-                .any(|storage| types_compatible(through.target, storage));
+            let designates = std::iter::once(self.slots[place.slot].designated(self.ctx))
+                .chain(
+                    place
+                        .steps
+                        .iter()
+                        .flat_map(|(_, ty)| std::iter::once(*ty).chain(referent(self.ctx, *ty))),
+                )
+                .any(|storage| types_compatible(self.ctx, through.target, storage));
             if !designates {
                 return self.refuse(
                     operation,
                     &format!(
                         "lends a place through a reference to {}, which is not on its path",
-                        through.target
+                        spelled_type(self.ctx, through.target)
                     ),
                 );
             }
@@ -838,10 +863,10 @@ impl Body<'_> {
     /// The reference the slot `slot` holds: a `ref` binding's, or a
     /// pointer's. A `mut` or `ref` parameter's slot is the caller's
     /// storage, so a pointer in it is a value.
-    fn capability(&self, slot: usize) -> Option<ReferenceCapability<'_>> {
+    fn capability(&self, slot: usize) -> Option<ReferenceCapability> {
         let held = &self.slots[slot];
         (held.ref_binding || !self.signature.is_ref(slot))
-            .then(|| reference_capability(&held.ty))
+            .then(|| reference_capability(self.ctx, held.ty))
             .flatten()
     }
 
@@ -860,7 +885,7 @@ impl Body<'_> {
             let subscripts = Operation::get_op::<RefProjectOp>(step, ctx)
                 .and_then(|project| project.step(ctx))
                 .is_some_and(|project| matches!(project, PayloadProject::Index));
-            steps.push((subscripts, referent_type(ctx, self.params, at)?));
+            steps.push((subscripts, referent_type(ctx, at)));
             at = step.deref(ctx).get_operand(0);
         }
         steps.reverse();
@@ -869,20 +894,25 @@ impl Body<'_> {
         else {
             return self.refuse(op, "names a place without its types");
         };
-        let root_ty = export_type(ctx, self.params, *root_ty)?;
-        let ty = export_type(ctx, self.params, *ty)?;
+        let (root_ty, ty) = (*root_ty, *ty);
+        let spelled = |ty| spelled_type(ctx, ty);
         let root = &self.slots[slot];
-        if root_ty != root.ty {
+        if !same_type(ctx, root_ty, root.ty) {
             return self.refuse(
                 op,
                 &format!(
-                    "types the root of its place a {root_ty}, but its slot `{}` holds a {}",
-                    root.name, root.ty
+                    "types the root of its place a {}, but its slot `{}` holds a {}",
+                    spelled(root_ty),
+                    root.name,
+                    spelled(root.ty)
                 ),
             );
         }
-        let last = steps.last().map_or_else(|| root.designated(), |(_, ty)| ty);
-        if ty != *last && !(steps.is_empty() && ty == root.ty) {
+        let last = steps
+            .last()
+            .map_or_else(|| root.designated(ctx), |(_, ty)| *ty);
+        if !(same_type(ctx, ty, last) || steps.is_empty() && same_type(ctx, ty, root.ty)) {
+            let (ty, last) = (spelled(ty), spelled(last));
             return self.refuse(
                 op,
                 &format!("types its place a {ty}, but it reaches a {last}"),
@@ -915,10 +945,9 @@ impl Body<'_> {
         };
         let refers = held.ref_binding
             || self.signature.is_ref(slot)
-            || held
-                .ty
-                .pointer_lit_ref()
-                .is_some_and(|reference| reference.origin.pointer_loan_origin().is_some());
+            || pointer_struct(self.ctx, held.ty)
+                .and_then(|pointer| pointer.reference(self.ctx))
+                .is_some_and(|reference| holds_loan(self.ctx, reference.origin.origin));
         if refers {
             Ok(slot)
         } else {
@@ -926,7 +955,8 @@ impl Body<'_> {
                 op,
                 &format!(
                     "goes through its slot `{}`, which holds a {}, no reference",
-                    held.name, held.ty
+                    held.name,
+                    spelled_type(self.ctx, held.ty)
                 ),
             )
         }

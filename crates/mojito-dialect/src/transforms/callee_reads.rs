@@ -17,7 +17,6 @@ use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::declarations::Declarations;
-use mojito_types::types::Ty;
 
 use crate::attr_type_walker::attribute_parts;
 use crate::export::binary_operator;
@@ -82,7 +81,7 @@ pub fn followed_callees(
     for ty in types {
         lifted.ty(&export_type(ctx, params, ty)?);
     }
-    callees.extend(LifecycleRuns::of(ctx, params, ops)?.callees(declarations));
+    callees.extend(LifecycleRuns::of(ctx, ops).callees(ctx, params, (symbols, declarations))?);
     callees.extend(lifted.finish());
     let mut seen = HashSet::new();
     let mut edges = Vec::new();
@@ -167,90 +166,87 @@ pub fn op_values(ctx: &Context, op: Ptr<Operation>) -> impl Iterator<Item = Valu
 pub struct LifecycleRuns {
     /// The type of each value a drop, a storage destroy, or a destroy
     /// witness naming no destructor ends.
-    pub destroyed: Vec<Ty>,
+    pub destroyed: Vec<TypeHandle>,
     /// The type of each value a copy naming no constructor copies.
-    pub copied: Vec<Ty>,
+    pub copied: Vec<TypeHandle>,
     /// The type of each value a move naming no constructor moves.
-    pub moved: Vec<Ty>,
+    pub moved: Vec<TypeHandle>,
     /// The type of each value copied with no copy op: a variant's payload
     /// and a method or witness result read through its reference, naming
     /// no constructor.
-    pub adapted: Vec<Ty>,
+    pub adapted: Vec<TypeHandle>,
     /// The member each drop, copy, and move naming one runs.
     pub named: Vec<String>,
 }
 
 impl LifecycleRuns {
     /// Those of `ops`.
-    ///
-    /// # Errors
-    ///
-    /// A type that does not export.
-    pub fn of(
-        ctx: &Context,
-        params: &ExportContext,
-        ops: impl IntoIterator<Item = Ptr<Operation>>,
-    ) -> Result<Self> {
+    pub fn of(ctx: &Context, ops: impl IntoIterator<Item = Ptr<Operation>>) -> Self {
         let mut runs = Self::default();
         for op in ops {
             let operand = || op.deref(ctx).get_operand(0).get_type(ctx);
             let result = || op.deref(ctx).get_result(0).get_type(ctx);
-            let export = |ty| export_type(ctx, params, ty);
             if Operation::is_op::<DropRegOp>(op, ctx) {
                 match destructor(ctx, op) {
                     Some(member) => runs.named.push(member.symbol),
-                    None => runs.destroyed.push(export(operand())?),
+                    None => runs.destroyed.push(operand()),
                 }
             } else if let Some(destroy) = Operation::get_op::<PointerDestroyOp>(op, ctx) {
                 match (destructor(ctx, op), destroy.element(ctx)) {
                     (Some(member), _) => runs.named.push(member.symbol),
-                    (None, Some(element)) => runs.destroyed.push(export(element)?),
+                    (None, Some(element)) => runs.destroyed.push(element),
                     (None, None) => {}
                 }
             } else if let Some(witness) = destroy_witness(ctx, op).and_then(|call| call.callee(ctx))
             {
-                runs.destroyed.push(export(witness.type_value)?);
+                runs.destroyed.push(witness.type_value);
             } else if Operation::is_op::<ValueCopyOp>(op, ctx) {
                 match constructor(ctx, op) {
                     Some(member) => runs.named.push(member.symbol),
-                    None => runs.copied.push(export(result())?),
+                    None => runs.copied.push(result()),
                 }
             } else if Operation::is_op::<ValueMoveOp>(op, ctx) {
                 match constructor(ctx, op) {
                     Some(member) => runs.named.push(member.symbol),
-                    None => runs.moved.push(export(result())?),
+                    None => runs.moved.push(result()),
                 }
             } else if Operation::is_op::<VariantCreateOp>(op, ctx) && constructor(ctx, op).is_none()
             {
-                runs.adapted.push(export(operand())?);
+                runs.adapted.push(operand());
             }
             if let Some(copied) = adapted_result(ctx, op) {
-                runs.adapted.push(export(copied.get_type(ctx))?);
+                runs.adapted.push(copied.get_type(ctx));
             }
         }
-        Ok(runs)
+        runs
     }
 
     /// The declared members a drop, copy, or move op runs: those named, and
-    /// those `declarations` record for each unnamed one's type, a struct
-    /// without one running its fields'.
-    pub fn callees(self, declarations: &Declarations) -> BTreeSet<String> {
+    /// those `declarations`, `module`'s, record for each unnamed one's type, a
+    /// struct without one running its fields'.
+    ///
+    /// # Errors
+    ///
+    /// A type that does not export.
+    pub fn callees(
+        self,
+        ctx: &Context,
+        params: &ExportContext,
+        (module, declarations): (&KgenModule, &Declarations),
+    ) -> Result<BTreeSet<String>> {
         let structs = StructReads::new(declarations);
-        let destroyed = destroyed_by(
-            self.destroyed.into_iter().map(|ty| (ty, true)).collect(),
-            declarations,
-        );
+        let destroyed = destroyed_by(ctx, self.destroyed, module);
         let mut callees: BTreeSet<String> = self.named.into_iter().collect();
         for (member, types) in [
-            ("__deinit__", &destroyed.structs),
-            ("__copyinit__", &self.copied),
-            ("__moveinit__", &self.moved),
+            ("__deinit__", destroyed.structs),
+            ("__copyinit__", self.copied),
+            ("__moveinit__", self.moved),
         ] {
             for ty in types {
-                callees.extend(structs.member_symbols(ty, member));
+                callees.extend(structs.member_symbols(&export_type(ctx, params, ty)?, member));
             }
         }
-        callees
+        Ok(callees)
     }
 }
 

@@ -16,24 +16,27 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_checked::declarations::Declarations;
-use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind, is_symbolic};
+use mojito_types::param_expr::domain::IntDomain;
+use mojito_types::types::is_symbolic;
 
 use super::{DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::FuncOp;
+use crate::kgen::param::domain::{int_domain, spelled_type};
 use crate::kgen::pog::OptionalType;
-use crate::kgen::types::VariantType;
+use crate::kgen::types::{NoneType, PointerType, VariantType};
 use crate::kgen::variant::VariantCreateOp;
 use crate::lifecycle_rules::use_constructor_member;
+use crate::lit::types::RefType;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::slot::{ATTR_KEY_MOJITO_VAR_USE, VarUseAttr, referent};
 use crate::mojito::variant::{VariantCopyOp, constructor};
+use crate::pop::memory::pointer_struct;
 use crate::transforms::callees::{called_function, passed_deinit_receiver};
-use crate::type_facts::{reference_record, types_compatible};
-use crate::types::{ExportContext, dyn_cast, export_type};
+use crate::type_facts::{ReferencePermission, types_compatible};
+use crate::types::{ExportContext, dyn_cast, export_type, isa};
 
 /// The lifecycle op `op` names the member the declaration of its value's
 /// type records, and none where it records none, and one ending a value of a
@@ -105,36 +108,51 @@ pub(super) fn verify_consumed(
     element: TypeHandle,
 ) -> Result<()> {
     let destroys = Operation::is_op::<PointerDestroyOp>(op, ctx);
-    let params = ExportContext::default();
-    let ty = |value: Value| export_type(ctx, &params, value.get_type(ctx));
+    let ty = |value: Value| value.get_type(ctx);
+    let spelled = |ty| spelled_type(ctx, ty);
     let (pointer, index, result) = {
         let op = op.deref(ctx);
         (op.get_operand(0), op.get_operand(1), op.get_result(0))
     };
-    let (pointer, index, result) = (ty(pointer)?, ty(index)?, ty(result)?);
-    let element = export_type(ctx, &params, element)?;
+    let (pointer, index, result) = (ty(pointer), ty(index), ty(result));
     let refuse =
         |finding: String| verify_err!(op.deref(ctx).loc(), "`{}` {finding}", op_name(ctx, op));
-    let addressed = pointer
-        .pointer_lit_ref()
-        .or_else(|| reference_record(&pointer).filter(|_| destroys).cloned());
+    let destroyed = || {
+        dyn_cast::<RefType>(ctx, pointer)
+            .filter(|_| destroys)
+            .map(|reference| reference.clone())
+    };
+    let addressed = pointer_struct(ctx, pointer)
+        .and_then(|pointer| pointer.reference(ctx))
+        .or_else(destroyed);
     let addresses = addressed.is_some_and(|reference| {
-        reference.mutability != Mutability::Immutable
-            && types_compatible(&reference.referent, &element)
+        ReferencePermission::of(ctx, reference.origin.ty)
+            .is_none_or(|permission| permission.allows_write())
+            && types_compatible(ctx, reference.referent, element)
     });
     if !addresses {
         return refuse(format!(
-            "takes a mutable pointer to a {element}, not a {pointer}"
+            "takes a mutable pointer to a {}, not a {}",
+            spelled(element),
+            spelled(pointer)
         ));
     }
-    if index != Ty::int() {
-        return refuse(format!("reads at a {index}, not an Int"));
+    if int_domain(ctx, index) != Some(IntDomain::Int) {
+        return refuse(format!("reads at a {}, not an Int", spelled(index)));
     }
-    let yielded = if destroys { Ty::none() } else { element };
-    if types_compatible(&result, &yielded) {
+    let yielded = if destroys {
+        NoneType::get(ctx).into()
+    } else {
+        element
+    };
+    if types_compatible(ctx, result, yielded) {
         Ok(())
     } else {
-        refuse(format!("yields a {result}, not a {yielded}"))
+        refuse(format!(
+            "yields a {}, not a {}",
+            spelled(result),
+            spelled(yielded)
+        ))
     }
 }
 
@@ -151,9 +169,9 @@ fn verify_deinit_receiver(
     let Some(receiver) = passed_deinit_receiver(ctx, op, declaration) else {
         return Ok(());
     };
-    let ty = export_type(ctx, params, receiver.get_type(ctx))?;
-    let addressed = matches!(ty.kind(), TyKind::Ref(_) | TyKind::KgenPointer { .. })
-        || reference_record(&ty).is_some();
+    let receiver = receiver.get_type(ctx);
+    let ty = export_type(ctx, params, receiver)?;
+    let addressed = isa::<RefType>(ctx, receiver) || isa::<PointerType>(ctx, receiver);
     if addressed || declarations.register_passable(&ty) {
         return Ok(());
     }

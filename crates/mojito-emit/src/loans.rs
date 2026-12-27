@@ -21,6 +21,7 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
 use mojito_dialect::type_facts::carries_references;
+use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Origin, OriginPlace, OriginSeg, OwnerId};
 use mojito_types::types::Ty;
@@ -111,7 +112,7 @@ impl Emitter<'_> {
         {
             return Ok(loans);
         }
-        let holds_references = node.ty.as_ref().is_some_and(carries_references);
+        let holds_references = node.ty.as_ref().is_some_and(|ty| holds_references(ctx, ty));
         match &node.op {
             CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. } => {
                 let arms = match &node.op {
@@ -321,7 +322,7 @@ impl Emitter<'_> {
         {
             return Ok(loans);
         }
-        if !carries_references(ty) {
+        if !holds_references(ctx, ty) {
             return Ok(Vec::new());
         }
         let mut loans = Vec::new();
@@ -553,7 +554,7 @@ impl Emitter<'_> {
         }
         let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {
             if self.type_receiver(object).is_none()
-                || !node.ty.as_ref().is_none_or(carries_references)
+                || !node.ty.as_ref().is_none_or(|ty| holds_references(ctx, ty))
             {
                 return Ok(Vec::new());
             }
@@ -1159,6 +1160,11 @@ pub fn positional_then_keyword<'e>(
             .copied()
             .chain(kwargs.iter().map(|keyword| keyword.value)),
     )
+}
+
+/// Whether a value of the checked type `ty` holds a reference.
+fn holds_references(ctx: &Context, ty: &Ty) -> bool {
+    import_type(ctx, ty).is_ok_and(|ty| carries_references(ctx, ty))
 }
 
 /// The argument call `node`, which `expression` evaluates, binds from

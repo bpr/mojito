@@ -42,9 +42,10 @@ use super::call::OptionalBound;
 use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
+use crate::kgen::param::domain::{is_numeric_literal, spelled_type};
 use crate::pop::scalar::operator_folds;
 use crate::type_facts::contains_type_param;
-use crate::types::{ExportContext, export_type, import_type};
+use crate::types::import_type;
 
 pliron::dict_key!(
     /// The key of a `fastmathFlags` constant's form
@@ -258,19 +259,20 @@ impl Verify for OperatorCallOp {
                 gap.resolved
             );
         }
-        let params = ExportContext::default();
         let operand = |index| {
             let operand = self.get_operation().deref(ctx).get_operand(index);
-            export_type(ctx, &params, operand.get_type(ctx))
+            operand.get_type(ctx)
         };
-        let (lhs, rhs) = (operand(0)?, operand(1)?);
-        if lhs.is_numeric_literal() != rhs.is_numeric_literal()
-            && !contains_type_param(&lhs)
-            && !contains_type_param(&rhs)
+        let (lhs, rhs) = (operand(0), operand(1));
+        if is_numeric_literal(ctx, lhs) != is_numeric_literal(ctx, rhs)
+            && !contains_type_param(ctx, lhs)
+            && !contains_type_param(ctx, rhs)
         {
             return verify_err!(
                 self.loc(ctx),
-                "`mojito.operator_call` takes a {lhs} and a {rhs}, and a literal converts first"
+                "`mojito.operator_call` takes a {} and a {}, and a literal converts first",
+                spelled_type(ctx, lhs),
+                spelled_type(ctx, rhs)
             );
         }
         Ok(())

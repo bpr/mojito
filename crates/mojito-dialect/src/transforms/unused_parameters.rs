@@ -52,6 +52,7 @@ use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::types::PointerType;
+use crate::lifecycle_rules::destroyed_by;
 use crate::lit::ops::TryOp;
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::PayloadErrorSlot;
@@ -80,7 +81,7 @@ use crate::transforms::callee_reads::{
 };
 use crate::transforms::forward_view::{Body, View};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{dyn_cast, export_type};
+use crate::types::{dyn_cast, export_type, import_type};
 use crate::value::CallParamArg;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::receiver_value_ty;
@@ -194,8 +195,13 @@ impl<'b> ReducedBody<'b> {
             Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
         };
         let ops = &self.viewed.ops;
+        let module = self.body.types.module();
         let mut named = NamedBodies {
-            targets: LifecycleRuns::of(ctx, params, ops.iter().copied())?.callees(declarations),
+            targets: LifecycleRuns::of(ctx, ops.iter().copied()).callees(
+                ctx,
+                params,
+                (module, declarations),
+            )?,
             ..NamedBodies::default()
         };
         let mut lifted = LiftedBodies::new();
@@ -414,7 +420,17 @@ impl<'b> ReducedBody<'b> {
             error_slots,
             ..
         } = census;
-        reads.destroyed(destroyed);
+        let destroyed = destroyed
+            .iter()
+            .map(|ty| import_type(ctx, ty))
+            .collect::<Result<Vec<_>>>()?;
+        let types = self.body.types;
+        let structs = destroyed_by(ctx, destroyed, types.module())
+            .structs
+            .into_iter()
+            .map(|ty| types.export(ctx, ty))
+            .collect::<Result<Vec<_>>>()?;
+        reads.destroyed(&structs);
         let slot_reads = census_slot_reads(ctx, &viewed.view, &allocations, &error_slots)?;
         Ok(reads.finish(&slot_reads))
     }
@@ -675,7 +691,7 @@ struct Census<'c, 'd, 'a, 'v, 't> {
     values: &'v mut ValueTypes<'t>,
     /// The type of each value a drop or a destroy witness tears down
     /// whole.
-    destroyed: Vec<(Ty, bool)>,
+    destroyed: Vec<Ty>,
     /// Each allocation named after a candidate in `slot_binders`, by its
     /// name.
     allocations: Vec<(String, Value)>,
@@ -756,12 +772,12 @@ impl Census<'_, '_, '_, '_, '_> {
             }
         } else if Operation::is_op::<DropRegOp>(op, ctx) {
             let dying = self.values.value_ty(op.deref(ctx).get_operand(0))?;
-            self.destroyed.push((dying, true));
+            self.destroyed.push(dying);
         }
         self.destroyed
             .extend(parts.iter().filter_map(|part| match part {
                 AttrPart::Witness(witness) if is_destroy_witness(witness) => {
-                    Some((witness.ty.clone(), true))
+                    Some(witness.ty.clone())
                 }
                 _ => None,
             }));

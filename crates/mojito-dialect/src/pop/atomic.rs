@@ -18,7 +18,7 @@
 //! address is a `!lit.ref` or a `Pointer` as well as upstream's
 //! `!kgen.pointer` ([`address_element`]), and its element is compared as
 //! `LowerLIT` lowers it, a `Scalar`'s storage held as the `Scalar`
-//! ([`atomically_held`]).
+//! ([`atomic_holds`]).
 
 use pliron::builtin::attributes::UnitAttr;
 use pliron::builtin::op_interfaces::{
@@ -44,7 +44,7 @@ use mojito_ast::ast::Dtype;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 
-use super::memory::{address_element, atomically_held};
+use super::memory::address_element;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -58,6 +58,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
+use crate::type_facts::atomic_holds;
 use crate::types::{ExportContext, PayloadDtype, dyn_cast};
 use crate::value::Const;
 
@@ -550,7 +551,7 @@ impl Verify for AtomicCmpxchgOp {
         );
         let fits = dyn_cast::<KgenStructType>(ctx, result).is_some_and(|pair| {
             matches!(pair.0.as_slice(), [held, stored]
-                if atomically_held(ctx, *held, expected) && *stored == flag.into())
+                if atomic_holds(ctx, *held, expected) && *stored == flag.into())
         });
         if !fits {
             return verify_err!(
@@ -688,7 +689,7 @@ fn verify_element(
             address.disp(ctx)
         );
     };
-    if !atomically_held(ctx, value, element) {
+    if !atomic_holds(ctx, value, element) {
         return verify_err!(
             op.loc(ctx),
             "`{name}`'s {what} is a {}, not the element type {}",

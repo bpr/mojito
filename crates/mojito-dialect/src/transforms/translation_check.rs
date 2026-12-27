@@ -36,7 +36,7 @@ use crate::kgen::param::value::PayloadValue;
 use crate::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, Ordering, ordering};
 use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
-use crate::types::{ExportContext, dyn_cast, export_type};
+use crate::types::dyn_cast;
 
 /// The pass's name.
 pub const PASS_NAME: &str = "check-llvm-translation";
@@ -82,14 +82,13 @@ impl Pass for TranslationCheckPass {
         };
         let mut check = Check {
             ctx,
-            params: ExportContext::default(),
             untranslatable: HMap::default(),
         };
         for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
             if !Operation::is_op::<FuncOp>(op, ctx) {
                 continue;
             }
-            if let Some(construct) = check.function(op)? {
+            if let Some(construct) = check.function(op) {
                 let error = Untranslatable {
                     function: Signature::of(ctx, op)?.symbol,
                     construct,
@@ -121,14 +120,13 @@ pub(crate) fn atomic_ordering(ctx: &Context, op: Ptr<Operation>) -> Option<Strin
 
 struct Check<'c> {
     ctx: &'c Context,
-    params: ExportContext,
     /// Whether each type asked about mentions one LLVM has none for.
     untranslatable: HMap<TypeHandle, bool>,
 }
 
 impl Check<'_> {
     /// What LLVM translation rejects first in the `kgen.func` `func`.
-    fn function(&mut self, func: Ptr<Operation>) -> Result<Option<String>> {
+    fn function(&mut self, func: Ptr<Operation>) -> Option<String> {
         let ctx = self.ctx;
         let signature: Vec<TypeHandle> = body_function_type(ctx, func)
             .iter()
@@ -139,12 +137,12 @@ impl Check<'_> {
             })
             .collect();
         for ty in signature {
-            if self.is_untranslatable(ty)? {
-                return Ok(Some("failed to convert func signature".to_string()));
+            if self.is_untranslatable(ty) {
+                return Some("failed to convert func signature".to_string());
             }
         }
         let mut operand = None;
-        Ok(self.regions(func, true, &mut operand)?.or(operand))
+        self.regions(func, true, &mut operand).or(operand)
     }
 
     /// The first value the ops `op`'s regions nest define that LLVM has no
@@ -156,69 +154,62 @@ impl Check<'_> {
         op: Ptr<Operation>,
         entry: bool,
         operand: &mut Option<String>,
-    ) -> Result<Option<String>> {
+    ) -> Option<String> {
         let ctx = self.ctx;
         for region in op.deref(ctx).regions() {
             for block in region.deref(ctx).iter(ctx) {
                 if !entry {
                     for argument in block.deref(ctx).arguments() {
-                        if self.is_untranslatable(argument.get_type(ctx))? {
-                            return Ok(Some(defined_by(ctx, op)));
+                        if self.is_untranslatable(argument.get_type(ctx)) {
+                            return Some(defined_by(ctx, op));
                         }
                     }
                 }
                 for inner in block.deref(ctx).iter(ctx) {
                     for result in inner.deref(ctx).results() {
-                        if self.is_untranslatable(result.get_type(ctx))? {
-                            return Ok(Some(defined_by(ctx, inner)));
+                        if self.is_untranslatable(result.get_type(ctx)) {
+                            return Some(defined_by(ctx, inner));
                         }
                     }
                     if operand.is_none() {
                         *operand = self
-                            .intrinsic_index(inner)?
+                            .intrinsic_index(inner)
                             .or_else(|| atomic_ordering(ctx, inner));
                     }
-                    if let Some(value) = self.regions(inner, false, operand)? {
-                        return Ok(Some(value));
+                    if let Some(value) = self.regions(inner, false, operand) {
+                        return Some(value);
                     }
                 }
             }
         }
-        Ok(None)
+        None
     }
 
-    fn is_untranslatable(&mut self, ty: TypeHandle) -> Result<bool> {
+    fn is_untranslatable(&mut self, ty: TypeHandle) -> bool {
         if let Some(&known) = self.untranslatable.get(&ty) {
-            return Ok(known);
+            return known;
         }
-        let verdict = is_untranslatable(&export_type(self.ctx, &self.params, ty)?);
+        let verdict = is_untranslatable(self.ctx, ty);
         self.untranslatable.insert(ty, verdict);
-        Ok(verdict)
+        verdict
     }
 
     /// What LLVM translation rejects in the index operand of `op`, a
     /// `pop.call_llvm_intrinsic`.
-    fn intrinsic_index(&self, op: Ptr<Operation>) -> Result<Option<String>> {
+    fn intrinsic_index(&self, op: Ptr<Operation>) -> Option<String> {
         let ctx = self.ctx;
-        let Some(intrinsic) =
-            Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx).and_then(|call| call.intrinsic(ctx))
-        else {
-            return Ok(None);
-        };
+        let intrinsic = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx)?.intrinsic(ctx)?;
         let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx) else {
-            return Ok(None);
+            return None;
         };
-        let Some(called) = LlvmIntrinsic::parse(name) else {
-            return Ok(None);
-        };
-        let ty = |value: Value| export_type(ctx, &self.params, value.get_type(ctx));
-        let result = op.deref(ctx).results().next().map(ty).transpose()?;
-        let operands = op
-            .deref(ctx)
+        let called = LlvmIntrinsic::parse(name)?;
+        let operation = op.deref(ctx);
+        let result = operation.results().next().map(|value| value.get_type(ctx));
+        let operands: Vec<_> = operation
             .operands()
-            .map(|operand| Ok((Some(ty(operand)?), integer(ctx, operand))))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(llvm_index_finding(called, result.as_ref(), &operands))
+            .map(|operand| (Some(operand.get_type(ctx)), integer(ctx, operand)))
+            .collect();
+        llvm_index_finding(ctx, called, result, &operands)
     }
 }
 

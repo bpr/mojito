@@ -1468,10 +1468,9 @@ impl Emitter<'_> {
                 .map_err(|error| self.failed(&error))?
                 .0
                 .func_type_generator;
-            let arguments = initializer_arguments(&ty, initializer, self.declarations);
             let callee = FuncSymbolAttr {
                 symbol: initializer.to_string(),
-                arguments: import_ty_args(ctx, &arguments).map_err(|error| self.failed(&error))?,
+                arguments: initializer_arguments(ctx, handle, signature),
                 signature,
             };
             let gap = CallAttr {

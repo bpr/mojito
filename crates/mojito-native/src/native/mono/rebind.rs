@@ -14,7 +14,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::type_facts::types_agree;
+use mojito_dialect::types::{export_type, import_type};
 use mojito_types::param_expr::ParamOp;
 
 impl Specializer<'_> {
@@ -22,9 +24,20 @@ impl Specializer<'_> {
     /// equal, as LLVM translation sees them ([`types_agree`] of the types or
     /// of their translations), as upstream's `processRebindOp` does once
     /// both are concrete.
-    pub(in crate::native) fn rebind_types_agree(&self, input: &Ty, result: &Ty) -> bool {
-        types_agree(input, result)
-            || types_agree(&self.translated_type(input), &self.translated_type(result))
+    pub(in crate::native) fn rebind_types_agree(
+        &self,
+        (ctx, params): HeldTypes<'_>,
+        input: TypeHandle,
+        result: TypeHandle,
+    ) -> bool {
+        let translated = |ty| {
+            let ty = export_type(ctx, params, ty).ok()?;
+            import_type(ctx, &self.translated_type(&ty)).ok()
+        };
+        types_agree(ctx, input, result)
+            || translated(input)
+                .zip(translated(result))
+                .is_some_and(|(input, result)| types_agree(ctx, input, result))
     }
 
     /// The failure of an instance of `template` holding a rebind from
@@ -32,8 +45,8 @@ impl Specializer<'_> {
     pub(in crate::native) fn rebind_mismatch(
         &self,
         template: &str,
-        input: &Ty,
-        result: &Ty,
+        input: &str,
+        result: &str,
     ) -> MonoError {
         MonoError {
             kind: MonoErrorKind::Instantiation,
@@ -53,6 +66,7 @@ impl Specializer<'_> {
     /// [`ParamContext::replace`] already did.
     pub(super) fn judge_param_rebinds(
         &self,
+        held: HeldTypes<'_>,
         template: &str,
         value: &ParamExpr,
         bindings: &Bindings,
@@ -73,6 +87,7 @@ impl Specializer<'_> {
         let closed = ParamContext::detached()
             .replace(value, &symbolic::ct_bindings(bindings))
             .unwrap_or_else(|_| value.clone());
+        let imported = |ty: &Ty| import_type(held.0, ty).ok();
         let mut mismatch = None;
         closed.visit(&mut |node| {
             if mismatch.is_none()
@@ -84,9 +99,11 @@ impl Specializer<'_> {
                 && node.free_parameters().is_empty()
                 && let (Some(input), Some(result)) =
                     (operand.meta().value_ty(), node.meta().value_ty())
-                && !self.rebind_types_agree(&input, &result)
+                && !imported(&input)
+                    .zip(imported(&result))
+                    .is_some_and(|(input, result)| self.rebind_types_agree(held, input, result))
             {
-                mismatch = Some((input, result));
+                mismatch = Some((input.to_string(), result.to_string()));
             }
         });
         mismatch.map_or(Ok(()), |(input, result)| {

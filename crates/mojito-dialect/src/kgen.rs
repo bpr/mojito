@@ -21,7 +21,7 @@
 //! tested, and read by `kgen.variant_create`, `kgen.variant_is`, and
 //! `kgen.variant_get` ([`variant`]). A value is rebound to another type by
 //! `kgen.rebind`, and a compile-time assertion is `kgen.param_assert`
-//! ([`comptime`]).
+//! ([`comptime`]). What a type mentions is [`utils`]'s to answer.
 
 pub mod aggregate;
 pub mod call;
@@ -40,4 +40,5 @@ pub mod parameter_evaluator;
 pub mod parameter_replacer;
 pub mod pog;
 pub mod types;
+pub mod utils;
 pub mod variant;
