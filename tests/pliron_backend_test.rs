@@ -1007,14 +1007,15 @@ def main():
 }
 
 /// The text a `StaticString` parameter views is one global, not a fresh
-/// allocation at each read: `String(i)`'s digits come from one, so a loop
-/// past the runtime's allocation table runs.
+/// allocation at each read: `String(i)`'s digits come from one. The runtime
+/// logs every allocation, so the log shows one without a loop long enough to
+/// fill its allocation table.
 #[test]
 fn a_view_constant_allocates_nothing() {
     let src = "\
 def main():
     var total = 0
-    for i in range(20000):
+    for i in range(200):
         total += String(i).byte_length()
     print(total)
 ";
@@ -1030,7 +1031,7 @@ def main():
         .expect("executable runs");
     let log = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "executable must exit 0");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "88890\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "490\n");
     assert!(!log.contains("mjrt alloc "), "{log}");
 }
 

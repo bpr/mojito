@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3733**.
+Next free ID: **R3734**.
 
 ## Ordered Work
 
@@ -849,6 +849,27 @@ change that needs a new `MJRT_ABI_VERSION`.
     (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
     out.
   - Depends on R3144.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3733 Natively, each checked pointer access scans the runtime's whole
+  allocation table**
+
+  `mjrt_pointer_status`, `mjrt_alloc`, and `mjrt_free`
+  (`crates/mojito-runtime/src/lib.rs`) search `ALLOCATIONS`, 16,384 slots, from
+  end to end, so a program pays for the table's size and not for what it
+  allocated.
+  - Measured with the table empty: 10 us a `mjrt_pointer_status` call in the
+    release runtime, and 183 us in the dev one.
+  - Probe: `total += String(i).byte_length()` over `range(20000)` allocates
+    nothing and runs for 146 s natively, with the dev runtime.
+  - Fix: find the record by address, in an ordered index that stays out of the
+    process heap, as the table does. Stopping at the last slot used is a first
+    step, and is enough for the probe.
+  - The exported functions keep their signatures, so no `MJRT_ABI_VERSION` bump
+    is needed.
+  - Found when `pliron_backend_test` timed out in `scripts/smoke --suites` on a
+    busy machine (2026-12-27).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R18 Native runtime ABI bump: land every change that needs a new
