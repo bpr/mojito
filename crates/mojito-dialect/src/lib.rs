@@ -58,7 +58,8 @@
 //! [`display`] is what a type or an attribute reads as in source,
 //! [`mangling`] the symbols one names, and [`reflected_names`] the name
 //! `reflect` answers; [`conformance`] is what a type's shape decides of its
-//! traits.
+//! traits. [`layout`] is the native layout each type answers for, and
+//! [`materialize`] the bytes a constant holds at one.
 //! Those that classify a type ([`type_facts`], [`lifecycle_rules`],
 //! [`storage_parts`], [`aggregate_parts`], [`effects`], [`kgen::utils`]), read a
 //! struct's fields and deaths ([`struct_reads`], [`destructor_rules`],
@@ -99,12 +100,14 @@ pub mod interior_lattice;
 pub mod interp;
 pub mod inventory;
 pub mod kgen;
+pub mod layout;
 pub mod lifecycle_rules;
 pub mod link;
 pub mod lit;
 pub mod loan_lattice;
 pub mod location;
 pub mod lowering_detail;
+pub mod materialize;
 pub mod memory_rules;
 pub mod mojito;
 pub mod move_lattice;

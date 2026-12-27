@@ -2,10 +2,12 @@
 
 This is the normative contract every native backend (Pliron today, Cranelift or
 any later backend) compiles against. Its code owners are
-`crates/mojito-native-core` below the waist — `target.rs` (checked build
-configuration), `layout.rs` (the layout engine), `materialize.rs` (constant
-byte images), and `rt_abi.rs` (the runtime contract table) — and
-`crates/mojito-native`'s `mangle.rs` (symbol mangling) above it, with one
+`crates/mojito-native-core` below the dialects — `target.rs` (checked build
+configuration), `rt_abi.rs` (the runtime contract table), and `layout.rs` (how
+sizes and alignments compose) — `crates/mojito-dialect` — `layout.rs` (the
+layout each type answers for, as upstream's types implement
+`DataLayoutInterface`) and `materialize.rs` (constant byte images) — and
+`crates/mojito-native`'s `mangle.rs` (symbol mangling) above them, with one
 runtime implementation, the independently versioned `crates/mojito-runtime`
 C-ABI library. Backends consume these; they never re-derive layout from Rust's
 unspecified `repr(Rust)`, from LLVM defaults, or from the VM.

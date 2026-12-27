@@ -8,6 +8,7 @@
 //! `mojito_checked::declarations::Declarations` has the copies the elaborator and
 //! the backends ask over a `Ty`, and a change to one goes in both.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -19,6 +20,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_native_core::target::{NativeTarget, Triple};
 use mojito_types::types::{TrivialLifecycle, trivial_predicate_name, trivial_predicate_spelling};
 
 use super::application::application;
@@ -44,11 +46,13 @@ use crate::kgen::types::{
     DTypeType, DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType,
     ParamTypeBody, PointerType, SimdType, StringType, TargetType, TypeType, VariantType,
 };
+use crate::layout::{DeclaredFields, LayoutCx, LayoutError};
 use crate::mangling::member_table_name;
-use crate::mojito::{IndexType, RuntimePackType};
+use crate::mojito::{IndexType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{holds_reference, pointer_struct};
 use crate::pop::types::{ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
+use crate::variadic_list::pack_owned;
 
 /// The symbol table of a module, and what its rules have answered of a type.
 ///
@@ -376,31 +380,45 @@ impl TypeDeclInfo {
     }
 
     /// Whether an owned (`var`) argument of type `ty` stays behind its address
-    /// once upstream's `LowerArgConventions` has lowered it
-    /// ([`mojito_ir::owned_in_memory`]).
+    /// once upstream's `LowerArgConventions` has lowered it.
     ///
-    /// The native layout its size is read from is computed over a `Ty`, so this
-    /// exports the type and the fields of each struct it reaches.
+    /// Upstream's caller passes every owned argument `owned_in_mem`, and
+    /// `LowerArgConventions` lowers it to a register only for a
+    /// register-passable type whose store size on the target is at most
+    /// `MEM_TO_REG_SIZE_LIMIT`. So it does for a memory-only type, and for a
+    /// register-passable one over that size, where `lowerPointerType` keeps
+    /// the `owned_in_mem` pointer the caller's temporary passes. A collector's
+    /// pack is upstream's `VariadicPack`, a register-passable struct of one
+    /// `!lit.ref.pack`, so it is passed as its value.
+    ///
+    /// The size is the native layout's on the one supported target triple. A
+    /// register-passable type no layout closes (a type parameter bound by
+    /// `RegisterPassable`, before elaboration) is passed as its value until an
+    /// instance closes it.
     ///
     /// # Errors
     ///
-    /// As [`Self::copy_is_identity`], or a type that does not export.
+    /// As [`Self::copy_is_identity`].
     pub fn owned_in_memory(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
         self.answer((Rule::OwnedInMemory, ty), || {
-            let register_passable = self.register_passable(ctx, ty)?;
-            let params = ExportContext::default();
-            let mut unread = Ok(());
-            let fields = |name: &str| {
-                let fields = self.module.lookup_struct(name)?.fields(ctx);
-                let exported = fields
-                    .into_iter()
-                    .map(|(_, field)| export_type(ctx, &params, field))
-                    .collect::<Result<_>>();
-                exported.map_err(|error| unread = Err(error)).ok()
+            if isa::<RefType>(ctx, ty)
+                || isa::<VariadicPackType>(ctx, ty)
+                || isa::<RuntimePackType>(ctx, ty)
+                || pack_owned(ctx, ty).is_some()
+            {
+                return Ok(false);
+            }
+            if !self.register_passable(ctx, ty)? {
+                return Ok(true);
+            }
+            let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
+            let layout = LayoutCx {
+                target: &target,
+                structs: &SpelledFields(&self.module),
             };
-            let ty = export_type(ctx, &params, ty)?;
-            let in_memory = mojito_ir::owned_in_memory(&ty, register_passable, fields);
-            unread.map(|()| in_memory)
+            Ok(layout
+                .layout_of(ctx, ty)
+                .is_ok_and(|layout| layout.size > MEM_TO_REG_SIZE_LIMIT))
         })
     }
 
@@ -662,6 +680,26 @@ enum Rule {
     OwnedInMemory,
 }
 
+/// The fields of a struct as its declaration spells them, at no arguments: a
+/// generic struct's are symbolic, so a type over one has no layout until its
+/// instance is declared, which the call and the template it names agree on.
+struct SpelledFields<'m>(&'m KgenModule);
+
+impl DeclaredFields for SpelledFields<'_> {
+    fn declared_fields(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> std::result::Result<Option<Cow<'_, [TypeHandle]>>, LayoutError> {
+        let declaration = dyn_cast::<StructType>(ctx, ty)
+            .and_then(|applied| self.0.lookup_struct(&applied.symbol));
+        Ok(declaration.map(|declaration| {
+            let fields = declaration.fields(ctx);
+            fields.into_iter().map(|(_, field)| field).collect()
+        }))
+    }
+}
+
 /// Leaves open the `mut=` argument of each origin of the struct applications in
 /// a type, but a pointer's, which the reference it holds decides.
 ///
@@ -708,6 +746,11 @@ impl ParameterReplacer for OpenMutabilities<'_> {
         Ok(Some(application(ctx, &applied.symbol, arguments)))
     }
 }
+
+/// The store size, in bytes, up to which upstream's `LowerArgConventions`
+/// passes an owned argument in a register: its `mem-to-reg-size-limit`
+/// option (`maxInlineSize`).
+const MEM_TO_REG_SIZE_LIMIT: u64 = 256;
 
 /// The traits a register-passable struct declares one of.
 const REGISTER_PASSABLE: [LangItem; 2] = [

@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A dialect type answers for its own native layout (R3561), as upstream's types
+  implement `DataLayoutInterface`. The layout and the materializer were computed
+  over the check's Rust types, in `mojito-native-core`, and are now
+  `mojito_dialect::layout` and `mojito_dialect::materialize`, over type handles.
+  Whether an owned argument stays in memory and the elaborator's `size_of` and
+  `align_of` no longer convert a type to ask. The crate `mojito-ir` is gone. No
+  program's output changes.
+
 - Two struct types that differ only in the origins of a type their value argument
   holds are one type (R3732), as they are upstream, whose lowered types hold no
   origins. `Atomic[Int]` holds a `StringSpan("")` as its `scope`, so a method

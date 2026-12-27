@@ -113,9 +113,9 @@ library's `SIMD` and `Bool` bodies apply to their storage.
 | `pop.external_call` | A C call: the heap's `mjrt_alloc` and `mjrt_free`, a runtime entry point, or a libc function on the VM's allowlist |
 
 Operand *i* binds the callee's parameter *i*. A method's receiver is operand 0
-(`mojito_ir::call_bindings::passes_receiver`). A parameter passed by address
+(`mojito_dialect::call_bindings::passes_receiver`). A parameter passed by address
 takes the argument's address, and any other its value; which one is the callee's
-declaration's question (`mojito_ir::call_bindings::parameter_bindings_of`), never
+declaration's question (`mojito_dialect::call_bindings::parameter_bindings_of`), never
 a runtime tag's. A value bound to a by-address parameter is copied into storage
 of the callee's frame. An initializer's `out self` is storage of its own frame,
 whose value is the call's result.

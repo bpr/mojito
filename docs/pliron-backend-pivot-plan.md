@@ -234,7 +234,7 @@ place of the three this plan first drew:
 | `mojito.semantic` | `lit`, beside `hlcf`, `kgen`, and `pop` | Upstream's parser output mixes the four. W3 and W4 add the ownership ops `lit` still lacks. |
 | missing: the parametric layer | `kgen`: `kgen.generator`, parameter-expression attributes, and `hlcf.comptime` ops | It is what A2 to A7 lacked. |
 | `mojito.core` | a concrete `kgen.func` holding `hlcf`, `kgen`, and `pop` ops | Upstream has no separate concrete dialect. It stays structured, where `mojito.core` was a CFG. |
-| `mojito.abi` | none | Upstream goes from `kgen` and `pop` to `llvm` directly. Step 3's passes do, by `mojito_native_core`'s layout. |
+| `mojito.abi` | none | Upstream goes from `kgen` and `pop` to `llvm` directly. Step 3's passes do, by `mojito_dialect::layout`. |
 
 A stage is defined by which ops are legal in it, not by a dialect of its own:
 no ownership op after `lower-lit`, no `kgen.generator` after elaboration, and
@@ -1276,9 +1276,9 @@ package's checked syntax.
 | W6.22b | R3728 (landed 2026-12-27) | The elaborator evaluates a compile-time value as a `CtValue`. Landed as one evaluation, `Specializer::evaluated`, upstream's `concretizeParameterExpr`: a constant, a condition, a message, a loop's header, an attribute, and an application's argument are each its answer. `Applications` and `evaluations` key a result by its argument attributes, `Backend::evaluate` takes and returns the dialects' values, and a parameter rebind is judged where the evaluation meets it. Beyond the entry: the elaborator no longer reads a call's compile-time arguments, which the instantiated ones decide, so `GetWitness`, `witness_arguments`, and the binding of explicit arguments are gone. What was measured is below. | `mono/` names `Const`, `CtValue`, and `ParamExpr` only in `bridge.rs`, but for the layout index (R3561). | W6.22a |
 | W6.22c | R3729 (landed 2026-12-27) | The elaborator reads a declaration as the check's. Landed as one lookup, `KgenModule::callee`, for the program's functions and the package's: a function's parameters are walked off its `!kgen.generator` (`DeclaredParams`), an instance's signature is that type closed (`Specializer::instance_signature`), and a `where` clause is read from its constraints. The type a method's `self` spells is the first input of its declared type, so the header holds none, and `load_fragment` reads its declarations off the module. `mono/bridge.rs` is gone. What was measured is below. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
 | W6.23 | R3560 (landed 2026-12-27, with R3729) | The elaborator exports the types of the ops it clones. The slices before it had ported every site, and R3729 removed the last reader. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
-| W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
+| W6.24 | R3561 (landed 2026-12-27) | A type's native layout is computed from a `Ty`. Landed as the interface upstream's types implement: each dialect type answers for its own layout (`DataLayoutInterface`), and a constant's bytes are read off its attribute. What was measured is below. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
 | W6.25 | R3562 | The VM loads each type and constant through a Rust copy. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
-| W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24 |
+| W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24, W6.25 |
 | W6.27 | R3564 | The declarations are exported from the module for the readers left. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
 | W6.28 | R3565 | The export from Pliron types to Rust types has no reader left. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
 
@@ -2008,6 +2008,25 @@ package's checked syntax.
   - `mojito run` takes as long as before. At `opt-level` 1, `hello_world` takes
     0.50 s of processor time and `writable_trait_library` 3.55 s, both before and
     after; no release build was timed.
+- What R3561 (W6.24) found, on 2026-12-27:
+  - A struct type holds a name and arguments, not fields, so it cannot answer
+    alone. The question carries the struct's fields (`DeclaredFields`): the
+    module's own for the backends, and the instance the elaborator makes for a
+    compile-time size.
+  - `Layout`, `StructLayout`, and `compose` stay in `mojito-native-core`, since
+    the runtime ABI lays its own records out with them. They hold sizes and
+    alignments and name no type.
+  - `TypeDeclInfo::owned_in_memory` reads a struct's fields as its declaration
+    spells them, before any argument is put in.
+  - The VM and the LLVM lowering still hold a `Ty` where they ask, and ask
+    through `layout::TyLayoutCx`, which imports it. R3562 and R3563 remove their
+    uses, and R3563 deletes it.
+  - `mojito run` prints the same as before, with the same exit code, for all
+    2,433 programs of the `ok`, `runtime_error`, ownership, and extension
+    folders, and natively for the 2,197 of the first two.
+  - No cost was measured. In a release build with a warm cache, `hello_world`
+    takes 243 ms on the VM and 324 ms natively, from 240 and 325, and
+    `writable_trait_library` 1.78 s and 2.11 s, from 1.76 and 2.09.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

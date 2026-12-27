@@ -11,7 +11,6 @@ mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 # The elaborator over `kgen.generator` ops (`native::elaborate`). LLVM-free.
 mojito-dialect = { path = "../mojito-dialect" }
-mojito-ir = { path = "../mojito-ir" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }

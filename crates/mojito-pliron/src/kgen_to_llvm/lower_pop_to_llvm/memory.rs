@@ -78,7 +78,7 @@ impl Site<'_, '_> {
                 let TyKind::Variant(alternatives) = pointee.kind() else {
                     return Err(self.refuse(ctx, "over an address of no `!kgen.variant`"));
                 };
-                let layout = self.converter.layout().variant_layout(alternatives);
+                let layout = self.converter.layout(ctx).variant_layout(alternatives);
                 let offset = layout
                     .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?
                     .payload_offset;
@@ -228,10 +228,10 @@ impl Site<'_, '_> {
         let fields = vec![element.clone(); elements.len()];
         let composed = self
             .converter
-            .layout()
+            .layout(ctx)
             .struct_layout(&fields)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
-        let lowered = self.lowered_ty(&element)?;
+        let lowered = self.lowered_ty(ctx, &element)?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);
         for (value, offset) in elements.iter().zip(&composed.offsets) {
@@ -250,7 +250,7 @@ impl Site<'_, '_> {
             return self.undef(ctx, result);
         };
         let (element, size, stride) = self.array_shape(ctx, result)?;
-        let lowered = self.lowered_ty(&element)?;
+        let lowered = self.lowered_ty(ctx, &element)?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let value = self.operand(ctx, value)?;
@@ -270,7 +270,7 @@ impl Site<'_, '_> {
         };
         let index = self.array_index(ctx)?;
         let (element, stride) = self.array_of_value(ctx, array)?;
-        let lowered = self.lowered_ty(&element)?;
+        let lowered = self.lowered_ty(ctx, &element)?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let source = self.operand(ctx, array)?;
@@ -282,16 +282,16 @@ impl Site<'_, '_> {
     }
 
     /// How the native ABI holds a value of the [`Ty`] `ty`.
-    fn lowered_ty(&self, ty: &Ty) -> Result<LowerTy> {
+    fn lowered_ty(&self, ctx: &Context, ty: &Ty) -> Result<LowerTy> {
         self.converter
-            .lower_ty(self.function, ty)
+            .lower_ty(ctx, self.function, ty)
             .map_err(|error| carried(self.loc.clone(), error))
     }
 
     /// The layout of the [`Ty`] `ty`.
     fn layout_of(&self, ctx: &Context, ty: &Ty) -> Result<Layout> {
         self.converter
-            .layout()
+            .layout(ctx)
             .layout_of(ty)
             .map_err(|error| self.refuse(ctx, &format!("over `{ty}`, of no layout ({error})")))
     }

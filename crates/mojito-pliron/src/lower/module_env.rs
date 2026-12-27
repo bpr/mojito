@@ -79,7 +79,7 @@ pub fn native_signature(
     name: &str,
     signature: mojito_checked::declarations::Signature<'_>,
     (slot_tys, bindings): (&[Option<Ty>], Vec<ParameterBinding>),
-    layout: &LayoutCx<'_>,
+    layout: TyLayoutCx<'_>,
     lower: &dyn Fn(&Ty) -> Result<LowerTy, PlironError>,
 ) -> Result<FnSignature, PlironError> {
     let ret_ty = &signature.ret_ty();
@@ -254,7 +254,7 @@ pub fn contract_abi(
     ctx: &Context,
     name: &str,
     contract: &Ty,
-    layout: &LayoutCx<'_>,
+    layout: TyLayoutCx<'_>,
     (declarations, info): (&Declarations, &TypeDeclInfo),
 ) -> Result<ContractAbi, PlironError> {
     let refuse = |construct: String| PlironError {
@@ -614,7 +614,7 @@ pub fn string_global(ctx: &mut Context, name: Identifier, bytes: &[u8]) -> Globa
 /// tagged outcome carries a single place pointer as its ok payload. Compiled
 /// callees and indirect-call contracts classify by this one rule.
 pub(super) fn reference_outcome(
-    layout: &LayoutCx<'_>,
+    layout: TyLayoutCx<'_>,
     referent: &Ty,
 ) -> Result<OutcomeAbi, LayoutError> {
     let pointer = Ty::pointer(

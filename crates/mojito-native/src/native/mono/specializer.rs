@@ -93,8 +93,7 @@ impl<'a> Specializer<'a> {
             pending_struct_members: HashMap::new(),
             table_keys: HashMap::new(),
             conformance_answers: RefCell::default(),
-            exports: Rc::default(),
-            layout_structs: Rc::default(),
+            layout_fields: Rc::default(),
             callable_targets: HashMap::new(),
             enclosing: Bindings::default(),
             nested_generators: HashMap::new(),
@@ -1598,9 +1597,8 @@ impl<'a> Specializer<'a> {
         let target = self.target?.clone();
         Some(Rc::new(LayoutOracle {
             target,
-            structs: Rc::clone(&self.layout_structs),
+            fields: Rc::clone(&self.layout_fields),
             catalog: Rc::clone(&self.struct_catalog),
-            exports: Rc::clone(&self.exports),
         }))
     }
 
@@ -1622,9 +1620,10 @@ impl<'a> Specializer<'a> {
                 self.conditions_hold(ctx, conditions, bindings)
             })
             .map_err(|error| unread(ctx, &error))?;
-        self.struct_catalog
-            .index_layout(ctx, &self.exports, &self.layout_structs, (name, &types))
-            .map_err(|error| unread(ctx, &error))?;
+        self.layout_fields
+            .borrow_mut()
+            .declared
+            .insert(name.to_string(), types);
         for (member, symbol) in self
             .pending_struct_members
             .remove(name)

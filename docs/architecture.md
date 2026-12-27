@@ -30,7 +30,7 @@ Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
 (token/literal/errors/slot names) → `mojito-ast` (+ structural call binding and
 the lang-item table) → `mojito-types` (Ty/origins/ct) → `mojito-symbol` →
 `mojito-checked` → {`mojito-lexer` → `mojito-parser` → `mojito-module`,
-`mojito-hir`, `mojito-native-core`} → `mojito-checker` → `mojito-ir` →
+`mojito-hir`, `mojito-native-core`} → `mojito-checker` →
 `mojito-dialect` → `mojito-emit` → `mojito-vm` → {`mojito-native` →
 `mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade. Note that
 the crate DAG is not the pipeline order: `mojito-native` sits **above** the VM
@@ -39,9 +39,9 @@ as upstream's elaborator owns its interpreter (what a compile-time `print`
 writes is the elaboration's output, `Elaborated::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the checker because it elaborates the
-program the check consumes. `mojito-dialect` sits directly above `mojito-ir` and
-may depend on `mojito-common`, `mojito-ast`, `mojito-types`, `mojito-symbol`,
-`mojito-checked`, and `mojito-ir` alone: it holds the Pliron dialects shaped
+program the check consumes. `mojito-dialect` may depend on `mojito-common`,
+`mojito-ast`, `mojito-types`, `mojito-symbol`, `mojito-checked`, and
+`mojito-native-core` (the target a layout is for) alone: it holds the Pliron dialects shaped
 like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and needs `pliron` but never
 LLVM, so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). It never reaches the
@@ -102,9 +102,14 @@ rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
 its callee's `!kgen.generator` or `!kgen.func`, and its loans by the origin
-attributes of its types. `mojito-ir` holds the three functions that ask
-`mojito-native-core` for a layout, among them whether an owned argument stays in
-memory, until the dialects compute it themselves (R3561). A pass under
+attributes of its types. A type answers for its own native layout
+(`layout::DataLayoutInterface`, upstream's interface of that name), so whether an
+owned argument stays in memory (`TypeDeclInfo::owned_in_memory`), a layout query
+of the elaborator, and a constant's image (`materialize`) are asked of a handle.
+Mojito's struct types stay nominal in the concrete program, so the asker's
+`LayoutCx` says what a struct's fields are (`DeclaredFields`). The VM and the
+LLVM lowering still hold a `Ty`, and ask through `TyLayoutCx` until they do not
+(R3562, R3563). A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
 what an op's attributes hold comes from `attr_type_walker::held_parts`,
 upstream's `AttrTypeWalker`, a replacement through them and the values' types
@@ -829,9 +834,9 @@ VM/native divergence policies in `docs/notes/pliron-stage1.md` through
 `docs/notes/pliron-stage4.md`.
 
 The backend-independent half of that work has one owner: the un-gated `native`
-surface (`crates/mojito-native-core/` for target/layout/runtime-ABI below the
-waist, re-exported with monomorphization and mangling by
-`crates/mojito-native/`) holds the checked build configuration (target triple
+surface (`crates/mojito-native-core/` for target/runtime-ABI below the dialects
+and `mojito_dialect::layout` for the layout, re-exported with monomorphization
+and mangling by `crates/mojito-native/`) holds the checked build configuration (target triple
 with a pinned data-layout string, CPU features, optimization level, output
 kind), the layout engine, the injective symbol mangler, and the runtime ABI
 contract table, and the workspace crate `crates/mojito-runtime` implements the
@@ -2101,7 +2106,7 @@ template is emitted, and `native::mono` mints each instance, folding a read of
 a closed vector, struct, or tuple binder to a `Const::Value` and a field of a
 struct-typed one (`ParamKind::Field`) to its constant. A `Const::Value` tuple
 is the nominal `Tuple` its register's checked type names, over the private pack
-storage (the shared materializer, `mojito_native_core::materialize`, which both
+storage (the shared materializer, `mojito_dialect::materialize`, which both
 backends store); a tuple-typed value parameter (`g[p: Tuple[Int, Int]]`) reads
 the same way. A tuple or struct value whose leaves include a `String`
 (`CtValue::is_constructed_parameter_value`) is the same typed constant
@@ -3749,7 +3754,7 @@ over which the op folds to the referent.
 
 A `Const::Value` carries these values across the verified waist. The VM and
 Pliron both store the shared materializer's image
-(`mojito_native_core::materialize`), allocating the frozen memory a container
+(`mojito_dialect::materialize`), allocating the frozen memory a container
 owns fresh at each materialization (Pliron puts the memory a view borrows,
 its pointer's origin tracked, in one private global), with its initialized slots written at the checked
 element type, and a nested string as its static form. CTFE call arguments use
@@ -9500,7 +9505,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   the pin's interpreter refuses and only run time saturates. A materialization
   folds to the value `CtValue::materialize_as` gives. The literal lane rule
   (`CtLane::of_int_literal`, `CtLane::of_float_literal`) is the VM's own, which
-  `mojito_native_core::materialize` reaches through `CtLane::from_value`; a
+  `mojito_dialect::materialize` reaches through `CtLane::from_value`; a
   `UInt` or SIMD result is a `Const::Value`, upstream's `kgen.param.constant`
   over a typed attribute. The operator fold is `param_expr::fold`, the one
   compile-time folder, for an operator over two numeric literals (the literal
@@ -10682,7 +10687,7 @@ VM sees no place: `lower-memory` made each one a GEP chain by its
 `place_address` rule, so the VM and the native backend address one place
 alike. Constants, interned literal text, function values, and
 compile-time arguments are written by the one materializer
-(`mojito_native_core::materialize`), whose byte images and relocations
+(`mojito_dialect::materialize`), whose byte images and relocations
 Pliron shares; a result leaves the VM frozen from its typed bytes
 (`Freezer`, `machine/comptime.rs`), a `CtValue` at its static type.
 

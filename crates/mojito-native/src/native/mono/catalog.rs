@@ -61,61 +61,6 @@ impl StructCatalog {
         &self.info
     }
 
-    /// Join to `index` each non-generic struct `ty` reaches, through its
-    /// own structure and its structs' fields, that `index` lacks, each field
-    /// exported with its expressions into `exports`.
-    pub(super) fn fill_layout(
-        &self,
-        ctx: &Context,
-        exports: &ExportContext,
-        index: &RefCell<StructFieldIndex>,
-        ty: &Ty,
-    ) {
-        let reached = mojito_ir::reached_struct_fields(ty, |name| {
-            index.borrow().get(name).map(<[Ty]>::to_vec).or_else(|| {
-                self.op(name)
-                    .filter(|_| !self.takes_arguments(ctx, name))?
-                    .fields(ctx)
-                    .into_iter()
-                    .map(|(_, ty)| export_type(ctx, exports, ty).ok())
-                    .collect()
-            })
-        });
-        let mut index = index.borrow_mut();
-        for (name, fields) in reached {
-            if index.get(&name).is_none() {
-                index.insert(name, fields);
-            }
-        }
-    }
-
-    /// Join to `index` the struct instance `name` of the closed `fields`, unless
-    /// a non-generic source struct already answers its name.
-    ///
-    /// A layout is computed over a [`Ty`] (R3561), so this exports each field
-    /// with its expressions into `exports`.
-    ///
-    /// # Errors
-    ///
-    /// A field that does not export.
-    pub(super) fn index_layout(
-        &self,
-        ctx: &Context,
-        exports: &ExportContext,
-        index: &RefCell<StructFieldIndex>,
-        (name, fields): (&str, &[TypeHandle]),
-    ) -> mojito_dialect::pliron::result::Result<()> {
-        let shadowed = self.op(name).is_some() && !self.takes_arguments(ctx, name);
-        if !shadowed {
-            let fields = fields
-                .iter()
-                .map(|field| export_type(ctx, exports, *field))
-                .collect::<Result<_, _>>()?;
-            index.borrow_mut().insert(name.to_string(), fields);
-        }
-        Ok(())
-    }
-
     /// `arguments`, an instance of the struct `name`, with each origin's
     /// `mut=` argument closed: a known `Bool` stays, and any other slot is
     /// what `close` answers from the slot and the origin argument it

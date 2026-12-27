@@ -2957,21 +2957,6 @@ pub fn is_heterogeneous_collector(ty: &Ty) -> bool {
     }
 }
 
-/// The element type of a `VariadicList[T, is_owned]`, an elaborated
-/// instance included.
-pub fn variadic_list_element(ty: &TyKind) -> Option<&Ty> {
-    let TyKind::Struct(name, arguments) = ty else {
-        return None;
-    };
-    if struct_template(name) != LangItem::VariadicList.linked() {
-        return None;
-    }
-    arguments.iter().find_map(|argument| match argument {
-        TyArg::Ty(element) => Some(element),
-        _ => None,
-    })
-}
-
 pub fn list_element(ty: &TyKind) -> Option<&Ty> {
     let arguments = nominal_type_arguments(ty, LangItem::List.linked())?;
     let [element] = arguments.as_slice() else {

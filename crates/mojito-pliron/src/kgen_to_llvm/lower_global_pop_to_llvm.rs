@@ -78,11 +78,10 @@ use pliron_llvm::types::FuncType;
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::hlcf::interfaces::op_name;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::materialize::{Image, Relocation, Target};
 use mojito_dialect::pop::call::ExternalCallOp;
-use mojito_dialect::pop::memory::GlobalConstantOp;
-use mojito_native_core::materialize::{Image, Relocation, Target};
-use mojito_types::ct::CtValue;
-use mojito_types::types::Ty;
+use mojito_dialect::pop::memory::{GlobalConstantOp, address_parts};
 
 use super::carried;
 use super::constants::{ConstantData, is_constant, lowers_to_data, materialized};
@@ -401,11 +400,9 @@ impl Site<'_, '_> {
     /// The `llvm` value the constant lowers to.
     fn lower(&mut self, ctx: &mut Context) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
-        let data = ConstantData::of(ctx, self.converter, self.op)
-            .map_err(|what| self.refuse(ctx, &what))?;
-        let ty = self.converter.ty(ctx, result)?;
+        let data = ConstantData::of(ctx, self.op).map_err(|what| self.refuse(ctx, &what))?;
         if Operation::is_op::<GlobalConstantOp>(self.op, ctx) {
-            return self.global_constant(ctx, data, &ty, result);
+            return self.global_constant(ctx, data, result);
         }
         match (self.converter.lower(ctx, &self.function, result)?, data) {
             (LowerTy::Aggregate { layout, .. }, data) => {
@@ -416,7 +413,7 @@ impl Site<'_, '_> {
                 };
                 let storage = entry_storage(ctx, self.rewriter, entry, layout);
                 if let ConstantData::Value(value) = data {
-                    let image = self.image(ctx, &value, &ty)?;
+                    let image = self.image(ctx, &value, result)?;
                     self.store_image(ctx, storage, &image, layout.align)?;
                 }
                 Ok(storage)
@@ -427,7 +424,7 @@ impl Site<'_, '_> {
                 Ok(self.push(ctx, undef))
             }
             (LowerTy::Scalar(ScalarTy::Ptr(space)), ConstantData::Value(value)) => {
-                let image = self.image(ctx, &value, &ty)?;
+                let image = self.image(ctx, &value, result)?;
                 let address = match image.relocations.as_slice() {
                     [] => {
                         let null = ZeroOp::new(ctx, pointer(ctx)).get_operation();
@@ -453,20 +450,20 @@ impl Site<'_, '_> {
         &mut self,
         ctx: &mut Context,
         data: ConstantData,
-        ty: &Ty,
         result: TypeHandle,
     ) -> Result<Value> {
         let ConstantData::Value(value) = data else {
             return Err(self.refuse(ctx, "whose value is uninitialized memory"));
         };
-        let Some((element, _)) = ty.kind().address_parts() else {
+        let Some((element, _)) = address_parts(ctx, result) else {
             return Err(self.refuse(ctx, "whose result is no `!kgen.pointer`"));
         };
         let image = self.image(ctx, &value, element)?;
         let align = self
             .converter
-            .layout()
-            .layout_of(element)
+            .layout(ctx)
+            .layout
+            .layout_of(ctx, element)
             .map_err(|error| {
                 self.refuse(ctx, &format!("whose element does not lay out ({error})"))
             })?
@@ -480,8 +477,8 @@ impl Site<'_, '_> {
     }
 
     /// The image of `value` at `ty`, or the constant's refusal.
-    fn image(&self, ctx: &Context, value: &CtValue, ty: &Ty) -> Result<Image> {
-        materialized(self.converter, value, ty).map_err(|what| self.refuse(ctx, &what))
+    fn image(&self, ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Result<Image> {
+        materialized(ctx, self.converter, value, ty).map_err(|what| self.refuse(ctx, &what))
     }
 
     /// Write `image` at `address`: its bytes and every address a symbol
@@ -503,7 +500,7 @@ impl Site<'_, '_> {
                 target => fixed.push((relocation.offset, self.relocation_symbol(ctx, target)?)),
             }
         }
-        let pointer_size = self.converter.layout().target.triple.pointer_size();
+        let pointer_size = self.converter.target().triple.pointer_size();
         let global = self.pool.intern_image(
             ctx,
             StaticImage {
@@ -580,7 +577,7 @@ impl Site<'_, '_> {
         let image = StaticImage {
             bytes: &image.bytes,
             relocations: &relocations,
-            pointer_size: self.converter.layout().target.triple.pointer_size(),
+            pointer_size: self.converter.target().triple.pointer_size(),
         };
         intern(self.pool, ctx, image, align)
     }

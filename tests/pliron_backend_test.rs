@@ -1327,6 +1327,7 @@ fn locations_render_in_canonical_text() {
 /// "target-only cross checks" of the ABI milestone's acceptance.
 mod native_abi_cross_checks {
     use mojito::symbol_ref::SymbolRef;
+    use std::collections::HashMap;
     use std::ffi::{CStr, CString};
     use std::process::Command;
 
@@ -1346,7 +1347,7 @@ mod native_abi_cross_checks {
     use llvm_sys::target_machine::LLVMGetHostCPUName;
     use mojito::ast::Dtype;
     use mojito::dialect::export::export_declarations;
-    use mojito::dialect::types::ExportContext;
+    use mojito::dialect::types::{ExportContext, import_type};
     use mojito::native::layout::{LayoutCx, StructFieldIndex, StructLayout};
     use mojito::native::rt_abi::{self, CAbiTy, RtFieldTy};
     use mojito::native::target::{NativeTarget, TargetCpu, Triple, host_cpu_name};
@@ -1408,7 +1409,7 @@ mod native_abi_cross_checks {
         /// The LLVM realization of a checked type under the shared layout
         /// rules (scalars, pointers, descriptor/error structs, tuples, and
         /// nominal structs; Variant's overlay is realized only in Stage 4).
-        fn ty(&self, structs: &StructFieldIndex, ty: &Ty) -> LLVMTypeRef {
+        fn ty(&self, structs: &HashMap<String, Vec<Ty>>, ty: &Ty) -> LLVMTypeRef {
             unsafe {
                 match ty.kind() {
                     kind if kind.is_int() || kind.is_uint() => LLVMInt64TypeInContext(self.ctx),
@@ -1471,7 +1472,7 @@ mod native_abi_cross_checks {
                     }
                     TyKind::Struct(name, _) => {
                         let fields: Vec<LLVMTypeRef> = structs
-                            .get(name)
+                            .get(name.as_str())
                             .expect("struct in index")
                             .iter()
                             .map(|field| self.ty(structs, field))
@@ -1546,7 +1547,7 @@ def main() raises:
             .expect("elaborates");
         let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
             .expect("the concrete declarations read");
-        let mut structs = StructFieldIndex::default();
+        let mut structs: HashMap<String, Vec<Ty>> = HashMap::new();
         for declaration in declarations.structs {
             let fields = declaration.fields.into_iter().map(|(_, ty)| ty);
             structs.insert(declaration.name, fields.collect());
@@ -1560,10 +1561,18 @@ def main() raises:
                 Ty::float64(),
             ],
         );
+        let mut index = StructFieldIndex::default();
+        for (name, fields) in &structs {
+            let fields = fields
+                .iter()
+                .map(|field| import_type(&ctx, field).expect("the field has a dialect type"));
+            index.insert(name.clone(), fields.collect());
+        }
         let cx = LayoutCx {
             target: &target,
-            structs: &structs,
-        };
+            structs: &index,
+        }
+        .over_ty(&ctx);
         let aggregate_cases: &[(&str, Vec<Ty>)] = &[
             ("bool_int_bool", vec![Ty::bool(), Ty::int(), Ty::bool()]),
             ("bool_bool_int", vec![Ty::bool(), Ty::bool(), Ty::int()]),

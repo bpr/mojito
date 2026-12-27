@@ -124,7 +124,7 @@ impl Shape {
 
 /// The bytes one lane of a non-`bool` dtype takes.
 const fn lane_size(dtype: Dtype) -> usize {
-    mojito_native_core::layout::lane_layout(dtype).size as usize
+    mojito_dialect::layout::lane_layout(dtype).size as usize
 }
 
 #[cfg(test)]

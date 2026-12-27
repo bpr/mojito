@@ -53,9 +53,10 @@ Read these documents before changing behavior:
   order (parametric generators, one elaborator), behind the roadmap's `pmir` track.
 - `docs/non-goals.md` — what we have decided not to do, and what would reopen it.
 - `docs/native-abi.md` — the normative native target/layout/runtime-ABI
-  contract; owned in code by `crates/mojito-native-core` (target/layout/
-  rt_abi, below the dialects) plus `crates/mojito-native` (mono/mangle,
-  above it) and implemented by the `crates/mojito-runtime` workspace member.
+  contract; owned in code by `crates/mojito-native-core` (target/rt_abi,
+  below the dialects), `crates/mojito-dialect` (each type's layout, a
+  constant's bytes), and `crates/mojito-native` (mono/mangle, above it), and
+  implemented by the `crates/mojito-runtime` workspace member.
 
 Do not copy the feature inventory into this file. Update `docs/features.md` when
 support changes and update `docs/symbol-map.md` when ownership or entry points
@@ -80,14 +81,13 @@ mojito-lexer       tokenization
 mojito-parser      parsing
 mojito-module      linking + bundled stdlib root
 mojito-hir         checked-AST region-tree lowering
-mojito-native-core native target/layout/rt_abi (below the dialects)
+mojito-native-core native target/rt_abi (below the dialects)
 mojito-checker     semantic checking (+ explicit_destroy)
-mojito-ir          what the dialects ask of the native layout: whether an
-                   owned argument stays in memory, and a type's structs
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, the
-                   values an op holds, the ownership, call, inlining, and
-                   folding rules the emitter and the passes read, and
+                   values an op holds, each type's native layout, the
+                   ownership, call, inlining, and folding rules the
+                   emitter and the passes read, and
                    check-lifetimes: ownership/liveness + drop elaboration)
 mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's

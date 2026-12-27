@@ -498,8 +498,8 @@ These changes should remain visible without displacing the CPU language work:
   is worth tracking.
 - `CompilationTarget` is now a public type threaded through `size_of()`,
   `align_of()`, and `compile_info()`, with `CompilationTarget.current()` and a
-  new `TargetAccelerator` carrying GPU metadata. Mojito's target and layout
-  facts live below the MIR waist in `mojito-native-core`; this is the shape to
+  new `TargetAccelerator` carrying GPU metadata. Mojito's target facts
+  live in `mojito-native-core` and its layouts in `mojito_dialect::layout`; this is the shape to
   mirror when that surface becomes user-visible.
 - `Layout` and `Allocation` carry alignment as a keyword-only `Alignment`
   parameter instead of a runtime field, and only compile-time alignments are

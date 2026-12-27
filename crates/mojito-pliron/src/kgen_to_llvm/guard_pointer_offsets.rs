@@ -233,7 +233,7 @@ impl Guards<'_> {
         };
         let size = self
             .converter
-            .layout()
+            .layout(ctx)
             .layout_of(element)
             .map_err(|error| {
                 carried(

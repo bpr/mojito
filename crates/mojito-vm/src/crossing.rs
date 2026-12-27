@@ -1,7 +1,7 @@
 //! The value crossing between compile-time values and the VM.
 //!
 //! A compile-time evaluation hands the VM its arguments as compile-time
-//! values, which the one materializer (`mojito_native_core::materialize`)
+//! values, which the one materializer (`mojito_dialect::materialize`)
 //! writes as bytes at the native layout, and takes the result back frozen
 //! from its typed bytes (`crate::machine`). What both directions share
 //! lives here: the fuel every compile-time evaluation burns, a literal's

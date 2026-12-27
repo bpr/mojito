@@ -16,10 +16,10 @@ use super::lanes::Shape;
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::declarations::Declarations;
+use mojito_dialect::layout::{Layout, LayoutError, TyLayoutCx};
+use mojito_dialect::materialize::Image;
 use mojito_dialect::place::{LoopLabel, TryLabel};
 use mojito_dialect::value::{Const, Raises, Reg};
-use mojito_native_core::layout::{Layout, LayoutCx, LayoutError};
-use mojito_native_core::materialize::Image;
 use mojito_types::ct::{CtLane, CtValue};
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::mlir::{AtomicOp, Lane, PopOp, SimdReduction};
@@ -756,7 +756,7 @@ pub(super) struct Loader<'l> {
     /// The program's declarations, which give a nominal struct its fields.
     pub(super) declarations: &'l Declarations,
     pub(super) body: Body<'l>,
-    pub(super) layout: LayoutCx<'l>,
+    pub(super) layout: TyLayoutCx<'l>,
 }
 
 /// What loading reads of a function beside its ops: its name, each
@@ -1063,7 +1063,9 @@ impl Loader<'_> {
         let ty = self
             .reg_type(dest)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = mojito_native_core::materialize::materialize(self.layout, point, ty)
+        let image = self
+            .layout
+            .materialize(point, ty)
             .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         Ok(Op::Materialize {
             dest: self.slot(dest, loaded)?,
@@ -1086,7 +1088,9 @@ impl Loader<'_> {
         let ty = self
             .reg_type(dest)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = mojito_native_core::materialize::materialize(self.layout, &literal, ty)
+        let image = self
+            .layout
+            .materialize(&literal, ty)
             .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         Ok(Op::Materialize {
             dest: self.slot(dest, loaded)?,

@@ -92,7 +92,7 @@ impl ScalarTy {
 pub fn lower_ty(
     function: &str,
     ty: &Ty,
-    layout: &LayoutCx<'_>,
+    layout: TyLayoutCx<'_>,
     declarations: &Declarations,
     location: Option<SourceSpan>,
 ) -> Result<LowerTy, PlironError> {

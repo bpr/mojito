@@ -1366,31 +1366,13 @@ Track: `waist-w6d`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3561 A type's native layout is computed from a `Ty`**
-
-  Slice W6.24 of `docs/pliron-backend-pivot-plan.md`.
-  - `layout.rs` (66 mentions) and `materialize.rs` (23) of
-    `mojito-native-core` serve the VM, the LLVM lowering, the elaborator, and
-    `owned_in_memory`.
-  - Move both to `mojito-dialect` over handles, as upstream's types answer for
-    their own layout. The target and the runtime ABI stay where they are.
-  - Move the three functions of `mojito-ir` with them, and delete it.
-    `TypeDeclInfo::owned_in_memory` then stops exporting.
-  - `mojito-dialect` gains a direct edge to `mojito-native-core`, which it
-    reaches through `mojito-ir` today. The owner approved it on 2026-12-25
-    (decision 10 of the pivot plan).
-  - Update the owners named in `docs/native-abi.md`, and the crate list of
-    `AGENTS.md`.
-  - Done when `mojito-native-core` names no `Ty` and `mojito-ir` is gone from
-    the workspace.
-  - Depends on R3540 (W6.3), R3543 (W6.6), R3548 (W6.11).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3562 The VM loads each type and constant through a Rust copy**
 
   Slice W6.25 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `machine/dialect.rs` (5 exports), `machine/load.rs` (18 matches),
     and `machine/comptime.rs` (20).
+  - Lay a register out by its handle: the loader and the freezer ask
+    `layout::TyLayoutCx` today, which imports a `Ty` at each question.
   - A compile-time result returns as an attribute, as upstream's interpreter
     returns one.
   - Done when `mojito-vm` exports nothing but declarations.
@@ -1402,12 +1384,14 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   Slice W6.26 of `docs/pliron-backend-pivot-plan.md`.
   - Sites in `mojito-pliron`: `type_converter.rs`, `lower_kgen_to_llvm.rs`,
     its `aggregates.rs`, `lower_pop_to_llvm.rs` and its `simd.rs`,
-    `memory.rs`, and `atomics.rs`, `constants.rs`, `lower/types.rs` (22
-    matches), and `lower/module_env.rs`.
+    `memory.rs`, and `atomics.rs`, `lower/types.rs` (22 matches), and
+    `lower/module_env.rs`.
+  - Ask `layout::LayoutCx` for a layout, and delete `layout::TyLayoutCx`, which
+    asks it of a `Ty`.
   - Read a type with `types::{dyn_cast, isa}` in place of the 9 downcasts of a
     borrowed one.
   - Done when the crate names no `Ty`.
-  - Depends on R3560 (W6.23), R3561 (W6.24).
+  - Depends on R3560 (W6.23), R3561 (W6.24), R3562 (W6.25).
   - Model: Opus, Not Planned.
 
 - [ ] **R3564 The declarations are exported from the module for the readers
@@ -5507,8 +5491,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   (`size_of[A]()` prints `16` for one `Int` field).
   - `checker/decorators.rs` validates the argument count and then rejects
     the decorator.
-  - Layout alignment is not a declaration fact `mojito-native-core`'s
-    layout reads, nor one the VM's size queries see.
+  - Layout alignment is not a declaration fact `mojito_dialect::layout`
+    reads, nor one the VM's size queries see.
   - Probe: `conformance/probes/decorator_align.mojo`.
   - Found while landing R192 (2026-10-19).
   - Depends on nothing.
@@ -11309,7 +11293,7 @@ Track: `divergences`.
   - The pin still rejects a different layout (`UInt` or `Float64` against
     `Int`, `String` against `S`), as Mojito does.
   - Following the pin needs a lowered-type identity in the elaborator,
-    from `native-core`'s layouts, which judges the value and place forms
+    from `mojito_dialect::layout`, which judges the value and place forms
     alike.
   - A trivially register-passable struct of one field already agrees
     with that field's type in the elaborator

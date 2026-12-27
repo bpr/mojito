@@ -21,11 +21,10 @@ use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
 use mojito_dialect::kgen::param::value::{PayloadValue, export_value, import_value};
+use mojito_dialect::layout::{LayoutCx, StructFieldIndex, TyLayoutCx};
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::types::ExportContext;
-use mojito_native_core::layout::{LayoutCx, StructFieldIndex};
-use mojito_native_core::materialize::{lane_shape, materialize};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef};
 use mojito_types::mlir::Lane;
 use mojito_types::symbol_ref::SymbolRef;
@@ -76,7 +75,7 @@ impl VmBackend {
             .map(|arg| export_value(ctx, &exports, arg))
             .collect::<Result<Vec<_>, _>>()
             .map_err(unread)?;
-        let (value, remaining) = self.evaluate(program, name, &args, fuel)?;
+        let (value, remaining) = self.evaluate(ctx, program, name, (&args, fuel))?;
         let value = import_value(ctx, &value).map_err(unread)?;
         Ok((value, remaining))
     }
@@ -84,17 +83,18 @@ impl VmBackend {
     /// [`Self::evaluate_application`] over the engine's own values.
     fn evaluate(
         &mut self,
+        ctx: &Context,
         program: &ConcreteProgram,
         name: &str,
-        args: &[CtValue],
-        fuel: usize,
+        (args, fuel): (&[CtValue], usize),
     ) -> Result<(CtValue, usize), RuntimeError> {
         let target = self.native_target()?;
         let fragment = program.loaded();
         let cx = LayoutCx {
             target: &target,
             structs: &fragment.structs,
-        };
+        }
+        .over_ty(ctx);
         let loaded = &fragment.program;
         if fragment.code.get() == 0 {
             fragment.code.set(self.load_code(loaded.functions.len())?);
@@ -179,7 +179,7 @@ impl VmBackend {
     /// freezer reads, but synthetic `$…` temporaries.
     pub(super) fn freeze_bindings(
         &mut self,
-        cx: LayoutCx<'_>,
+        cx: TyLayoutCx<'_>,
         loaded: &LoadedProgram,
     ) -> Vec<(String, CtValue)> {
         let captured = std::mem::take(&mut self.captured);
@@ -306,14 +306,14 @@ impl VmBackend {
     /// it, or holding a `ref` argument's `#lit.store_to_mem` referent.
     fn thaw(
         &mut self,
-        cx: LayoutCx<'_>,
+        cx: TyLayoutCx<'_>,
         loaded: &LoadedProgram,
         arg: &CtValue,
         ty: &Ty,
         binding: Binding,
     ) -> Result<Bound, RuntimeError> {
         let image = |value: &CtValue, ty: &Ty| {
-            materialize(cx, value, ty)
+            cx.materialize(value, ty)
                 .map_err(|error| RuntimeError::Unsupported(format!("vm: {error}")))
         };
         let (value, ty) = match (binding, arg) {
@@ -342,7 +342,7 @@ impl VmBackend {
 /// the compile-time value they hold, each pointer's allocation walked.
 struct Freezer<'f> {
     engine: &'f VmBackend,
-    cx: LayoutCx<'f>,
+    cx: TyLayoutCx<'f>,
     loaded: &'f LoadedProgram,
     /// The allocations a pointer being frozen walks, which a cycle meets
     /// again.
@@ -384,7 +384,7 @@ impl Freezer<'_> {
         }
         // A `bool` vector holds its lanes packed in its first bytes, one bit
         // each; the rest of its layout holds nothing.
-        if let Some((dtype, width)) = lane_shape(ty) {
+        if let Some((dtype, width)) = self.cx.lane_shape(ty) {
             let used = if dtype == Dtype::Bool {
                 width.div_ceil(8).min(bytes.len())
             } else {
@@ -650,8 +650,8 @@ impl Freezer<'_> {
                 return Ok((offset < size).then(|| (0, size, element.clone())));
             }
             TyKind::Tuple(types) | TyKind::RuntimePack(types) => types.clone(),
-            TyKind::Struct(name, _) => match self.cx.structs.get(name) {
-                Some(fields) => fields.to_vec(),
+            TyKind::Struct(..) => match self.loaded.declarations.field_types(ty) {
+                Some(fields) => fields.iter().map(|(_, ty)| ty.clone()).collect(),
                 None => return Ok(None),
             },
             _ => return Ok(None),
@@ -740,7 +740,7 @@ fn word(bytes: &[u8]) -> u64 {
 }
 
 /// The alignment of `ty`'s layout.
-fn layout_align(cx: LayoutCx<'_>, ty: &Ty) -> Result<u64, RuntimeError> {
+fn layout_align(cx: TyLayoutCx<'_>, ty: &Ty) -> Result<u64, RuntimeError> {
     cx.layout_of(ty)
         .map(|layout| layout.align)
         .map_err(unsupported)

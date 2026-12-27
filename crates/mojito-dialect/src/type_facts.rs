@@ -602,6 +602,15 @@ pub fn simd_storage(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     Some(SimdType::get(ctx, width, dtype).into())
 }
 
+/// The element types of a public `Tuple` application spelled element by
+/// element.
+pub fn tuple_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    let applied = declared_struct(ctx, ty)?;
+    is_nominal_instance(&applied.symbol, LangItem::Tuple.linked())
+        .then(|| type_arguments(&applied.args))
+        .flatten()
+}
+
 /// The type `ty` of an LLVM intrinsic call's signature, as LLVM translation
 /// sees it ([`SignatureType`], whose `of` is the check's copy).
 pub fn signature_type(ctx: &Context, ty: TypeHandle) -> SignatureType {
@@ -1174,15 +1183,6 @@ fn paired_elements(
     let one_kind = found.deref(ctx).get_type_id() == expected.deref(ctx).get_type_id();
     one_kind
         .then(|| held_types(ctx, found).zip(held_types(ctx, expected)))
-        .flatten()
-}
-
-/// The element types of a public `Tuple` application spelled element by
-/// element.
-fn tuple_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
-    let applied = declared_struct(ctx, ty)?;
-    is_nominal_instance(&applied.symbol, LangItem::Tuple.linked())
-        .then(|| type_arguments(&applied.args))
         .flatten()
 }
 

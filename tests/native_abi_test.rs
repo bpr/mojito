@@ -7,6 +7,8 @@ use mojito::symbol_ref::SymbolRef;
 use mojito::types::{Ty, TyKind};
 use std::mem::{align_of, offset_of, size_of};
 
+use mojito::dialect::pliron::context::Context;
+use mojito::dialect::types::import_type;
 use mojito::native::layout::{Layout, LayoutCx, StructFieldIndex};
 use mojito::native::rt_abi::{self, CAbiTy};
 use mojito::native::target::{NativeTarget, Triple};
@@ -228,12 +230,14 @@ fn outcome_layout_matches_repr_c_composition() {
         ok: i64,
         err: mojito_runtime::MjError,
     }
+    let ctx = Context::new();
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let structs = StructFieldIndex::default();
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
-    };
+    }
+    .over_ty(&ctx);
     let outcome = cx.outcome_layout(&Ty::int()).unwrap();
     assert_eq!(
         (outcome.layout.size, outcome.layout.align),
@@ -255,12 +259,14 @@ fn outcome_layout_matches_repr_c_composition() {
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn checked_types_with_specified_runtime_representations_agree() {
+    let ctx = Context::new();
     let target = NativeTarget::new(Triple::X86_64UnknownLinuxGnu);
     let structs = StructFieldIndex::default();
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
-    };
+    }
+    .over_ty(&ctx);
     // A `StringLiteral[v]` holds nothing at run time, as upstream's
     // field-less struct does: its text is its type's parameter.
     assert_eq!(
@@ -280,12 +286,16 @@ fn checked_types_with_specified_runtime_representations_agree() {
             ),
             Ty::int(),
             Ty::int(),
-        ],
+        ]
+        .iter()
+        .map(|field| import_type(&ctx, field).expect("the field has a dialect type"))
+        .collect(),
     );
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
-    };
+    }
+    .over_ty(&ctx);
     assert_eq!(
         cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("String"), vec![]))),
         Ok(Layout::new(

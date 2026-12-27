@@ -87,7 +87,7 @@ impl AggregateSite<'_, '_> {
     fn variant_create(&mut self, ctx: &mut Context, payload: Value) -> Result<Value> {
         let (alternatives, layout) = self.variant_shape(ctx, self.result_type(ctx))?;
         let (index, selected) = self.selected(ctx, &alternatives)?;
-        let lowered = self.lowered(selected)?;
+        let lowered = self.lowered(ctx, selected)?;
         let storage = self.tagged_storage(ctx, index, layout);
         let address = self.payload_address(ctx, storage, layout);
         let value = self.operand(ctx, payload)?;
@@ -119,7 +119,7 @@ impl AggregateSite<'_, '_> {
             self.construct(ctx, &member.symbol, address, source)?;
             return Ok(storage);
         }
-        let payload = self.pass.converter.layout().layout_of(selected);
+        let payload = self.pass.converter.layout(ctx).layout_of(selected);
         let payload = payload.map_err(|error| {
             self.refuse(ctx, &format!("over `{selected}`, of no layout ({error})"))
         })?;
@@ -252,7 +252,7 @@ impl AggregateSite<'_, '_> {
         };
         self.pass
             .converter
-            .layout()
+            .layout(ctx)
             .variant_layout(alternatives)
             .map(|layout| (alternatives.clone(), layout))
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))

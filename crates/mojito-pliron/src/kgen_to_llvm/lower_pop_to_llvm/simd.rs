@@ -460,7 +460,7 @@ impl Site<'_, '_> {
     /// store declares: the layout of a one-lane `SIMD` of it.
     fn lane_align(&self, ctx: &Context, dtype: Dtype) -> Result<u64> {
         self.converter
-            .layout()
+            .layout(ctx)
             .layout_of(&canonical_simd_ty(dtype, 1))
             .map(|layout| layout.align)
             .map_err(|error| self.refuse(ctx, &format!("over a lane of no layout ({error})")))
@@ -527,7 +527,7 @@ impl Site<'_, '_> {
     ) -> Result<Value> {
         let composed = self
             .converter
-            .layout()
+            .layout(ctx)
             .struct_layout(elements)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let entry = self.entry(ctx)?;

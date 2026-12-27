@@ -178,11 +178,10 @@ are:
   matching, and value-parameter checks, producing the `CheckedProgram`
   handoff (`mojito-checked`)
 - `mojito-hir`: lowering of checked bodies into structured region ops
-- `mojito-dialect`: the Pliron dialects shaped like upstream's, with
-  ownership, borrow, and liveness analysis, drop elaboration, and the passes
+- `mojito-dialect`: the Pliron dialects shaped like upstream's, with each
+  type's native layout, ownership, borrow, and liveness analysis, drop
+  elaboration, and the passes
 - `mojito-emit`: the emitter, which builds a checked body's ops
-- `mojito-ir`: the values an op holds, and the rules the emitter and the passes
-  read
 - `mojito-native`: the elaborator to concrete ops, which runs compile-time
   applications on the VM
 - `mojito-vm`: register VM execution

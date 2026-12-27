@@ -612,7 +612,7 @@ impl InstanceContext<'_> {
         if is_elaborated_parametric(ctx, ty) {
             return Ok(None);
         }
-        oracle.answer(ctx, query, ty, target)
+        oracle.answer(ctx, query, ty, target).map(Some)
     }
 
     /// Judge the `kgen.rebind` `key`, whose operand the evaluation replaced, as

@@ -37,6 +37,7 @@ use mojito_dialect::kgen::constant::{
 use mojito_dialect::kgen::memory::{StructGepOp, gep_index};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
+use mojito_dialect::layout::{LayoutCx, StructFieldIndex, TyLayoutCx};
 use mojito_dialect::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp,
     try_label,
@@ -77,7 +78,6 @@ use mojito_dialect::pop::simd::{
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
 use mojito_dialect::types::{ExportContext, export_type};
 use mojito_dialect::value::{Const, Reg};
-use mojito_native_core::layout::LayoutCx;
 use mojito_types::mlir::{AtomicOp, SimdReduction};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyKind};
@@ -113,7 +113,8 @@ impl super::VmBackend {
         let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
         let declarations = export_type_declarations(ctx, &ExportContext::default(), module)
             .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
-        let structs = mojito_ir::struct_field_index(&declarations);
+        let structs = StructFieldIndex::of(ctx, module)
+            .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
         let loaded = LoadedProgram::load_module(
             ctx,
             module,
@@ -121,13 +122,14 @@ impl super::VmBackend {
             LayoutCx {
                 target: &target,
                 structs: &structs,
-            },
+            }
+            .over_ty(ctx),
             SourceLocations::Reported,
         )
         .map_err(unreadable)?;
         let entry = |name: &str| entries.get(name).and_then(|symbol| loaded.index_of(symbol));
         let (toplevel, main) = (entry("__toplevel__"), entry("main"));
-        self.run_loaded(&loaded, &structs, toplevel, main)
+        self.run_loaded(ctx, &loaded, &structs, (toplevel, main))
     }
 
     /// Load the `kgen.func` ops of `module` in `ctx`, the members of a
@@ -149,7 +151,8 @@ impl super::VmBackend {
         let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
         let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)
             .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
-        let structs = mojito_ir::struct_field_index(&declarations);
+        let structs = StructFieldIndex::of(ctx, module)
+            .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
         let program = LoadedProgram::load_module(
             ctx,
             module,
@@ -157,7 +160,8 @@ impl super::VmBackend {
             LayoutCx {
                 target: &target,
                 structs: &structs,
-            },
+            }
+            .over_ty(ctx),
             SourceLocations::Placeholder,
         )
         .map_err(unreadable)?;
@@ -176,7 +180,7 @@ impl LoadedProgram {
         ctx: &Context,
         module: ModuleOp,
         declarations: &Declarations,
-        layout: LayoutCx<'_>,
+        layout: TyLayoutCx<'_>,
         locations: SourceLocations,
     ) -> Result<Self, String> {
         let params = ExportContext::default();

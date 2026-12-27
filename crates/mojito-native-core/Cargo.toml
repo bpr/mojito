@@ -6,8 +6,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-mojito-ast = { path = "../mojito-ast" }
-mojito-common = { path = "../mojito-common" }
 mojito-types = { path = "../mojito-types" }
 
 [lints]

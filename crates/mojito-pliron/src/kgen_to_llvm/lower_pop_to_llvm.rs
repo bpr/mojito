@@ -569,8 +569,7 @@ impl Site<'_, '_> {
     /// an `llvm.undef` empty struct for a zero-sized value.
     fn constant(&mut self, ctx: &mut Context) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
-        let data = ConstantData::of(ctx, self.converter, self.op)
-            .map_err(|what| self.refuse(ctx, &what))?;
+        let data = ConstantData::of(ctx, self.op).map_err(|what| self.refuse(ctx, &what))?;
         match (self.converter.lower(ctx, self.function, result)?, data) {
             (LowerTy::ZeroSized, _) => {
                 let empty = self.convert(ctx, result)?;
@@ -583,8 +582,7 @@ impl Site<'_, '_> {
                 Ok(self.push(ctx, undef))
             }
             (LowerTy::Scalar(scalar), ConstantData::Value(value)) => {
-                let ty = self.converter.ty(ctx, result)?;
-                let image = materialized(self.converter, &value, &ty)
+                let image = materialized(ctx, self.converter, &value, result)
                     .map_err(|what| self.refuse(ctx, &what))?;
                 if !image.relocations.is_empty() {
                     return Err(self.refuse(ctx, "whose scalar holds an address"));

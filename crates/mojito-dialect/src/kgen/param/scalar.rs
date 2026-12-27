@@ -366,6 +366,26 @@ pub fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
     }
 }
 
+/// The lane of `dtype` `value` converts to as the single argument of a
+/// construction ([`CtLane::from_value`]), or `None` when it does not fit the
+/// lane.
+pub fn converted_lane(value: &PayloadValue, dtype: Dtype) -> Option<CtLane> {
+    let value = match value {
+        PayloadValue::IntLiteral(digits) => CtValue::IntLiteral(int_literal(digits).ok()?),
+        PayloadValue::FloatLiteral(text) => CtValue::FloatLiteral(float_literal(text).ok()?),
+        PayloadValue::Int(value) => CtValue::Int(*value),
+        PayloadValue::UInt(value) => CtValue::UInt(*value),
+        PayloadValue::Float(bits) => CtValue::Float(*bits),
+        PayloadValue::Bool(value) => CtValue::Bool(*value),
+        PayloadValue::Simd { dtype, lanes } => CtValue::Simd {
+            dtype: dtype.0,
+            lanes: lanes.iter().map(PayloadLane::lane).collect(),
+        },
+        _ => return None,
+    };
+    CtLane::from_value(&value, dtype)
+}
+
 pub(super) fn unsupported(message: &str) -> ParamError {
     ParamError::Unsupported(message.to_string())
 }

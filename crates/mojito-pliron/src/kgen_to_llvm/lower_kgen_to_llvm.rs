@@ -265,13 +265,13 @@ impl FunctionAbi {
             .into_iter()
             .map(|slot| slot.map(|ty| converter.ty(ctx, ty)).transpose())
             .collect::<Result<Vec<_>>>()?;
-        let lower = |ty: &Ty| converter.lower_ty(&symbol, ty);
+        let lower = |ty: &Ty| converter.lower_ty(ctx, &symbol, ty);
         let native = native_signature(
             ctx,
             &symbol,
             signature,
             (&slot_tys, bindings),
-            &converter.layout(),
+            converter.layout(ctx),
             &lower,
         )
         .map_err(|error| carried(loc.clone(), error))?;
@@ -761,7 +761,7 @@ impl KgenToLlvm<'_> {
                 .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name));
         let size = self
             .converter
-            .layout()
+            .layout(ctx)
             .layout_of(element)
             .map(|layout| layout.size)
             .map_err(|error| {

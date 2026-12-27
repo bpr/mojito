@@ -54,7 +54,7 @@ impl KgenToLlvm<'_> {
             .collect();
         let composed = self
             .converter
-            .layout()
+            .layout(ctx)
             .struct_layout(&fields)
             .map_err(|error| {
                 refusal(

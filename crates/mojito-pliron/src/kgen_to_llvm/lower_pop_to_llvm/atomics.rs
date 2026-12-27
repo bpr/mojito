@@ -182,7 +182,7 @@ impl Site<'_, '_> {
         };
         let composed = self
             .converter
-            .layout()
+            .layout(ctx)
             .struct_layout(elements)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let entry = self.entry(ctx)?;

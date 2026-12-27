@@ -125,7 +125,7 @@ impl AggregateSite<'_, '_> {
         let result = self.result_type(ctx);
         let ty = self.pass.converter.ty(ctx, result)?;
         if let Some(elements) = literal_struct_elements(&ty) {
-            if matches!(self.lowered(&ty)?, LowerTy::ZeroSized) {
+            if matches!(self.lowered(ctx, &ty)?, LowerTy::ZeroSized) {
                 return self.undef(ctx, result);
             }
             let composed = self.struct_layout(ctx, &elements)?;
@@ -134,7 +134,7 @@ impl AggregateSite<'_, '_> {
         let Some(declared) = self.pass.converter.struct_fields(&ty) else {
             return Err(self.refuse(ctx, &format!("of `{ty}`, which declares no struct")));
         };
-        match self.lowered(&ty)? {
+        match self.lowered(ctx, &ty)? {
             LowerTy::Scalar(scalar) if declared.held => match fields {
                 [field] => {
                     let handle = scalar.handle(ctx);
@@ -230,7 +230,7 @@ impl AggregateSite<'_, '_> {
             .converter
             .struct_fields(&base_ty)
             .is_some_and(|declared| declared.held);
-        match self.lowered(&base_ty)? {
+        match self.lowered(ctx, &base_ty)? {
             LowerTy::Scalar(scalar) if held => {
                 let handle = scalar.handle(ctx);
                 return Ok(cast(ctx, self.rewriter, &self.loc, *base, handle));
@@ -261,12 +261,12 @@ impl AggregateSite<'_, '_> {
         };
         let result = self.result_type(ctx);
         let contract = self.pass.converter.ty(ctx, result)?;
-        let layout = self.pass.converter.layout();
+        let layout = self.pass.converter.layout(ctx);
         let abi = contract_abi(
             ctx,
             &self.function,
             &contract,
-            &layout,
+            layout,
             (
                 self.pass.converter.declarations(),
                 self.pass.converter.type_decl_info(),
@@ -343,7 +343,7 @@ impl AggregateSite<'_, '_> {
         }
         let storage = entry_storage(ctx, self.rewriter, self.entry, composed.layout);
         for ((value, ty), offset) in values.iter().zip(tys).zip(&composed.offsets) {
-            let lowered = self.lowered(ty)?;
+            let lowered = self.lowered(ctx, ty)?;
             let value = self.operand(ctx, *value)?;
             let address = byte_offset(ctx, self.rewriter, &self.loc, storage, *offset);
             store_value(ctx, self.rewriter, &self.loc, value, address, &lowered);
@@ -361,7 +361,7 @@ impl AggregateSite<'_, '_> {
         ty: &Ty,
     ) -> Result<Value> {
         let result = self.result_type(ctx);
-        let lowered = self.lowered(ty)?;
+        let lowered = self.lowered(ctx, ty)?;
         if matches!(lowered, LowerTy::ZeroSized) {
             return self.undef(ctx, result);
         }
@@ -409,10 +409,10 @@ impl AggregateSite<'_, '_> {
     }
 
     /// How the native ABI holds a value of the [`Ty`] `ty`.
-    pub(super) fn lowered(&self, ty: &Ty) -> Result<LowerTy> {
+    pub(super) fn lowered(&self, ctx: &Context, ty: &Ty) -> Result<LowerTy> {
         self.pass
             .converter
-            .lower_ty(&self.function, ty)
+            .lower_ty(ctx, &self.function, ty)
             .map_err(|error| super::carried(self.loc.clone(), error))
     }
 
@@ -420,7 +420,7 @@ impl AggregateSite<'_, '_> {
     fn struct_layout(&self, ctx: &Context, fields: &[Ty]) -> Result<StructLayout> {
         self.pass
             .converter
-            .layout()
+            .layout(ctx)
             .struct_layout(fields)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))
     }

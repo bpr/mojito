@@ -23,6 +23,7 @@ use super::*;
 use crate::import::GeneratorModule;
 use crate::type_facts::signature_type;
 use crate::types::import_type;
+use crate::types::{ExportContext, export_type};
 
 fn id(owner: &str, slot: usize) -> ParamId {
     ParamId::new(owner, slot)

@@ -15,7 +15,7 @@ slice meets a shape no fixture or library body needs, the engine refuses
 it with an explicit `RuntimeError::Unsupported`, and the slice does not
 file it as a prerequisite. A slice that finds a type `LayoutCx` refuses
 handles it in that slice. The layout is the native backend's contract, so
-the fix goes in `mojito-native-core`, never in a VM-only representation.
+the fix goes in `mojito_dialect::layout`, never in a VM-only representation.
 
 **Goal.** The VM runs concrete MIR the way upstream's elaborator runs a
 concrete function: over an emulated byte address space, at the native
@@ -100,7 +100,7 @@ written in full.
   - A nominal `String` freezes as its text (R2613).
   - Run-time `Const::Value` is thawed the same way (`exec.rs:518`).
 - **Already shaped for F:**
-  - `mojito-vm` depends on `mojito-native-core` and uses `LayoutCx` for
+  - `mojito-vm` uses `LayoutCx` (`mojito_dialect::layout`) for
     strides and byte views.
   - `RegionCursor` (then `backend/vm/regions.rs`) moves a frame through its
     `hlcf`/`lit.try` regions without touching values.
@@ -173,7 +173,7 @@ written in full.
   - The VM does not link `mojito-runtime`: that crate's traps `exit` the
     process and its allocator is process-global.
   - A buffer is a byte slice of an allocation.
-- **One materializer.** One function in `mojito-native-core` turns a
+- **One materializer.** One function in `mojito-dialect` turns a
   `CtValue` at a type into a byte image plus relocations: addresses of
   other images, interned text, and function symbols.
   - The VM uses it for constants and for compile-time arguments.
@@ -416,7 +416,8 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
 
 ### F5. Strings, constants, and function values (R2859)
 
-- The shared materializer goes in `mojito-native-core`, ported from
+- The shared materializer goes in `mojito-native-core` (in
+  `mojito-dialect` since R3561), ported from
   Pliron's `store_parameter_value`
   (`crates/mojito-pliron/src/lower/consts.rs:420`).
 - `const` of every `CtValue` goes through it.
@@ -435,7 +436,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
 
 **Landed (R2859, 2026-12-05).**
 
-- `mojito_native_core::materialize` is the one materializer:
+- `materialize` (now `mojito_dialect::materialize`) is the one materializer:
   `materialize` and `materialize_array` turn a closed `CtValue` at a type
   into an `Image`, its bytes at the native layout with an init mask
   (padding and a frozen allocation's unwritten slot hold no value), and
@@ -773,7 +774,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
 - **A shape the corpus and the library do not spell.** The engine refuses
   it, and nothing is filed (the scope rule).
 - **A type with no layout outside compile-time evaluation.** That is a
-  gap in `mojito-native-core`'s contract, which Pliron shares. The slice
+  gap in `mojito_dialect::layout`'s contract, which Pliron shares. The slice
   extends the layout. If the extension is more than the slice can land,
   the slice files it as one entry that the slice depends on.
 - **A divergence the old VM hid.** When the engine and the current VM

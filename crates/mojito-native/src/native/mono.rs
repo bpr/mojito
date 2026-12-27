@@ -12,10 +12,9 @@
 use closing::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
-use evaluator::{
-    PropositionAnswer, Reach, StructInstance, closed_argument, declared_struct_instance,
-};
+use evaluator::{PropositionAnswer, Reach, closed_argument, declared_struct_instance};
 use mojito_types::symbol_ref::SymbolRef;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -40,20 +39,20 @@ use mojito_dialect::kgen::param::value::{
 };
 use mojito_dialect::kgen::param::{ParamAttr, ParamKey};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
+use mojito_dialect::layout::{DeclaredFields, LayoutCx, LayoutError, StructFieldIndex};
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::pliron::utils::table::HMap;
 use mojito_dialect::type_facts;
-use mojito_dialect::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type};
-use mojito_native_core::layout::StructFieldIndex;
+use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{
     CURRENT_TARGET_FUNCTION, LIST_LENGTH_FUNCTION, LayoutQuery, ParamError, ParamId, ParamRef,
 };
-use mojito_types::types::Ty;
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use rebind::rebind_mismatch;
 pub(in crate::native) use seam::{
@@ -421,18 +420,13 @@ pub(in crate::native) struct Specializer<'a> {
     /// The member table key each template answered [`Specializer::table_key`]
     /// with, by the template.
     table_keys: HashMap<String, Option<String>>,
-    /// The field types a layout query reads: each output struct as it is
-    /// declared, and each non-generic source struct a query reaches, when
-    /// one first does. Every [`LayoutOracle`] shares it, so building one
-    /// copies nothing.
-    layout_structs: Rc<RefCell<StructFieldIndex>>,
+    /// The field types a layout query reads. Every [`LayoutOracle`] shares
+    /// them, so building one copies nothing.
+    layout_fields: Rc<RefCell<LayoutFields>>,
     /// Each concrete type's conformance to a trait, as decided with no
     /// conformance under way: the answer depends on nothing else, so a
     /// nested type's conformance reads its level below's.
     conformance_answers: RefCell<HashMap<(TypeHandle, String), Option<bool>>>,
-    /// What each type and parameter of the program was exported as
-    /// ([`LayoutOracle::exports`]).
-    exports: Rc<ExportContext>,
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
     /// The bindings of the instance being specialized: an erased body
     /// forwarding its own binder as a callee's type argument
@@ -573,22 +567,17 @@ impl Applications {
 /// The layout answers available to one instance's substitution.
 struct LayoutOracle {
     target: NativeTarget,
-    structs: Rc<RefCell<StructFieldIndex>>,
-    /// The source structs a layout reaches, joined to `structs` when one
-    /// is first asked.
+    fields: Rc<RefCell<LayoutFields>>,
+    /// The source structs a layout reaches.
     catalog: Rc<StructCatalog>,
-    /// What each type was exported as: a layout is computed over a [`Ty`]
-    /// (R3561).
-    exports: Rc<ExportContext>,
 }
 
 impl LayoutOracle {
     /// `query`'s answer for the concrete `ty` under the `!kgen.target`
-    /// `target`, or the layout error naming why not. `None` for a type a
-    /// layout is not computed over.
+    /// `target`, or the layout error naming why not.
     ///
     /// A generic struct instance lays out from its declaration's fields at its
-    /// arguments ([`InstanceLayouts`]), as upstream's `get_sizeof` lays one
+    /// arguments ([`InstanceFields`]), as upstream's `get_sizeof` lays one
     /// out, whether or not the elaboration has met it. A layout under any
     /// target other than the compilation's is not supported yet: the
     /// elaborator lays out for its own.
@@ -598,14 +587,11 @@ impl LayoutOracle {
         query: LayoutQuery,
         ty: TypeHandle,
         target: &PayloadTarget,
-    ) -> Result<Option<i64>, MonoError> {
-        let Ok(ty) = export_type(ctx, &self.exports, ty) else {
-            return Ok(None);
-        };
+    ) -> Result<i64, MonoError> {
         let construct = |detail: String| MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,
-            construct: format!("{} of `{ty}`: {detail}", query.function()),
+            construct: format!("{} of `{}`: {detail}", query.function(), source(ctx, ty)),
         };
         if target.target() != self.target.kgen_target() {
             return Err(construct(
@@ -613,128 +599,88 @@ impl LayoutOracle {
                     .to_string(),
             ));
         }
-        let mut instances = InstanceLayouts {
-            ctx,
+        let instances = InstanceFields {
             oracle: self,
-            error: None,
+            error: RefCell::default(),
         };
-        let ty = &mojito_types::types::rewrite_ty(&ty, &mut instances)
-            .map_err(|error| construct(error.to_string()))?;
-        if let Some(error) = instances.error {
+        let layout = LayoutCx {
+            target: &self.target,
+            structs: &instances,
+        }
+        .layout_of(ctx, ty);
+        if let Some(error) = instances.error.into_inner() {
             return Err(error);
         }
-        self.catalog
-            .fill_layout(ctx, &self.exports, &self.structs, ty);
-        let structs = self.structs.borrow();
-        let layout = mojito_native_core::layout::LayoutCx {
-            target: &self.target,
-            structs: &structs,
-        };
         layout
-            .layout_of(ty)
             .map(|layout| match query {
-                LayoutQuery::Size => Some(layout.size as i64),
-                LayoutQuery::Align => Some(layout.align as i64),
+                LayoutQuery::Size => layout.size as i64,
+                LayoutQuery::Align => layout.align as i64,
             })
             .map_err(|error| construct(error.to_string()))
     }
 }
 
-/// The rewrite recording in `structs` the fields of each declared struct
-/// a type reaches, as upstream's `get_sizeof` lays a struct out from its
-/// declaration: a generic instance's are the declaration's field types at
-/// its arguments, recorded under the instance's spelling, which names it
-/// in the rewritten type, and a non-generic struct's under its name. Each
-/// field is rewritten the same way. A struct the index already names (an
-/// instance the elaboration declared) stays as it is.
-struct InstanceLayouts<'a> {
-    ctx: &'a Context,
+/// The field types the layout queries of one elaboration have read.
+#[derive(Default)]
+struct LayoutFields {
+    /// Each output struct's, as it is declared.
+    declared: StructFieldIndex,
+    /// Each source struct application's, when a query first reaches it.
+    instances: HMap<TypeHandle, Vec<TypeHandle>>,
+}
+
+/// The fields of each declared struct a type reaches, as upstream's
+/// `get_sizeof` lays a struct out from its declaration: an output struct's as
+/// it was declared, and any other application's the source declaration's field
+/// types at its arguments.
+struct InstanceFields<'a> {
     oracle: &'a LayoutOracle,
-    /// The first instance whose fields do not substitute.
-    error: Option<MonoError>,
+    /// The error of the first instance whose fields do not substitute.
+    error: RefCell<Option<MonoError>>,
 }
 
-impl InstanceLayouts<'_> {
-    /// The fields of `instance`, each substituted and rewritten.
-    fn instance_fields(&mut self, instance: &StructInstance) -> Result<Vec<Ty>, MonoError> {
-        instance
-            .fields(self.ctx)?
-            .into_iter()
-            .map(|(_, field)| {
-                let field = export_type(self.ctx, &self.oracle.exports, field)
-                    .map_err(|error| unread(self.ctx, &error))?;
-                mojito_types::types::rewrite_ty(&field, self).map_err(|error| MonoError {
-                    kind: MonoErrorKind::Unsupported,
-                    function: None,
-                    construct: error.to_string(),
-                })
-            })
-            .collect()
-    }
-}
-
-impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        if self.error.is_some() || ty.is_simd() || ty.kind().pointer_layout().is_some() {
-            return None;
-        }
-        let (name, _) = ty.kind().as_non_simd_struct()?;
+impl DeclaredFields for InstanceFields<'_> {
+    fn declared_fields(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> Result<Option<Cow<'_, [TypeHandle]>>, LayoutError> {
         let LayoutOracle {
-            structs, catalog, ..
+            fields, catalog, ..
         } = self.oracle;
-        if structs.borrow().get(name).is_some() {
-            return None;
+        let known = {
+            let known = fields.borrow();
+            known
+                .declared
+                .declared_fields(ctx, ty)?
+                .map(Cow::into_owned)
+                .or_else(|| known.instances.get(&ty).cloned())
+        };
+        if known.is_some() {
+            return Ok(known.map(Cow::Owned));
         }
         let bindings = Bindings {
             structs: Rc::clone(catalog),
             ..Bindings::default()
         };
-        let instance = import_type(self.ctx, ty)
-            .map_err(|error| unread(self.ctx, &error))
-            .and_then(|ty| declared_struct_instance(self.ctx, ty, &bindings));
-        let instance = match instance {
-            Ok(instance) => instance?,
-            Err(error) => {
-                self.error = Some(error);
-                return None;
-            }
-        };
-        let generic = catalog.takes_arguments(self.ctx, &instance.template);
-        let key = if generic {
-            ty.to_string()
-        } else {
-            name.to_string()
-        };
-        let named = generic.then(|| {
-            Ty::from(mojito_types::types::TyKind::Struct(
-                SymbolRef::new(key.clone()),
-                Vec::new(),
-            ))
+        let types = declared_struct_instance(ctx, ty, &bindings).and_then(|instance| {
+            instance
+                .map(|instance| instance.fields(ctx))
+                .transpose()
+                .map(|fields| Some(fields?.into_iter().map(|(_, ty)| ty).collect::<Vec<_>>()))
         });
-        if structs.borrow().get(&key).is_some() {
-            return named;
-        }
-        // A field reaching the struct again through a pointer finds its
-        // name recorded.
-        structs.borrow_mut().insert(key.clone(), Vec::new());
-        match self.instance_fields(&instance) {
-            Ok(fields) => {
-                structs.borrow_mut().insert(key, fields);
-                named
+        match types {
+            Ok(Some(types)) => {
+                fields.borrow_mut().instances.insert(ty, types.clone());
+                Ok(Some(Cow::Owned(types)))
             }
+            Ok(None) => Ok(None),
             Err(error) => {
-                structs.borrow_mut().remove(&key);
-                self.error = Some(error);
-                None
+                let refused = LayoutError::Unsupported(error.construct.clone());
+                self.error.borrow_mut().get_or_insert(error);
+                Err(refused)
             }
         }
-    }
-
-    fn expr(
-        &mut self,
-        expr: &mojito_types::param_expr::ParamExpr,
-    ) -> Result<mojito_types::param_expr::ParamExpr, ParamError> {
-        Ok(expr.clone())
     }
 }
 

@@ -35,8 +35,8 @@ use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ConstraintOperand, GenericConstraint, OriginKind, ParamDecl, TyArg, TyKind,
-    peel_refs,
+    AddressSpaceSlot, ConstraintOperand, GenericConstraint, OriginKind, ParamDecl, Ty, TyArg,
+    TyKind, peel_refs,
 };
 use std::path::Path;
 

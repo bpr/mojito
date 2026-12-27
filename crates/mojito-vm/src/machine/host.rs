@@ -140,7 +140,7 @@ impl Loader<'_> {
             _ => None,
         });
         if let Some(row) = rt_abi::find_symbol(symbol) {
-            let target = self.layout.target;
+            let target = self.layout.layout.target;
             let sizes_match = row.params.len() == args.len()
                 && row
                     .params

@@ -19,9 +19,9 @@ use pliron_llvm::types::{PointerType, StructLayout, StructType};
 
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::export_type_declarations;
+use mojito_dialect::layout::{LayoutCx, StructFieldIndex, TyLayoutCx};
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::types::{ExportContext, export_type};
-use mojito_native::native::layout::{LayoutCx, StructFieldIndex};
 use mojito_native::native::target::NativeTarget;
 use mojito_types::types::Ty;
 
@@ -57,12 +57,11 @@ impl TypeConverter {
     ) -> pliron::result::Result<Self> {
         let params = ExportContext::default();
         let declarations = export_type_declarations(ctx, &params, module)?;
-        let structs = mojito_ir::struct_field_index(&declarations);
         Ok(Self {
             declarations,
             info: TypeDeclInfo::of(ctx, module)?,
             params,
-            structs,
+            structs: StructFieldIndex::of(ctx, module)?,
             target: target.clone(),
             lowered: RefCell::default(),
             lowered_types: RefCell::default(),
@@ -85,12 +84,18 @@ impl TypeConverter {
         &self.params
     }
 
+    /// The target the module's values are laid out for.
+    pub const fn target(&self) -> &NativeTarget {
+        &self.target
+    }
+
     /// The layout context of the module's struct types on its target.
-    pub const fn layout(&self) -> LayoutCx<'_> {
+    pub const fn layout<'a>(&'a self, ctx: &'a Context) -> TyLayoutCx<'a> {
         LayoutCx {
             target: &self.target,
             structs: &self.structs,
         }
+        .over_ty(ctx)
     }
 
     /// The [`Ty`] the dialect type `ty` stands for.
@@ -110,7 +115,7 @@ impl TypeConverter {
             return Ok(lowered.clone());
         }
         let lowered = self
-            .lower_ty(function, &self.ty(ctx, ty)?)
+            .lower_ty(ctx, function, &self.ty(ctx, ty)?)
             .map_err(|error| super::carried(Location::Unknown, error))?;
         self.lowered.borrow_mut().insert(ty, lowered.clone());
         Ok(lowered)
@@ -118,11 +123,11 @@ impl TypeConverter {
 
     /// How the native ABI represents a value of the [`Ty`] `ty` in the
     /// function `function` ([`lower_ty`]).
-    pub fn lower_ty(&self, function: &str, ty: &Ty) -> Result<LowerTy, PlironError> {
+    pub fn lower_ty(&self, ctx: &Context, function: &str, ty: &Ty) -> Result<LowerTy, PlironError> {
         if let Some(lowered) = self.lowered_types.borrow().get(ty) {
             return Ok(lowered.clone());
         }
-        let lowered = lower_ty(function, ty, &self.layout(), &self.declarations, None)?;
+        let lowered = lower_ty(function, ty, self.layout(ctx), &self.declarations, None)?;
         self.lowered_types
             .borrow_mut()
             .insert(ty.clone(), lowered.clone());

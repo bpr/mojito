@@ -17,21 +17,20 @@ use pliron::irbuild::rewriter::Rewriter;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::apfloat::{Float, Half};
 use pliron::utils::apint::{APInt, bw};
 use pliron::value::Value;
 use pliron_llvm::ops::ConstantOp;
 
 use mojito_ast::ast::Dtype;
+use mojito_dialect::display::source;
 use mojito_dialect::kgen::constant::{ConstantAttr, IsRunInComptimeInterpreterOp, ParamConstantOp};
 use mojito_dialect::kgen::param::PayloadNode;
-use mojito_dialect::kgen::param::value::export_value;
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
+use mojito_dialect::materialize::{Image, materialize};
 use mojito_dialect::mojito::constant::PayloadConstForm;
 use mojito_dialect::pop::memory::GlobalConstantOp;
-use mojito_native_core::materialize::{Image, materialize};
-use mojito_types::ct::CtValue;
-use mojito_types::types::Ty;
 
 use super::llvm_lowering_utils::insert;
 use super::type_converter::TypeConverter;
@@ -40,7 +39,7 @@ use crate::lower::{LowerTy, ScalarTy};
 /// What a constant op holds.
 pub enum ConstantData {
     /// A closed value.
-    Value(CtValue),
+    Value(PayloadValue),
     /// `#interp.uninitmem`: storage no value is written into.
     Uninit,
 }
@@ -51,13 +50,9 @@ impl ConstantData {
     /// which elaboration leaves in no concrete program.
     /// The compiled program never runs in the compile-time interpreter, so
     /// `kgen.is_run_in_comptime_interpreter` holds false.
-    pub fn of(
-        ctx: &Context,
-        converter: &TypeConverter,
-        op: Ptr<Operation>,
-    ) -> Result<Self, String> {
+    pub fn of(ctx: &Context, op: Ptr<Operation>) -> Result<Self, String> {
         if Operation::is_op::<IsRunInComptimeInterpreterOp>(op, ctx) {
-            return Ok(Self::Value(CtValue::Bool(false)));
+            return Ok(Self::Value(PayloadValue::Bool(false)));
         }
         let constant = Operation::get_op::<ParamConstantOp>(op, ctx)
             .and_then(|constant| constant.constant(ctx))
@@ -82,12 +77,11 @@ impl ConstantData {
         let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
             return Err(PARAMETER_CONSTANT.to_string());
         };
-        match export_value(ctx, converter.params(), value) {
-            Ok(CtValue::FuncSymbol(symbol)) if !symbol.is_bare() => {
+        match value {
+            PayloadValue::FuncSymbol { arguments, .. } if !arguments.is_empty() => {
                 Err(UNELABORATED_INSTANCE.to_string())
             }
-            Ok(value) => Ok(Self::Value(value)),
-            Err(error) => Err(format!("whose value does not export ({error})")),
+            value => Ok(Self::Value(value.clone())),
         }
     }
 }
@@ -122,9 +116,19 @@ pub fn is_constant(ctx: &Context, op: Ptr<Operation>) -> bool {
 }
 
 /// The image of `value` at `ty` ([`materialize`]), or why it has none.
-pub fn materialized(converter: &TypeConverter, value: &CtValue, ty: &Ty) -> Result<Image, String> {
-    materialize(converter.layout(), value, ty)
-        .map_err(|error| format!("whose value `{value}` at `{ty}` has no image ({error})"))
+pub fn materialized(
+    ctx: &Context,
+    converter: &TypeConverter,
+    value: &PayloadValue,
+    ty: TypeHandle,
+) -> Result<Image, String> {
+    materialize(ctx, converter.layout(ctx).layout, value, ty).map_err(|error| {
+        format!(
+            "whose value `{}` at `{}` has no image ({error})",
+            spelled_value(ctx, value),
+            source(ctx, ty)
+        )
+    })
 }
 
 /// The `llvm.constant` of `scalar` whose bytes are `bytes`.

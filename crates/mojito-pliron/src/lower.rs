@@ -38,8 +38,8 @@ use mojito_common::token::SourceSpan;
 use mojito_types::types::Ty;
 
 use mojito_dialect::call_bindings::ParameterBinding;
+use mojito_dialect::layout::{Layout, LayoutError, TyLayoutCx};
 use mojito_dialect::value::Const;
-use mojito_native::native::layout::{Layout, LayoutCx, LayoutError};
 use mojito_native::native::mangle;
 
 use super::{PlironError, PlironErrorKind, RetKind};

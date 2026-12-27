@@ -15,4 +15,5 @@ pub mod elaborate;
 pub mod mangle;
 pub mod mono;
 
-pub use mojito_native_core::{layout, rt_abi, target};
+pub use mojito_dialect::layout;
+pub use mojito_native_core::{rt_abi, target};

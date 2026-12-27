@@ -31,9 +31,10 @@ use load::{
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
+use mojito_dialect::layout::{LayoutCx, StructFieldIndex};
+use mojito_dialect::materialize::{Image, Target};
+use mojito_dialect::pliron::context::Context;
 use mojito_dialect::value::Reg;
-use mojito_native_core::layout::LayoutCx;
-use mojito_native_core::materialize::{Image, Target};
 use mojito_native_core::rt_abi;
 use mojito_native_core::target::NativeTarget;
 use mojito_types::ct::CtValue;
@@ -144,14 +145,14 @@ impl VmBackend {
 
 impl VmBackend {
     /// Run the loaded program `loaded`, whose structs' fields `structs`
-    /// index: module initialization, the function `toplevel`, then `main`,
+    /// index: module initialization, the first of its entries, then `main`,
     /// each when present.
     fn run_loaded(
         &mut self,
+        ctx: &Context,
         loaded: &LoadedProgram,
-        structs: &mojito_native_core::layout::StructFieldIndex,
-        toplevel: Option<usize>,
-        main: Option<usize>,
+        structs: &StructFieldIndex,
+        (toplevel, main): (Option<usize>, Option<usize>),
     ) -> Result<(), RuntimeError> {
         let target = self.native_target()?;
         // Each function's code is an allocation, whose address a function
@@ -164,7 +165,8 @@ impl VmBackend {
             let cx = LayoutCx {
                 target: &target,
                 structs,
-            };
+            }
+            .over_ty(ctx);
             self.bindings = self.freeze_bindings(cx, loaded);
         }
         if let Some(index) = main {

@@ -14,7 +14,6 @@ mojito-common = { path = "../mojito-common" }
 # `mojito-dialect` ops and builds `pliron-llvm` ones
 # (docs/notes/dialect-lowering.md, decision 1).
 mojito-dialect = { path = "../mojito-dialect" }
-mojito-ir = { path = "../mojito-ir" }
 mojito-native = { path = "../mojito-native" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }

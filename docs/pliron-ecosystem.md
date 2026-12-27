@@ -115,8 +115,8 @@ CSE and hoisting need to know whether an op reads, writes, allocates, or
 frees, which `SideEffects` does not say.
 
 - **Mojito has:** `MemoryEffectsInterface` in
-  `crates/mojito-dialect/src/effects.rs` (86 lines), over the `Effects` of
-  `crates/mojito-ir/src/effects.rs` (84 lines).
+  `crates/mojito-dialect/src/effects.rs`, over the `Effects` of the same
+  file.
 - **First step:** propose it with CSE as its user, not alone. The maintainer
   prefers a concrete need to a general design.
 

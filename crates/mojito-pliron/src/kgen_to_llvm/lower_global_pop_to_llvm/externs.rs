@@ -153,7 +153,7 @@ impl Site<'_, '_> {
             LowerTy::Aggregate { .. } => {
                 let offset = self
                     .converter
-                    .layout()
+                    .layout(ctx)
                     .struct_layout(&fields)
                     .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?
                     .offsets[position];

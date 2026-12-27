@@ -1,6 +1,6 @@
 //! Constants and function values on the VM, decoded when a function loads: a
 //! `kgen.param_constant` the lane encoder does not cover, through the shared materializer
-//! (`mojito_native_core::materialize`); the `!kgen.string` reads;
+//! (`mojito_dialect::materialize`); the `!kgen.string` reads;
 //! `pop.global_constant`; and `mojito.closure_make`.
 //!
 //! A string literal's text is interned once into a read-only constant
@@ -10,8 +10,8 @@
 //! function's code, and `env` a record of one address per captured storage.
 
 use super::load::{LoadedFunction, Loader, Op, Slot, register};
+use mojito_dialect::materialize::{Image, Relocation, Target};
 use mojito_dialect::value::{Const, Reg};
-use mojito_native_core::materialize::{Image, Relocation, Target, materialize};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::mlir::PopOp;
 use mojito_types::symbol_ref::SymbolRef;
@@ -35,7 +35,9 @@ impl Loader<'_> {
             Const::Function(name) => CtValue::FuncSymbol(FuncSymbolRef::bare(name.to_string())),
             _ => return Err(format!(" into {}", self.described(dest))),
         };
-        let image = materialize(self.layout, &value, ty)
+        let image = self
+            .layout
+            .materialize(&value, ty)
             .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         self.defined_functions(&image)?;
         Ok(image)
@@ -57,7 +59,9 @@ impl Loader<'_> {
             .and_then(|ty| ty.kind().address_parts())
             .map(|(element, _)| element)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = materialize(self.layout, value, element)
+        let image = self
+            .layout
+            .materialize(value, element)
             .map_err(|error| format!(" of `{element}` ({error})"))?;
         self.defined_functions(&image)?;
         let align = self

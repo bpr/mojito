@@ -174,12 +174,12 @@ impl KgenToLlvm<'_> {
         while let TyKind::Ref(reference) = contract.kind() {
             contract = reference.referent.clone();
         }
-        let layout = self.converter.layout();
+        let layout = self.converter.layout(ctx);
         let abi = contract_abi(
             ctx,
             &site.caller,
             &contract,
-            &layout,
+            layout,
             (
                 self.converter.declarations(),
                 self.converter.type_decl_info(),
