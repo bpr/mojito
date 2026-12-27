@@ -61,8 +61,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_types::types::is_symbolic;
-
 use crate::attr_type_replacer::replace_regions;
 use crate::attr_type_walker::constant_keys;
 use crate::call_contract::CalleeResults;
@@ -79,6 +77,7 @@ use crate::kgen::constant::{
 };
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::kgen::module::Callee;
+use crate::kgen::utils::is_parametric;
 use crate::mojito::memory::PointerConvertOp;
 use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
 use crate::transforms::callees::Callees;
@@ -86,7 +85,6 @@ use crate::transforms::initializers::construct_initializers;
 use crate::transforms::lifecycle_calls::{destroy_witness, fold_destroy_witness};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::witness_folds::{fold_witnesses, record_selecting_bounds, settle_contracts};
-use crate::types::{ExportContext, export_type};
 
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {
@@ -158,7 +156,6 @@ fn bind(
     instantiation: &Instantiation<'_>,
     types: &TrivialTypes,
 ) -> Result<Option<u32>> {
-    let params = ExportContext::default();
     record_selecting_bounds(ctx, op, types)?;
     if replace_regions(ctx, op, instantiation)?.is_some() {
         return Ok(None);
@@ -176,41 +173,36 @@ fn bind(
     if !construct_initializers(ctx, op, types, &mut next)? {
         return Ok(None);
     }
-    fold_destroy_witnesses(ctx, op, &params, &mut next)?;
+    fold_destroy_witnesses(ctx, op, &mut next)?;
     for block in region_blocks(ctx, op) {
-        fold_parameter_constants(ctx, block, &params)?;
+        fold_parameter_constants(ctx, block);
     }
-    fold_witnesses(ctx, op, &params, types)?;
-    settle_contracts(ctx, op, &params, types)?;
+    fold_witnesses(ctx, op, types)?;
+    settle_contracts(ctx, op, types)?;
     Ok(Some(next))
 }
 
 /// Fold the parameter constants the substitution closed in `block` and its
 /// ops' regions, each `comptime if` whose one condition closed purged first.
-fn fold_parameter_constants(
-    ctx: &mut Context,
-    block: Ptr<BasicBlock>,
-    params: &ExportContext,
-) -> Result<()> {
+fn fold_parameter_constants(ctx: &mut Context, block: Ptr<BasicBlock>) {
     let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
     for op in ops {
         if let Some(comptime_if) = Operation::get_op::<ComptimeIfOp>(op, ctx) {
             purge_closed_arm(ctx, comptime_if);
         }
         for region in region_blocks(ctx, op) {
-            fold_parameter_constants(ctx, region, params)?;
+            fold_parameter_constants(ctx, region);
         }
         if op.deref(ctx).num_regions() == 0 {
-            fold_constants(ctx, op, params)?;
+            fold_constants(ctx, op);
         }
     }
-    Ok(())
 }
 
 /// Fold each closed constant of `op`: a `kgen.param_constant`'s value into
 /// the constant its result reads it as, and a closed intrinsic name,
 /// side-effect flag, ordering, scope, or fast-math flag into its value.
-fn fold_constants(ctx: &Context, op: Ptr<Operation>, params: &ExportContext) -> Result<()> {
+fn fold_constants(ctx: &Context, op: Ptr<Operation>) {
     let is_constant = Operation::is_op::<ParamConstantOp>(op, ctx);
     for (value_key, form_key) in constant_keys() {
         // An index, an inline count, and a message stay as the
@@ -224,7 +216,7 @@ fn fold_constants(ctx: &Context, op: Ptr<Operation>, params: &ExportContext) -> 
         };
         let folded = if is_constant {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
-            constant.read_at(ctx, ty, &export_type(ctx, params, ty)?)
+            constant.read_at(ctx, ty)
         } else {
             constant.closed_expression(ctx)
         };
@@ -232,7 +224,6 @@ fn fold_constants(ctx: &Context, op: Ptr<Operation>, params: &ExportContext) -> 
             replace_constant(ctx, op, value_key, form_key, folded);
         }
     }
-    Ok(())
 }
 
 /// Close the one condition of `comptime_if` the substitution decided, and
@@ -275,12 +266,7 @@ fn purge_closed_arm(ctx: &mut Context, comptime_if: ComptimeIfOp) {
 /// closed type the instance `op` holds, in source order, named from `next` on,
 /// the call standing for the unnamed destroy of its element
 /// ([`fold_destroy_witness`]).
-fn fold_destroy_witnesses(
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-    params: &ExportContext,
-    next: &mut u32,
-) -> Result<()> {
+fn fold_destroy_witnesses(ctx: &mut Context, op: Ptr<Operation>, next: &mut u32) -> Result<()> {
     let mut calls = Vec::new();
     for call in ordered_ops(ctx, op)
         .into_iter()
@@ -289,7 +275,7 @@ fn fold_destroy_witnesses(
         let Some(witness) = call.callee(ctx) else {
             continue;
         };
-        if !is_symbolic(&export_type(ctx, params, witness.type_value)?) {
+        if !is_parametric(ctx, witness.type_value) {
             calls.push(call);
         }
     }

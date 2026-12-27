@@ -83,8 +83,7 @@ attributes of its types. `mojito-ir` holds the three functions that ask
 `mojito-native-core` for a layout, among them whether an owned argument stays in
 memory, until the dialects compute it themselves (R3561). A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
-what an op's attributes hold comes from `attr_type_walker::held_parts`, or as the
-values it stands for from `attribute_parts`,
+what an op's attributes hold comes from `attr_type_walker::held_parts`,
 upstream's `AttrTypeWalker`, a replacement through them and the values' types
 from `attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
 (`Replacement`: a call's binding, or the move of a closure storage's binders),
@@ -1898,9 +1897,8 @@ pack's, and a call through one (`fs[i]()`) is spelled as the invocation of that
 subscript (`Checker::infer_pack_element_call`). The static list (the
 `pop.global_constant` of the list's `#pop.variadic_to_array` that
 `ParameterList.get_span` reads, `pop.global_constant`) lays the functions out
-as function values on both backends, and `SymbolTable::closed_function_uses`
-counts each as a use of its function, as upstream's `#kgen.symbol.constant`
-elements are.
+as function values on both backends, and `SymbolTable` counts each as a use of
+its function, as upstream's `#kgen.symbol.constant` elements are.
 
 **One check.** `prepare` normalizes declarations without selecting an arm,
 unrolling a loop, stubbing a template, or minting a clone (pack qualification,
@@ -3098,8 +3096,8 @@ parameter is a value): `P` is the parameter's type at the call, else the
 checked expression's type, else the operand place's value (`place_value_ty`,
 the referent of a place holding a reference, whose stored handle the call
 loads). A receiver's or bound callee's value is never a reference, so its
-reference is the operand's own (`addressed_receiver`; `receiver_value_ty` peels
-it: `receiver_ty`, `member_receiver_ty`, `call_defaults`' `Site::of`). A pass
+reference is the operand's own (`addressed_receiver`: `receiver_ty`,
+`member_receiver_ty`, `call_defaults`' `Site::of`). A pass
 takes an operand's owner and escape from its `mojito.ref_make`
 (`call_defaults`' `element_owners`); The loan check (`loans.rs`), the drop
 facts' by-value loads and reference-result owners (`register_loans.rs`),

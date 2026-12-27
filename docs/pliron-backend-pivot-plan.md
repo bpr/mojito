@@ -1267,7 +1267,7 @@ package's checked syntax.
 | W6.16 | R3553 (landed 2026-12-26) | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. Landed over type handles: `mojito/slot/verify.rs` and `mojito/lifecycle/verify.rs`, which ask the one `TypeDeclInfo` a module's symbol uses build, and the verifiers in `mojito/lifecycle.rs`, `mojito/constant.rs`, `pop/call.rs`, `pop/scalar.rs`, `pop/array.rs`, and `hlcf/interfaces.rs`. `deinit_receiver` reads a callee out of its `CalleeSignature`. Contrary to the entry: `hlcf/ops.rs` and `pop/memory.rs` no longer exported, `converts` (`kgen/parameter_evaluator.rs`) asked `export_pair` only whether one generator type converts to another, which is `kgen::param::generator::generator_converts`, and `lit.fn`'s verifier took a rule only the export held. | No verifier in the crate exports, but for the four askers named below. | W6.11 |
 | W6.16a | R3703 (landed 2026-12-26) | A fold reads its operands' types as `Ty`. Landed as `fold::rules::Operand` over a type handle, with `kgen::param::domain::{held_vector, is_host_scalar, is_bool_or_i1}`, `type_facts::held_alike`, and `kgen::aggregate::is_pointer_struct`. Contrary to the entry: `FoldAdaptor::ty` is gone rather than retyped, since a fold reads `Value::get_type` as upstream's reads its op's `getType()`; and `fold::rules::calls_directly` compares a callee's own signature with the function value's type, where it read the callee's exported declaration. | No `fold` or `canonicalize` of an op exports a type. What was measured is below. | W6.9, W6.11 |
 | W6.17 | R3554 (landed 2026-12-27) | `check-lifetimes` exports each value's type to follow it. Landed over type handles: `loan_lattice`, `register_loan_lattice`, `value_set`, and `destructor_rules::may_alias_owned_storage`, which ask a struct of `TypeDeclInfo`. A `value_set::Part` holds handles, so a destroyed part's place is built with no import. Beyond the entry: the loan check's own table of callees (`CalleeRefParams`) is gone, since `KgenModule::declaration` answers it, and with it the reference masks a package kept for it alone. `move_lattice` names no type, so its copy of the ownership rule over a `Ty` is gone too. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. What was measured is below. | W6.10, W6.11 |
-| W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type` or `TrivialTypes::export`. | W6.13, W6.14, W6.16a |
+| W6.18 | R3555 (landed 2026-12-27) | The other passes export the types they rewrite. Landed over type handles in every pass of `transforms/`, `attr_type_walker`, and `scalar_truth::truth_lowering`. `witness_folds` matches a requirement with its member over two `!kgen.generator`s, `symbol_table` searches a declaration and a constant by the handles they hold, and `verify-parameters` keeps its scope as each parameter's type handle. Beyond the entry: `ensure-no-parameters` reads a struct and a function out of their own ops, where it exported both declarations. `AttrPart`, the walker's second reading of an attribute, is gone. | Nothing under `transforms/` calls `export_type`, `export_const`, `export_constant`, or `TrivialTypes::export`, which is deleted. What was measured is below. | W6.13, W6.14, W6.16a |
 | W6.19 | R3556 | A symbol is mangled from a `Ty` and a `CtValue`. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. | W6.8 |
 | W6.20 | R3557 | The elaborator matches and infers parameters over `Ty`. | The four files name no `TyKind`. | W6.12, W6.19 |
 | W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.8c, W6.20 |
@@ -1825,6 +1825,24 @@ package's checked syntax.
     same.
   - `hello_world` takes 242 ms and `writable_trait_library` 1.78 s in a release
     build, warm, as before.
+- What R3555 (W6.18) found, on 2026-12-27:
+  - `verify-parameters` found an operator that is not canonical only because the
+    export refused it. `kgen::param::canonical_operator` is that rule over the
+    node's own operands, and exports the operator only to word the refusal
+    (R3565). No case pinned it: `operator_not_canonical` does.
+  - A `kgen.func` declares a method's receiver as the abstract `Self`, which the
+    export left out of the declaration's parameters. `ensure-no-parameters` reads
+    the declaration itself, so it passes over that argument.
+  - `verify-parameters` and `ensure-no-parameters` run in debug builds alone, so a
+    sweep of a release build does not see a program they refuse. The sweep below
+    ran them in an optimized build with debug assertions on, which takes minutes
+    where a debug build would take about an hour.
+  - The elaborated module (`mojito emit-dialect`), or the refusal, is
+    byte-identical for all 3,808 fixtures outside `parse_error`, with and without
+    each pass's verifier. So is what `run` prints for the 2,254 that run, with
+    `ensure-no-parameters` on.
+  - `mojito emit-dialect` of `hello_world` takes 153 ms, from 155 ms, and of
+    `writable_trait_library` 0.93 s, from 0.94 s, in a release build, warm.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

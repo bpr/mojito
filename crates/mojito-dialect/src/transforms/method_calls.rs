@@ -45,8 +45,6 @@ use pliron::value::Value;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_symbol::symbol::is_trait_dispatch_symbol;
-use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::call_bindings::passes_receiver;
 use crate::call_contract::{calls_bound_callee, method_witness};
@@ -56,6 +54,7 @@ use crate::kgen::call::{
 };
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::lit::types::RefType;
 use crate::mojito::OptionalName;
 use crate::mojito::call::{
     CallAttr, CallMethodOp, CallParamAttr, OptionalBound, PayloadResultAdapter, captures, name_of,
@@ -66,7 +65,7 @@ use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, operands, ops_after, replace_results, results};
 use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
-use crate::types::{ExportContext, export_type, import_type};
+use crate::types::dyn_cast;
 
 /// Where the postlude of a call's result adapter goes
 /// ([`postlude_placement`]).
@@ -150,12 +149,11 @@ pub fn method_as_call(
 ///
 /// # Errors
 ///
-/// A type that does not export or import, and a result adapter whose
-/// postlude goes anywhere but after an op, which no program reaches.
+/// A result adapter whose postlude goes anywhere but after an op, which no
+/// program reaches.
 pub fn call_resolved_method(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
-    params: &ExportContext,
     (call, signature): (CallMethodOp, TypeHandle),
     declaration: &FunctionDeclaration,
 ) -> Result<Option<CallOp>> {
@@ -168,24 +166,23 @@ pub fn call_resolved_method(
     let op = call.get_operation();
     if !gap.recv_writes && declaration.receiver_convention == Some(ArgConvention::Ref) {
         let receiver = op.deref(ctx).get_operand(0);
-        lend_immutably(ctx, params, receiver)?;
+        lend_immutably(ctx, receiver);
     }
     made.get_operation().insert_before(ctx, op);
     replace_results(ctx, op, &results(ctx, made.get_operation()));
     Operation::erase(op, ctx);
     let adapted = gap.result_adapter != PayloadResultAdapter::Absent;
     let value = made.value_result(ctx);
-    let Some(value) = value.filter(|_| adapted && declaration.returns_reference) else {
+    if value.is_none() || !adapted || !declaration.returns_reference {
         return Ok(Some(made));
-    };
-    let referent = export_type(ctx, params, value.get_type(ctx))?;
+    }
     let after = match postlude_placement(ctx, made) {
         Placement::After(after) => after,
         placement => {
             return input_err_noloc!("a result adapter's postlude placed {placement:?}");
         }
     };
-    let (made, _) = read_reference_result(ctx, rewriter, made, &referent, after)?;
+    let (made, _) = read_reference_result(ctx, rewriter, made, after)?;
     Ok(Some(made))
 }
 
@@ -328,23 +325,13 @@ pub fn result_types(ctx: &Context, op: Ptr<Operation>) -> Vec<TypeHandle> {
 /// passes it so, its origin and address space kept: upstream's call of
 /// such a method passes a `!lit.ref` that is not `mut`. Any other value
 /// stays.
-///
-/// # Errors
-///
-/// A type that does not export or import.
-pub fn lend_immutably(ctx: &mut Context, params: &ExportContext, receiver: Value) -> Result<()> {
-    let ty = export_type(ctx, params, receiver.get_type(ctx))?;
-    let TyKind::Ref(reference) = ty.kind() else {
-        return Ok(());
-    };
-    if reference.mutability != Mutability::Mutable {
-        return Ok(());
+pub fn lend_immutably(ctx: &Context, receiver: Value) {
+    let lent = dyn_cast::<RefType>(ctx, receiver.get_type(ctx))
+        .filter(|reference| reference.is_mutable(ctx))
+        .map(|reference| reference.immutable(ctx));
+    if let Some(lent) = lent {
+        receiver.set_type(ctx, lent);
     }
-    let mut reference = reference.clone();
-    reference.mutability = Mutability::Immutable;
-    let lent = import_type(ctx, &Ty::new(TyKind::Ref(reference)))?;
-    receiver.set_type(ctx, lent);
-    Ok(())
 }
 
 /// The copy a dispatched `copy()` of `receiver` is, in place of the call `op`.
@@ -421,10 +408,10 @@ pub fn postlude_placement(ctx: &Context, call: CallOp) -> Placement {
 /// and copy the element out right after `after` ([`postlude_placement`]).
 ///
 /// This is the result adapter of a `__next__` whose member returns a
-/// reference to `referent`.
+/// reference to a value of the type the call gives.
 ///
 /// The call made in place of `call` keeps its raise flag, and its value is
-/// an untracked immutable reference to `referent`, named after a fresh
+/// an untracked immutable reference to that type, named after a fresh
 /// register; the `pop.load` reading it is named after the next one; the
 /// `mojito.value_copy` of the read, whose member the instance names, takes
 /// the old value's name and readers. Every value has the old value's span.
@@ -432,12 +419,11 @@ pub fn postlude_placement(ctx: &Context, call: CallOp) -> Placement {
 ///
 /// # Errors
 ///
-/// When the reference's type does not import.
+/// A call without its callee, its gap, or its value.
 pub fn read_reference_result(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     call: CallOp,
-    referent: &Ty,
     after: Ptr<Operation>,
 ) -> Result<(CallOp, ValueCopyOp)> {
     let site = call.get_operation();
@@ -447,8 +433,8 @@ pub fn read_reference_result(
         return pliron::input_err_noloc!("a result adapter's call carries its callee and value");
     };
     let flag = call.raise_flag(ctx);
-    let reference = immutable_reference(ctx, import_type(ctx, referent)?);
     let value_ty = value.get_type(ctx);
+    let reference = immutable_reference(ctx, value_ty);
     let operands: Vec<Value> = site.deref(ctx).operands().collect();
     let types = flag
         .map(|flag| flag.get_type(ctx))

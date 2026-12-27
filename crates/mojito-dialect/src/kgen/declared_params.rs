@@ -15,19 +15,23 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::binds_pack_elementwise;
+use mojito_types::types::{Ty, binds_pack_elementwise};
 
 use super::param::boolean::read_binder;
-use super::param::domain::is_function;
+use super::param::domain::{closed_type, is_function, value_type};
 use super::param::list::{known_types, type_list};
 use super::param::value::{PayloadValue, constant, is_symbolic};
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
-use super::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
+use super::parameter_evaluator::{
+    ParameterEvaluator, parameter_references, spread_list, type_pack_type,
+};
 use super::parameter_replacer::is_pack_value;
-use super::pog::{DeclExtra, OptionalNumber, PogDefault, PogMetadata, VariadicKind};
-use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
+use super::pog::{
+    DeclExtra, OptionalBinder, OptionalNumber, PogDefault, PogMetadata, VariadicKind,
+};
+use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::lit::origin::{OriginKey, OriginPayload};
-use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType};
+use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
@@ -71,6 +75,16 @@ impl<'g> DeclaredParams<'g> {
 
     pub fn params(&self) -> &[DeclaredParam<'g>] {
         &self.0
+    }
+
+    /// Whether the list declares one type pack and nothing else, as `Tuple`
+    /// and `Variant` do.
+    pub fn is_sole_type_pack(&self, ctx: &Context) -> bool {
+        match self.params() {
+            [list] => list.is_type_pack(),
+            [list, visible] => list.is_type_pack() && visible.is_visible_type_pack(ctx),
+            _ => false,
+        }
     }
 
     /// Each parameter beside its argument among `arguments`, position by
@@ -372,6 +386,46 @@ impl DeclaredParam<'_> {
         ParamId::new(owner, slot as usize)
     }
 
+    /// The type of the parameter's own value, which each read of it has.
+    ///
+    /// A type parameter's is `!kgen.type`, a type pack's its list's, an
+    /// origin's the `Origin` over it, and any other's the type it is declared
+    /// with ([`value_type`]).
+    pub fn value_type(&self, ctx: &Context) -> TypeHandle {
+        match self.decl {
+            DeclExtra::Value { .. } => value_type(ctx, self.input),
+            DeclExtra::Type { trait_param, .. } if self.is_variadic() => {
+                let bounds = dyn_cast::<TraitType>(ctx, self.input);
+                let trait_param = match trait_param {
+                    OptionalBinder::Some(binder) => Some(binder),
+                    OptionalBinder::Absent => None,
+                };
+                let bounds = bounds.as_ref().map_or(&[][..], |bounds| &bounds.0);
+                type_pack_type(ctx, bounds, trait_param)
+            }
+            DeclExtra::Type { .. } => TypeType::get(ctx).into(),
+            DeclExtra::Origin { lit: true, .. } => self.input,
+            DeclExtra::Origin { origin, .. } => {
+                dyn_cast::<OriginType>(ctx, self.input).map_or(self.input, |ty| {
+                    let mutability = match &ty.0 {
+                        OriginMutSlot::Known(mutable) => constant(
+                            ctx,
+                            closed_type(ctx, &Ty::bool()),
+                            PayloadValue::Bool(*mutable),
+                        ),
+                        OriginMutSlot::Expr(read) => *read,
+                    };
+                    let own = PayloadTyArg::Origin {
+                        origin: Uniqued::new(ctx, OriginPayload::Binder(*origin)),
+                        kind: PayloadOriginKind::Origin,
+                    };
+                    let name = LangItem::Origin.linked().to_string();
+                    StructType::get(ctx, name, vec![PayloadTyArg::Val(mutability), own]).into()
+                })
+            }
+        }
+    }
+
     /// Whether the parameter is one of `ids`.
     pub fn is_among(&self, ids: &[ParamId]) -> bool {
         let (owner, slot) = self.id();
@@ -574,7 +628,7 @@ pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
     match key.get(ctx).node.as_constant() {
         None | Some(PayloadValue::Type(_)) => false,
         Some(PayloadValue::RemovedArg) => true,
-        Some(value) => is_symbolic(ctx, value),
+        Some(value) => is_symbolic(ctx, value, false),
     }
 }
 

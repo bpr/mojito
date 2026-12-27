@@ -41,8 +41,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic};
+use mojito_types::types::Ty;
 
 use crate::call_bindings::addressed_operand;
 use crate::consumes::is_destroy_requirement;
@@ -56,6 +55,7 @@ use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{NoneType, PointerType};
+use crate::kgen::utils::is_parametric;
 use crate::lit::types::{OriginMutSlot, RefType};
 use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
@@ -65,7 +65,7 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -120,7 +120,7 @@ pub fn lower_drop(
 ) -> Result<CallOp> {
     let site = op.get_operation();
     let value = op.get_operand(ctx);
-    let none = import_type(ctx, &Ty::none())?;
+    let none = NoneType::get(ctx).into();
     let call = CallOp::new(ctx, destructor, plain_gap(), vec![value], vec![none]);
     rewriter.define_fresh(ctx, site, call.get_operation(), value);
     SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
@@ -150,7 +150,7 @@ pub fn lower_destroy_death(
     let site = op.get_operation();
     let value = rewriter.define_spanned(ctx, site, receiver, span);
     receiver.insert_before(ctx, site);
-    let none = import_type(ctx, &Ty::none())?;
+    let none = NoneType::get(ctx).into();
     let call = CallOp::new(ctx, destructor, plain_gap(), vec![value], vec![none]);
     rewriter.define_fresh(ctx, site, call.get_operation(), value);
     SourceSitesAttr::pass_call_site(ctx, site, call.get_operation());
@@ -204,15 +204,11 @@ pub fn fold_destroy_witness(
 /// sweep, over the constants its own run minted, counts it as read.
 /// Outside that window nothing reads it, and the constant left once the
 /// destroy is lowered is dead (R3142).
-///
-/// # Errors
-///
-/// When the witness's type does not export.
-pub fn is_destroy_index(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Result<bool> {
+pub fn is_destroy_index(ctx: &Context, op: Ptr<Operation>) -> bool {
     let Some(constant) =
         Operation::get_op::<ParamConstantOp>(op, ctx).and_then(|constant| constant.constant(ctx))
     else {
-        return Ok(false);
+        return false;
     };
     let Some(witness) = op
         .deref(ctx)
@@ -220,10 +216,10 @@ pub fn is_destroy_index(ctx: &Context, params: &ExportContext, op: Ptr<Operation
         .and_then(|next| destroy_witness(ctx, next))
         .and_then(|call| call.callee(ctx))
     else {
-        return Ok(false);
+        return false;
     };
-    Ok(matches!(constant.closed(ctx), Some(PayloadValue::Int(0)))
-        && !is_symbolic(&export_type(ctx, params, witness.type_value)?))
+    matches!(constant.closed(ctx), Some(PayloadValue::Int(0)))
+        && !is_parametric(ctx, witness.type_value)
 }
 
 /// The destroy `call` lowered as `destroy` says, in its place.
@@ -437,7 +433,7 @@ pub fn lower_copy(
     Ok(call)
 }
 
-/// Spill the value of type `ty` the copy constructor's `call` takes in a
+/// Spill the value the copy constructor's `call` takes in a
 /// register to fresh storage, and pass an untracked immutable reference to
 /// it instead.
 ///
@@ -446,20 +442,11 @@ pub fn lower_copy(
 /// the store, and the reference, before the call, and the lifetime's end
 /// after it. The reference is named before the storage, each with the
 /// value's span.
-///
-/// # Errors
-///
-/// When the reference's or the storage's type does not import.
-pub fn spill_copied_value(
-    ctx: &mut Context,
-    rewriter: &mut PatternRewriter<'_>,
-    call: CallOp,
-    ty: &Ty,
-) -> Result<()> {
-    spill_first_argument(ctx, rewriter, call, ty, Mutability::Immutable)
+pub fn spill_copied_value(ctx: &mut Context, rewriter: &mut PatternRewriter<'_>, call: CallOp) {
+    spill_first_argument(ctx, rewriter, call, false);
 }
 
-/// Spill the `deinit` receiver of type `ty` the method's `call` takes in a
+/// Spill the `deinit` receiver the method's `call` takes in a
 /// register to fresh storage, and pass an untracked mutable reference to it.
 ///
 /// The receiver is the owned value a call through the method's value
@@ -467,17 +454,8 @@ pub fn spill_copied_value(
 /// names. The specializer's `address_deinit_receiver` does this for a memory-only
 /// value. The ops are [`spill_copied_value`]'s but the lifetime's end: the
 /// call ends the storage.
-///
-/// # Errors
-///
-/// When the reference's or the storage's type does not import.
-pub fn spill_deinit_receiver(
-    ctx: &mut Context,
-    rewriter: &mut PatternRewriter<'_>,
-    call: CallOp,
-    ty: &Ty,
-) -> Result<()> {
-    spill_first_argument(ctx, rewriter, call, ty, Mutability::Mutable)
+pub fn spill_deinit_receiver(ctx: &mut Context, rewriter: &mut PatternRewriter<'_>, call: CallOp) {
+    spill_first_argument(ctx, rewriter, call, true);
 }
 
 /// Erase the copy or move `op`, its result read as its operand: a site
@@ -532,35 +510,23 @@ pub(crate) fn immutable_reference(ctx: &Context, referent: TypeHandle) -> TypeHa
     RefType::untracked(ctx, referent, OriginMutSlot::Known(false))
 }
 
-/// Spill the first argument of `call`, of type `ty`, to fresh storage and
-/// pass an untracked reference of `mutability` to it: an immutable one, a
-/// copy's source, whose storage ends after the call; a mutable one, a
-/// `deinit` receiver, whose storage the call ends.
+/// Spill the first argument of `call` to fresh storage and pass an untracked
+/// reference to it: a mutable one, to a `deinit` receiver, when the call
+/// `consumed` the storage and so ends it, else an immutable one, to a copy's
+/// source, whose storage ends after the call.
 fn spill_first_argument(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     call: CallOp,
-    ty: &Ty,
-    mutability: Mutability,
-) -> Result<()> {
+    consumed: bool,
+) {
     let site = call.get_operation();
     let Some(&value) = call.arguments(ctx).first() else {
-        return Ok(());
+        return;
     };
-    let consumed = mutability == Mutability::Mutable;
-    let reference = import_type(
-        ctx,
-        &Ty::from(TyKind::Ref(RefTy {
-            referent: ty.clone(),
-            origin: Origin::Untracked { mutable: consumed },
-            mutability,
-            address_space: AddressSpaceSlot::GENERIC,
-        })),
-    )?;
-    let pointer = import_type(
-        ctx,
-        &Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC),
-    )?;
+    let ty = value.get_type(ctx);
+    let reference = RefType::untracked(ctx, ty, OriginMutSlot::Known(consumed));
+    let pointer = PointerType::generic(ctx, ty);
     let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
     let address = allocation.deref(ctx).get_result(0);
     let convert = PointerConvertOp::new(ctx, address, reference).get_operation();
@@ -585,5 +551,4 @@ fn spill_first_argument(
         rewriter.locate_at(ctx, site, end);
         end.insert_after(ctx, site);
     }
-    Ok(())
 }

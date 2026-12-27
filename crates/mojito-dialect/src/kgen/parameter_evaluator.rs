@@ -25,6 +25,7 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use mojito_types::param_expr::{ParamError, ParamOp};
+use mojito_types::types::trait_set;
 
 use super::param::boolean::{cond, truth};
 use super::param::conversion::{bool_at, constant_as};
@@ -314,25 +315,36 @@ pub fn spread_list(ctx: &Context, pack: TypeHandle) -> Option<ParamKey> {
         return None;
     };
     let name = binder.name.strip_prefix('*')?.to_string();
-    let reference = |ty, binder| {
-        let node = PayloadNode::DeclRef(binder);
-        Uniqued::new(ctx, ParamPayload { ty, node })
-    };
-    let traits = if bounds.is_empty() {
-        vec![ANY_TYPE.to_string()]
-    } else {
-        bounds.clone()
-    };
-    let element = TraitType::get(ctx, traits).into();
-    let element = trait_param.as_ref().map_or(element, |bound| {
-        let bound = reference(MetaType::get(ctx, element).into(), bound.clone());
-        ParamType::get(ctx, ParamTypeBody::Expr(bound)).into()
-    });
     let list = PayloadBinder {
         name,
         ..binder.clone()
     };
-    Some(reference(ParamListType::get(ctx, element).into(), list))
+    let ty = type_pack_type(ctx, bounds, trait_param.as_ref());
+    let node = PayloadNode::DeclRef(list);
+    Some(Uniqued::new(ctx, ParamPayload { ty, node }))
+}
+
+/// The type of the list a type pack binds, as `MetaTy::type_pack_of` types
+/// it: a list of the types that meet `bounds`, or the trait `trait_param`
+/// is.
+pub fn type_pack_type(
+    ctx: &Context,
+    bounds: &[String],
+    trait_param: Option<&PayloadBinder>,
+) -> TypeHandle {
+    let traits = if bounds.is_empty() {
+        vec![ANY_TYPE.to_string()]
+    } else {
+        trait_set(bounds.iter().cloned())
+    };
+    let element = TraitType::get(ctx, traits).into();
+    let element = trait_param.map_or(element, |bound| {
+        let ty = MetaType::get(ctx, element).into();
+        let node = PayloadNode::DeclRef(bound.clone());
+        let bound = Uniqued::new(ctx, ParamPayload { ty, node });
+        ParamType::get(ctx, ParamTypeBody::Expr(bound)).into()
+    });
+    ParamListType::get(ctx, element).into()
 }
 
 /// The trait bounding a pack that declares no bound.

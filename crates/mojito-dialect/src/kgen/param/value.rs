@@ -27,7 +27,7 @@ use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal
 
 use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, generator, import_key};
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
-use crate::kgen::utils::{is_parametric, is_parametric_argument};
+use crate::kgen::utils::{is_parametric_argument, parametric_in};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{
     IndexType, InferType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
@@ -790,7 +790,7 @@ pub(crate) fn constant_of(
     ctx: &Context,
     value: PayloadValue,
 ) -> std::result::Result<ParamKey, ParamError> {
-    if is_symbolic(ctx, &value) {
+    if is_symbolic(ctx, &value, false) {
         return Err(ParamError::NotConstant(spelled_value(ctx, &value)));
     }
     let ty = type_of(ctx, &value).map_err(|error| ParamError::Unsupported(error.to_string()))?;
@@ -798,14 +798,15 @@ pub(crate) fn constant_of(
 }
 
 /// Whether `value` names a parameter, as
-/// [`ct_value_is_symbolic`] asks it.
-pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
-    let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value));
+/// [`ct_value_is_symbolic`] asks it; of an elaborated value when `keyed`
+/// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
+pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
+    let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value, keyed));
     match value {
         PayloadValue::Pointer { memory, .. } => match memory {
             PayloadMemory::Dangling => false,
             PayloadMemory::Slots(cells) => cells.iter().any(|cell| match cell {
-                PayloadCell::Written(value) => is_symbolic(ctx, value),
+                PayloadCell::Written(value) => is_symbolic(ctx, value, keyed),
                 PayloadCell::Empty => false,
             }),
         },
@@ -815,24 +816,24 @@ pub(crate) fn is_symbolic(ctx: &Context, value: &PayloadValue) -> bool {
         | PayloadValue::Set {
             elements: values, ..
         } => any(values),
-        PayloadValue::Dict { entries, .. } => entries
+        PayloadValue::Dict { entries, .. } => entries.iter().any(|entry| {
+            is_symbolic(ctx, &entry.key, keyed) || is_symbolic(ctx, &entry.value, keyed)
+        }),
+        PayloadValue::Struct { fields, .. } => fields
             .iter()
-            .any(|entry| is_symbolic(ctx, &entry.key) || is_symbolic(ctx, &entry.value)),
-        PayloadValue::Struct { fields, .. } => {
-            fields.iter().any(|field| is_symbolic(ctx, &field.value))
-        }
-        PayloadValue::Type(ty) => is_parametric(ctx, *ty),
+            .any(|field| is_symbolic(ctx, &field.value, keyed)),
+        PayloadValue::Type(ty) => parametric_in(ctx, *ty, keyed),
         PayloadValue::PopArray { element, elements } => {
-            is_parametric(ctx, *element) || any(elements)
+            parametric_in(ctx, *element, keyed) || any(elements)
         }
         PayloadValue::Variant {
             alternatives,
             payload,
             ..
-        } => alternatives.iter().any(|ty| is_parametric(ctx, *ty)) || any(payload),
+        } => alternatives.iter().any(|ty| parametric_in(ctx, *ty, keyed)) || any(payload),
         PayloadValue::FuncSymbol { arguments, .. } => arguments
             .iter()
-            .any(|argument| is_parametric_argument(ctx, argument)),
+            .any(|argument| is_parametric_argument(ctx, argument, keyed)),
         _ => false,
     }
 }
@@ -847,7 +848,7 @@ pub(super) fn typed_constant(
 ) -> std::result::Result<ParamKey, ParamError> {
     let byte = || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8);
     let holds = domain::storage(ctx, ty).is_some() || isa::<DTypeType>(ctx, ty) || byte();
-    if holds && !is_symbolic(ctx, &value) {
+    if holds && !is_symbolic(ctx, &value, false) {
         return Ok(constant(ctx, ty, value));
     }
     constant_of(ctx, value)

@@ -719,12 +719,15 @@ pub fn integer_constant(value: &PayloadValue) -> Option<i128> {
 /// Whether `ty` mentions a type LLVM has none for: one whose values are
 /// attributes only, which upstream's LLVM type converter does not convert.
 pub fn is_untranslatable(ctx: &Context, ty: TypeHandle) -> bool {
-    mentions(ctx, ty, &|held| {
-        isa::<DeferredType>(ctx, held)
-            || isa::<TargetType>(ctx, held)
-            || isa::<IntLiteralType>(ctx, held)
-            || isa::<FloatLiteralType>(ctx, held)
-    })
+    mentions(ctx, ty, &|held| has_no_llvm_type(ctx, held))
+}
+
+/// Whether LLVM has no type for `ty` itself ([`is_untranslatable`]).
+pub fn has_no_llvm_type(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<DeferredType>(ctx, ty)
+        || isa::<TargetType>(ctx, ty)
+        || isa::<IntLiteralType>(ctx, ty)
+        || isa::<FloatLiteralType>(ctx, ty)
 }
 
 /// The `!lit.ref` a `Pointer` holds, or a `!lit.ref` whose origin and
@@ -775,6 +778,23 @@ pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
             .iter()
             .any(|element| carries_references(ctx, *element))
     })
+}
+
+/// Whether two address spaces are one.
+pub fn same_space(
+    ctx: &Context,
+    found: &PayloadAddressSpace,
+    expected: &PayloadAddressSpace,
+) -> bool {
+    match (found, expected) {
+        (PayloadAddressSpace::Known(found), PayloadAddressSpace::Known(expected)) => {
+            found == expected
+        }
+        (PayloadAddressSpace::Expr(found), PayloadAddressSpace::Expr(expected)) => {
+            same(ctx, *found, *expected)
+        }
+        _ => false,
+    }
 }
 
 /// [`named_origins`], into `out`.
@@ -1054,19 +1074,6 @@ fn storage_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
 /// ([`storage_type`]).
 fn same_storage(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
     same_type(ctx, storage_type(ctx, left), storage_type(ctx, right))
-}
-
-/// Whether two address spaces are one.
-fn same_space(ctx: &Context, found: &PayloadAddressSpace, expected: &PayloadAddressSpace) -> bool {
-    match (found, expected) {
-        (PayloadAddressSpace::Known(found), PayloadAddressSpace::Known(expected)) => {
-            found == expected
-        }
-        (PayloadAddressSpace::Expr(found), PayloadAddressSpace::Expr(expected)) => {
-            same(ctx, *found, *expected)
-        }
-        _ => false,
-    }
 }
 
 /// Whether a reference whose origin is of the type `found` may stand where one

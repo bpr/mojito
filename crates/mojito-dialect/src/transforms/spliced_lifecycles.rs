@@ -92,7 +92,7 @@ pub fn name_spliced_lifecycles(
     lower_drops(ctx, &mut rewriter, function, types)?;
     lower_destroys(ctx, &mut rewriter, function, types)?;
     lower_copies_and_moves(ctx, &mut rewriter, function, types, Naming::ByType)?;
-    pass_result_slots(ctx, &mut rewriter, function)?;
+    pass_result_slots(ctx, &mut rewriter, function);
     forward_trivial_lifecycles(ctx, function, types)?;
     *next = rewriter.next_register();
     Ok(())
@@ -116,7 +116,7 @@ pub(crate) fn forward_trivial_copies_and_moves(
     types: &TrivialTypes,
 ) -> Result<bool> {
     let called = lower_copies_and_moves(ctx, rewriter, function, types, Naming::Carried)?;
-    let passed = pass_result_slots(ctx, rewriter, function)?;
+    let passed = pass_result_slots(ctx, rewriter, function);
     let forwarded = forward_trivial_lifecycles(ctx, function, types)?;
     Ok(called || passed || forwarded)
 }
@@ -128,15 +128,15 @@ pub(crate) fn pass_result_slots(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-) -> Result<bool> {
+) -> bool {
     let before = nested_ops(ctx, function).len();
     for call in sites::<CallOp>(ctx, function) {
         let Some(signature) = call.callee(ctx).map(|callee| callee.signature) else {
             continue;
         };
-        pass_result_slot(ctx, rewriter, call, signature)?;
+        pass_result_slot(ctx, rewriter, call, signature);
     }
-    Ok(nested_ops(ctx, function).len() != before)
+    nested_ops(ctx, function).len() != before
 }
 
 /// Name the `__moveinit__` each `kgen.variant_create` of a known alternative

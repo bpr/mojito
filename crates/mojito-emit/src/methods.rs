@@ -60,8 +60,7 @@ use mojito_dialect::call_contract::method_witness;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param::domain::{closed_type, declared_struct};
 use mojito_dialect::kgen::types::NoneType;
-use mojito_dialect::lit::origin::TypedOrigin;
-use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
+use mojito_dialect::lit::types::RefType;
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
     CallParamAttr, OptionalConvention, PayloadParamArg, PayloadResultAdapter, import_spread,
@@ -1742,28 +1741,14 @@ pub fn instantiated_args(node: &CheckedExpr) -> Vec<TyArg> {
 /// lends it immutably and it is mutable.
 pub fn lent(ctx: &Context, handle: TypeHandle, lend_immutably: bool) -> TypeHandle {
     match dyn_cast::<RefType>(ctx, handle) {
-        Some(reference) if lend_immutably && lends_mutably(ctx, handle) => {
-            let origin = TypedOrigin {
-                origin: reference.origin.origin,
-                ty: OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
-            };
-            RefType::get(
-                ctx,
-                reference.referent,
-                origin,
-                reference.address_space.clone(),
-            )
-            .into()
-        }
+        Some(reference) if lend_immutably && reference.is_mutable(ctx) => reference.immutable(ctx),
         _ => handle,
     }
 }
 
 /// Whether `ty` is a reference its holder may write through.
 pub fn lends_mutably(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| {
-        reference.origin.mutability(ctx) == Some(OriginMutSlot::Known(true))
-    })
+    dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| reference.is_mutable(ctx))
 }
 
 /// The compile-time parameters method call `node` is spelled at: none for a

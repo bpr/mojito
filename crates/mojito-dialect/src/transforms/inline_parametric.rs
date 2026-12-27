@@ -278,7 +278,6 @@ pub fn inline_parametric(
 struct Walk<'a> {
     module: ModuleOp,
     graph: ProgramGraph,
-    params: ExportContext,
     callees: Callees,
     /// The count of each rewritten function's registers, by row: every
     /// register its splices made, even one they dropped.
@@ -306,7 +305,6 @@ impl<'a> Walk<'a> {
         Ok(Self {
             module,
             graph,
-            params,
             callees,
             registers: HashMap::new(),
             fresh: HashMap::new(),
@@ -381,7 +379,7 @@ impl<'a> Walk<'a> {
         let before: HashSet<Ptr<Operation>> = before.into_iter().collect();
         let mut destroy_indexes = HashSet::new();
         for op in nested_ops(ctx, function) {
-            if !before.contains(&op) && is_destroy_index(ctx, self.graph.types.params(), op)? {
+            if !before.contains(&op) && is_destroy_index(ctx, op) {
                 destroy_indexes.insert(op);
             }
         }
@@ -871,7 +869,6 @@ impl<'a> Walk<'a> {
             call_resolved_method(
                 ctx,
                 &mut rewriter,
-                &self.params,
                 (call, callee.signature),
                 &callee.declaration,
             )?;

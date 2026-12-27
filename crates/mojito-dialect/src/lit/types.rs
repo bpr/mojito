@@ -121,6 +121,21 @@ impl RefType {
         };
         Self::get(ctx, referent, origin, address_space).into()
     }
+
+    /// Whether the reference is known to be mutable.
+    pub fn is_mutable(&self, ctx: &Context) -> bool {
+        self.origin.mutability(ctx) == Some(OriginMutSlot::Known(true))
+    }
+
+    /// The reference with its permission immutable, its origin and address
+    /// space kept.
+    pub fn immutable(&self, ctx: &Context) -> TypeHandle {
+        let origin = TypedOrigin {
+            origin: self.origin.origin,
+            ty: OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
+        };
+        Self::get(ctx, self.referent, origin, self.address_space.clone()).into()
+    }
 }
 
 /// `!lit.ref.pack<elements, origin : !lit.origin<m>>`: one reference to

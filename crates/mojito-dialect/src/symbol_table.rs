@@ -26,10 +26,10 @@ use serde::Serialize;
 use serde::ser;
 
 use mojito_checked::declaration::StructDeclaration;
-use mojito_types::ct::CtValue;
 use mojito_types::param_expr::ParamError;
 use mojito_types::symbol_ref::SYMBOL_REF;
 
+use crate::attr_type_walker::HeldPart;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -40,7 +40,6 @@ use crate::lit::structs::StructDeclOp;
 use crate::lit::type_decl_info::instance_symbol;
 use crate::lit::types::StructType;
 use crate::types::{PayloadTyArg, dyn_cast};
-use crate::value::Const;
 
 /// A program's symbols, by name, and the uses a walk finds of them: MLIR's
 /// `SymbolTable` over a program's ops.
@@ -79,14 +78,19 @@ impl<'t> SymbolTable<'t> {
         walker.uses
     }
 
-    /// The symbols the constant `k` names, the functions a closed value
-    /// holds included.
-    pub fn constant_uses(&self, k: &Const) -> Vec<&'t str> {
-        let mut uses = self.uses(k);
-        if let Const::Value(value) = k {
-            uses.extend(self.closed_function_uses(value));
-        }
-        uses
+    /// The symbols the part `part` of an op's attributes names: the one a
+    /// symbol or a witness's requirement is, and those its types,
+    /// parameters, and values refer to.
+    pub fn part_uses(&self, ctx: &Context, part: &HeldPart) -> Result<Vec<&'t str>, ParamError> {
+        let uses = RefCell::new(Vec::new());
+        part.walk(&mut Replacing::new(ctx, &self.references(&uses)))?;
+        let mut uses = uses.into_inner();
+        uses.extend(match part {
+            HeldPart::Symbol(symbol) => self.lookup(symbol),
+            HeldPart::Witness(witness) => self.lookup(&witness.witness_name),
+            _ => None,
+        });
+        Ok(uses)
     }
 
     /// The symbols the struct `declaration`, whose op is `op`, names: in its
@@ -124,8 +128,7 @@ impl<'t> SymbolTable<'t> {
         argument: &PayloadTyArg,
     ) -> Result<Vec<&'t str>, ParamError> {
         let uses = RefCell::new(Vec::new());
-        let references = References(|symbol: &str| uses.borrow_mut().extend(self.lookup(symbol)));
-        Replacing::new(ctx, &references).ty_arg(argument)?;
+        Replacing::new(ctx, &self.references(&uses)).ty_arg(argument)?;
         Ok(uses.into_inner())
     }
 
@@ -137,13 +140,9 @@ impl<'t> SymbolTable<'t> {
         self.names.get(name).copied()
     }
 
-    /// The functions the closed value `value` holds, each a symbol constant
-    /// it spells as its name.
-    pub fn closed_function_uses(&self, value: &CtValue) -> impl Iterator<Item = &'t str> {
-        value
-            .func_symbols()
-            .into_iter()
-            .filter_map(|function| self.lookup(&function.symbol))
+    /// The visitor that adds to `uses` each symbol of the table it meets.
+    fn references<'v>(&'v self, uses: &'v RefCell<Vec<&'t str>>) -> References<impl Fn(&str) + 'v> {
+        References(|symbol: &str| uses.borrow_mut().extend(self.lookup(symbol)))
     }
 
     /// The declarations the closed `SIMD` types and the string literals of

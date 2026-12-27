@@ -16,12 +16,11 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_checked::declarations::Declarations;
-use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
 use crate::kgen::module::{KgenModule, linked_package};
 use crate::lit::type_decl_info::TypeDeclInfo;
-use crate::types::{ExportContext, export_type};
+use crate::types::ExportContext;
 
 /// The analysis of a `builtin.module`, whose struct declarations it reads.
 ///
@@ -69,11 +68,6 @@ impl TrivialTypes {
     /// What exporting the module's types and constants interns into.
     pub const fn params(&self) -> &ExportContext {
         &self.params
-    }
-
-    /// The [`Ty`] `ty` stands for.
-    pub fn export(&self, ctx: &Context, ty: TypeHandle) -> Result<Ty> {
-        export_type(ctx, &self.params, ty)
     }
 
     /// The lifecycle member `member` of the struct `ty` names

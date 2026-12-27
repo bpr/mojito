@@ -6,17 +6,22 @@
 //! types and constants.
 
 use pliron::context::Context;
+use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
 use mojito_types::types::is_operand_verification_message;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::kgen::constant::{Constant, ConstantAttr, decided_condition};
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::generator::is_closed;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefPackType, RefType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{dyn_cast, isa};
-use crate::value::{Const, Reg};
+use crate::value::Reg;
 use crate::variadic_list::is_variadic_list;
 
 /// The cost from which a plain `@always_inline` callee keeps its calls
@@ -111,10 +116,19 @@ pub const NOT_COST: usize = 2;
 /// built over by, one constant however many lists share it.
 pub const NULL_REFERENCE: &str = "null reference";
 
-/// The key a price counts the constant `k` by: each value once in a scope,
+/// The key a price counts `constant` by: each value once in a scope,
 /// however many operations materialize it.
-pub fn constant_key(k: &Const) -> String {
-    format!("{k:?}")
+///
+/// A closed one's is its value and the form it stands for, whatever its
+/// type, and an expression's the expression.
+pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
+    let form = constant.form.as_ref();
+    let spelled = form.map_or_else(String::new, |form| form.disp(ctx).to_string());
+    match (constant.closed(ctx), &constant.value) {
+        (Some(value), _) => format!("{spelled} {}", value.disp(ctx)),
+        (None, ConstantAttr::Param(value)) => format!("{spelled} {}", value.disp(ctx)),
+        (None, ConstantAttr::UninitMem(_)) => "uninitialized memory".to_string(),
+    }
 }
 
 /// What the struct creation a value of `ty` comes from costs.
@@ -180,12 +194,8 @@ pub fn owned_temporary_cost(
 /// it: a builtin method's application folds to its body, but one of an
 /// ordinary callable (`_integral_type_of(DType.int) == DType.int`) stays
 /// an application only CTFE evaluates.
-pub fn closed_condition(value: &Const) -> bool {
-    match value {
-        Const::Bool(holds) => *holds,
-        Const::Param(condition) => condition.is_closed() && condition.as_bool() != Some(false),
-        _ => false,
-    }
+pub fn closed_condition(ctx: &Context, value: &ParamAttr) -> bool {
+    is_closed(ctx, value.0) && decided_condition(ctx, value) != Some(false)
 }
 
 /// Whether the `kgen.param.assert` condition `value` still names a
@@ -195,14 +205,17 @@ pub fn closed_condition(value: &Const) -> bool {
 /// holds it as an operation, cleaned or not (`comptime assert k < 3` and
 /// `comptime assert k < 4` in a generic `M[k]` cost one more than the
 /// first alone).
-pub fn open_condition(value: &Const) -> bool {
-    matches!(value, Const::Param(condition) if !condition.is_closed())
+pub fn open_condition(ctx: &Context, value: &ParamAttr) -> bool {
+    !is_closed(ctx, value.0)
 }
 
 /// Whether an assertion carrying `message` stands for a `pop` operation's
 /// verifier, no operation at the pin ([`is_operand_verification_message`]).
-pub fn verifier_assert(message: Option<&Const>) -> bool {
-    matches!(message, Some(Const::Str(message)) if is_operand_verification_message(message))
+pub fn verifier_assert(ctx: &Context, message: Option<&Constant>) -> bool {
+    matches!(
+        message.and_then(|message| message.closed(ctx)),
+        Some(PayloadValue::Str(message)) if is_operand_verification_message(message)
+    )
 }
 
 /// What a body's exits cost.

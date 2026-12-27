@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Every pass over the dialects reads and rewrites types as the dialects' own type
+  handles (R3555), as upstream's passes do: the lowering of memory and lifetimes,
+  witness folding, inlining, and the checks of the parameters a body names. Each
+  exported a type or a constant to a Rust value first. No program's output
+  changes.
+
 - `check-lifetimes` follows a value by the dialects' own type handles (R3554),
   and asks the module's own declarations what a struct holds and how a callee
   takes an argument, as upstream's pass does. It exported each value's type to a

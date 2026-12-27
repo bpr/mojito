@@ -9,7 +9,7 @@
 //! ([`super::finish`]).
 //!
 //! Two records upstream has no counterpart of are held to the same: the
-//! declaration a function keeps ([`export_function_declaration`]), and the
+//! declaration a function keeps ([`FnDeclAttr`]), and the
 //! `lit.struct_decl` of each struct instance, which upstream's types spell
 //! inline. A type naming a trait, a type, or a parameter list is refused
 //! too, since each is a parameter's value alone.
@@ -21,26 +21,29 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::linked_list::ContainsLinkedList;
+use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
-use mojito_types::ct::CtValue;
-use mojito_types::types::{
-    GenericConstraint, ParamDecl, Ty, TyArg, TyKind, ct_value_is_elaborated_symbolic,
-    is_elaborated_symbolic, is_metatype, mentions,
-};
-
-use crate::attr_type_walker::{AttrPart, attribute_parts};
-use crate::export::export_function_declaration;
+use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::hlcf::interfaces::op_name;
+use crate::kgen::constant::{Constant, ConstantAttr, constant_bool};
 use crate::kgen::ops::{FuncOp, Signature};
-use crate::lit::structs::{StructDeclOp, export_struct};
+use crate::kgen::param::domain::spelled_type;
+use crate::kgen::param::spelled_param;
+use crate::kgen::param::value::{PayloadValue, is_symbolic, spelled_value};
+use crate::kgen::pog::{ConstraintPayload, DeclExtra};
+use crate::kgen::types::{FuncType, GeneratorType, ParamListType, TypeType};
+use crate::kgen::utils::{
+    self, is_elaborated_parametric, is_parametric_argument, mentions, signature_types,
+};
+use crate::lit::structs::StructDeclOp;
+use crate::lit::types::{MetaType, TraitType};
+use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, ConditionsAttr, FnDeclAttr, OptionalName};
 use crate::rewriter::{nested_ops, region_blocks};
-use crate::types::{ExportContext, export_type};
-use crate::value::Const;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The name the pass is registered under.
 pub const PASS_NAME: &str = "ensure-no-parameters";
@@ -75,19 +78,18 @@ impl Pass for EnsureNoParametersPass {
 ///
 /// # Errors
 ///
-/// The first one named, in the module's order, and a type, an attribute, or
-/// a declaration that does not export.
+/// The first one named, in the module's order, and an attribute of a kind no
+/// op of a body carries.
 pub fn ensure_no_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
-    let params = ExportContext::default();
     let mut closed = HashSet::new();
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-            let declaration = export_struct(ctx, &params, structure)?;
-            if let Err(finding) = struct_instance(&declaration) {
-                return input_err!(op.deref(ctx).loc(), "`{}`: {finding}", declaration.name);
+            if let Err(finding) = struct_instance(ctx, structure) {
+                let name = structure.symbol(ctx).unwrap_or_default();
+                return input_err!(op.deref(ctx).loc(), "`{name}`: {finding}");
             }
-        } else if Operation::is_op::<FuncOp>(op, ctx) {
-            function(ctx, &params, op, &mut closed)?;
+        } else if let Some(func) = Operation::get_op::<FuncOp>(op, ctx) {
+            function(ctx, func, &mut closed)?;
         }
     }
     Ok(())
@@ -97,18 +99,12 @@ pub fn ensure_no_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
 /// in words.
 type Held = std::result::Result<(), String>;
 
-/// Hold the function `func` to naming no parameter. `closed` holds each type
+/// Hold the function `declared` to naming no parameter. `closed` holds each type
 /// known to name none.
-fn function(
-    ctx: &Context,
-    params: &ExportContext,
-    func: Ptr<Operation>,
-    closed: &mut HashSet<TypeHandle>,
-) -> Result<()> {
+fn function(ctx: &Context, declared: FuncOp, closed: &mut HashSet<TypeHandle>) -> Result<()> {
+    let func = declared.get_operation();
     let signature = Signature::of(ctx, func)?;
-    if let Some(declaration) = export_function_declaration(ctx, params, func, &signature)?
-        && let Err(finding) = function_instance(&declaration)
-    {
+    if let Err(finding) = function_instance(ctx, declared) {
         return input_err!(func.deref(ctx).loc(), "`{}`: {finding}", signature.symbol);
     }
     for op in std::iter::once(func).chain(nested_ops(ctx, func)) {
@@ -121,8 +117,8 @@ fn function(
             )
         };
         if op != func {
-            for part in attribute_parts(ctx, params, op)? {
-                if let Err(finding) = attribute_part(&part) {
+            for part in held_parts(ctx, op)? {
+                if let Err(finding) = attribute_part(ctx, &part) {
                     return refuse(finding);
                 }
             }
@@ -144,7 +140,7 @@ fn function(
             if closed.contains(&ty) {
                 continue;
             }
-            if let Err(finding) = value_type(&export_type(ctx, params, ty)?) {
+            if let Err(finding) = value_type(ctx, ty) {
                 return refuse(finding);
             }
             closed.insert(ty);
@@ -153,114 +149,136 @@ fn function(
     Ok(())
 }
 
-/// Hold the declaration of an instance: it declares no parameter, asks
-/// nothing of one, is nested in no function whose parameters it could name,
-/// and its signature names none.
-fn function_instance(declaration: &FunctionDeclaration) -> Held {
-    declares_none(&declaration.param_decls)?;
-    if !declaration.availability.is_empty() {
-        return Err("its availability is undecided post-elaboration".to_string());
+/// Hold the declaration of the instance `func`: it declares no parameter,
+/// asks nothing of one, is nested in no function whose parameters it could
+/// name, and its signature names none. A method's receiver, its first
+/// argument, is declared as the abstract `Self`.
+fn function_instance(ctx: &Context, func: FuncOp) -> Held {
+    let Some(declared) = func.declared(ctx) else {
+        return Ok(());
+    };
+    if let Some(generator) = dyn_cast::<GeneratorType>(ctx, declared) {
+        declares_none(&generator)?;
+        if !generator.params.body_constraints.is_empty() {
+            return Err("its availability is undecided post-elaboration".to_string());
+        }
     }
-    if let Some(enclosing) = &declaration.enclosing {
+    let operation = func.get_operation().deref(ctx);
+    let extra = operation
+        .attributes
+        .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL);
+    if let Some(OptionalName::Some(enclosing)) = extra.map(|extra| &extra.enclosing) {
         return Err(format!(
             "it is nested in `{enclosing}`, whose parameters it may name"
         ));
     }
-    declaration
-        .param_types
+    let receiver = usize::from(extra.is_some_and(|extra| extra.method));
+    utils::function(ctx, declared)
         .iter()
-        .chain(&declaration.variadic)
-        .chain(&declaration.kw_variadic)
-        .chain([&declaration.ret_ty])
-        .chain(&declaration.error_ty)
-        .try_for_each(closed_type)
+        .flat_map(|func| signature_types(ctx, func).into_iter().skip(receiver))
+        .try_for_each(|ty| closed_type(ctx, ty))
 }
 
 /// Hold the declaration of a struct instance: it declares no parameter, its
 /// fields name none, each conformance is decided, and it keeps no witness
 /// table, which names the members of its template.
-fn struct_instance(declaration: &StructDeclaration) -> Held {
-    declares_none(&declaration.param_decls)?;
-    for (name, ty) in &declaration.fields {
-        closed_type(ty).map_err(|finding| format!("field `{name}`: {finding}"))?;
+fn struct_instance(ctx: &Context, structure: StructDeclOp) -> Held {
+    if let Some(generator) = structure.generator(ctx) {
+        declares_none(&generator)?;
     }
-    let undecided = declaration
-        .conformances
-        .iter()
-        .chain(&declaration.declared)
-        .find(|row| {
-            row.conditions
+    for (name, ty) in structure.fields(ctx) {
+        closed_type(ctx, ty).map_err(|finding| format!("field `{name}`: {finding}"))?;
+    }
+    let tables = structure.conformances(ctx);
+    let answers = tables.iter().filter_map(|table| {
+        let ConditionsAttr(conditions) = table.conditions(ctx)?;
+        Some((table.trait_name(ctx)?, conditions))
+    });
+    let undecided = answers
+        .chain(structure.declared_conformances(ctx))
+        .find(|(_, conditions)| {
+            conditions
                 .iter()
-                .any(|condition| !matches!(condition, GenericConstraint::Bool(_)))
+                .any(|condition| !matches!(condition.get(ctx), ConstraintPayload::Bool(_)))
         });
-    if let Some(row) = undecided {
+    if let Some((trait_name, _)) = undecided {
         return Err(format!(
-            "its conformance to `{}` is undecided post-elaboration",
-            row.trait_name
+            "its conformance to `{trait_name}` is undecided post-elaboration"
         ));
     }
-    match declaration.witness_tables.first() {
-        Some(table) => Err(format!(
-            "it keeps the witness table of `{}` post-elaboration",
-            table.trait_name
+    let kept = tables
+        .iter()
+        .find(|table| table.conditions(ctx).is_none() || !table.witnesses(ctx).is_empty());
+    match kept.and_then(|table| table.trait_name(ctx)) {
+        Some(trait_name) => Err(format!(
+            "it keeps the witness table of `{trait_name}` post-elaboration"
         )),
         None => Ok(()),
     }
 }
 
-/// No parameter is left in `decls`.
-fn declares_none(decls: &[ParamDecl]) -> Held {
-    decls.first().map_or(Ok(()), |decl| {
+/// No parameter is left in the input list of `generator`.
+fn declares_none(generator: &GeneratorType) -> Held {
+    generator.params.pogs.first().map_or(Ok(()), |pog| {
         Err(format!(
             "it declares the parameter `{}` post-elaboration",
-            decl.name()
+            pog.name
         ))
     })
 }
 
 /// Hold one part of an op's attributes.
-fn attribute_part(part: &AttrPart) -> Held {
+fn attribute_part(ctx: &Context, part: &HeldPart) -> Held {
     match part {
-        AttrPart::Symbol(_) => Ok(()),
-        AttrPart::Constant(constant) => closed_constant(constant),
-        AttrPart::Index(expr) | AttrPart::Expression(expr) => {
-            if expr.as_constant().is_some() {
-                Ok(())
-            } else {
-                Err(dangling(expr))
-            }
+        HeldPart::Symbol(_) => Ok(()),
+        HeldPart::Constant(constant) => closed_constant(ctx, constant),
+        HeldPart::Condition(value) if constant_bool(ctx, value).is_some() => Ok(()),
+        HeldPart::Index(value) | HeldPart::Expression(value) if value.value(ctx).is_some() => {
+            Ok(())
         }
-        AttrPart::Binder(binder) => Err(dangling(&binder.name)),
-        AttrPart::Type(ty) => closed_type(ty),
-        AttrPart::TypeArgs(arguments) => arguments.iter().try_for_each(|argument| match argument {
-            TyArg::Ty(ty) => closed_type(ty),
-            argument if argument.is_elaborated_symbolic() => Err(dangling(argument)),
+        HeldPart::Condition(value) | HeldPart::Index(value) | HeldPart::Expression(value) => {
+            Err(dangling(spelled_param(ctx, value.0)))
+        }
+        HeldPart::Binder(binder) => Err(dangling(&binder.name)),
+        HeldPart::Type(ty) => closed_type(ctx, *ty),
+        HeldPart::TypeArgs(arguments) => arguments.iter().try_for_each(|argument| match argument {
+            PayloadTyArg::Ty(ty) => closed_type(ctx, *ty),
+            PayloadTyArg::Val(value) if is_parametric_argument(ctx, argument, true) => {
+                Err(dangling(spelled_param(ctx, *value)))
+            }
             _ => Ok(()),
         }),
-        AttrPart::ParamArgs(arguments) if arguments.is_empty() => Ok(()),
-        AttrPart::ParamDecls(decls) if decls.is_empty() => Ok(()),
-        AttrPart::ParamArgs(_) | AttrPart::ParamDecls(_) => Err(PARAMETERIZED.to_string()),
-        AttrPart::Witness(witness) => Err(dangling(format_args!(
+        HeldPart::ParamArgs(arguments) if arguments.is_empty() => Ok(()),
+        HeldPart::ParamDecls(decls)
+            if dyn_cast::<GeneratorType>(ctx, *decls)
+                .is_some_and(|generator| generator.decls.is_empty()) =>
+        {
+            Ok(())
+        }
+        HeldPart::ParamArgs(_) | HeldPart::ParamDecls(_) => Err(PARAMETERIZED.to_string()),
+        HeldPart::Witness(witness) => Err(dangling(format_args!(
             "{} of {}",
-            witness.requirement, witness.ty
+            witness.witness_name,
+            spelled_type(ctx, witness.type_value)
         ))),
     }
 }
 
 /// Hold a constant: it is no parameter, and no generic function's instance
 /// the elaborator left unnamed.
-fn closed_constant(constant: &Const) -> Held {
-    let unnamed =
-        |value: &CtValue| matches!(value, CtValue::FuncSymbol(function) if !function.is_bare());
-    match constant {
-        Const::Param(expr) => Err(dangling(expr)),
-        Const::FunctionInstance { .. } => Err(PARAMETERIZED.to_string()),
-        Const::Value(CtValue::Tuple(items)) if items.iter().any(unnamed) => {
+fn closed_constant(ctx: &Context, constant: &Constant) -> Held {
+    let unnamed = |value: &PayloadValue| matches!(value, PayloadValue::FuncSymbol { arguments, .. } if !arguments.is_empty());
+    if matches!(constant.function(ctx), Some((_, true))) {
+        return Err(PARAMETERIZED.to_string());
+    }
+    match (constant.closed(ctx), &constant.value) {
+        (Some(PayloadValue::Tuple(items)), _) if items.iter().any(unnamed) => {
             Err(PARAMETERIZED.to_string())
         }
-        Const::Value(value) if ct_value_is_elaborated_symbolic(value) => {
-            Err(dangling(format_args!("{value:?}")))
+        (Some(value), _) if is_symbolic(ctx, value, true) => {
+            Err(dangling(spelled_value(ctx, value)))
         }
+        (None, ConstantAttr::Param(value)) => Err(dangling(spelled_param(ctx, value.0))),
         _ => Ok(()),
     }
 }
@@ -268,21 +286,33 @@ fn closed_constant(constant: &Const) -> Held {
 /// Hold the type of a value. A function that declares parameters is a value
 /// of none, though its type may be an argument of another
 /// (`OptionalReg[G]`).
-fn value_type(ty: &Ty) -> Held {
-    if matches!(ty.kind(), TyKind::GenericFunc(_)) && !ty.is_runtime_function() {
+fn value_type(ctx: &Context, ty: TypeHandle) -> Held {
+    let declares = dyn_cast::<GeneratorType>(ctx, ty)
+        .filter(|generator| isa::<FuncType>(ctx, generator.body))
+        .is_some_and(|generator| {
+            let origin = |decl: &DeclExtra| matches!(decl, DeclExtra::Origin { .. });
+            !generator.decls.iter().all(origin)
+        });
+    if declares {
         return Err(PARAMETERIZED.to_string());
     }
-    closed_type(ty)
+    closed_type(ctx, ty)
 }
 
 /// Hold a type wherever it is named.
-fn closed_type(ty: &Ty) -> Held {
-    if is_elaborated_symbolic(ty) {
-        return Err(dangling(ty));
+fn closed_type(ctx: &Context, ty: TypeHandle) -> Held {
+    if is_elaborated_parametric(ctx, ty) {
+        return Err(dangling(spelled_type(ctx, ty)));
     }
-    let parameter_alone = |ty: &Ty| is_metatype(ty) || matches!(ty.kind(), TyKind::ParamList(_));
-    if mentions(ty, &parameter_alone) {
-        return Err(format!("{ty} is a parameter's type alone"));
+    let parameter_alone = |ty: TypeHandle| {
+        isa::<MetaType>(ctx, ty)
+            || isa::<TraitType>(ctx, ty)
+            || isa::<TypeType>(ctx, ty)
+            || isa::<ParamListType>(ctx, ty)
+    };
+    if mentions(ctx, ty, &parameter_alone) {
+        let spelled = spelled_type(ctx, ty);
+        return Err(format!("{spelled} is a parameter's type alone"));
     }
     Ok(())
 }

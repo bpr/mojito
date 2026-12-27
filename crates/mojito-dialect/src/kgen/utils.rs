@@ -16,6 +16,7 @@ use pliron::r#type::TypeHandle;
 
 use super::declared_params::is_open;
 use super::param::boolean::as_bool;
+use super::param::generator::is_closed;
 use super::param::value::{PayloadValue, is_symbolic};
 use super::param::{ParamKey, PayloadNode};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -39,7 +40,41 @@ use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 /// or a reference's provenance and an unsolved `mut=` slot never do, since
 /// both erase, and a generator binds the parameters it declares.
 pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
-    let any = |held: &[TypeHandle]| held.iter().any(|ty| is_parametric(ctx, *ty));
+    parametric_in(ctx, ty, false)
+}
+
+/// [`is_parametric`] of an elaborated type.
+///
+/// A value argument that is a closed application keys its struct's instance
+/// unevaluated, as the pin's parameter attribute holds `#kgen.apply`, and
+/// so resolves nothing more.
+pub fn is_elaborated_parametric(ctx: &Context, ty: TypeHandle) -> bool {
+    parametric_in(ctx, ty, true)
+}
+
+/// Whether the argument `argument` is parametric: a type that is, any value
+/// but a constant naming no parameter, or an origin holding an open
+/// mutability cast, interior tag, or element index.
+///
+/// `keyed` asks it of an elaborated argument ([`is_elaborated_parametric`]).
+pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, keyed: bool) -> bool {
+    match argument {
+        PayloadTyArg::Ty(ty) => parametric_in(ctx, *ty, keyed),
+        PayloadTyArg::Val(key) => match &key.get(ctx).node {
+            PayloadNode::Constant(value) => is_symbolic(ctx, value, keyed),
+            PayloadNode::TypeShape(ty) => parametric_in(ctx, *ty, keyed),
+            _ => !(keyed && applies(ctx, *key) && is_closed(ctx, *key)),
+        },
+        PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
+            .iter()
+            .any(|read| as_bool(ctx, *read).get(ctx).node.as_constant().is_none()),
+    }
+}
+
+/// [`is_parametric`], or of an elaborated type when `keyed`
+/// ([`is_elaborated_parametric`]).
+pub(crate) fn parametric_in(ctx: &Context, ty: TypeHandle, keyed: bool) -> bool {
+    let any = |held: &[TypeHandle]| held.iter().any(|ty| parametric_in(ctx, *ty, keyed));
     if isa::<ParamType>(ctx, ty) || isa::<InferType>(ctx, ty) {
         return true;
     }
@@ -47,13 +82,12 @@ pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
         && let Some(reference) = pointer.reference(ctx)
     {
         return space_expr(&reference.address_space).is_some()
-            || is_parametric(ctx, pointer.element);
+            || parametric_in(ctx, pointer.element, keyed);
     }
     if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
-        return applied
-            .args
-            .iter()
-            .any(|argument| !is_open(ctx, argument) && is_parametric_argument(ctx, argument));
+        return applied.args.iter().any(|argument| {
+            !is_open(ctx, argument) && is_parametric_argument(ctx, argument, keyed)
+        });
     }
     if let Some(func) = dyn_cast::<FuncType>(ctx, ty) {
         return any(&signature_types(ctx, &func));
@@ -70,23 +104,6 @@ pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
     }
     let Parts { types, params } = Parts::of(ctx, ty);
     !params.is_empty() || any(&types)
-}
-
-/// Whether the argument `argument` is parametric: a type that is, any value
-/// but a constant naming no parameter, or an origin holding an open
-/// mutability cast, interior tag, or element index.
-pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
-    match argument {
-        PayloadTyArg::Ty(ty) => is_parametric(ctx, *ty),
-        PayloadTyArg::Val(key) => match &key.get(ctx).node {
-            PayloadNode::Constant(value) => is_symbolic(ctx, value),
-            PayloadNode::TypeShape(ty) => is_parametric(ctx, *ty),
-            _ => true,
-        },
-        PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
-            .iter()
-            .any(|read| as_bool(ctx, *read).get(ctx).node.as_constant().is_none()),
-    }
 }
 
 /// Whether `ty` names a parameter that nothing inside it binds.
@@ -316,6 +333,13 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
     // The walk replaces nothing, so only what it found matters.
     let _ = Replacing::new(ctx, &finder).ty(ty);
     finder.0.get()
+}
+
+/// Whether `key`, or an operand below it, applies a function.
+fn applies(ctx: &Context, key: ParamKey) -> bool {
+    let node = &key.get(ctx).node;
+    matches!(node, PayloadNode::Apply { .. })
+        || node.operands().iter().any(|part| applies(ctx, *part))
 }
 
 /// The parameters `origin` holds: each open mutability cast, interior tag,

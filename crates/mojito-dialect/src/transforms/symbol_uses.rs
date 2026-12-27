@@ -27,17 +27,15 @@ use pliron::{input_err, input_error_noloc};
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 
-use crate::attr_type_walker::{AttrPart, attribute_parts};
+use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::export::export_function_declaration;
 use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, FuncSymbolAttr, callee_symbol};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
-use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, export_constant};
-use crate::kgen::func::export_generator;
+use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp};
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamAttr, ParamKey, ParamPayload, PayloadNode};
 use crate::kgen::pog::OptionalType;
-use crate::kgen::types::GeneratorType;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
@@ -52,8 +50,7 @@ use crate::pop::memory::GlobalConstantOp;
 use crate::rewriter::{arguments, nested_ops, region_blocks};
 use crate::symbol_table::SymbolTable;
 use crate::transforms::callee_reads::op_values;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
-use crate::value::Const;
+use crate::types::{ExportContext, PayloadTyArg};
 
 /// The symbols a module defines, by name, in its order, and the traits it
 /// declares.
@@ -200,11 +197,10 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             }
         }
         for inner in nested_ops(ctx, op) {
-            for part in attribute_parts(ctx, &self.params, inner)? {
-                self.named.extend(match &part {
-                    AttrPart::Constant(constant) => self.table.constant_uses(constant),
-                    part => self.table.uses(part),
-                });
+            for part in held_parts(ctx, inner)? {
+                let uses = self.table.part_uses(ctx, &part);
+                self.named
+                    .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
             }
             for value in op_values(ctx, inner) {
                 self.value_type(value.get_type(ctx))?;
@@ -275,10 +271,7 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             if let Some(resolved) = name_of(&gap.resolved) {
                 self.referenced.extend(self.table.lookup(&resolved));
             }
-            if let Some(generator) = dyn_cast::<GeneratorType>(ctx, gap.param_decls) {
-                let binders = export_generator(ctx, &self.params, &generator)?;
-                self.named.extend(self.table.uses(&binders));
-            }
+            self.attribute_type(gap.param_decls)?;
             self.ty_args(&gap.instantiated_args)?;
             self.optional_type(&gap.instantiated_contract)?;
             self.param_args(&gap.param_args)?;
@@ -302,12 +295,15 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
         let Some(constant) = constant else {
             return Ok(());
         };
-        let constant = export_constant(self.ctx, &self.params, &constant)?;
-        let mut uses = self.table.constant_uses(&constant);
-        let function = match &constant {
-            Const::Function(function) | Const::FunctionInstance { function, .. } if referenced => {
-                self.table.lookup(function.as_str())
-            }
+        let part = HeldPart::Constant(constant);
+        let mut uses = self
+            .table
+            .part_uses(self.ctx, &part)
+            .map_err(|error| input_error_noloc!("{error}"))?;
+        let function = match &part {
+            HeldPart::Constant(constant) if referenced => constant
+                .function(self.ctx)
+                .and_then(|(function, _)| self.table.lookup(function)),
             _ => None,
         };
         if let Some(at) = function.and_then(|function| uses.iter().position(|&s| s == function)) {

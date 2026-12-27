@@ -1395,10 +1395,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             if matches!(ty.kind(), TyKind::Ref(_)) || self.specializer.register_passable(&ty) {
                 continue;
             }
-            if let Err(error) = spill_copied_value(self.ctx, rewriter, call, &ty) {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-            }
+            spill_copied_value(self.ctx, rewriter, call);
         }
     }
 
@@ -2672,17 +2669,11 @@ fn rebuild_module(
     refusals: &mut Vec<Refusal>,
 ) -> Result<Vec<(String, String)>, MonoError> {
     let mut accepted = refuse_callers_of_refused(ctx, accepted, refusals);
-    let instances: Vec<(String, String, Ptr<Operation>)> = accepted
+    let instances: Vec<(String, Ptr<Operation>)> = accepted
         .iter()
-        .map(|instance| {
-            (
-                instance.name.clone(),
-                instance.template.clone(),
-                instance.op,
-            )
-        })
+        .map(|instance| (instance.name.clone(), instance.op))
         .collect();
-    refusals.extend(type_by_instances(ctx, &instances));
+    type_by_instances(ctx, &instances);
     let block = module.get_body(ctx, 0);
     let mut positions = HashMap::new();
     let functions: Vec<Ptr<Operation>> = block
@@ -2736,18 +2727,14 @@ fn rebuild_module(
 }
 
 /// Type each call `instances` make, and each variant constructor and each
-/// closure's function they name, by the instance it names, as upstream's concretized callee is
-/// typed by its instance: a call of an instance among `instances` takes
-/// the callee's declared type, passing its result slot as the callee
-/// takes it. Each instance is its name, its template, and its op. The
-/// refusal of each call whose result slot does not pass.
-fn type_by_instances(
-    ctx: &mut Context,
-    instances: &[(String, String, Ptr<Operation>)],
-) -> Vec<Refusal> {
+/// closure's function they name, by the instance it names, as upstream's
+/// concretized callee is typed by its instance: a call of an instance among
+/// `instances` takes the callee's declared type, passing its result slot as
+/// the callee takes it. Each instance is its name and its op.
+fn type_by_instances(ctx: &mut Context, instances: &[(String, Ptr<Operation>)]) {
     let declared: HashMap<String, TypeHandle> = instances
         .iter()
-        .filter_map(|(name, _, op)| {
+        .filter_map(|(name, op)| {
             Operation::get_op::<FuncOp>(*op, ctx)
                 .and_then(|func| func.declared(ctx))
                 .map(|declared| (name.clone(), declared))
@@ -2756,8 +2743,7 @@ fn type_by_instances(
     let types = TrivialTypes::default();
     let callees = Callees::default();
     let constants = |_: &Context, _: Value| None;
-    let mut refusals = Vec::new();
-    for (name, template, op) in instances {
+    for (_, op) in instances {
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
         let mut rewriter = PatternRewriter::new(ctx, *op, adaptor);
         let ops = nested_ops(ctx, *op);
@@ -2789,19 +2775,11 @@ fn type_by_instances(
             let signature = call
                 .callee(ctx)
                 .and_then(|callee| declared.get(&callee.symbol).copied());
-            if let Some(signature) = signature
-                && let Err(error) = pass_result_slot(ctx, &mut rewriter, call, signature)
-            {
-                refusals.push(Refusal {
-                    instance: name.clone(),
-                    template: template.clone(),
-                    construct: Construct::NotAGeneratorOp,
-                    detail: error.disp(ctx).to_string(),
-                });
+            if let Some(signature) = signature {
+                pass_result_slot(ctx, &mut rewriter, call, signature);
             }
         }
     }
-    refusals
 }
 
 /// `accepted` without each instance calling one that is not in it, each

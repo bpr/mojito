@@ -55,7 +55,7 @@ use mojito_symbol::symbol::is_initializer_symbol;
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
-use crate::attr_type_walker::{AttrPart, attribute_parts};
+use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::call_bindings::{
     owned_method_operand_positions, owned_operand_positions, owned_signature_operand_positions,
     owned_witness_operand_positions,
@@ -77,10 +77,11 @@ use crate::inline_cost::{
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
-use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_const, export_constant};
+use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, SourceLocOp};
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::kgen::param::domain::is_struct;
+use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::utils::is_parametric;
@@ -97,7 +98,6 @@ use crate::pop::memory::{
 };
 use crate::rewriter::{arguments, error_slots, operands, region_block, region_blocks, results};
 use crate::types::PayloadTyArg;
-use crate::value::Const;
 
 /// The cost of the `kgen.func` or `kgen.generator` `function`.
 ///
@@ -436,16 +436,14 @@ impl<'a> Pricing<'a> {
         op: Ptr<Operation>,
         binders: &mut BTreeSet<(String, u64)>,
     ) -> Result<()> {
-        for part in attribute_parts(self.ctx, self.types.params(), op)? {
-            if let AttrPart::Constant(Const::Param(value)) = part
-                && !value.is_closed()
+        for part in held_parts(self.ctx, op)? {
+            if let HeldPart::Condition(value)
+            | HeldPart::Constant(Constant {
+                value: ConstantAttr::Param(value),
+                ..
+            }) = part
             {
-                binders.extend(
-                    value
-                        .free_parameters()
-                        .into_iter()
-                        .map(|param| (param.id.owner.to_string(), param.id.slot as u64)),
-                );
+                declared_reads(self.ctx, value.0, binders);
             }
         }
         Ok(())
@@ -456,8 +454,7 @@ impl<'a> Pricing<'a> {
         let Some(constant) = constant.constant(self.ctx) else {
             return input_err_noloc!("a `kgen.param_constant` holds its value");
         };
-        let k = export_constant(self.ctx, self.types.params(), &constant)?;
-        Ok(constant_key(&k))
+        Ok(constant_key(self.ctx, &constant))
     }
 
     /// What the non-terminator ops of `block` and their regions cost, beside
@@ -634,20 +631,15 @@ impl<'a> Pricing<'a> {
     /// canonicalizer erases; and it stands for no `pop` operation's verifier
     /// ([`verifier_assert`]).
     fn counted_assert(&self, op: Ptr<Operation>, fresh: bool) -> Result<bool> {
-        let (ctx, params) = (self.ctx, self.types.params());
+        let ctx = self.ctx;
         let Some((assert, cond)) = Operation::get_op::<ParamAssertOp>(op, ctx)
             .and_then(|assert| assert.cond(ctx).map(|cond| (assert, cond)))
         else {
             return input_err_noloc!("a `kgen.param_assert` carries its condition");
         };
-        let value = export_const(ctx, params, &cond)?;
-        let message = assert
-            .message(ctx)
-            .map(|message| export_constant(ctx, params, &message))
-            .transpose()?;
         Ok(
-            (fresh && closed_condition(&value) || open_condition(&value))
-                && !verifier_assert(message.as_ref()),
+            (fresh && closed_condition(ctx, &cond) || open_condition(ctx, &cond))
+                && !verifier_assert(ctx, assert.message(ctx).as_ref()),
         )
     }
 
@@ -1040,6 +1032,18 @@ impl ContinueWalk<'_> {
         self.frames
             .pop()
             .map_or((false, false), |(_, left, resumed)| (left, resumed))
+    }
+}
+
+/// Add to `binders` each parameter `key` names in itself or an operand
+/// below it. One only a type within it names is none.
+fn declared_reads(ctx: &Context, key: ParamKey, binders: &mut BTreeSet<(String, u64)>) {
+    let node = &key.get(ctx).node;
+    if let PayloadNode::DeclRef(binder) = node {
+        binders.insert((binder.owner.clone(), binder.slot));
+    }
+    for operand in node.operands() {
+        declared_reads(ctx, operand, binders);
     }
 }
 

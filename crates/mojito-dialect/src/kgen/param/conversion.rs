@@ -71,7 +71,7 @@ pub fn constant_as(
         || is_string(ctx, ty)
         || is_function(ctx, ty)
         || matches!(value, PayloadValue::Struct { .. } | PayloadValue::Trait(_));
-    if named && !is_symbolic(ctx, &value) {
+    if named && !is_symbolic(ctx, &value, false) {
         return Ok(constant(ctx, value_type(ctx, ty), value));
     }
     constant_of(ctx, value)

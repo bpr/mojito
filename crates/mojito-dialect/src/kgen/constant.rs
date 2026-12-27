@@ -47,9 +47,10 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::param_expr::ParamError;
-use mojito_types::types::{Ty, TyKind, has_no_llvm_type, is_nominal_instance, is_nominal_string};
+use mojito_types::types::{Ty, is_nominal_instance};
 
 use super::conformance::ATTR_KEY_VALUE;
+use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
 use super::param::value::{PayloadValue, export_value, import_value};
 use super::param::{ParamAttr, PayloadNode, export_param, import_param};
 use super::pog::OptionalType;
@@ -68,6 +69,8 @@ use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
     ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, PayloadConstForm, SourceSitesAttr,
 };
+use crate::pop::memory::holds_reference;
+use crate::type_facts::has_no_llvm_type;
 use crate::types::{
     ExportContext, PayloadDtype, PayloadTyArg, dyn_cast, export_type, import_type, isa,
 };
@@ -152,14 +155,13 @@ impl Constant {
         })
     }
 
-    /// The constant a `kgen.param_constant` of type `ty`, `slot` as the rules
-    /// read it, holds once its expression closed, as
-    /// [`Const::of_parameter_value`] reads the value at `slot`; `None` where
-    /// it is an open expression, reads as its value already, or has a value
-    /// `slot` reads none of.
-    pub fn read_at(&self, ctx: &Context, ty: TypeHandle, slot: &Ty) -> Option<Self> {
+    /// The constant a `kgen.param_constant` of type `ty` holds once its
+    /// expression closed, as [`Const::of_parameter_value`] reads the value at
+    /// `ty`; `None` where it is an open expression, reads as its value
+    /// already, or has a value `ty` reads none of.
+    pub fn read_at(&self, ctx: &Context, ty: TypeHandle) -> Option<Self> {
         let value = self.closed_node(ctx)?;
-        let kind = slot.kind();
+        let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
         let reads = match value {
             PayloadValue::Int(_)
             | PayloadValue::UInt(_)
@@ -174,15 +176,17 @@ impl Constant {
             | PayloadValue::Struct { .. }
             | PayloadValue::Tuple(_)
             | PayloadValue::PopArray { .. } => true,
-            PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_) => has_no_llvm_type(kind),
-            PayloadValue::KgenString(_) => matches!(kind, TyKind::KgenString),
-            PayloadValue::IntLiteral(_) => kind.is_int_literal(),
-            PayloadValue::FloatLiteral(_) => kind.is_float_literal(),
-            PayloadValue::Generator { .. } => matches!(kind, TyKind::Generator(_)),
-            PayloadValue::Pointer { .. } => kind.is_pointer(),
+            PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_) => has_no_llvm_type(ctx, ty),
+            PayloadValue::KgenString(_) => isa::<StringType>(ctx, ty),
+            PayloadValue::IntLiteral(_) => literal(LiteralKind::Int),
+            PayloadValue::FloatLiteral(_) => literal(LiteralKind::Float),
+            PayloadValue::Generator { .. } => {
+                isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
+            }
+            PayloadValue::Pointer { .. } => holds_reference(ctx, ty),
             _ => false,
         };
-        let nominal = matches!(value, PayloadValue::Str(_)) && is_nominal_string(slot);
+        let nominal = matches!(value, PayloadValue::Str(_)) && is_string(ctx, ty);
         reads.then(|| Self {
             value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value.clone())),
             form: nominal.then_some(ConstFormAttr(PayloadConstForm::Value)),

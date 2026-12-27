@@ -283,6 +283,34 @@ impl StructDeclOp {
             .collect()
     }
 
+    /// The struct's compile-time members with no parameter of their own, in
+    /// order.
+    pub fn aliases(&self, ctx: &Context) -> Vec<AliasDeclOp> {
+        self.body(ctx)
+            .deref(ctx)
+            .iter(ctx)
+            .filter_map(|op| Operation::get_op::<AliasDeclOp>(op, ctx))
+            .collect()
+    }
+
+    /// The struct's compile-time members with parameters of their own: its
+    /// types, and its values.
+    pub fn parameterized_members(
+        &self,
+        ctx: &Context,
+    ) -> (Vec<PayloadAssociatedType>, Vec<PayloadAssociatedValue>) {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)
+            .map_or_default(|extra| {
+                (
+                    extra.parameterized_associated_types.clone(),
+                    extra.parameterized_associated_values.clone(),
+                )
+            })
+    }
+
     /// Each trait the struct declares it conforms to beside the conditions it
     /// does so under, any of which suffices.
     pub fn declared_conformances(&self, ctx: &Context) -> Vec<(String, Vec<ConstraintKey>)> {
@@ -298,6 +326,15 @@ impl StructDeclOp {
             .into_iter()
             .zip(conditions)
             .map(|(name, row)| (name, row.conditions))
+            .collect()
+    }
+
+    /// The struct's conformance tables, in order.
+    pub fn conformances(&self, ctx: &Context) -> Vec<ConformanceOp> {
+        self.body(ctx)
+            .deref(ctx)
+            .iter(ctx)
+            .filter_map(|op| Operation::get_op::<ConformanceOp>(op, ctx))
             .collect()
     }
 
@@ -334,10 +371,8 @@ impl StructDeclOp {
 
     /// The type the struct's `lit.alias_decl` `name` declares.
     fn alias_type(self, ctx: &Context, name: &str) -> Option<TypeHandle> {
-        self.body(ctx)
-            .deref(ctx)
-            .iter(ctx)
-            .filter_map(|op| Operation::get_op::<AliasDeclOp>(op, ctx))
+        self.aliases(ctx)
+            .into_iter()
             .find(|alias| {
                 alias
                     .param_decl(ctx)
@@ -345,15 +380,6 @@ impl StructDeclOp {
                     && alias.type_value(ctx).is_some()
             })?
             .type_value(ctx)
-    }
-
-    /// The struct's conformance tables, in order.
-    fn conformances(self, ctx: &Context) -> Vec<ConformanceOp> {
-        self.body(ctx)
-            .deref(ctx)
-            .iter(ctx)
-            .filter_map(|op| Operation::get_op::<ConformanceOp>(op, ctx))
-            .collect()
     }
 }
 

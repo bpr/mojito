@@ -2,6 +2,7 @@
 //! [`TyKind`](mojito_types::types::TyKind) holds. [`crate::types`] maps them
 //! to and from `TyKind`.
 
+use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, CloneTypeIntoContext, StableHash, format, pliron_type};
 use pliron::r#type::TypeHandle;
 
@@ -89,6 +90,13 @@ pub enum SimdDtypeSlot {
 pub struct PointerType {
     pub element: TypeHandle,
     pub address_space: PayloadAddressSpace,
+}
+
+impl PointerType {
+    /// The pointer to an `element` in the generic address space.
+    pub fn generic(ctx: &Context, element: TypeHandle) -> TypeHandle {
+        Self::get(ctx, element, PayloadAddressSpace::Known(0)).into()
+    }
 }
 
 /// `!kgen.func<values, metadata, argListAttrs>`: a function's value

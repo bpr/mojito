@@ -1236,13 +1236,6 @@ pub fn entry_parameter_ty(entry: &Ty) -> &Ty {
     entry.kind().kgen_pointee().unwrap_or(entry)
 }
 
-/// The value a receiver or callee operand of `ty` passes: the referent of
-/// the reference it is passed as ([`addressed_receiver`]).
-#[must_use]
-pub fn receiver_value_ty(ty: &Ty) -> &Ty {
-    addressed_receiver(ty).map_or(ty, |reference| &reference.referent)
-}
-
 /// The reference a receiver, or a bound's callee, operand of type
 /// `operand` passes.
 ///

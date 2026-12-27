@@ -75,7 +75,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 )));
             };
             let accepted = &self.shared.accepted[position];
-            members.push((member.clone(), accepted.template.clone(), accepted.op));
+            members.push((member.clone(), accepted.op));
         }
         if let Some(effectful) = effectful_member(self.shared, self.specializer, &request) {
             return Err(MonoError {
@@ -121,20 +121,20 @@ impl Instantiation<'_, '_, '_, '_> {
         outcome
     }
 
-    /// Clone each of `members`, its name, its template, and the op the
-    /// elaborator accepted, into `module`, the fragment `request` asks for,
-    /// and make each clone what the interpreter runs: typed by its callees'
-    /// instances, verified, and at `-O0` run through
-    /// [`INTERPRETER_PASSES`]. The refusal of the use otherwise.
+    /// Clone each of `members`, its name and the op the elaborator accepted,
+    /// into `module`, the fragment `request` asks for, and make each clone
+    /// what the interpreter runs: typed by its callees' instances, verified,
+    /// and at `-O0` run through [`INTERPRETER_PASSES`]. The refusal of the use
+    /// otherwise.
     fn compile_fragment(
         &mut self,
         module: ModuleOp,
         request: &FragmentRequest,
-        members: &[(String, String, Ptr<Operation>)],
+        members: &[(String, Ptr<Operation>)],
     ) -> Result<(), (Construct, String)> {
         let block = module.get_body(self.ctx, 0);
         let mut clones = Vec::with_capacity(members.len());
-        for (name, template, op) in members {
+        for (name, op) in members {
             let clone = clone_operation(
                 *op,
                 self.ctx,
@@ -142,12 +142,10 @@ impl Instantiation<'_, '_, '_, '_> {
                 &mut IrMapping::new(),
             );
             clone.insert_at_back(block, self.ctx);
-            clones.push((name.clone(), template.clone(), clone));
+            clones.push((name.clone(), clone));
         }
-        if let Some(refusal) = type_by_instances(self.ctx, &clones).into_iter().next() {
-            return Err((refusal.construct, refusal.detail));
-        }
-        for (name, _, clone) in &clones {
+        type_by_instances(self.ctx, &clones);
+        for (name, clone) in &clones {
             verify_operation(*clone, self.ctx).map_err(|error| {
                 (
                     Construct::Verifier,

@@ -448,18 +448,18 @@ pub fn callable_binders(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     }
     match dyn_cast::<GeneratorType>(ctx, ty).filter(|generic| isa::<FuncType>(ctx, generic.body)) {
         Some(generic) => declared_binders(ctx, &generic),
-        None => GeneratorType::get(
-            ctx,
-            Vec::new(),
-            NoneType::get(ctx).into(),
-            PogList {
-                pogs: Vec::new(),
-                body_constraints: Vec::new(),
-            },
-            Vec::new(),
-        )
-        .into(),
+        None => no_binders(ctx),
     }
+}
+
+/// The empty parameter list, as a generator of nothing.
+pub fn no_binders(ctx: &Context) -> TypeHandle {
+    let params = PogList {
+        pogs: Vec::new(),
+        body_constraints: Vec::new(),
+    };
+    let none = NoneType::get(ctx).into();
+    GeneratorType::get(ctx, Vec::new(), none, params, Vec::new()).into()
 }
 
 /// The parameters `generator` declares, as a generator of nothing: a

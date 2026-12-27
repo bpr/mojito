@@ -21,15 +21,19 @@
 //! elaborator's instances. Concrete verification refuses
 //! `mojito.scalar_truth`.
 
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 use mojito_types::param_expr::ParamOp;
-use mojito_types::types::{SimdDtype, SimdWidth, Ty, kgen_simd_slots, simd_storage};
 
+use crate::kgen::param::domain::{is_struct, literal_slot, storage, vector};
 use crate::kgen::param::scalar::lane_vector;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, float_literal, int_literal};
+use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 
-/// What the truth test of a value of type `operand` lowers to; `None` for a literal of a symbolic
-/// value, and for a type with no one-lane storage.
+/// What a scalar's truth test lowers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TruthLowering {
     /// A `Bool`'s test, whose `__bool__` returns `self`: a copy of the
@@ -43,40 +47,37 @@ pub enum TruthLowering {
     /// the literal 0 materialized at the storage
     /// ([`zero_literal`]), and the `Bool` built from the mask.
     Compare {
-        storage: Ty,
+        storage: TypeHandle,
         in_storage: bool,
         zero: Option<PayloadValue>,
     },
 }
 
-/// What the truth test of a value of type `operand` lowers to.
-pub fn truth_lowering(operand: &Ty) -> Option<TruthLowering> {
-    if operand.is_bool() {
+/// What the truth test of a value of type `operand` lowers to; `None` for a
+/// literal of a symbolic value, and for a type with no one-lane storage.
+pub fn truth_lowering(ctx: &Context, operand: TypeHandle) -> Option<TruthLowering> {
+    if is_struct(ctx, operand, LangItem::Bool) {
         return Some(TruthLowering::Itself);
     }
-    let literal = operand.int_literal_value().map(|value| !value.is_zero());
-    let literal = literal.or_else(|| operand.float_literal_value().map(|value| !value.is_zero()));
-    if let Some(truth) = literal {
-        return Some(TruthLowering::Constant(truth));
+    if let Some((_, value)) = literal_slot(ctx, operand) {
+        return literal_truth(value.get(ctx).node.as_constant()?).map(TruthLowering::Constant);
     }
-    let in_storage = kgen_simd_slots(operand.kind()).is_some();
-    let storage = if in_storage {
-        operand.clone()
-    } else {
-        simd_storage(operand)?
-    };
-    let Some((dtype, SimdWidth::Known(1))) = kgen_simd_slots(storage.kind()) else {
+    let held = storage(ctx, operand);
+    let in_storage = held.is_some();
+    let SimdType { width, dtype } = held.or_else(|| vector(ctx, operand))?;
+    if width != SimdWidthSlot::Known(1) {
         return None;
-    };
-    let zero = match dtype {
-        SimdDtype::Known(dtype) => {
+    }
+    let zero = match &dtype {
+        SimdDtypeSlot::Known(dtype) => {
             let zero = PayloadValue::PopIntLiteral(zero_literal().to_string());
-            Some(lane_vector(ParamOp::IntLiteralConvert, &zero, dtype, 1)?)
+            Some(lane_vector(ParamOp::IntLiteralConvert, &zero, dtype.0, 1)?)
         }
-        SimdDtype::Expr(_) => None,
+        SimdDtypeSlot::Expr(_) => None,
+        SimdDtypeSlot::Address => return None,
     };
     Some(TruthLowering::Compare {
-        storage,
+        storage: SimdType::get(ctx, width, dtype).into(),
         in_storage,
         zero,
     })
@@ -85,4 +86,13 @@ pub fn truth_lowering(operand: &Ty) -> Option<TruthLowering> {
 /// The literal `Self(0)` materializes at a symbolic `dtype`.
 pub fn zero_literal() -> IntLiteral {
     IntLiteral::from(0)
+}
+
+/// Whether the numeric literal `value` is not zero.
+fn literal_truth(value: &PayloadValue) -> Option<bool> {
+    match value {
+        PayloadValue::PopIntLiteral(text) => Some(!int_literal(text).ok()?.is_zero()),
+        PayloadValue::PopFloatLiteral(text) => Some(!float_literal(text).ok()?.is_zero()),
+        _ => None,
+    }
 }

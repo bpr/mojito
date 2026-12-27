@@ -25,27 +25,34 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::{Ty, TyKind, storage_ty};
+use mojito_types::types::{Ty, storage_ty};
 
-use super::{Walk, kgen_pointer};
+use super::Walk;
 use crate::export::value_register;
 use crate::import::builtin_cast;
 use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::param::ParamAttr;
+use crate::kgen::param::domain::{closed_type, spelled_type};
+use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
+use crate::kgen::types::{PointerType, VariantType};
+use crate::kgen::utils::positional_elements;
 use crate::lit::var::{GerElement, LoadConsumeOp, RefLoadOp, RefStoreOp, RefStructGerOp};
 use crate::memory_rules::{field_index, index_constant, projections_agree, spreads_open_pack};
+use crate::mojito::IndexType;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::slot::{
     PayloadProject, RefMakeOp, RefProjectOp, carried_place, is_place_step, referent,
 };
 use crate::place::Place;
-use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp};
+use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp, address_parts, pointer_layout};
 use crate::pop::scalar::OffsetOp;
+use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::pop::variant::VariantBitcastOp;
-use crate::types::{import_type, import_types};
+use crate::type_facts::simd_storage;
+use crate::types::{dyn_cast, isa};
 
 impl Walk<'_, '_> {
     /// The address the place `reference` reaches, `place` as the emitter names
@@ -59,7 +66,7 @@ impl Walk<'_, '_> {
         op: Ptr<Operation>,
         reference: Value,
         place: &Place,
-    ) -> Result<(Value, Ty)> {
+    ) -> Result<(Value, TypeHandle)> {
         let mut steps = Vec::new();
         let mut at = reference;
         let var = loop {
@@ -77,15 +84,14 @@ impl Walk<'_, '_> {
         };
         let (mut ty, mut address, projected) = self.place_root(ctx, op, var, place)?;
         for step in steps.into_iter().rev().skip(projected) {
-            address = self.pointer_in(ctx, op, address, &ty, None)?;
+            address = self.pointer_in(ctx, op, address, ty, None)?;
             let result = step.deref(ctx).get_result(0).get_type(ctx);
-            let recorded = referent(ctx, result).map_or_else(
-                || input_err!(op.deref(ctx).loc(), "a place's step is no reference"),
-                |referent| self.types.export(ctx, referent),
-            )?;
+            let Some(recorded) = referent(ctx, result) else {
+                return input_err!(op.deref(ctx).loc(), "a place's step is no reference");
+            };
             (address, ty) = self.step_address(ctx, op, step, (address, ty), recorded)?;
         }
-        let address = self.pointer_in(ctx, op, address, &ty, None)?;
+        let address = self.pointer_in(ctx, op, address, ty, None)?;
         Ok((address, ty))
     }
 
@@ -97,8 +103,8 @@ impl Walk<'_, '_> {
         op: Ptr<Operation>,
         root: usize,
         place: &Place,
-    ) -> Result<(Ty, Value, usize)> {
-        let root_ty = self.slots[root].storage.0.clone();
+    ) -> Result<(TypeHandle, Value, usize)> {
+        let root_ty = self.slots[root].storage;
         let through = place.through.map_or(root, |through| through as usize);
         let Some(through_slot) = self.slots.get(through) else {
             return input_err!(
@@ -106,7 +112,7 @@ impl Walk<'_, '_> {
                 "a place is reached through the slot ${through}, which the body does not keep"
             );
         };
-        let through_ty = through_slot.storage.0.clone();
+        let through_ty = through_slot.storage;
         let binds_through = through_slot.binds_reference();
         // A reference binding's place, when the binding's own place
         // prefixes this one: its handle already addresses that prefix.
@@ -123,10 +129,10 @@ impl Walk<'_, '_> {
                         .iter()
                         .zip(&place.proj)
                         .all(|(a, b)| projections_agree(ctx, a, b)))
-                .then(|| (ty.clone(), recorded.proj.len()))
+                .then_some((*ty, recorded.proj.len()))
             });
         if let Some((ty, projected)) = recorded {
-            let handle = self.handle(ctx, op, through, &ty)?;
+            let handle = self.handle(ctx, op, through, ty)?;
             return Ok((ty, handle, projected));
         }
         let binds_root = self.slots[root].binds_reference();
@@ -135,25 +141,28 @@ impl Walk<'_, '_> {
             return Ok((root_ty, address, 0));
         }
         // A pointer local read through itself designates its pointee.
-        let designated = match root_ty.kind() {
-            TyKind::Ref(reference) if binds_root => reference.referent.clone(),
-            _ if place.through == Some(place.root) && !self.binds_caller_storage(root) => root_ty
-                .pointer_layout()
-                .map_or_else(|| root_ty.clone(), |(element, _)| element.clone()),
-            _ => root_ty.clone(),
+        let bound = referent(ctx, root_ty).filter(|_| binds_root);
+        let pointee = || {
+            let through_itself =
+                place.through == Some(place.root) && !self.binds_caller_storage(root);
+            pointer_layout(ctx, root_ty).filter(|_| through_itself)
         };
+        let designated = bound.or_else(pointee).unwrap_or(root_ty);
         if self.binds_caller_storage(through) {
             let address = self.address(ctx, op, through)?;
             return Ok((designated, address, 0));
         }
-        if through_ty.kind().is_pointer_layout() || binds_through {
-            let handle = self.handle(ctx, op, through, &designated)?;
+        if pointer_layout(ctx, through_ty).is_some() || binds_through {
+            let handle = self.handle(ctx, op, through, designated)?;
             return Ok((designated, handle, 0));
         }
         Err(refusal(
             ctx,
             op,
-            &format!(" through the non-reference handle `{through_ty}`"),
+            &format!(
+                " through the non-reference handle `{}`",
+                spelled_type(ctx, through_ty)
+            ),
         ))
     }
 
@@ -165,9 +174,9 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         var: usize,
-        designated: &Ty,
+        designated: TypeHandle,
     ) -> Result<Value> {
-        let (_, storage) = self.slots[var].storage_ty(ctx)?;
+        let storage = self.slots[var].storage_ty(ctx);
         let address = self.address(ctx, op, var)?;
         let load = LoadOp::new(ctx, address, storage).get_operation();
         let handle = self.define(ctx, op, load);
@@ -181,27 +190,22 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         step: Ptr<Operation>,
-        (address, ty): (Value, Ty),
-        recorded: Ty,
-    ) -> Result<(Value, Ty)> {
+        (address, ty): (Value, TypeHandle),
+        recorded: TypeHandle,
+    ) -> Result<(Value, TypeHandle)> {
         if let Some(ger) = Operation::get_op::<RefStructGerOp>(step, ctx) {
             return match ger.element(ctx) {
                 Some(GerElement::Field(field)) => {
                     let info = self.types.type_decl_info();
-                    let (index, field_ty) = field_index(ctx, info, import_type(ctx, &ty)?, &field)
+                    let (index, field_ty) = field_index(ctx, info, ty, &field)
                         .map_err(|what| refusal(ctx, op, &what))?;
-                    let field_ty = self.types.export(ctx, field_ty)?;
-                    let address = self.struct_gep(
-                        ctx,
-                        op,
-                        address,
-                        GepIndex::Known(index as u64),
-                        &field_ty,
-                    )?;
+                    let index = GepIndex::Known(index as u64);
+                    let address = self.struct_gep(ctx, op, address, index, field_ty);
                     // An instance erasing an argument declares a pointer
                     // field's pointee as `None`; the place records the
                     // pointee a subscript through the field strides by.
-                    let ty = if field_ty.kind().is_pointer_layout() && recorded.is_pointer_layout()
+                    let ty = if pointer_layout(ctx, field_ty).is_some()
+                        && pointer_layout(ctx, recorded).is_some()
                     {
                         recorded
                     } else {
@@ -211,11 +215,11 @@ impl Walk<'_, '_> {
                 }
                 Some(GerElement::Index(GepIndex::Known(index))) => {
                     let index = usize::try_from(index).unwrap_or(usize::MAX);
-                    self.element_address(ctx, op, address, &ty, index)
+                    self.element_address(ctx, op, address, ty, index)
                 }
                 Some(GerElement::Index(GepIndex::Expr(attr))) => {
                     let index = GepIndex::of(ctx, &attr);
-                    let address = self.struct_gep(ctx, op, address, index, &recorded)?;
+                    let address = self.struct_gep(ctx, op, address, index, recorded);
                     Ok((address, recorded))
                 }
                 None => input_err!(
@@ -232,7 +236,10 @@ impl Walk<'_, '_> {
                 self.index_address(ctx, op, (address, ty), index, recorded)
             }
             Some(PayloadProject::Variant) => {
-                let TyKind::Variant(alternatives) = ty.kind() else {
+                let Some(alternatives) =
+                    dyn_cast::<VariantType>(ctx, ty).map(|held| held.0.clone())
+                else {
+                    let ty = spelled_type(ctx, ty);
                     return Err(refusal(
                         ctx,
                         op,
@@ -248,7 +255,7 @@ impl Walk<'_, '_> {
                     GepIndex::Known(tag) => usize::try_from(tag)
                         .ok()
                         .and_then(|tag| alternatives.get(tag))
-                        .cloned()
+                        .copied()
                         .ok_or_else(|| {
                             refusal(
                                 ctx,
@@ -258,12 +265,12 @@ impl Walk<'_, '_> {
                         })?,
                     GepIndex::Expr(_) => recorded,
                 };
-                let pointer = import_type(ctx, &kgen_pointer(selected.clone()))?;
+                let pointer = PointerType::generic(ctx, selected);
                 let made = VariantBitcastOp::new(ctx, address, index, pointer).get_operation();
                 Ok((self.define(ctx, op, made), selected))
             }
-            Some(PayloadProject::Rebind) if recorded != ty => {
-                let address = self.rebind_address(ctx, op, address, &recorded)?;
+            Some(PayloadProject::Rebind) if !same_type(ctx, recorded, ty) => {
+                let address = self.rebind_address(ctx, op, address, recorded)?;
                 Ok((address, recorded))
             }
             Some(PayloadProject::Rebind) => Ok((address, ty)),
@@ -280,29 +287,30 @@ impl Walk<'_, '_> {
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        (address, ty): (Value, Ty),
+        (address, ty): (Value, TypeHandle),
         index: Value,
-        recorded: Ty,
-    ) -> Result<(Value, Ty)> {
-        if let TyKind::Tuple(elements) | TyKind::RuntimePack(elements) = ty.kind() {
-            let open = spreads_open_pack(ctx, &import_types(ctx, elements)?);
+        recorded: TypeHandle,
+    ) -> Result<(Value, TypeHandle)> {
+        if let Some(elements) = pack_elements(ctx, ty) {
+            let open = spreads_open_pack(ctx, &elements);
             match index_attr(ctx, index) {
                 Some(attr)
                     if !open
                         && let Some(element) = attr.known()
                         && element < elements.len() =>
                 {
-                    return self.element_address(ctx, op, address, &ty, element);
+                    return self.element_address(ctx, op, address, ty, element);
                 }
                 // An element at a parameter index, or of a pack whose
                 // length is still open, is the type the place records, at
                 // the index the elaborator closes, as upstream's
                 // `lit.ref.pack.get`.
                 Some(attr) if open || matches!(attr, GepIndex::Expr(_)) => {
-                    let address = self.struct_gep(ctx, op, address, attr, &recorded)?;
+                    let address = self.struct_gep(ctx, op, address, attr, recorded);
                     return Ok((address, recorded));
                 }
                 _ if open => {
+                    let ty = spelled_type(ctx, ty);
                     return Err(refusal(
                         ctx,
                         op,
@@ -313,26 +321,28 @@ impl Walk<'_, '_> {
             }
             // An empty pack's projection is never reached; it keeps the
             // type the place records.
-            let element = elements.first().cloned().unwrap_or(recorded);
-            if elements.iter().any(|other| *other != element) {
+            let element = elements.first().copied().unwrap_or(recorded);
+            if elements
+                .iter()
+                .any(|other| !same_type(ctx, *other, element))
+            {
                 return Err(refusal(
                     ctx,
                     op,
                     " of a heterogeneous pack's element by a run-time index",
                 ));
             }
-            let first = self.pointer_in(ctx, op, address, &element, None)?;
+            let first = self.pointer_in(ctx, op, address, element, None)?;
             let address = self.offset(ctx, op, first, index)?;
             return Ok((address, element));
         }
-        let Some((element, _)) = ty.pointer_layout() else {
+        let Some(element) = pointer_layout(ctx, ty) else {
+            let ty = spelled_type(ctx, ty);
             return Err(refusal(ctx, op, &format!(" subscripting `{ty}`")));
         };
-        let element = element.clone();
-        let stored_type = import_type(ctx, &ty)?;
-        let load = LoadOp::new(ctx, address, stored_type).get_operation();
+        let load = LoadOp::new(ctx, address, ty).get_operation();
         let stored = self.define(ctx, op, load);
-        let first = self.pointer_in(ctx, op, stored, &element, None)?;
+        let first = self.pointer_in(ctx, op, stored, element, None)?;
         let address = self.offset(ctx, op, first, index)?;
         Ok((address, element))
     }
@@ -344,48 +354,43 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         address: Value,
-        ty: &Ty,
+        ty: TypeHandle,
         index: usize,
-    ) -> Result<(Value, Ty)> {
-        match ty.kind() {
-            TyKind::PopArray { size, element } => {
-                if size
-                    .known()
-                    .is_none_or(|size| u64::try_from(index).is_ok_and(|index| index >= size))
-                {
-                    return Err(refusal(
-                        ctx,
-                        op,
-                        &format!(" of the element {index} of `{ty}`"),
-                    ));
-                }
-                let element = element.clone();
-                let int = import_type(ctx, &storage_ty(&Ty::int()))?;
-                let k = PayloadValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
-                let constant = ParamAttr::constant(ctx, int, k);
-                let made = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
-                let constant = self.define(ctx, op, made);
-                let pointer = import_type(ctx, &kgen_pointer(element.clone()))?;
-                let made = ArrayGepOp::new(ctx, address, constant, pointer).get_operation();
-                Ok((self.define(ctx, op, made), element))
+    ) -> Result<(Value, TypeHandle)> {
+        let absent = || {
+            let ty = spelled_type(ctx, ty);
+            refusal(ctx, op, &format!(" of the element {index} of `{ty}`"))
+        };
+        let array = dyn_cast::<ArrayType>(ctx, ty).map(|array| array.clone());
+        if let Some(ArrayType { size, element }) = array {
+            let within = |size| u64::try_from(index).is_ok_and(|index| index < size);
+            if !matches!(size, ArraySizeSlot::Known(size) if within(size)) {
+                return Err(absent());
             }
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                if spreads_open_pack(ctx, &import_types(ctx, elements)?) {
-                    return Err(refusal(
-                        ctx,
-                        op,
-                        &format!(" of an element of the open pack `{ty}`"),
-                    ));
-                }
-                let element = elements.get(index).cloned().ok_or_else(|| {
-                    refusal(ctx, op, &format!(" of the element {index} of `{ty}`"))
-                })?;
-                let index = GepIndex::Known(index as u64);
-                let address = self.struct_gep(ctx, op, address, index, &element)?;
-                Ok((address, element))
-            }
-            _ => Err(refusal(ctx, op, &format!(" of an element of `{ty}`"))),
+            let int = closed_type(ctx, &storage_ty(&Ty::int()));
+            let k = PayloadValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
+            let constant = ParamAttr::constant(ctx, int, k);
+            let made = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
+            let constant = self.define(ctx, op, made);
+            let pointer = PointerType::generic(ctx, element);
+            let made = ArrayGepOp::new(ctx, address, constant, pointer).get_operation();
+            return Ok((self.define(ctx, op, made), element));
         }
+        let Some(elements) = pack_elements(ctx, ty) else {
+            let ty = spelled_type(ctx, ty);
+            return Err(refusal(ctx, op, &format!(" of an element of `{ty}`")));
+        };
+        if spreads_open_pack(ctx, &elements) {
+            let ty = spelled_type(ctx, ty);
+            return Err(refusal(
+                ctx,
+                op,
+                &format!(" of an element of the open pack `{ty}`"),
+            ));
+        }
+        let element = elements.get(index).copied().ok_or_else(absent)?;
+        let index = GepIndex::Known(index as u64);
+        Ok((self.struct_gep(ctx, op, address, index, element), element))
     }
 
     /// `kgen.rebind` of the `!kgen.pointer` `address` to a pointer to
@@ -397,13 +402,14 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         address: Value,
-        rebound: &Ty,
+        rebound: TypeHandle,
     ) -> Result<Value> {
-        let ty = self.types.export(ctx, address.get_type(ctx))?;
-        let Some((_, space)) = ty.kind().address_parts() else {
+        let ty = address.get_type(ctx);
+        let Some((_, space)) = address_parts(ctx, ty) else {
+            let ty = spelled_type(ctx, ty);
             return Err(refusal(ctx, op, &format!(" rebinding the address `{ty}`")));
         };
-        let pointer = import_type(ctx, &Ty::kgen_pointer(rebound.clone(), space))?;
+        let pointer = PointerType::get(ctx, rebound, space).into();
         let made = RebindOp::new(ctx, address, pointer).get_operation();
         Ok(self.define(ctx, op, made))
     }
@@ -416,11 +422,11 @@ impl Walk<'_, '_> {
         op: Ptr<Operation>,
         container: Value,
         index: GepIndex,
-        field: &Ty,
-    ) -> Result<Value> {
-        let pointer = import_type(ctx, &kgen_pointer(field.clone()))?;
+        field: TypeHandle,
+    ) -> Value {
+        let pointer = PointerType::generic(ctx, field);
         let made = StructGepOp::new(ctx, container, index, pointer).get_operation();
-        Ok(self.define(ctx, op, made))
+        self.define(ctx, op, made)
     }
 
     /// `pop.offset` of the element pointer `first` by the signed index
@@ -433,28 +439,28 @@ impl Walk<'_, '_> {
         first: Value,
         index: Value,
     ) -> Result<Value> {
-        let storage = storage_ty(&Ty::int());
-        let index_ty = self.types.export(ctx, index.get_type(ctx))?;
-        let delta = if index_ty == storage {
+        let int = closed_type(ctx, &storage_ty(&Ty::int()));
+        let index_ty = index.get_type(ctx);
+        let delta = if same_type(ctx, index_ty, int) {
             index
-        } else if matches!(index_ty.kind(), TyKind::Index) {
-            let int = import_type(ctx, &storage)?;
+        } else if isa::<IndexType>(ctx, index_ty) {
             let made = builtin_cast(ctx, index, int, false);
             self.define(ctx, op, made)
-        } else if storage_ty(&index_ty) == storage {
-            let int = import_type(ctx, &storage)?;
+        } else if simd_storage(ctx, index_ty).is_some_and(|held| same_type(ctx, held, int)) {
             let made = FieldGetOp::new(ctx, index, MLIR_VALUE_FIELD, int).get_operation();
             self.define(ctx, op, made)
         } else {
-            let register = value_register(ctx, index)
-                .map_or_else(|_| format!("`{index_ty}`"), |reg| format!("%r{reg}"));
+            let register = value_register(ctx, index).map_or_else(
+                |_| format!("`{}`", spelled_type(ctx, index_ty)),
+                |reg| format!("%r{reg}"),
+            );
             return Err(refusal(
                 ctx,
                 op,
                 &format!(" indexed by the register {register}"),
             ));
         };
-        let pointer: TypeHandle = first.get_type(ctx);
+        let pointer = first.get_type(ctx);
         let made = OffsetOp::new(ctx, vec![first, delta], pointer).get_operation();
         Ok(self.define(ctx, op, made))
     }
@@ -482,6 +488,11 @@ fn index_attr(ctx: &Context, index: Value) -> Option<GepIndex> {
         .and_then(|op| Operation::get_op::<ParamConstantOp>(op, ctx))?
         .constant(ctx)?;
     index_constant(ctx, &constant)
+}
+
+/// The elements of the tuple or the pack `ty`.
+fn pack_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    positional_elements(ctx, ty).filter(|_| !isa::<VariantType>(ctx, ty))
 }
 
 /// `lower-memory`'s refusal of `op`, an access, a destroy, or a reference, for

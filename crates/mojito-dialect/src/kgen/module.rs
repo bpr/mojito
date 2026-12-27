@@ -30,19 +30,21 @@ use mojito_checked::declarations::{
 };
 use mojito_checked::package::PackageDeclarations;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, is_trait_dispatch_symbol};
-use mojito_types::types::{Ty, TyKind, struct_template};
+use mojito_types::types::struct_template;
 
 use super::decl::import_declaration;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
+use super::param::domain::declared_struct;
 use crate::call_contract::CalleeSignature;
 use crate::export::{Packages, export_function_declaration};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
 use crate::lit::type_decl_info::parameter_bounds;
-use crate::mojito::slot::referent;
+use crate::lit::types::StructType;
+use crate::mojito::slot::{peeled, referent};
 use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
 use crate::transforms::lower_lit_types::module_functions;
-use crate::types::ExportContext;
+use crate::types::{ExportContext, dyn_cast};
 
 pliron::dict_key!(
     /// The key of a module's [`LinkDependenciesAttr`]. Upstream hangs it on
@@ -421,14 +423,15 @@ impl KgenModule {
     /// its conformances for the requirement whose dispatch symbol is
     /// `requirement`; `None` for any other type, or a struct that records
     /// none.
-    pub fn witness(&self, ctx: &Context, receiver: &Ty, requirement: &str) -> Option<String> {
-        match receiver.kind() {
-            TyKind::Ref(reference) => self.witness(ctx, &reference.referent, requirement),
-            TyKind::Struct(name, _) => self
-                .lookup_struct(struct_template(name))?
-                .witness(ctx, requirement),
-            _ => None,
-        }
+    pub fn witness(
+        &self,
+        ctx: &Context,
+        receiver: TypeHandle,
+        requirement: &str,
+    ) -> Option<String> {
+        let applied = dyn_cast::<StructType>(ctx, peeled(ctx, receiver))?;
+        self.lookup_struct(struct_template(&applied.symbol))?
+            .witness(ctx, requirement)
     }
 
     /// The `__call__` a call through a `def(...)` bound runs on a
@@ -436,14 +439,10 @@ impl KgenModule {
     /// referent's, an instance's template's) records for its `def(...)`
     /// conformance ([`StructDeclOp::callable_witness`]). `None` for any
     /// other type, or a struct declaring none.
-    pub fn callable_witness(&self, ctx: &Context, receiver: &Ty) -> Option<String> {
-        match receiver.kind() {
-            TyKind::Ref(reference) => self.callable_witness(ctx, &reference.referent),
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => self
-                .lookup_struct(struct_template(name))?
-                .callable_witness(ctx),
-            _ => None,
-        }
+    pub fn callable_witness(&self, ctx: &Context, receiver: TypeHandle) -> Option<String> {
+        let applied = declared_struct(ctx, peeled(ctx, receiver))?;
+        self.lookup_struct(struct_template(&applied.symbol))?
+            .callable_witness(ctx)
     }
 
     /// The signature of `requirement`, as upstream's `#kgen.get_witness`

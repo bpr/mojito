@@ -305,7 +305,13 @@ pub fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
     let ParamTypeBody::Expr(key) = &parameter.0 else {
         return false;
     };
-    dyn_cast::<MetaType>(ctx, key.get(ctx).ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
+    is_trait_metatype(ctx, key.get(ctx).ty)
+}
+
+/// Whether `ty` is the metatype of a trait, the type of a trait read as a
+/// value.
+pub fn is_trait_metatype(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
 }
 
 /// Whether `ty` is a function type, generic or not, whose compile-time value

@@ -72,8 +72,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_checked::declarations::Declarations;
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
+use mojito_types::types::Ty;
 
 use crate::call_bindings::{
     ParameterBinding, addressed_operand, entry_value, parameter_bindings_of,
@@ -87,9 +86,14 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, Rai
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::ParamAttr;
+use crate::kgen::param::domain::{closed_type, spelled_type};
+use crate::kgen::param::order::{same_lowered, same_type};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
+use crate::kgen::types::{NoneType, PointerType};
+use crate::kgen::utils::is_parametric;
 use crate::lit::ops::TryOp;
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use crate::location::{uniqued, uniqued_copy, without_origin};
 use crate::mojito::call::{ATTR_KEY_MOJITO_CAPTURES, CallMethodOp, captures, name_of};
@@ -109,7 +113,7 @@ use crate::place::{Place, place_holds_reference};
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
-    StackAllocationOp, StoreOp,
+    StackAllocationOp, StoreOp, address_parts,
 };
 use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, nested_ops, operands, remove_arguments,
@@ -118,7 +122,8 @@ use crate::transforms::callees::{Callees, deinit_receiver, passed_by_address};
 use crate::transforms::lower_lit_ops::{erase_dead_steps, lower_consumes};
 use crate::transforms::spliced_lifecycles::{forward_trivial_copies_and_moves, pass_result_slots};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{dyn_cast, import_type};
+use crate::type_facts::same_space;
+use crate::types::{PayloadAddressSpace, dyn_cast, isa};
 
 mod places;
 
@@ -279,8 +284,8 @@ struct Slot {
     value: Value,
     /// Its source name, `$…` for a compiler temporary.
     name: String,
-    /// The type of the storage it addresses, and its handle.
-    storage: (Ty, TypeHandle),
+    /// The type of the storage it addresses.
+    storage: TypeHandle,
     /// Whether it is a parameter slot.
     param: bool,
     /// The value holding its address; `None` for a slot the body names
@@ -310,18 +315,12 @@ impl Slot {
         self.holds != Holds::Value
     }
 
-    /// The type of the storage its address addresses, and its handle: the
-    /// referent of a by-address parameter typed as a reference to it, else its
-    /// own.
-    fn storage_ty(&self, ctx: &Context) -> Result<(Ty, TypeHandle)> {
-        match self.storage.0.kind() {
-            TyKind::Ref(reference) if self.aliases => {
-                let referent = reference.referent.clone();
-                let handle = import_type(ctx, &referent)?;
-                Ok((referent, handle))
-            }
-            _ => Ok(self.storage.clone()),
-        }
+    /// The type of the storage its address addresses: the referent of a
+    /// by-address parameter typed as a reference to it, else its own.
+    fn storage_ty(&self, ctx: &Context) -> TypeHandle {
+        referent(ctx, self.storage)
+            .filter(|_| self.aliases)
+            .unwrap_or(self.storage)
     }
 }
 
@@ -369,10 +368,10 @@ fn lower_memory(
         return Ok(());
     };
     let own = bindings.get(&symbol).cloned().unwrap_or_default();
-    let mut slots = collect_slots(ctx, function, block, types)?;
+    let mut slots = collect_slots(ctx, function, block)?;
     let callee = types.module().callee(ctx, &symbol)?;
     for (var, slot) in slots.iter_mut().enumerate().filter(|(_, slot)| slot.param) {
-        let storage = slot.storage.1;
+        let storage = slot.storage;
         let value = callee.and_then(|callee| callee.operands.slot_ty(var, Some(storage)));
         if slot.holds == Holds::Value
             && value.is_some_and(|value| addressed_operand(ctx, storage, value).is_some())
@@ -391,7 +390,7 @@ fn lower_memory(
         block,
         &mut slots,
         (&placement, &own, error_slot),
-    )?;
+    );
     let mut walk = Walk {
         rewriter,
         types,
@@ -428,7 +427,7 @@ fn lower_memory(
     place_prologue(ctx, rewriter, function, block, &slots, &placement);
     retire_slots(ctx, function, block, &slots, &old_arguments)?;
     clear_origins(ctx, function);
-    pass_result_slots(ctx, rewriter, function)?;
+    pass_result_slots(ctx, rewriter, function);
     Ok(())
 }
 
@@ -438,15 +437,13 @@ fn collect_slots(
     ctx: &Context,
     function: Ptr<Operation>,
     block: Ptr<BasicBlock>,
-    types: &TrivialTypes,
 ) -> Result<Vec<Slot>> {
-    let storage = |value: Value| -> Result<(Ty, TypeHandle)> {
-        let ty = types.export(ctx, value.get_type(ctx))?;
-        let TyKind::Ref(reference) = ty.kind() else {
-            return input_err_noloc!("a slot is a `!lit.ref`, not `{ty}`");
-        };
-        let referent = reference.referent.clone();
-        Ok((referent.clone(), import_type(ctx, &referent)?))
+    let storage = |value: Value| -> Result<TypeHandle> {
+        let ty = value.get_type(ctx);
+        referent(ctx, ty).map_or_else(
+            || input_err_noloc!("a slot is a `!lit.ref`, not `{}`", spelled_type(ctx, ty)),
+            Ok,
+        )
     };
     let slot = |value: Value, var: PayloadVar, param: bool| -> Result<Slot> {
         Ok(Slot {
@@ -697,13 +694,13 @@ fn bind_slots(
     block: Ptr<BasicBlock>,
     slots: &mut [Slot],
     (placement, own, error_slot): (&Placement, &[ParameterBinding], Option<usize>),
-) -> Result<()> {
+) {
     for (var, slot) in slots.iter_mut().enumerate() {
-        let pointer = import_type(ctx, &kgen_pointer(slot.storage_ty(ctx)?.0))?;
+        let pointer = PointerType::generic(ctx, slot.storage_ty(ctx));
         if slot.param {
             let binding = own.get(var).copied().unwrap_or(ParameterBinding::Value);
             let addresses = matches!(binding, ParameterBinding::Address | ParameterBinding::Out);
-            let entry_ty = if addresses { pointer } else { slot.storage.1 };
+            let entry_ty = if addresses { pointer } else { slot.storage };
             let position = block.deref(ctx).get_num_arguments();
             BasicBlock::insert_argument(block, ctx, position, entry_ty);
             let entry = block.deref(ctx).get_argument(position);
@@ -724,7 +721,6 @@ fn bind_slots(
         slot.address = Some(address);
         slot.allocation = Some(allocation);
     }
-    Ok(())
 }
 
 /// The walk lowering each op of a body's in source order.
@@ -740,10 +736,10 @@ struct Walk<'w, 'a> {
     own: &'w [ParameterBinding],
     /// The place each `mojito.ref_make` made, by the address standing for
     /// its reference, and the type it designates.
-    made: HashMap<Value, (Place, Ty)>,
+    made: HashMap<Value, (Place, TypeHandle)>,
     /// The place each reference binding binds, by its slot, when it binds
     /// a made reference.
-    bound: HashMap<usize, (Place, Ty)>,
+    bound: HashMap<usize, (Place, TypeHandle)>,
     /// The slot each call consuming a whole slot as its `deinit` receiver
     /// ends ([`Self::consumed_receivers`]).
     ends: HashMap<Ptr<Operation>, usize>,
@@ -831,7 +827,7 @@ impl Walk<'_, '_> {
             let (address, ty, ended) = match self.by_value.get(&reference).copied() {
                 Some(var) if carried_place(ctx, op).is_none() => (
                     self.address(ctx, op, var)?,
-                    self.slots[var].storage_ty(ctx)?.0,
+                    self.slots[var].storage_ty(ctx),
                     Some(var),
                 ),
                 _ => {
@@ -840,7 +836,7 @@ impl Walk<'_, '_> {
                     (address, ty, whole(&place))
                 }
             };
-            self.lower_drop(ctx, op, address, &ty, destructor(ctx, op))?;
+            self.lower_drop(ctx, op, address, ty, destructor(ctx, op))?;
             if let Some(var) = ended {
                 self.end_lifetime(ctx, op, var)?;
             }
@@ -887,18 +883,16 @@ impl Walk<'_, '_> {
         let reference = op.deref(ctx).get_operand(0);
         let place = self.place_of(ctx, op, reference)?;
         let (address, ty) = self.place_address(ctx, op, reference, &place)?;
-        let (address, designated) = match ty.kind() {
-            TyKind::Ref(held) if self.holds_reference(ctx, &place) => {
-                let referent = held.referent.clone();
-                let stored = import_type(ctx, &ty)?;
-                let load = LoadOp::new(ctx, address, stored).get_operation();
+        let held = referent(ctx, ty).filter(|_| self.holds_reference(ctx, &place));
+        let (address, designated) = match held {
+            Some(referent) => {
+                let load = LoadOp::new(ctx, address, ty).get_operation();
                 (self.define(ctx, op, load), referent)
             }
-            _ => (address, ty),
+            None => (address, ty),
         };
         let result = op.deref(ctx).get_result(0);
-        let dest = self.types.export(ctx, result.get_type(ctx))?;
-        let made = self.retype(ctx, op, address, result, &dest)?;
+        let made = self.retype(ctx, op, address, result)?;
         self.made.insert(made, (place, designated));
         Ok(())
     }
@@ -1015,12 +1009,11 @@ impl Walk<'_, '_> {
                 continue;
             };
             let pointer = access.deref(ctx).get_operand(pointer_at);
-            let pointer_ty = self.types.export(ctx, pointer.get_type(ctx))?;
-            let ty = self.types.export(ctx, value.get_type(ctx))?;
-            if let Some((element, _)) = pointer_ty.kind().address_parts()
-                && *element != ty
+            let ty = value.get_type(ctx);
+            if let Some((element, _)) = address_parts(ctx, pointer.get_type(ctx))
+                && !same_type(ctx, element, ty)
             {
-                let typed = self.pointer_before(ctx, op, access, pointer, &ty, None)?;
+                let typed = self.pointer_before(ctx, op, access, pointer, ty, None)?;
                 Operation::replace_operand(access, ctx, pointer_at, typed);
             }
         }
@@ -1043,35 +1036,35 @@ impl Walk<'_, '_> {
     ) -> Result<()> {
         use crate::place::UseMode;
         let address = self.address(ctx, op, var)?;
-        let (storage, storage_type) = self.slots[var].storage_ty(ctx)?;
+        let storage = self.slots[var].storage_ty(ctx);
         let result = op.deref(ctx).get_result(0);
-        let symbolic = is_symbolic(&storage);
+        let symbolic = is_parametric(ctx, storage);
         let member = constructor
             .map(|symbol| self.member(ctx, symbol))
             .transpose()?;
         match mode {
             UseMode::Move if symbolic || member.is_some() => {
-                let load = LoadOp::new(ctx, address, storage_type).get_operation();
+                let load = LoadOp::new(ctx, address, storage).get_operation();
                 let value = self.rewriter.define_unspanned(ctx, op, load);
                 load.insert_before(ctx, op);
                 let made = ValueMoveOp::named(ctx, value, result.get_type(ctx), member);
                 self.replace(ctx, op, result, made.get_operation());
             }
             UseMode::Copy if symbolic || member.is_some() => {
-                let reference = self.untracked_reference(ctx, op, address, &storage, false)?;
-                let load = LoadOp::new(ctx, reference, storage_type).get_operation();
+                let reference = self.untracked_reference(ctx, op, address, storage, false);
+                let load = LoadOp::new(ctx, reference, storage).get_operation();
                 let value = self.rewriter.define_unspanned(ctx, op, load);
                 load.insert_before(ctx, op);
                 let made = ValueCopyOp::named(ctx, value, result.get_type(ctx), member);
                 self.replace(ctx, op, result, made.get_operation());
             }
             _ => {
-                let dest = self.types.export(ctx, result.get_type(ctx))?;
+                let dest = result.get_type(ctx);
                 let borrow = matches!(mode, UseMode::BorrowShared | UseMode::BorrowMut)
-                    && matches!(dest.kind(), TyKind::Ref(_));
-                let aliased = self.slots[var].aliases && dest.kind().address_parts().is_some();
+                    && isa::<RefType>(ctx, dest);
+                let aliased = self.slots[var].aliases && address_parts(ctx, dest).is_some();
                 if borrow || aliased {
-                    return self.retype(ctx, op, address, result, &dest).map(drop);
+                    return self.retype(ctx, op, address, result).map(drop);
                 }
                 let load = LoadOp::new(ctx, address, result.get_type(ctx)).get_operation();
                 self.replace(ctx, op, result, load);
@@ -1090,18 +1083,13 @@ impl Walk<'_, '_> {
         let result = op.deref(ctx).get_result(0);
         let (mut address, ty) = self.place_address(ctx, op, reference, &place)?;
         if Operation::is_op::<RefLoadOp>(op, ctx)
-            && let TyKind::Ref(held) = ty.kind()
+            && let Some(referent) = referent(ctx, ty)
             && self.holds_reference(ctx, &place)
-            && !matches!(
-                self.types.export(ctx, result.get_type(ctx))?.kind(),
-                TyKind::Ref(_)
-            )
+            && !isa::<RefType>(ctx, result.get_type(ctx))
         {
-            let referent = held.referent.clone();
-            let stored = import_type(ctx, &ty)?;
-            let load = LoadOp::new(ctx, address, stored).get_operation();
+            let load = LoadOp::new(ctx, address, ty).get_operation();
             let handle = self.define(ctx, op, load);
-            address = self.pointer_in(ctx, op, handle, &referent, None)?;
+            address = self.pointer_in(ctx, op, handle, referent, None)?;
         }
         let load = LoadOp::new(ctx, address, result.get_type(ctx)).get_operation();
         self.replace(ctx, op, result, load);
@@ -1119,16 +1107,15 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         address: Value,
-        ty: &Ty,
+        ty: TypeHandle,
         member: Option<FuncSymbolAttr>,
     ) -> Result<()> {
-        let storage_type = import_type(ctx, ty)?;
         let info = self.types.type_decl_info();
-        if member.is_none() && info.drop_runs_no_code(ctx, storage_type)? {
+        if member.is_none() && info.drop_runs_no_code(ctx, ty)? {
             return Ok(());
         }
-        if info.register_passable(ctx, storage_type)? {
-            let load = LoadOp::new(ctx, address, storage_type).get_operation();
+        if info.register_passable(ctx, ty)? {
+            let load = LoadOp::new(ctx, address, ty).get_operation();
             let value = self.rewriter.define_unspanned(ctx, op, load);
             load.insert_before(ctx, op);
             let drop = DropRegOp::named(ctx, value, member).get_operation();
@@ -1136,16 +1123,15 @@ impl Walk<'_, '_> {
             drop.insert_before(ctx, op);
             return Ok(());
         }
-        let reference = self.untracked_reference(ctx, op, address, ty, true)?;
-        let int = import_type(ctx, &Ty::int())?;
+        let reference = self.untracked_reference(ctx, op, address, ty, true);
+        let int = closed_type(ctx, &Ty::int());
         let constant = ParamAttr::constant(ctx, int, PayloadValue::Int(0));
         let index = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
         let index_value = self.rewriter.define_unspanned(ctx, op, index);
         index.insert_before(ctx, op);
-        let none = import_type(ctx, &Ty::none())?;
+        let none = NoneType::get(ctx).into();
         let destroy =
-            PointerDestroyOp::new(ctx, reference, index_value, storage_type, none, member)
-                .get_operation();
+            PointerDestroyOp::new(ctx, reference, index_value, ty, none, member).get_operation();
         self.rewriter.define_unspanned(ctx, op, destroy);
         destroy.insert_before(ctx, op);
         Ok(())
@@ -1177,7 +1163,7 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    /// Define `result`, an address, as `address` retyped to its type `dest`: a
+    /// Define `result`, an address, as `address` retyped to its type: a
     /// `pop.pointer_bitcast` to a `!kgen.pointer`, else a
     /// `mojito.pointer_convert`. Returns the value standing for `result`.
     fn retype(
@@ -1186,18 +1172,17 @@ impl Walk<'_, '_> {
         op: Ptr<Operation>,
         address: Value,
         result: Value,
-        dest: &Ty,
     ) -> Result<Value> {
-        let Some((element, space)) = dest.kind().address_parts() else {
+        let ty = result.get_type(ctx);
+        let Some((element, space)) = address_parts(ctx, ty) else {
             return input_err!(
                 op.deref(ctx).loc(),
-                "lower-memory: var.use into `{dest}`, which is no address"
+                "lower-memory: var.use into `{}`, which is no address",
+                spelled_type(ctx, ty)
             );
         };
-        let element = element.clone();
-        let source = self.pointer_in(ctx, op, address, &element, Some(space))?;
-        let ty = result.get_type(ctx);
-        let made = if matches!(dest.kind(), TyKind::KgenPointer { .. }) {
+        let source = self.pointer_in(ctx, op, address, element, Some(space))?;
+        let made = if isa::<PointerType>(ctx, ty) {
             PointerBitcastOp::new(ctx, source, ty).get_operation()
         } else {
             PointerConvertOp::new(ctx, source, ty).get_operation()
@@ -1215,21 +1200,19 @@ impl Walk<'_, '_> {
         op: Ptr<Operation>,
         address: Value,
     ) -> Result<Value> {
-        let ty = self.types.export(ctx, address.get_type(ctx))?;
-        match ty.kind() {
-            TyKind::KgenPointer { .. } | TyKind::Ref(_) => Ok(address),
-            kind => {
-                let Some((element, _)) = kind.address_parts() else {
-                    return Err(places::refusal(
-                        ctx,
-                        op,
-                        &format!(" through `{ty}`, which is no address"),
-                    ));
-                };
-                let element = element.clone();
-                self.pointer_in(ctx, op, address, &element, None)
-            }
+        let ty = address.get_type(ctx);
+        if isa::<PointerType>(ctx, ty) || isa::<RefType>(ctx, ty) {
+            return Ok(address);
         }
+        let Some((element, _)) = address_parts(ctx, ty) else {
+            let ty = spelled_type(ctx, ty);
+            return Err(places::refusal(
+                ctx,
+                op,
+                &format!(" through `{ty}`, which is no address"),
+            ));
+        };
+        self.pointer_in(ctx, op, address, element, None)
     }
 
     /// The place `op`, an access, a destroy, or a reference, reaches through
@@ -1272,8 +1255,8 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         address: Value,
-        element: &Ty,
-        space: Option<AddressSpaceSlot>,
+        element: TypeHandle,
+        space: Option<PayloadAddressSpace>,
     ) -> Result<Value> {
         self.pointer_before(ctx, op, op, address, element, space)
     }
@@ -1286,36 +1269,31 @@ impl Walk<'_, '_> {
         op: Ptr<Operation>,
         at: Ptr<Operation>,
         address: Value,
-        element: &Ty,
-        space: Option<AddressSpaceSlot>,
+        element: TypeHandle,
+        space: Option<PayloadAddressSpace>,
     ) -> Result<Value> {
-        let ty = self.types.export(ctx, address.get_type(ctx))?;
-        let Some((found, space_of)) = ty
-            .kind()
-            .address_parts()
-            .map(|(found, space)| (found.clone(), space))
-        else {
+        let ty = address.get_type(ctx);
+        let Some((found, space_of)) = address_parts(ctx, ty) else {
             return input_err!(
                 op.deref(ctx).loc(),
-                "lower-memory: an access through `{ty}`, which is no address"
+                "lower-memory: an access through `{}`, which is no address",
+                spelled_type(ctx, ty)
             );
         };
-        let pointer = if matches!(ty.kind(), TyKind::KgenPointer { .. }) {
+        let pointer = if isa::<PointerType>(ctx, ty) {
             address
         } else {
-            let to = import_type(ctx, &Ty::kgen_pointer(found.clone(), space_of.clone()))?;
+            let to = PointerType::get(ctx, found, space_of.clone()).into();
             let convert = pointer_conversion(ctx, address, to);
             let value = self.rewriter.define_unspanned(ctx, op, convert);
             convert.insert_before(ctx, at);
             value
         };
         let target = space.unwrap_or_else(|| space_of.clone());
-        if target == space_of
-            && (found == *element || lit_lowered_type(&found) == lit_lowered_type(element))
-        {
+        if same_space(ctx, &target, &space_of) && same_lowered(ctx, found, element) {
             return Ok(pointer);
         }
-        let to = import_type(ctx, &Ty::kgen_pointer(element.clone(), target))?;
+        let to = PointerType::get(ctx, element, target).into();
         let bitcast = PointerBitcastOp::new(ctx, pointer, to).get_operation();
         let value = self.rewriter.define_unspanned(ctx, op, bitcast);
         bitcast.insert_before(ctx, at);
@@ -1329,26 +1307,14 @@ impl Walk<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         address: Value,
-        referent: &Ty,
+        referent: TypeHandle,
         mutable: bool,
-    ) -> Result<Value> {
-        let reference = import_type(
-            ctx,
-            &Ty::from(TyKind::Ref(RefTy {
-                referent: referent.clone(),
-                origin: Origin::Untracked { mutable },
-                mutability: if mutable {
-                    Mutability::Mutable
-                } else {
-                    Mutability::Immutable
-                },
-                address_space: AddressSpaceSlot::GENERIC,
-            })),
-        )?;
+    ) -> Value {
+        let reference = RefType::untracked(ctx, referent, OriginMutSlot::Known(mutable));
         let convert = PointerConvertOp::new(ctx, address, reference).get_operation();
         let value = self.rewriter.define_unspanned(ctx, op, convert);
         convert.insert_before(ctx, op);
-        Ok(value)
+        value
     }
 
     /// Put `made`, unlinked, before `op`, its one result standing for
@@ -1744,9 +1710,4 @@ fn first_use_location(
                 .find(|own| *own != Location::Unknown)
         })
         .unwrap_or(Location::Unknown)
-}
-
-/// A `!kgen.pointer` to `element` in the generic address space.
-fn kgen_pointer(element: Ty) -> Ty {
-    Ty::kgen_pointer(element, AddressSpaceSlot::GENERIC)
 }

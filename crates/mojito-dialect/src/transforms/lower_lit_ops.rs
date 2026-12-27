@@ -145,7 +145,7 @@ pub fn lower_function_ops(
     timing::count("erased_lifetime_markers", erased as u64);
     let called = lower_named_drops(ctx, &mut rewriter, function)?;
     let consumed = lower_consumes(ctx, &mut rewriter, function, types, false)?;
-    let tested = lower_truth_tests(ctx, &mut rewriter, function, types)?;
+    let tested = lower_truth_tests(ctx, &mut rewriter, function)?;
     let packs = lower_ref_packs(ctx, &rewriter, function);
     *next = rewriter.next_register();
     Ok(erased + called + consumed + tested + packs > 0)
@@ -387,7 +387,6 @@ fn lower_truth_tests(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    types: &TrivialTypes,
 ) -> Result<usize> {
     let mut lowered = 0;
     for site in ordered_ops(ctx, function) {
@@ -396,8 +395,7 @@ fn lower_truth_tests(
         };
         let value = truth.get_operation().deref(ctx).get_operand(0);
         let result = site.deref(ctx).get_result(0);
-        let operand = types.export(ctx, value.get_type(ctx))?;
-        let Some(lowering) = truth_lowering(&operand) else {
+        let Some(lowering) = truth_lowering(ctx, value.get_type(ctx)) else {
             continue;
         };
         lowered += 1;
@@ -419,7 +417,6 @@ fn lower_truth_tests(
                 zero,
             } => (storage, in_storage, zero),
         };
-        let storage = import_type(ctx, &storage)?;
         let mask_type = import_type(ctx, &kgen_simd_ty(Dtype::Bool, 1))?;
         // `Self(0)` at a symbolic `dtype` is `#pop.int_literal_convert<0>`
         // at the storage, which each instance folds.

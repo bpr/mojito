@@ -648,10 +648,21 @@ pub fn address_space(ctx: &Context, ty: TypeHandle) -> Option<PayloadAddressSpac
     dyn_cast::<PointerType>(ctx, ty)
         .map(|pointer| pointer.address_space.clone())
         .or_else(|| dyn_cast::<RefType>(ctx, ty).map(|held| held.address_space.clone()))
-        .or_else(|| match pointer_struct(ctx, ty)?.address_space {
-            PayloadTyArg::Val(space) => address_space_slot(ctx, space).ok(),
-            _ => None,
-        })
+        .or_else(|| pointer_struct(ctx, ty)?.space(ctx))
+}
+
+/// The element and the address space of an address of type `ty`; `None` for a
+/// type that is none, a `Pointer` whose `address_space` is no such value among
+/// them.
+pub fn address_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, PayloadAddressSpace)> {
+    address_element(ctx, ty).zip(address_space(ctx, ty))
+}
+
+/// The element of a `Pointer` application whose address space is known or
+/// symbolic, its provenance spelled or erased.
+pub fn pointer_layout(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let pointer = pointer_struct(ctx, ty)?;
+    pointer.space(ctx).map(|_| pointer.element)
 }
 
 /// A `Pointer[mut, T, origin, address_space]`'s arguments.
@@ -681,6 +692,14 @@ impl PointerStruct {
             origin: *origin,
             address_space: address_space.clone(),
         })
+    }
+
+    /// The address space the `address_space` argument is.
+    pub fn space(&self, ctx: &Context) -> Option<PayloadAddressSpace> {
+        match &self.address_space {
+            PayloadTyArg::Val(space) => address_space_slot(ctx, *space).ok(),
+            _ => None,
+        }
     }
 
     /// The `!lit.ref` the pointer holds: its element, at the origin and the

@@ -1343,30 +1343,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3555 The other passes export the types they rewrite**
-
-  Slice W6.18 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: the files of `crates/mojito-dialect/src/transforms/` outside
-    `check_lifetimes/`, `witness_folds.rs` first, and `attr_type_walker.rs`
-    (15 exports).
-  - Most export through `TrivialTypes::export`: `lower_lit_types.rs` (9) and
-    `mem_2_reg.rs` (4) first.
-  - `scalar_truth::truth_lowering` takes a `Ty`, for `lower_lit_ops.rs` alone.
-    It takes a handle and answers one, over `kgen::param::domain`.
-  - `symbol_uses.rs` searches a type or a parameter as a handle (R3549). It
-    exports a function's declaration, a constant, and an indirect call's
-    parameters.
-  - Three sites export a constant and fold nothing (R3543): `symbol_uses.rs`,
-    `inline_cost.rs`'s price of a body and its counted assertion, and the
-    readers of `attr_type_walker.rs`'s `AttrPart::Constant`.
-  - `verify_parameters.rs` exports each struct's, trait's, and function's
-    declared parameters for the scope it checks a use in.
-  - 21 files call one of the four below, so the plan sizes the work first.
-  - Done when nothing under `transforms/` calls `export_type`,
-    `export_const`, `export_constant`, or `TrivialTypes::export`.
-  - Depends on R3550 (W6.13), R3551 (W6.14), R3703 (W6.16a).
-  - Model: Opus, Planned.
-
 - [ ] **R3556 A symbol is mangled from a `Ty` and a `CtValue`**
 
   Slice W6.19 of `docs/pliron-backend-pivot-plan.md`.
@@ -1496,9 +1472,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   - Sites: `link.rs`, `artifact.rs`, `package.rs`, the VM's
     `machine/dialect.rs`, `type_converter.rs`, and the facade's `package.rs`,
     `compiler.rs`, and `main.rs`.
-  - Also the passes that still build the table once R3541 (W6.4) and R3555
-    (W6.18) land: 12 files of `transforms/` call one of the three today.
-    `check-lifetimes` builds it only to fill `TrivialTypes`, whose
+  - Also the passes that still build the table: 11 files of `transforms/` call
+    one of the three today. `check-lifetimes` and `verify-parameters` build it
+    only to fill `TrivialTypes`, whose
     `declarations` `inline_parametric.rs` and `remove_unused_params.rs` alone
     read.
   - Three readers still look a function or a requirement up in the table:
@@ -1516,8 +1492,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     its export goes.
   - Done when `export_declarations`, `export_type_declarations`, and
     `export_function_declaration` are deleted.
-  - Depends on R3552 (W6.15), R3553 (W6.16), R3554 (W6.17), R3555 (W6.18),
-    R3562 (W6.25), R3563 (W6.26).
+  - Depends on R3552 (W6.15), R3553 (W6.16), R3554 (W6.17), R3562 (W6.25),
+    R3563 (W6.26).
   - Model: Opus, Not Planned.
 
 - [ ] **R3565 The export from Pliron types to Rust types has no reader left**
@@ -1526,6 +1502,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   - Delete `export_type`, `ExportContext`, and the other `export_*` of
     `types.rs`, `kgen/`, `lit/`, and `export.rs`.
   - A reader found on deletion moves here, not to a new entry.
+  - `verify-parameters` words its refusal of an operator that is not canonical
+    by exporting the operator (`kgen::param::canonical_operator`). Spell it from
+    its own node.
   - Record the compile time of `benchmarks/compile/hello.mojo` against the
     plan's 0.306 s.
   - Done when no function of the workspace builds a `Ty` from a handle.

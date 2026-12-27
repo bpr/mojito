@@ -4,10 +4,8 @@
 //! Pliron has no walker over an attribute's parts, so this module lists
 //! what each attribute kind an op of a body carries holds ([`held_parts`]), a
 //! body keeping its slots included. A client reads each part as the attribute
-//! holds it ([`HeldPart`], as [`crate::parameter_reads`] does) or as the value
-//! it stands for ([`attribute_parts`], [`AttrPart`]). An [`AttrPart`]
-//! serializes as that value alone, so a structural walk over one
-//! ([`crate::symbol_table`]) reads it as it reads the value elsewhere.
+//! holds it ([`HeldPart`]), by the handles the attribute holds, or walks them
+//! with a visitor of its own ([`HeldPart::walk`]).
 //!
 //! A value's type is no part: a client reads those off the op's results
 //! and operands. The signature a function symbol is typed by is none
@@ -25,29 +23,23 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::{ParamError, ParamExpr, ParamRef};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ParamDecl, Ty, TyArg};
+use mojito_types::param_expr::ParamError;
 
 use crate::hlcf::ops::ATTR_KEY_CONDS;
 use crate::index::CmpPredicateAttr;
 use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::comptime::{ATTR_KEY_COND, ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
-use crate::kgen::constant::{
-    ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of, export_const, export_constant,
-};
-use crate::kgen::func::export_generator;
+use crate::kgen::constant::{ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param};
+use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::OptionalType;
-use crate::kgen::types::GeneratorType;
 use crate::lit::structs::TypeConventionAttr;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallParamAttr, CapturesAttr, MethodCallAttr, OptionalParam,
-    PayloadParamArg, PayloadResultAdapter, export_param_args, name_of,
+    PayloadParamArg, PayloadResultAdapter, name_of,
 };
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ConstFormAttr, PayloadConstForm,
@@ -70,48 +62,27 @@ use crate::pop::atomic::{
 };
 use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, ExternalCallOp};
 use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type};
-use crate::value::{CallParamArg, Const, GetWitness};
-
-/// One part of an op's attributes.
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(untagged)]
-pub enum AttrPart {
-    /// A function or method an op calls, runs, or makes a closure of.
-    Symbol(SymbolRef),
-    /// A constant with its form gap, or a compile-time condition.
-    Constant(Const),
-    /// A variant's or a struct field's index.
-    Index(ParamExpr),
-    /// Any other parameter expression.
-    Expression(ParamExpr),
-    /// The binder a `comptime for` declares.
-    Binder(ParamRef),
-    Type(Ty),
-    /// The compile-time arguments bound to a function symbol or a contract.
-    TypeArgs(Vec<TyArg>),
-    /// A call's compile-time arguments by the declaration each binds.
-    ParamArgs(Vec<CallParamArg>),
-    /// The parameters a call's contract declares.
-    ParamDecls(Vec<ParamDecl>),
-    Witness(GetWitness),
-}
+use crate::types::PayloadTyArg;
 
 /// One part of an op's attributes, as the attribute holds it.
-///
-/// [`AttrPart`] is the value each stands for ([`Self::export`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldPart {
+    /// A function or method an op calls, runs, or makes a closure of.
     Symbol(String),
     /// A constant with its form gap.
     Constant(Constant),
     /// A compile-time condition.
     Condition(ParamAttr),
+    /// A variant's or a struct field's index.
     Index(ParamAttr),
+    /// Any other parameter expression.
     Expression(ParamAttr),
+    /// The binder a `comptime for` declares.
     Binder(PayloadBinder),
     Type(TypeHandle),
+    /// The compile-time arguments bound to a function symbol or a contract.
     TypeArgs(Vec<PayloadTyArg>),
+    /// A call's compile-time arguments by the declaration each binds.
     ParamArgs(Vec<PayloadParamArg>),
     /// The `!kgen.generator` whose input list is a contract's parameters.
     ParamDecls(TypeHandle),
@@ -119,36 +90,6 @@ pub enum HeldPart {
 }
 
 impl HeldPart {
-    /// The value the part stands for, exported under `params`.
-    ///
-    /// # Errors
-    ///
-    /// A part that does not export.
-    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<AttrPart> {
-        Ok(match self {
-            Self::Symbol(name) => AttrPart::Symbol(SymbolRef::new(name.as_str())),
-            Self::Constant(constant) => AttrPart::Constant(export_constant(ctx, params, constant)?),
-            Self::Condition(value) => AttrPart::Constant(export_const(ctx, params, value)?),
-            Self::Index(value) => AttrPart::Index(export_param(ctx, params, value)?),
-            Self::Expression(value) => AttrPart::Expression(export_param(ctx, params, value)?),
-            Self::Binder(binder) => AttrPart::Binder(binder.reference()?),
-            Self::Type(ty) => AttrPart::Type(export_type(ctx, params, *ty)?),
-            Self::TypeArgs(arguments) => {
-                AttrPart::TypeArgs(export_ty_args(ctx, params, arguments)?)
-            }
-            Self::ParamArgs(arguments) => {
-                AttrPart::ParamArgs(export_param_args(ctx, params, arguments, &[])?)
-            }
-            Self::ParamDecls(decls) => {
-                let Some(generator) = dyn_cast::<GeneratorType>(ctx, *decls) else {
-                    return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
-                };
-                AttrPart::ParamDecls(export_generator(ctx, params, &generator)?)
-            }
-            Self::Witness(witness) => AttrPart::Witness(witness.export(ctx, params)?),
-        })
-    }
-
     /// Walk each type, parameter, and compile-time value the part holds
     /// through `walk`, for the visitor `walk` asks. A symbol, a requirement's
     /// name, and a binder the op declares are none.
@@ -198,23 +139,6 @@ pub const VARIANT_INDEXED: [&str; 6] = [
     "mojito.variant_copy",
     "pop.variant_bitcast",
 ];
-
-/// The parts of the attributes of `op`, its regions' ops aside, each as the
-/// value it stands for ([`held_parts`]).
-///
-/// # Errors
-///
-/// As [`held_parts`], or a part that does not export.
-pub fn attribute_parts(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-) -> Result<Vec<AttrPart>> {
-    held_parts(ctx, op)?
-        .iter()
-        .map(|part| part.export(ctx, params))
-        .collect()
-}
 
 /// The parts of the attributes of `op`, its regions' ops aside, as they hold
 /// them.

@@ -47,7 +47,7 @@ use pliron::value::Value;
 use std::collections::{HashMap, HashSet};
 
 use mojito_common::timing;
-use mojito_types::types::names_any_binder;
+use mojito_types::param_expr::ParamId;
 
 use super::callees::Callees;
 use super::pointer_uses::{PointerUse, pointee, pointer_use};
@@ -60,6 +60,7 @@ use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
+use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::types::PointerType;
 use crate::mojito::IndexType;
 use crate::mojito::aggregate::FieldGetOp;
@@ -70,7 +71,7 @@ use crate::pop::memory::{
 };
 use crate::pop::types::ArrayType;
 use crate::rewriter::{PatternRewriter, error_slots, nested_ops, operands};
-use crate::types::{PayloadAddressSpace, isa};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, isa};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "sroa";
@@ -159,11 +160,9 @@ fn replace_aggregates(
                 Shape::Aggregate { parts, shared } => {
                     if census.splittable(ctx, allocation, element, &parts)
                         && (!shared || census.gep_witnessed(ctx, allocation, &parts))
-                        && !parts.iter().any(|part| {
-                            types
-                                .export(ctx, part.ty)
-                                .is_ok_and(|ty| names_any_binder(&ty, &removed))
-                        })
+                        && !parts
+                            .iter()
+                            .any(|part| names_any_parameter(ctx, part.ty, &removed))
                     {
                         rewrite.split(ctx, &mut rewriter, &census, allocation, parts)?;
                     } else {
@@ -663,4 +662,15 @@ fn constant_index(ctx: &Context, value: Value) -> Option<i64> {
         PayloadValue::Int(at) => Some(*at),
         _ => None,
     }
+}
+
+/// Whether `ty` names one of the parameters `ids`.
+fn names_any_parameter(ctx: &Context, ty: TypeHandle, ids: &[ParamId]) -> bool {
+    !ids.is_empty()
+        && parameter_references(ctx, &PayloadTyArg::Ty(ty)).is_ok_and(|named| {
+            named.iter().any(|binder| {
+                ids.iter()
+                    .any(|id| *id.owner == *binder.owner && id.slot as u64 == binder.slot)
+            })
+        })
 }

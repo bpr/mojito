@@ -52,9 +52,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
-
 use super::callees::Callees;
 use super::run_folding;
 use super::trivial_types::TrivialTypes;
@@ -71,6 +68,7 @@ use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::{NoneType, PointerType};
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::memory_rules::{EntryRebinding, entry_rebinding};
 use crate::mojito::call::{CallAttr, spread_position};
 use crate::mojito::constant::SourceSitesAttr;
@@ -80,7 +78,7 @@ use crate::pop::memory::{
     address_element,
 };
 use crate::rewriter::{PatternRewriter, arguments, nested_ops, operands, remove_arguments};
-use crate::types::{PayloadAddressSpace, import_type, isa};
+use crate::types::isa;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "lower-arg-conventions";
@@ -119,20 +117,16 @@ impl Pass for LowerArgConventionsPass {
 /// into the slot instead. The slot and the call's new value are named in
 /// that order, after the registers `rewriter` mints, each with the span of
 /// the value it stands beside; every op made is at the call's location.
-///
-/// # Errors
-///
-/// When a slot's type does not import.
 pub fn pass_result_slot(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     call: CallOp,
     signature: TypeHandle,
-) -> Result<()> {
+) {
     let (Some(mut callee), Some(gap), Some(operands)) =
         (call.callee(ctx), call.gap(ctx), call.call_operands(ctx))
     else {
-        return Ok(());
+        return;
     };
     callee.signature = signature;
     let value = call.value_result(ctx);
@@ -143,16 +137,12 @@ pub fn pass_result_slot(
         value,
     ) {
         (true, None, Some(value)) if !returns_none => {
-            pass_slot(ctx, rewriter, call, (callee, gap), operands, value)
+            pass_slot(ctx, rewriter, call, (callee, gap), operands, value);
         }
         (false, Some(slot), Some(value)) => {
             return_value(ctx, rewriter, call, (callee, gap), operands, (slot, value));
-            Ok(())
         }
-        _ => {
-            call.set_callee(ctx, callee, gap);
-            Ok(())
-        }
+        _ => call.set_callee(ctx, callee, gap),
     }
 }
 
@@ -186,7 +176,7 @@ fn lower(
         let op = call.op();
         let mut temporaries = Vec::with_capacity(spilled.len());
         for operand in spilled {
-            temporaries.push(spill_argument(ctx, &mut rewriter, op, operand, types)?);
+            temporaries.push(spill_argument(ctx, &mut rewriter, op, operand));
         }
         let end = StackAllocLifetimeEndOp::new(ctx, temporaries).get_operation();
         rewriter.locate_at(ctx, op, end);
@@ -422,18 +412,11 @@ fn spill_argument(
     rewriter: &mut PatternRewriter<'_>,
     op: Ptr<Operation>,
     position: usize,
-    types: &TrivialTypes,
-) -> Result<Value> {
+) -> Value {
     let value = op.deref(ctx).get_operand(position);
-    let ty = types.export(ctx, value.get_type(ctx))?;
-    let reference = Ty::from(TyKind::Ref(RefTy {
-        referent: ty.clone(),
-        origin: Origin::Untracked { mutable: true },
-        mutability: Mutability::Mutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    }));
-    let reference = import_type(ctx, &reference)?;
-    let pointer = import_type(ctx, &Ty::kgen_pointer(ty, AddressSpaceSlot::GENERIC))?;
+    let ty = value.get_type(ctx);
+    let reference = RefType::untracked(ctx, ty, OriginMutSlot::Known(true));
+    let pointer = PointerType::generic(ctx, ty);
     let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
     let address = allocation.deref(ctx).get_result(0);
     let convert = PointerConvertOp::new(ctx, address, reference).get_operation();
@@ -447,7 +430,7 @@ fn spill_argument(
         made.insert_before(ctx, op);
     }
     Operation::replace_operand(op, ctx, position, passed);
-    Ok(address)
+    address
 }
 
 /// [`pass_result_slot`]'s rewrite of a call passing no slot to a callee
@@ -459,11 +442,11 @@ fn pass_slot(
     (callee, gap): (FuncSymbolAttr, CallAttr),
     operands: CallOperands,
     value: Value,
-) -> Result<()> {
+) {
     let op = call.get_operation();
     let value_ty = value.get_type(ctx);
-    let pointer = PointerType::get(ctx, value_ty, PayloadAddressSpace::Known(0)).into();
-    let none = import_type(ctx, &Ty::none())?;
+    let pointer = PointerType::generic(ctx, value_ty);
+    let none = NoneType::get(ctx).into();
     let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
     let slot = rewriter.define_like(ctx, op, allocation, value);
     let start = StackAllocLifetimeStartOp::new(ctx, vec![slot]).get_operation();
@@ -497,7 +480,6 @@ fn pass_slot(
     let resumed = deciding_if(ctx, made, flag.and_then(|_| made_results.first().copied()));
     load.insert_after(ctx, resumed);
     end.insert_after(ctx, load);
-    Ok(())
 }
 
 /// [`pass_result_slot`]'s rewrite of a call passing `slot` to a callee

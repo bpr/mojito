@@ -20,6 +20,8 @@
 # `raw_origin_undeclared` links `o` to no raw origin, and
 # `callee_argument_unbound` and `bracket_argument_unbound` name a missing
 # binder in the call's compile-time and bracket arguments.
+# `operator_not_canonical` binds the call's argument to `3 + width`, which the
+# front end builds as `width + 3`.
 struct Box[n: Int]:
     def __init__(out self):
         pass

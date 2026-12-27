@@ -52,19 +52,18 @@ use crate::native::mono::{
 /// What a call the walk bound needs minted once the instance's
 /// constructions are ([`Instantiation::mint_postludes`]).
 pub(super) enum Postlude {
-    /// The read and copy of the reference the call's member returns, an
-    /// element of the type it holds, which its result adapter keeps.
-    ResultAdapter(CallOp, Ty),
-    /// The spill of the call's `deinit` receiver, of the type it holds, to
-    /// storage the call consumes.
-    DeinitReceiver(CallOp, Ty),
+    /// The read and copy of the reference the call's member returns, which its
+    /// result adapter keeps.
+    ResultAdapter(CallOp),
+    /// The spill of the call's `deinit` receiver to storage the call consumes.
+    DeinitReceiver(CallOp),
 }
 
 impl Postlude {
     /// The call it follows or precedes.
     pub(super) const fn call(&self) -> CallOp {
         match self {
-            Self::ResultAdapter(call, _) | Self::DeinitReceiver(call, _) => *call,
+            Self::ResultAdapter(call) | Self::DeinitReceiver(call) => *call,
         }
     }
 }
@@ -186,13 +185,10 @@ impl Instantiation<'_, '_, '_, '_> {
         let first = named_register_bound(self.ctx, instance).max(self.next_register);
         let mut rewriter = PatternRewriter::numbered_from(adaptor, first);
         for postlude in pending {
-            let (call, referent) = match postlude {
-                Postlude::ResultAdapter(call, referent) => (call, referent),
-                Postlude::DeinitReceiver(call, ty) => {
-                    if let Err(error) = spill_deinit_receiver(self.ctx, &mut rewriter, call, &ty) {
-                        let detail = error.disp(self.ctx).to_string();
-                        self.refuse(Construct::NotAGeneratorOp, detail);
-                    }
+            let call = match postlude {
+                Postlude::ResultAdapter(call) => call,
+                Postlude::DeinitReceiver(call) => {
+                    spill_deinit_receiver(self.ctx, &mut rewriter, call);
                     continue;
                 }
             };
@@ -206,7 +202,7 @@ impl Instantiation<'_, '_, '_, '_> {
                     continue;
                 }
             };
-            match read_reference_result(self.ctx, &mut rewriter, call, &referent, after) {
+            match read_reference_result(self.ctx, &mut rewriter, call, after) {
                 Ok((made, copy)) => {
                     for (bound, _) in &mut self.calls {
                         if *bound == call {
@@ -440,23 +436,6 @@ impl Instantiation<'_, '_, '_, '_> {
             }
             Ok(Some(bound)) => bound,
         };
-        let referent = (call.adapter && bound.returns_reference)
-            .then(|| {
-                let ctx = &*self.ctx;
-                let result = op
-                    .deref(ctx)
-                    .get_result(op.deref(ctx).get_num_results() - 1);
-                export_type(ctx, self.params, result.get_type(ctx))
-            })
-            .transpose();
-        let referent = match referent {
-            Ok(referent) => referent,
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
         // The call of the generator without the method's unused arguments
         // passes none for them, its receiver included where it removed
         // that.
@@ -489,8 +468,8 @@ impl Instantiation<'_, '_, '_, '_> {
         let callee = member_symbol(self.ctx, &bound.instance);
         let made = concretize_callee(self.ctx, op, callee, arguments, spread);
         self.calls.push((made, bound.instance));
-        if let Some(referent) = referent {
-            self.postludes.push(Postlude::ResultAdapter(made, referent));
+        if call.adapter && bound.returns_reference {
+            self.postludes.push(Postlude::ResultAdapter(made));
         }
         Ok(())
     }

@@ -709,6 +709,41 @@ pub(crate) fn export_key(
     if let Some(exported) = params.exprs.borrow().get(&key) {
         return Ok(exported.clone());
     }
+    let decoded = decode_key(ctx, params, key)?;
+    canonical_operator(ctx, key).map_err(|finding| input_error_noloc!("{finding}"))?;
+    params.exprs.borrow_mut().insert(key, decoded.clone());
+    Ok(decoded)
+}
+
+/// Whether the operator `key` stores, when it stores one, is the one its
+/// constructor builds: the finding that it is not, in words. Any other node
+/// is.
+pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::Result<(), String> {
+    let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
+        return Ok(());
+    };
+    let stored = || {
+        decode_key(ctx, &ExportContext::default(), key).map_or_else(
+            |_| ParamAttr(key).disp(ctx).to_string(),
+            |stored| stored.to_string(),
+        )
+    };
+    let rebuilt = operator::rebuild(ctx, op.0, operands)
+        .map_err(|error| format!("`{}` does not rebuild: {error}", stored()))?;
+    if order::same(ctx, rebuilt, key) {
+        return Ok(());
+    }
+    Err(format!(
+        "the stored `{}` node `{}` is not canonical: the front end rebuilds it as `{}`",
+        op.0.name(),
+        stored(),
+        spelled_param(ctx, rebuilt)
+    ))
+}
+
+/// The expression `key` holds, whether or not its operator is canonical
+/// ([`canonical_operator`]), over exported operands.
+fn decode_key(ctx: &Context, params: &ExportContext, key: ParamKey) -> Result<ParamExpr> {
     let payload = key.get(ctx);
     let meta = export_meta(ctx, params, payload.ty)?;
     let child = |key: &ParamKey| export_key(ctx, params, *key);
@@ -806,20 +841,7 @@ pub(crate) fn export_key(
             token: *token,
         },
     };
-    let decoded = params.params.decode(meta, kind);
-    if let PayloadNode::Op { op, operands } = &payload.node {
-        let unbuilt = |error| input_error_noloc!("`{decoded}` does not rebuild: {error}");
-        let rebuilt = operator::rebuild(ctx, op.0, operands).map_err(unbuilt)?;
-        if !order::same(ctx, rebuilt, key) {
-            let rebuilt = export_key(ctx, params, rebuilt)?;
-            return input_err_noloc!(
-                "the stored `{}` node `{decoded}` is not canonical: the front end rebuilds it as `{rebuilt}`",
-                op.0.name()
-            );
-        }
-    }
-    params.exprs.borrow_mut().insert(key, decoded.clone());
-    Ok(decoded)
+    Ok(params.params.decode(meta, kind))
 }
 
 fn import_keys(ctx: &Context, exprs: &[ParamExpr]) -> Result<Vec<ParamKey>> {

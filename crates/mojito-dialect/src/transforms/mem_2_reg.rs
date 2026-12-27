@@ -39,7 +39,6 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use mojito_common::timing;
-use mojito_types::types::{lit_lowered_type, ref_pack_pointers};
 
 use super::callees::Callees;
 use super::control_flow_utils::user_crosses_function_cfg;
@@ -51,6 +50,7 @@ use crate::fold::FoldAdaptor;
 use crate::hlcf::cfg::CfgAnalysis;
 use crate::hlcf::interfaces::{ControlFlowNode, ControlFlowTerminator};
 use crate::kgen::constant::Constant;
+use crate::kgen::param::order::{same_lowered, same_type};
 use crate::lit::ops::{ELSE_REGION, TryOp};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::pop::atomic::is_atomic_access;
@@ -60,6 +60,7 @@ use crate::pop::memory::{
 use crate::rewriter::{
     PatternRewriter, error_slots, indexed_region_blocks, operands, region_blocks, remove_operands,
 };
+use crate::type_facts::ref_pack_pointers;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "mem-2-reg";
@@ -98,7 +99,6 @@ fn promote(
     let adaptor = FoldAdaptor::new(types, callees, &constants);
     let mut state = PromotionState {
         cfg: &cfg,
-        types,
         error_slots: error_slots(ctx, function),
         rewriter: PatternRewriter::new(ctx, function, adaptor),
         scopes: Vec::new(),
@@ -126,7 +126,6 @@ fn promote(
 /// bindings in a scope of its own, innermost last.
 struct PromotionState<'a> {
     cfg: &'a CfgAnalysis,
-    types: &'a TrivialTypes,
     error_slots: HSet<u32>,
     rewriter: PatternRewriter<'a>,
     scopes: Vec<Scope>,
@@ -307,12 +306,7 @@ impl PromotionState<'_> {
     ) -> Option<TypeHandle> {
         let named = value_register(ctx, alloc).is_ok_and(|reg| self.error_slots.contains(&reg));
         let pointee = pointee(ctx, alloc).filter(|_| !named)?;
-        let element = lit_lowered_type(&self.types.export(ctx, pointee).ok()?);
-        let typed = |value: Value| {
-            self.types
-                .export(ctx, value.get_type(ctx))
-                .is_ok_and(|ty| lit_lowered_type(&ty) == element)
-        };
+        let typed = |value: Value| same_lowered(ctx, value.get_type(ctx), pointee);
         let mut variant_nodes: Vec<Ptr<Operation>> = Vec::new();
         let mut enclosing = Vec::new();
         for (user, used) in pointer_uses(ctx, alloc) {
@@ -358,11 +352,9 @@ impl PromotionState<'_> {
         // A reference pack's slot read at the `!kgen.struct` of pointers it
         // lowers to (a discharged `get_as_kgen_pack` rebind) is a copy at
         // that type.
-        let element = pointee(ctx, pointer).and_then(|ty| self.types.export(ctx, ty).ok());
-        let pointers = element.as_ref().and_then(ref_pack_pointers);
-        let read = self.types.export(ctx, loaded.get_type(ctx)).ok();
-        if pointers.is_some() && pointers == read {
-            let ty = loaded.get_type(ctx);
+        let ty = loaded.get_type(ctx);
+        let pointers = pointee(ctx, pointer).and_then(|held| ref_pack_pointers(ctx, held));
+        if pointers.is_some_and(|pointers| same_type(ctx, pointers, ty)) {
             let copy = ValueCopyOp::new(ctx, value, ty).get_operation();
             copy.insert_before(ctx, op);
             self.rewriter.replace_result(ctx, op, loaded, copy);

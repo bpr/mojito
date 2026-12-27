@@ -82,7 +82,7 @@ pub fn bind_params(
                 arguments: complete.iter().map(|arg| argument(ctx, *arg)).collect(),
             };
             let instance = bindings.rebound_type(ctx, ty.body)?;
-            return if is_symbolic(ctx, &specialized) {
+            return if is_symbolic(ctx, &specialized, false) {
                 Err(ParamError::NotConstant(spelled_value(ctx, &specialized)))
             } else {
                 Ok(constant(ctx, instance, specialized))
@@ -349,7 +349,7 @@ fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
 }
 
 /// Whether no parameter, index, or hole occurs in `key`.
-fn is_closed(ctx: &Context, key: ParamKey) -> bool {
+pub(crate) fn is_closed(ctx: &Context, key: ParamKey) -> bool {
     let node = &key.get(ctx).node;
     !matches!(
         node,

@@ -112,21 +112,26 @@ impl TraitDeclOp {
             .map(|attr| attr.0.clone())
     }
 
-    /// The requirement the declaration itself lists under the dispatch
-    /// symbol `dispatch`, not one a parent does.
-    pub fn requirement(&self, ctx: &Context, dispatch: &str) -> Option<FnOp> {
+    /// The requirements the declaration itself lists, in order.
+    pub fn requirements(&self, ctx: &Context) -> Vec<FnOp> {
         self.body(ctx)
             .deref(ctx)
             .iter(ctx)
             .filter_map(|op| Operation::get_op::<FnOp>(op, ctx))
-            .find(|requirement| {
-                requirement
-                    .get_operation()
-                    .deref(ctx)
-                    .attributes
-                    .get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL)
-                    .is_some_and(|symbol| symbol.as_str() == dispatch)
-            })
+            .collect()
+    }
+
+    /// The requirement the declaration itself lists under the dispatch
+    /// symbol `dispatch`, not one a parent does.
+    pub fn requirement(&self, ctx: &Context, dispatch: &str) -> Option<FnOp> {
+        self.requirements(ctx).into_iter().find(|requirement| {
+            requirement
+                .get_operation()
+                .deref(ctx)
+                .attributes
+                .get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL)
+                .is_some_and(|symbol| symbol.as_str() == dispatch)
+        })
     }
 
     /// The `!kgen.generator` whose input list is the trait's parameters.
