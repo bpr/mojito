@@ -1,4 +1,5 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
+use super::bridge::{imported_param, substitute_ty};
 use super::*;
 use mojito::CompiledProgram;
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
@@ -8,8 +9,11 @@ use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
+use mojito_dialect::kgen::param::boolean::cond;
+use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::ops::TryOp;
+use mojito_dialect::lit::types::{MetaType, TraitType};
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Ptr;
@@ -21,10 +25,13 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{StackAllocationOp, StoreOp};
 use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
 use mojito_dialect::transforms::lower_lit_types::module_functions;
-use mojito_dialect::types::{ExportContext, export_type};
+use mojito_dialect::types::{ExportContext, export_type, import_ty_args};
+use mojito_dialect::value::Const;
+use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
+use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, OriginKind, TyKind};
+use mojito_types::types::{AddressSpaceSlot, ConstraintOperand, OriginKind, TyKind};
 use std::path::Path;
 
 /// A module of function ops and what it declares: a program's generators,
@@ -344,7 +351,7 @@ fn held(ctx: &Context, ty: &Ty) -> TypeHandle {
 
 /// The arguments `arguments` as `ctx` holds them.
 fn held_args(ctx: &Context, arguments: &[TyArg]) -> Vec<PayloadTyArg> {
-    imported_args(ctx, arguments).expect("the arguments import")
+    import_ty_args(ctx, arguments).expect("the arguments import")
 }
 
 /// `source`, a snippet, compiled.
@@ -570,7 +577,10 @@ fn a_binder_keeps_its_first_binding() {
     for ty in [Ty::int(), Ty::float64()] {
         bind_type(&ctx, &test_binder("T"), held(&ctx, &ty), &mut bindings).unwrap();
     }
-    assert_eq!(bindings.ty(&ctx, &test_binder("T")), Some(Ty::int()));
+    assert_eq!(
+        bindings.types.get(&test_binder("T")),
+        Some(&held(&ctx, &Ty::int()))
+    );
     // A symbolic solution is no binding.
     let parameter = Ty::new(TyKind::Param {
         binder: test_binder("U"),
@@ -599,11 +609,8 @@ fn a_binder_keeps_its_first_binding() {
         bind_value(&ctx, &test_binder("n"), argument, &mut bindings).unwrap();
     }
     assert_eq!(
-        bindings
-            .value(&ctx, &test_binder("n"))
-            .as_ref()
-            .and_then(ParamExpr::as_constant),
-        Some(&CtValue::Int(2))
+        bindings.values.get(&test_binder("n")).copied(),
+        bridge::value_binding(&ctx, &CtValue::Int(2))
     );
 }
 
@@ -976,7 +983,10 @@ fn binding_solutions_ignore_reference_origins() {
     }
     // The first solution stands; the instance erases its origins at
     // `enqueue`.
-    assert_eq!(bindings.ty(&ctx, &test_binder("T")), Some(first));
+    assert_eq!(
+        bindings.types.get(&test_binder("T")),
+        Some(&held(&ctx, &first))
+    );
 }
 
 #[test]
@@ -1186,6 +1196,66 @@ fn discovered_member_its_instance_disproves_is_left_out() {
             .all(|declaration| declaration.availability.is_empty()),
         "an instance's clauses are decided"
     );
+}
+
+#[test]
+fn an_application_that_waits_hides_the_one_its_value_decides_against() {
+    // `f() or g()`, which `cond(f(), True, g())` is.
+    let ctx = registered();
+    let bool_ty = held(&ctx, &Ty::bool());
+    let applied = |function: &str| apply(&ctx, function, Vec::new(), bool_ty);
+    let holds = ParamAttr::constant(&ctx, bool_ty, PayloadValue::Bool(true)).0;
+    let either = cond(&ctx, [applied("f"), holds, applied("g")]).expect("both arms are `Bool`");
+    let applications = Rc::new(Applications {
+        declared: ["f", "g"].map(String::from).into(),
+        imported: None,
+        answered: RefCell::default(),
+        pending: RefCell::default(),
+    });
+    let bindings = Bindings {
+        applications: Some(Rc::clone(&applications)),
+        ..Bindings::default()
+    };
+    assert!(evaluator::evaluate(&ctx, either, &bindings).is_err());
+    let first = ("f".to_string(), Vec::new());
+    assert_eq!(applications.pending.take(), std::slice::from_ref(&first));
+    applications
+        .answered
+        .borrow_mut()
+        .insert(first, PayloadValue::Bool(true));
+    assert_eq!(
+        evaluator::evaluate(&ctx, either, &bindings).expect("`f()` decides it"),
+        PayloadValue::Bool(true)
+    );
+    assert!(applications.pending.borrow().is_empty());
+}
+
+#[test]
+fn a_constant_declared_at_two_types_demands_one_instance() {
+    let source = "def width[n: Int]() -> Int:\n\
+                  \x20   return n\n\
+                  \n\
+                  def main():\n\
+                  \x20   print(width[3]())\n";
+    let program = Program::generators(&compiled(source));
+    let generators = program.generator_module();
+    let mut specializer = program.specializer(&generators, None);
+    let named = ["Movable", "AnyType"].map(|bound| {
+        let bound = TraitType::get(&program.ctx, vec![bound.into()]).into();
+        let ty = MetaType::get(&program.ctx, bound).into();
+        let value = PayloadValue::Type(held(&program.ctx, &Ty::int()));
+        let argument = ParamAttr::constant(&program.ctx, ty, value).0;
+        specializer
+            .enqueue(
+                &program.ctx,
+                "width",
+                Bindings::default(),
+                vec![PayloadTyArg::Val(argument)],
+            )
+            .expect("one instance answers both")
+    });
+    assert_eq!(named[0], named[1]);
+    assert_eq!(specializer.instances.len(), 1);
 }
 
 #[test]
@@ -1841,15 +1911,12 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
         )
         .unwrap();
         assert_eq!(
-            bindings
-                .value(&ctx, &pack.binder())
-                .as_ref()
-                .and_then(ParamExpr::as_constant),
-            Some(&expected)
+            bindings.values.get(&pack.binder()).copied(),
+            bridge::value_binding(&ctx, &expected)
         );
         assert_eq!(
-            bindings.ty(&ctx, &pack.binder()),
-            Some(Ty::new(TyKind::RuntimePack(elements.clone())))
+            bindings.types.get(&pack.binder()),
+            Some(&held(&ctx, &Ty::new(TyKind::RuntimePack(elements.clone()))))
         );
     }
 }

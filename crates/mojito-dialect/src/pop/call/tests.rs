@@ -3,6 +3,7 @@
 //! `tests/dialect_verifier/pop/`.
 
 use pliron::builtin::ops::ModuleOp;
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::{Operation, verify_operation};
@@ -12,7 +13,10 @@ use mojito_types::ct::CtValue;
 use super::{CallLlvmIntrinsicOp, ExternalCallOp};
 use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
-use crate::kgen::constant::export_constant;
+use crate::kgen::constant::{Constant, export_constant, import_constant};
+use crate::kgen::param::ParamAttr;
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::types::StringType;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::types::ExportContext;
@@ -49,9 +53,14 @@ fn each_op_declares_its_effects() {
 fn an_intrinsic_calls_name_and_flag_are_set_back() {
     let (ctx, module) = verifier_case("pop/call");
     let call = intrinsic_calls(&ctx, module).remove(0);
-    call.set_intrinsic(&ctx, &named("llvm.cttz")).unwrap();
-    call.set_side_effect(&ctx, &Const::Value(CtValue::Bool(true)))
-        .unwrap();
+    let string = StringType::get(&ctx).into();
+    let name = import_constant(&ctx, &named("llvm.cttz"), string).unwrap();
+    call.set_intrinsic(&ctx, &name);
+    let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();
+    call.set_side_effect(
+        &ctx,
+        &Constant::of_value(&ctx, i1, PayloadValue::Bool(true)),
+    );
     let params = ExportContext::default();
     let name = call.intrinsic(&ctx).unwrap();
     let exported = export_constant(&ctx, &params, &name).unwrap();
@@ -72,7 +81,9 @@ fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     let (ctx, module) = verifier_case("pop/call");
     let call = intrinsic_calls(&ctx, module).remove(2);
     assert!(!would_be_trivially_dead(&ctx, call.get_operation()));
-    call.set_side_effect(&ctx, &Const::Bool(false)).unwrap();
+    let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();
+    let flag = ParamAttr::constant(&ctx, i1, PayloadValue::Bool(false));
+    call.set_side_effect(&ctx, &flag.into());
     assert_eq!(call.known_side_effect(&ctx), Some(false));
     assert!(would_be_trivially_dead(&ctx, call.get_operation()));
 }

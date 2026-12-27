@@ -19,6 +19,7 @@
 
 use std::rc::Rc;
 
+use mojito_dialect::display::source;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -27,7 +28,6 @@ use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::transforms::initializers::{construct, initializer_witness};
-use mojito_dialect::value::GetWitness;
 
 use super::{Construct, Instantiation, PendingInitializer};
 use crate::native::mono::{Bindings, MonoError, Specializer};
@@ -87,9 +87,13 @@ impl Instantiation<'_, '_, '_, '_> {
         let left = ordered_ops(self.ctx, instance)
             .into_iter()
             .filter_map(|op| initializer_witness(self.ctx, op))
-            .find_map(|call| self.witness(call).ok());
+            .find_map(|call| call.callee(self.ctx));
         left.map_or(Ok(()), |witness| {
-            Err(Specializer::unconstructed(&self.template, &witness))
+            Err(Specializer::unconstructed(
+                self.ctx,
+                &self.template,
+                &witness,
+            ))
         })
     }
 
@@ -102,27 +106,25 @@ impl Instantiation<'_, '_, '_, '_> {
         call: CallParamOp,
         bindings: &Bindings,
     ) -> Result<Option<Ptr<Operation>>, MonoError> {
-        let witness = match self.witness(call) {
-            Ok(witness) => witness,
-            Err(detail) => {
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(None);
-            }
+        let Some(witness) = call.callee(self.ctx) else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "an initializer witness call without its witness".to_string(),
+            );
+            return Ok(None);
         };
         let template = self.template.clone();
         let operands = call.get_operation().deref(self.ctx).get_num_operands();
         let symbols = Rc::clone(self.shared.generators.symbols());
-        let construction = match self.answered_over(|specializer, (ctx, _)| {
+        let construction = match self.answered(|ctx, specializer| {
             let site = (&witness, operands);
             specializer.initializer_construction(&template, (ctx, &symbols), site, bindings)
         })? {
             Ok(Some(construction)) => construction,
             Ok(None) => return Ok(None),
             Err((construct, detail)) => {
-                self.refuse(
-                    construct,
-                    format!("constructing `{}`: {detail}", witness.ty),
-                );
+                let ty = source(self.ctx, witness.type_value).to_string();
+                self.refuse(construct, format!("constructing `{ty}`: {detail}"));
                 return Ok(None);
             }
         };
@@ -136,14 +138,5 @@ impl Instantiation<'_, '_, '_, '_> {
                 Ok(None)
             }
         }
-    }
-
-    /// The witness the initializer witness `call` calls; the detail of one
-    /// carries none, or one that does not export.
-    fn witness(&self, call: CallParamOp) -> Result<GetWitness, String> {
-        call.callee(self.ctx)
-            .ok_or_else(|| "an initializer witness call without its witness".to_string())?
-            .export(self.ctx, self.params)
-            .map_err(|error| error.disp(self.ctx).to_string())
     }
 }

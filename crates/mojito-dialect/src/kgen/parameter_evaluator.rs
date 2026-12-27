@@ -35,14 +35,17 @@ use super::param::domain::{
 };
 use super::param::generator::generator_converts;
 use super::param::list::{elements, list_at};
+use super::param::struct_value::{frozen, struct_value};
 use super::param::type_value::{resolve, type_shape};
-use super::param::value::PayloadValue;
-use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order, spelled_param};
+use super::param::value::{PayloadValue, constant_of};
+use super::param::{
+    ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, order, spelled_param,
+};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
-use crate::lit::types::{MetaType, TraitType};
+use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
@@ -204,7 +207,11 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
         let Some(context) = self.context else {
             return Ok(bound);
         };
-        let replaced = bound.map_or_else(|| walk.param_parts(key), Ok)?;
+        let constructed = match bound {
+            None if context.runs_applications() => constructed(walk, key)?,
+            bound => bound,
+        };
+        let replaced = constructed.map_or_else(|| walk.param_parts(key), Ok)?;
         let answer = context.evaluate_expression(walk.context(), replaced)?;
         Ok(Some(answer.unwrap_or(replaced)))
     }
@@ -218,6 +225,12 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
         let Some(context) = self.context else {
             return Ok(bound);
         };
+        if let Some(whole) = isa::<StructType>(walk.context(), ty)
+            .then(|| context.evaluate_struct(walk.context(), ty))
+            .flatten()
+        {
+            return Ok(Some(whole));
+        }
         let replaced = bound.map_or_else(|| walk.type_parts(ty), Ok)?;
         let answer = context.evaluate_type(walk.context(), replaced);
         Ok(Some(answer.unwrap_or(replaced)))
@@ -483,6 +496,35 @@ fn narrowed_cond<R: ParameterReplacer>(
         return Ok(Some(key));
     }
     cond(ctx, replaced).map(Some)
+}
+
+/// The constant the construction `key` is over its replaced fields, whose
+/// spelling is not entered. `None` while a field has no value, and for any
+/// other parameter.
+fn constructed<R: ParameterReplacer>(
+    walk: &mut Replacing<'_, R>,
+    key: ParamKey,
+) -> Replaced<ParamKey> {
+    let ctx = walk.context();
+    let PayloadNode::StructValue { fields, spelling } = &key.get(ctx).node else {
+        return Ok(None);
+    };
+    let fields = fields
+        .iter()
+        .map(|field| {
+            Ok(PayloadField {
+                name: field.name.clone(),
+                value: walk.param(field.value)?,
+            })
+        })
+        .collect::<Result<Vec<_>, ParamError>>()?;
+    let built = struct_value(ctx, &fields, *spelling);
+    if built.get(ctx).node.as_constant().is_some() {
+        return Ok(Some(built));
+    }
+    frozen(ctx, built)
+        .map(|value| constant_of(ctx, value))
+        .transpose()
 }
 
 /// The adjuster raising by `by` scopes, `None` for none.

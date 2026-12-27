@@ -12,12 +12,10 @@ use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::value::int_literal;
 use mojito_dialect::kgen::param::{PayloadNode, import_meta};
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
-use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::mojito::InferType;
-use mojito_dialect::types::isa;
 use mojito_types::types::CallableDefault;
 
 pub(super) fn ordered_arguments(
@@ -109,133 +107,6 @@ pub(super) fn owner_instance_ty(
     }
     let name = instance_symbol(ctx, template, &arguments);
     Ok(application(ctx, &name, arguments))
-}
-
-/// Bind the value parameters a subscript's compile-time index registers
-/// (`CallParamArg::value`) name. A call's slots hold no register, its
-/// instantiated arguments binding every parameter
-/// ([`Specializer::bind_instantiated_arguments`]); only a subscript's
-/// index keeps one, which is also the subscript's index operand.
-pub(super) fn bind_explicit_value_arguments(
-    ctx: &Context,
-    decls: &[ParamDecl],
-    removed: &[mojito_types::param_expr::ParamId],
-    arguments: &[mojito_dialect::value::CallParamArg],
-    bindings: &mut Bindings,
-    target: &str,
-    enclosing: &Bindings,
-) -> Result<(), MonoError> {
-    let mut packs: Vec<(ParamRef, Vec<PayloadValue>)> = Vec::new();
-    for argument in arguments.iter().filter(|argument| argument.value.is_some()) {
-        let Some(declaration) = argument.declaration_index(decls).map(|at| &decls[at]) else {
-            continue;
-        };
-        match declaration {
-            // A constant register is the value; an argument built from the
-            // caller's value binders is its recorded expression under the
-            // caller instance's bindings.
-            // A binder typed by a type binder (`v: T`) keeps the checker's
-            // solution, materialized at `T`'s: the register holds the
-            // literal as spelled (`2` where `T` is `Float64`).
-            ParamDecl::Value { .. }
-                if typed_by_binder(ctx, declaration)
-                    && bindings
-                        .values
-                        .get(&declaration.binder())
-                        .is_some_and(|bound| ParamAttr(*bound).value(ctx).is_some()) => {}
-            ParamDecl::Value { name, .. } => {
-                // An argument that applies a lowered function keys the
-                // instance by the application, which the register's
-                // constant has evaluated ([`closed_argument`]); a pack's
-                // element list holds values.
-                let variadic = matches!(declaration, ParamDecl::Value { variadic: true, .. });
-                let expr = argument
-                    .expr
-                    .as_ref()
-                    .map(|expr| imported_param(ctx, expr))
-                    .transpose()?;
-                let residual = expr
-                    .filter(|_| !variadic)
-                    .and_then(|expr| closed_argument(ctx, expr, enclosing).ok())
-                    .filter(|closed| symbolic::is_closed_residual(ctx, *closed));
-                let not_constant = || MonoError {
-                    kind: MonoErrorKind::Unsupported,
-                    function: Some(target.to_string()),
-                    construct: format!("value parameter `{name}` is not compile-time constant"),
-                };
-                let named = |mut error: MonoError| {
-                    error.function.get_or_insert_with(|| target.to_string());
-                    error
-                };
-                let value = match (residual, expr) {
-                    (Some(residual), _) => residual,
-                    (None, Some(expr)) if variadic => {
-                        let value = evaluator::evaluate(ctx, expr, enclosing).map_err(named)?;
-                        elaborated_constant(ctx, value).ok_or_else(not_constant)?
-                    }
-                    (None, Some(expr)) => closed_argument(ctx, expr, enclosing).map_err(named)?,
-                    // The checker's recorded solution for the call already
-                    // bound the binder (a local `comptime` `DType` spelled in
-                    // the brackets); the register is its runtime shadow.
-                    (None, None) if bindings.values.contains_key(&declaration.binder()) => {
-                        continue;
-                    }
-                    // No instance of the callee reads a parameter it
-                    // removed, so a runtime argument for it (a capturing
-                    // callable the caller took as a runtime parameter)
-                    // binds nothing.
-                    (None, None) if removed.contains(declaration.id()) => continue,
-                    (None, None) => return Err(not_constant()),
-                };
-                let binder = declaration.binder();
-                if !variadic {
-                    bindings.values.insert(binder, value);
-                    continue;
-                }
-                // A caller's pack forwarded whole (`total[*vs]()`) is its
-                // list, every element of it an argument.
-                let values = match ParamAttr(value).value(ctx) {
-                    Some(PayloadValue::Tuple(elements))
-                        if expr.is_some_and(|expr| isa::<ParamListType>(ctx, expr.get(ctx).ty)) =>
-                    {
-                        elements.clone()
-                    }
-                    Some(value) => vec![value.clone()],
-                    None => return Err(not_constant()),
-                };
-                if let Some((_, elements)) = packs.iter_mut().find(|(pack, _)| *pack == binder) {
-                    elements.extend(values);
-                } else {
-                    packs.push((binder, values));
-                }
-            }
-            // A type argument is compile-time data on the call, bound from
-            // its instantiated arguments; an origin erases.
-            ParamDecl::Type { .. } | ParamDecl::Origin { .. } => {}
-        }
-    }
-    // A value pack binds the list of its positional arguments to its
-    // implicit list binder, as upstream's inference solves `vs.values` from
-    // the visible `vs`'s arguments, and the visible binder to its
-    // zero-sized `ParameterList`.
-    for (binder, elements) in packs {
-        let list = decls
-            .iter()
-            .find(|decl| decl.binder() == binder)
-            .and_then(|decl| ParamDecl::pack_list(decls, decl));
-        let elements = elaborated_constant(ctx, PayloadValue::Tuple(elements));
-        let bound = match list {
-            Some(list) => {
-                bindings.bind_constant(ctx, binder, &ParamDecl::parameter_list_value());
-                list.binder()
-            }
-            None => binder,
-        };
-        if let Some(elements) = elements {
-            bindings.values.insert(bound, elements);
-        }
-    }
-    Ok(())
 }
 
 /// Bind each parameter of `decls` that `bindings` leave unbound to its
@@ -565,17 +436,6 @@ fn bind_mutability_args(
     }
 }
 
-/// Whether the value binder `decl`'s element type is a type parameter
-/// (`v: T`).
-fn typed_by_binder(ctx: &Context, decl: &ParamDecl) -> bool {
-    decl.value_element_ty()
-        .and_then(|ty| import_type(ctx, ty).ok())
-        .is_some_and(|ty| {
-            dyn_cast::<ParamType>(ctx, ty)
-                .is_some_and(|held| matches!(held.0, ParamTypeBody::Binder { .. }))
-        })
-}
-
 /// The type the element `element` of a list is, closed or not; `None` for a
 /// value.
 fn type_value(ctx: &Context, element: ParamKey) -> Option<TypeHandle> {
@@ -608,10 +468,7 @@ fn resolve_callable_default(
     match default {
         // A specialization's arguments may read an earlier binder
         // (`twice[k]`), which closes under the instance's bindings.
-        CallableDefault::Symbol(symbol) => Ok(value_binding(
-            ctx,
-            &CtValue::FuncSymbol(substitute_func_ref(ctx, symbol, bindings)?),
-        )),
+        CallableDefault::Symbol(symbol) => function_binding(ctx, symbol, bindings),
         CallableDefault::Parameter(parameter) => Ok(bindings.values.get(parameter).copied()),
         CallableDefault::If {
             condition,

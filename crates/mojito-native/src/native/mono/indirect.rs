@@ -67,9 +67,8 @@ impl Specializer<'_> {
     /// body's generator binds as its template under the instance or
     /// unrolled region copy it is declared in, a body nested in `owner`
     /// under the instance, and any other under no scope. A template binds
-    /// from the call's compile-time arguments `param_args`, renamed from the
-    /// value's `contract` to the template's binders as `#kgen.bind_params`
-    /// binds them, and the contract's solved `contract_values`; its
+    /// from the solved values `contract_values` of the value's contract, in
+    /// its own binders' order as `#kgen.bind_params` binds them; its
     /// receiver, the call's operand 0 for a method's value, or its result
     /// for an initializer read as a value, is typed by `receiver`. A value
     /// already naming an instance is its call as it stands.
@@ -82,8 +81,7 @@ impl Specializer<'_> {
         ctx: &Context,
         owner: &str,
         callable: &str,
-        contract: &[ParamDecl],
-        (param_args, contract_values): (&[mojito_dialect::value::CallParamArg], &[PayloadTyArg]),
+        contract_values: &[PayloadTyArg],
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<KnownCallee, MonoError> {
         let (target, region) = match self.nested_generators.get(callable) {
@@ -102,14 +100,6 @@ impl Specializer<'_> {
         if !self.functions.contains_key(target.as_str()) {
             return Ok(KnownCallee::Named(target));
         }
-        let mut param_args = param_args.to_vec();
-        if let Some(declaration) = self.declarations.get(target.as_str()) {
-            mojito_dialect::value::witness_arguments(
-                contract,
-                &declaration.param_decls,
-                &mut param_args,
-            );
-        }
         let receiver = self
             .value_receiver(&target)
             .map(receiver)
@@ -120,7 +110,6 @@ impl Specializer<'_> {
             owner,
             &target,
             receiver.as_ref(),
-            &param_args,
             contract_values,
             scope.as_ref(),
             None,

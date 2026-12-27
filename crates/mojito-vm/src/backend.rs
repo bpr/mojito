@@ -13,6 +13,8 @@
 use crate::runtime::RuntimeError;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::pliron::context::Context;
 use mojito_types::ct::CtValue;
 
 pub use crate::machine::VmBackend;
@@ -37,13 +39,14 @@ impl Backend {
     /// result type, and the fuel left.
     pub fn evaluate(
         &mut self,
+        ctx: &Context,
         program: &ConcreteProgram,
         name: &str,
-        args: &[CtValue],
+        args: &[PayloadValue],
         fuel: usize,
-    ) -> Result<(CtValue, usize), RuntimeError> {
+    ) -> Result<(PayloadValue, usize), RuntimeError> {
         match self {
-            Self::Vm(vm) => vm.evaluate(program, name, args, fuel),
+            Self::Vm(vm) => vm.evaluate_application(ctx, program, name, args, fuel),
         }
     }
 
@@ -53,7 +56,7 @@ impl Backend {
     /// name to.
     pub fn run_module(
         &mut self,
-        ctx: &mojito_dialect::pliron::context::Context,
+        ctx: &Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
         entries: &std::collections::HashMap<String, String>,
     ) -> Result<(), RuntimeError> {
@@ -71,7 +74,7 @@ impl Backend {
     /// A module the engine cannot load.
     pub fn load_fragment(
         &self,
-        ctx: &mojito_dialect::pliron::context::Context,
+        ctx: &Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
         functions: Vec<FunctionDeclaration>,
     ) -> Result<ConcreteProgram, RuntimeError> {

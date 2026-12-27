@@ -8,7 +8,7 @@ use pliron::r#type::TypeHandle;
 use mojito_common::slot::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::types::{Ty, TyArg, TyKind};
 
 use crate::types::import_type;
 
@@ -38,43 +38,6 @@ pub struct CallParamArg {
     /// which the elaborator evaluates under the caller instance's
     /// bindings.
     pub expr: Option<mojito_types::param_expr::ParamExpr>,
-}
-
-impl CallParamArg {
-    /// The index in `decls` of the declared parameter this argument names.
-    pub fn declaration_index(&self, decls: &[ParamDecl]) -> Option<usize> {
-        let name = self.name.as_deref()?;
-        decls
-            .iter()
-            .position(|decl| mojito_ast::call::CompileTimeParam::keyword(decl) == name)
-    }
-}
-
-/// Rename `arguments`, named by `contract`'s declarations, to the witness's
-/// own declarations in `decls`.
-///
-/// Each takes the declaration in the same position of `decls`'s trailing
-/// own parameters, as a conformance maps a requirement's parameters to its
-/// witness's (`def[n: Int](Int)` answered by `__call__[k: Int]`), over
-/// each list's [`ParamDecl::argument_view`]. An argument naming no
-/// argument binder of the contract, an origin argument included, keeps
-/// its name.
-pub fn witness_arguments(
-    contract: &[ParamDecl],
-    decls: &[ParamDecl],
-    arguments: &mut [CallParamArg],
-) {
-    let contract = ParamDecl::argument_view(contract);
-    let decls = ParamDecl::argument_view(decls);
-    let own = &decls[decls.len().saturating_sub(contract.len())..];
-    for argument in arguments {
-        if let Some(witness) = argument
-            .declaration_index(&contract)
-            .and_then(|index| own.get(index))
-        {
-            argument.name = Some(mojito_ast::call::CompileTimeParam::keyword(witness).to_string());
-        }
-    }
 }
 
 /// Checked non-nominal dispatch for an index or slice instruction.
@@ -347,30 +310,6 @@ impl RefinedBound {
     /// The boxed record of a checked contract's `refined_bound`.
     pub fn boxed(traits: Vec<String>) -> Box<Self> {
         Box::new(Self { traits })
-    }
-}
-
-/// The callee of a `kgen.call_param`: upstream's `#kgen.get_witness<T, @Trait,
-/// "name">`, the entry `requirement` of the table recording `ty`'s conformance
-/// to `trait_name`.
-///
-/// `ty` is the receiver's type through any reference, a type parameter, an
-/// associated projection, or a pack element while the call is generic;
-/// `trait_name` is the trait that declares the requirement, the bound the
-/// call was selected through or a trait it refines; and `requirement` is
-/// the requirement's dispatch symbol (`__trait_dispatch.name$ov$…`), which
-/// names it among the trait's overloads as upstream's witness name does.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct GetWitness {
-    pub ty: Ty,
-    pub trait_name: String,
-    pub requirement: SymbolRef,
-}
-
-impl GetWitness {
-    /// The requirement's source name ([`mojito_symbol::symbol::requirement_method`]).
-    pub fn method(&self) -> &str {
-        mojito_symbol::symbol::requirement_method(&self.requirement)
     }
 }
 

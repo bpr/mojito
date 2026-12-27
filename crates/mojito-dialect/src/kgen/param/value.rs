@@ -226,6 +226,113 @@ impl PayloadValue {
         }
     }
 
+    /// Visit each function symbol this value holds: itself, or a leaf of an
+    /// aggregate, a variant's payload, or frozen memory.
+    ///
+    /// # Errors
+    ///
+    /// The first error `visit` raises.
+    pub fn visit_func_symbols_mut<E>(
+        &mut self,
+        visit: &mut impl FnMut(&mut String, &mut Vec<PayloadTyArg>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        match self {
+            Self::FuncSymbol { symbol, arguments } => visit(symbol, arguments),
+            Self::Struct { fields, .. } => fields
+                .iter_mut()
+                .try_for_each(|field| field.value.visit_func_symbols_mut(visit)),
+            Self::Tuple(values)
+            | Self::List(values)
+            | Self::PopArray {
+                elements: values, ..
+            }
+            | Self::Variant {
+                payload: values, ..
+            }
+            | Self::StoreToMem(values) => values
+                .iter_mut()
+                .try_for_each(|value| value.visit_func_symbols_mut(visit)),
+            Self::Pointer {
+                memory: PayloadMemory::Slots(cells),
+                ..
+            } => cells.iter_mut().try_for_each(|cell| match cell {
+                PayloadCell::Written(value) => value.visit_func_symbols_mut(visit),
+                PayloadCell::Empty => Ok(()),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The function symbols this value holds, in the order
+    /// [`Self::visit_func_symbols_mut`] visits them.
+    pub fn func_symbols(&self) -> Vec<&str> {
+        match self {
+            Self::FuncSymbol { symbol, .. } => vec![symbol],
+            _ => self
+                .held()
+                .into_iter()
+                .flat_map(Self::func_symbols)
+                .collect(),
+        }
+    }
+
+    /// Whether `declared` holds of every struct instance this value names,
+    /// itself or below it.
+    pub fn all_structs(&self, declared: &impl Fn(&str) -> bool) -> bool {
+        let named = match self {
+            Self::Struct { name, .. } => declared(name),
+            _ => true,
+        };
+        named
+            && self
+                .held()
+                .into_iter()
+                .all(|value| value.all_structs(declared))
+    }
+
+    /// The lanes of the closed `pop.simd_shuffle` mask this value is, by the
+    /// rule of [`LaneMask::attribute_lanes`](mojito_types::types::LaneMask::attribute_lanes):
+    /// a `#pop.array` of `index` elements, each a single-field struct lowered
+    /// to its field. `None` when an element lowers to no `index`.
+    pub fn mask_lanes(&self) -> Option<Vec<usize>> {
+        fn lane(element: &PayloadValue) -> Option<usize> {
+            match element {
+                PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
+                PayloadValue::Struct { fields, .. } => match fields.as_slice() {
+                    [field] => lane(&field.value),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        match self {
+            Self::PopArray { elements, .. } => elements.iter().map(lane).collect(),
+            _ => None,
+        }
+    }
+
+    /// The values directly below this one: an aggregate's elements, a
+    /// variant's payload, or the written cells of frozen memory.
+    fn held(&self) -> Vec<&Self> {
+        match self {
+            Self::Struct { fields, .. } => fields.iter().map(|field| &field.value).collect(),
+            Self::Tuple(values)
+            | Self::List(values)
+            | Self::PopArray {
+                elements: values, ..
+            }
+            | Self::Variant {
+                payload: values, ..
+            }
+            | Self::StoreToMem(values) => values.iter().collect(),
+            Self::Pointer {
+                memory: PayloadMemory::Slots(cells),
+                ..
+            } => cells.iter().filter_map(PayloadCell::written).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The elements of a frozen `Array`, `List`, `Set`, or `Dict` (its
     /// entries' keys), in insertion order; `None` for one whose storage is
     /// not fully initialized.

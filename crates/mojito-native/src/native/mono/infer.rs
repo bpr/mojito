@@ -59,7 +59,6 @@ impl Specializer<'_> {
         owner: &str,
         target: &str,
         receiver: Option<&CallReceiver>,
-        param_args: &[mojito_dialect::value::CallParamArg],
         instantiated: &[PayloadTyArg],
         scope: Option<&Bindings>,
         static_receiver: Option<TypeHandle>,
@@ -159,15 +158,6 @@ impl Specializer<'_> {
             receiver_covered
         };
         let removed = self.removed_params(target, bindings.reduced);
-        bind_explicit_value_arguments(
-            ctx,
-            &declaration.param_decls,
-            &removed,
-            param_args,
-            &mut bindings,
-            target,
-            &self.enclosing,
-        )?;
         apply_defaults(ctx, &declaration.argument_view(), &removed, &mut bindings)?;
         if bindings.self_instance.is_none()
             && let Some(receiver_pattern) = receiver_pattern_for_instance.as_ref()

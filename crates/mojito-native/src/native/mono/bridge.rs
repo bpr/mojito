@@ -1,15 +1,60 @@
 //! The evaluator over what the declarations hold.
 //!
-//! A checked declaration and a compile-time application the elaborator demands
-//! still hold a [`Ty`], a [`TyArg`], and a
-//! [`ParamExpr`] (R3728, R3729). Each function here imports one, asks
+//! A checked declaration still holds a [`Ty`], a [`TyArg`], a [`CtValue`], and
+//! a [`ParamExpr`] (R3729). Each function here imports one, or imports it, asks
 //! [`super::closing`] or [`super::evaluator`], and exports the answer. A
 //! caller that holds the dialects' own form asks those directly.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::param::value::export_value;
+use mojito_dialect::kgen::param::import_param;
+use mojito_dialect::kgen::param::value::import_value;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
+use mojito_dialect::types::import_ty_args;
+use mojito_types::ct::{CtValue, FuncSymbolRef};
+use mojito_types::param_expr::ParamExpr;
+
+impl Bindings {
+    /// Bind the value binder `binder` to the elaborated value `value`
+    /// ([`value_binding`]). An elaborated-symbolic value binds nothing, so
+    /// a read of the binder fails as unresolved.
+    pub(super) fn bind_constant(&mut self, ctx: &Context, binder: ParamRef, value: &CtValue) {
+        if let Some(binding) = value_binding(ctx, value) {
+            self.values.insert(binder, binding);
+        }
+    }
+}
+
+/// The attribute a value binder takes of the elaborated value `value`: its
+/// constant, a function symbol over a closed application unevaluated
+/// included ([`elaborated_constant`]). `None` for a value still symbolic
+/// after elaboration.
+pub(super) fn value_binding(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
+    elaborated_constant(ctx, import_value(ctx, value).ok()?)
+}
+
+/// The function symbol `symbol` at the instance: a specialization over a
+/// binder (`twice[k]`) closes under it. `None` for one it leaves open.
+pub(super) fn function_binding(
+    ctx: &Context,
+    symbol: &FuncSymbolRef,
+    bindings: &Bindings,
+) -> Result<Option<ParamKey>, MonoError> {
+    let arguments = imported_args(ctx, &symbol.arguments)?
+        .iter()
+        .map(|argument| close_argument(ctx, argument, bindings))
+        .collect::<Result<_, _>>()?;
+    let symbol = symbol.symbol.to_string();
+    let named = PayloadValue::FuncSymbol { symbol, arguments };
+    Ok(elaborated_constant(ctx, named))
+}
+
+/// The parameter `expr` as the dialects hold it.
+pub(super) fn imported_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey, MonoError> {
+    import_param(ctx, expr)
+        .map(|attr| attr.0)
+        .map_err(|error| unimported(ctx, expr, &error))
+}
 
 /// The type `ty` at the instance ([`close_type`]).
 pub(super) fn substitute_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoError> {
@@ -18,38 +63,6 @@ pub(super) fn substitute_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Resu
         close_type(ctx, imported(ctx, ty)?, bindings)?,
         bindings,
     )
-}
-
-/// The parameter argument `argument` at the instance ([`close_argument`]).
-pub(super) fn substitute_arg(
-    ctx: &Context,
-    argument: &TyArg,
-    bindings: &Bindings,
-) -> Result<TyArg, MonoError> {
-    let imported = imported_args(ctx, std::slice::from_ref(argument))?;
-    let closed = close_argument(ctx, &imported[0], bindings)?;
-    let exported = export_ty_args(ctx, &bindings.exports, std::slice::from_ref(&closed));
-    exported
-        .ok()
-        .and_then(|args| args.into_iter().next())
-        .ok_or_else(|| unexported(source(ctx, &closed)))
-}
-
-/// A function reference with its applied arguments at the instance: a
-/// specialization over a binder (`twice[k]`) closes under it.
-pub(super) fn substitute_func_ref(
-    ctx: &Context,
-    function: &mojito_types::ct::FuncSymbolRef,
-    bindings: &Bindings,
-) -> Result<mojito_types::ct::FuncSymbolRef, MonoError> {
-    Ok(mojito_types::ct::FuncSymbolRef {
-        symbol: function.symbol.clone(),
-        arguments: function
-            .arguments
-            .iter()
-            .map(|argument| substitute_arg(ctx, argument, bindings))
-            .collect::<Result<_, _>>()?,
-    })
 }
 
 /// Each type of the function declaration `decl` at the instance.
@@ -99,81 +112,10 @@ pub(super) fn substitute_declaration(
     Ok(())
 }
 
-/// The constant the parameter expression `expr` is at the instance
-/// ([`evaluator::evaluate`]).
-pub(super) fn eval_ct(
-    ctx: &Context,
-    expr: &ParamExpr,
-    bindings: &Bindings,
-) -> Result<CtValue, MonoError> {
-    let value = evaluator::evaluate(ctx, imported_param(ctx, expr)?, bindings)?;
-    exported_constant(ctx, &value, bindings)
-}
-
-/// [`eval_ct`] of a value the instance reaches
-/// ([`evaluator::evaluate_reached`]).
-pub(super) fn eval_reached_ct(
-    ctx: &Context,
-    expr: &ParamExpr,
-    bindings: &Bindings,
-) -> Result<CtValue, MonoError> {
-    let value = evaluator::evaluate_reached(ctx, imported_param(ctx, expr)?, bindings)?;
-    exported_constant(ctx, &value, bindings)
-}
-
-/// The argument the parameter expression `expr` keys an instance by
-/// ([`evaluator::closed_argument`]).
-pub(super) fn closed_expr(
-    ctx: &Context,
-    expr: &ParamExpr,
-    bindings: &Bindings,
-) -> Result<ParamExpr, MonoError> {
-    let closed = evaluator::closed_argument(ctx, imported_param(ctx, expr)?, bindings)?;
-    bindings
-        .exported_value(ctx, closed)
-        .ok_or_else(|| unexported(source(ctx, closed)))
-}
-
-/// The instance's solutions as parameter-expression bindings, each binder
-/// by its identity: a value binder's constant, and a type binder's closed
-/// type, which a type position inside an expression (a struct member's
-/// `TypeList.of[Trait=AnyType, NoneType, Self.T].values`) reads. A value
-/// binder binds as `ParamContext::constant` admits its attribute: a
-/// constant still holding an application unevaluated is left out (R2152).
-pub(super) fn ct_bindings(ctx: &Context, bindings: &Bindings) -> ParamBindings {
-    let mut bound = ParamBindings::new();
-    for (binder, value) in &bindings.values {
-        if let Some(value) = bindings.exported_value(ctx, *value)
-            && !value
-                .as_constant()
-                .is_some_and(mojito_types::types::ct_value_is_symbolic)
-        {
-            bound.bind(binder.id.clone(), value);
-        }
-    }
-    for (binder, ty) in &bindings.types {
-        if !is_elaborated_parametric(ctx, *ty)
-            && let Some(ty) = bindings.exported(ctx, *ty)
-        {
-            bound.bind_type(binder.id.clone(), ty);
-        }
-    }
-    bound
-}
-
 /// Whether the elaborated type `ty` still names a parameter
 /// ([`is_elaborated_parametric`]). One the dialects do not hold does.
 pub(super) fn is_symbolic(ctx: &Context, ty: &Ty) -> bool {
     imported(ctx, ty).is_ok_and(|ty| is_elaborated_parametric(ctx, ty))
-}
-
-/// `value`, a constant an evaluation gave, as a [`CtValue`].
-pub(super) fn exported_constant(
-    ctx: &Context,
-    value: &PayloadValue,
-    bindings: &Bindings,
-) -> Result<CtValue, MonoError> {
-    export_value(ctx, &bindings.exports, value).map_err(|error| unread(ctx, &error))
 }
 
 /// The closed type `ty` as a [`Ty`].
@@ -185,6 +127,26 @@ pub(super) fn exported_type(
     bindings
         .exported(ctx, ty)
         .ok_or_else(|| unexported(source(ctx, ty)))
+}
+
+/// The parameter argument `argument` at the instance ([`close_argument`]).
+fn substitute_arg(
+    ctx: &Context,
+    argument: &TyArg,
+    bindings: &Bindings,
+) -> Result<TyArg, MonoError> {
+    let imported = imported_args(ctx, std::slice::from_ref(argument))?;
+    let closed = close_argument(ctx, &imported[0], bindings)?;
+    let exported = export_ty_args(ctx, &bindings.exports, std::slice::from_ref(&closed));
+    exported
+        .ok()
+        .and_then(|args| args.into_iter().next())
+        .ok_or_else(|| unexported(source(ctx, &closed)))
+}
+
+/// The arguments `arguments` as the dialects hold them.
+fn imported_args(ctx: &Context, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, MonoError> {
+    import_ty_args(ctx, arguments).map_err(|error| unread(ctx, &error))
 }
 
 /// The failure of `named`, which no declaration holds.

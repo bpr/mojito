@@ -2,25 +2,38 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::constant::Constant;
+use mojito_dialect::kgen::param::string::fold_data_to_str;
+use mojito_dialect::kgen::param::value::spelled_value;
 
 impl Specializer<'_> {
-    /// The text of a failed assertion's message expression at the
-    /// instance, as upstream evaluates the `kgen.param.assert` message
-    /// once its condition fails: the compile-time `String` or
-    /// `StaticString` the expression's applications compute.
+    /// The text of a failed assertion's `message` at the instance, as upstream
+    /// evaluates the `kgen.param.assert` message once its condition fails: a
+    /// closed one's, or the compile-time `String` or `StaticString` its
+    /// applications compute.
     pub(super) fn assertion_message(
         &mut self,
         ctx: &Context,
         template: &str,
-        expression: &ParamExpr,
+        message: &Constant,
         bindings: &Bindings,
     ) -> Result<String, MonoError> {
-        let applied = self.applied(ctx, template, expression, bindings)?;
-        let value = eval_reached_ct(ctx, &applied, bindings)?;
-        message_text(&value).ok_or_else(|| {
+        let value = match message.as_expression(ctx) {
+            Some(expression) => self.attempted(ctx, template, bindings, |this| {
+                this.reached_value(ctx, expression.0, bindings)
+            })??,
+            None => match message.closed(ctx) {
+                Some(value) => value.clone(),
+                None => return Ok(String::new()),
+            },
+        };
+        message_text(ctx, &value).ok_or_else(|| {
             self.error(
                 Some(template),
-                format!("a `comptime assert` message closes to `{value}`, not a string"),
+                format!(
+                    "a `comptime assert` message closes to `{}`, not a string",
+                    spelled_value(ctx, &value)
+                ),
             )
         })
     }
@@ -29,15 +42,9 @@ impl Specializer<'_> {
 /// The text a compile-time string value holds: a `String`'s, a
 /// `!kgen.string`'s, or, as upstream's `data_to_str` reads the message's
 /// `StringSpan`, the bytes a view addresses.
-fn message_text(value: &CtValue) -> Option<String> {
+fn message_text(ctx: &Context, value: &PayloadValue) -> Option<String> {
     match value {
-        CtValue::Str(text) | CtValue::KgenString(text) => Some(text.clone()),
-        view => {
-            match mojito_types::param_expr::fold::fold_data_to_str(view, &CtValue::List(Vec::new()))
-            {
-                Ok(CtValue::KgenString(text)) => Some(text),
-                _ => None,
-            }
-        }
+        PayloadValue::Str(text) | PayloadValue::KgenString(text) => Some(text.clone()),
+        view => fold_data_to_str(ctx, view, &PayloadValue::List(Vec::new())).ok(),
     }
 }

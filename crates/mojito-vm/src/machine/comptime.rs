@@ -20,6 +20,10 @@ use super::{Bound, VmBackend, lane_at};
 use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
+use mojito_dialect::kgen::param::value::{PayloadValue, export_value, import_value};
+use mojito_dialect::pliron::context::Context;
+use mojito_dialect::pliron::printable::Printable;
+use mojito_dialect::types::ExportContext;
 use mojito_native_core::layout::{LayoutCx, StructFieldIndex};
 use mojito_native_core::materialize::{lane_shape, materialize};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef};
@@ -53,8 +57,32 @@ impl LoadedFragment {
 impl VmBackend {
     /// Evaluate the compile-time application of `name` in `program` to
     /// `args` under `fuel`: the result frozen at the function's result
-    /// type, and the fuel left.
-    pub fn evaluate(
+    /// type, and the fuel left. The engine's own values are still
+    /// [`CtValue`]s, which each argument and the result cross to here (R3562).
+    pub fn evaluate_application(
+        &mut self,
+        ctx: &Context,
+        program: &ConcreteProgram,
+        name: &str,
+        args: &[PayloadValue],
+        fuel: usize,
+    ) -> Result<(PayloadValue, usize), RuntimeError> {
+        let unread = |error: mojito_dialect::pliron::result::Error| {
+            RuntimeError::Unsupported(format!("vm: `{name}`: {}", error.disp(ctx)))
+        };
+        let exports = ExportContext::default();
+        let args = args
+            .iter()
+            .map(|arg| export_value(ctx, &exports, arg))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unread)?;
+        let (value, remaining) = self.evaluate(program, name, &args, fuel)?;
+        let value = import_value(ctx, &value).map_err(unread)?;
+        Ok((value, remaining))
+    }
+
+    /// [`Self::evaluate_application`] over the engine's own values.
+    fn evaluate(
         &mut self,
         program: &ConcreteProgram,
         name: &str,

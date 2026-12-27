@@ -4,16 +4,19 @@
 //! function values named at their instances, struct discovery, and the
 //! lifecycle members and by-parts expansions an instance demands.
 
-use super::availability::Visiting;
 use super::seam::LifecycleDemand;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::param::PayloadNode;
-use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal, known, vector};
+use mojito_dialect::kgen::param::conversion::constant_as;
+use mojito_dialect::kgen::param::domain::{
+    declared_struct, is_function, is_numeric_literal, known, vector,
+};
+use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::value::{constant_of, spelled_value};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::ConstraintPayload;
-use mojito_dialect::kgen::types::SimdType;
+use mojito_dialect::kgen::types::{GeneratorType, SimdType};
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, nested_types};
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::application;
@@ -24,8 +27,7 @@ use mojito_dialect::mangling::{instance_symbol, member_table_name};
 use mojito_dialect::pop::memory::holds_reference;
 use mojito_dialect::type_facts::{erases_an_argument, signature_type};
 use mojito_dialect::types::isa;
-use mojito_types::ct::FuncSymbolRef;
-use mojito_types::param_expr::ParamOp;
+use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{TrivialLifecycle, TyKind, trivial_predicate_spelling};
 use mojito_vm::runtime::RuntimeError;
@@ -323,7 +325,7 @@ impl<'a> Specializer<'a> {
     /// mutability, though no instance argument carries the binder. A kept
     /// binder the call's arguments leave undecided (an argument over an
     /// erased struct instance's `mut`) is erased
-    /// ([`CtValue::RemovedArg`]) and joins `bindings`' removed parameters,
+    /// ([`PayloadValue::RemovedArg`]) and joins `bindings`' removed parameters,
     /// as [`owner_solution`] erases a struct's.
     pub(super) fn mutability_arguments(
         &self,
@@ -466,6 +468,8 @@ impl<'a> Specializer<'a> {
         // two arguments differing only in an origin, a type's or a value's
         // type's, name the same native instance; keying on them would mint a
         // second instance under the same symbol and collide with the first.
+        // So does the type a constant is declared at (`Writable :
+        // type_of(AnyType)`), which no symbol spells either.
         let key = InstanceKey {
             template: template.to_string(),
             arguments: arguments
@@ -473,7 +477,11 @@ impl<'a> Specializer<'a> {
                 .map(|argument| match argument {
                     PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(type_facts::erase_origins(ctx, ty)),
                     PayloadTyArg::Val(value) => {
-                        PayloadTyArg::Val(type_facts::erase_param_origins(ctx, value))
+                        let value = type_facts::erase_param_origins(ctx, value);
+                        let constant = value.get(ctx).node.as_constant();
+                        let constant =
+                            constant.and_then(|held| elaborated_constant(ctx, held.clone()));
+                        PayloadTyArg::Val(constant.unwrap_or(value))
                     }
                     argument @ PayloadTyArg::Origin { .. } => argument,
                 })
@@ -941,9 +949,9 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Demand every application the last substitution met with no value
+    /// Demand every application the last evaluation met with no value
     /// ([`Applications::answer`]) and record its value. Whether one was
-    /// answered, so that substituting again gets further.
+    /// answered, so that evaluating again gets further.
     pub(super) fn answer_pending(
         &mut self,
         ctx: &Context,
@@ -951,256 +959,97 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         let pending = std::mem::take(&mut *self.applications.pending.borrow_mut());
-        let mut answered = false;
+        let answered = !pending.is_empty();
         for (function, args) in pending {
-            let demanded = args
-                .iter()
-                .map(|arg| bindings.exported_value(ctx, *arg))
-                .collect::<Option<Vec<_>>>();
-            let Some(demanded) = demanded else {
-                continue;
-            };
-            let value = self.demand_application(ctx, template, &function, &demanded, bindings)?;
-            let value =
-                import_value(ctx, &value).map_err(|error| unimported(ctx, &value, &error))?;
+            let value = self.demand_application(ctx, template, &function, &args, bindings)?;
             self.applications
                 .answered
                 .borrow_mut()
                 .insert((function, args), value);
-            answered = true;
         }
         Ok(answered)
     }
 
-    /// `infer` retried while it fails having met compile-time applications
-    /// nothing has answered yet (a callee's declared result over one), each
-    /// demanded first, as an instance's substitution is retried
-    /// ([`Self::answer_pending`]).
+    /// What `attempt` gives, retried while it fails having met compile-time
+    /// applications nothing has run yet, each demanded first under
+    /// `template`'s instance `bindings` ([`Self::answer_pending`]), as
+    /// upstream's elaborator evaluates a parameter again once the callee that
+    /// blocked it is built. The applications the caller met stay as they are.
+    ///
+    /// The failure inside is the attempt's own, and the one outside a demand's.
+    pub(super) fn attempted<T>(
+        &mut self,
+        ctx: &Context,
+        template: &str,
+        bindings: &Bindings,
+        mut attempt: impl FnMut(&Self) -> Result<T, MonoError>,
+    ) -> Result<Result<T, MonoError>, MonoError> {
+        let outer = std::mem::take(&mut *self.applications.pending.borrow_mut());
+        let settled = loop {
+            self.applications.pending.borrow_mut().clear();
+            let attempted = attempt(self);
+            if attempted.is_ok() {
+                break Ok(attempted);
+            }
+            match self.answer_pending(ctx, template, bindings) {
+                Ok(true) => {}
+                Ok(false) => break Ok(attempted),
+                Err(demand) => break Err(demand),
+            }
+        };
+        *self.applications.pending.borrow_mut() = outer;
+        settled
+    }
+
+    /// What `infer` gives of a callee of `owner`, whose declared result may
+    /// apply a function ([`Self::attempted`]).
     pub(super) fn answering<T>(
         &mut self,
         ctx: &Context,
         owner: &str,
-        mut infer: impl FnMut(&Self) -> Result<T, MonoError>,
+        infer: impl FnMut(&Self) -> Result<T, MonoError>,
     ) -> Result<T, MonoError> {
-        let outer = std::mem::take(&mut *self.applications.pending.borrow_mut());
         let bindings = self.base_bindings();
-        let result = loop {
-            match infer(self) {
-                Err(error) => match self.answer_pending(ctx, owner, &bindings) {
-                    Ok(true) => {}
-                    Ok(false) => break Err(error),
-                    Err(demand) => break Err(demand),
-                },
-                inferred => break inferred,
-            }
-        };
-        self.applications.pending.borrow_mut().extend(outer);
-        result
+        self.attempted(ctx, owner, &bindings, infer)?
     }
 
-    /// The condition with every compile-time application in it evaluated:
-    /// an application under the instance's bindings is demanded and run on
-    /// the VM, a layout query is answered under the target, whether the
-    /// application is the operand itself (`f(n) == True`, `size_of[T]()`)
-    /// or sits under the operand's arithmetic (`L[0] + 1`).
-    fn resolve_applications(
+    /// The value the parameter `key` of `template` is at the instance
+    /// `bindings` stand for, as upstream's `concretizeParameterExpr` evaluates
+    /// one ([`evaluator::evaluate_reached`]): each application the evaluation
+    /// reaches run, and each proposition answered. `None` for one the instance
+    /// leaves open.
+    ///
+    /// # Errors
+    ///
+    /// The instance's failure: a rebind whose types disagree, a query with no
+    /// answer, or an application that fails.
+    pub(super) fn evaluated(
         &mut self,
         ctx: &Context,
         template: &str,
-        cond: &GenericConstraint,
+        key: ParamKey,
         bindings: &Bindings,
-    ) -> Result<GenericConstraint, MonoError> {
-        let mut resolved: Vec<(ParamExpr, CtValue)> = Vec::new();
-        for expr in constraint_expressions(cond) {
-            if let Some(value) = self.resolve_application(ctx, template, &expr, bindings)? {
-                resolved.push((expr, value));
-            }
+    ) -> Result<Option<PayloadValue>, MonoError> {
+        match self.attempted(ctx, template, bindings, |this| {
+            this.reached_value(ctx, key, bindings)
+        })? {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind == MonoErrorKind::Instantiation => Err(error),
+            Err(_) => Ok(None),
         }
-        if resolved.is_empty() {
-            return Ok(cond.clone());
-        }
-        Ok(cond.map(&Clone::clone, &|operand| match operand {
-            ConstraintOperand::Expr(expr) => resolved
-                .iter()
-                .find(|(application, _)| application == expr)
-                .map_or_else(
-                    || operand.clone(),
-                    |(_, value)| ConstraintOperand::Value(value.clone()),
-                ),
-            other => other.clone(),
-        }))
     }
 
-    /// The value of a condition operand or a loop sequence that is a
-    /// compile-time application not yet evaluated, or a conformance
-    /// proposition the instance decides; `None` for any other expression.
-    pub(super) fn resolve_application(
-        &mut self,
+    /// [`evaluator::evaluate_reached`], each proposition answered by the
+    /// oracle that decides a `where` clause.
+    pub(super) fn reached_value(
+        &self,
         ctx: &Context,
-        template: &str,
-        expr: &ParamExpr,
+        key: ParamKey,
         bindings: &Bindings,
-    ) -> Result<Option<CtValue>, MonoError> {
-        // A conformance proposition over a dependent element the instance
-        // closes (`conforms_to(types[i], Writable)`).
-        if let ParamKind::Conforms {
-            subject,
-            trait_name,
-        } = expr.kind()
-        {
-            let subject = imported_param(ctx, subject)?;
-            let Ok(PayloadValue::Type(ty)) = evaluator::evaluate(ctx, subject, bindings) else {
-                return Ok(None);
-            };
-            return Ok(self
-                .type_conforms(ctx, ty, trait_name, &Visiting::default())
-                .map(CtValue::Bool));
-        }
-        let ParamKind::Apply { function, args } = expr.kind() else {
-            let answered = self.applied(ctx, template, expr, bindings)?;
-            return Ok((answered != *expr)
-                .then(|| eval_ct(ctx, &answered, bindings).ok())
-                .flatten());
-        };
-        // A raw list's length is an attribute fold (upstream's
-        // `#kgen.param_list.size`), never a function: the list's own
-        // applications are demanded, then the instance answers it.
-        if function == LIST_LENGTH_FUNCTION {
-            let answered = self.applied(ctx, template, expr, bindings)?;
-            return eval_ct(ctx, &answered, bindings).map(Some);
-        }
-        if function == CURRENT_TARGET_FUNCTION {
-            return self.demand_current_target(template).map(Some);
-        }
-        if let Some(query) = LayoutQuery::of_function(function) {
-            let [subject, target] = args.as_slice() else {
-                return Err(self.error(
-                    Some(template),
-                    format!("layout query `{expr}` applies to {} arguments", args.len()),
-                ));
-            };
-            let ty = match subject.kind() {
-                ParamKind::TypeShape(ty) => substitute_ty(ctx, ty, bindings),
-                ParamKind::Constant(CtValue::Type(ty)) => Ok(ty.clone()),
-                _ => {
-                    return Err(self.error(
-                        Some(template),
-                        format!("layout query `{expr}` applies to a value"),
-                    ));
-                }
-            }
-            .map_err(|mut error| {
-                error.function.get_or_insert_with(|| template.to_string());
-                error
-            })?;
-            let target = match self.resolve_application(ctx, template, target, bindings)? {
-                Some(target) => target,
-                None => eval_ct(ctx, target, bindings)?,
-            };
-            return self
-                .demand_layout(ctx, template, query, &ty, &target)
-                .map(|answer| Some(CtValue::Index(answer)));
-        }
-        self.demand_application(ctx, template, function, args, bindings)
-            .map(Some)
-    }
-
-    /// `expr` with every compile-time application of a lowered function in
-    /// it evaluated under `bindings`, each demanded and run on the VM
-    /// ([`Self::demand_application`]): a scalar read off a local display
-    /// binding (`L[0]`, `len(L)`) is such an application, alone or under
-    /// arithmetic.
-    pub(super) fn applied(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        expr: &ParamExpr,
-        bindings: &Bindings,
-    ) -> Result<ParamExpr, MonoError> {
-        // A type member the instance closes to an application (`T.V` of a
-        // `comptime V = P(2)` witness) is that application, run below.
-        let mut reads_member = false;
-        expr.visit(&mut |node| {
-            reads_member |= matches!(node.kind(), ParamKind::TypeMember { .. });
-        });
-        let runs = |function: &str| self.declarations.contains_key(function);
-        let expanded = if reads_member {
-            ParamContext::detached()
-                .expand_type_members(expr, &mut |subject, name, args| {
-                    symbolic::type_member_application(ctx, subject, name, args, bindings, &runs)
-                })
-                .map_err(|error| self.error(Some(template), error.to_string()))?
-        } else {
-            expr.clone()
-        };
-        let expr = &expanded;
-        let applies = |expr: &ParamExpr| {
-            let mut pending = false;
-            expr.visit(&mut |node| {
-                pending |= matches!(node.kind(), ParamKind::Apply {
-                    function,
-                    ..
-                } if self.declarations.contains_key(function.as_str())
-                    || self.applications.lowers(function));
-            });
-            pending
-        };
-        // A binder the instance is keyed by an application of
-        // ([`symbolic::closed_argument`]) reads that application.
-        let reads_residual = !expr.free_parameters().is_empty()
-            && bindings
-                .values
-                .values()
-                .any(|value| symbolic::is_closed_residual(ctx, *value));
-        if !applies(expr) && !reads_residual {
-            return Ok(expr.clone());
-        }
-        // The instance's values close what sits between two applications
-        // (`h(L[i])` at the index), so that it folds once the inner one is
-        // answered.
-        let context = ParamContext::detached();
-        let closed = context.replace(expr, &ct_bindings(ctx, bindings));
-        let expr = closed.as_ref().unwrap_or(expr);
-        if !applies(expr) {
-            return Ok(expr.clone());
-        }
-        // An application a struct's value argument holds keys its instance
-        // unevaluated, as the pin's `#kgen.apply` attribute does.
-        let keyed = symbolic::keyed_applications(expr);
-        let mut failure = None;
-        let answered = context.answer_applications(expr, &mut |function, args| {
-            if failure.is_some()
-                || !self.declarations.contains_key(function)
-                || keyed
-                    .iter()
-                    .any(|(keyed, keyed_args)| keyed == function && keyed_args == args)
-            {
-                return Ok(None);
-            }
-            Ok(self
-                .demand_application(ctx, template, function, args, bindings)
-                .map_err(|error| failure = Some(error))
-                .ok())
-        });
-        match failure {
-            Some(error) => Err(error),
-            // A fold the answer reaches that has no value (an index past
-            // its list) fails the instantiation, as `eval_ct` classifies it.
-            None => answered.map_err(|error| MonoError {
-                kind: if matches!(
-                    error,
-                    mojito_types::param_expr::ParamError::Reflect(_)
-                        | mojito_types::param_expr::ParamError::Constraint(_)
-                        | mojito_types::param_expr::ParamError::Arithmetic(_)
-                ) {
-                    MonoErrorKind::Instantiation
-                } else {
-                    MonoErrorKind::Unsupported
-                },
-                function: Some(template.to_string()),
-                construct: error.to_string(),
-            }),
-        }
+    ) -> Result<PayloadValue, MonoError> {
+        evaluator::evaluate_reached(ctx, key, bindings, &|proposition| {
+            self.decides(ctx, proposition, bindings)
+        })
     }
 
     /// Evaluate the application of `function` to `args` under `bindings` by
@@ -1223,10 +1072,9 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         function: &str,
-        args: &[ParamExpr],
+        args: &[ParamKey],
         bindings: &Bindings,
-    ) -> Result<CtValue, MonoError> {
-        self.answer_type_argument_applications(ctx, template, args, bindings)?;
+    ) -> Result<PayloadValue, MonoError> {
         let declaration = self.declarations.get(function).ok_or_else(|| {
             self.error(
                 Some(template),
@@ -1272,11 +1120,13 @@ impl<'a> Specializer<'a> {
                     || (takes(
                         &declaration.application_view(),
                         args.len().saturating_sub(1),
-                    ) && args.first().is_some_and(|arg| names_instance_of(arg, name)))
+                    ) && args
+                        .first()
+                        .is_some_and(|arg| names_instance_of(ctx, *arg, name)))
             })
             .map(|(_, owner)| owner);
         let (instance, args) = match (owner, args.split_first()) {
-            (Some(owner), Some((instance, args))) => (Some((owner, instance)), args),
+            (Some(owner), Some((instance, args))) => (Some((owner, *instance)), args),
             _ => (None, args),
         };
         // The application binds every binder but an origin, an origin's
@@ -1304,19 +1154,10 @@ impl<'a> Specializer<'a> {
         // its arguments as a call does (`SIMDLength(w)`).
         let mut called_values = Vec::with_capacity(called.len());
         for arg in called {
-            let value = self.argument_value(ctx, template, arg, bindings)?;
-            called_values.push(
-                value
-                    .and_then(|value| bindings.exported_value(ctx, value)?.as_constant().cloned())
-                    .ok_or_else(|| {
-                        self.error(
-                    Some(template),
-                    format!(
-                        "compile-time application `{function}` reads an unresolved value `{arg}`"
-                    ),
-                )
-                    })?,
-            );
+            let value = self.argument_value(ctx, template, *arg, bindings)?;
+            called_values.push(value.ok_or_else(|| {
+                self.unresolved_argument(ctx, template, function, ("an unresolved value", *arg))
+            })?);
         }
         let mut called = called_values;
         // The collector's run is the one list a call passes it, at its
@@ -1330,42 +1171,43 @@ impl<'a> Specializer<'a> {
                 })
                 .unwrap_or(declared);
             let run = called.len() - declared;
-            let collected: Vec<CtValue> = called.drain(start..start + run).collect();
-            called.insert(start, CtValue::Tuple(collected));
+            let collected = called
+                .drain(start..start + run)
+                .filter_map(|value| value.get(ctx).node.as_constant().cloned())
+                .collect();
+            let collected = constant_of(ctx, PayloadValue::Tuple(collected))
+                .map_err(|error| self.error(Some(template), error.to_string()))?;
+            called.insert(start, collected);
         }
         // A function a run-time argument holds is its instance, which the
         // fragment carries beside the callee's own closure, as the pin's
         // interpreter reaches `@inc` through the argument's symbol.
         let mut function_values = Vec::new();
-        let called = called
-            .into_iter()
-            .map(|value| match value {
-                CtValue::FuncSymbol(target) if target.is_bare() => Ok(CtValue::FuncSymbol(
-                    match self.enqueue_function_value(ctx, target.symbol.as_str())? {
-                        Some(instance) => {
-                            function_values.push(instance.clone());
-                            FuncSymbolRef::bare(instance)
-                        }
-                        None => target,
-                    },
-                )),
-                value => Ok(value),
-            })
-            .collect::<Result<Vec<_>, MonoError>>()?;
+        for value in &mut called {
+            let held = value.get(ctx);
+            if let Some(PayloadValue::FuncSymbol { symbol, arguments }) = held.node.as_constant()
+                && arguments.is_empty()
+                && let Some(instance) = self.enqueue_function_value(ctx, symbol)?
+            {
+                function_values.push(instance.clone());
+                let named = PayloadValue::FuncSymbol {
+                    symbol: instance,
+                    arguments: Vec::new(),
+                };
+                *value = ParamAttr::constant(ctx, held.ty, named).0;
+            }
+        }
         let removed = self.removed_params(function, false);
         // A removed binder's argument may not resolve: its error is dropped.
-        let parameter_values = own_decls
-            .iter()
-            .zip(args)
-            .map(|(decl, arg)| match decl {
-                ParamDecl::Type { .. } | ParamDecl::Origin { .. } => Ok(None),
-                ParamDecl::Value { .. } if removed.contains(decl.id()) => Ok(self
-                    .argument_value(ctx, template, arg, bindings)
-                    .ok()
-                    .flatten()),
-                ParamDecl::Value { .. } => self.argument_value(ctx, template, arg, bindings),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut parameter_arguments = Vec::with_capacity(args.len());
+        for (decl, arg) in own_decls.iter().zip(args) {
+            let argument = self.bound_argument(ctx, template, (decl, *arg), bindings);
+            parameter_arguments.push(if removed.contains(decl.id()) {
+                argument.ok().flatten()
+            } else {
+                argument?
+            });
+        }
         let (mut instance_bindings, mut arguments) = match &scope {
             Some(scope) => {
                 let bound =
@@ -1374,96 +1216,57 @@ impl<'a> Specializer<'a> {
             }
             None => (self.base_bindings(), Vec::new()),
         };
-        let unresolved = |what: &str, arg: &ParamExpr| {
-            self.error(
-                Some(template),
-                format!("compile-time application `{function}` reads {what} `{arg}`"),
-            )
-        };
         if let Some((owner, instance)) = instance {
-            let ty = match instance.kind() {
-                ParamKind::TypeShape(ty) => substitute_ty(ctx, ty, bindings).ok(),
-                ParamKind::Constant(CtValue::Type(ty)) => substitute_ty(ctx, ty, bindings).ok(),
-                _ => None,
-            }
-            .ok_or_else(|| unresolved("an unresolved instance", instance))?;
-            let Some((name, arguments)) = mojito_types::types::nominal_parts(&ty) else {
-                return Err(unresolved("an instance that is no struct", instance));
-            };
-            let arguments = imported_args(ctx, &arguments)?;
-            bind_application(ctx, owner, &arguments, &mut instance_bindings)
+            let ty = self
+                .type_argument(ctx, template, (false, instance), bindings)?
+                .ok_or_else(|| {
+                    let what = "an unresolved instance";
+                    self.unresolved_argument(ctx, template, function, (what, instance))
+                })?;
+            let applied = dyn_cast::<StructType>(ctx, ty).ok_or_else(|| {
+                let what = "an instance that is no struct";
+                self.unresolved_argument(ctx, template, function, (what, instance))
+            })?;
+            bind_application(ctx, owner, &applied.args, &mut instance_bindings)
                 .map_err(|error| self.error(Some(template), error))?;
-            let template_name = nominal_template(name).to_string();
-            instance_bindings.self_instance = Some((template_name, imported(ctx, &ty)?));
+            let owner = nominal_template(&applied.symbol).to_string();
+            instance_bindings.self_instance = Some((owner, ty));
         }
-        for ((decl, arg), value) in own_decls.iter().zip(args).zip(parameter_values) {
+        for ((decl, arg), argument) in own_decls.iter().zip(args).zip(parameter_arguments) {
             // An origin's `mut=` binder is bound here, and keyed with the
             // instance's mutability tail ([`Self::mutability_arguments`]).
             let mutability = decl.is_origin_mutability_binder(&declaration.param_decls);
-            let keyed = !removed.contains(decl.id());
+            let keyed = !removed.contains(decl.id()) && !mutability;
             let binder = decl.binder();
-            let unresolved = |what: &str| unresolved(what, arg);
-            match decl {
-                ParamDecl::Type { variadic, .. } => {
-                    let ty = match arg.kind() {
-                        ParamKind::DeclRef(reference) => bindings.ty(ctx, reference),
-                        // A closed type names its generic structs by their
-                        // instances, as a shape does once substituted.
-                        ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
-                            substitute_ty(ctx, ty, bindings).ok()
-                        }
-                        // A pack bound to its element list by a caller the
-                        // thunk's body was inlined into is applied to that
-                        // list, as its runtime pack.
-                        ParamKind::Constant(CtValue::Tuple(elements)) if *variadic => {
-                            runtime_pack(ctx, elements, bindings)
-                        }
-                        // One bound to a list over the caller's own binders
-                        // (`[T, Bool]`, a tabulation) is applied to the list
-                        // the caller's instance closes it to.
-                        ParamKind::ListTabulate { .. } | ParamKind::ListConcat { .. }
-                            if *variadic =>
-                        {
-                            match eval_ct(ctx, arg, bindings) {
-                                Ok(CtValue::Tuple(elements)) => {
-                                    runtime_pack(ctx, &elements, bindings)
-                                }
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    let Some(ty) = ty else {
-                        if keyed {
-                            return Err(unresolved("an unresolved type"));
-                        }
-                        continue;
-                    };
-                    let ty = imported(ctx, &ty)?;
-                    if keyed {
-                        arguments.push(PayloadTyArg::Ty(ty));
-                    }
-                    // A type pack binds its element tuple too, which the
-                    // thunk's reads over the pack (`len(Ts)`) fold under.
-                    if let Some(elements) = pack_elements(ctx, ty) {
-                        bind_pack(ctx, &binder, &elements, &mut instance_bindings);
+            let Some(argument) = argument else {
+                if keyed && !decl.is_origin() {
+                    let what = if matches!(decl, ParamDecl::Type { .. }) {
+                        "an unresolved type"
                     } else {
-                        instance_bindings.types.insert(binder, ty);
-                    }
-                }
-                ParamDecl::Value { .. } => {
-                    let Some(value) = value else {
-                        if keyed && !mutability {
-                            return Err(unresolved("an unresolved value"));
-                        }
-                        continue;
+                        "an unresolved value"
                     };
-                    if keyed && !mutability {
-                        arguments.push(PayloadTyArg::Val(value));
-                    }
-                    instance_bindings.values.insert(binder, value);
+                    return Err(self.unresolved_argument(ctx, template, function, (what, *arg)));
                 }
-                ParamDecl::Origin { .. } => {}
+                continue;
+            };
+            match &argument {
+                // A type pack binds its element tuple too, which the
+                // thunk's reads over the pack (`len(Ts)`) fold under.
+                PayloadTyArg::Ty(ty) => match pack_elements(ctx, *ty) {
+                    Some(elements) => {
+                        bind_pack(ctx, &binder, &elements, &mut instance_bindings);
+                    }
+                    None => {
+                        instance_bindings.types.insert(binder, *ty);
+                    }
+                },
+                PayloadTyArg::Val(value) => {
+                    instance_bindings.values.insert(binder, *value);
+                }
+                PayloadTyArg::Origin { .. } => continue,
+            }
+            if keyed {
+                arguments.push(argument);
             }
         }
         arguments.extend(self.mutability_arguments(
@@ -1497,6 +1300,7 @@ impl<'a> Specializer<'a> {
                 recorded
                     || called
                         .iter()
+                        .filter_map(|value| value.get(ctx).node.as_constant())
                         .all(|value| value.all_structs(&|name| fragment.declares_struct(name)))
             }) {
             Rc::clone(fragment)
@@ -1527,9 +1331,13 @@ impl<'a> Specializer<'a> {
                 "compile-time execution exceeded the VM CTFE fuel quota".to_string(),
             )
         })?;
+        let values: Vec<PayloadValue> = called
+            .iter()
+            .filter_map(|value| value.get(ctx).node.as_constant().cloned())
+            .collect();
         let (value, remaining) = self
             .vm
-            .evaluate(&fragment, &name, &called, self.fuel)
+            .evaluate(ctx, &fragment, &name, &values, self.fuel)
             .map_err(|error| match error {
                 // A program abort is the instance's own failure, as upstream
                 // fails the instantiation whose interpretation aborted.
@@ -1548,7 +1356,11 @@ impl<'a> Specializer<'a> {
         self.fuel = remaining;
         // The result is the function's declared one: a literal it returns
         // (`return y` of `comptime y: Int = 5`) is materialized at that type.
-        let value = value.clone().materialize_as(&result_ty).unwrap_or(value);
+        let value = imported(ctx, &result_ty)
+            .ok()
+            .and_then(|ty| constant_as(ctx, &value, ty).ok())
+            .and_then(|value| value.get(ctx).node.as_constant().cloned())
+            .unwrap_or(value);
         self.evaluations
             .entry(name)
             .or_default()
@@ -1557,38 +1369,92 @@ impl<'a> Specializer<'a> {
     }
 
     /// The value of an application's argument under `bindings`, the
-    /// argument's own applications demanded first, a lifted `$comptime$…`
-    /// thunk's included, as the pin folds an `apply` operand before the
-    /// `apply` over it (`k[bit_width_of[dt]()]`, or `k[w]` over a local
-    /// `comptime w`). `None` when it stays open.
-    fn argument_value(
+    /// argument's own applications run first, as the pin folds an `apply`
+    /// operand before the `apply` over it (`k[bit_width_of[dt]()]`). `None`
+    /// when it stays open.
+    pub(super) fn argument_value(
         &mut self,
         ctx: &Context,
         template: &str,
-        arg: &ParamExpr,
+        arg: ParamKey,
         bindings: &Bindings,
     ) -> Result<Option<ParamKey>, MonoError> {
-        // A binder the instance is keyed by an application of passes that
-        // application's value.
-        if let ParamKind::DeclRef(reference) = arg.kind()
-            && !bindings
-                .values
-                .get(reference)
-                .is_some_and(|value| symbolic::is_closed_residual(ctx, *value))
-        {
-            return Ok(bindings.values.get(reference).copied());
+        let value = self.attempted(ctx, template, bindings, |_| {
+            evaluator::evaluate(ctx, arg, bindings)
+        })?;
+        Ok(value.ok().and_then(|value| elaborated_constant(ctx, value)))
+    }
+
+    /// The type an application's argument names under `bindings`, each struct
+    /// in it named by its instance; the runtime pack of the list a `variadic`
+    /// binder is applied to. `None` for one that stays open, and for a value.
+    fn type_argument(
+        &mut self,
+        ctx: &Context,
+        template: &str,
+        (variadic, arg): (bool, ParamKey),
+        bindings: &Bindings,
+    ) -> Result<Option<TypeHandle>, MonoError> {
+        if let Some(ty) = evaluator::named_type(ctx, arg) {
+            let closed =
+                self.attempted(ctx, template, bindings, |_| close_type(ctx, ty, bindings))?;
+            return Ok(closed.ok());
         }
-        if let Some(value) = eval_ct(ctx, arg, bindings)
-            .ok()
-            .or_else(|| arg.frozen_struct())
-        {
-            return Ok(value_binding(ctx, &value));
+        if !variadic {
+            return Ok(None);
         }
-        let applied = self.applied(ctx, template, arg, bindings)?;
-        Ok(eval_ct(ctx, &applied, bindings)
+        let list = self.argument_value(ctx, template, arg, bindings)?;
+        let Some(elements) = list.and_then(|list| known_types(ctx, list, None)) else {
+            return Ok(None);
+        };
+        let closed = self.attempted(ctx, template, bindings, |_| {
+            elements
+                .iter()
+                .map(|element| close_type(ctx, *element, bindings))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        Ok(closed
             .ok()
-            .or_else(|| applied.frozen_struct())
-            .and_then(|value| value_binding(ctx, &value)))
+            .map(|elements| RuntimePackType::get(ctx, elements).into()))
+    }
+
+    /// What an application's argument `arg` binds the parameter `decl` to
+    /// under `bindings` ([`Self::type_argument`], [`Self::argument_value`]).
+    /// `None` when it stays open, and for an origin.
+    fn bound_argument(
+        &mut self,
+        ctx: &Context,
+        template: &str,
+        (decl, arg): (&ParamDecl, ParamKey),
+        bindings: &Bindings,
+    ) -> Result<Option<PayloadTyArg>, MonoError> {
+        Ok(match decl {
+            ParamDecl::Type { variadic, .. } => self
+                .type_argument(ctx, template, (*variadic, arg), bindings)?
+                .map(PayloadTyArg::Ty),
+            ParamDecl::Value { .. } => self
+                .argument_value(ctx, template, arg, bindings)?
+                .map(PayloadTyArg::Val),
+            ParamDecl::Origin { .. } => None,
+        })
+    }
+
+    /// The failure of the application of `function` in `template` whose
+    /// argument `arg` is `what`.
+    fn unresolved_argument(
+        &self,
+        ctx: &Context,
+        template: &str,
+        function: &str,
+        (what, arg): (&str, ParamKey),
+    ) -> MonoError {
+        self.error(
+            Some(template),
+            format!(
+                "compile-time application `{function}` reads {what} `{}`",
+                source(ctx, arg)
+            ),
+        )
     }
 
     /// The binders a compile-time application of the nested body
@@ -1612,7 +1478,7 @@ impl<'a> Specializer<'a> {
         template: &str,
         function: &str,
         scope: &[ParamDecl],
-        args: &[ParamExpr],
+        args: &[ParamKey],
         bindings: &Bindings,
     ) -> Result<Bindings, MonoError> {
         let mut bound = self.base_bindings();
@@ -1627,57 +1493,21 @@ impl<'a> Specializer<'a> {
             ));
         }
         for (decl, arg) in scope.iter().zip(args) {
-            let binder = decl.binder();
-            match decl {
-                ParamDecl::Type { variadic, .. } => {
-                    let ty = match arg.kind() {
-                        ParamKind::DeclRef(reference) => bindings.ty(ctx, reference),
-                        ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
-                            substitute_ty(ctx, ty, bindings).ok()
-                        }
-                        // An enclosing pack is read as its list, which the
-                        // instance closes to its runtime pack.
-                        ParamKind::Constant(CtValue::Tuple(elements)) if *variadic => {
-                            runtime_pack(ctx, elements, bindings)
-                        }
-                        ParamKind::ListTabulate { .. } | ParamKind::ListConcat { .. }
-                            if *variadic =>
-                        {
-                            match eval_ct(ctx, arg, bindings) {
-                                Ok(CtValue::Tuple(elements)) => {
-                                    runtime_pack(ctx, &elements, bindings)
-                                }
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    let ty = ty.ok_or_else(|| {
-                        self.error(
-                            Some(template),
-                            format!(
-                                "compile-time application `{function}` reads an unresolved \
-                                 type `{arg}`"
-                            ),
-                        )
-                    })?;
-                    bind_enclosing_type(ctx, decl, &binder, imported(ctx, &ty)?, &mut bound);
+            let what = match decl {
+                ParamDecl::Type { .. } => "an unresolved type",
+                ParamDecl::Value { .. } => "an unresolved value",
+                ParamDecl::Origin { .. } => continue,
+            };
+            match self.bound_argument(ctx, template, (decl, *arg), bindings)? {
+                Some(PayloadTyArg::Ty(ty)) => {
+                    bind_enclosing_type(ctx, decl, &decl.binder(), ty, &mut bound);
                 }
-                ParamDecl::Value { .. } => {
-                    let value = self
-                        .argument_value(ctx, template, arg, bindings)?
-                        .ok_or_else(|| {
-                            self.error(
-                                Some(template),
-                                format!(
-                                    "compile-time application `{function}` reads an unresolved \
-                                 value `{arg}`"
-                                ),
-                            )
-                        })?;
-                    bound.values.insert(binder, value);
+                Some(PayloadTyArg::Val(value)) => {
+                    bound.values.insert(decl.binder(), value);
                 }
-                ParamDecl::Origin { .. } => {}
+                _ => {
+                    return Err(self.unresolved_argument(ctx, template, function, (what, *arg)));
+                }
             }
         }
         Ok(bound)
@@ -1758,50 +1588,6 @@ impl<'a> Specializer<'a> {
             .collect()
     }
 
-    /// `query`'s answer for the concrete `ty` under the `!kgen.target`
-    /// `target`: the layout application a type or a condition carries.
-    fn demand_layout(
-        &self,
-        ctx: &Context,
-        template: &str,
-        query: LayoutQuery,
-        ty: &Ty,
-        target: &CtValue,
-    ) -> Result<i64, MonoError> {
-        let Some(native) = self.target else {
-            return Err(self.error(
-                Some(template),
-                "layout query: no native target for this host".to_string(),
-            ));
-        };
-        layout_query_answer(
-            ctx,
-            native,
-            &self.struct_catalog,
-            &self.layout_structs,
-            query,
-            ty,
-            target,
-        )
-        .map_err(|mut error| {
-            error.function.get_or_insert_with(|| template.to_string());
-            error
-        })
-    }
-
-    /// The elaboration's native target as the `!kgen.target` KGEN's
-    /// `current_target` answers.
-    fn demand_current_target(&self, template: &str) -> Result<CtValue, MonoError> {
-        self.target
-            .map(|target| CtValue::KgenTarget(Box::new(target.kgen_target())))
-            .ok_or_else(|| {
-                self.error(
-                    Some(template),
-                    "current target: no native target for this host".to_string(),
-                )
-            })
-    }
-
     /// What answers a layout application in the instance being built: the
     /// target and every struct declaration known so far —
     /// the instances discovered before it and the source's non-generic
@@ -1862,122 +1648,32 @@ impl<'a> Specializer<'a> {
         self.enclosing = frame.enclosing;
     }
 
-    /// Whether a compile-time test holds under the bindings, decided from
-    /// `value`, its `Bool` parameter value ([`Self::decide_comptime_value`]).
+    /// Whether the compile-time test `cond` of `template`, a `Bool` or its
+    /// `!kgen.scalar<bool>` storage, holds under the bindings
+    /// ([`Self::evaluated`]). The right operand of an `and`/`or` runs its
+    /// applications only when the left one leaves it to decide.
+    ///
+    /// # Errors
+    ///
+    /// The instance's failure, or a test it does not decide.
     pub(super) fn decide_comptime_test(
         &mut self,
         ctx: &Context,
         template: &str,
-        value: &Const,
+        cond: &ParamAttr,
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
-        match value {
-            Const::Bool(value) => Ok(*value),
-            Const::Param(value) => self.decide_comptime_value(ctx, template, value, bindings),
-            other => Err(self.error(
-                Some(template),
-                format!("a compile-time test whose value `{other:?}` is not a `Bool`"),
-            )),
-        }
-    }
-
-    /// Whether the `Bool` parameter value of a compile-time test holds under
-    /// the bindings, folded as upstream folds the test's
-    /// `ParamOperatorAttr`: a `Cond` decides its condition first and then
-    /// only the arm it selects, so the right operand of an `and`/`or` runs
-    /// its compile-time applications only when it is reached, and `not` is
-    /// the exclusive-or with `True` over its operand, and a commutative
-    /// `BoolAnd`/`BoolOr` decides each operand. Any other node is a
-    /// leaf: a proposition (`conforms_to`, `IsTrivially*`, a pack query) is
-    /// answered by the oracle that decides a `where` clause, and any other
-    /// value has its applications demanded and folds to its `Bool`.
-    pub(super) fn decide_comptime_value(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        value: &ParamExpr,
-        bindings: &Bindings,
-    ) -> Result<bool, MonoError> {
-        if let Some(value) = value.as_bool() {
-            return Ok(value);
-        }
-        if let ParamKind::Op { op, operands } = value.kind() {
-            match (op, operands.as_slice()) {
-                (ParamOp::Cond, [condition, then, orelse]) => {
-                    let holds = self.decide_comptime_value(ctx, template, condition, bindings)?;
-                    let selected = if holds { then } else { orelse };
-                    if selected == condition {
-                        return Ok(holds);
-                    }
-                    return self.decide_comptime_value(ctx, template, selected, bindings);
-                }
-                (ParamOp::BoolXor, [operand, flip]) if flip.as_bool() == Some(true) => {
-                    return Ok(!self.decide_comptime_value(ctx, template, operand, bindings)?);
-                }
-                // `conforms_to(T, A & B)`: the conjunction of its
-                // propositions.
-                (ParamOp::BoolAnd | ParamOp::BoolOr, _) => {
-                    let conjunction = *op == ParamOp::BoolAnd;
-                    for operand in operands {
-                        if self.decide_comptime_value(ctx, template, operand, bindings)?
-                            != conjunction
-                        {
-                            return Ok(!conjunction);
-                        }
-                    }
-                    return Ok(conjunction);
-                }
-                _ => {}
-            }
-        }
-        let leaf = proposition_constraint(value).unwrap_or_else(|| {
-            GenericConstraint::Eq(
-                ConstraintOperand::Expr(value.clone()),
-                ConstraintOperand::Value(CtValue::Bool(true)),
-            )
-        });
-        self.decide_proposition(ctx, template, &leaf, bindings)
-    }
-
-    /// Whether the proposition `leaf` of a compile-time test's value holds
-    /// under the bindings, answered by the oracle that decides a `where`
-    /// clause once the leaf's applications have run.
-    fn decide_proposition(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        leaf: &GenericConstraint,
-        bindings: &Bindings,
-    ) -> Result<bool, MonoError> {
-        let cond = self.resolve_applications(ctx, template, leaf, bindings)?;
-        self.declared_holds(ctx, &cond, bindings).ok_or_else(|| {
-            self.error(
-                Some(template),
-                format!("comptime if condition `{cond:?}` the instance does not decide"),
-            )
-        })
-    }
-
-    /// Close the property `constant` of an op in `template`'s instance, as
-    /// upstream's elaboration concretizes an op's attribute: a parameter
-    /// value with its applications run, then evaluated. One the bindings
-    /// leave open stays a parameter.
-    pub(super) fn close_property(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        constant: &mut Const,
-        bindings: &Bindings,
-    ) -> Result<(), MonoError> {
-        if let Const::Param(value) = constant {
-            let value = self.applied(ctx, template, value, bindings)?;
-            match eval_reached_ct(ctx, &value, bindings) {
-                Ok(closed) => *constant = Const::Value(closed),
-                Err(error) if error.kind == MonoErrorKind::Instantiation => return Err(error),
-                Err(_) => {}
-            }
-        }
-        Ok(())
+        self.evaluated(ctx, template, cond.0, bindings)?
+            .and_then(|value| value.as_bool())
+            .ok_or_else(|| {
+                self.error(
+                    Some(template),
+                    format!(
+                        "comptime if condition `{}` the instance does not decide",
+                        source(ctx, cond.0)
+                    ),
+                )
+            })
     }
 
     /// Check the call of the closed LLVM intrinsic `intrinsic` in an
@@ -1990,27 +1686,27 @@ impl<'a> Specializer<'a> {
         &self,
         ctx: &Context,
         template: &str,
-        intrinsic: &Const,
+        intrinsic: &PayloadValue,
         result: TypeHandle,
         operands: &[TypeHandle],
     ) -> Result<(), MonoError> {
-        let Some(called) = intrinsic.llvm_intrinsic() else {
-            let name = match intrinsic {
-                Const::Value(CtValue::KgenString(name)) => name.clone(),
-                other => format!("{other:?}"),
-            };
+        let name = match intrinsic {
+            PayloadValue::KgenString(name) => name.clone(),
+            other => spelled_value(ctx, other),
+        };
+        let Some(called) = LlvmIntrinsic::parse(&name) else {
             return Err(MonoError {
                 kind: MonoErrorKind::Instantiation,
                 ..self.error(
                     Some(template),
                     format!(
                         "the LLVM intrinsic '{name}' is outside the subset: Mojito computes {}",
-                        mojito_types::llvm_intrinsic::LlvmIntrinsic::admitted_names()
+                        LlvmIntrinsic::admitted_names()
                     ),
                 )
             });
         };
-        let result = signature_type(ctx, self.translated_type(ctx, result));
+        let result = signature_type(ctx, self.struct_catalog.translated_type(ctx, result));
         let operands: Vec<_> = operands
             .iter()
             .map(|operand| signature_type(ctx, *operand))
@@ -2022,134 +1718,6 @@ impl<'a> Specializer<'a> {
             });
         }
         Ok(())
-    }
-
-    /// The type LLVM translation sees for a value of `ty`
-    /// ([`TypeDeclInfo::translated_type`](mojito_dialect::lit::type_decl_info::TypeDeclInfo::translated_type)),
-    /// asked of a struct instance's template at the instance's arguments, since
-    /// the instance is declared only once its body is discovered.
-    pub(super) fn translated_type(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
-        let template = declared_struct(ctx, ty).map_or(ty, |applied| {
-            application(ctx, nominal_template(&applied.symbol), applied.args.clone())
-        });
-        self.struct_catalog.info().translated_type(ctx, template)
-    }
-
-    pub(super) fn param_constant(
-        &self,
-        ctx: &Context,
-        value: &ParamExpr,
-        bindings: &Bindings,
-        ty: Option<&Ty>,
-    ) -> Result<Option<Const>, MonoError> {
-        if let ParamKind::PackQuery {
-            query: PackQuery::Contains(element),
-            ..
-        } = value.kind()
-            && type_operand(element).is_none()
-        {
-            return Ok(None);
-        }
-        // A callable binder bound to a function symbol is that symbol,
-        // whose arguments may keep a closed application unevaluated (a
-        // nested body's generator applied to the instance it is declared
-        // in), which no folded constant holds.
-        if let Some(reference) = value.as_decl_ref()
-            && let Some(function) = bindings.value(ctx, reference)
-            && let Some(function @ CtValue::FuncSymbol(_)) = function.as_constant()
-        {
-            return Ok(Const::of_parameter_value(function, ty));
-        }
-        let proposition = match value.kind() {
-            ParamKind::PackQuery { .. } => proposition_constraint(value),
-            _ => None,
-        };
-        // A generator applied at the instance (`P[Int]` over a predicate
-        // alias `conforms_to(T, Copyable)`) is its body there.
-        let applied = match value.kind() {
-            ParamKind::BindParams { .. } => mojito_types::param_expr::ParamContext::detached()
-                .replace(value, &ct_bindings(ctx, bindings))
-                .ok(),
-            _ => None,
-        };
-        // Each proposition the instance closes is answered, as upstream
-        // folds `#kgen.type_conforms_to_trait` and the lifecycle queries
-        // over a concrete type, and the operators above it fold with it
-        // (`not conforms_to(T, Copyable)`).
-        let answered = mojito_types::param_expr::ParamContext::detached()
-            .answer_propositions(
-                applied.as_ref().unwrap_or(value),
-                &mut |node| match node.kind() {
-                    ParamKind::Conforms {
-                        subject,
-                        trait_name,
-                    } => self.subject_conforms(ctx, subject, trait_name, bindings),
-                    _ => proposition_constraint(node)
-                        .and_then(|proposition| self.declared_holds(ctx, &proposition, bindings)),
-                },
-            )
-            .ok();
-        if let Some(answer) = answered.as_ref().and_then(ParamExpr::as_bool) {
-            return Ok(Some(Const::Bool(answer)));
-        }
-        // A value the instance leaves partly open is read with the
-        // propositions it closes answered.
-        let value = answered
-            .as_ref()
-            .filter(|answered| *answered != applied.as_ref().unwrap_or(value))
-            .unwrap_or(value);
-        match proposition {
-            Some(proposition) => Ok(self
-                .declared_holds(ctx, &proposition, bindings)
-                .map(Const::Bool)),
-            None => match eval_reached_ct(ctx, value, bindings) {
-                // A value pack spread whole into a bracket (`f[*vs]()`) is
-                // its bound list, which the callee's instance keys.
-                Ok(list @ CtValue::Tuple(_))
-                    if matches!(value.meta(), mojito_types::param_expr::MetaTy::ParamList(_)) =>
-                {
-                    Ok(Some(Const::Value(list)))
-                }
-                Ok(value) => Ok(Const::of_parameter_value(&value, ty)),
-                Err(error) if error.kind == MonoErrorKind::Instantiation => Err(error),
-                // An origin value read at run time is an `Origin`, whose
-                // parameters are all its state: the erased origin leaves
-                // the struct with no fields, as upstream materializes it.
-                Err(_) => Ok(ty
-                    .and_then(|ty| ty.kind().as_non_simd_struct())
-                    .filter(|(name, _)| {
-                        mojito_types::types::is_nominal_instance(name, LangItem::Origin.linked())
-                    })
-                    .map(|(name, _)| {
-                        Const::Value(CtValue::Struct {
-                            name: name.clone(),
-                            fields: Vec::new(),
-                        })
-                    })),
-            },
-        }
-    }
-
-    /// Whether the type `subject` closes to under the bindings conforms to
-    /// `trait_name`; `None` for a subject the instance leaves open. A type
-    /// shape is the type the instance substitutes, each application in it
-    /// answered (`H[_current_target()]`).
-    pub(super) fn subject_conforms(
-        &self,
-        ctx: &Context,
-        subject: &ParamExpr,
-        trait_name: &str,
-        bindings: &Bindings,
-    ) -> Option<bool> {
-        let subject = imported_param(ctx, subject).ok()?;
-        let ty = match evaluator::evaluate(ctx, subject, bindings) {
-            Ok(PayloadValue::Type(ty)) => ty,
-            _ => match &subject.get(ctx).node {
-                PayloadNode::TypeShape(ty) => close_type(ctx, *ty, bindings).ok()?,
-                _ => return None,
-            },
-        };
-        self.type_conforms(ctx, ty, trait_name, &Visiting::default())
     }
 
     /// A parameter defaulting to a recorded constructor over a generic struct
@@ -2271,53 +1839,53 @@ impl<'a> Specializer<'a> {
         )
     }
 
-    /// Name the instance the constant `k` of type `ty`, naming a body
-    /// nested in `owner`, names under `owner`'s instance; any other is
-    /// left.
-    pub(super) fn name_nested_constant(
+    /// The body the function constant of `target` at the bracket `arguments`,
+    /// of type `ty`, names in an instance of `owner`: a nested body's
+    /// generator applied to its enclosing binders alone, which stays a
+    /// generator over its own, and otherwise its instance there
+    /// ([`Self::function_value_instance`]), a static's read through
+    /// `receiver`.
+    pub(super) fn named_function_instance(
         &mut self,
         ctx: &Context,
         owner: &str,
-        ty: Option<&Ty>,
-        k: &mut Const,
-    ) -> Result<(), MonoError> {
-        match k {
-            Const::FunctionInstance {
-                function: target,
-                arguments,
-                receiver: None,
-            } if self.is_nested(target)
-                && ty.is_some_and(|ty| matches!(ty.kind(), TyKind::GenericFunc(_)))
-                && self.nested_application_scope(target).len() == arguments.len() =>
-            {
-                let mut generator = target.clone();
-                self.apply_nested_generator(ctx, owner, &mut generator, arguments)?;
-                *k = Const::Function(generator);
-                Ok(())
-            }
-            Const::Function(target) => self.name_nested_body(ctx, owner, target),
-            _ => Ok(()),
+        (target, arguments): (&str, &[PayloadTyArg]),
+        (ty, receiver): (Option<TypeHandle>, Option<TypeHandle>),
+    ) -> Result<SymbolRef, MonoError> {
+        let generic = ty.is_some_and(|ty| isa::<GeneratorType>(ctx, ty) && is_function(ctx, ty));
+        if generic
+            && receiver.is_none()
+            && self.is_nested(target)
+            && self.nested_application_scope(target).len() == arguments.len()
+        {
+            let mut generator = SymbolRef::new(target);
+            let mut arguments = arguments.to_vec();
+            self.apply_nested_generator(ctx, owner, &mut generator, &mut arguments)?;
+            return Ok(generator);
         }
+        self.function_value_instance(ctx, owner, target, arguments, receiver)
+            .map(SymbolRef::new)
     }
 
-    /// Name the instance the closure callee `callee`, naming a body nested
-    /// in `owner`, names under `owner`'s instance; any other is left. A
-    /// bracket binding a generic nested body's own parameters (`inner[1]`,
-    /// or only its origin binders as in `borrow[origin_of(x)]`) makes the
-    /// closure of that instance.
+    /// Name the instance the closure callee of `target` at the bracket
+    /// `arguments` names under `owner`'s instance when `target` is a body
+    /// nested in `owner`; any other is left. A bracket binding a generic
+    /// nested body's own parameters (`inner[1]`, or only its origin binders as
+    /// in `borrow[origin_of(x)]`) makes the closure of that instance, which
+    /// then holds none of them.
     pub(super) fn name_nested_callee(
         &mut self,
         ctx: &Context,
         owner: &str,
-        callee: &mut FuncSymbolRef,
+        target: &mut SymbolRef,
+        arguments: &mut Vec<PayloadTyArg>,
     ) -> Result<(), MonoError> {
-        if callee.is_bare() {
-            return self.name_nested_body(ctx, owner, &mut callee.symbol);
+        if arguments.is_empty() {
+            return self.name_nested_body(ctx, owner, target);
         }
-        if self.nested_in(owner, &callee.symbol).is_some() {
-            let instance =
-                self.nested_value_instance(ctx, owner, &callee.symbol, &callee.arguments)?;
-            *callee = FuncSymbolRef::bare(instance);
+        if self.nested_in(owner, target).is_some() {
+            *target = SymbolRef::new(self.nested_value_instance(ctx, owner, target, arguments)?);
+            arguments.clear();
         }
         Ok(())
     }
@@ -2325,7 +1893,7 @@ impl<'a> Specializer<'a> {
     /// Name the instance `target` names under `owner`'s instance when it is
     /// a body nested in `owner`: a generic one's generator applied to the
     /// enclosing binders, a concrete one's instance.
-    fn name_nested_body(
+    pub(super) fn name_nested_body(
         &mut self,
         ctx: &Context,
         owner: &str,
@@ -2366,7 +1934,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         target: &str,
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
     ) -> Result<String, MonoError> {
         let decls = self
             .declarations
@@ -2378,38 +1946,25 @@ impl<'a> Specializer<'a> {
                     format!("closure of `{target}` lacks declaration facts"),
                 )
             })?;
-        let arguments = arguments
-            .iter()
-            .map(|argument| substitute_arg(ctx, argument, &self.enclosing))
-            .collect::<Result<Vec<_>, _>>()?;
+        let arguments = self.enclosing_arguments(ctx, arguments)?;
         let (mut bindings, mut instance_arguments) =
             self.nested_bindings(ctx, target, &self.enclosing, false)?;
-        let arguments = imported_args(ctx, &arguments)?;
         self.bind_instantiated_arguments(ctx, owner, target, &decls, &arguments, &mut bindings)?;
         apply_defaults(ctx, &decls, &[], &mut bindings)?;
         instance_arguments.extend(ordered_arguments(ctx, &decls, &bindings, target)?);
         self.enqueue(ctx, target, bindings, instance_arguments)
     }
 
-    /// Name the instance the constant `k`, a generic function's value,
-    /// names at its bracket's arguments; any other is left.
-    pub(super) fn name_function_value(
-        &mut self,
+    /// `arguments` closed under the instance being specialized.
+    fn enclosing_arguments(
+        &self,
         ctx: &Context,
-        owner: &str,
-        k: &mut Const,
-    ) -> Result<(), MonoError> {
-        if let Const::FunctionInstance {
-            function,
-            arguments,
-            receiver,
-        } = k
-        {
-            let instance =
-                self.function_value_instance(ctx, owner, function, arguments, receiver.as_ref())?;
-            *k = Const::Function(SymbolRef::new(instance));
-        }
-        Ok(())
+        arguments: &[PayloadTyArg],
+    ) -> Result<Vec<PayloadTyArg>, MonoError> {
+        arguments
+            .iter()
+            .map(|argument| close_argument(ctx, argument, &self.enclosing))
+            .collect()
     }
 
     /// The instance a generic function's value names: `target`'s
@@ -2428,8 +1983,8 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         target: &str,
-        arguments: &[TyArg],
-        receiver: Option<&Ty>,
+        arguments: &[PayloadTyArg],
+        receiver: Option<TypeHandle>,
     ) -> Result<String, MonoError> {
         let (decls, declared, nested) = self
             .declarations
@@ -2447,10 +2002,7 @@ impl<'a> Specializer<'a> {
                     format!("function value `{target}` lacks declaration facts"),
                 )
             })?;
-        let arguments = arguments
-            .iter()
-            .map(|argument| substitute_arg(ctx, argument, &self.enclosing))
-            .collect::<Result<Vec<_>, _>>()?;
+        let arguments = self.enclosing_arguments(ctx, arguments)?;
         let (mut bindings, mut instance_arguments, own) = if nested {
             let scope = self.nested_application_scope(target);
             if arguments.len() < scope.len() {
@@ -2472,22 +2024,15 @@ impl<'a> Specializer<'a> {
             (self.base_bindings(), Vec::new(), &arguments[..])
         };
         if let Some(receiver) = receiver {
-            let receiver = substitute_ty(ctx, receiver, &self.enclosing)?;
-            self.bind_static_receiver(
-                ctx,
-                owner,
-                target,
-                imported(ctx, &receiver)?,
-                &mut bindings,
-            )?;
+            let receiver = close_type(ctx, receiver, &self.enclosing)?;
+            self.bind_static_receiver(ctx, owner, target, receiver, &mut bindings)?;
         }
         // The symbol binds the whole declared list, origin binders and
         // their `mut=` binders in place, as upstream's does; an origin
         // erases, and a `mut=` binder keys the instance as a call's does.
         let whole = own.len() == declared.len() && declared.len() != decls.len();
         let bound_decls = if whole { &declared } else { &decls };
-        let own = imported_args(ctx, own)?;
-        self.bind_instantiated_arguments(ctx, owner, target, bound_decls, &own, &mut bindings)?;
+        self.bind_instantiated_arguments(ctx, owner, target, bound_decls, own, &mut bindings)?;
         apply_defaults(ctx, &decls, &[], &mut bindings)?;
         instance_arguments.extend(ordered_arguments(ctx, &decls, &bindings, target)?);
         if whole && let Some(declaration) = self.declarations.get(target) {
@@ -2511,7 +2056,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         target: &mut SymbolRef,
-        arguments: &mut Vec<TyArg>,
+        arguments: &mut Vec<PayloadTyArg>,
     ) -> Result<(), MonoError> {
         let scope = self.nested_application_scope(target);
         if arguments.len() < scope.len() {
@@ -2524,10 +2069,8 @@ impl<'a> Specializer<'a> {
                 ),
             ));
         }
-        let enclosing = arguments
-            .drain(..scope.len())
-            .map(|argument| substitute_arg(ctx, &argument, &self.enclosing))
-            .collect::<Result<Vec<_>, _>>()?;
+        let own = arguments.split_off(scope.len());
+        let enclosing = self.enclosing_arguments(ctx, &std::mem::replace(arguments, own))?;
         let bound = self.bound_enclosing_arguments(ctx, owner, target, &scope, &enclosing)?;
         let (bindings, instance_arguments) = self.nested_bindings(ctx, target, &bound, false)?;
         *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &instance_arguments));
@@ -2543,10 +2086,10 @@ impl<'a> Specializer<'a> {
         owner: &str,
         target: &str,
         scope: &[ParamDecl],
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
     ) -> Result<Bindings, MonoError> {
         let mut bound = self.base_bindings();
-        for (decl, argument) in scope.iter().zip(&imported_args(ctx, arguments)?) {
+        for (decl, argument) in scope.iter().zip(arguments) {
             let binder = decl.binder();
             match (decl, argument) {
                 (ParamDecl::Type { .. }, PayloadTyArg::Ty(ty)) => {
@@ -2794,15 +2337,15 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         owner: &str,
-        value: &mut CtValue,
+        value: &mut PayloadValue,
     ) -> Result<(), MonoError> {
-        value.visit_func_symbols_mut(&mut |target| {
-            if target.is_bare() && !self.is_nested(&target.symbol) {
-                return self.name_reached_body(ctx, &mut target.symbol);
+        value.visit_func_symbols_mut(&mut |target, arguments| {
+            if !arguments.is_empty() || self.is_nested(target) {
+                *target = self.function_value_instance(ctx, owner, target, arguments, None)?;
+                arguments.clear();
+            } else if let Some(instance) = self.enqueue_function_value(ctx, target)? {
+                *target = instance;
             }
-            let instance =
-                self.function_value_instance(ctx, owner, &target.symbol, &target.arguments, None)?;
-            *target = FuncSymbolRef::bare(instance);
             Ok(())
         })
     }
@@ -3329,59 +2872,6 @@ impl<'a> Specializer<'a> {
         Ok(enqueued)
     }
 
-    /// Answer every application nested in the type a `conforms_to` query
-    /// of `value` asks about (`conforms_to(H[_current_target()], P)`), so
-    /// the instance decides it.
-    pub(super) fn answer_conformance_subjects(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        value: &ParamExpr,
-        bindings: &Bindings,
-    ) -> Result<(), MonoError> {
-        let mut subjects = Vec::new();
-        value.visit(&mut |node| {
-            if let ParamKind::Conforms { subject, .. } = node.kind() {
-                subjects.push(subject.clone());
-            }
-        });
-        if subjects.is_empty() {
-            return Ok(());
-        }
-        self.answer_type_argument_applications(ctx, template, &subjects, bindings)
-    }
-
-    /// Answer every application nested in a type argument (`bitcast[uint,
-    /// 1]` with `uint` an application) before the instance it is passed to
-    /// is keyed, innermost first, keeping the caller's pending entries.
-    fn answer_type_argument_applications(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        args: &[ParamExpr],
-        bindings: &Bindings,
-    ) -> Result<(), MonoError> {
-        let record = |args: &[ParamExpr]| {
-            for arg in args {
-                if let ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) =
-                    arg.kind()
-                {
-                    substitute_ty(ctx, ty, bindings).ok();
-                }
-            }
-        };
-        let outer = std::mem::take(&mut *self.applications.pending.borrow_mut());
-        record(args);
-        let answered = loop {
-            match self.answer_pending(ctx, template, bindings) {
-                Ok(true) => record(args),
-                done => break done,
-            }
-        };
-        self.applications.pending.borrow_mut().extend(outer);
-        answered.map(|_| ())
-    }
-
     #[allow(
         clippy::unused_self,
         reason = "TODO: make an associated function or use the receiver"
@@ -3392,42 +2882,6 @@ impl<'a> Specializer<'a> {
             function: function.map(str::to_string),
             construct: construct.into(),
         }
-    }
-}
-
-/// The constraint a proposition node of a parameter value states, which
-/// the oracle deciding a `where` clause answers: a pack query, or an
-/// `IsTrivially*` over a type. `None` for any other node, or an operand
-/// no constraint operand spells.
-pub(super) fn proposition_constraint(value: &ParamExpr) -> Option<GenericConstraint> {
-    match value.kind() {
-        ParamKind::PackQuery { pack, query } => {
-            let operand = pack_operand(pack);
-            Some(match query {
-                PackQuery::Conforms(trait_name) => GenericConstraint::conforms(
-                    ConstraintOperand::Values(Box::new(operand)),
-                    trait_name,
-                ),
-                PackQuery::Predicate { predicate, all } => GenericConstraint::PackPredicate {
-                    operand,
-                    predicate: predicate.clone(),
-                    all: *all,
-                },
-                PackQuery::Contains(element) => GenericConstraint::PackContains {
-                    operand,
-                    element: type_operand(element)?,
-                },
-                PackQuery::Length | PackQuery::IndexOf(_) => return None,
-            })
-        }
-        ParamKind::Trivial { lifecycle, subject } => Some(GenericConstraint::Trivial(
-            *lifecycle,
-            match subject.kind() {
-                ParamKind::DeclRef(binder) => ConstraintOperand::Param(binder.clone()),
-                _ => type_operand(subject)?,
-            },
-        )),
-        _ => None,
     }
 }
 
@@ -3444,38 +2898,6 @@ pub(super) fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::Infi
 fn arity_keyed_variadic(declaration: &FunctionDeclaration) -> bool {
     matches!(&declaration.variadic, Some(element)
         if !matches!(element.kind(), TyKind::RuntimePack(_) | TyKind::Tuple(_)))
-}
-
-/// Every expression operand of a constraint, in reading order.
-/// A pack query's pack as a constraint operand: its binder, the list a
-/// substitution bound it to, or an expression computing the list.
-fn pack_operand(pack: &ParamExpr) -> ConstraintOperand {
-    match pack.kind() {
-        ParamKind::DeclRef(binder) => ConstraintOperand::Param(binder.clone()),
-        ParamKind::Constant(value) => ConstraintOperand::Value(value.clone()),
-        _ => ConstraintOperand::Expr(pack.clone()),
-    }
-}
-
-/// A type-valued parameter expression as a constraint's type operand.
-fn type_operand(value: &ParamExpr) -> Option<ConstraintOperand> {
-    match value.kind() {
-        ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
-            Some(ConstraintOperand::Type(ty.clone()))
-        }
-        _ => None,
-    }
-}
-
-fn constraint_expressions(constraint: &GenericConstraint) -> Vec<ParamExpr> {
-    let expressions = std::cell::RefCell::new(Vec::new());
-    let Ok(_) = constraint.try_map::<std::convert::Infallible>(&|operand| {
-        if let ConstraintOperand::Expr(expr) = operand {
-            expressions.borrow_mut().push(expr.clone());
-        }
-        Ok(operand.clone())
-    });
-    expressions.into_inner()
 }
 
 /// The pass statistics of a finished elaboration: every instance minted under
@@ -3515,14 +2937,10 @@ pub(super) fn elaboration_counts(
 }
 
 /// Whether `arg` is a type naming an instance of the struct `owner`.
-fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
-    match arg.kind() {
-        ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => ty
-            .kind()
-            .as_non_simd_struct()
-            .is_some_and(|(name, _)| nominal_template(name) == owner),
-        _ => false,
-    }
+fn names_instance_of(ctx: &Context, arg: ParamKey, owner: &str) -> bool {
+    evaluator::named_type(ctx, arg)
+        .and_then(|ty| declared_struct(ctx, ty))
+        .is_some_and(|applied| nominal_template(&applied.symbol) == owner)
 }
 
 /// Whether a binary operator on a `ty` left operand calls its declared
@@ -3530,19 +2948,6 @@ fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
 /// (R2501), lowered as the builtin operator over a normalized index.
 pub(super) fn declared_operator_receiver(ctx: &Context, ty: TypeHandle) -> bool {
     isa::<StructType>(ctx, ty) && !holds_reference(ctx, ty)
-}
-
-/// The runtime pack of the type list `elements`, each substituted under
-/// `bindings`; `None` when one is no type or stays open.
-fn runtime_pack(ctx: &Context, elements: &[CtValue], bindings: &Bindings) -> Option<Ty> {
-    elements
-        .iter()
-        .map(|element| match element {
-            CtValue::Type(ty) => substitute_ty(ctx, ty, bindings).ok(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-        .map(|elements| TyKind::RuntimePack(elements).into())
 }
 
 /// Bind the enclosing binder `binder`, declared as the type binder `decl`,

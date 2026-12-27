@@ -24,62 +24,42 @@
 //! [`Specializer::name_constant`]: crate::native::mono::Specializer::name_constant
 //! [`Specializer::name_callee`]: crate::native::mono::Specializer::name_callee
 
-use mojito_dialect::kgen::call::FuncSymbolAttr;
-use mojito_dialect::kgen::constant::{Constant, ParamConstantOp, export_constant, import_constant};
+use mojito_dialect::kgen::constant::{Constant, ParamConstantOp};
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::pliron::builtin::op_interfaces::OneResultInterface;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
-use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::GlobalConstantOp;
-use mojito_dialect::types::{export_ty_args, export_type};
-use mojito_dialect::value::Const;
-use mojito_types::ct::FuncSymbolRef;
-use mojito_types::symbol_ref::SymbolRef;
 
 use super::{Construct, Instantiation};
 use crate::native::mono::{Bindings, Closed, MonoError, NamedValue, Specializer};
 
 impl Instantiation<'_, '_, '_, '_> {
     /// Set the closed `k` of `constant`, which names a function, as the
-    /// value naming its instance under `bindings`, its result retyped by
-    /// it. Whether it closed to a constant.
+    /// value naming its instance under `bindings`, of its result's type.
+    /// Whether it closed to a constant.
     pub(super) fn set_function_value(
         &mut self,
         constant: ParamConstantOp,
-        k: &Const,
+        k: &Constant,
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         let result = constant.get_result(self.ctx);
-        let ty = export_type(self.ctx, self.params, result.get_type(self.ctx)).ok();
+        let ty = result.get_type(self.ctx);
         let Some(k) = self.name_function_values(
             Some(result),
             "kgen.param_constant",
             |ctx, specializer, template| {
-                specializer.name_constant(ctx, template, k, ty.as_ref(), bindings)
+                specializer.name_constant(ctx, template, k, Some(ty), bindings)
             },
         )?
         else {
             return Ok(false);
         };
-        match import_constant(self.ctx, &k, result.get_type(self.ctx)) {
-            Ok(closed) => {
-                let retyped = closed.value.ty(self.ctx);
-                constant.set_constant(self.ctx, closed);
-                result.set_type(self.ctx, retyped);
-                Ok(true)
-            }
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(
-                    Construct::ParameterConstant,
-                    format!("`kgen.param_constant` naming `{k:?}`: {detail}"),
-                );
-                Ok(false)
-            }
-        }
+        constant.set_constant(self.ctx, k.retyped(self.ctx, ty));
+        Ok(true)
     }
 
     /// The closed value `k` of a `pop.global_constant`, its function
@@ -87,9 +67,9 @@ impl Instantiation<'_, '_, '_, '_> {
     /// refused.
     pub(super) fn name_global_value(
         &mut self,
-        k: &Const,
+        k: &Constant,
         bindings: &Bindings,
-    ) -> Result<Option<Const>, MonoError> {
+    ) -> Result<Option<Constant>, MonoError> {
         self.name_function_values(None, "pop.global_constant", |ctx, specializer, template| {
             specializer.name_constant(ctx, template, k, None, bindings)
         })
@@ -102,25 +82,13 @@ impl Instantiation<'_, '_, '_, '_> {
         global: GlobalConstantOp,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
-        let Some(k) = global
-            .constant(self.ctx)
-            .and_then(|constant| export_global(self, &constant))
-        else {
+        let Some(k) = global.constant(self.ctx) else {
             return Ok(());
         };
-        let Some(k) = self.name_global_value(&k, bindings)? else {
-            return Ok(());
-        };
-        let ty = global.get_result(self.ctx).get_type(self.ctx);
-        match GlobalConstantOp::import_value(self.ctx, &k, ty) {
-            Ok(value) => global.set_constant(self.ctx, value),
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(
-                    Construct::ParameterAttribute,
-                    format!("`pop.global_constant` naming `{k:?}`: {detail}"),
-                );
-            }
+        if let Some(k) = self.name_global_value(&k, bindings)? {
+            let ty = global.get_result(self.ctx).get_type(self.ctx);
+            let element = GlobalConstantOp::element(self.ctx, ty);
+            global.set_constant(self.ctx, k.retyped(self.ctx, element));
         }
         Ok(())
     }
@@ -141,36 +109,13 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         };
-        let arguments = match export_ty_args(self.ctx, self.params, &callee.arguments) {
-            Ok(arguments) => arguments,
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
-        let named = FuncSymbolRef {
-            symbol: SymbolRef::new(&callee.symbol),
-            arguments,
-        };
         let result = closure.get_result(self.ctx);
         if let Some(named) = self.name_function_values(
             Some(result),
             "mojito.closure_make",
-            |ctx, specializer, template| specializer.name_callee(ctx, template, &named, bindings),
+            |ctx, specializer, template| specializer.name_callee(ctx, template, &callee, bindings),
         )? {
-            closure.set_callee(
-                self.ctx,
-                FuncSymbolAttr {
-                    symbol: named.symbol.to_string(),
-                    arguments: if named.is_bare() {
-                        Vec::new()
-                    } else {
-                        callee.arguments
-                    },
-                    signature: callee.signature,
-                },
-            );
+            closure.set_callee(self.ctx, named);
         }
         Ok(())
     }
@@ -205,12 +150,4 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         }
     }
-}
-
-/// The value `constant` holds, exported under the instance's context.
-fn export_global(
-    instantiation: &Instantiation<'_, '_, '_, '_>,
-    constant: &Constant,
-) -> Option<Const> {
-    export_constant(instantiation.ctx, instantiation.params, constant).ok()
 }

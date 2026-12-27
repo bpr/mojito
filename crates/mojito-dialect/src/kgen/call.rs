@@ -56,8 +56,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::symbol_ref::SymbolRef;
-
 use super::aggregate::verify_struct_creations;
 use super::constant::ParamConstantOp;
 use super::decl::{import_declaration, passes_byref_result};
@@ -83,8 +81,7 @@ use crate::mojito::call::{
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
 use crate::mojito::slot::verify::verify_place_uses;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
-use crate::value::GetWitness;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 pub(crate) use verify::verify_call_method;
 
@@ -640,21 +637,6 @@ pub struct GetWitnessAttr {
     pub trait_symbol: String,
     pub witness_name: String,
     pub signature: TypeHandle,
-}
-
-impl GetWitnessAttr {
-    /// The witness the attribute stands for, its type exported under `params`.
-    ///
-    /// # Errors
-    ///
-    /// A type that does not export.
-    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<GetWitness> {
-        Ok(GetWitness {
-            ty: export_type(ctx, params, self.type_value)?,
-            trait_name: self.trait_symbol.clone(),
-            requirement: SymbolRef::new(self.witness_name.as_str()),
-        })
-    }
 }
 
 #[attr_interface_impl]

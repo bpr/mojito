@@ -34,7 +34,9 @@ use super::param::boolean::bool_constant;
 use super::param::conversion::constant_as;
 use super::param::struct_value::struct_value;
 use super::param::value::{PayloadValue, constant_of};
-use super::param::{ParamKey, PayloadNode, PayloadPackQuery, PayloadReflect, list, operator};
+use super::param::{
+    ParamAttr, ParamKey, PayloadNode, PayloadPackQuery, PayloadReflect, list, operator,
+};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
 use crate::lit::structs::StructDeclOp;
@@ -46,13 +48,27 @@ pub type Evaluation<'c> = Option<&'c dyn ParameterEvaluationContext>;
 
 /// What an evaluator asks of a parameter whose parts are replaced.
 ///
-/// `Ok(None)` leaves the parameter as it is, upstream's `failure()`, and an
-/// error is one upstream reports. Upstream's null answer asks for a retry once
-/// another instance is elaborated, which Mojito's elaborator has no use for.
+/// `Ok(None)` leaves the parameter as it is, upstream's `failure()`. An error
+/// stops the evaluation: one upstream reports, or upstream's null answer, for
+/// an application the elaborator has not run yet, which it evaluates again
+/// once it has.
 pub trait ParameterEvaluationContext {
     /// This context's own answer for `key`, before the node's.
     fn evaluate_context_specific(&self, _ctx: &Context, _key: ParamKey) -> Replaced<ParamKey> {
         Ok(None)
+    }
+
+    /// This context's own form of the whole struct type `ty`, asked before its
+    /// arguments are replaced. `None` has them replaced one by one.
+    fn evaluate_struct(&self, _ctx: &Context, _ty: TypeHandle) -> Option<TypeHandle> {
+        None
+    }
+
+    /// Whether this context runs an application. A construction whose fields
+    /// are constant is then that constant, and the application it is only
+    /// spelled with is not asked.
+    fn runs_applications(&self) -> bool {
+        false
     }
 
     /// The declaration of the struct `symbol`, upstream's `resolveStructOp`.
@@ -177,10 +193,17 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
         let payload = key.get(ctx);
         let constant =
             |value: Option<PayloadValue>| value.map(|value| constant_of(ctx, value)).transpose();
+        // The constant `value` where the node is read, of the node's type.
+        let typed = |value: &PayloadValue| constant_as(ctx, value, payload.ty);
         match &payload.node {
-            PayloadNode::Reflect { subject, query } => self
-                .reflection
-                .map_or(Ok(None), |answer| constant(answer(*subject, query)?)),
+            PayloadNode::Reflect { subject, query } => {
+                let Some(answer) = self.reflection else {
+                    return Ok(None);
+                };
+                Ok(answer(*subject, query)?.map(|value| {
+                    typed(&value).unwrap_or_else(|_| ParamAttr::constant(ctx, payload.ty, value).0)
+                }))
+            }
             PayloadNode::Conforms { .. }
             | PayloadNode::Trivial { .. }
             | PayloadNode::PackQuery {
@@ -206,8 +229,7 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
                 };
                 answer(*subject, name, args)?
                     .map(|answer| match answer.get(ctx).node.as_constant() {
-                        Some(value) => constant_as(ctx, value, payload.ty)
-                            .or_else(|_| constant_of(ctx, value.clone())),
+                        Some(value) => typed(value).or_else(|_| constant_of(ctx, value.clone())),
                         None => Ok(answer),
                     })
                     .transpose()

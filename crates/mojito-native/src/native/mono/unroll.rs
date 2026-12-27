@@ -9,7 +9,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::ComptimeSequence;
+use mojito_dialect::hlcf::ops::ComptimeForSequence;
+use mojito_dialect::kgen::param::value::spelled_value;
 
 impl Specializer<'_> {
     /// Name the instance `target` names under `iteration`, named by a
@@ -84,69 +85,71 @@ impl Specializer<'_> {
         ctx: &Context,
         template: &str,
         binder: &ParamRef,
-        source: &ComptimeSequence,
+        sequence: &ComptimeForSequence,
         bindings: &Bindings,
-    ) -> Result<Vec<CtValue>, MonoError> {
-        let mut iterator = self.evaluated(ctx, template, &source.initial, bindings)?;
+    ) -> Result<Vec<ParamKey>, MonoError> {
+        let mut iterator = self.header_value(ctx, template, &sequence.initial, bindings)?;
         let mut iterators = Vec::new();
         // One set of bindings serves every step, its binder rebound to the
         // step's iterator.
         let mut stepping = bindings.clone();
         loop {
-            stepping.bind_constant(ctx, binder.clone(), &iterator);
-            match self.evaluated(ctx, template, &source.has_next, &stepping)? {
-                CtValue::Bool(false) => {
+            stepping.values.insert(binder.clone(), iterator);
+            let has_next = self.header_value(ctx, template, &sequence.has_next, &stepping)?;
+            match has_next.get(ctx).node.as_constant() {
+                Some(PayloadValue::Bool(false)) => {
                     iterators.push(iterator);
                     return Ok(iterators);
                 }
-                CtValue::Bool(true) => {}
+                Some(PayloadValue::Bool(true)) => {}
                 other => {
+                    let gave = other.map_or_default(|other| spelled_value(ctx, other));
                     return Err(self.error(
                         Some(template),
-                        format!("comptime for over `{binder}`: paramfor_has_next gave `{other}`"),
+                        format!("comptime for over `{binder}`: paramfor_has_next gave `{gave}`"),
                     ));
                 }
             }
             self.spend_unroll_fuel(template)?;
-            let next = self.evaluated(ctx, template, &source.next_iter, &stepping)?;
+            let next = self.header_value(ctx, template, &sequence.get_next_iter, &stepping)?;
             iterators.push(std::mem::replace(&mut iterator, next));
         }
     }
 
     /// Run an iteration's element application (`paramfor_next_value` over
     /// the iteration's iterator) once, so that every type and parameter
-    /// expression of the iteration's clone reading the variable folds from
+    /// of the iteration's clone reading the variable folds from
     /// its answer without substituting the instance again.
     pub(super) fn answer_element(
         &mut self,
         ctx: &Context,
         template: &str,
-        element: &ParamExpr,
+        element: ParamKey,
         iteration: &Bindings,
     ) -> Result<(), MonoError> {
-        let outer = std::mem::take(&mut *self.applications.pending.borrow_mut());
-        // Folding the element records its application as pending.
-        let _ = eval_ct(ctx, element, iteration);
-        let answered = self.answer_pending(ctx, template, iteration);
-        self.applications.pending.borrow_mut().extend(outer);
-        answered.map(drop)
+        // An element the instance leaves open fails where the clone reads it.
+        self.argument_value(ctx, template, element, iteration)
+            .map(drop)
     }
 
-    /// The value of a loop header's expression under the bindings: the
-    /// application it is, demanded and run, or its fold.
-    fn evaluated(
+    /// The value of a loop header's `expression` under the bindings, its
+    /// applications run.
+    fn header_value(
         &mut self,
         ctx: &Context,
         template: &str,
-        expression: &ParamExpr,
+        expression: &ParamAttr,
         bindings: &Bindings,
-    ) -> Result<CtValue, MonoError> {
-        self.resolve_application(ctx, template, expression, bindings)?
-            .map_or_else(|| eval_ct(ctx, expression, bindings).ok(), Some)
+    ) -> Result<ParamKey, MonoError> {
+        self.evaluated(ctx, template, expression.0, bindings)?
+            .and_then(|value| elaborated_constant(ctx, value))
             .ok_or_else(|| {
                 self.error(
                     Some(template),
-                    format!("comptime for header `{expression}` is not decided by the instance"),
+                    format!(
+                        "comptime for header `{}` is not decided by the instance",
+                        source(ctx, expression.0)
+                    ),
                 )
             })
     }

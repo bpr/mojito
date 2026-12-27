@@ -15,15 +15,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::export::{defined_values, value_register};
 use mojito_dialect::hlcf::interfaces::parent_node;
 use mojito_dialect::hlcf::ops::{
-    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeIfOp, LoopOp,
-    PARAM_FOR_OUTER, new_op, set_label,
+    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
+    ComptimeIfOp, LoopOp, PARAM_FOR_OUTER, new_op, set_label,
 };
 use mojito_dialect::import::register_name;
-use mojito_dialect::kgen::param::export_param;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::pliron::basic_block::BasicBlock;
 use mojito_dialect::pliron::common_traits::Named;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -36,9 +35,8 @@ use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
-use mojito_dialect::value::Const;
 use mojito_dialect::{rename_error_slots, replace_with_region};
-use mojito_types::param_expr::ParamExpr;
+use mojito_types::param_expr::ParamRef;
 
 use super::{Construct, Flow, Instantiation, may_leave, nested_ops};
 use crate::native::mono::{Bindings, MonoError, Specializer};
@@ -48,7 +46,7 @@ impl Instantiation<'_, '_, '_, '_> {
     /// iterators, clone and walk its body once per iterator inside its
     /// `param_for_outer` loop ([`Self::unroll_iteration`]), then fold the
     /// loops left trivial ([`simplify_param_for_loop`]). A header that does
-    /// not export, or one only running an application closes whose fragment
+    /// not read, or one only running an application closes whose fragment
     /// reaches a refused instance, is refused, the op left; what follows it
     /// is undecided when an exit it holds may leave the block. Whether the
     /// walk goes on past it.
@@ -65,16 +63,16 @@ impl Instantiation<'_, '_, '_, '_> {
                 Flow::Continues
             }
         };
-        let Some((binder, source)) = self.comptime_for_header(op) else {
+        let Some((binder, sequence)) = self.comptime_for_header(op) else {
             self.refuse(
                 Construct::NotAGeneratorOp,
-                "an `hlcf.comptime_for` whose header does not export".to_string(),
+                "an `hlcf.comptime_for` without its header".to_string(),
             );
             return Ok(undecided(self));
         };
         let template = self.template.clone();
         let iterators = match self.answered(|ctx, specializer| {
-            specializer.comptime_for_iterators(ctx, &template, &binder, &source, bindings)
+            specializer.comptime_for_iterators(ctx, &template, &binder, &sequence, bindings)
         })? {
             Ok(iterators) => iterators,
             Err((construct, detail)) => {
@@ -88,12 +86,12 @@ impl Instantiation<'_, '_, '_, '_> {
         let mut operands: Vec<Value> = operation.deref(self.ctx).operands().collect();
         let mut iterations = Vec::with_capacity(iterators.len());
         for iterator in iterators {
-            let iteration = Specializer::iteration_bindings(self.ctx, bindings, &binder, &iterator);
+            let iteration = Specializer::iteration_bindings(bindings, &binder, iterator);
             let Some(looped) = self.unroll_iteration(
                 operation,
                 (outer_block, &result_types),
                 &operands,
-                (&source.next_value, &iteration),
+                (sequence.next_value.0, &iteration),
             )?
             else {
                 return Ok(Flow::Ends);
@@ -128,22 +126,10 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// The binder and the sequence of the `comptime for` `op`; `None` when
-    /// one does not export.
-    fn comptime_for_header(
-        &self,
-        op: ComptimeForOp,
-    ) -> Option<(mojito_types::param_expr::ParamRef, ComptimeSequence)> {
+    /// it holds none.
+    fn comptime_for_header(&self, op: ComptimeForOp) -> Option<(ParamRef, ComptimeForSequence)> {
         let sequence = op.sequence(self.ctx).ok()?;
-        let param = |attr| export_param(self.ctx, self.params, attr).ok();
-        Some((
-            sequence.param_decl.reference().ok()?,
-            ComptimeSequence {
-                initial: param(&sequence.initial)?,
-                has_next: param(&sequence.has_next)?,
-                next_iter: param(&sequence.get_next_iter)?,
-                next_value: param(&sequence.next_value)?,
-            },
-        ))
+        Some((sequence.param_decl.reference().ok()?, sequence))
     }
 
     /// One iteration of the `comptime for` `op`: an unlabeled `hlcf.loop`
@@ -162,7 +148,7 @@ impl Instantiation<'_, '_, '_, '_> {
         operation: Ptr<Operation>,
         (outer_block, result_types): (Ptr<BasicBlock>, &[TypeHandle]),
         operands: &[Value],
-        (element, iteration): (&ParamExpr, &Bindings),
+        (element, iteration): (ParamKey, &Bindings),
     ) -> Result<Option<Ptr<Operation>>, MonoError> {
         let ctx = &mut *self.ctx;
         let location = operation.deref(ctx).loc().clone();
@@ -225,21 +211,14 @@ impl Instantiation<'_, '_, '_, '_> {
     fn take_test_arm(
         &mut self,
         block: Ptr<BasicBlock>,
-        element: &ParamExpr,
+        element: ParamKey,
         iteration: &Bindings,
     ) -> Result<bool, MonoError> {
         let test = block
             .deref(self.ctx)
             .get_head()
             .and_then(|head| Operation::get_op::<ComptimeIfOp>(head, self.ctx));
-        let conds = test.and_then(|test| {
-            test.conds(self.ctx)?
-                .iter()
-                .map(|cond| {
-                    mojito_dialect::kgen::constant::export_const(self.ctx, self.params, cond).ok()
-                })
-                .collect::<Option<Vec<Const>>>()
-        });
+        let conds = test.and_then(|test| test.conds(self.ctx));
         let (Some(test), Some(conds)) = (test, conds) else {
             self.refuse(
                 Construct::NotAGeneratorOp,

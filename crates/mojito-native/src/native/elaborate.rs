@@ -214,25 +214,26 @@ use mojito_dialect::kgen::call::{
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
 use mojito_dialect::kgen::constant::{
-    ATTR_KEY_INLINE_COUNT, ParamConstantOp, SourceLocOp, export_const, export_constant,
-    import_constant,
+    ATTR_KEY_INLINE_COUNT, Constant, ParamConstantOp, SourceLocOp,
 };
 use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_gep_index};
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
+use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::param::domain::{laneless_dtype, spelled_type};
-use mojito_dialect::kgen::param::{ParamAttr, export_param};
+use mojito_dialect::kgen::param::generator::{applies, is_closed};
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::{DeferredType, NoneType, VariantType};
+use mojito_dialect::kgen::types::{DeferredType, NoneType, StringType, VariantType};
 use mojito_dialect::kgen::utils::{function, signature_types};
 use mojito_dialect::kgen::variant::VariantCreateOp;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::location::{SourcePoint, locate_unlocated};
 use mojito_dialect::lowering_detail::{Placement, PlacementFor};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
-use mojito_dialect::mojito::call::{CallAttr, CallMethodOp, export_param_args};
+use mojito_dialect::mojito::call::{CallAttr, CallMethodOp};
 use mojito_dialect::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
@@ -267,33 +268,31 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayReplaceOp};
 use mojito_dialect::pop::atomic::{
     ATTR_KEY_FAILURE_ORDERING, ATTR_KEY_ORDERING, ATTR_KEY_SUCCESS_ORDERING, ATTR_KEY_SYNCSCOPE,
-    Ordering, import_syncscope, set_ordering, set_syncscope,
+    Ordering, set_ordering, set_syncscope,
 };
 use mojito_dialect::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, CallLlvmIntrinsicOp};
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
-use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, export_mask, import_mask, known_lanes};
+use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, import_mask, known_lanes};
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::kgen_verifier::KgenVerifier;
 use mojito_dialect::transforms::lifecycle_calls::{
     Destroy, LoweredDestroy, copy_source, destroy_witness, fold_destroy_witness, forward,
     lower_copy, lower_destroy, lower_drop, lower_move, member_symbol, spill_copied_value,
 };
-use mojito_dialect::transforms::list_displays::construct_display;
+use mojito_dialect::transforms::list_displays::{ListDisplay, construct_display};
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{ExportContext, dyn_cast, export_type, import_type, isa};
-use mojito_dialect::value::Const;
+use mojito_dialect::types::{ExportContext, dyn_cast, import_type, isa};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
-use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
 use mojito_types::types::{LaneMask, laneless_simd_message};
 
 use crate::native::mono::{
-    Bindings, Blocker, CallFacts, CallReceiver, Closed, ConstantDisplay, DirectBinding,
-    DirectReceiver, ElaborationCounts, HeldTypes, InstanceKey, MonoError, MonoErrorKind,
-    Specializer, calls_operator_method, on_elaborator_stack,
+    Bindings, Blocker, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver,
+    ElaborationCounts, InstanceKey, MonoError, MonoErrorKind, Specializer, calls_operator_method,
+    on_elaborator_stack, rebind_mismatch,
 };
 
 mod by_parts;
@@ -560,10 +559,9 @@ pub fn elaborate_module(
 /// of a body the elaborator never reaches. A call is counted by what it
 /// holds alone: a compile-time argument in a register.
 pub fn generator_constructs(ctx: &Context, op: Ptr<Operation>) -> Vec<(Construct, String)> {
-    let params = ExportContext::from(ParamContext::new());
     let mut found = Vec::new();
     for inner in nested_ops(ctx, op) {
-        match classify(ctx, &params, inner) {
+        match classify(ctx, inner) {
             Site::Refused(construct, detail) => found.push((construct, detail)),
             Site::Call(call) => {
                 if call
@@ -1446,7 +1444,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// closed every type, as upstream's `processRebindOp`
     /// (`Elaborator.cpp:235`) does, after the loops are unrolled: the
     /// values the rewrite mints take the registers past the instance's. A mismatch fails the
-    /// run in the pin's words ([`Specializer::rebind_mismatch`]); a shape no
+    /// run in the pin's words ([`rebind_mismatch`]); a shape no
     /// program reaches is refused.
     fn discharge_rebinds(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         self.prime_registers(instance);
@@ -1464,12 +1462,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 Ok(())
             }
             Err(Undischarged::Mismatch(input, result)) => {
-                let spelled = |ty| spelled_type(self.ctx, ty);
-                Err(self.specializer.rebind_mismatch(
-                    &self.template,
-                    &spelled(input),
-                    &spelled(result),
-                ))
+                Err(rebind_mismatch(self.ctx, input, result))
             }
             Err(Undischarged::Refused(detail)) => {
                 self.refuse(Construct::Rebind, detail);
@@ -1488,10 +1481,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         for op in ordered_ops(ctx, instance) {
             let operation = op.deref(ctx);
             if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) {
-                let Some(Ok(LaneMask::Known(lanes))) = shuffle
-                    .mask(ctx)
-                    .map(|mask| export_mask(ctx, self.params, &mask))
-                else {
+                let Some(lanes) = shuffle.mask(ctx).and_then(|mask| known_lanes(ctx, &mask)) else {
                     continue;
                 };
                 let dest = operation.get_result(0).get_type(ctx);
@@ -1507,8 +1497,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             } else {
                 continue;
             };
-            let Some(Ok(index)) = index.map(|index| export_constant(ctx, self.params, &index))
-            else {
+            let Some(index) = index else {
                 continue;
             };
             let array = array.get_type(ctx);
@@ -1563,7 +1552,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         for result in results {
             self.close_value_type(result, bindings)?;
         }
-        match classify(self.ctx, self.params, op) {
+        match classify(self.ctx, op) {
             Site::Generic => self.process_generic(op, bindings)?,
             Site::Call(call) => self.bind_call(call, bindings)?,
             Site::CallIndirect(call) => self.process_call_indirect(call, bindings)?,
@@ -1638,12 +1627,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         bindings: &Bindings,
     ) -> Result<Flow, MonoError> {
         let operation = op.get_operation();
-        let conds = op.conds(self.ctx).and_then(|conds| {
-            conds
-                .iter()
-                .map(|cond| export_const(self.ctx, self.params, cond).ok())
-                .collect::<Option<Vec<_>>>()
-        });
+        let conds = op.conds(self.ctx);
         let undecided = |this: &Self| {
             if may_leave(this.ctx, operation) {
                 Flow::Ends
@@ -1654,7 +1638,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let Some(conds) = conds else {
             self.refuse(
                 Construct::NotAGeneratorOp,
-                "an `hlcf.comptime_if` whose conditions do not export".to_string(),
+                "an `hlcf.comptime_if` without its conditions".to_string(),
             );
             return Ok(undecided(self));
         };
@@ -1690,7 +1674,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         };
         let yields = Operation::is_op::<ComptimeYieldOp>(term, self.ctx);
         if !yields {
-            for assert in dead_tail_asserts(self.ctx, self.params, operation) {
+            for assert in dead_tail_asserts(self.ctx, operation) {
                 self.process_assert(assert, bindings)?;
             }
         }
@@ -1780,71 +1764,49 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let ctx = &*self.ctx;
         let result = constant.get_result(ctx);
         let result_type = result.get_type(ctx);
-        let value = match constant.constant(ctx).map(|value| {
-            (
-                value.value.ty(ctx),
-                export_constant(ctx, self.params, &value),
-            )
-        }) {
-            Some((_, Ok(Const::Param(value)))) => value,
-            Some((_, Ok(k))) if names_function(&k) => {
-                return self.set_function_value(constant, &k, bindings);
+        let Some(held) = constant.constant(ctx) else {
+            return Ok(true);
+        };
+        let Some(value) = held.as_expression(ctx) else {
+            if names_function(ctx, &held) {
+                return self.set_function_value(constant, &held, bindings);
             }
             // A closed value keeps the type its template spelled it at,
             // which the instance closes with the result's, as upstream's
             // `processParamConstantOp` retypes the attribute.
-            Some((ty, Ok(k))) if ty != result_type => {
-                return Ok(self.retype_constant(constant, &k, result_type));
+            if held.value.ty(ctx) != result_type {
+                constant.set_constant(ctx, held.retyped(ctx, result_type));
             }
-            _ => return Ok(true),
+            return Ok(true);
         };
-        let ty = export_type(ctx, self.params, result_type).ok();
         let template = self.template.clone();
-        let answer = self.answered_over(|specializer, held| {
-            specializer.close_constant(held, &template, (&value, result_type), bindings)
+        let answer = self.answered(|ctx, specializer| {
+            specializer.close_constant(ctx, &template, (value.0, result_type), bindings)
         })?;
-        let k = match answer {
-            Err((construct, detail)) => {
-                self.refuse(
-                    construct,
-                    format!("`kgen.param_constant` of `{value}`: {detail}"),
-                );
-                return Ok(false);
-            }
-            Ok(None) => {
-                self.refuse(
-                    Construct::ParameterConstant,
-                    format!("`kgen.param_constant` of `{value}` stays open"),
-                );
-                return Ok(false);
-            }
-            Ok(Some(k)) if names_function(&k) => {
+        let refusal = match answer {
+            Ok(Some(k)) if names_function(self.ctx, &k) => {
                 return self.set_function_value(constant, &k, bindings);
             }
-            Ok(Some(k)) => k,
+            Ok(Some(k)) => {
+                let ctx = &*self.ctx;
+                if let Some(display) = self.specializer.constant_display(ctx, &k, result_type)? {
+                    self.construct_display(constant, display, bindings)?;
+                    return Ok(false);
+                }
+                result.set_type(ctx, k.value.ty(ctx));
+                constant.set_constant(ctx, k);
+                return Ok(true);
+            }
+            Ok(None) => (Construct::ParameterConstant, "stays open".to_string()),
+            Err((construct, detail)) => (construct, detail),
         };
-        if let Some(ty) = &ty
-            && let Some(display) = self.specializer.constant_display(&k, ty)?
-        {
-            self.construct_display(constant, &display, bindings)?;
-            return Ok(false);
-        }
-        match import_constant(self.ctx, &k, result_type) {
-            Ok(closed) => {
-                let retyped = closed.value.ty(self.ctx);
-                constant.set_constant(self.ctx, closed);
-                result.set_type(self.ctx, retyped);
-                Ok(true)
-            }
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(
-                    Construct::ParameterConstant,
-                    format!("`kgen.param_constant` of `{value}` closes to `{k:?}`: {detail}"),
-                );
-                Ok(false)
-            }
-        }
+        let (construct, detail) = refusal;
+        let value = source(self.ctx, value.0).to_string();
+        self.refuse(
+            construct,
+            format!("`kgen.param_constant` of `{value}`: {detail}"),
+        );
+        Ok(false)
     }
 
     /// Build `display` in place of `constant`, over registers past the
@@ -1853,13 +1815,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     fn construct_display(
         &mut self,
         constant: ParamConstantOp,
-        display: &ConstantDisplay<'_>,
+        display: ListDisplay<'_>,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
         self.prime_registers(constant.get_operation());
         let symbols = Rc::clone(self.shared.generators.symbols());
         let made = self.rewriting(|ctx, rewriter| {
-            construct_display(ctx, rewriter, constant, &display.view(), &symbols)
+            construct_display(ctx, rewriter, constant, display, &symbols)
         });
         match made {
             Ok(ops) => {
@@ -1889,31 +1851,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let made = edit(self.ctx, &mut rewriter);
         self.next_register = rewriter.next_register();
         made
-    }
-
-    /// Set the closed `k` back on `constant` at the closed `result_type`,
-    /// or refuse a value the dialects do not hold at it. Whether it
-    /// closed.
-    fn retype_constant(
-        &mut self,
-        constant: ParamConstantOp,
-        k: &Const,
-        result_type: TypeHandle,
-    ) -> bool {
-        match import_constant(self.ctx, k, result_type) {
-            Ok(closed) => {
-                constant.set_constant(self.ctx, closed);
-                true
-            }
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(
-                    Construct::ParameterConstant,
-                    format!("`kgen.param_constant` of `{k:?}`: {detail}"),
-                );
-                false
-            }
-        }
     }
 
     /// Close the `pop.simd_shuffle` `shuffle`'s mask under `bindings` to
@@ -1978,18 +1915,11 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         assert: ParamAssertOp,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
-        let ctx = &*self.ctx;
-        let cond = assert
-            .cond(ctx)
-            .map(|cond| export_const(ctx, self.params, &cond));
-        let message = assert
-            .message(ctx)
-            .map(|message| export_constant(ctx, self.params, &message))
-            .transpose();
-        let (Some(Ok(cond)), Ok(message)) = (cond, message) else {
+        let message = assert.message(self.ctx);
+        let Some(cond) = assert.cond(self.ctx) else {
             self.refuse(
                 Construct::NotAGeneratorOp,
-                "a `kgen.param_assert` whose condition or message does not export".to_string(),
+                "a `kgen.param_assert` without its condition".to_string(),
             );
             return Ok(());
         };
@@ -2173,13 +2103,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 .map(|value| (value, Some(value) == out)),
             None => None,
         };
-        let facts = match self.call_facts(receiver, &callee, &gap) {
-            Ok(facts) => facts,
-            Err(detail) => {
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
+        let facts = self.call_facts(receiver, &callee, &gap);
         // A binding reads the call's facts as the instance closes them.
         let template = self.template.clone();
         let facts = match self.answered(|ctx, specializer| {
@@ -2274,21 +2198,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         receiver: Option<(Value, bool)>,
         callee: &FuncSymbolAttr,
         gap: &CallAttr,
-    ) -> Result<CallFacts, String> {
-        let ctx = &*self.ctx;
-        Ok(CallFacts {
+    ) -> CallFacts {
+        CallFacts {
             receiver: receiver.map(|(value, result_slot)| CallReceiver {
-                ty: value.get_type(ctx),
+                ty: value.get_type(self.ctx),
                 result_slot,
             }),
-            param_args: export_param_args(ctx, self.params, &gap.param_args, &[])
-                .map_err(|error| error.disp(ctx).to_string())?,
             instantiated: callee.arguments.clone(),
             spelled: match gap.receiver {
                 OptionalType::Some(ty) => Some(ty),
                 OptionalType::Absent => None,
             },
-        })
+        }
     }
 
     /// Close each attribute of `op` that still holds a parameter or a
@@ -2308,29 +2229,21 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     ) -> Result<(), MonoError> {
         let mut open = Vec::new();
         let mut types = Vec::new();
-        let mut unexported = Vec::new();
         for (key, attribute) in &op.deref(self.ctx).attributes.0 {
             if let Some(attribute) = attribute.downcast_ref::<ParamAttr>() {
-                match export_param(self.ctx, self.params, attribute) {
-                    Ok(expr) if expr.is_closed() && !applies(&expr) => {}
-                    Ok(expr) => open.push((key.clone(), attribute.0, expr)),
-                    Err(error) => {
-                        unexported.push(format!("`{key}`: {}", error.disp(self.ctx)));
-                    }
+                if !is_closed(self.ctx, attribute.0) || applies(self.ctx, attribute.0) {
+                    open.push((key.clone(), attribute.0));
                 }
             } else if let Some(attribute) = attribute.downcast_ref::<TypeAttr>() {
                 types.push((key.clone(), attribute.get_type(self.ctx)));
             }
-        }
-        for detail in unexported {
-            self.refuse(Construct::NotAGeneratorOp, detail);
         }
         let name = Operation::get_opid(op, self.ctx).to_string();
         let template = self.template.clone();
         let property = self.process_property(op, bindings)?;
         let field_indexed = Operation::is_op::<StructGepOp>(op, self.ctx);
         let variant_indexed = VARIANT_INDEXED.contains(&name.as_str());
-        for (key, parameter, expr) in open {
+        for (key, parameter) in open {
             if property.as_ref() == Some(&key) {
                 continue;
             }
@@ -2346,47 +2259,49 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     Ok(Some(index)) => {
                         set_gep_index(self.ctx, op, GepIndex::Known(index as u64));
                     }
-                    Ok(None) => self.refuse(
-                        Construct::ParameterAttribute,
-                        format!("`{name}`'s `{key}` holds `{expr}`"),
-                    ),
+                    Ok(None) => {
+                        let held = source(self.ctx, parameter).to_string();
+                        self.refuse(
+                            Construct::ParameterAttribute,
+                            format!("`{name}`'s `{key}` holds `{held}`"),
+                        );
+                    }
                     Err((construct, detail)) => {
                         self.refuse(construct, format!("`{name}`'s `{key}`: {detail}"));
                     }
                 }
                 continue;
             }
-            let expr = Const::Param(expr);
             let closed = self.answered(|ctx, specializer| {
-                specializer.close_attribute(ctx, &template, &expr, bindings)
+                specializer.close_attribute(ctx, &template, parameter, bindings)
             })?;
             let refusal = match closed {
                 Err((construct, detail)) => {
                     Some((construct, format!("`{name}`'s `{key}`: {detail}")))
                 }
-                Ok(Const::Param(open)) => Some((
+                Ok(None) => Some((
                     Construct::ParameterAttribute,
-                    format!("`{name}`'s `{key}` holds `{open}`"),
+                    format!("`{name}`'s `{key}` holds `{}`", source(self.ctx, parameter)),
                 )),
-                Ok(k) if names_function(&k) => match self.name_global_value(&k, bindings)? {
-                    Some(k) => set_closed_attribute(self.ctx, op, &key, &k)
-                        .err()
-                        .map(|detail| {
+                Ok(Some(value)) => {
+                    let spelled = spelled_value(self.ctx, &value);
+                    let k = Constant::of_value(self.ctx, parameter.get(self.ctx).ty, value);
+                    let k = if names_function(self.ctx, &k) {
+                        self.name_global_value(&k, bindings)?
+                    } else {
+                        Some(k)
+                    };
+                    k.filter(|k| !set_closed_attribute(self.ctx, op, &key, k))
+                        .map(|_| {
                             (
                                 Construct::ParameterAttribute,
-                                format!("`{name}`'s `{key}` names `{k:?}`: {detail}"),
+                                format!(
+                                    "`{name}`'s `{key}` closes to `{spelled}`: no rule sets it \
+                                     back on its op"
+                                ),
                             )
-                        }),
-                    None => None,
-                },
-                Ok(k) => set_closed_attribute(self.ctx, op, &key, &k)
-                    .err()
-                    .map(|detail| {
-                        (
-                            Construct::ParameterAttribute,
-                            format!("`{name}`'s `{key}` closes to `{k:?}`: {detail}"),
-                        )
-                    }),
+                        })
+                }
             };
             if let Some((construct, detail)) = refusal {
                 self.refuse(construct, detail);
@@ -2414,11 +2329,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         if call.spread(self.ctx).is_some() {
             return Ok(());
         }
-        let Some(intrinsic) = call
-            .intrinsic(self.ctx)
-            .and_then(|name| export_constant(self.ctx, self.params, &name).ok())
-            .filter(|name| !matches!(name, Const::Param(_)))
-        else {
+        let intrinsic = call.intrinsic(self.ctx);
+        let Some(intrinsic) = intrinsic.as_ref().and_then(|name| name.closed(self.ctx)) else {
             return Ok(());
         };
         let operation = call.get_operation().deref(self.ctx);
@@ -2433,7 +2345,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         self.specializer.check_llvm_intrinsic(
             self.ctx,
             &self.template,
-            &intrinsic,
+            intrinsic,
             result,
             &operands,
         )
@@ -2466,32 +2378,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             return Ok(Some(key));
         };
         let ty = constant.value.ty(ctx);
-        let Ok(Const::Param(expr)) = export_constant(ctx, self.params, &constant) else {
+        let Some(expression) = constant.as_expression(ctx) else {
             return Ok(Some(key));
         };
         let name = Operation::get_opid(op, ctx).to_string();
         let template = self.template.clone();
-        let expr = Const::Param(expr);
         let closed = self.answered(|ctx, specializer| {
-            specializer.close_attribute(ctx, &template, &expr, bindings)
+            specializer.close_attribute(ctx, &template, expression.0, bindings)
         })?;
-        let k = match closed {
-            Err((construct, detail)) => {
-                self.refuse(construct, format!("`{name}`'s `{key}`: {detail}"));
-                return Ok(Some(key));
-            }
-            Ok(Const::Param(open)) if !open.is_closed() => {
-                self.refuse(
-                    Construct::ParameterAttribute,
-                    format!("`{name}`'s `{key}` holds `{open}`"),
-                );
-                return Ok(Some(key));
-            }
-            Ok(k) => k,
-        };
-        match import_constant(self.ctx, &k, ty) {
-            Ok(constant) => {
+        let (construct, detail) = match closed {
+            Ok(Some(value)) => {
                 let ctx = &*self.ctx;
+                let constant = Constant::of_value(ctx, ty, value);
                 if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) {
                     get.set_index(ctx, constant);
                 } else if let Some(replace) = Operation::get_op::<ArrayReplaceOp>(op, ctx) {
@@ -2501,15 +2399,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 } else if let Some(extract) = Operation::get_op::<StructExtractOp>(op, ctx) {
                     extract.set_index(ctx, constant);
                 }
+                return Ok(Some(key));
             }
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(
+            Ok(None) => {
+                let held = source(self.ctx, expression.0);
+                (
                     Construct::ParameterAttribute,
-                    format!("`{name}`'s `{key}` closes to `{k:?}`: {detail}"),
-                );
+                    format!("`{name}`'s `{key}` holds `{held}`"),
+                )
             }
-        }
+            Err((construct, detail)) => (construct, format!("`{name}`'s `{key}`: {detail}")),
+        };
+        self.refuse(construct, detail);
         Ok(Some(key))
     }
 
@@ -2545,16 +2446,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         mut close: impl FnMut(&Context, &mut Specializer<'a>) -> Result<Closed<T>, MonoError>,
     ) -> Result<Result<T, (Construct, String)>, MonoError> {
         self.answered_building(|ctx, specializer| close(ctx, specializer))
-    }
-
-    /// [`Self::answered`], for a `close` that reads the types the instance's
-    /// ops hold.
-    fn answered_over<T>(
-        &mut self,
-        mut close: impl FnMut(&mut Specializer<'a>, HeldTypes<'_>) -> Result<Closed<T>, MonoError>,
-    ) -> Result<Result<T, (Construct, String)>, MonoError> {
-        let params = self.params;
-        self.answered_building(|ctx, specializer| close(specializer, (ctx, params)))
     }
 
     /// [`Self::answered`], for a `close` that builds ops, as the discovery of a
@@ -2828,33 +2719,23 @@ fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// spliced into it ([`ParamAssertOp::spliced`], or under its `inlined_cf_scope`
 /// loop), nor one standing for a `pop` operation's verifier
 /// ([`mojito_types::types::is_operand_verification_message`]).
-fn dead_tail_asserts(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-) -> Vec<ParamAssertOp> {
+fn dead_tail_asserts(ctx: &Context, op: Ptr<Operation>) -> Vec<ParamAssertOp> {
     let mut asserts = Vec::new();
-    push_tail_asserts(ctx, params, ops_after(ctx, op), &mut asserts);
+    push_tail_asserts(ctx, ops_after(ctx, op), &mut asserts);
     asserts
 }
 
 /// Push the assertions of [`dead_tail_asserts`] that `ops` and their
 /// regions hold onto `asserts`.
-fn push_tail_asserts(
-    ctx: &Context,
-    params: &ExportContext,
-    ops: Vec<Ptr<Operation>>,
-    asserts: &mut Vec<ParamAssertOp>,
-) {
+fn push_tail_asserts(ctx: &Context, ops: Vec<Ptr<Operation>>, asserts: &mut Vec<ParamAssertOp>) {
     for op in ops {
         if let Some(assert) = Operation::get_op::<ParamAssertOp>(op, ctx) {
-            let verifies = assert
-                .message(ctx)
-                .map(|message| export_constant(ctx, params, &message))
-                .is_some_and(|message| {
-                    matches!(message, Ok(Const::Str(message))
-                        if mojito_types::types::is_operand_verification_message(&message))
-                });
+            let message = assert.message(ctx);
+            let verifies = matches!(
+                message.as_ref().and_then(|message| message.closed(ctx)),
+                Some(PayloadValue::Str(message))
+                    if mojito_types::types::is_operand_verification_message(message)
+            );
             if !assert.spliced(ctx) && !verifies {
                 asserts.push(assert);
             }
@@ -2872,7 +2753,7 @@ fn push_tail_asserts(
             let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
             for block in blocks {
                 let inner = block.deref(ctx).iter(ctx).collect();
-                push_tail_asserts(ctx, params, inner, asserts);
+                push_tail_asserts(ctx, inner, asserts);
             }
         }
     }
@@ -2902,7 +2783,7 @@ fn push_region_ops(ctx: &Context, op: Ptr<Operation>, found: &mut Vec<Ptr<Operat
 }
 
 /// What the elaborator makes of `op`, by its name and what it holds.
-fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
+fn classify(ctx: &Context, op: Ptr<Operation>) -> Site {
     let name = Operation::get_opid(op, ctx).to_string();
     let refused = |construct: Construct| Site::Refused(construct, format!("`{name}`"));
     match name.as_str() {
@@ -2969,8 +2850,8 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Call),
         "mojito.field_get" => Operation::get_op::<FieldGetOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::FieldGet),
-        "kgen.param_constant" => classify_constant(ctx, params, op, &name),
-        "pop.global_constant" => classify_global_constant(ctx, params, op),
+        "kgen.param_constant" => classify_constant(ctx, op, &name),
+        "pop.global_constant" => classify_global_constant(ctx, op),
         "mojito.pointer_convert" => Site::PointerConvert,
         "pop.simd_shuffle" => Operation::get_op::<ShuffleOp>(op, ctx)
             .map_or_else(|| refused(Construct::NotAGeneratorOp), Site::Shuffle),
@@ -3045,51 +2926,39 @@ fn passes_parameter_registers(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// What the elaborator makes of the `kgen.param_constant` `op`, named
 /// `name`: its value is closed, a parameter expression's and a closed
 /// value's type alike, and a function it names is named at its instance.
-fn classify_constant(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-    name: &str,
-) -> Site {
+fn classify_constant(ctx: &Context, op: Ptr<Operation>, name: &str) -> Site {
     let Some(constant_op) = Operation::get_op::<ParamConstantOp>(op, ctx) else {
         return Site::Refused(Construct::NotAGeneratorOp, format!("`{name}`"));
     };
-    let constant = constant_op
-        .constant(ctx)
-        .map(|constant| export_constant(ctx, params, &constant));
-    match constant {
-        Some(Ok(_)) => Site::Constant(constant_op),
-        Some(Err(error)) => Site::Refused(Construct::NotAGeneratorOp, error.disp(ctx).to_string()),
-        None => Site::Refused(
+    if constant_op.constant(ctx).is_some() {
+        Site::Constant(constant_op)
+    } else {
+        Site::Refused(
             Construct::NotAGeneratorOp,
             format!("`{name}` without a value"),
-        ),
+        )
     }
 }
 
 /// What the elaborator makes of the `pop.global_constant` `op`: its value
 /// closes as any op's attributes do, and a closed one naming a function
 /// names each symbol's instance.
-fn classify_global_constant(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
+fn classify_global_constant(ctx: &Context, op: Ptr<Operation>) -> Site {
     let global = Operation::get_op::<GlobalConstantOp>(op, ctx);
     let names_function = global
         .and_then(|global| global.constant(ctx))
-        .and_then(|constant| export_constant(ctx, params, &constant).ok())
-        .is_some_and(|k| names_function(&k));
+        .is_some_and(|k| names_function(ctx, &k));
     match global {
         Some(global) if names_function => Site::GlobalConstant(global),
         _ => Site::Generic,
     }
 }
 
-/// Whether the value `k` names a function, a symbol respelled as the
+/// Whether the closed value `k` names a function, a symbol respelled as the
 /// instance it names.
-fn names_function(k: &Const) -> bool {
-    match k {
-        Const::Value(value) => !value.func_symbols().is_empty(),
-        Const::Function(_) | Const::FunctionInstance { .. } => true,
-        _ => false,
-    }
+fn names_function(ctx: &Context, k: &Constant) -> bool {
+    k.closed(ctx)
+        .is_some_and(|value| !value.func_symbols().is_empty())
 }
 
 /// The ops selecting a variant's alternative by an `index` closed as a
@@ -3106,15 +2975,8 @@ const VARIANT_INDEXED: [&str; 6] = [
 /// Set the closed `k` on `op` as its attribute under `key`, by the rule
 /// the op's importer spells it with: an atomic ordering, a synchronization
 /// scope, fast-math flags, an LLVM intrinsic's name or side-effect flag, or
-/// a global constant's value. Answers why when
-/// no rule sets it back.
-fn set_closed_attribute(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    key: &Identifier,
-    k: &Const,
-) -> Result<(), String> {
-    let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
+/// a global constant's value. Whether a rule set it back.
+fn set_closed_attribute(ctx: &Context, op: Ptr<Operation>, key: &Identifier, k: &Constant) -> bool {
     let ordering_form = if *key == ATTR_KEY_FAILURE_ORDERING {
         Some(&ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM)
     } else if *key == ATTR_KEY_ORDERING || *key == ATTR_KEY_SUCCESS_ORDERING {
@@ -3123,49 +2985,36 @@ fn set_closed_attribute(
         None
     };
     if let Some(form) = ordering_form {
-        let ordering = Ordering::import(ctx, k).map_err(shown)?;
         clear_attribute(ctx, op, form);
-        set_ordering(ctx, op, key, form, ordering);
+        set_ordering(ctx, op, key, form, Ordering::of(ctx, k));
     } else if *key == ATTR_KEY_SYNCSCOPE {
-        let scope = import_syncscope(ctx, k).map_err(shown)?;
         clear_attribute(ctx, op, &ATTR_KEY_MOJITO_SYNCSCOPE_FORM);
-        set_syncscope(ctx, op, scope);
+        set_syncscope(ctx, op, k.retyped(ctx, StringType::get(ctx).into()));
     } else if *key == ATTR_KEY_FASTMATH {
-        let flags = import_constant(ctx, k, DeferredType::get(ctx).into()).map_err(shown)?;
         clear_attribute(ctx, op, &ATTR_KEY_MOJITO_FASTMATH_FORM);
-        set_fastmath(ctx, op, flags);
+        set_fastmath(ctx, op, k.retyped(ctx, DeferredType::get(ctx).into()));
     } else if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx)
-        && (*key == ATTR_KEY_INTRIN || *key == ATTR_KEY_HAS_SIDE_EFFECTS)
+        && *key == ATTR_KEY_INTRIN
     {
-        if *key == ATTR_KEY_INTRIN {
-            call.set_intrinsic(ctx, k).map_err(shown)?;
-        } else {
-            call.set_side_effect(ctx, k).map_err(shown)?;
-        }
+        call.set_intrinsic(ctx, k);
+    } else if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx)
+        && *key == ATTR_KEY_HAS_SIDE_EFFECTS
+    {
+        call.set_side_effect(ctx, k);
     } else if let Some(global) = Operation::get_op::<GlobalConstantOp>(op, ctx)
         && *key == ATTR_KEY_VALUE
     {
         let ty = global.get_result(ctx).get_type(ctx);
-        global.set_constant(
-            ctx,
-            GlobalConstantOp::import_value(ctx, k, ty).map_err(shown)?,
-        );
+        global.set_constant(ctx, k.retyped(ctx, GlobalConstantOp::element(ctx, ty)));
     } else {
-        return Err("no rule sets it back on its op".to_string());
+        return false;
     }
-    Ok(())
+    true
 }
 
 /// Remove the attribute `op` holds under `key`, if any.
 fn clear_attribute(ctx: &Context, op: Ptr<Operation>, key: &Identifier) {
     op.deref_mut(ctx).attributes.0.remove(key);
-}
-
-/// Whether `expr` applies a function anywhere below.
-fn applies(expr: &ParamExpr) -> bool {
-    let mut applies = false;
-    expr.visit(&mut |node| applies |= matches!(node.kind(), ParamKind::Apply { .. }));
-    applies
 }
 
 /// Whether the copy or move `site`'s operand has its result's type, as only

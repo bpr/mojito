@@ -4434,7 +4434,10 @@ impl ParamDecl {
     /// for every parameter `decls` declares: what a reader keyed by the
     /// view (a nested body's generator scope, a function value's symbol)
     /// binds. `arguments` as they stand when they bind no whole list.
-    pub fn argument_view_arguments(decls: &[Self], arguments: &[TyArg]) -> Vec<TyArg> {
+    pub fn argument_view_arguments<A: ApplicationArgument>(
+        decls: &[Self],
+        arguments: &[A],
+    ) -> Vec<A> {
         if arguments.len() != decls.len() {
             return arguments.to_vec();
         }

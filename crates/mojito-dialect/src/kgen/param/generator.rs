@@ -24,6 +24,7 @@ use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::utils::is_elaborated_parametric;
 use crate::lit::types::TraitType;
 use crate::type_facts::{erase_origins, literal_materializes_to};
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
@@ -264,6 +265,50 @@ pub fn retaining(signature: &GeneratorType, kept: &[usize]) -> GeneratorType {
     }
 }
 
+/// Whether `key` is closed and applies a function below it: the unevaluated
+/// application an instance is keyed by, as upstream's attribute holds
+/// `#kgen.apply`.
+pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
+    applies(ctx, key) && is_closed(ctx, key)
+}
+
+/// Whether `key` resolves nothing more at an instance: no parameter, index,
+/// or hole occurs in it, nor in a type it holds.
+pub fn names_no_parameter(ctx: &Context, key: ParamKey) -> bool {
+    match &key.get(ctx).node {
+        PayloadNode::DeclRef(_)
+        | PayloadNode::IndexRef { .. }
+        | PayloadNode::Hole { .. }
+        | PayloadNode::Unsolved => false,
+        PayloadNode::TypeShape(ty) => !is_elaborated_parametric(ctx, *ty),
+        node => node
+            .operands()
+            .iter()
+            .all(|part| names_no_parameter(ctx, *part)),
+    }
+}
+
+/// Whether no parameter, index, or hole occurs in `key`.
+pub fn is_closed(ctx: &Context, key: ParamKey) -> bool {
+    let node = &key.get(ctx).node;
+    !matches!(
+        node,
+        PayloadNode::DeclRef(_)
+            | PayloadNode::IndexRef { .. }
+            | PayloadNode::Hole { .. }
+            | PayloadNode::Unsolved
+            | PayloadNode::TypeShape(_)
+            | PayloadNode::PackQuery { .. }
+    ) && node.operands().iter().all(|part| is_closed(ctx, *part))
+}
+
+/// Whether `key`, or an operand below it, applies a function.
+pub fn applies(ctx: &Context, key: ParamKey) -> bool {
+    let node = &key.get(ctx).node;
+    matches!(node, PayloadNode::Apply { .. })
+        || node.operands().iter().any(|part| applies(ctx, *part))
+}
+
 /// Whether two generators declare the same parameters: position by position,
 /// one kind, one type or set of bounds, and the same infer-only and variadic
 /// markers. Names are the declarations' own and take no part.
@@ -346,34 +391,6 @@ fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
         _ if is_type(ctx, payload.ty) => PayloadTyArg::Ty(resolve(ctx, value)),
         _ => PayloadTyArg::Val(value),
     }
-}
-
-/// Whether `key` is closed and applies a function below it: the unevaluated
-/// application an instance is keyed by, as upstream's attribute holds
-/// `#kgen.apply`.
-pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
-    applies(ctx, key) && is_closed(ctx, key)
-}
-
-/// Whether no parameter, index, or hole occurs in `key`.
-pub(crate) fn is_closed(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    !matches!(
-        node,
-        PayloadNode::DeclRef(_)
-            | PayloadNode::IndexRef { .. }
-            | PayloadNode::Hole { .. }
-            | PayloadNode::Unsolved
-            | PayloadNode::TypeShape(_)
-            | PayloadNode::PackQuery { .. }
-    ) && node.operands().iter().all(|part| is_closed(ctx, *part))
-}
-
-/// Whether `key`, or an operand below it, applies a function.
-fn applies(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    matches!(node, PayloadNode::Apply { .. })
-        || node.operands().iter().any(|part| applies(ctx, *part))
 }
 
 const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {

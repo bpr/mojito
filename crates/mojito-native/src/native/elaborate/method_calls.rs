@@ -25,9 +25,7 @@ use mojito_dialect::kgen::func::export_generator;
 use mojito_dialect::kgen::param::domain::is_numeric_literal;
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::kgen::types::GeneratorType;
-use mojito_dialect::mojito::call::{
-    CallMethodOp, PayloadParamArg, PayloadResultAdapter, export_param_args, name_of,
-};
+use mojito_dialect::mojito::call::{CallMethodOp, PayloadParamArg, PayloadResultAdapter, name_of};
 use mojito_dialect::mojito::scalar::OperatorCallOp;
 use mojito_dialect::pliron::context::{Context, Ptr};
 use mojito_dialect::pliron::op::Op;
@@ -146,13 +144,7 @@ impl Instantiation<'_, '_, '_, '_> {
             self.refuse(Construct::CallParamRegister, detail(&read));
             return Ok(true);
         }
-        let facts = match self.method_call_facts(&read) {
-            Ok(facts) => facts,
-            Err(error) => {
-                self.refuse(Construct::NotAGeneratorOp, error);
-                return Ok(true);
-            }
-        };
+        let facts = self.method_call_facts(&read);
         self.bind_method_call(op, read, &facts, bindings)?;
         Ok(true)
     }
@@ -354,18 +346,15 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// What the shared binding reads of the method call `call`.
-    fn method_call_facts(&self, call: &MethodCall) -> Result<CallFacts, String> {
-        let ctx = &*self.ctx;
-        Ok(CallFacts {
+    fn method_call_facts(&self, call: &MethodCall) -> CallFacts {
+        CallFacts {
             receiver: Some(CallReceiver {
-                ty: call.receiver.get_type(ctx),
+                ty: call.receiver.get_type(self.ctx),
                 result_slot: false,
             }),
-            param_args: export_param_args(ctx, self.params, &call.param_args, &[])
-                .map_err(|error| error.disp(ctx).to_string())?,
             instantiated: call.instantiated.clone(),
             spelled: None,
-        })
+        }
     }
 
     /// The compile-time parameters the method call `call` declares.
@@ -489,11 +478,9 @@ impl Instantiation<'_, '_, '_, '_> {
             self.refuse(Construct::CallParamRegister, detail);
             return Ok(());
         }
-        let (param_decls, facts) = match self
-            .method_param_decls(&call)
-            .and_then(|param_decls| Ok((param_decls, self.method_call_facts(&call)?)))
-        {
-            Ok(read) => read,
+        let facts = self.method_call_facts(&call);
+        let param_decls = match self.method_param_decls(&call) {
+            Ok(param_decls) => param_decls,
             Err(error) => {
                 self.refuse(Construct::NotAGeneratorOp, error);
                 return Ok(());
@@ -534,14 +521,6 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        let mut param_args = facts.param_args;
-        if let Some(declaration) = self.specializer.declaration(&symbol) {
-            mojito_dialect::value::witness_arguments(
-                &param_decls,
-                &declaration.param_decls,
-                &mut param_args,
-            );
-        }
         let out = {
             let ctx = &*self.ctx;
             let operation = op.deref(ctx);
@@ -559,7 +538,6 @@ impl Instantiation<'_, '_, '_, '_> {
                 ty: value.get_type(self.ctx),
                 result_slot,
             }),
-            param_args,
             instantiated: leading.into_iter().chain(facts.instantiated).collect(),
             spelled: None,
         };

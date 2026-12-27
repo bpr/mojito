@@ -99,6 +99,15 @@ impl Constant {
         }
     }
 
+    /// The closed constant `value` of the type `ty`, which reads as that value.
+    pub fn of_value(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> Self {
+        let form = closed_form(&value).then_some(ConstFormAttr(PayloadConstForm::Value));
+        Self {
+            value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
+            form,
+        }
+    }
+
     /// The value the constant is; `None` for an expression, a closed one
     /// whose form gap still says expression among them, and for
     /// `#interp.uninitmem`.
@@ -143,6 +152,32 @@ impl Constant {
         }
     }
 
+    /// The type a parametric function's instance is read through, a static's
+    /// struct.
+    pub const fn receiver(&self) -> Option<TypeHandle> {
+        match &self.form {
+            Some(ConstFormAttr(PayloadConstForm::FunctionInstance(OptionalType::Some(ty)))) => {
+                Some(*ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// The expression the constant reads as, a closed one included, at the
+    /// type it has as one; `None` for a value and for `#interp.uninitmem`.
+    pub fn as_expression(&self, ctx: &Context) -> Option<ParamAttr> {
+        let ConstantAttr::Param(attr) = &self.value else {
+            return None;
+        };
+        if self.closed(ctx).is_some() {
+            return None;
+        }
+        Some(match &self.form {
+            Some(ConstFormAttr(PayloadConstForm::NameList(meta))) => attr.retyped(ctx, *meta),
+            _ => attr.clone(),
+        })
+    }
+
     /// The constant once its expression closed, as an intrinsic call's name
     /// and side-effect flag, an atomic ordering or scope, and a fast-math
     /// flag read it: its value. `None` where it is an open expression or
@@ -160,7 +195,12 @@ impl Constant {
     /// `ty`; `None` where it is an open expression, reads as its value
     /// already, or has a value `ty` reads none of.
     pub fn read_at(&self, ctx: &Context, ty: TypeHandle) -> Option<Self> {
-        let value = self.closed_node(ctx)?;
+        Self::reading(ctx, self.closed_node(ctx)?, ty)
+    }
+
+    /// The constant a `kgen.param_constant` of type `ty` holds for the
+    /// parameter value `value`; `None` for one `ty` reads none of.
+    pub fn reading(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Option<Self> {
         let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
         let reads = match value {
             PayloadValue::Int(_)
@@ -812,7 +852,7 @@ pub fn resolve_source_loc(
 
 /// The attribute standing for the compile-time condition `value`. A
 /// `Const::Param` that is itself a `!kgen.scalar<bool>` constant is
-/// refused, as export would read it back as a `Const::Bool`.
+/// refused: it is spelled `Const::Bool`.
 pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
     match value {
         Const::Bool(value) => Ok(bool_condition(ctx, *value)),
@@ -826,14 +866,6 @@ pub fn import_const(ctx: &Context, value: &Const) -> Result<ParamAttr> {
             Ok(attr)
         }
         other => input_err_noloc!("the constant `{other:?}` is no compile-time condition"),
-    }
-}
-
-/// The constant `attr` stands for, the inverse of [`import_const`].
-pub fn export_const(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<Const> {
-    match constant_bool(ctx, attr) {
-        Some(value) => Ok(Const::Bool(value)),
-        None => export_param(ctx, params, attr).map(Const::Param),
     }
 }
 

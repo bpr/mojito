@@ -90,10 +90,9 @@ impl Specializer<'_> {
     /// binds the struct's witness, or, for a `def(...)` bound's `__call__`
     /// whose signature the struct's table never spells, its callable
     /// witness; any other call binds the method its name and argument
-    /// count select on the receiver's struct. A witness binds the
-    /// requirement's compile-time arguments, `param_args`, by position in
-    /// its own list. `None` for a receiver of no nominal type, and for a
-    /// method with no body, which stays a method call.
+    /// count select on the receiver's struct. `None` for a receiver of no
+    /// nominal type, and for a method with no body, which stays a method
+    /// call.
     ///
     /// # Errors
     ///
@@ -105,7 +104,6 @@ impl Specializer<'_> {
         owner: &str,
         receiver: &CallReceiver,
         site: MethodCallSite<'_>,
-        param_args: &mut [mojito_dialect::value::CallParamArg],
         instantiated: &[PayloadTyArg],
     ) -> Result<Option<ResolvedMethod>, MonoError> {
         // A borrowed receiver dispatches on its referent.
@@ -141,24 +139,15 @@ impl Specializer<'_> {
         if !self.functions.contains_key(target.as_str()) {
             return Ok(None);
         }
-        let declaration = self.declarations.get(target.as_str());
-        if dispatch.is_some()
-            && let Some(declaration) = declaration
-        {
-            mojito_dialect::value::witness_arguments(
-                site.param_decls,
-                &declaration.param_decls,
-                param_args,
-            );
-        }
-        let returns_reference =
-            declaration.is_some_and(|declaration| declaration.returns_reference);
+        let returns_reference = self
+            .declarations
+            .get(target.as_str())
+            .is_some_and(|declaration| declaration.returns_reference);
         let (target, bindings, arguments) = self.infer_call(
             ctx,
             owner,
             &target,
             Some(receiver),
-            param_args,
             instantiated,
             None,
             None,

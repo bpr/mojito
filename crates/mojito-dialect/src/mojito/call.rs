@@ -41,12 +41,12 @@ use crate::kgen::call::{
     RaiseEdgeInterface, registers_held, verify_attribute_arguments, verify_call_method,
 };
 use crate::kgen::func::PayloadConvention;
-use crate::kgen::param::{ParamKey, export_key, import_key};
+use crate::kgen::param::{ParamKey, import_key};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::GeneratorType;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::types::RefType;
-use crate::types::{ExportContext, PayloadTyArg, isa};
+use crate::types::{PayloadTyArg, isa};
 use crate::value::{CallParamArg, RefinedBound, Reg, ResultAdapter};
 
 pliron::dict_key!(
@@ -484,39 +484,6 @@ pub fn import_param_args(
         })
         .collect::<Result<_>>()?;
     Ok((payloads, registers))
-}
-
-/// The arguments `payloads` stand for, their registers taken in order from
-/// `registers`, which holds exactly one per payload whose `value` is set.
-pub fn export_param_args(
-    ctx: &Context,
-    params: &ExportContext,
-    payloads: &[PayloadParamArg],
-    registers: &[Reg],
-) -> Result<Vec<CallParamArg>> {
-    if registers_held(payloads) != registers.len() {
-        return pliron::input_err_noloc!(
-            "a call holds one compile-time register per argument whose `value` is set"
-        );
-    }
-    let mut registers = registers.iter().copied();
-    payloads
-        .iter()
-        .map(|payload| {
-            Ok(CallParamArg {
-                name: name_of(&payload.name),
-                value: if payload.value {
-                    registers.next()
-                } else {
-                    None
-                },
-                expr: match payload.expr {
-                    OptionalParam::Some(key) => Some(export_key(ctx, params, key)?),
-                    OptionalParam::Absent => None,
-                },
-            })
-        })
-        .collect()
 }
 
 /// The payload of an optional symbol.

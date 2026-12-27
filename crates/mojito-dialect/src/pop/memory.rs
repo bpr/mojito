@@ -571,9 +571,12 @@ impl GlobalConstantOp {
     /// The value attribute standing for `value` on a `pop.global_constant`
     /// yielding `result`: typed as the element its result addresses.
     pub fn import_value(ctx: &Context, value: &Const, result: TypeHandle) -> Result<Constant> {
-        let element =
-            dyn_cast::<PointerType>(ctx, result).map_or(result, |pointer| pointer.element);
-        import_constant(ctx, value, element)
+        import_constant(ctx, value, Self::element(ctx, result))
+    }
+
+    /// The type of the value a `pop.global_constant` yielding `result` copies.
+    pub fn element(ctx: &Context, result: TypeHandle) -> TypeHandle {
+        dyn_cast::<PointerType>(ctx, result).map_or(result, |pointer| pointer.element)
     }
 
     /// Replace the value and its form gap with `constant`, as upstream's

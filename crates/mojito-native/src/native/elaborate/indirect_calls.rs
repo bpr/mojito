@@ -40,9 +40,7 @@ use mojito_dialect::kgen::func::{export_generator, import_generator};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{GeneratorType, NoneType, PointerType};
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
-use mojito_dialect::mojito::call::{
-    CallAttr, CallIndirectAttr, export_param_args, name_of, optional_name,
-};
+use mojito_dialect::mojito::call::{CallAttr, CallIndirectAttr, name_of, optional_name};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::pliron::context::{Context, Ptr};
 use mojito_dialect::pliron::op::Op;
@@ -95,18 +93,9 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        let contract = match self.contract(gap.param_decls) {
-            Ok(contract) => contract,
-            Err(detail) => {
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
         match self.callable_of(callee, &mut Vec::new()) {
-            Some(callable) => {
-                self.devirtualize(call, (&callable, &contract), gap, &operands, bindings)
-            }
-            None => self.keep_indirect(call, callee, &contract, gap, bindings),
+            Some(callable) => self.devirtualize(call, &callable, &gap, &operands, bindings),
+            None => self.keep_indirect(call, callee, gap, bindings),
         }
     }
 
@@ -144,9 +133,9 @@ impl Instantiation<'_, '_, '_, '_> {
         export_generator(ctx, self.params, &generator).map_err(|error| error.disp(ctx).to_string())
     }
 
-    /// Make `call`, through a value naming the body `callable` whose
-    /// function type declares `contract`, the `kgen.call` of the instance
-    /// it binds to from the facts `gap` holds closed under `bindings`
+    /// Make `call`, through a value naming the body `callable`, the
+    /// `kgen.call` of the instance it binds to from the facts `gap` holds
+    /// closed under `bindings`
     /// ([`Specializer::bind_indirect_call`]); a `deinit` receiver it takes
     /// in a register is spilled once the postludes are minted.
     ///
@@ -154,19 +143,13 @@ impl Instantiation<'_, '_, '_, '_> {
     fn devirtualize(
         &mut self,
         call: CallIndirectOp,
-        (callable, contract): (&str, &[ParamDecl]),
-        gap: CallIndirectAttr,
+        callable: &str,
+        gap: &CallIndirectAttr,
         operands: &CallOperands,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
         let detail = format!("`kgen.call_indirect` of `{callable}`");
-        let (facts, first, out) = match self.indirect_facts(call, &gap, operands) {
-            Ok(read) => read,
-            Err(error) => {
-                self.refuse(Construct::NotAGeneratorOp, error);
-                return Ok(());
-            }
-        };
+        let (facts, first, out) = self.indirect_facts(call, gap, operands);
         let template = self.template.clone();
         let facts = match self.answered(|ctx, specializer| {
             specializer.close_indirect_facts(ctx, &template, &facts, bindings)
@@ -190,7 +173,7 @@ impl Instantiation<'_, '_, '_, '_> {
             })
         };
         let bound = self.answered(|ctx, specializer| {
-            specializer.bind_indirect_call(ctx, &template, callable, contract, &facts, &receiver)
+            specializer.bind_indirect_call(ctx, &template, callable, &facts, &receiver)
         })?;
         let (instance, reduced) = match bound {
             Err((construct, refused)) => {
@@ -219,7 +202,7 @@ impl Instantiation<'_, '_, '_, '_> {
             callee,
             CallAttr {
                 receiver: OptionalType::Absent,
-                spread: gap.spread,
+                spread: gap.spread.clone(),
                 param_args: Vec::new(),
             },
         );
@@ -238,26 +221,23 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// What the shared binding reads of the indirect `call` carrying `gap`
-    /// over `operands`: its compile-time arguments and its contract's
-    /// solved values, and the types of its first argument and its value,
-    /// one of which a callee's receiver is.
+    /// over `operands`: its contract's solved values, and the types of its
+    /// first argument and its value, one of which a callee's receiver is.
     fn indirect_facts(
         &self,
         call: CallIndirectOp,
         gap: &CallIndirectAttr,
         operands: &CallOperands,
-    ) -> Result<(CallFacts, Option<TypeHandle>, Option<TypeHandle>), String> {
+    ) -> (CallFacts, Option<TypeHandle>, Option<TypeHandle>) {
         let ctx = &*self.ctx;
         let facts = CallFacts {
             receiver: None,
-            param_args: export_param_args(ctx, self.params, &gap.param_args, &[])
-                .map_err(|error| error.disp(ctx).to_string())?,
             instantiated: gap.instantiated_args.clone(),
             spelled: None,
         };
         let first = operands.arguments.first().map(|value| value.get_type(ctx));
         let out = call.value_result(ctx).map(|value| value.get_type(ctx));
-        Ok((facts, first, out))
+        (facts, first, out)
     }
 
     /// Keep `call`, through the run-time value `callee`
@@ -272,10 +252,16 @@ impl Instantiation<'_, '_, '_, '_> {
         &mut self,
         call: CallIndirectOp,
         callee: Value,
-        contract: &[ParamDecl],
         gap: CallIndirectAttr,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
+        let contract = match self.contract(gap.param_decls) {
+            Ok(contract) => contract,
+            Err(detail) => {
+                self.refuse(Construct::NotAGeneratorOp, detail);
+                return Ok(());
+            }
+        };
         let ctx = &*self.ctx;
         let callee_type = callee.get_type(ctx);
         if isa::<GeneratorType>(ctx, callee_type) || self.copies_callable(callee) {
@@ -288,7 +274,7 @@ impl Instantiation<'_, '_, '_, '_> {
             return Ok(());
         }
         let resolved = name_of(&gap.resolved);
-        let kept = kept_indirect_call(ctx, contract, resolved.as_deref(), callee_type);
+        let kept = kept_indirect_call(ctx, &contract, resolved.as_deref(), callee_type);
         if !kept.clears_contract {
             self.refuse(
                 Construct::CallIndirect,

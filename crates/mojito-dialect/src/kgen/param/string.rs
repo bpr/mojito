@@ -75,21 +75,12 @@ pub fn string_read(ctx: &Context, op: ParamOp, string: ParamKey) -> Result<Param
     typed_constant(ctx, read, ty)
 }
 
-/// The pointer to the bytes of `text` and their nul terminator, frozen as
-/// the memory a literal's static bytes are.
-fn static_bytes(text: &str) -> PayloadValue {
-    let cell = |byte: u8| {
-        let lane = CtLane::Int(i128::from(byte));
-        PayloadCell::Written(vector(Dtype::UInt8, &[lane]))
-    };
-    PayloadValue::Pointer {
-        memory: PayloadMemory::Slots(text.bytes().chain([0]).map(cell).collect()),
-        offset: 0,
-    }
-}
-
 /// The text of the view `string`, then of each view in the list `rest`.
-fn fold_data_to_str(
+///
+/// # Errors
+///
+/// A value that is no view, or bytes that are not UTF-8.
+pub fn fold_data_to_str(
     ctx: &Context,
     string: &PayloadValue,
     rest: &PayloadValue,
@@ -103,6 +94,19 @@ fn fold_data_to_str(
     }
     String::from_utf8(bytes)
         .map_err(|_| unsupported("'data_to_str' reads bytes that are not UTF-8"))
+}
+
+/// The pointer to the bytes of `text` and their nul terminator, frozen as
+/// the memory a literal's static bytes are.
+fn static_bytes(text: &str) -> PayloadValue {
+    let cell = |byte: u8| {
+        let lane = CtLane::Int(i128::from(byte));
+        PayloadCell::Written(vector(Dtype::UInt8, &[lane]))
+    };
+    PayloadValue::Pointer {
+        memory: PayloadMemory::Slots(text.bytes().chain([0]).map(cell).collect()),
+        offset: 0,
+    }
 }
 
 fn fold_concat(left: &PayloadValue, right: &PayloadValue) -> Result<String, ParamError> {

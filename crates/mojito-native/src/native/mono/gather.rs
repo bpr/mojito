@@ -11,9 +11,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::domain::{known_width, storage};
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
-use mojito_types::types::LaneMask;
 
 impl Specializer<'_> {
     pub(super) fn instantiation_failure(&self, template: &str, message: String) -> MonoError {
@@ -26,8 +26,9 @@ impl Specializer<'_> {
 
 /// The lanes of a closed mask attribute `constant`, or the failure of one
 /// that is no list of indices.
-pub(super) fn mask_lanes(constant: &CtValue) -> Result<Vec<usize>, String> {
-    LaneMask::attribute_lanes(constant)
+pub(super) fn mask_lanes(constant: &PayloadValue) -> Result<Vec<usize>, String> {
+    constant
+        .mask_lanes()
         .ok_or_else(|| "'pop.simd.shuffle' op expected mask to be a list of indices".to_string())
 }
 
@@ -38,10 +39,10 @@ pub(super) fn verify_array_index(
     ctx: &Context,
     op: &str,
     array: TypeHandle,
-    index: &mojito_dialect::value::Const,
+    index: &Constant,
 ) -> Result<(), String> {
     let size = dyn_cast::<ArrayType>(ctx, array).map(|array| array.size.clone());
-    match (index.index_attribute(), size) {
+    match (index.index(ctx), size) {
         (Some(index), Some(ArraySizeSlot::Known(size)))
             if u64::try_from(index).map_or(true, |index| index >= size) =>
         {

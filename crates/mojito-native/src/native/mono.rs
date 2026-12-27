@@ -9,8 +9,8 @@
 //! declarations, never a body: what needs one is the elaborator's.
 
 use bridge::{
-    closed_expr, ct_bindings, eval_ct, eval_reached_ct, exported_constant, exported_type,
-    is_symbolic, substitute_arg, substitute_declaration, substitute_func_ref, substitute_ty,
+    exported_type, function_binding, imported_param, is_symbolic, substitute_declaration,
+    value_binding,
 };
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use closing::*;
@@ -41,10 +41,12 @@ use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::{Declarations, Signature};
 use mojito_dialect::display::source;
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::kgen::param::generator::names_no_parameter;
 use mojito_dialect::kgen::param::value::{
-    PayloadValue, elaborated_argument, elaborated_constant, import_value,
+    PayloadTarget, PayloadValue, elaborated_argument, elaborated_constant,
 };
-use mojito_dialect::kgen::param::{ParamAttr, ParamKey, export_param, import_param};
+use mojito_dialect::kgen::param::{ParamAttr, ParamKey};
+use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::package::PackageBodies;
@@ -53,21 +55,18 @@ use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{
-    ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type, import_ty_args, import_type,
+    ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type, import_type,
 };
-use mojito_dialect::value::Const;
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
-use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{
-    CURRENT_TARGET_FUNCTION, LIST_LENGTH_FUNCTION, LayoutQuery, PackQuery, ParamBindings,
-    ParamContext, ParamExpr, ParamKind, ParamRef,
+    CURRENT_TARGET_FUNCTION, LIST_LENGTH_FUNCTION, LayoutQuery, ParamError, ParamRef,
 };
-use mojito_types::types::{ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, peel_refs};
+use mojito_types::types::{GenericConstraint, ParamDecl, Ty, TyArg, peel_refs};
 use mojito_vm::backend::{Backend, ConcreteProgram};
+pub(in crate::native) use rebind::rebind_mismatch;
 pub(in crate::native) use seam::{
-    Blocker, CallFacts, Closed, ConstantDisplay, DirectBinding, FragmentRequest, HeldTypes,
-    NamedValue, calls_operator_method,
+    Blocker, CallFacts, Closed, DirectBinding, FragmentRequest, NamedValue, calls_operator_method,
 };
 
 /// What the elaboration multiplied: each generator it reached and the
@@ -301,8 +300,8 @@ pub(in crate::native) struct Bindings {
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
     self_instance: Option<(String, TypeHandle)>,
-    /// What each solution was exported as, for a demanded application, which
-    /// holds a [`Ty`] and a [`ParamExpr`].
+    /// What each type was exported as, for a layout query and a declaration,
+    /// which hold a [`Ty`].
     exports: Rc<ExportContext>,
     /// Each source struct's parameters, unparameterized associated types,
     /// and fields. Substitution renames a concrete application of a generic
@@ -323,7 +322,7 @@ pub(in crate::native) struct Bindings {
     /// generator removed, which stay bound for the forwarded arguments that
     /// still evaluate them, and those an erased struct instance's
     /// `_REMOVED_ARG` arguments leave unbound. A struct argument that
-    /// mentions one is erased ([`CtValue::RemovedArg`]), as upstream's
+    /// mentions one is erased ([`PayloadValue::RemovedArg`]), as upstream's
     /// generator spells it, so one instance takes every struct agreeing on
     /// the kept arguments.
     removed: Vec<ParamRef>,
@@ -358,31 +357,8 @@ impl Bindings {
         });
     }
 
-    /// The solution of the type binder `binder`.
-    fn ty(&self, ctx: &Context, binder: &ParamRef) -> Option<Ty> {
-        self.exported(ctx, *self.types.get(binder)?)
-    }
-
-    /// The attribute of the value binder `binder`.
-    fn value(&self, ctx: &Context, binder: &ParamRef) -> Option<ParamExpr> {
-        self.exported_value(ctx, *self.values.get(binder)?)
-    }
-
     fn exported(&self, ctx: &Context, ty: TypeHandle) -> Option<Ty> {
         export_type(ctx, &self.exports, ty).ok()
-    }
-
-    fn exported_value(&self, ctx: &Context, value: ParamKey) -> Option<ParamExpr> {
-        export_param(ctx, &self.exports, &ParamAttr(value)).ok()
-    }
-
-    /// Bind the value binder `binder` to the elaborated value `value`
-    /// ([`value_binding`]). An elaborated-symbolic value binds nothing, so
-    /// a read of the binder fails as unresolved.
-    fn bind_constant(&mut self, ctx: &Context, binder: ParamRef, value: &CtValue) {
-        if let Some(binding) = value_binding(ctx, value) {
-            self.values.insert(binder, binding);
-        }
     }
 }
 
@@ -430,7 +406,7 @@ pub(in crate::native) struct Specializer<'a> {
     /// Every compile-time application evaluated so far, by instance name
     /// and then by the values of its runtime arguments: the same
     /// application under the same bindings runs once.
-    evaluations: HashMap<String, HashMap<Vec<CtValue>, CtValue>>,
+    evaluations: HashMap<String, HashMap<Vec<ParamKey>, PayloadValue>>,
     /// The prepared fragment each demanded instance runs in, by its name.
     fragments: HashMap<String, Rc<ConcreteProgram>>,
     /// The key of the fragment the elaborator loaded last, which the
@@ -546,14 +522,6 @@ struct FunctionFrame {
 /// depth the instance budget admits. Untouched pages are never committed.
 const ELABORATOR_STACK_BYTES: usize = 256 << 20;
 
-/// The attribute a value binder takes of the elaborated value `value`: its
-/// constant, a function symbol over a closed application unevaluated
-/// included ([`elaborated_constant`]). `None` for a value still symbolic
-/// after elaboration.
-fn value_binding(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
-    elaborated_constant(ctx, import_value(ctx, value).ok()?)
-}
-
 /// The attribute a value binder takes of the value argument `argument`
 /// ([`elaborated_argument`]). `None` for a type or origin argument.
 fn argument_binding(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
@@ -566,18 +534,6 @@ fn argument_binding(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> 
 /// The type `ty` as the dialects hold it.
 fn imported(ctx: &Context, ty: &Ty) -> Result<TypeHandle, MonoError> {
     import_type(ctx, ty).map_err(|error| unimported(ctx, ty, &error))
-}
-
-/// The parameter `expr` as the dialects hold it.
-fn imported_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey, MonoError> {
-    import_param(ctx, expr)
-        .map(|attr| attr.0)
-        .map_err(|error| unimported(ctx, expr, &error))
-}
-
-/// The arguments `arguments` as the dialects hold them.
-fn imported_args(ctx: &Context, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, MonoError> {
-    import_ty_args(ctx, arguments).map_err(|error| unread(ctx, &error))
 }
 
 /// The failure of a rule of the declarations that did not read one.
@@ -618,23 +574,33 @@ struct Applications {
 }
 
 impl Applications {
-    /// The value of `function` applied to `args`, recording the application
-    /// as pending when it is a lowered function's at constant arguments
-    /// that nothing has run yet.
-    fn answer(&self, ctx: &Context, function: &str, args: &[ParamKey]) -> Option<PayloadValue> {
-        let open = |arg: &ParamKey| arg.get(ctx).node.as_constant().is_none();
+    /// The value of `function` applied to `args`. `None` for a function that is
+    /// not lowered, and while an argument names a parameter.
+    ///
+    /// # Errors
+    ///
+    /// An application nothing has run yet, which is recorded as pending: the
+    /// evaluation stops there, so that it asks for nothing the value decides
+    /// against (an `or`'s second operand).
+    fn answer(&self, ctx: &Context, function: &str, args: &[ParamKey]) -> Replaced<PayloadValue> {
+        let open = |arg: &ParamKey| !names_no_parameter(ctx, *arg);
         if !self.lowers(function) || args.iter().any(open) {
-            return None;
+            return Ok(None);
         }
         let key = (function.to_string(), args.to_vec());
-        let answer = self.answered.borrow().get(&key).cloned();
-        if answer.is_none() {
-            let mut pending = self.pending.borrow_mut();
-            if !pending.contains(&key) {
-                pending.push(key);
-            }
+        if let Some(answer) = self.answered.borrow().get(&key) {
+            return Ok(Some(answer.clone()));
         }
-        answer
+        let mut pending = self.pending.borrow_mut();
+        if !pending.contains(&key) {
+            pending.push(key);
+        }
+        let args: Vec<String> = args
+            .iter()
+            .map(|arg| source(ctx, *arg).to_string())
+            .collect();
+        let application = format!("{function}({})", args.join(", "));
+        Err(ParamError::NotConstant(application))
     }
 
     /// Whether `function` is one the elaboration lowers and runs.
@@ -664,7 +630,7 @@ impl LayoutOracle {
         ctx: &Context,
         query: LayoutQuery,
         ty: &Ty,
-        target: &CtValue,
+        target: &PayloadTarget,
     ) -> Result<i64, MonoError> {
         layout_query_answer(
             ctx,
@@ -692,14 +658,14 @@ fn layout_query_answer(
     structs: &RefCell<StructFieldIndex>,
     query: LayoutQuery,
     ty: &Ty,
-    target: &CtValue,
+    target: &PayloadTarget,
 ) -> Result<i64, MonoError> {
     let construct = |detail: String| MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,
         construct: format!("{} of `{ty}`: {detail}", query.function()),
     };
-    if !matches!(target, CtValue::KgenTarget(target) if **target == native.kgen_target()) {
+    if target.target() != native.kgen_target() {
         return Err(construct(
             "a layout query under a target other than the compilation's is not supported yet"
                 .to_string(),
@@ -819,8 +785,8 @@ impl mojito_types::types::TyRewrite for InstanceLayouts<'_> {
 
     fn expr(
         &mut self,
-        expr: &ParamExpr,
-    ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
+        expr: &mojito_types::param_expr::ParamExpr,
+    ) -> Result<mojito_types::param_expr::ParamExpr, ParamError> {
         Ok(expr.clone())
     }
 }

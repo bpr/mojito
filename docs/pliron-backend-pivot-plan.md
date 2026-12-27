@@ -1273,7 +1273,7 @@ package's checked syntax.
 | W6.21 | R3558 (landed 2026-12-27) | The elaborator substitutes an instance's parameters over `Ty`. Landed as calls of the one `ParameterEvaluator`: `mono/evaluator.rs` is the instance's `ParameterEvaluationContext`, upstream's `IREvaluatorContext`, which answers a reflection and a compile-time member from the `lit.struct_decl` op; `mono/closing.rs` closes a type by it and erases what the bindings leave open; and `mono/{availability, symbolic}.rs` ask over handles. `mono/bridge.rs` holds the adapters a declaration or a key still needs (R3559). | `substitute.rs` is deleted and the other two name no `TyKind`. What was measured is below. | W6.8c, W6.20 |
 | W6.22 | R3559 (landed 2026-12-27) | An instance is keyed by its parameters as Rust values. Landed as a key of parameter attributes, which names the instance too, and the elaborator asks the source module's `TypeDeclInfo` how a value is passed, copied, dropped, and translated. Its other uses of a Rust value are three slices of their own, W6.22a to W6.22c. | `InstanceKey` holds `PayloadTyArg`s, `mono/{method_call,instances}.rs` name no `Ty`, and `call_contract::owned_register` has no copy. What was measured is below. | W6.13, W6.21 |
 | W6.22a | R3727 (landed 2026-12-27) | A struct instance is discovered and torn down as a `Ty`. Landed as worklists of type handles, and as an instance made the way upstream's elaborator makes a `StructInstanceOp`: the struct's own `lit.struct_decl` cloned and closed (`StructDeclOp::instantiate`), where a Rust declaration was built and then imported. A fragment's module clones those ops, and the VM reads its structs from them. The one export left is the layout index's (R3561). What was measured is below. | Discovery and teardown name no `Ty`, and no destroyed field's type names a parameter of its struct. | W6.22 |
-| W6.22b | R3728 | The elaborator evaluates a compile-time value as a `CtValue`. | `mono/` names `Const`, `CtValue`, and `ParamExpr` only in `bridge.rs`. | W6.22a |
+| W6.22b | R3728 (landed 2026-12-27) | The elaborator evaluates a compile-time value as a `CtValue`. Landed as one evaluation, `Specializer::evaluated`, upstream's `concretizeParameterExpr`: a constant, a condition, a message, a loop's header, an attribute, and an application's argument are each its answer. `Applications` and `evaluations` key a result by its argument attributes, `Backend::evaluate` takes and returns the dialects' values, and a parameter rebind is judged where the evaluation meets it. Beyond the entry: the elaborator no longer reads a call's compile-time arguments, which the instantiated ones decide, so `GetWitness`, `witness_arguments`, and the binding of explicit arguments are gone. What was measured is below. | `mono/` names `Const`, `CtValue`, and `ParamExpr` only in `bridge.rs`, but for the layout index (R3561). | W6.22a |
 | W6.22c | R3729 | The elaborator reads a declaration as the check's. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
 | W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
 | W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
@@ -1959,6 +1959,34 @@ package's checked syntax.
     `mojito run` prints.
   - `mojito run` takes 1.75 s for `writable_trait_library` in a release build,
     warm, as before, though the VM now reads a fragment's structs from its module.
+- What R3728 (W6.22b) found, on 2026-12-27:
+  - The entry asked for a port of each function. Most of them were a second
+    evaluator over `ParamExpr`, so they are deleted, not ported: the one
+    `ParameterEvaluator` of R3558 already had their rules, but for five.
+  - An evaluation stops at the first application with no value, as upstream's
+    `narrowCondOp` returns null at a condition with none. The evaluator went on
+    and recorded every application it passed, so by it alone `f() or g()` runs
+    `g`; the second evaluator, which walked a condition itself, is what kept a
+    condition lazy.
+  - An instance's key takes the type of a constant's value, not the type the
+    constant was declared at. No symbol spells the declared type, so
+    `type_of(AnyType)` and `type_of(Movable)` over one trait were two keys under
+    one symbol, which `enqueue` refuses.
+  - A type argument may be keyed by an application itself
+    (`CompilationTarget[_current_target()]`). It is closed, though its constant
+    is not one a `constant_of` accepts.
+  - A construction whose fields are constant is that constant, so it no longer
+    asks for its constructor. An `@always_inline("builtin")` member folds in the
+    same way. The elaborated module of 234 fixtures loses such functions
+    (`SIMDLength.__init__`, `DType.__eq__`, `DType.__init__`), and gains none but
+    a `FloatLiteral.__int_literal__` that was reached through `__int__`.
+  - Of the 2,296 fixtures that reach the elaborator, 1,935 modules differ in
+    text, nearly all in the order of their structs alone. One materializes a
+    `Scalar[DType.bool]` as a vector of one lane, not as a `Bool`.
+  - `mojito run` prints the same for all 3,864 fixtures, refusals included, and
+    the native backend prints what the VM does for the 19 that were asked.
+  - `mojito run` takes 240 ms for `hello_world` and 1.77 s for
+    `writable_trait_library` in a release build, warm, as before.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

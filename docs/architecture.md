@@ -91,9 +91,10 @@ elaborator is by its `ParameterExprArrayAttr`. It finds the struct instances a
 body reaches, and the lifecycle members it runs, by the handles the body holds,
 and makes each instance by cloning the struct's own op
 (`StructDeclOp::instantiate`, R3727), as upstream makes a `StructInstanceOp` of a
-`StructGeneratorOp`. What the elaborator evaluates and declares holds a `Ty` or a
-`CtValue` still, until R3728 and R3729.
-The
+`StructGeneratorOp`. It evaluates a compile-time value as the attribute the op
+holds, and keys an application's result by its argument attributes
+(`Specializer::evaluated`, R3728), as upstream's `concretizeParameterExpr` does.
+What it declares holds a `Ty` or a `CtValue` still, until R3729. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
@@ -1039,8 +1040,8 @@ policy or data-model responsibilities to focused children:
   the declaration it is nested in (`FunctionDeclaration::enclosing`), whose
   binders the verifier's scope admits in its body, and the elaborator
   instantiates it under each instance of that declaration
-  (`Specializer::{bind_region_call, name_nested_constant,
-  name_nested_callee}`). A bracket binding its own parameters read as a value
+(`Specializer::{bind_region_call, name_nested_body,
+name_nested_callee}`). A bracket binding its own parameters read as a value
   (`var f = inner[1]`) is a `mojito.closure_make` carrying the bracket's arguments,
   which the elaborator resolves to that instance's closure, as upstream's
   bracket names the specialization. One declared inside a kept `comptime for`
@@ -1454,11 +1455,13 @@ knows the asserted condition, as it knows a `comptime if` arm's
 (`Checker::assume_condition`: the `conforms_to` atoms below, and each conjunct
 of the residual proposition the condition states, which proves a callee's
 `where` clause). The elaborator decides a condition lazily, as upstream folds a
-`ParamOperatorAttr`, from its value (`Specializer::decide_comptime_test`, then
-`decide_comptime_value`: a `Cond` decides its condition, then only the arm it
-selects, so `and` and `or` stop once their left side decides them; a
+`ParamOperatorAttr`, with its one evaluator (`Specializer::decide_comptime_test`,
+over `Specializer::evaluated`): the bindings alone decide what they can, then an
+application nothing has run yet stops the evaluation, is run, and the condition
+is evaluated again, as upstream's `narrowCondOp` waits at a condition with no
+value, so `and` and `or` stop once their left side decides them; a
 proposition leaf — a conformance, a pack query, an `IsTrivially*` — is answered
-by the oracle that decides a `where` clause, `decide_proposition`), and each
+by the oracle that decides a `where` clause (`Specializer::decides`), and each
 `comptime if` is decided in order on its region op, its taken arm spliced where
 the op stood before the walk goes on (`Instantiation::process_comptime_if`,
 over `Specializer::decide_comptime_if`, as `processComptimeIfOp` elaborates
@@ -1684,13 +1687,12 @@ argument by its source position; only a bracket no declared-parameter binder
 binds (a compiler rule's) is a parameter per argument after the declared ones,
 naming none. The emitter lowers each argument as a `CallParamArg` named by its
 parameter's declaration (`Emitter::unnamed_param_args`; a subscript contract's
-by its `param_decls`), so no consumer binds an argument by position again:
-`supplied_parameter_arguments` and the verifier pair each with the declaration
-it names (`CallParamArg::declaration_index`). A call through a callable
-contract or a trait requirement names the contract's declarations, which the
-elaborator, and the inliner where it folds a witness, rename to the witness's
-by position (`witness_arguments`), as a conformance maps a requirement's
-parameters to its witness's. A type-shaped argument's attribute is what it
+by its `param_decls`), so the verifier and `supplied_parameter_arguments` pair
+each with the declaration it names. The elaborator reads none of them: it binds
+a callee's parameters from the call's instantiated arguments, in declared order
+(`bind_instantiated_arguments`), those of a call through a callable contract or
+a trait requirement at the witness's parameters, as a conformance maps a
+requirement's parameters to its witness's. A type-shaped argument's attribute is what it
 bound to — a type, a value it names (`Self.n`, a struct parameter or `comptime`
 member; a pack spread `*vs`), or an origin — and a value-shaped one's is the
 type or origin it bound to (`List[String]`, `Pointer[Int, origin_of(x)]`,
@@ -1748,7 +1750,7 @@ called. `native::mono` runs the function on the argument values
 (`Specializer::demand_application`, whose leading argument is the owner
 instance of a generic struct's static method and whose trailing arguments are
 the callee's runtime parameters), closes the instance's values before it
-answers nested applications (`Specializer::applied`), and demands the
+answers nested applications (`Specializer::attempted`), and demands the
 applications a struct instance's field types carry
 (`discover_instance_structs`). A struct whose own static method is being run is
 declared by the body that uses it, once the method has run, so a field type may
@@ -1864,8 +1866,8 @@ records the query as `CheckedOp::ParamConstant`, the emitter lowers it as the
 constant `Const::Param` (schema 1.20) without lowering the pack operand, the
 parametric verifier checks its binders and `ensure-no-parameters` rejects a
 survivor, and the elaborator folds it per instance
-(`Specializer::param_constant`, past the `comptime if`s before it): a length
-through `eval_ct`, a membership or conformance through the oracle that decides
+(`Specializer::close_constant`, past the `comptime if`s before it): a length
+by its fold, a membership or conformance through the oracle that decides
 a `comptime if`. A reflection query over a parameter crosses the same way
 (below). A clone binds every pack before materialization and folds the same
 queries in the AST (`fold_pack_uses`). A pack element's default construction
@@ -2146,7 +2148,7 @@ parameter (`field_count()`, `is_struct()`, `field_index[name]()`,
 waist as a `Const::Param` over its `Reflect` node, as upstream's `Reflected[T]`
 methods return parameter attributes (`#kgen.struct_field_types`) its elaborator
 folds; `native::mono` answers it per instance from the source struct's fields
-(`eval_ct` through `ParamContext::answer_reflections`), by the one policy the
+(`InstanceContext::reflection`, `mono/evaluator.rs`), by the one policy the
 checker applies to a closed subject (`ReflectQuery::answer`), and a query with
 no answer fails the instantiation. A type-name query (`name()`, `base_name()`)
 crosses as the application of `StringSpan`'s `_kgen` initializer over its
@@ -2389,7 +2391,7 @@ second expression tree.
   (`ParamContext::replace_at` substitutes it like any operand). So
   `ClosingBinders` is keyed by binder identity alone, and `inline-parametric`
   keeps a test's `Bool` value over a callee pack it binds; the elaborator
-  decides the query over the closed list (`proposition_constraint`).
+  decides the query over the closed list (`Specializer::decides`).
 - `param_expr::fold` is the one implementation of compile-time scalar
   operators; the checker, the elaborator, and native monomorphization call it.
 - Two operands of a commutative operator are ordered by their structure
@@ -2722,7 +2724,7 @@ mechanism small and fixed for now.
 
 The checker owns compile-time typing: value-parameter positions such as
 SIMD widths, the constant folder for closed `Int` expressions
-(`eval_ct`), the constraint compiler, and the parameter expressions every
+(`fold_ct_expr`), the constraint compiler, and the parameter expressions every
 compile-time read denotes. The elaborator runs before it and folds no
 value: every `comptime` declaration reaches the check as written, and
 every compile-time fact crosses the check as a parameter expression, as
@@ -4608,7 +4610,7 @@ forwards (`g[f]()`, `g[h[2]]()`), a value pack spread whole (`total[*mask]()`),
 and a construction's (`Counter[4](1)`). The verifier rejects a call slot
 holding a register before any resolution, a trait-dispatch call's included, and
 the monomorphizer binds every binder from the instantiated arguments under the
-caller instance's bindings (`bind_instantiated_arguments`, `eval_ct`), a
+caller instance's bindings (`bind_instantiated_arguments`), a
 forwarded pack's list element by element (`elementwise_list`). A pack element's
 construction (`Ts[k]()`) names its element by its witness's type alone, as
 `get_witness` names it. A subscript's compile-time index (`t[1]` through
@@ -6318,7 +6320,7 @@ storage included, to the member its `def(...)` conformance records
 (`Declarations::callable_witness` when the bound spells its signature over the
 callee's binders), on a function's inflated type to its callee's direct call
 (`transforms::witness_folds::fold_witnesses`, the bound's compile-time
-arguments renamed to the callee's by `witness_arguments`). A function value
+arguments binding the callee's by position). A function value
 conforms to no bound, so no such call reaches one: a run-time function value or
 a struct declaring no `def(...)` conformance at a bound is the pin's conversion
 error (`Checker::callable_bound_argument`). A module function's compile-time
@@ -6655,7 +6657,7 @@ symbol with its own binders left open, a module or static generic function, a
 nested generic `def`, or a capture-free generic lambda, so no register carries
 it: the elaborator names a nested generator's symbol at a `GenericFunc`
 register as that generator under the instance its symbol applies it to
-(`Specializer::name_nested_constant`), and each call through the binder binds
+(`Specializer::name_nested_callee`), and each call through the binder binds
 the rest. A function named where a compile-time value is read (`comptime h =
 sq`, `comptime f: OptionalReg[F] = sq`) is the same constant, typed by the
 function's signature (`Checker::function_symbol_value`,
@@ -9697,7 +9699,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   every binder it declares, whoever owns it (R911): its candidates are its
   declaration's `param_decls`, and the elaborator keys its instances, and the
   evaluations cached by instance name, on the binders it kept
-  (`Specializer::{demand_application, default_function_bindings}`), still
+  (`Specializer::demand_application`), still
   binding a removed one, as a call's instance does. The pass follows nested and
   lifted bodies, a closure or function value and a lifted body a body or its
   signature names (`parameter_reads::LiftedBodies`) count as call-graph edges,
@@ -10831,8 +10833,8 @@ compilation's (`layout_query_answer`), each declared struct the type reaches
 laid out from its declaration, a generic instance's fields at its arguments
 (`InstanceLayouts`). This keeps target layout below the checked-waist without
 duplicating layout policy in either backend. The elaborator answers one
-wherever it stands in an expression (`symbolic::eval_ct_at`, `layout_answer`,
-and the demand in `Specializer::resolve_application`): `comptime if
+wherever it stands in an expression (`InstanceContext::layout`,
+`mono/evaluator.rs`): `comptime if
 size_of[Int]() == 8` and `flag[size_of[Int]() == 8]()` fold alike.
 
 The compilation target is answered the same way. Upstream's

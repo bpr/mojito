@@ -9,12 +9,14 @@
 //! - A layout query and the current target are the target's.
 //!
 //! One evaluation gives a node one answer however often the parameter holds
-//! it, and an evaluation that met an application with none is repeated whole
-//! once the elaborator has run it ([`Specializer::answer_pending`]).
+//! it. It stops at the first application with none, as upstream's stops at a
+//! null answer, and is repeated whole once the elaborator has run it
+//! ([`Specializer::answer_pending`]).
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::generator::{bind_params, is_closed_application};
 use mojito_dialect::kgen::param::list::{length, type_list};
 use mojito_dialect::kgen::param::operator::{self, closed_value};
@@ -22,9 +24,9 @@ use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::frozen;
 use mojito_dialect::kgen::param::type_value::reflection_value;
 use mojito_dialect::kgen::param::value::{
-    PayloadTarget, constant_of, export_value, is_symbolic as value_is_symbolic, spelled_value,
+    PayloadTarget, constant_of, is_symbolic as value_is_symbolic, spelled_value,
 };
-use mojito_dialect::kgen::param::{PayloadNode, PayloadReflect, PayloadSlot};
+use mojito_dialect::kgen::param::{PayloadNode, PayloadOp, PayloadReflect, PayloadSlot};
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
 };
@@ -35,7 +37,7 @@ use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::reflected_names::reflected_type_name;
-use mojito_types::param_expr::ParamError;
+use mojito_types::param_expr::{ParamError, ParamOp};
 
 /// The answer of a proposition (a `conforms_to`, an `IsTrivially*`, a pack's
 /// test) at an instance, `None` where the instance leaves it open.
@@ -57,13 +59,15 @@ pub(super) fn evaluate(
 
 /// [`evaluate`] of a value the instance reaches: one it cannot compute (an
 /// index past its list) fails the instantiation too, as at the pin. A
-/// substitution still meets the reads of arms the instance never takes.
+/// substitution still meets the reads of arms the instance never takes. Each
+/// proposition in it is answered by `propositions`.
 pub(super) fn evaluate_reached(
     ctx: &Context,
     key: ParamKey,
     bindings: &Bindings,
+    propositions: &PropositionAnswer<'_>,
 ) -> Result<PayloadValue, MonoError> {
-    let folded = folded(ctx, key, bindings, Reach::Reached, None)?;
+    let folded = folded(ctx, key, bindings, Reach::Reached, Some(propositions))?;
     constant(ctx, folded, bindings)
 }
 
@@ -141,13 +145,10 @@ pub(super) fn folded(
             propositions,
             failure: RefCell::default(),
         };
-        let evaluated = context
-            .evaluator(ctx)
-            .rebound_param(ctx, key)
-            .map_err(|error| failed(&error, reach))?;
+        let evaluated = context.evaluator(ctx).rebound_param(ctx, key);
         match context.failure.into_inner() {
             Some(error) => Err(error),
-            None => Ok(evaluated),
+            None => evaluated.map_err(|error| failed(&error, reach)),
         }
     };
     // What the bindings alone decide runs no function: an `or` whose first
@@ -426,6 +427,14 @@ pub(super) fn member_body(
     Ok(Some((member.body, member_bindings)))
 }
 
+/// The type the parameter `key` names, closed or not; `None` for a value.
+pub(super) fn named_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
+    match &key.get(ctx).node {
+        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Some(*ty),
+        _ => None,
+    }
+}
+
 /// Whether `key` applies a function `applications` lowers.
 fn applies_lowered(ctx: &Context, key: ParamKey, applications: &Applications) -> bool {
     let node = &key.get(ctx).node;
@@ -442,7 +451,8 @@ struct InstanceContext<'b> {
     bindings: &'b Bindings,
     reach: Reach,
     propositions: Option<&'b PropositionAnswer<'b>>,
-    /// The first layout query the target does not answer.
+    /// The first layout query the target does not answer, or the first rebind
+    /// whose two types the instance closes apart.
     failure: RefCell<Option<MonoError>>,
 }
 
@@ -556,8 +566,7 @@ impl InstanceContext<'_> {
         let layout = self.bindings.layout.as_deref();
         if function == CURRENT_TARGET_FUNCTION {
             return Ok(layout.map(|oracle| {
-                let target = oracle.target.kgen_target();
-                PayloadValue::KgenTarget(PayloadTarget::import(&target))
+                PayloadValue::KgenTarget(PayloadTarget::import(&oracle.target.kgen_target()))
             }));
         }
         if let Some(query) = LayoutQuery::of_function(function) {
@@ -576,18 +585,19 @@ impl InstanceContext<'_> {
         else {
             return Ok(None);
         };
-        // A type among the arguments is the type the instance substitutes.
+        // A type among the arguments is the type the instance substitutes,
+        // which may be keyed by an application (`G[_current_target()]`).
         let args = args
             .iter()
             .map(|arg| match arg.get(ctx).node {
-                PayloadNode::TypeShape(_) => {
-                    let ty = closed_subject(ctx, *arg, self.bindings)?;
-                    constant_of(ctx, PayloadValue::Type(ty)).ok()
-                }
-                _ => Some(*arg),
+                PayloadNode::TypeShape(_) => closed_subject(ctx, *arg, self.bindings)
+                    .and_then(|ty| elaborated_constant(ctx, PayloadValue::Type(ty))),
+                _ => frozen(ctx, *arg)
+                    .and_then(|value| constant_of(ctx, value).ok())
+                    .or(Some(*arg)),
             })
             .collect::<Option<Vec<_>>>();
-        Ok(args.and_then(|args| applications.answer(ctx, function, &args)))
+        args.map_or(Ok(None), |args| applications.answer(ctx, function, &args))
     }
 
     /// The answer `oracle` gives the layout query `query` over the type its
@@ -603,12 +613,7 @@ impl InstanceContext<'_> {
         let [subject, target] = args else {
             return Ok(None);
         };
-        let Some(target) = target
-            .get(ctx)
-            .node
-            .as_constant()
-            .and_then(|target| export_value(ctx, &self.bindings.exports, target).ok())
-        else {
+        let Some(PayloadValue::KgenTarget(target)) = target.get(ctx).node.as_constant() else {
             return Ok(None);
         };
         let Some(ty) = named_type(ctx, *subject) else {
@@ -621,24 +626,96 @@ impl InstanceContext<'_> {
         let Some(ty) = self.bindings.exported(ctx, ty) else {
             return Ok(None);
         };
-        oracle.answer(ctx, query, &ty, &target).map(Some)
+        oracle.answer(ctx, query, &ty, target).map(Some)
+    }
+
+    /// Judge the `kgen.rebind` `key`, whose operand the evaluation replaced, as
+    /// [`StructCatalog::rebind_types_agree`] judges a value rebind: one whose
+    /// types the instance closes apart fails it, as upstream's
+    /// `#kgen.param.expr<rebind, x>` does. One whose types agree is its operand
+    /// already.
+    fn judge_rebind(&self, ctx: &Context, key: ParamKey) -> Result<(), ParamError> {
+        let payload = key.get(ctx);
+        let PayloadNode::Op {
+            op: PayloadOp(ParamOp::Rebind),
+            operands,
+        } = &payload.node
+        else {
+            return Ok(());
+        };
+        let [_, operand] = operands.as_slice() else {
+            return Ok(());
+        };
+        let (input, result) = (operand.get(ctx).ty, payload.ty);
+        let open = |ty| is_type(ctx, ty) || is_elaborated_parametric(ctx, ty);
+        if open(input)
+            || open(result)
+            || !names_no_parameter(ctx, *operand)
+            || self.bindings.structs.rebind_types_agree(ctx, input, result)
+        {
+            return Ok(());
+        }
+        let mismatch = rebind_mismatch(ctx, input, result);
+        let stopped = ParamError::Unsupported(mismatch.construct.clone());
+        self.failure.borrow_mut().get_or_insert(mismatch);
+        Err(stopped)
     }
 }
 
 impl ParameterEvaluationContext for InstanceContext<'_> {
+    /// An answer that waits on an application nothing has run yet, as a
+    /// proposition over one does, stops the evaluation, as upstream's null
+    /// condition does ([`Applications::answer`]); a key runs none.
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
+        if self.reach == Reach::Reached {
+            self.judge_rebind(ctx, key)?;
+        }
+        let waiting = |applications: &Rc<Applications>| applications.pending.borrow().len();
+        let applications = self.bindings.applications.as_ref();
+        let asked = applications.map_or(0, waiting);
         let reflection = |subject, query: &_| self.reflection(ctx, subject, query);
         let type_member =
             |subject, name: &str, args: &[_]| self.type_member(ctx, subject, name, args);
         let application = |function: &str, args: &[_]| self.application(ctx, function, args);
-        QueryEvaluationContext {
+        let answer = QueryEvaluationContext {
             reflection: Some(&reflection),
             proposition: self.propositions,
             type_member: Some(&type_member),
             type_member_body: None,
             application: Some(&application),
         }
-        .evaluate_context_specific(ctx, key)
+        .evaluate_context_specific(ctx, key)?;
+        if answer.is_none()
+            && let Some(applications) = applications.filter(|now| waiting(now) > asked)
+        {
+            if self.reach != Reach::Keyed {
+                return Err(ParamError::NotConstant(source(ctx, key).to_string()));
+            }
+            applications.pending.borrow_mut().truncate(asked);
+        }
+        Ok(answer)
+    }
+
+    /// The instance a struct type names, keyed by the applications its
+    /// arguments hold unevaluated (`G[_current_target()]`). One the bindings
+    /// leave open, a vector, a literal, or a pointer has its parts evaluated.
+    fn evaluate_struct(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+        let held = dyn_cast::<StructType>(ctx, ty)?;
+        let by_parts = held.symbol == LangItem::Simd.linked()
+            || held.symbol == LangItem::Pointer.linked()
+            || literal_slot(ctx, ty).is_some();
+        if by_parts || self.reach == Reach::Keyed {
+            return None;
+        }
+        match self.propositions {
+            Some(propositions) => close_type_answering(ctx, ty, self.bindings, propositions),
+            None => close_type(ctx, ty, self.bindings),
+        }
+        .ok()
+    }
+
+    fn runs_applications(&self) -> bool {
+        self.reach != Reach::Keyed && self.bindings.applications.is_some()
     }
 }
 
@@ -651,14 +728,6 @@ fn closed_subject(ctx: &Context, subject: ParamKey, bindings: &Bindings) -> Opti
         _ => return None,
     };
     (!is_elaborated_parametric(ctx, ty)).then_some(ty)
-}
-
-/// The type the parameter `key` names, closed or not; `None` for a value.
-fn named_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
-    match &key.get(ctx).node {
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Some(*ty),
-        _ => None,
-    }
 }
 
 /// The argument `arg` of a compile-time member read, evaluated under the

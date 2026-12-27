@@ -23,35 +23,33 @@ use super::specializer::declared_operator_receiver;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::call_contract::owned_register;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
+use mojito_dialect::hlcf::ops::ComptimeForSequence;
+use mojito_dialect::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
+use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::value::spelled_value;
 use mojito_dialect::kgen::param::{PayloadNode, PayloadPackQuery};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
+use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_dialect::types::export_type;
-use mojito_dialect::value::GetWitness;
-use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, TrivialLifecycle,
+    is_nominal_instance,
 };
-
-/// The context whose types an instance's ops hold, and what exporting one
-/// reads.
-pub(in crate::native) type HeldTypes<'c> = (&'c Context, &'c ExportContext);
 
 /// The struct instances whose lifecycle `member` an instance runs without
 /// naming it, and whether it runs one of a type no walk of its types resolves.
@@ -151,35 +149,10 @@ pub(in crate::native) struct Suspended(FunctionFrame);
 #[derive(Clone)]
 pub(in crate::native) struct CallFacts {
     pub(in crate::native) receiver: Option<CallReceiver>,
-    /// Its compile-time arguments.
-    pub(in crate::native) param_args: Vec<mojito_dialect::value::CallParamArg>,
     /// The arguments the checker solved.
     pub(in crate::native) instantiated: Vec<PayloadTyArg>,
     /// Its spelled receiver.
     pub(in crate::native) spelled: Option<TypeHandle>,
-}
-
-/// The display a constant is built as at run time
-/// ([`Specializer::constant_display`]).
-pub(in crate::native) struct ConstantDisplay<'a> {
-    element: Ty,
-    elements: Vec<Const>,
-    initializer: &'a str,
-    arguments: Vec<TyArg>,
-    owned: bool,
-}
-
-impl ConstantDisplay<'_> {
-    /// The display, as the dialects write it.
-    pub(in crate::native) fn view(&self) -> ListDisplay<'_> {
-        ListDisplay {
-            element: &self.element,
-            elements: &self.elements,
-            initializer: self.initializer,
-            arguments: &self.arguments,
-            owned: self.owned,
-        }
-    }
 }
 
 /// Whether an operator over a `ty` operand, a reference's referent
@@ -519,8 +492,8 @@ impl<'a> Specializer<'a> {
 
     /// Bind the direct call of `callee` in the instance of `owner` begun
     /// ([`Self::begin`]) from what the call holds, and demand the instance
-    /// it names: its receiver, its compile-time arguments, the arguments
-    /// the checker solved, and the receiver a static call spells.
+    /// it names: its receiver, the arguments the checker solved, and the
+    /// receiver a static call spells.
     ///
     /// A binding whose compile-time application blocks demands nothing
     /// ([`DirectBinding::Blocked`]); every other failure is an error.
@@ -545,7 +518,6 @@ impl<'a> Specializer<'a> {
                     owner,
                     &callee,
                     facts.receiver.as_ref(),
-                    &facts.param_args,
                     &facts.instantiated,
                     Some(&scope),
                     facts.spelled,
@@ -623,19 +595,16 @@ impl<'a> Specializer<'a> {
         facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
         let applied = self.closing(|this| {
-            let mut instantiated = export_ty_args(ctx, &this.exports, &facts.instantiated)
-                .map_err(|error| MonoError {
-                    kind: MonoErrorKind::Unsupported,
-                    function: None,
-                    construct: error.disp(ctx).to_string(),
-                })?;
-            if let Some(declaration) = this.declarations.get(callee) {
-                instantiated =
-                    ParamDecl::argument_view_arguments(&declaration.param_decls, &instantiated);
-            }
+            let instantiated = &facts.instantiated;
+            let mut instantiated = this.declarations.get(callee).map_or_else(
+                || instantiated.clone(),
+                |declaration| {
+                    ParamDecl::argument_view_arguments(&declaration.param_decls, instantiated)
+                },
+            );
             let mut generator = SymbolRef::new(callee);
             this.apply_nested_generator(ctx, owner, &mut generator, &mut instantiated)?;
-            Ok((generator.to_string(), imported_args(ctx, &instantiated)?))
+            Ok((generator.to_string(), instantiated))
         })?;
         match applied {
             Closed::Blocked(blocker) => Ok(DirectBinding::Blocked(blocker)),
@@ -651,15 +620,15 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// Name the instances the closed constant `k` of `owner`, of type `ty`,
-    /// names in the clone `iteration` binds: a body nested in a `comptime
-    /// for` region under the copy's iteration
-    /// ([`Self::region_reference`]), then a body nested in `owner` under
-    /// its instance ([`Self::name_nested_constant`]), then a generic
+    /// Name the instances the closed constant `k` of `owner`, read at the type
+    /// `ty`, names in the clone `iteration` binds, `k`'s own type kept. A
+    /// function constant names a body nested in a `comptime for` region under
+    /// the copy's iteration ([`Self::region_reference`]), then a body nested in
+    /// `owner` under its instance ([`Self::name_nested_body`]), or a generic
     /// function's value at its bracket's arguments
-    /// ([`Self::name_function_value`]), then a concrete body
-    /// ([`Self::name_reached_body`]) or a closed value's symbols
-    /// ([`Self::name_value_symbols`]).
+    /// ([`Self::named_function_instance`]), then a concrete body
+    /// ([`Self::name_reached_body`]). Any other closed value names each symbol
+    /// it holds ([`Self::name_value_symbols`]).
     ///
     /// # Errors
     ///
@@ -668,37 +637,44 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         owner: &str,
-        k: &Const,
-        ty: Option<&Ty>,
+        k: &Constant,
+        ty: Option<TypeHandle>,
         iteration: &Bindings,
-    ) -> Result<Closed<NamedValue<Const>>, MonoError> {
+    ) -> Result<Closed<NamedValue<Constant>>, MonoError> {
         self.closing(|this| {
-            let mut named = k.clone();
-            if let Const::Function(target) = &mut named {
-                this.region_reference(ctx, owner, target, false, iteration)?;
+            let Some(mut value) = k.closed(ctx).cloned() else {
+                return Ok(this.named_value(k.clone(), Vec::new(), None));
+            };
+            let typed = |value| ParamAttr::constant(ctx, k.value.ty(ctx), value);
+            if let (Some((_, instance)), PayloadValue::FuncSymbol { symbol, arguments }) =
+                (k.function(ctx), &value)
+            {
+                let mut target = if instance {
+                    let site = (symbol.as_str(), arguments.as_slice());
+                    this.named_function_instance(ctx, owner, site, (ty, k.receiver()))?
+                } else {
+                    let mut target = SymbolRef::new(symbol);
+                    this.region_reference(ctx, owner, &mut target, false, iteration)?;
+                    this.name_nested_body(ctx, owner, &mut target)?;
+                    target
+                };
+                let callable = target.to_string();
+                this.name_reached_body(ctx, &mut target)?;
+                let symbol = target.to_string();
+                let named = typed(PayloadValue::FuncSymbol {
+                    symbol: symbol.clone(),
+                    arguments: Vec::new(),
+                });
+                return Ok(this.named_value(named.into(), vec![symbol], Some(callable)));
             }
-            this.name_nested_constant(ctx, owner, ty, &mut named)?;
-            this.name_function_value(ctx, owner, &mut named)?;
-            let mut callable = None;
-            let mut symbols = Vec::new();
-            match &mut named {
-                Const::Function(function) => {
-                    callable = Some(function.to_string());
-                    this.name_reached_body(ctx, function)?;
-                    symbols.push(function.to_string());
-                }
-                Const::Value(value) => {
-                    this.name_value_symbols(ctx, owner, value)?;
-                    symbols.extend(
-                        value
-                            .func_symbols()
-                            .into_iter()
-                            .map(|target| target.symbol.to_string()),
-                    );
-                }
-                _ => {}
-            }
-            Ok(this.named_value(named, symbols, callable))
+            this.name_value_symbols(ctx, owner, &mut value)?;
+            let symbols = value.func_symbols().into_iter().map(str::to_string);
+            let symbols = symbols.collect();
+            let named = Constant {
+                value: ConstantAttr::Param(typed(value)),
+                form: k.form.clone(),
+            };
+            Ok(this.named_value(named, symbols, None))
         })
     }
 
@@ -715,25 +691,27 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         owner: &str,
-        callee: &FuncSymbolRef,
+        callee: &FuncSymbolAttr,
         iteration: &Bindings,
-    ) -> Result<Closed<NamedValue<FuncSymbolRef>>, MonoError> {
+    ) -> Result<Closed<NamedValue<FuncSymbolAttr>>, MonoError> {
         self.closing(|this| {
             let mut named = callee.clone();
-            this.region_reference(ctx, owner, &mut named.symbol, false, iteration)?;
-            this.name_nested_callee(ctx, owner, &mut named)?;
-            let callable = named.symbol.to_string();
-            this.name_reached_body(ctx, &mut named.symbol)?;
-            let symbols = vec![named.symbol.to_string()];
+            let mut target = SymbolRef::new(&callee.symbol);
+            this.region_reference(ctx, owner, &mut target, false, iteration)?;
+            this.name_nested_callee(ctx, owner, &mut target, &mut named.arguments)?;
+            let callable = target.to_string();
+            this.name_reached_body(ctx, &mut target)?;
+            named.symbol = target.to_string();
+            let symbols = vec![named.symbol.clone()];
             Ok(this.named_value(named, symbols, Some(callable)))
         })
     }
 
     /// Bind the call in an instance of `owner` through a value naming the
-    /// known body `callable`, whose function type declares `contract`, from
-    /// its closed `facts` ([`Self::close_indirect_facts`]) and demand the
-    /// instance it names ([`Self::bind_known_callee`]); `receiver` types
-    /// the receiver operand the callee binds.
+    /// known body `callable` from its closed `facts`
+    /// ([`Self::close_indirect_facts`]) and demand the instance it names
+    /// ([`Self::bind_known_callee`]); `receiver` types the receiver operand
+    /// the callee binds.
     ///
     /// # Errors
     ///
@@ -743,19 +721,11 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         callable: &str,
-        contract: &[ParamDecl],
         facts: &CallFacts,
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<Closed<KnownCallee>, MonoError> {
         self.closing(|this| {
-            this.bind_known_callee(
-                ctx,
-                owner,
-                callable,
-                contract,
-                (&facts.param_args, &facts.instantiated),
-                receiver,
-            )
+            this.bind_known_callee(ctx, owner, callable, &facts.instantiated, receiver)
         })
     }
 
@@ -790,15 +760,7 @@ impl<'a> Specializer<'a> {
             return Ok(Closed::Value(None));
         };
         self.closing(|this| {
-            let mut param_args = facts.param_args.clone();
-            this.resolve_method_call(
-                ctx,
-                owner,
-                &receiver,
-                site,
-                &mut param_args,
-                &facts.instantiated,
-            )
+            this.resolve_method_call(ctx, owner, &receiver, site, &facts.instantiated)
         })
     }
 
@@ -834,23 +796,28 @@ impl<'a> Specializer<'a> {
     /// with no answer.
     pub(in crate::native) fn close_constant(
         &mut self,
-        held: HeldTypes<'_>,
+        ctx: &Context,
         template: &str,
-        (value, ty): (&ParamExpr, TypeHandle),
+        (value, ty): (ParamKey, TypeHandle),
         bindings: &Bindings,
-    ) -> Result<Closed<Option<Const>>, MonoError> {
-        // The type is the register's, closed answering what it applies;
-        // the value is closed past it.
-        let ty = match self.close_type(held.0, template, ty, bindings)? {
+    ) -> Result<Closed<Option<Constant>>, MonoError> {
+        let ty = match self.close_type(ctx, template, ty, bindings)? {
             Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
-            Closed::Value(ty) => export_type(held.0, held.1, ty).ok(),
+            Closed::Value(ty) => ty,
         };
+        // A callable binder bound to a function symbol is that symbol,
+        // whose arguments may keep a closed application unevaluated (a
+        // nested body's generator applied to the instance it is declared
+        // in), which no evaluation enters.
+        if let Some(function) = bound_function(ctx, value, bindings) {
+            return Ok(Closed::Value(Constant::reading(ctx, function, ty)));
+        }
         let bindings = self.instance_bindings(bindings);
         self.closing(|this| {
-            this.answer_conformance_subjects(held.0, template, value, &bindings)?;
-            this.judge_param_rebinds(held.0, template, value, &bindings)?;
-            let value = this.applied(held.0, template, value, &bindings)?;
-            this.param_constant(held.0, &value, &bindings, ty.as_ref())
+            let closed = this
+                .evaluated(ctx, template, value, &bindings)?
+                .or_else(|| origin_value(ctx, ty));
+            Ok(closed.and_then(|value| Constant::reading(ctx, &value, ty)))
         })
     }
 
@@ -874,9 +841,10 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The property `constant` of an op in `template`, closed under the
+    /// The value of the attribute `key` of an op in `template` at the
     /// instance `bindings` stand for: an op's index, fast-math flags,
-    /// ordering, scope, or intrinsic name.
+    /// ordering, scope, or intrinsic name. `None` inside when the instance
+    /// leaves it open.
     ///
     /// # Errors
     ///
@@ -885,15 +853,11 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        constant: &Const,
+        key: ParamKey,
         bindings: &Bindings,
-    ) -> Result<Closed<Const>, MonoError> {
+    ) -> Result<Closed<Option<PayloadValue>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(|this| {
-            let mut closed = constant.clone();
-            this.close_property(ctx, template, &mut closed, &bindings)?;
-            Ok(closed)
-        })
+        self.closing(|this| this.evaluated(ctx, template, key, &bindings))
     }
 
     /// The field or alternative index `index` of an op in the instance
@@ -961,7 +925,7 @@ impl<'a> Specializer<'a> {
         template: &str,
         op: &str,
         array: TypeHandle,
-        index: &mojito_dialect::value::Const,
+        index: &Constant,
     ) -> Result<(), MonoError> {
         gather::verify_array_index(ctx, op, array, index)
             .map_err(|message| self.instantiation_failure(template, message))
@@ -980,21 +944,14 @@ impl<'a> Specializer<'a> {
         mask: ParamKey,
         bindings: &Bindings,
     ) -> Result<Closed<Option<Vec<usize>>>, MonoError> {
-        let bindings = self.instance_bindings(bindings);
-        let closed = self.substituting(ctx, template, &bindings, |_| {
-            Ok(evaluator::evaluate(ctx, mask, &bindings).ok())
-        })?;
-        let mask = match closed {
-            Closed::Value(Some(mask)) => exported_constant(ctx, &mask, &bindings)?,
+        let mask = match self.close_attribute(ctx, template, mask, bindings)? {
+            Closed::Value(Some(mask)) => mask,
             Closed::Value(None) => return Ok(Closed::Value(None)),
             Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
         };
         gather::mask_lanes(&mask)
             .map(|lanes| Closed::Value(Some(lanes)))
-            .map_err(|message| MonoError {
-                kind: MonoErrorKind::Instantiation,
-                ..self.error(Some(template), message)
-            })
+            .map_err(|message| self.instantiation_failure(template, message))
     }
 
     /// The display the closed constant `k`, read at the type `ty`, is built
@@ -1012,15 +969,19 @@ impl<'a> Specializer<'a> {
     /// does not hold.
     pub(in crate::native) fn constant_display(
         &self,
-        k: &Const,
-        ty: &Ty,
-    ) -> Result<Option<ConstantDisplay<'a>>, MonoError> {
-        let (Const::Value(value @ CtValue::Tuple(names)), Some((element, length))) =
-            (k, array_instance_parts(ty))
+        ctx: &Context,
+        k: &Constant,
+        ty: TypeHandle,
+    ) -> Result<Option<ListDisplay<'a>>, MonoError> {
+        let (Some(value @ PayloadValue::Tuple(names)), Some((element, length))) =
+            (k.closed(ctx), array_instance_parts(ctx, ty))
         else {
             return Ok(None);
         };
-        if !names.iter().all(|name| matches!(name, CtValue::Str(_))) {
+        if !names
+            .iter()
+            .all(|name| matches!(name, PayloadValue::Str(_)))
+        {
             return Ok(None);
         }
         let array = LangItem::Array.linked();
@@ -1038,24 +999,23 @@ impl<'a> Specializer<'a> {
                     declaration.variadic.is_some(),
                 )
             })
-            .filter(|_| usize::try_from(length).ok() == Some(names.len()))
+            .filter(|_| {
+                matches!(ParamAttr(length).value(ctx), Some(PayloadValue::Int(length))
+                    if usize::try_from(*length).ok() == Some(names.len()))
+            })
             .and_then(|(initializer, declaration)| {
-                let count = || TyArg::value(CtValue::Int(length));
-                Some(ConstantDisplay {
-                    element: element.clone(),
+                Some(ListDisplay {
+                    element,
                     elements: names
                         .iter()
-                        .map(|name| Const::of_parameter_value(name, Some(element)))
+                        .map(|name| Constant::reading(ctx, name, element))
                         .collect::<Option<_>>()?,
                     initializer,
-                    arguments: ParamDecl::apply_named(
-                        &declaration.param_decls,
-                        &[
-                            (ARRAY_ELEMENT_PARAM, TyArg::Ty(element.clone())),
-                            (ARRAY_LENGTH_PARAM, count()),
-                            (ARRAY_LITERAL_SIZE_PARAM, count()),
-                        ],
-                    ),
+                    arguments: vec![
+                        (ARRAY_ELEMENT_PARAM, PayloadTyArg::Ty(element)),
+                        (ARRAY_LENGTH_PARAM, PayloadTyArg::Val(length)),
+                        (ARRAY_LITERAL_SIZE_PARAM, PayloadTyArg::Val(length)),
+                    ],
                     owned: declaration.variadic_convention
                         == Some(mojito_ast::ast::ArgConvention::Var),
                 })
@@ -1063,7 +1023,11 @@ impl<'a> Specializer<'a> {
         display.map(Some).ok_or_else(|| MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,
-            construct: format!("constructing the parameter value `{value}` at `{ty}`"),
+            construct: format!(
+                "constructing the parameter value `{}` at `{}`",
+                spelled_value(ctx, value),
+                source(ctx, ty)
+            ),
         })
     }
 
@@ -1076,24 +1040,23 @@ impl<'a> Specializer<'a> {
     ///
     /// # Errors
     ///
-    /// A closed type that cannot be default-constructed, or that does not
-    /// import.
+    /// A closed type that cannot be default-constructed.
     pub(in crate::native) fn initializer_construction(
         &mut self,
         template: &str,
         (ctx, symbols): (&Context, &KgenModule),
-        (witness, operands): (&GetWitness, usize),
+        (witness, operands): (&GetWitnessAttr, usize),
         bindings: &Bindings,
     ) -> Result<Closed<Option<InitializerConstruction>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.substituting(ctx, template, &bindings, |_| {
-            let Ok(ty) = close_type(ctx, imported(ctx, &witness.ty)?, &bindings) else {
+            let Ok(ty) = close_type(ctx, witness.type_value, &bindings) else {
                 return Ok(None);
             };
             Ok(initializer_construction(
                 ctx,
                 ty,
-                &witness.requirement,
+                &witness.witness_name,
                 operands,
                 symbols,
             )?)
@@ -1143,10 +1106,14 @@ impl<'a> Specializer<'a> {
 
     /// The failure of an initializer witness call of `witness` that
     /// `template`'s instance left unfolded.
-    pub(in crate::native) fn unconstructed(template: &str, witness: &GetWitness) -> MonoError {
+    pub(in crate::native) fn unconstructed(
+        ctx: &Context,
+        template: &str,
+        witness: &GetWitnessAttr,
+    ) -> MonoError {
         MonoError {
             function: Some(template.to_string()),
-            ..unconstructed_error(witness)
+            ..unconstructed_error(ctx, witness)
         }
     }
 
@@ -1162,8 +1129,8 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        cond: &Const,
-        message: Option<&Const>,
+        cond: &ParamAttr,
+        message: Option<&Constant>,
         bindings: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let bindings = self.instance_bindings(bindings);
@@ -1171,22 +1138,19 @@ impl<'a> Specializer<'a> {
             if this.decide_comptime_test(ctx, template, cond, &bindings)? {
                 return Ok(None);
             }
-            let message = match message {
-                Some(Const::Param(expression)) => {
-                    this.assertion_message(ctx, template, expression, &bindings)?
-                }
-                Some(Const::Str(message)) => message.clone(),
-                _ => String::new(),
-            };
-            Ok(Some(message))
+            message
+                .map_or_else(
+                    || Ok(String::new()),
+                    |message| this.assertion_message(ctx, template, message, &bindings),
+                )
+                .map(Some)
         })?;
         match holds {
             Closed::Blocked(blocker) => Ok(Closed::Blocked(blocker)),
             Closed::Value(None) => Ok(Closed::Value(())),
-            Closed::Value(Some(message)) => Err(MonoError {
-                kind: MonoErrorKind::Instantiation,
-                ..self.error(Some(template), format!("constraint failed: {message}"))
-            }),
+            Closed::Value(Some(message)) => {
+                Err(self.instantiation_failure(template, format!("constraint failed: {message}")))
+            }
         }
     }
 
@@ -1203,7 +1167,7 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        conds: &[Const],
+        conds: &[ParamAttr],
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
@@ -1218,7 +1182,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The iterators the `comptime for` of `template` binding `binder` over
-    /// `source` steps to under the instance `bindings` stand for
+    /// `sequence` steps to under the instance `bindings` stand for
     /// ([`Specializer::trip_elements`]): each iterator its `has_next` test
     /// accepts, then the exhausted one.
     ///
@@ -1235,13 +1199,13 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         binder: &ParamRef,
-        source: &ComptimeSequence,
+        sequence: &ComptimeForSequence,
         bindings: &Bindings,
-    ) -> Result<Closed<Vec<CtValue>>, MonoError> {
+    ) -> Result<Closed<Vec<ParamKey>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         let spent = self.unroll_spent;
         let iterators =
-            self.closing(|this| this.trip_elements(ctx, template, binder, source, &bindings))?;
+            self.closing(|this| this.trip_elements(ctx, template, binder, sequence, &bindings))?;
         if matches!(iterators, Closed::Blocked(_)) {
             self.fuel += self.unroll_spent - spent;
             self.unroll_spent = spent;
@@ -1253,13 +1217,12 @@ impl<'a> Specializer<'a> {
     /// iteration's `iterator`, the bindings of that iteration's clone of
     /// the body.
     pub(in crate::native) fn iteration_bindings(
-        ctx: &Context,
         bindings: &Bindings,
         binder: &ParamRef,
-        iterator: &CtValue,
+        iterator: ParamKey,
     ) -> Bindings {
         let mut iteration = bindings.clone();
-        iteration.bind_constant(ctx, binder.clone(), iterator);
+        iteration.values.insert(binder.clone(), iterator);
         iteration
     }
 
@@ -1275,7 +1238,7 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        element: &ParamExpr,
+        element: ParamKey,
         iteration: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
         let iteration = self.instance_bindings(iteration);
@@ -1285,8 +1248,8 @@ impl<'a> Specializer<'a> {
     /// The facts of a direct call of `callee` in `template` closed under
     /// the instance `bindings` stand for, before the call binds: each
     /// argument binding a parameter `callee` removed that
-    /// has no value erased, each type substituted, each solved argument and
-    /// each compile-time argument closed, its conformance queries answered.
+    /// has no value erased, each type substituted, and each solved argument
+    /// closed, its conformance queries answered.
     ///
     /// # Errors
     ///
@@ -1481,8 +1444,8 @@ impl Specializer<'_> {
     /// The facts of a call closed under the instance `bindings` stand for
     /// ([`Self::close_call_facts`]): each valueless argument binding a
     /// parameter the function `erasing` names, of the parameters it lists,
-    /// removed erased, each type substituted, each solved argument and each
-    /// compile-time argument closed, its conformance queries answered.
+    /// removed erased, each type substituted, and each solved argument
+    /// closed, its conformance queries answered.
     fn close_facts(
         &mut self,
         ctx: &Context,
@@ -1504,7 +1467,7 @@ impl Specializer<'_> {
                 &bindings,
             );
         }
-        let substituted = self.substituting(ctx, template, &bindings, |this| {
+        self.substituting(ctx, template, &bindings, |this| {
             let holds = |proposition| this.decides(ctx, proposition, &bindings);
             let close = |ty| close_type_answering(ctx, ty, &bindings, &holds);
             let receiver = facts
@@ -1522,37 +1485,9 @@ impl Specializer<'_> {
                 .iter()
                 .map(|argument| close_argument_answering(ctx, argument, &bindings, &holds))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok((receiver, spelled, instantiated))
-        })?;
-        let (receiver, spelled, instantiated) = match substituted {
-            Closed::Value(substituted) => substituted,
-            Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
-        };
-        // A call's compile-time arguments are closed past the body's
-        // substitution, as `answer_param_constants` closes them.
-        self.closing(|this| {
-            let mut param_args = facts.param_args.clone();
-            for argument in &mut param_args {
-                if let Some(expr) = &argument.expr {
-                    let expr = ParamContext::detached()
-                        .answer_conformances(expr, &mut |subject, trait_name| {
-                            this.subject_conforms(ctx, subject, trait_name, &bindings)
-                        })
-                        .unwrap_or_else(|_| expr.clone());
-                    argument.expr = Some(match closed_expr(ctx, &expr, &bindings) {
-                        Ok(closed)
-                            if closed.as_constant().is_none() && closed.is_closed_application() =>
-                        {
-                            closed
-                        }
-                        _ => this.applied(ctx, template, &expr, &bindings)?,
-                    });
-                }
-            }
             Ok(CallFacts {
-                receiver: receiver.clone(),
-                param_args,
-                instantiated: instantiated.clone(),
+                receiver,
+                instantiated,
                 spelled,
             })
         })
@@ -1622,16 +1557,45 @@ fn variant_position(
         })
 }
 
-/// The element type and length of an `Array` instance, a mono-named one
-/// included.
-fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
-    let (name, arguments) = ty.kind().as_non_simd_struct()?;
-    if nominal_template(name) != LangItem::Array.linked() {
+/// The function symbol `bindings` bind the callable binder `value` reads to;
+/// `None` for any other parameter.
+fn bound_function<'c>(
+    ctx: &'c Context,
+    value: ParamKey,
+    bindings: &Bindings,
+) -> Option<&'c PayloadValue> {
+    let PayloadNode::DeclRef(binder) = &value.get(ctx).node else {
+        return None;
+    };
+    let bound = bindings.values.get(&binder.reference().ok()?)?;
+    let bound = bound.get(ctx).node.as_constant()?;
+    matches!(bound, PayloadValue::FuncSymbol { .. }).then_some(bound)
+}
+
+/// The value of an origin read at run time at the `Origin` type `ty`, whose
+/// parameters are all its state: the erased origin leaves the struct with no
+/// fields, as upstream materializes it. `None` for any other type.
+fn origin_value(ctx: &Context, ty: TypeHandle) -> Option<PayloadValue> {
+    declared_struct(ctx, ty)
+        .filter(|applied| is_nominal_instance(&applied.symbol, LangItem::Origin.linked()))
+        .map(|applied| PayloadValue::Struct {
+            name: applied.symbol.clone(),
+            fields: Vec::new(),
+        })
+}
+
+/// The element type and the length argument of an `Array` instance, a
+/// mono-named one included.
+fn array_instance_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, ParamKey)> {
+    let applied = dyn_cast::<StructType>(ctx, ty)?;
+    if nominal_template(&applied.symbol) != LangItem::Array.linked() {
         return None;
     }
-    match arguments.as_slice() {
-        [TyArg::Ty(element), length] if let Some(CtValue::Int(length)) = length.as_value() => {
-            Some((element, *length))
+    match applied.args.as_slice() {
+        [PayloadTyArg::Ty(element), PayloadTyArg::Val(length)]
+            if matches!(ParamAttr(*length).value(ctx), Some(PayloadValue::Int(_))) =>
+        {
+            Some((*element, *length))
         }
         _ => None,
     }
@@ -1639,8 +1603,8 @@ fn array_instance_parts(ty: &Ty) -> Option<(&Ty, i64)> {
 
 /// The failure of an initializer witness call of `witness` an instance
 /// left unfolded ([`Specializer::unconstructed`]).
-fn unconstructed_error(witness: &GetWitness) -> MonoError {
-    let verb = if witness.requirement.as_str()
+fn unconstructed_error(ctx: &Context, witness: &GetWitnessAttr) -> MonoError {
+    let verb = if witness.witness_name
         == mojito_checked::declaration::TraitDeclaration::copy_initializer().dispatch
     {
         "copying through"
@@ -1652,7 +1616,8 @@ fn unconstructed_error(witness: &GetWitness) -> MonoError {
         function: None,
         construct: format!(
             "{verb} `{}` through the `{}` initializer without a concrete binding",
-            witness.ty, witness.trait_name
+            source(ctx, witness.type_value),
+            witness.trait_symbol
         ),
     }
 }

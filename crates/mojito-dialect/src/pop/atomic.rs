@@ -51,6 +51,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{
     Constant, ConstantAttr, constant_of, export_constant, import_constant, set_constant,
 };
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{
     DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, StructType as KgenStructType,
 };
@@ -202,12 +203,18 @@ impl Ordering {
     /// is its attribute, any other constant its value attribute, typed
     /// `!kgen.deferred` as an untyped `__mlir_attr` is.
     pub fn import(ctx: &Context, k: &Const) -> Result<Self> {
-        if let Const::Value(CtValue::MlirAttr(attribute)) = k
+        import_constant(ctx, k, DeferredType::get(ctx).into())
+            .map(|constant| Self::of(ctx, &constant))
+    }
+
+    /// The ordering `constant` stands for, as [`Self::import`] reads one.
+    pub fn of(ctx: &Context, constant: &Constant) -> Self {
+        if let Some(PayloadValue::MlirAttr(attribute)) = constant.closed(ctx)
             && let Some(ordering) = AtomicOrdering::parse(attribute)
         {
-            return Ok(Self::Known(ordering));
+            return Self::Known(ordering);
         }
-        import_constant(ctx, k, DeferredType::get(ctx).into()).map(Self::Constant)
+        Self::Constant(constant.retyped(ctx, DeferredType::get(ctx).into()))
     }
 
     /// The constant this ordering stands for, the inverse of

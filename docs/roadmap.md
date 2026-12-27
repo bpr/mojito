@@ -1359,33 +1359,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3728 The elaborator evaluates a compile-time value as a `CtValue`**
-
-  Slice W6.22b of `docs/pliron-backend-pivot-plan.md`.
-  - `Specializer::evaluations` maps a function and its `CtValue` arguments to a
-    `CtValue`. Key it by parameter attributes, as `Applications` is, and hold a
-    `PayloadValue`.
-  - In `mono/specializer.rs`: `resolve_application`, `applied`,
-    `demand_application`, `argument_value`, `decide_comptime_test`,
-    `decide_comptime_value`, `decide_proposition`, `close_property`,
-    `param_constant`, `subject_conforms`, and the `name_*` functions of nested
-    callees.
-  - In `mono/seam.rs`: `close_constant`, `close_attribute`, `close_mask`,
-    `close_facts`, `constant_display`, `initializer_construction`,
-    `decide_assertion`, and `decide_comptime_if`.
-  - Also `judge_param_rebinds` (`mono/rebind.rs`), `unroll.rs`, `select.rs`,
-    `symbolic.rs`, `availability.rs`, and the index and mask constants of
-    `gather.rs`.
-  - `Backend::evaluate` takes and returns the dialects' values. `mojito-vm`
-    converts them inside until R3562 (W6.25).
-  - `list_displays::ListDisplay` has no other reader, so it takes handles.
-  - An `or` whose first operand holds must still not run the function its second
-    applies.
-  - Done when `mono/` names `Const`, `CtValue`, and `ParamExpr` only in
-    `bridge.rs`, for declarations.
-  - Depends on R3727 (W6.22a, the types an evaluation's instance holds).
-  - Model: Opus, Planned.
-
 - [ ] **R3729 The elaborator reads a declaration as the check's**
 
   Slice W6.22c of `docs/pliron-backend-pivot-plan.md`.
@@ -1400,7 +1373,7 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     `Ty` because a package's header is read in the package's own context. Its
     handle has to be cloned into the program's.
   - `load_fragment` takes the module alone, not its functions' declarations too.
-  - Delete `mono/bridge.rs`, `Bindings::exports`, and `ct_bindings`.
+  - Delete `mono/bridge.rs` and `Bindings::exports`.
   - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
     asks for a native layout (R3561 (W6.24)).
   - Depends on R3728 (W6.22b, the values a declaration's defaults close to).
@@ -12987,7 +12960,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   argument holds a run-time register, so the field and everything that
   carries it are dead weight beside upstream's attribute-only call.
   - Delete `CallParamArg::value` (`crates/mojito-dialect/src/value.rs`).
-  - Delete `bind_explicit_value_arguments` (`mono/unify.rs`).
   - Delete the dialect's `PayloadParamArg::value`, `registers_held`,
     `verify_attribute_arguments`, and
     `RaiseEdgeInterface::trailing_registers`.

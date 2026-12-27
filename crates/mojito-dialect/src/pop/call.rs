@@ -226,8 +226,12 @@ impl CallLlvmIntrinsicOp {
         spread: Option<usize>,
     ) -> Result<Self> {
         let op: Self = new_op(ctx, results, args, 0);
-        op.set_intrinsic(ctx, intrinsic)?;
-        op.set_side_effect(ctx, has_side_effect)?;
+        let i1 = IntegerType::get(ctx, 1, Signedness::Signless).into();
+        op.set_intrinsic(
+            ctx,
+            &import_constant(ctx, intrinsic, StringType::get(ctx).into())?,
+        );
+        op.set_side_effect(ctx, &import_constant(ctx, has_side_effect, i1)?);
         if let Some(position) = spread {
             let pack = index_attr(ctx, position as u64);
             op.get_operation()
@@ -238,42 +242,36 @@ impl CallLlvmIntrinsicOp {
         Ok(op)
     }
 
-    /// Set the intrinsic's name to `intrinsic`, a `!kgen.string` constant.
-    ///
-    /// # Errors
-    ///
-    /// A constant that does not import as a `!kgen.string`.
-    pub fn set_intrinsic(&self, ctx: &Context, intrinsic: &Const) -> Result<()> {
-        let intrinsic = import_constant(ctx, intrinsic, StringType::get(ctx).into())?;
+    /// Set the intrinsic's name to `intrinsic`, at `!kgen.string`.
+    pub fn set_intrinsic(&self, ctx: &Context, intrinsic: &Constant) {
         replace_constant(
             ctx,
             self.get_operation(),
             &ATTR_KEY_INTRIN,
             &ATTR_KEY_MOJITO_INTRIN_FORM,
-            intrinsic,
+            intrinsic.retyped(ctx, StringType::get(ctx).into()),
         );
-        Ok(())
     }
 
-    /// Set the side-effect flag to `has_side_effect`: an `i1` attribute
-    /// when it is a closed `Bool`, else the constant.
-    ///
-    /// # Errors
-    ///
-    /// A constant that does not import as an `i1`.
-    pub fn set_side_effect(&self, ctx: &Context, has_side_effect: &Const) -> Result<()> {
+    /// Set the side-effect flag to `has_side_effect`: an `i1` attribute when
+    /// it is a `Bool` read as a value, else the constant at `i1`.
+    pub fn set_side_effect(&self, ctx: &Context, has_side_effect: &Constant) {
         let operation = self.get_operation();
         let i1 = IntegerType::get(ctx, 1, Signedness::Signless);
-        let Const::Value(CtValue::Bool(flag)) = has_side_effect else {
-            let constant = import_constant(ctx, has_side_effect, i1.into())?;
+        let flag = has_side_effect
+            .form
+            .is_some()
+            .then(|| has_side_effect.closed(ctx))
+            .flatten();
+        let Some(PayloadValue::Bool(flag)) = flag else {
             replace_constant(
                 ctx,
                 operation,
                 &ATTR_KEY_HAS_SIDE_EFFECTS,
                 &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-                constant,
+                has_side_effect.retyped(ctx, i1.into()),
             );
-            return Ok(());
+            return;
         };
         let flag = IntegerAttr::new(
             i1,
@@ -282,7 +280,6 @@ impl CallLlvmIntrinsicOp {
         let attributes = &mut operation.deref_mut(ctx).attributes;
         attributes.0.remove(&ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM);
         attributes.set(ATTR_KEY_HAS_SIDE_EFFECTS.clone(), flag);
-        Ok(())
     }
 
     /// The intrinsic's name.

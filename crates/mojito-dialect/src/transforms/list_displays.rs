@@ -19,14 +19,16 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_types::types::{Ty, TyArg};
+use mojito_types::types::Ty;
 
 use crate::import::pointer_conversion;
 use crate::kgen::call::{CallOp, FuncSymbolAttr};
-use crate::kgen::constant::{ParamConstantOp, import_constant};
+use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::ParamAttr;
 use crate::kgen::param::domain::closed_type;
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType, PointerType};
 use crate::mojito::call::CallAttr;
@@ -34,8 +36,7 @@ use crate::pop::array::ArrayCreateOp;
 use crate::pop::memory::{StackAllocLifetimeStartOp, StackAllocationOp, StoreOp};
 use crate::rewriter::PatternRewriter;
 use crate::transforms::lifecycle_calls::plain_gap;
-use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, import_ty_args, import_type};
-use crate::value::Const;
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
 use crate::variadic_list::{
     array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
     list_constructor_args, variadic_list_type,
@@ -44,12 +45,12 @@ use crate::variadic_list::{
 /// The display a constant is built as.
 pub struct ListDisplay<'d> {
     /// The type of its elements.
-    pub element: &'d Ty,
-    pub elements: &'d [Const],
+    pub element: TypeHandle,
+    pub elements: Vec<Constant>,
     /// The `__list_literal__` initializer called on them, and the
-    /// compile-time arguments it is called at.
+    /// compile-time arguments it is called at, each by its parameter's name.
     pub initializer: &'d str,
-    pub arguments: &'d [TyArg],
+    pub arguments: Vec<(&'static str, PayloadTyArg)>,
     /// Whether the initializer's collector owns its elements (`var *xs`).
     pub owned: bool,
 }
@@ -62,13 +63,12 @@ pub struct ListDisplay<'d> {
 ///
 /// # Errors
 ///
-/// When a type or a constant does not import, or `symbols` name no
-/// `VariadicList` or no callee.
+/// When `symbols` name no `VariadicList` or no callee.
 pub fn construct_display(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     constant: ParamConstantOp,
-    display: &ListDisplay<'_>,
+    display: ListDisplay<'_>,
     symbols: &KgenModule,
 ) -> Result<Vec<Ptr<Operation>>> {
     let site = constant.get_operation();
@@ -84,20 +84,20 @@ pub fn construct_display(
         initializer,
         arguments,
         owned,
-    } = *display;
-    let element = import_type(ctx, element)?;
-    let arguments = import_ty_args(ctx, arguments)?;
-    let values = elements
-        .iter()
+    } = display;
+    let values: Vec<Value> = elements
+        .into_iter()
         .map(|value| writer.constant(ctx, value, element))
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
     let reference = element_lit_ref_type(ctx, element, owned);
     let references = values
         .into_iter()
         .map(|value| writer.spill(ctx, value, (element, reference)))
         .collect();
     let list = writer.list(ctx, references, element, owned)?;
-    let none = writer.constant(ctx, &Const::None, NoneType::get(ctx).into())?;
+    let none = NoneType::get(ctx).into();
+    let value = ParamAttr::constant(ctx, none, PayloadValue::None);
+    let none = writer.constant(ctx, value.into(), none);
     let none_type = closed_type(ctx, &Ty::none_type());
     let marker = writer.call(
         ctx,
@@ -113,6 +113,9 @@ pub fn construct_display(
         spread: OptionalNumber::Some(0),
         param_args: Vec::new(),
     };
+    let arguments = writer.applied(ctx, initializer, |ctx, params| {
+        params.apply_named(ctx, &arguments)
+    })?;
     let callee = writer.callee(ctx, initializer, arguments)?;
     let call = CallOp::new(
         ctx,
@@ -150,10 +153,9 @@ impl DisplayWriter<'_, '_, '_> {
         value
     }
 
-    fn constant(&mut self, ctx: &mut Context, value: &Const, ty: TypeHandle) -> Result<Value> {
-        let value = import_constant(ctx, value, ty)?;
+    fn constant(&mut self, ctx: &mut Context, value: Constant, ty: TypeHandle) -> Value {
         let constant = ParamConstantOp::new(ctx, value, ty).get_operation();
-        Ok(self.define(ctx, constant))
+        self.define(ctx, constant)
     }
 
     /// Store `value`, of type `ty`, in storage of its own, and give the
@@ -192,9 +194,6 @@ impl DisplayWriter<'_, '_, '_> {
             return input_err_noloc!("a list display's `{name}` is declared by nothing");
         };
         let symbol = LangMethod::VariadicListInit.symbol();
-        let Some(constructor) = self.symbols.function_type(ctx, symbol)? else {
-            return input_err_noloc!("a list display's callee `{symbol}` is declared by nothing");
-        };
         let length = references.len();
         let array_ty = list_array_type(ctx, element, owned, length);
         let array = ArrayCreateOp::new(ctx, references, array_ty).get_operation();
@@ -203,10 +202,9 @@ impl DisplayWriter<'_, '_, '_> {
         let origin = element_origin(ctx, owned);
         let list = DeclaredParams::new(ctx, &list);
         let list = variadic_list_type(ctx, &list, element, (owned, owned), origin);
-        let arguments = dyn_cast::<GeneratorType>(ctx, constructor).map_or_default(|constructor| {
-            let constructor = DeclaredParams::new(ctx, &constructor);
-            list_constructor_args(ctx, &constructor, element, owned, length)
-        });
+        let arguments = self.applied(ctx, symbol, |ctx, constructor| {
+            list_constructor_args(ctx, constructor, element, owned, length)
+        })?;
         self.call(ctx, (symbol, arguments), vec![array], list)
     }
 
@@ -223,6 +221,27 @@ impl DisplayWriter<'_, '_, '_> {
         Ok(self.define(ctx, call))
     }
 
+    /// The arguments `apply` gives the parameters `symbol` declares, none for
+    /// a callee that declares none.
+    fn applied(
+        &self,
+        ctx: &Context,
+        symbol: &str,
+        apply: impl FnOnce(&Context, &DeclaredParams<'_>) -> Vec<PayloadTyArg>,
+    ) -> Result<Vec<PayloadTyArg>> {
+        let signature = self.signature(ctx, symbol)?;
+        Ok(dyn_cast::<GeneratorType>(ctx, signature)
+            .map_or_default(|callee| apply(ctx, &DeclaredParams::new(ctx, &callee))))
+    }
+
+    /// The signature `symbol` declares.
+    fn signature(&self, ctx: &Context, symbol: &str) -> Result<TypeHandle> {
+        self.symbols.function_type(ctx, symbol)?.map_or_else(
+            || input_err_noloc!("a list display's callee `{symbol}` is declared by nothing"),
+            Ok,
+        )
+    }
+
     /// The callee attribute of a call of `symbol` at `arguments`.
     fn callee(
         &self,
@@ -230,13 +249,10 @@ impl DisplayWriter<'_, '_, '_> {
         symbol: &str,
         arguments: Vec<PayloadTyArg>,
     ) -> Result<FuncSymbolAttr> {
-        let Some(signature) = self.symbols.function_type(ctx, symbol)? else {
-            return input_err_noloc!("a list display's callee `{symbol}` is declared by nothing");
-        };
         Ok(FuncSymbolAttr {
             symbol: symbol.to_string(),
             arguments,
-            signature,
+            signature: self.signature(ctx, symbol)?,
         })
     }
 }

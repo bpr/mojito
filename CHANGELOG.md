@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The elaborator evaluates a compile-time value as the dialects' own attribute
+  (R3728), and keys the result of an application by its argument attributes, as
+  upstream's elaborator does. A condition, a message, a loop's header, and a
+  constant each went through Rust values of the check. One evaluator now serves
+  them all, and it stops at an application nothing has run yet until its value
+  is known. No program's output changes.
+
 - The elaborator finds the struct instances a body reaches, and the lifecycle
   members it runs, by the dialects' own type handles (R3727), and makes each
   instance by cloning the struct's own op, as upstream's elaborator does. Each
