@@ -814,9 +814,8 @@ impl<'a> HeldBodies<'a> {
         let edges = if finding.is_none() && self.unit_reached(row).is_empty() {
             let walk = self.package.view();
             viewed(ctx, &walk, |ctx| {
-                KgenModule::of_package(ctx, STD_PACKAGE).map(|symbols| {
-                    package_successors(ctx, (name, op), (&symbols, &walk.declarations))
-                })
+                KgenModule::of_package(ctx, STD_PACKAGE)
+                    .map(|symbols| package_successors(ctx, (name, op), &symbols))
             })
             .map_err(|error| error.disp(ctx).to_string())?
         } else {

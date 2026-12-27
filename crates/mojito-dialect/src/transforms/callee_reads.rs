@@ -17,7 +17,7 @@ use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
 
-use crate::attr_type_walker::attribute_parts;
+use crate::attr_type_walker::held_parts;
 use crate::export::binary_operator;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
@@ -33,7 +33,6 @@ use crate::parameter_reads::LiftedBodies;
 use crate::rewriter::{arguments, nested_ops, region_blocks, results};
 use crate::struct_reads::StructReads;
 use crate::transforms::lifecycle_calls::destroy_witness;
-use crate::types::{ExportContext, export_type};
 
 /// The edges a pre-elaboration call-graph pass walks from the function op
 /// `function`, which `name` names: each callee `followed` accepts, once.
@@ -46,39 +45,38 @@ use crate::types::{ExportContext, export_type};
 ///
 /// # Errors
 ///
-/// A type or an attribute part that does not export, `followed`'s, or
-/// [`KgenModule::declaration`]'s.
+/// An attribute or a type of no kind the walk lists, `followed`'s, or
+/// [`KgenModule::callee`]'s.
 pub fn followed_callees(
     ctx: &Context,
-    params: &ExportContext,
     (name, function): (&str, Ptr<Operation>),
     symbols: &KgenModule,
     followed: impl Fn(&str) -> Result<bool>,
 ) -> Result<Vec<String>> {
     let ops = nested_ops(ctx, function);
     let mut callees = Vec::new();
-    let mut lifted = LiftedBodies::new();
-    if let Some(declaration) = symbols.declaration(ctx, name)? {
-        lifted.signature(declaration);
+    let lifted = LiftedBodies::new(ctx);
+    if let Some(callee) = symbols.callee(ctx, name)? {
+        lifted.signature(callee)?;
     }
-    let mut types: HashSet<TypeHandle> = region_blocks(ctx, function)
+    for argument in region_blocks(ctx, function)
         .into_iter()
         .flat_map(|block| arguments(ctx, block))
-        .map(|argument| argument.get_type(ctx))
-        .collect();
+    {
+        lifted.ty(argument.get_type(ctx))?;
+    }
     for &op in &ops {
         callees.extend(match Operation::get_op::<OperatorCallOp>(op, ctx) {
             Some(call) => call.gap(ctx).map(|gap| gap.resolved),
             None => direct_callee(ctx, op),
         });
         callees.extend(function_value(ctx, op));
-        for part in attribute_parts(ctx, params, op)? {
-            lifted.value(&part);
+        for part in held_parts(ctx, op)? {
+            lifted.part(&part)?;
         }
-        types.extend(op_values(ctx, op).map(|value| value.get_type(ctx)));
-    }
-    for ty in types {
-        lifted.ty(&export_type(ctx, params, ty)?);
+        for value in op_values(ctx, op) {
+            lifted.ty(value.get_type(ctx))?;
+        }
     }
     callees.extend(LifecycleRuns::of(ctx, ops).callees(ctx, symbols));
     callees.extend(lifted.finish());

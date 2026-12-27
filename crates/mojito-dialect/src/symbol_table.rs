@@ -123,12 +123,10 @@ impl<'t> SymbolTable<'t> {
         ctx: &Context,
         argument: &PayloadTyArg,
     ) -> Result<Vec<&'t str>, ParamError> {
-        let references = References {
-            table: self,
-            uses: RefCell::new(Vec::new()),
-        };
+        let uses = RefCell::new(Vec::new());
+        let references = References(|symbol: &str| uses.borrow_mut().extend(self.lookup(symbol)));
         Replacing::new(ctx, &references).ty_arg(argument)?;
-        Ok(references.uses.into_inner())
+        Ok(uses.into_inner())
     }
 
     /// The table's symbol `name`, when it holds one.
@@ -165,17 +163,16 @@ impl<'t> SymbolTable<'t> {
 }
 
 /// The walk of a type or parameter's symbol references, after
-/// `AttrTypeWalker` visiting `SymbolRefAttr`s: a struct type's and value's
-/// declaration, a function constant's and an application's function, and a
-/// callable parameter's default. It replaces nothing.
-struct References<'w, 't> {
-    table: &'w SymbolTable<'t>,
-    uses: RefCell<Vec<&'t str>>,
-}
+/// `AttrTypeWalker` visiting `SymbolRefAttr`s, each given to its visitor.
+///
+/// They are a struct type's and value's declaration, a function constant's
+/// and an application's function, and a callable parameter's default. It
+/// replaces nothing.
+pub struct References<F>(pub F);
 
-impl References<'_, '_> {
+impl<F: Fn(&str)> References<F> {
     fn refer(&self, symbol: &str) {
-        self.uses.borrow_mut().extend(self.table.lookup(symbol));
+        (self.0)(symbol);
     }
 
     fn callable_default(&self, ctx: &Context, default: CallableDefaultKey) {
@@ -194,7 +191,7 @@ impl References<'_, '_> {
     }
 }
 
-impl ParameterReplacer for References<'_, '_> {
+impl<F: Fn(&str)> ParameterReplacer for References<F> {
     fn try_replace_type(
         &self,
         walk: &mut Replacing<'_, Self>,

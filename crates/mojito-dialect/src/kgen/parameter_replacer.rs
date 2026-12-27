@@ -439,6 +439,72 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         })
     }
 
+    /// The `where` constraint `constraint` with its operands replaced.
+    pub fn constraint(&mut self, constraint: ConstraintKey) -> Result<ConstraintKey, ParamError> {
+        let ctx = self.ctx;
+        let node = match constraint.get(ctx) {
+            ConstraintPayload::WithMessage { condition, message } => {
+                ConstraintPayload::WithMessage {
+                    condition: self.constraint(*condition)?,
+                    message: message.clone(),
+                }
+            }
+            ConstraintPayload::Conforms {
+                operand,
+                trait_name,
+            } => ConstraintPayload::Conforms {
+                operand: self.operand(operand)?,
+                trait_name: trait_name.clone(),
+            },
+            ConstraintPayload::PackPredicate {
+                operand,
+                predicate,
+                all,
+            } => ConstraintPayload::PackPredicate {
+                operand: self.operand(operand)?,
+                predicate: predicate.clone(),
+                all: *all,
+            },
+            ConstraintPayload::PackContains { operand, element } => {
+                ConstraintPayload::PackContains {
+                    operand: self.operand(operand)?,
+                    element: self.operand(element)?,
+                }
+            }
+            ConstraintPayload::Trivial { lifecycle, operand } => ConstraintPayload::Trivial {
+                lifecycle: *lifecycle,
+                operand: self.operand(operand)?,
+            },
+            ConstraintPayload::Eq(left, right) => {
+                ConstraintPayload::Eq(self.operand(left)?, self.operand(right)?)
+            }
+            ConstraintPayload::Ne(left, right) => {
+                ConstraintPayload::Ne(self.operand(left)?, self.operand(right)?)
+            }
+            ConstraintPayload::Lt(left, right) => {
+                ConstraintPayload::Lt(self.operand(left)?, self.operand(right)?)
+            }
+            ConstraintPayload::Le(left, right) => {
+                ConstraintPayload::Le(self.operand(left)?, self.operand(right)?)
+            }
+            ConstraintPayload::Gt(left, right) => {
+                ConstraintPayload::Gt(self.operand(left)?, self.operand(right)?)
+            }
+            ConstraintPayload::Ge(left, right) => {
+                ConstraintPayload::Ge(self.operand(left)?, self.operand(right)?)
+            }
+            ConstraintPayload::And(left, right) => {
+                ConstraintPayload::And(self.constraint(*left)?, self.constraint(*right)?)
+            }
+            ConstraintPayload::Or(left, right) => {
+                ConstraintPayload::Or(self.constraint(*left)?, self.constraint(*right)?)
+            }
+            ConstraintPayload::Not(inner) => ConstraintPayload::Not(self.constraint(*inner)?),
+            ConstraintPayload::Bool(_) => return Ok(constraint),
+        };
+        Ok(Uniqued::new(ctx, node))
+    }
+
     /// A parameter whose replacer answers nothing, rebuilt over its replaced
     /// parts.
     pub(super) fn param_parts(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
@@ -1031,71 +1097,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 then_value: self.callable_default(*then_value)?,
                 else_value: self.callable_default(*else_value)?,
             },
-        };
-        Ok(Uniqued::new(ctx, node))
-    }
-
-    fn constraint(&mut self, constraint: ConstraintKey) -> Result<ConstraintKey, ParamError> {
-        let ctx = self.ctx;
-        let node = match constraint.get(ctx) {
-            ConstraintPayload::WithMessage { condition, message } => {
-                ConstraintPayload::WithMessage {
-                    condition: self.constraint(*condition)?,
-                    message: message.clone(),
-                }
-            }
-            ConstraintPayload::Conforms {
-                operand,
-                trait_name,
-            } => ConstraintPayload::Conforms {
-                operand: self.operand(operand)?,
-                trait_name: trait_name.clone(),
-            },
-            ConstraintPayload::PackPredicate {
-                operand,
-                predicate,
-                all,
-            } => ConstraintPayload::PackPredicate {
-                operand: self.operand(operand)?,
-                predicate: predicate.clone(),
-                all: *all,
-            },
-            ConstraintPayload::PackContains { operand, element } => {
-                ConstraintPayload::PackContains {
-                    operand: self.operand(operand)?,
-                    element: self.operand(element)?,
-                }
-            }
-            ConstraintPayload::Trivial { lifecycle, operand } => ConstraintPayload::Trivial {
-                lifecycle: *lifecycle,
-                operand: self.operand(operand)?,
-            },
-            ConstraintPayload::Eq(left, right) => {
-                ConstraintPayload::Eq(self.operand(left)?, self.operand(right)?)
-            }
-            ConstraintPayload::Ne(left, right) => {
-                ConstraintPayload::Ne(self.operand(left)?, self.operand(right)?)
-            }
-            ConstraintPayload::Lt(left, right) => {
-                ConstraintPayload::Lt(self.operand(left)?, self.operand(right)?)
-            }
-            ConstraintPayload::Le(left, right) => {
-                ConstraintPayload::Le(self.operand(left)?, self.operand(right)?)
-            }
-            ConstraintPayload::Gt(left, right) => {
-                ConstraintPayload::Gt(self.operand(left)?, self.operand(right)?)
-            }
-            ConstraintPayload::Ge(left, right) => {
-                ConstraintPayload::Ge(self.operand(left)?, self.operand(right)?)
-            }
-            ConstraintPayload::And(left, right) => {
-                ConstraintPayload::And(self.constraint(*left)?, self.constraint(*right)?)
-            }
-            ConstraintPayload::Or(left, right) => {
-                ConstraintPayload::Or(self.constraint(*left)?, self.constraint(*right)?)
-            }
-            ConstraintPayload::Not(inner) => ConstraintPayload::Not(self.constraint(*inner)?),
-            ConstraintPayload::Bool(_) => return Ok(constraint),
         };
         Ok(Uniqued::new(ctx, node))
     }

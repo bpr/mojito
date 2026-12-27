@@ -61,9 +61,8 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_checked::declarations::Declarations;
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::Ty;
 
 use crate::call_bindings::{
     addressed_operand, by_address_parameter, by_address_receiver, passes_receiver,
@@ -97,7 +96,7 @@ use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, era
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::ReducedBody;
-use crate::types::{ExportContext, dyn_cast, import_type};
+use crate::types::{ExportContext, dyn_cast};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "remove-unused-params";
@@ -449,7 +448,7 @@ impl<'a> Walk<'a> {
             destroy_indexes: &HashSet::new(),
         };
         let reduced = ReducedBody::of(&body, entry, removed_args, arguments)?;
-        let reads = reduced.named_bodies(self.types.module().declaration(ctx, name)?)?;
+        let reads = reduced.named_bodies(self.types.module().callee(ctx, name)?)?;
         let read: BTreeSet<&String> = reads
             .targets
             .iter()
@@ -601,11 +600,9 @@ impl<'a> Walk<'a> {
             declarations.functions.push(cloned);
             self.types = TrivialTypes::of_module(ctx, self.module, declarations)?;
             self.callees = Callees::of(self.types.module());
-            if self
-                .types
-                .module()
-                .declaration(ctx, &self.functions[at].0)?
-                .is_some_and(|clone| has_parameters(clone, self.types.declarations()))
+            let module = self.types.module();
+            if let Some(clone) = module.callee(ctx, &self.functions[at].0)?
+                && has_parameters(ctx, clone, module)?
             {
                 self.followed.insert(at);
             }
@@ -747,7 +744,7 @@ enum Rewrite {
     /// dropped a method's receiver spells its type.
     Call {
         positional: Vec<usize>,
-        receiver: Option<Ty>,
+        receiver: Option<TypeHandle>,
     },
     /// A resolved `mojito.call_method` that keeps its receiver, which names
     /// the clone and drops the arguments at `positional`.
@@ -755,7 +752,10 @@ enum Rewrite {
     /// A resolved `mojito.call_method` or `mojito.operator_call` whose
     /// callee removed its receiver: the `kgen.call` of the clone over its
     /// kept arguments, `operands`, spelling the receiver's type.
-    Static { operands: Vec<usize>, receiver: Ty },
+    Static {
+        operands: Vec<usize>,
+        receiver: TypeHandle,
+    },
 }
 
 /// Rewrite each direct call of `target`'s function in the body of
@@ -815,7 +815,7 @@ fn retarget_calls(
     }
     let dropped = apply_exits(ctx, &view);
     for (op, rewrite) in rewrites {
-        rewrite_call(ctx, op, rewrite, target)?;
+        rewrite_call(ctx, op, rewrite, target);
     }
     erase_dead(ctx, &ops, &view.dead);
     drop_results(ctx, dropped);
@@ -832,9 +832,9 @@ fn rewrite_of(
 ) -> Result<Option<Rewrite>> {
     let declaration = target.declaration;
     let receiver_removed = declaration.has_receiver && target.slots.contains(&0);
-    let spelled = |value: Value| -> Result<Ty> {
-        let ty = types.export(ctx, value.get_type(ctx))?;
-        Ok(receiver_value_ty(&ty).clone())
+    let spelled = |value: Value| {
+        let ty = value.get_type(ctx);
+        referent(ctx, ty).unwrap_or(ty)
     };
     if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
         let (Some(callee), Some(operands), Some(gap)) =
@@ -853,7 +853,7 @@ fn rewrite_of(
             && positional.contains(&0)
             && gap.receiver == OptionalType::Absent
         {
-            Some(spelled(operands.arguments[0])?)
+            Some(spelled(operands.arguments[0]))
         } else {
             None
         };
@@ -891,7 +891,7 @@ fn rewrite_of(
             .collect();
         return Ok(Some(Rewrite::Static {
             operands: kept,
-            receiver: spelled(receiver)?,
+            receiver: spelled(receiver),
         }));
     }
     let Some(gap) = Operation::get_op::<OperatorCallOp>(op, ctx).and_then(|call| call.gap(ctx))
@@ -940,7 +940,7 @@ fn rewrite_of(
         } else {
             vec![0]
         },
-        receiver: spelled(a)?,
+        receiver: spelled(a),
     }))
 }
 
@@ -970,36 +970,31 @@ fn dropped_operands(ctx: &Context, op: Ptr<Operation>, rewrite: &Rewrite) -> Vec
 }
 
 /// Make `op` the call `rewrite` says of `target`'s clone.
-fn rewrite_call(
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-    rewrite: Rewrite,
-    target: &Retarget<'_>,
-) -> Result<()> {
+fn rewrite_call(ctx: &mut Context, op: Ptr<Operation>, rewrite: Rewrite, target: &Retarget<'_>) {
     match rewrite {
         Rewrite::Call {
             positional,
             receiver,
         } => {
             let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
-                return Ok(());
+                return;
             };
             call.drop_arguments(ctx, &positional, target.signature);
             let (Some(mut callee), Some(mut gap)) = (call.callee(ctx), call.gap(ctx)) else {
-                return Ok(());
+                return;
             };
             callee.symbol = target.clone.to_string();
             if let Some(receiver) = receiver {
-                gap.receiver = OptionalType::Some(import_type(ctx, &receiver)?);
+                gap.receiver = OptionalType::Some(receiver);
             }
             call.set_callee(ctx, callee, gap);
         }
         Rewrite::Method { positional } => {
             let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) else {
-                return Ok(());
+                return;
             };
             let Some(mut gap) = call.gap(ctx) else {
-                return Ok(());
+                return;
             };
             let operands: Vec<usize> = positional.iter().map(|index| index + 1).collect();
             remove_operands(ctx, op, &operands);
@@ -1011,10 +1006,9 @@ fn rewrite_call(
             );
         }
         Rewrite::Static { operands, receiver } => {
-            static_call(ctx, op, &operands, &receiver, target)?;
+            static_call(ctx, op, &operands, receiver, target);
         }
     }
-    Ok(())
 }
 
 /// Put the `kgen.call` of `target`'s clone in place of `op`, a resolved
@@ -1026,12 +1020,12 @@ fn static_call(
     ctx: &mut Context,
     op: Ptr<Operation>,
     kept: &[usize],
-    receiver: &Ty,
+    receiver: TypeHandle,
     target: &Retarget<'_>,
-) -> Result<()> {
+) {
     let (arguments, tail, gap) = if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
         let (Some(gap), Some(operands)) = (call.gap(ctx), call.call_operands(ctx)) else {
-            return Ok(());
+            return;
         };
         let dropped: Vec<usize> = (0..operands.arguments.len())
             .filter(|index| !kept.contains(index))
@@ -1068,7 +1062,7 @@ fn static_call(
         signature: target.signature,
     };
     let gap = CallAttr {
-        receiver: OptionalType::Some(import_type(ctx, receiver)?),
+        receiver: OptionalType::Some(receiver),
         spread,
         param_args,
     };
@@ -1088,7 +1082,6 @@ fn static_call(
     }
     made.insert_before(ctx, op);
     Operation::erase(op, ctx);
-    Ok(())
 }
 
 /// The position of the argument a call spreads once the arguments at the

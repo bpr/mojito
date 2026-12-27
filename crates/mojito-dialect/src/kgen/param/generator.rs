@@ -214,6 +214,33 @@ pub fn signature_of(ctx: &Context, ty: TypeHandle) -> Option<GeneratorType> {
     dyn_cast::<GeneratorType>(ctx, ty).map(|generator| generator.clone())
 }
 
+/// `signature` over its parameters at the ascending positions `kept` alone.
+/// A `where` clause of another one goes with its declaration.
+pub fn retaining(signature: &GeneratorType, kept: &[usize]) -> GeneratorType {
+    let constraints = signature.params.body_constraints.iter();
+    let body_constraints = constraints
+        .filter_map(|body| {
+            let mut body = body.clone();
+            if let ConstraintOwner::Decl(owner) = &mut body.decl {
+                *owner = kept.iter().position(|kept| *kept as u64 == *owner)? as u64;
+            }
+            Some(body)
+        })
+        .collect();
+    GeneratorType {
+        inputs: kept.iter().map(|at| signature.inputs[*at]).collect(),
+        body: signature.body,
+        params: PogList {
+            pogs: kept
+                .iter()
+                .map(|at| signature.params.pogs[*at].clone())
+                .collect(),
+            body_constraints,
+        },
+        decls: kept.iter().map(|at| signature.decls[*at].clone()).collect(),
+    }
+}
+
 /// The declarations of `decls` bound to `args`, an unbound one left open.
 fn bindings<'c>(
     ctx: &Context,
@@ -238,8 +265,7 @@ fn bindings<'c>(
     bindings
 }
 
-/// `signature` over the parameters `args` leaves unbound. A `where` clause of
-/// a bound one goes with its declaration.
+/// `signature` over the parameters `args` leaves unbound.
 fn unbound(signature: &GeneratorType, args: &[PayloadSlot]) -> GeneratorType {
     let open: Vec<usize> = args
         .iter()
@@ -247,29 +273,7 @@ fn unbound(signature: &GeneratorType, args: &[PayloadSlot]) -> GeneratorType {
         .filter(|(_, slot)| **slot == PayloadSlot::Unbound)
         .map(|(position, _)| position)
         .collect();
-    let constraints = signature.params.body_constraints.iter();
-    let body_constraints = constraints
-        .filter_map(|body| {
-            let mut body = body.clone();
-            if let ConstraintOwner::Decl(owner) = &mut body.decl {
-                let kept = open.iter().position(|open| *open as u64 == *owner)?;
-                *owner = kept as u64;
-            }
-            Some(body)
-        })
-        .collect();
-    GeneratorType {
-        inputs: open.iter().map(|at| signature.inputs[*at]).collect(),
-        body: signature.body,
-        params: PogList {
-            pogs: open
-                .iter()
-                .map(|at| signature.params.pogs[*at].clone())
-                .collect(),
-            body_constraints,
-        },
-        decls: open.iter().map(|at| signature.decls[*at].clone()).collect(),
-    }
+    retaining(signature, &open)
 }
 
 /// The parameter argument `value` is in a function symbol's bracket.

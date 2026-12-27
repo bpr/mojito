@@ -34,18 +34,19 @@ use pliron::context::{Context, Ptr};
 use pliron::input_err;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use crate::export::export_function_declaration;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
+use crate::kgen::types::PointerType;
 use crate::parameter_rules::argument_candidates;
 use crate::rewriter::nested_ops;
 use crate::transforms::callees::Callees;
 use crate::transforms::forward_view::Body;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::export_type;
-use mojito_checked::declarations::entry_parameter_ty;
+use crate::types::dyn_cast;
+
 /// The parameter slots of the `kgen.generator` or `kgen.func` `op` that
 /// nothing in its body uses, ascending: the arguments upstream's
 /// `RemoveUnusedParams` removes from the generator a direct call names.
@@ -57,8 +58,8 @@ use mojito_checked::declarations::entry_parameter_ty;
 ///
 /// # Errors
 ///
-/// An op that is no function op, or whose declaration, entry types, or
-/// callees' declarations do not export.
+/// An op that is no function op, or whose declaration or callees'
+/// declarations do not export.
 pub fn identify_unused_arguments<'a>(
     ctx: &Context,
     op: Ptr<Operation>,
@@ -81,14 +82,21 @@ pub fn identify_unused_arguments<'a>(
         return Ok(Vec::new());
     };
     let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
-    let mut entries = Vec::with_capacity(arguments.len());
-    for argument in &arguments {
-        entries.push(export_type(ctx, types.params(), argument.get_type(ctx))?);
-    }
-    let candidates =
-        argument_candidates(&signature.symbol, arguments.len(), &declaration, |slot| {
-            entries.get(slot).map(|ty| entry_parameter_ty(ty).clone())
-        });
+    // An entry block argument passed by address is the pointer to the value
+    // its parameter takes.
+    let entries: Vec<TypeHandle> = arguments
+        .iter()
+        .map(|argument| {
+            let ty = argument.get_type(ctx);
+            dyn_cast::<PointerType>(ctx, ty).map_or(ty, |pointer| pointer.element)
+        })
+        .collect();
+    let candidates = argument_candidates(
+        ctx,
+        &signature.symbol,
+        (signature.func_type_generator, &declaration),
+        &entries,
+    );
     let body = Body {
         ctx,
         function: op,

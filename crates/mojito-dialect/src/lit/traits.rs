@@ -128,6 +128,11 @@ impl TraitDeclOp {
             })
     }
 
+    /// The `!kgen.generator` whose input list is the trait's parameters.
+    pub fn generator(&self, ctx: &Context) -> Option<GeneratorType> {
+        self.params(ctx).map(|generator| generator.clone())
+    }
+
     /// The `!kgen.generator` over `kgen.none` of its parameters.
     fn params(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
         self.get_operation()

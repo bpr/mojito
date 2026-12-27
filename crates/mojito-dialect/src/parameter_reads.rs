@@ -4,39 +4,66 @@
 //!
 //! A binder is named by its identity wherever a value refers to one: a type
 //! parameter, a dependent type, a parameter expression, a call's parameter
-//! arguments. So the walk is structural, after MLIR's `AttrTypeWalker`: it
-//! visits a value's serialized form, and a `(owner, slot)` pair spelling one
-//! of the function's binders is a read of it. A pair that only happens to
-//! spell one counts too, which keeps a parameter and never drops one.
+//! arguments. The walk is upstream's `AttrTypeWalker`: it visits each type,
+//! parameter, and compile-time value nested in a part, and a reference to one
+//! of the function's binders is a read of it. A signature nested in a part
+//! that declares one again counts too, which keeps a parameter and never drops
+//! one.
 //!
 //! [`ParameterReads`] is one function's census. Its caller hands it the values
 //! of the body one by one, by their lowered layout or whole, and the calls and
 //! lifecycle sites that read only what their members kept:
-//! `remove-unused-params` off its ops. [`LiftedBodies`] is the same walk
-//! collecting the bodies lifted from a function that its values name, and
+//! `remove-unused-params` off its ops. [`LiftedBodies`] collects
+//! the bodies lifted from a function that its values name, and
 //! [`drop_arguments`] and [`drop_receiver_arguments`] are what a call loses
 //! for its callee's removed parameters.
 
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
-use mojito_types::ct::CtValue;
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
-use serde::Serialize;
-use serde::ser;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fmt;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
 
-use pliron::result;
+use pliron::context::Context;
+use pliron::input_error_noloc;
+use pliron::result::{Error, Result};
 use pliron::r#type::TypeHandle;
+use pliron::utils::table::HSet;
 
+use mojito_ast::lang_items::LangItem;
+use mojito_checked::declaration::SlotParameter;
+use mojito_common::slot::VarId;
+use mojito_symbol::symbol::{
+    LiftedOwner, lifecycle_constructor, lifted_owner, owns_binder, removed_argument_generator,
+    split_method_symbol,
+};
+use mojito_types::param_expr::{ParamError, ParamId};
+
+use crate::attr_type_walker::HeldPart;
+use crate::call_contract::CalleeResults;
+use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_removed};
+use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::param::domain::declared_struct;
+use crate::kgen::param::generator::{declared_type, retaining};
+use crate::kgen::param::value::{PayloadValue, constant};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
+use crate::kgen::parameter_evaluator::parameter_references;
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use crate::kgen::pog::{
+    CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, DeclExtra,
+    OptionalType, PogDefault,
+};
+use crate::kgen::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
+use crate::kgen::utils::space_expr;
+use crate::lit::application::application;
+use crate::lit::types::{RefPackType, RefType, StructType};
+use crate::mojito::call::{OptionalParam, PayloadParamArg};
+use crate::mojito::slot::referent;
+use crate::mojito::{InferType, VariadicPackType};
 use crate::parameter_rules::{
-    Removals, UnreadParameters, is_lifecycle_constructor_call, method_owner_params, method_struct,
+    Removals, UnreadParameters, is_lifecycle_constructor_call, method_struct,
     supplied_parameter_arguments,
 };
-use crate::struct_reads::{LayoutReads, StructReads};
-use crate::types::{ExportContext, export_ty_args, import_type};
-use crate::value::CallParamArg;
+use crate::struct_reads::StructReads;
+use crate::symbol_table::References;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// One census of a function's compile-time parameters in progress.
 ///
@@ -48,98 +75,127 @@ use crate::value::CallParamArg;
 /// instruction and register type of a body is, or whole ([`Self::whole`]),
 /// where upstream's IR keeps a type nominal.
 pub struct ParameterReads<'d, 'a> {
-    walker: Walker<'d, 'a, 'd>,
-    candidates: Vec<&'d ParamDecl>,
-    declarations: &'d Declarations,
+    census: Census<'d, 'a>,
+    candidates: Vec<Candidate>,
 }
 
 impl<'d, 'a> ParameterReads<'d, 'a> {
-    /// The census of `name`, so declared, its signature read; `None` when
+    /// The census of `name`, the function `callee`, its signature read
+    /// without the arguments `removed_args` it removed; `None` when
     /// it has no candidate parameters ([the module docs](self)). A nested
     /// or lifted body a value names reads what `nested` answers it kept,
     /// and a member call what `callees` answers its member kept, as
-    /// `structs`, built with the same `callees` and beside what exporting
-    /// its answers interns into, answers a lifecycle member's reads.
+    /// `structs`, built with the same `callees`, answers a lifecycle member's
+    /// reads.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not read, or a type of no kind the walk lists.
     pub fn new(
-        name: &'d str,
-        declaration: &'d FunctionDeclaration,
-        declarations: &'d Declarations,
-        structs: (&'d StructReads<'d, 'a>, &'d ExportContext),
+        name: &str,
+        (callee, removed_args): (&Callee, &[VarId]),
+        structs: &'d StructReads<'d, 'a>,
         nested: &'d Removals<'a>,
         callees: &'d Removals<'a>,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>> {
         if name == "__toplevel__" {
-            return None;
+            return Ok(None);
         }
-        let candidates = candidate_parameters(name, declaration, declarations);
+        let (ctx, module) = (structs.context(), structs.module());
+        let candidates = candidate_parameters(ctx, module, name, (callee, removed_args))?;
         if candidates.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let structure = method_struct(name, declarations);
-        let mut owners: Vec<&str> = Vec::new();
-        for decl in &candidates {
-            if !owners.contains(&&*decl.id().owner) {
-                owners.push(&decl.id().owner);
+        let mut owners: Vec<String> = Vec::new();
+        for owner in candidates.iter().map(|candidate| &*candidate.id.owner) {
+            if !owners.iter().any(|seen| seen == owner) {
+                owners.push(owner.to_string());
             }
         }
-        let mut bodies: Vec<&str> = owners
+        let structure = method_struct(ctx, name, module)?;
+        let mut bodies: Vec<String> = owners
             .iter()
-            .copied()
             .filter(|owner| {
                 structure
                     .as_ref()
-                    .is_none_or(|(spelled, _)| spelled != owner)
+                    .is_none_or(|(spelled, _)| spelled != *owner)
             })
+            .cloned()
             .collect();
         // A function the check lifts from a body calls that body's nested
         // functions (`W.go$mk` from `$comptime$W.go$c0`), which read the
         // binders they keep.
-        let lifted_from = match mojito_symbol::symbol::lifted_owner(name) {
-            Some(mojito_symbol::symbol::LiftedOwner::Numbered(owner)) => Some(owner),
+        let lifted_from = match lifted_owner(name) {
+            Some(LiftedOwner::Numbered(owner)) => Some(owner),
             _ => None,
         };
         for body in std::iter::once(name).chain(lifted_from) {
-            if !bodies.contains(&body) {
-                bodies.push(body);
+            if !bodies.iter().any(|seen| seen == body) {
+                bodies.push(body.to_string());
             }
         }
-        let mut walker = Walker::new(owners, nested);
-        walker.bodies = bodies;
-        walker.declarations = Some(declarations);
-        walker.structs = Some(structs);
-        walker.layout = true;
-        walker.callees = Some(callees);
-        walker.signature(declaration);
-        Some(Self {
-            walker,
-            candidates,
-            declarations,
-        })
+        let census = Census {
+            owners,
+            bodies,
+            structs,
+            nested,
+            callees,
+            found: RefCell::default(),
+            types: RefCell::default(),
+            params: RefCell::default(),
+        };
+        let signature = SignatureParts::of(ctx, callee, removed_args);
+        census
+            .walk(Reading::Layout, |walk| signature.values(walk))
+            .and_then(|()| census.walk(Reading::Whole, |walk| signature.parameters(walk)))
+            .map_err(unwalked)?;
+        Ok(Some(Self { census, candidates }))
     }
 
-    /// Read `value` as the body's instructions are read: a struct type in
+    /// Read `part` as the body's instructions are read: a struct type in
     /// it reads only the arguments its lowered layout reads.
-    pub fn layout<T: Serialize + ?Sized>(&mut self, value: &T) {
-        self.walker.layout = true;
-        self.walker.visit(value);
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`], as every read of the census.
+    pub fn layout(&self, part: &HeldPart) -> Result<()> {
+        self.census.part(Reading::Layout, part).map_err(unwalked)
     }
 
     /// Read `ty` as the body's register types are read, by its layout.
-    pub fn layout_ty(&mut self, ty: &Ty) {
-        self.walker.layout = true;
-        self.walker.ty(ty);
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::layout`].
+    pub fn layout_ty(&self, ty: TypeHandle) -> Result<()> {
+        self.census.ty(Reading::Layout, ty).map_err(unwalked)
     }
 
-    /// Read `value` whole, every binder it names.
-    pub fn whole<T: Serialize + ?Sized>(&mut self, value: &T) {
-        self.walker.layout = false;
-        self.walker.visit(value);
+    /// Read `part` whole, every binder it names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::layout`].
+    pub fn whole(&self, part: &HeldPart) -> Result<()> {
+        self.census.part(Reading::Whole, part).map_err(unwalked)
     }
 
     /// Read `ty` whole, every binder it names.
-    pub fn whole_ty(&mut self, ty: &Ty) {
-        self.walker.layout = false;
-        self.walker.ty(ty);
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::layout`].
+    pub fn whole_ty(&self, ty: TypeHandle) -> Result<()> {
+        self.census.ty(Reading::Whole, ty).map_err(unwalked)
+    }
+
+    /// Read the `parts` of a call whole.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::layout`].
+    pub fn call_parts(&self, parts: CallParts<'_>) -> Result<()> {
+        self.census.call_parts(parts).map_err(unwalked)
     }
 
     /// Read what the lifecycle `member` running on a value of `ty` reads
@@ -147,70 +203,131 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     ///
     /// # Errors
     ///
-    /// A read argument that does not export.
-    pub fn member(&mut self, ty: TypeHandle, member: &'static str) -> result::Result<()> {
-        self.walker.layout = false;
-        self.walker.member_reads(ty, member)
+    /// As [`Self::layout`].
+    pub fn member(&self, ty: TypeHandle, member: &'static str) -> Result<()> {
+        self.census
+            .arguments(&self.census.structs.member_reads(ty, member))
+            .map_err(unwalked)
     }
 
-    /// Read a call of the member `callee` on a value of type `receiver`,
-    /// with its own `parts`, as a body's walk reads a member call: whether
-    /// it read it, which it does only with the member's removals at hand.
-    /// `own_recorded` judges whether the call records the member's kept
-    /// own parameters.
-    pub fn member_call<T: Serialize + ?Sized>(
-        &mut self,
+    /// Read a call of the member `callee` on a value of type `receiver` as
+    /// upstream's call, which passes the member's parameters as values,
+    /// reads: the receiver's arguments at the struct parameters the member
+    /// kept, and the call's own `parts`, each whole. Its operands and
+    /// result read their layout with the body.
+    ///
+    /// Returns `false`, reading nothing, when the member's removals are not
+    /// at hand, the receiver does not spell every parameter of the member's
+    /// struct (a trait dispatch, a variadic struct), or the call does not
+    /// record the own parameters the member kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::layout`].
+    pub fn member_call(
+        &self,
         callee: &str,
-        receiver: Option<&Ty>,
-        parts: &T,
-        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> bool {
-        self.walker.layout = false;
-        let declarations = self.declarations;
-        self.walker
-            .member_call(declarations, callee, receiver, parts, own_recorded)
+        receiver: Option<TypeHandle>,
+        parts: CallParts<'_>,
+    ) -> Result<bool> {
+        let (ctx, module) = (self.context(), self.module());
+        let Some(removed) = (self.census.callees)(callee) else {
+            return Ok(false);
+        };
+        let Some(applied) = receiver
+            .map(|receiver| referent(ctx, receiver).unwrap_or(receiver))
+            .and_then(|receiver| declared_struct(ctx, receiver).map(|applied| applied.clone()))
+        else {
+            return Ok(false);
+        };
+        let Some(generator) = split_method_symbol(callee)
+            .filter(|(owner, _)| *owner == applied.symbol)
+            .and_then(|_| module.lookup_struct(&applied.symbol)?.generator(ctx))
+            .filter(|generator| generator.decls.len() == applied.args.len())
+        else {
+            return Ok(false);
+        };
+        let own = module
+            .function_type(ctx, callee)?
+            .and_then(|signature| dyn_cast::<GeneratorType>(ctx, signature));
+        let own = own.map_or(0, |own| {
+            DeclaredParams::new(ctx, &own)
+                .arguments_params()
+                .filter(|param| owns_binder(callee, param.id().0) && !param.is_among(removed))
+                .count()
+        });
+        if own > parts.instantiated_args.len() {
+            return Ok(false);
+        }
+        let kept: Vec<PayloadTyArg> = DeclaredParams::new(ctx, &generator)
+            .params()
+            .iter()
+            .zip(applied.args)
+            .filter(|(param, _)| !param.is_among(removed))
+            .map(|(_, argument)| argument)
+            .collect();
+        self.census.arguments(&kept).map_err(unwalked)?;
+        self.call_parts(parts)?;
+        let mut found = self.census.found.borrow_mut();
+        found.member_callees.insert(callee.to_string());
+        Ok(true)
     }
 
     /// Read a call of `callee`, its result of type `constructed`, as the
     /// copy or move it lowers when it is a copy or move constructor the
-    /// struct's member table records, with its own `parts`: whether it is
-    /// one. `own_recorded` is as [`Self::member_call`]'s.
+    /// struct's member table records: the constructed value's arguments at the
+    /// struct parameters the constructor kept ([`Self::member_call`]), or,
+    /// with its removals not at hand, what the member reads and the call's
+    /// own `parts` whole. Returns whether it is one.
     ///
     /// # Errors
     ///
-    /// As [`Self::member`].
-    pub fn constructor_call<T: Serialize + ?Sized>(
-        &mut self,
+    /// As [`Self::layout`].
+    pub fn constructor_call(
+        &self,
         callee: &str,
-        constructed: Option<&Ty>,
-        parts: &T,
-        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> result::Result<bool> {
-        self.walker.layout = false;
-        let declarations = self.declarations;
-        self.walker
-            .constructor_call(declarations, callee, constructed, parts, own_recorded)
+        constructed: Option<TypeHandle>,
+        parts: CallParts<'_>,
+    ) -> Result<bool> {
+        if !is_lifecycle_constructor_call(self.context(), self.module(), callee, constructed) {
+            return Ok(false);
+        }
+        let moves =
+            lifecycle_constructor(callee).is_some_and(|(_, member)| member == "__moveinit__");
+        let member = if moves {
+            "__moveinit__"
+        } else {
+            "__copyinit__"
+        };
+        self.lifecycle_call(callee, constructed, member, parts)?;
+        Ok(true)
     }
 
     /// Read a call of `callee` on a receiver whose value type is `dying`
     /// as the drop it lowers when it is the destructor the struct's member
-    /// table records, with its own `parts`: whether it is one.
-    /// `own_recorded` is as [`Self::member_call`]'s.
+    /// table records: the value's arguments at the struct parameters the
+    /// destructor kept ([`Self::member_call`]), or, with its removals not
+    /// at hand, what it reads and the call's own `parts` whole. Returns
+    /// whether it is one.
     ///
     /// # Errors
     ///
-    /// As [`Self::member`].
-    pub fn destructor_call<T: Serialize + ?Sized>(
-        &mut self,
+    /// As [`Self::layout`].
+    pub fn destructor_call(
+        &self,
         callee: &str,
-        dying: Option<&Ty>,
-        parts: &T,
-        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> result::Result<bool> {
-        self.walker.layout = false;
-        let declarations = self.declarations;
-        self.walker
-            .destructor_call(declarations, callee, dying, parts, own_recorded)
+        dying: Option<TypeHandle>,
+        parts: CallParts<'_>,
+    ) -> Result<bool> {
+        let (ctx, module) = (self.context(), self.module());
+        let destroys = dying
+            .and_then(|ty| module.lookup_struct(&declared_struct(ctx, ty)?.symbol))
+            .and_then(|structure| structure.member(ctx, "__deinit__"))
+            .is_some_and(|member| member == callee);
+        if destroys {
+            self.lifecycle_call(callee, dying, "__deinit__", parts)?;
+        }
+        Ok(destroys)
     }
 
     /// Read the `__deinit__` of each of `structs`, those the values the body
@@ -218,120 +335,183 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     ///
     /// # Errors
     ///
-    /// As [`Self::member`].
-    pub fn destroyed(&mut self, structs: &[TypeHandle]) -> result::Result<()> {
+    /// As [`Self::layout`].
+    pub fn destroyed(&self, structs: &[TypeHandle]) -> Result<()> {
         structs
             .iter()
             .try_for_each(|ty| self.member(*ty, "__deinit__"))
     }
 
-    /// The parameters the census may answer unread.
-    pub fn candidates(&self) -> &[&'d ParamDecl] {
-        &self.candidates
-    }
-
     /// The candidates whose read takes a slot
     /// ([`mojito_types::types::binder_read_takes_slot`]), by the name a
     /// lowered body's allocation for it carries.
-    pub fn slot_binders(&self) -> HashSet<&'d str> {
-        slot_binder_names(&self.candidates)
+    pub fn slot_binders(&self) -> HashSet<String> {
+        self.candidates
+            .iter()
+            .filter(|candidate| candidate.takes_slot)
+            .map(|candidate| candidate.name.clone())
+            .collect()
     }
 
     /// The census's answer, the candidates named in `slot_reads` read too
     /// ([`Self::slot_binders`]).
     pub fn finish(self, slot_reads: &HashSet<String>) -> UnreadParameters {
-        let Self {
-            walker, candidates, ..
-        } = self;
-        if walker.reads_all {
+        let Self { census, candidates } = self;
+        let consulted = census.structs.consulted();
+        let Found {
+            slots,
+            nested_removals,
+            reads_all,
+            mut member_callees,
+        } = census.found.into_inner();
+        if reads_all {
             return UnreadParameters::default();
         }
-        let read = |decl: &ParamDecl| {
-            let id = decl.id();
-            walker
+        let read = |candidate: &Candidate| {
+            let id = &candidate.id;
+            census
                 .owners
                 .iter()
                 .position(|owner| **owner == *id.owner)
-                .is_some_and(|owner| walker.slots.contains(&(owner, id.slot)))
-                || slot_reads.contains(decl.name().trim_start_matches('*'))
-                || walker
-                    .nested_removals
-                    .iter()
-                    .any(|removed| !removed.contains(id))
+                .is_some_and(|owner| slots.contains(&(owner, id.slot as u64)))
+                || slot_reads.contains(&candidate.name)
+                || nested_removals.iter().any(|removed| !removed.contains(id))
         };
         // A value pack's arguments bind its list binder, so the pack's
         // visible binder and its list binder are kept or removed together.
-        let partner = |decl: &ParamDecl| {
-            candidates.iter().copied().find(|other| {
-                decl.pack_list_ref()
-                    .is_some_and(|list| list.id == *other.id())
-                    || other
-                        .pack_list_ref()
-                        .is_some_and(|list| list.id == *decl.id())
+        let partner = |candidate: &Candidate| {
+            candidates.iter().find(|other| {
+                candidate.list.as_ref() == Some(&other.id)
+                    || other.list.as_ref() == Some(&candidate.id)
             })
         };
         let mut unread: Vec<ParamId> = candidates
             .iter()
-            .copied()
-            .filter(|decl| !read(decl) && partner(decl).is_none_or(|partner| !read(partner)))
-            .map(|decl| decl.id().clone())
+            .filter(|candidate| {
+                !read(candidate) && partner(candidate).is_none_or(|partner| !read(partner))
+            })
+            .map(|candidate| candidate.id.clone())
             .collect();
         unread.sort();
-        let mut member_callees = walker.member_callees;
-        member_callees.extend(
-            walker
-                .structs
-                .iter()
-                .flat_map(|(structs, _)| structs.consulted()),
-        );
+        member_callees.extend(consulted);
         UnreadParameters {
             params: unread,
             member_callees,
         }
     }
+
+    /// Read the call `parts` of `callee`, which the lifecycle `member` of a
+    /// value of type `ty` lowers to.
+    fn lifecycle_call(
+        &self,
+        callee: &str,
+        ty: Option<TypeHandle>,
+        member: &'static str,
+        parts: CallParts<'_>,
+    ) -> Result<()> {
+        if self.member_call(callee, ty, parts)? {
+            return Ok(());
+        }
+        ty.map_or(Ok(()), |ty| self.member(ty, member))?;
+        self.call_parts(parts)
+    }
+
+    const fn context(&self) -> &'d Context {
+        self.census.structs.context()
+    }
+
+    const fn module(&self) -> &'d KgenModule {
+        self.census.structs.module()
+    }
+}
+
+/// What a call holds beside its operands: the type of the error it may raise,
+/// and its compile-time arguments.
+#[derive(Clone, Copy)]
+pub struct CallParts<'c> {
+    pub raises: Option<TypeHandle>,
+    pub param_args: &'c [PayloadParamArg],
+    pub instantiated_args: &'c [PayloadTyArg],
 }
 
 /// The bodies lifted from a function that its values name
 /// (`$comptime$f$…`, `$default$f$…`), of which [`ParameterReads`] reads the
 /// binders each kept.
-pub struct LiftedBodies<'d> {
-    walker: Walker<'d, 'static, 'd>,
+pub struct LiftedBodies<'c> {
+    ctx: &'c Context,
+    names: RefCell<BTreeSet<String>>,
+    types: RefCell<HSet<TypeHandle>>,
 }
 
-impl LiftedBodies<'_> {
+impl<'c> LiftedBodies<'c> {
     /// None named yet.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(ctx: &'c Context) -> Self {
         Self {
-            walker: Walker::new(Vec::new(), &|_| None),
+            ctx,
+            names: RefCell::default(),
+            types: RefCell::default(),
         }
     }
 
-    /// Collect those `declaration`'s signature names.
-    pub fn signature(&mut self, declaration: &FunctionDeclaration) {
-        self.walker.signature(declaration);
+    /// Collect those the signature of `callee` names.
+    ///
+    /// # Errors
+    ///
+    /// A type of no kind the walk lists.
+    pub fn signature(&self, callee: &Callee) -> Result<()> {
+        let signature = SignatureParts::of(self.ctx, callee, &[]);
+        self.walk(|walk| {
+            signature.values(walk)?;
+            signature.parameters(walk)
+        })
     }
 
-    /// Collect those `value` names.
-    pub fn value<T: Serialize + ?Sized>(&mut self, value: &T) {
-        self.walker.visit(value);
+    /// Collect those `part` names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::signature`].
+    pub fn part(&self, part: &HeldPart) -> Result<()> {
+        if let HeldPart::Symbol(symbol) = part {
+            self.refer(symbol);
+        }
+        self.walk(|walk| part.walk(walk))
     }
 
-    /// Collect those `ty` names, a uniqued type walked once.
-    pub fn ty(&mut self, ty: &Ty) {
-        self.walker.ty(ty);
+    /// Collect those `ty` names, a type walked once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::signature`].
+    pub fn ty(&self, ty: TypeHandle) -> Result<()> {
+        if !self.types.borrow_mut().insert(ty) {
+            return Ok(());
+        }
+        self.walk(|walk| walk.ty(ty).map(|_| ()))
     }
 
     /// The bodies named.
     #[must_use]
     pub fn finish(self) -> BTreeSet<String> {
-        self.walker.lifted
+        self.names.into_inner()
     }
-}
 
-impl Default for LiftedBodies<'_> {
-    fn default() -> Self {
-        Self::new()
+    fn walk(
+        &self,
+        visit: impl FnOnce(
+            &mut Replacing<'_, References<&dyn Fn(&str)>>,
+        ) -> std::result::Result<(), ParamError>,
+    ) -> Result<()> {
+        let refer = |symbol: &str| self.refer(symbol);
+        let references = References(&refer as &dyn Fn(&str));
+        visit(&mut Replacing::new(self.ctx, &references)).map_err(unwalked)
+    }
+
+    fn refer(&self, symbol: &str) {
+        if lifted_from(symbol).is_some() {
+            self.names.borrow_mut().insert(symbol.to_string());
+        }
     }
 }
 
@@ -339,525 +519,292 @@ impl Default for LiftedBodies<'_> {
 /// struct's parameters among the callee's removed `ids`.
 ///
 /// Each becomes `_REMOVED_ARG` as upstream's instance spells it, so the
-/// receiver keeps one argument per binder. Returns whether it erased one. A receiver that
+/// receiver keeps one argument per binder. The receiver without them, or
+/// `None` when it erases none. A receiver that
 /// does not spell every parameter of its struct is left whole.
 pub fn drop_receiver_arguments(
-    receiver: &mut Option<Ty>,
-    declarations: &Declarations,
+    ctx: &Context,
+    module: &KgenModule,
+    receiver: TypeHandle,
     ids: &[ParamId],
-) -> bool {
-    let Some((name, arguments)) = receiver
-        .as_ref()
-        .and_then(|ty| ty.kind().as_non_simd_struct())
-    else {
-        return false;
-    };
-    let Some(decls) = declarations
-        .structure(name)
-        .map(|structure| structure.param_decls.as_slice())
-        .filter(|decls| arguments.len() >= decls.len())
-    else {
-        return false;
-    };
-    let erased = |index: usize| {
-        decls
-            .get(index)
-            .is_some_and(|decl| !decl.is_origin() && ids.contains(decl.id()))
-    };
-    if !(0..decls.len()).any(|index| erased(index) && !arguments[index].is_removed()) {
-        return false;
+) -> Option<TypeHandle> {
+    let applied = declared_struct(ctx, receiver)?.clone();
+    let generator = module
+        .lookup_struct(&applied.symbol)?
+        .generator(ctx)
+        .filter(|generator| applied.args.len() >= generator.decls.len())?;
+    let declared = DeclaredParams::new(ctx, &generator);
+    let mut arguments = applied.args;
+    let mut erased = false;
+    for (param, argument) in declared.params().iter().zip(&mut arguments) {
+        if !param.is_origin() && param.is_among(ids) && !is_removed(ctx, argument) {
+            let ty = InferType::get(ctx).into();
+            *argument = PayloadTyArg::Val(constant(ctx, ty, PayloadValue::RemovedArg));
+            erased = true;
+        }
     }
-    let arguments = arguments
-        .iter()
-        .enumerate()
-        .map(|(index, argument)| {
-            if erased(index) {
-                TyArg::value(CtValue::RemovedArg)
-            } else {
-                argument.clone()
-            }
-        })
-        .collect();
-    *receiver = Some(TyKind::Struct(name.clone(), arguments).into());
-    true
+    erased.then(|| application(ctx, &applied.symbol, arguments))
 }
 
-/// Drop from one call of `target` the arguments of its removed parameters
+/// Drop from one call the arguments of its callee's removed parameters
 /// `ids`.
 ///
-/// Its compile-time parameters are `decls`. The arguments' entries in its
-/// `instantiated_args` go too, when they align. Returns the indices in
+/// Its compile-time parameters are `decls`'. The arguments' entries in its
+/// `instantiated_args` go too, when they align. Returns the positions in
 /// `decls` of the parameters it dropped, when it dropped one. A removed
 /// parameter's argument stays when the call omits a kept parameter whose
 /// default reads it.
+///
+/// # Errors
+///
+/// A default holding a type of no kind the walk lists.
 pub fn drop_arguments(
-    target: &str,
-    decls: &[ParamDecl],
+    ctx: &Context,
+    decls: &GeneratorType,
     ids: &[ParamId],
-    param_arg_regs: &mut [CallParamArg],
-    instantiated_args: &mut Vec<TyArg>,
-) -> Option<Vec<usize>> {
-    let supplied: Vec<&ParamId> = supplied_parameter_arguments(decls, param_arg_regs)
-        .into_iter()
-        .map(|(decl, _)| decl.id())
-        .collect();
-    let mut defaulted = Walker::new(vec![target], &|_| None);
-    for decl in decls
-        .iter()
-        .filter(|decl| !ids.contains(decl.id()) && !supplied.contains(&decl.id()))
-    {
-        match decl {
-            ParamDecl::Type { default, .. } => defaulted.visit(default),
-            ParamDecl::Value {
-                default,
-                callable_default,
-                ..
-            } => {
-                defaulted.visit(default);
-                defaulted.visit(callable_default);
-            }
-            ParamDecl::Origin { .. } => {}
+    param_args: &mut [PayloadParamArg],
+    instantiated_args: &mut Vec<PayloadTyArg>,
+) -> Result<Option<Vec<usize>>> {
+    let supplied = supplied_parameter_arguments(decls, param_args);
+    let declared = DeclaredParams::new(ctx, decls);
+    let params = declared.params();
+    let mut defaulted = Vec::new();
+    for (index, param) in params.iter().enumerate() {
+        if !param.is_among(ids) && !supplied.iter().any(|(named, _)| *named == index) {
+            default_references(ctx, &param.pog.default, &mut defaulted).map_err(unwalked)?;
         }
     }
-    let dropped: Vec<usize> = decls
+    let dropped: Vec<usize> = params
         .iter()
         .enumerate()
-        .filter(|(_, decl)| {
-            ids.contains(decl.id())
-                && !defaulted.reads_all
-                && !defaulted.slots.contains(&(0, decl.id().slot))
+        .filter(|(_, param)| {
+            param.is_among(ids) && !defaulted.iter().any(|binder| param.is(binder))
         })
         .map(|(index, _)| index)
         .collect();
-    let arguments: Vec<usize> = supplied_parameter_arguments(decls, param_arg_regs)
-        .into_iter()
-        .filter(|(decl, _)| dropped.iter().any(|index| decls[*index].id() == decl.id()))
-        .filter_map(|(_, argument)| {
-            param_arg_regs
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, argument))
-        })
-        .collect();
     let mut changed = false;
-    for index in arguments {
-        let argument = &mut param_arg_regs[index];
-        changed |= argument.value.take().is_some() | argument.expr.take().is_some();
+    for (_, position) in supplied
+        .into_iter()
+        .filter(|(index, _)| dropped.contains(index))
+    {
+        let argument = &mut param_args[position];
+        changed |= argument.value || argument.expr != OptionalParam::Absent;
+        argument.value = false;
+        argument.expr = OptionalParam::Absent;
     }
     // The solved arguments hold a value for every parameter of `decls`.
-    if instantiated_args.len() == decls.len() {
+    if instantiated_args.len() == params.len() {
         for &index in dropped.iter().rev() {
             instantiated_args.remove(index);
             changed = true;
         }
     }
-    changed.then_some(dropped)
+    Ok(changed.then_some(dropped))
 }
 
-/// The serializer a census walks a value with, looking for the
-/// identities of the binders of `owners`.
-struct Walker<'o, 'a, 'n> {
-    owners: Vec<&'o str>,
-    /// The functions whose nested (`f$…`) and lifted (`$comptime$f$…`)
-    /// bodies a walked value may name.
-    bodies: Vec<&'o str>,
-    /// Each tuple variant the walk is inside: for a struct type, how many of
-    /// its fields were walked and, under `layout`, what its layout reads of
-    /// its arguments.
-    variants: Vec<Option<StructFrame>>,
-    /// The struct reads a `layout` walk consults, beside what exporting a
-    /// member's reads interns into.
-    structs: Option<(&'n StructReads<'n, 'a>, &'n ExportContext)>,
-    /// Whether a struct type reads only the arguments its lowered layout
-    /// reads, as upstream's walk over `LowerLIT`'s structural types does.
-    layout: bool,
-    /// What the struct whose arguments the next sequence holds reads of
-    /// them, under `layout`.
-    struct_arguments: Option<ArgumentReads>,
-    /// Each sequence the walk is inside: for a struct's arguments under
-    /// `layout`, what its layout reads and how many were walked.
-    sequences: Vec<Option<(LayoutReads, usize)>>,
-    /// How many struct arguments the walk is inside that their struct's
-    /// layout does not read: a binder named there is no read.
-    unread: usize,
-    /// How many values the walk is inside that name their binders whole
-    /// whatever a layout reads: a value argument, a dependent type, a
-    /// projection.
-    nominal: usize,
-    /// The name of each struct variant the walk is inside.
-    struct_variants: Vec<&'static str>,
-    /// The name of each struct the walk is inside.
-    records: Vec<&'static str>,
-    /// Which arguments the application whose function the walk last visited
-    /// passes for binders that lifted body kept, when it is one an owner's.
-    lifted_arguments: Option<LayoutReads>,
-    /// The removals of the nested bodies a walked value names.
-    nested: &'n Removals<'a>,
-    /// The removals of the members a call the walk reads names.
-    callees: Option<&'n Removals<'a>>,
-    /// The member callees whose removals a call read.
-    member_callees: BTreeSet<String>,
+/// `decls` without its parameters at the ascending positions `dropped`
+/// ([`drop_arguments`]).
+pub fn without_parameters(ctx: &Context, decls: &GeneratorType, dropped: &[usize]) -> TypeHandle {
+    let kept: Vec<usize> = (0..decls.decls.len())
+        .filter(|index| !dropped.contains(index))
+        .collect();
+    declared_type(ctx, retaining(decls, &kept))
+}
+
+/// A compile-time parameter a census may answer unread.
+struct Candidate {
+    id: ParamId,
+    /// Its name, a pack's without its `*`.
+    name: String,
+    /// The implicit list binder a pack's visible parameter is declared over.
+    list: Option<ParamId>,
+    /// Whether a read of it takes a slot
+    /// ([`mojito_types::types::binder_read_takes_slot`]).
+    takes_slot: bool,
+}
+
+impl Candidate {
+    fn new(ctx: &Context, param: &DeclaredParam<'_>) -> Self {
+        Self {
+            id: param.param_id(),
+            name: param.pog.name.trim_start_matches('*').to_string(),
+            list: param
+                .pack_list(ctx)
+                .map(|list| ParamId::new(&list.owner, list.slot as usize)),
+            takes_slot: matches!(param.decl, DeclExtra::Value { .. })
+                && (isa::<VariadicPackType>(ctx, param.input)
+                    || isa::<ParamListType>(ctx, param.input)),
+        }
+    }
+}
+
+/// How a walk reads the arguments of a struct type it reaches, and whether a
+/// binder it reaches is read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Reading {
+    /// As upstream's walk over `LowerLIT`'s structural types does: a struct
+    /// type reads only the arguments its lowered layout reads. A value
+    /// argument, a dependent type, and a projection it reads name their
+    /// binders whole.
+    Layout,
+    /// Every binder named.
+    Whole,
+    /// None: an argument no layout reads, or one an application passes for a
+    /// binder its lifted body removed. The bodies it names are still read.
+    Erased,
+}
+
+impl Reading {
+    /// How a part that names its binders whole is read within this one.
+    const fn whole(self) -> Self {
+        match self {
+            Self::Layout | Self::Whole => Self::Whole,
+            Self::Erased => Self::Erased,
+        }
+    }
+}
+
+/// What a census has read so far.
+#[derive(Default)]
+struct Found<'a> {
     /// The binders a walked value names, as the index of their owner in
-    /// `owners` and their slot.
-    slots: BTreeSet<(usize, usize)>,
+    /// [`Census::owners`] and their slot.
+    slots: BTreeSet<(usize, u64)>,
     /// The removals of each body nested in an owner that a walked value
     /// names: it reads every candidate they do not hold.
     nested_removals: Vec<&'a [ParamId]>,
     /// Whether a walked value names a body lifted from an owner or nested
-    /// in one with no removals at hand, or holds a leaf no walk can see
-    /// into, so that every parameter counts as read.
+    /// in one with no removals at hand, or holds an unbound hole, so that
+    /// every parameter counts as read.
     reads_all: bool,
-    /// The declarations a lifted body a walked value names is read from.
-    declarations: Option<&'n Declarations>,
-    /// The lifted bodies a walked value names.
-    lifted: BTreeSet<String>,
-    /// The last leaf a walk visited.
-    leaf: Leaf,
-    /// Each tuple the walk is inside: its length, how many of its elements
-    /// were walked, and the owner its first named.
-    tuples: Vec<(usize, usize, Option<usize>)>,
-    /// The reads each type walked so far makes: a type is a uniqued handle
-    /// that many registers and slots share.
-    types: HashMap<(Ty, bool), TypeReads<'a>>,
+    /// The member callees whose removals a call read.
+    member_callees: BTreeSet<String>,
 }
 
-/// The binders, nested bodies' removals, opacity, and lifted bodies of one
-/// walked type.
-type TypeReads<'a> = (
-    BTreeSet<(usize, usize)>,
-    Vec<&'a [ParamId]>,
-    bool,
-    BTreeSet<String>,
-);
-
-/// A struct type the walk is inside: how many of its fields were walked,
-/// and what its layout reads.
-struct StructFrame {
-    field: usize,
-    reads: Option<ArgumentReads>,
+/// The walk of one census, looking for the binders of `owners`.
+struct Census<'d, 'a> {
+    owners: Vec<String>,
+    /// The functions whose nested (`f$…`) and lifted (`$comptime$f$…`)
+    /// bodies a walked value may name.
+    bodies: Vec<String>,
+    /// What a struct's layout and its members read, and the module both
+    /// structs and bodies are declared in.
+    structs: &'d StructReads<'d, 'a>,
+    /// The removals of the nested bodies a walked value names.
+    nested: &'d Removals<'a>,
+    /// The removals of the members a call names.
+    callees: &'d Removals<'a>,
+    found: RefCell<Found<'a>>,
+    /// Each type and parameter walked so far, which many registers and slots
+    /// share.
+    types: RefCell<HSet<(TypeHandle, Reading)>>,
+    params: RefCell<HSet<(ParamKey, Reading)>>,
 }
 
-/// What a walk reads of the arguments the next sequence holds: the
-/// positions an application's lifted body kept, or the layout of the
-/// struct they instantiate, which [`StructReads::argument_reads`] aligns
-/// with the arguments once their count is known.
-enum ArgumentReads {
-    Positions(LayoutReads),
-    Layout(String),
-}
+impl<'d, 'a> Census<'d, 'a> {
+    /// Run `visit` over a walk reading as `reading` says.
+    fn walk<T>(
+        &self,
+        reading: Reading,
+        visit: impl FnOnce(&mut Replacing<'_, Reader<'_, 'd, 'a>>) -> std::result::Result<T, ParamError>,
+    ) -> std::result::Result<T, ParamError> {
+        let reader = Reader {
+            census: self,
+            reading,
+        };
+        visit(&mut Replacing::new(self.structs.context(), &reader))
+    }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Leaf {
-    Other,
-    Owner(usize),
-    Slot(u64),
-}
+    fn ty(&self, reading: Reading, ty: TypeHandle) -> std::result::Result<(), ParamError> {
+        self.walk(reading, |walk| walk.ty(ty).map(|_| ()))
+    }
 
-impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
-    fn new(owners: Vec<&'o str>, nested: &'n Removals<'a>) -> Self {
-        Self {
-            bodies: owners.clone(),
-            owners,
-            variants: Vec::new(),
-            structs: None,
-            layout: false,
-            struct_arguments: None,
-            sequences: Vec::new(),
-            unread: 0,
-            nominal: 0,
-            struct_variants: Vec::new(),
-            records: Vec::new(),
-            lifted_arguments: None,
-            nested,
-            callees: None,
-            member_callees: BTreeSet::new(),
-            slots: BTreeSet::new(),
-            nested_removals: Vec::new(),
-            reads_all: false,
-            declarations: None,
-            lifted: BTreeSet::new(),
-            leaf: Leaf::Other,
-            tuples: Vec::new(),
-            types: HashMap::new(),
+    fn part(&self, reading: Reading, part: &HeldPart) -> std::result::Result<(), ParamError> {
+        match part {
+            HeldPart::Symbol(symbol) => self.refer(symbol),
+            HeldPart::TypeArgs(arguments) => arguments
+                .iter()
+                .try_for_each(|argument| self.argument(reading, argument)),
+            _ => self.walk(reading, |walk| part.walk(walk)),
         }
     }
 
-    /// The declaration's signature: its runtime parameters, collectors,
-    /// result, and error, as the walk's mode reads them, and whole its
-    /// `where` clauses and each compile-time parameter's type and
-    /// constraints. Not a compile-time parameter's default, nor a runtime
-    /// one, which every call omitting it evaluates at the call.
-    fn signature(&mut self, declaration: &FunctionDeclaration) {
-        for ty in declaration
-            .value_types()
+    /// Read `argument`, of an application read as `reading` says: a value
+    /// names its binders whole.
+    fn argument(
+        &self,
+        reading: Reading,
+        argument: &PayloadTyArg,
+    ) -> std::result::Result<(), ParamError> {
+        let reading = match argument {
+            PayloadTyArg::Val(_) => reading.whole(),
+            PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => reading,
+        };
+        self.walk(reading, |walk| walk.ty_arg(argument).map(|_| ()))
+    }
+
+    /// Read `arguments` whole.
+    fn arguments(&self, arguments: &[PayloadTyArg]) -> std::result::Result<(), ParamError> {
+        arguments
             .iter()
-            .chain(&declaration.variadic)
-            .chain(&declaration.kw_variadic)
-            .chain(std::iter::once(&declaration.ret_ty))
-            .chain(&declaration.error_ty)
-        {
-            self.ty(ty);
-        }
-        let layout = std::mem::replace(&mut self.layout, false);
-        self.visit(&declaration.availability);
-        for decl in declaration.argument_binders() {
-            match decl {
-                ParamDecl::Type {
-                    callable_bound,
-                    constraints,
-                    ..
-                } => {
-                    if let Some(bound) = callable_bound {
-                        self.ty(bound);
-                    }
-                    self.visit(constraints);
-                }
-                // A value pack's `ParameterList` names its own list
-                // binder, which that is no read of: the two are kept or
-                // removed together.
-                ParamDecl::Value { constraints, .. } if decl.pack_list_ref().is_some() => {
-                    if let Some(element) = decl.value_element_ty() {
-                        self.ty(element);
-                    }
-                    self.visit(constraints);
-                }
-                ParamDecl::Value {
-                    ty, constraints, ..
-                } => {
-                    self.ty(ty);
-                    self.visit(constraints);
-                }
-                ParamDecl::Origin { .. } => {}
-            }
-        }
-        self.layout = layout;
+            .try_for_each(|argument| self.argument(Reading::Whole, argument))
     }
 
-    /// Read [`StructReads::member_reads`] of `ty`, where the method's `Self`
-    /// (its struct spelled with no arguments) runs the member over the
-    /// struct at its own parameters.
-    fn member_reads(&mut self, ty: TypeHandle, member: &'static str) -> result::Result<()> {
-        if let Some((structs, params)) = self.structs {
-            let reads = structs.member_reads(ty, member);
-            self.visit(&export_ty_args(structs.context(), params, &reads)?);
+    /// Read the `parts` of a call whole.
+    fn call_parts(&self, parts: CallParts<'_>) -> std::result::Result<(), ParamError> {
+        if let Some(raises) = parts.raises {
+            self.ty(Reading::Whole, raises)?;
+        }
+        self.arguments(parts.instantiated_args)?;
+        parts
+            .param_args
+            .iter()
+            .try_for_each(|argument| match argument.expr {
+                OptionalParam::Some(expr) => {
+                    self.walk(Reading::Whole, |walk| walk.param(expr).map(|_| ()))
+                }
+                OptionalParam::Absent => Ok(()),
+            })
+    }
+
+    /// Note a read of `binder`.
+    fn note(&self, owner: &str, slot: u64) {
+        if let Some(owner) = self.owners.iter().position(|held| held == owner) {
+            self.found.borrow_mut().slots.insert((owner, slot));
+        }
+    }
+
+    /// Read what the body `symbol` names reads of the census's candidates,
+    /// when it is one of an owner's, or nested beside the function.
+    fn refer(&self, symbol: &str) -> std::result::Result<(), ParamError> {
+        // A body's clone without its unused arguments is the body, not
+        // one nested in it.
+        if let Some(lifted) = lifted_from(symbol) {
+            return if self.is_owned(lifted) {
+                self.lifted_reads(symbol)
+            } else {
+                Ok(())
+            };
+        }
+        if !self.is_owned(symbol) {
+            return self.sibling_reads(symbol);
+        }
+        let mut found = self.found.borrow_mut();
+        match (self.nested)(symbol) {
+            Some(removed) => found.nested_removals.push(removed),
+            None => found.reads_all = true,
         }
         Ok(())
     }
 
-    /// [`Self::member_reads`] of the type `ty` imports as.
-    fn member_reads_of(&mut self, ty: &Ty, member: &'static str) -> result::Result<()> {
-        self.structs.map_or(Ok(()), |(structs, _)| {
-            self.member_reads(import_type(structs.context(), ty)?, member)
+    /// Whether the body `name`, a lifted one's without its prefix, is one of
+    /// an owner's.
+    fn is_owned(&self, name: &str) -> bool {
+        let name = removed_argument_generator(name);
+        self.bodies.iter().any(|owner| {
+            name.strip_prefix(owner.as_str())
+                .is_some_and(|rest| rest.starts_with('$'))
         })
-    }
-
-    /// Read a call of `callee` as the copy or move it lowers when it is the
-    /// copy or move constructor the member table of `constructed`, its
-    /// result's type, records: the constructed value's arguments at the
-    /// struct parameters the constructor kept ([`Self::member_call`]), or,
-    /// with its removals not at hand, what the member reads and the call's
-    /// own `parts` whole. Returns whether it is one.
-    fn constructor_call<T: Serialize + ?Sized>(
-        &mut self,
-        declarations: &Declarations,
-        callee: &str,
-        constructed: Option<&Ty>,
-        parts: &T,
-        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> result::Result<bool> {
-        if !is_lifecycle_constructor_call(declarations, callee, constructed) {
-            return Ok(false);
-        }
-        if !self.member_call(declarations, callee, constructed, parts, own_recorded) {
-            let member = if mojito_symbol::symbol::lifecycle_constructor(callee)
-                .is_some_and(|(_, member)| member == "__moveinit__")
-            {
-                "__moveinit__"
-            } else {
-                "__copyinit__"
-            };
-            if let Some(ty) = constructed {
-                self.member_reads_of(ty, member)?;
-            }
-            self.visit(parts);
-        }
-        Ok(true)
-    }
-
-    /// Read a call of `callee` as the drop it lowers when it is the
-    /// destructor the member table of `dying`, its receiver's value type,
-    /// records: the value's arguments at the struct parameters the
-    /// destructor kept ([`Self::member_call`]), or, with its removals not
-    /// at hand, what it reads and the call's own `parts` whole. Returns
-    /// whether it is one.
-    fn destructor_call<T: Serialize + ?Sized>(
-        &mut self,
-        declarations: &Declarations,
-        callee: &str,
-        dying: Option<&Ty>,
-        parts: &T,
-        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> result::Result<bool> {
-        let Some(dying) =
-            dying.filter(|dying| declarations.struct_member(dying, "__deinit__") == Some(callee))
-        else {
-            return Ok(false);
-        };
-        if !self.member_call(declarations, callee, Some(dying), parts, own_recorded) {
-            self.member_reads_of(dying, "__deinit__")?;
-            self.visit(parts);
-        }
-        Ok(true)
-    }
-
-    /// Read a call of the member `callee` on a value of type `receiver` as
-    /// upstream's call, which passes the member's parameters as values,
-    /// reads: the receiver's arguments at the struct parameters the member
-    /// kept, and the call's own `parts`, each whole. Its operands and
-    /// result read their layout with the body. `own_recorded` judges
-    /// whether the call records the member's kept own parameters.
-    ///
-    /// Returns `false`, reading nothing, when the member's removals are not
-    /// at hand, the receiver does not spell every parameter of the member's
-    /// struct (a trait dispatch, a variadic struct), or the call does not
-    /// record the member's own parameters.
-    fn member_call<T: Serialize + ?Sized>(
-        &mut self,
-        declarations: &Declarations,
-        callee: &str,
-        receiver: Option<&Ty>,
-        parts: &T,
-        own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> bool {
-        let Some(removed) = self.callees.and_then(|callees| callees(callee)) else {
-            return false;
-        };
-        let Some(receiver) = receiver.map(|receiver| match receiver.kind() {
-            TyKind::Ref(reference) => &reference.referent,
-            _ => receiver,
-        }) else {
-            return false;
-        };
-        let Some((name, arguments)) = receiver.kind().as_non_simd_struct() else {
-            return false;
-        };
-        let Some(decls) = mojito_symbol::symbol::split_method_symbol(callee)
-            .filter(|(owner, _)| owner == name)
-            .and_then(|_| declarations.structure(name))
-            .map(|structure| structure.param_decls.as_slice())
-            .filter(|decls| decls.len() == arguments.len())
-        else {
-            return false;
-        };
-        let own: Vec<&ParamDecl> = declarations.function(callee).map_or_default(|declaration| {
-            declaration
-                .argument_binders()
-                .filter(|decl| {
-                    mojito_symbol::symbol::owns_binder(callee, &decl.id().owner)
-                        && !removed.contains(decl.id())
-                })
-                .collect()
-        });
-        if !own_recorded(&own) {
-            return false;
-        }
-        for (decl, argument) in decls.iter().zip(arguments) {
-            if !removed.contains(decl.id()) {
-                self.visit(argument);
-            }
-        }
-        self.visit(parts);
-        self.member_callees.insert(callee.to_string());
-        true
-    }
-
-    fn ty(&mut self, ty: &Ty) {
-        let key = (ty.clone(), self.layout);
-        if !self.types.contains_key(&key) {
-            let mut walker = Walker::new(self.owners.clone(), self.nested);
-            walker.bodies.clone_from(&self.bodies);
-            walker.structs = self.structs;
-            walker.declarations = self.declarations;
-            walker.layout = self.layout;
-            walker.visit(ty);
-            self.types.insert(
-                key.clone(),
-                (
-                    walker.slots,
-                    walker.nested_removals,
-                    walker.reads_all,
-                    walker.lifted,
-                ),
-            );
-        }
-        let (slots, nested_removals, reads_all, lifted) = &self.types[&key];
-        self.slots.extend(slots);
-        self.nested_removals.extend(nested_removals);
-        self.reads_all |= reads_all;
-        self.lifted.extend(lifted.iter().cloned());
-    }
-
-    /// Walk `value`. A leaf that encodes only in its compilation's context
-    /// (a binding owner, a source location) names no binder, and its
-    /// siblings are still walked; a value serde cannot encode at all (an
-    /// unbound parameter hole) may name anything.
-    fn visit<T: Serialize + ?Sized>(&mut self, value: &T) {
-        let depth = self.tuples.len();
-        let variants = self.variants.len();
-        let sequences = self.sequences.len();
-        let struct_variants = self.struct_variants.len();
-        let records = self.records.len();
-        let (unread, nominal) = (self.unread, self.nominal);
-        if let Err(Unwalkable(opaque)) = value.serialize(&mut *self) {
-            self.reads_all |= opaque;
-        }
-        self.tuples.truncate(depth);
-        self.variants.truncate(variants);
-        self.sequences.truncate(sequences);
-        self.struct_variants.truncate(struct_variants);
-        self.records.truncate(records);
-        (self.unread, self.nominal) = (unread, nominal);
-    }
-
-    fn string(&mut self, value: &str) {
-        let layout = (self.layout && self.nominal == 0 && self.unread == 0)
-            .then_some(self.structs)
-            .flatten();
-        if let Some(Some(frame)) = self.variants.last_mut()
-            && frame.field == 0
-        {
-            frame.reads = layout.map(|_| ArgumentReads::Layout(value.to_string()));
-        }
-        // A body's clone without its unused arguments is the body, not
-        // one nested in it.
-        let owned = |name: &str| {
-            let name = mojito_symbol::symbol::removed_argument_generator(name);
-            self.bodies.iter().any(|owner| {
-                name.strip_prefix(owner)
-                    .is_some_and(|rest| rest.starts_with('$'))
-            })
-        };
-        match value
-            .strip_prefix("$comptime$")
-            .or_else(|| value.strip_prefix("$default$"))
-        {
-            Some(lifted) => {
-                if owned(lifted) {
-                    self.lifted_reads(value);
-                    self.lifted_arguments = self.lifted_kept_positions(value);
-                }
-                self.lifted.insert(value.to_string());
-            }
-            None if owned(value) => match (self.nested)(value) {
-                Some(removed) => self.nested_removals.push(removed),
-                None => self.reads_all = true,
-            },
-            None => self.sibling_reads(value),
-        }
-        self.leaf = self
-            .owners
-            .iter()
-            .position(|owner| *owner == value)
-            .map_or(Leaf::Other, Leaf::Owner);
     }
 
     /// The binders of an owner the body `name`, nested in a declaration
@@ -868,571 +815,519 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
     /// loop's binder as the function is, so a call of it reads the binder
     /// when the sibling kept it, as upstream's lifted closure reads the
     /// generator it calls with that generator's unused parameters removed.
-    fn sibling_reads(&mut self, name: &str) {
-        let Some((declarations, declaration)) = self.declarations.and_then(|declarations| {
-            declarations
-                .function(name)
-                .filter(|declaration| declaration.enclosing.is_some())
-                .map(|declaration| (declarations, declaration))
-        }) else {
-            return;
+    fn sibling_reads(&self, name: &str) -> std::result::Result<(), ParamError> {
+        let (ctx, module) = (self.structs.context(), self.structs.module());
+        let Some(callee) = module
+            .callee(ctx, name)
+            .map_err(|error| undeclared(&error))?
+            .filter(|callee| callee.declaration.enclosing.is_some())
+        else {
+            return Ok(());
         };
         let removed = (self.nested)(name).unwrap_or_default();
-        for id in candidate_parameters(name, declaration, declarations)
-            .into_iter()
-            .map(ParamDecl::id)
-            .filter(|id| !removed.contains(id))
-        {
-            if let Some(owner) = self.owners.iter().position(|owner| **owner == *id.owner) {
-                self.slots.insert((owner, id.slot));
+        let candidates = candidate_parameters(ctx, module, name, (callee, &[]))
+            .map_err(|error| undeclared(&error))?;
+        for candidate in candidates {
+            if !removed.contains(&candidate.id) {
+                self.note(&candidate.id.owner, candidate.id.slot as u64);
             }
         }
+        Ok(())
     }
 
     /// The binders of an owner the lifted body `name` declares and its
     /// removals keep: every one it declares when they are not at hand, as
     /// a lifted body reads no binder it does not declare, and every
     /// parameter when its declaration is not either.
-    fn lifted_reads(&mut self, name: &str) {
-        let Some(declaration) = self
-            .declarations
-            .and_then(|declarations| declarations.function(name))
-        else {
-            self.reads_all = true;
-            return;
+    fn lifted_reads(&self, name: &str) -> std::result::Result<(), ParamError> {
+        let Some(generator) = self.lifted_generator(name)? else {
+            self.found.borrow_mut().reads_all = true;
+            return Ok(());
         };
         let removed = (self.nested)(name).unwrap_or_default();
-        for id in declaration
-            .argument_binders()
-            .map(ParamDecl::id)
-            .filter(|id| !removed.contains(id))
-        {
-            if let Some(owner) = self.owners.iter().position(|owner| **owner == *id.owner) {
-                self.slots.insert((owner, id.slot));
+        for param in DeclaredParams::new(self.structs.context(), &generator).arguments_params() {
+            if !param.is_among(removed) {
+                let (owner, slot) = param.id();
+                self.note(owner, slot);
             }
         }
-    }
-
-    /// The positions of the binders the lifted body `name` declares that its
-    /// removals keep, when they are at hand: an application of it passes
-    /// its binders' arguments in declaration order, and one for a removed
-    /// binder is no read, as upstream's `RemoveUnusedParams` rewrote the
-    /// application without it.
-    fn lifted_kept_positions(&self, name: &str) -> Option<LayoutReads> {
-        let removed = (self.nested)(name)?;
-        let declaration = self.declarations?.function(name)?;
-        Some(LayoutReads::Positions(
-            declaration
-                .argument_binders()
-                .enumerate()
-                .filter(|(_, decl)| !removed.contains(decl.id()))
-                .map(|(position, _)| position)
-                .collect(),
-        ))
-    }
-
-    /// Walk the field `key` of the record `record`: a reference's
-    /// `mutability` (a `!lit.ref`'s, a reference pack's, a closure storage
-    /// field's) is no read of the `mut=` binder it names, as its origin is
-    /// none, since both erase from the layout.
-    fn mutability_field<T: Serialize + ?Sized>(
-        &mut self,
-        record: Option<&str>,
-        key: &str,
-        value: &T,
-    ) {
-        let unread = usize::from(
-            key == "mutability"
-                && matches!(record, Some("RefTy" | "LitRefPack" | "StorageReference")),
-        );
-        self.unread += unread;
-        self.visit(value);
-        self.unread -= unread;
-    }
-
-    fn element<T: Serialize + ?Sized>(&mut self, value: &T) {
-        self.leaf = Leaf::Other;
-        self.visit(value);
-        if let Some((length, index, owner)) = self.tuples.last_mut() {
-            if *length == 2 {
-                match (*index, self.leaf) {
-                    (0, Leaf::Owner(named)) => *owner = Some(named),
-                    (1, Leaf::Slot(slot))
-                        if let Some(named) = *owner
-                            && self.unread == 0 =>
-                    {
-                        self.slots.insert((named, slot as usize));
-                    }
-                    _ => {}
-                }
-            }
-            *index += 1;
-        }
-    }
-
-    const fn compound(&mut self) -> &mut Self {
-        self.leaf = Leaf::Other;
-        self
-    }
-}
-
-/// A value the walk could not encode: `true` when no context would encode
-/// it, `false` for a leaf only its compilation's context encodes.
-#[derive(Debug)]
-struct Unwalkable(bool);
-
-impl fmt::Display for Unwalkable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a value the parameter-use walk cannot encode")
-    }
-}
-
-impl std::error::Error for Unwalkable {}
-
-impl ser::Error for Unwalkable {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        // serde's own refusal of a skipped variant, as against a leaf's
-        // refusal outside its context.
-        Self(message.to_string().contains("cannot be serialized"))
-    }
-}
-
-impl ser::Serializer for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-    type SerializeSeq = Self;
-    type SerializeTuple = Self;
-    type SerializeTupleStruct = Self;
-    type SerializeTupleVariant = Self;
-    type SerializeMap = Self;
-    type SerializeStruct = Self;
-    type SerializeStructVariant = Self;
-
-    fn serialize_str(self, value: &str) -> Result<(), Unwalkable> {
-        self.string(value);
         Ok(())
     }
 
-    fn serialize_u64(self, value: u64) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Slot(value);
-        Ok(())
-    }
-
-    fn serialize_bool(self, _: bool) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_i8(self, _: i8) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_i16(self, _: i16) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_i32(self, _: i32) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_i64(self, _: i64) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_i128(self, _: i128) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_u8(self, _: u8) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_u16(self, _: u16) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_u32(self, _: u32) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_u128(self, _: u128) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_f32(self, _: f32) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_f64(self, _: f64) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_char(self, _: char) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_bytes(self, _: &[u8]) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_none(self) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), Unwalkable> {
-        self.visit(value);
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_unit(self) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_unit_struct(self, _: &'static str) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_unit_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-    ) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(
-        self,
-        _: &'static str,
-        value: &T,
-    ) -> Result<(), Unwalkable> {
-        self.visit(value);
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
-        self,
-        _: &'static str,
-        _: u32,
-        variant: &'static str,
-        value: &T,
-    ) -> Result<(), Unwalkable> {
-        // A value argument and a dependent type name their binders whole.
-        let nominal = usize::from(matches!(variant, "Val" | "Dependent"));
-        self.nominal += nominal;
-        self.visit(value);
-        self.nominal -= nominal;
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-
-    fn serialize_seq(self, length: Option<usize>) -> Result<Self, Unwalkable> {
-        let arguments = self.struct_arguments.take().map(|reads| match reads {
-            ArgumentReads::Positions(reads) => reads,
-            ArgumentReads::Layout(name) => self
-                .structs
-                .zip(length)
-                .map_or(LayoutReads::All, |((structs, _), length)| {
-                    structs.argument_reads(&name, length)
-                }),
-        });
-        self.sequences
-            .push(arguments.map(|arguments| (arguments, 0)));
-        Ok(self.compound())
-    }
-
-    fn serialize_tuple(self, length: usize) -> Result<Self, Unwalkable> {
-        self.tuples.push((length, 0, None));
-        Ok(self.compound())
-    }
-
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, Unwalkable> {
-        Ok(self.compound())
-    }
-
-    fn serialize_tuple_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        variant: &'static str,
-        _: usize,
-    ) -> Result<Self, Unwalkable> {
-        self.variants
-            .push((variant == "Struct").then_some(StructFrame {
-                field: 0,
-                reads: None,
-            }));
-        Ok(self.compound())
-    }
-
-    fn serialize_map(self, _: Option<usize>) -> Result<Self, Unwalkable> {
-        Ok(self.compound())
-    }
-
-    fn serialize_struct(self, name: &'static str, _: usize) -> Result<Self, Unwalkable> {
-        self.records.push(name);
-        Ok(self.compound())
-    }
-
-    fn serialize_struct_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        variant: &'static str,
-        _: usize,
-    ) -> Result<Self, Unwalkable> {
-        // A projection off a type names its binders whole.
-        self.nominal += usize::from(variant == "Assoc");
-        self.struct_variants.push(variant);
-        Ok(self.compound())
-    }
-}
-
-impl ser::SerializeSeq for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unwalkable> {
-        let unread = match self.sequences.last_mut() {
-            Some(Some((reads, position))) => {
-                *position += 1;
-                usize::from(!reads.reads(*position - 1))
-            }
-            _ => 0,
+    /// Which of the binders the lifted body `name` declares its removals keep,
+    /// by position, when `name` is an owner's and they are at hand: an
+    /// application of it passes its binders' arguments in declaration order,
+    /// and one for a removed binder is no read, as upstream's
+    /// `RemoveUnusedParams` rewrote the application without it.
+    fn lifted_kept_positions(
+        &self,
+        name: &str,
+    ) -> std::result::Result<Option<Vec<bool>>, ParamError> {
+        let Some(removed) = lifted_from(name)
+            .filter(|lifted| self.is_owned(lifted))
+            .and_then(|_| (self.nested)(name))
+        else {
+            return Ok(None);
         };
-        self.unread += unread;
-        self.visit(value);
-        self.unread -= unread;
-        Ok(())
+        Ok(self.lifted_generator(name)?.map(|generator| {
+            DeclaredParams::new(self.structs.context(), &generator)
+                .arguments_params()
+                .map(|param| !param.is_among(removed))
+                .collect()
+        }))
     }
 
-    fn end(self) -> Result<(), Unwalkable> {
-        self.sequences.pop();
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-}
-
-impl ser::SerializeTuple for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unwalkable> {
-        self.element(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Unwalkable> {
-        self.tuples.pop();
-        self.leaf = Leaf::Other;
-        Ok(())
+    /// The `!kgen.generator` of the declared function `name`.
+    fn lifted_generator(
+        &self,
+        name: &str,
+    ) -> std::result::Result<Option<GeneratorType>, ParamError> {
+        let ctx = self.structs.context();
+        let signature = self
+            .structs
+            .module()
+            .function_type(ctx, name)
+            .map_err(|error| undeclared(&error))?;
+        Ok(signature.and_then(|signature| {
+            dyn_cast::<GeneratorType>(ctx, signature).map(|generator| generator.clone())
+        }))
     }
 }
 
-impl ser::SerializeTupleStruct for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unwalkable> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
+/// The visitor of one [`Census`] walk. It replaces nothing, and each part it
+/// walks itself is answered for as it is.
+struct Reader<'w, 'd, 'a> {
+    census: &'w Census<'d, 'a>,
+    reading: Reading,
 }
 
-impl ser::SerializeTupleVariant for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unwalkable> {
-        if let Some(Some(frame)) = self.variants.last_mut()
-            && frame.field == 1
-        {
-            self.struct_arguments = frame.reads.take();
+impl Reader<'_, '_, '_> {
+    /// Note a read of `binder`, unless nothing here is read.
+    fn note(&self, owner: &str, slot: u64) {
+        if self.reading != Reading::Erased {
+            self.census.note(owner, slot);
         }
-        self.visit(value);
-        self.struct_arguments = None;
-        if let Some(Some(frame)) = self.variants.last_mut() {
-            frame.field += 1;
-        }
-        Ok(())
     }
 
-    fn end(self) -> Result<(), Unwalkable> {
-        self.variants.pop();
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-}
-
-impl ser::SerializeMap for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Unwalkable> {
-        self.visit(key);
-        Ok(())
+    /// Read `arguments`, each as `reading` says of its position.
+    fn arguments(
+        &self,
+        arguments: &[PayloadTyArg],
+        reading: impl Fn(usize) -> Reading,
+    ) -> std::result::Result<(), ParamError> {
+        arguments
+            .iter()
+            .enumerate()
+            .try_for_each(|(position, argument)| self.census.argument(reading(position), argument))
     }
 
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Unwalkable> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Unwalkable> {
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-}
-
-impl ser::SerializeStruct for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<(), Unwalkable> {
-        let record = self.records.last().copied();
-        self.mutability_field(record, key, value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Unwalkable> {
-        self.records.pop();
-        self.leaf = Leaf::Other;
-        Ok(())
-    }
-}
-
-impl ser::SerializeStructVariant for &mut Walker<'_, '_, '_> {
-    type Ok = ();
-    type Error = Unwalkable;
-
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<(), Unwalkable> {
-        // An application's arguments for binders the lifted body it applies
-        // removed are no read.
-        if self.struct_variants.last() == Some(&"Apply") {
-            match key {
-                "function" => self.lifted_arguments = None,
-                "args" => {
-                    self.struct_arguments =
-                        self.lifted_arguments.take().map(ArgumentReads::Positions);
-                }
-                _ => {}
+    /// Read what the callable default `default` names that the walk of its
+    /// parts leaves: a function, whose arguments name their binders whole, and
+    /// another parameter.
+    fn callable_default(
+        &self,
+        ctx: &Context,
+        default: CallableDefaultKey,
+    ) -> std::result::Result<(), ParamError> {
+        match default.get(ctx) {
+            CallableDefaultPayload::Symbol { symbol, arguments } => {
+                self.census.refer(symbol)?;
+                self.arguments(arguments, |_| self.reading)
+            }
+            CallableDefaultPayload::Parameter(binder) => {
+                self.note(&binder.owner, binder.slot);
+                Ok(())
+            }
+            CallableDefaultPayload::If {
+                then_value,
+                else_value,
+                ..
+            } => {
+                self.callable_default(ctx, *then_value)?;
+                self.callable_default(ctx, *else_value)
             }
         }
-        let record = self.struct_variants.last().copied();
-        self.mutability_field(record, key, value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Unwalkable> {
-        if self.struct_variants.pop() == Some("Assoc") {
-            self.nominal -= 1;
-        }
-        self.leaf = Leaf::Other;
-        Ok(())
     }
 }
 
-/// The parameters a census may answer unread from `name`: its own
+impl ParameterReplacer for Reader<'_, '_, '_> {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let first = self.census.types.borrow_mut().insert((ty, self.reading));
+        if !first {
+            return Ok(Some(ty));
+        }
+        if let Some(applied) = dyn_cast::<StructType>(ctx, ty) {
+            self.census.refer(&applied.symbol)?;
+            let reads = (self.reading == Reading::Layout).then(|| {
+                let structs = self.census.structs;
+                structs.argument_reads(&applied.symbol, applied.args.len())
+            });
+            self.arguments(&applied.args, |position| match &reads {
+                Some(reads) if !reads.reads(position) => Reading::Erased,
+                _ => self.reading,
+            })?;
+            return Ok(Some(ty));
+        }
+        // A reference's mutability is no read of the `mut=` binder it names,
+        // as its origin is none, since both erase from the layout.
+        if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
+            walk.ty(reference.referent)?;
+            walk.origin(reference.origin.origin)?;
+            if let Some(space) = space_expr(&reference.address_space) {
+                walk.param(space)?;
+            }
+            return Ok(Some(ty));
+        }
+        if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
+            for element in &pack.elements {
+                walk.ty(*element)?;
+            }
+            walk.origin(pack.origin.origin)?;
+            return Ok(Some(ty));
+        }
+        if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
+            match &parameter.0 {
+                ParamTypeBody::Binder { binder, .. } => self.note(&binder.owner, binder.slot),
+                ParamTypeBody::SelfType => {}
+                ParamTypeBody::Assoc { .. } | ParamTypeBody::Expr(_)
+                    if self.reading == Reading::Layout =>
+                {
+                    self.census.ty(Reading::Whole, ty)?;
+                    return Ok(Some(ty));
+                }
+                ParamTypeBody::Assoc { base, args, .. } => {
+                    walk.ty(*base)?;
+                    self.arguments(args, |_| self.reading)?;
+                    return Ok(Some(ty));
+                }
+                ParamTypeBody::Expr(key) => {
+                    walk.param(*key)?;
+                    return Ok(Some(ty));
+                }
+            }
+        }
+        if let Some(generator) = dyn_cast::<GeneratorType>(ctx, ty) {
+            for (decl, pog) in generator.decls.iter().zip(&generator.params.pogs) {
+                let (owner, slot) = decl.id();
+                self.note(owner, slot);
+                if let PogDefault::Callable(default) = pog.default {
+                    self.callable_default(ctx, default)?;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        let first = self.census.params.borrow_mut().insert((key, self.reading));
+        if !first {
+            return Ok(Some(key));
+        }
+        let payload = key.get(ctx);
+        walk.ty(payload.ty)?;
+        match &payload.node {
+            PayloadNode::DeclRef(binder) => self.note(&binder.owner, binder.slot),
+            PayloadNode::Hole { .. } => self.census.found.borrow_mut().reads_all = true,
+            PayloadNode::Origin(origin) => {
+                walk.origin(*origin)?;
+            }
+            PayloadNode::Constant(value) => {
+                walk.value(value)?;
+            }
+            PayloadNode::TypeShape(shape) => {
+                walk.ty(*shape)?;
+            }
+            PayloadNode::Select { elements, .. } => {
+                for element in elements {
+                    walk.ty(*element)?;
+                }
+            }
+            PayloadNode::Apply { function, args } => {
+                self.census.refer(function)?;
+                let kept = self.census.lifted_kept_positions(function)?;
+                for (position, arg) in args.iter().enumerate() {
+                    let read = kept
+                        .as_ref()
+                        .is_none_or(|kept| kept.get(position).copied().unwrap_or_default());
+                    if read {
+                        walk.param(*arg)?;
+                    } else {
+                        self.census.walk(Reading::Erased, |walk| walk.param(*arg))?;
+                    }
+                }
+                return Ok(Some(key));
+            }
+            _ => {}
+        }
+        for operand in payload.node.operands() {
+            walk.param(operand)?;
+        }
+        Ok(Some(key))
+    }
+
+    fn try_replace_value(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        value: &PayloadValue,
+    ) -> Replaced<PayloadValue> {
+        match value {
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                self.census.refer(symbol)?;
+                self.arguments(arguments, |_| self.reading)?;
+                return Ok(Some(value.clone()));
+            }
+            PayloadValue::Struct { name, .. } => self.census.refer(name)?,
+            // The walk of a generator's parts enters its signature, not its
+            // type, which declares its binders.
+            PayloadValue::Generator { ty, .. } => {
+                walk.ty(*ty)?;
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn try_replace_binder(
+        &self,
+        _: &mut Replacing<'_, Self>,
+        binder: &PayloadBinder,
+    ) -> Replaced<ParamKey> {
+        self.note(&binder.owner, binder.slot);
+        Ok(None)
+    }
+}
+
+/// What a function's signature holds that its body does not: its runtime
+/// parameters, collectors, result, and error, and its `where` clauses and
+/// each compile-time parameter's type and constraints. Not a compile-time
+/// parameter's default, nor a runtime one, which every call omitting it
+/// evaluates at the call. Nor its receiver, which its parameters' owner types.
+struct SignatureParts {
+    values: Vec<TypeHandle>,
+    params: Vec<TypeHandle>,
+    constraints: Vec<ConstraintKey>,
+}
+
+impl SignatureParts {
+    /// Those of `callee`, without its parameter slots `removed`.
+    fn of(ctx: &Context, callee: &Callee, removed: &[VarId]) -> Self {
+        let operands = &callee.operands;
+        let mut values: Vec<TypeHandle> = (0..operands.slot_count())
+            .filter(|slot| !removed.contains(&(*slot as VarId)))
+            .filter_map(|slot| operands.slot(slot))
+            .filter(|(parameter, _)| *parameter != SlotParameter::Receiver)
+            .map(|(_, input)| input.ty)
+            .collect();
+        if let Some(results) = CalleeResults::of(ctx, callee.signature) {
+            values.push(results.returned);
+            values.extend(results.error);
+        }
+        let mut parts = Self {
+            values,
+            params: Vec::new(),
+            constraints: Vec::new(),
+        };
+        let Some(generator) = dyn_cast::<GeneratorType>(ctx, callee.signature) else {
+            return parts;
+        };
+        let declared = DeclaredParams::new(ctx, &generator);
+        for param in declared.arguments_params() {
+            parts.params.extend(match param.decl {
+                DeclExtra::Type { callable_bound, .. } => match callable_bound {
+                    OptionalType::Some(bound) => Some(*bound),
+                    OptionalType::Absent => None,
+                },
+                // A value pack's `ParameterList` names its own list
+                // binder, which that is no read of: the two are kept or
+                // removed together.
+                DeclExtra::Value { .. } if param.pack_list(ctx).is_some() => {
+                    pack_element(ctx, param.input)
+                }
+                DeclExtra::Value { .. } => Some(param.input),
+                DeclExtra::Origin { .. } => None,
+            });
+        }
+        parts.constraints.extend(
+            generator
+                .params
+                .body_constraints
+                .iter()
+                .filter(|held| match held.decl {
+                    ConstraintOwner::Function => true,
+                    ConstraintOwner::Decl(at) => declared
+                        .params()
+                        .get(at as usize)
+                        .is_some_and(DeclaredParam::is_argument),
+                })
+                .map(|held| held.constraint),
+        );
+        parts
+    }
+
+    /// Walk the runtime parameters, collectors, result, and error.
+    fn values<R: ParameterReplacer + ?Sized>(
+        &self,
+        walk: &mut Replacing<'_, R>,
+    ) -> std::result::Result<(), ParamError> {
+        self.values
+            .iter()
+            .try_for_each(|ty| walk.ty(*ty).map(|_| ()))
+    }
+
+    /// Walk the `where` clauses and the compile-time parameters' types.
+    fn parameters<R: ParameterReplacer + ?Sized>(
+        &self,
+        walk: &mut Replacing<'_, R>,
+    ) -> std::result::Result<(), ParamError> {
+        self.params
+            .iter()
+            .try_for_each(|ty| walk.ty(*ty).map(|_| ()))?;
+        self.constraints
+            .iter()
+            .try_for_each(|constraint| walk.constraint(*constraint).map(|_| ()))
+    }
+}
+
+/// The type of each value the pack whose visible parameter is of type `ty`
+/// binds; `None` for a pack of types.
+fn pack_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let list = dyn_cast::<StructType>(ctx, ty)
+        .filter(|list| list.symbol == LangItem::ParameterList.linked())?;
+    match list.args.first() {
+        Some(PayloadTyArg::Ty(element)) => Some(*element),
+        _ => Some(ty),
+    }
+}
+
+/// The parameters a census may answer unread from `name`, the function
+/// `callee`: its own
 /// compile-time parameters and, for a method, its struct's, or for a nested
 /// function, whose own parameters' owner is its source name, those and its
 /// enclosing declarations' parameters, with the binders of the `comptime for`
 /// regions each is declared in, each once. A lifted function binds
 /// every binder it declares by its own arguments, whoever owns it, as
-/// upstream's lifted function is an ordinary generator.
-fn candidate_parameters<'d>(
-    name: &'d str,
-    declaration: &'d FunctionDeclaration,
-    declarations: &'d Declarations,
-) -> Vec<&'d ParamDecl> {
-    if mojito_symbol::symbol::lifted_owner(name).is_some() {
-        return declaration.argument_binders().collect();
+/// upstream's lifted function is an ordinary generator. A closure method that
+/// removed its receiver, one of its arguments `removed_args`, is no method.
+fn candidate_parameters(
+    ctx: &Context,
+    module: &KgenModule,
+    name: &str,
+    (callee, removed_args): (&Callee, &[VarId]),
+) -> Result<Vec<Candidate>> {
+    let of = |handle: TypeHandle, keeps: &dyn Fn(&DeclaredParam<'_>) -> bool| {
+        dyn_cast::<GeneratorType>(ctx, handle).map_or_default(|generator| {
+            let declared = DeclaredParams::new(ctx, &generator);
+            let params = declared.params().iter();
+            let kept = params.filter(|param| keeps(param));
+            kept.map(|param| Candidate::new(ctx, param)).collect()
+        })
+    };
+    let argument = |param: &DeclaredParam<'_>| param.is_argument();
+    let binder = |param: &DeclaredParam<'_>| !param.is_origin();
+    if lifted_owner(name).is_some() {
+        return Ok(of(callee.signature, &argument));
     }
-    let mut candidates: Vec<&ParamDecl> = Vec::new();
+    let declaration = &callee.declaration;
+    let closure_method = declaration.is_closure_method() && !removed_args.contains(&0);
     // A nested body's own parameters, and a closure method's, keep the
     // owner their source declaration gave them.
-    if declaration.enclosing.is_some() || declaration.is_closure_method() {
-        candidates.extend(declaration.argument_binders());
-        candidates.extend(declaration.mutability_binders());
-        candidates.extend(&declaration.region_binders);
+    let mut candidates: Vec<Candidate> = if declaration.enclosing.is_some() || closure_method {
+        let mut own = of(callee.signature, &binder);
+        own.extend(of(callee.region_binders, &|_| true));
+        own
     } else {
-        candidates.extend(
-            declaration
-                .argument_binders()
-                .chain(declaration.mutability_binders())
-                .filter(|decl| mojito_symbol::symbol::owns_binder(name, &decl.id().owner)),
-        );
-    }
+        of(callee.signature, &|param| {
+            binder(param) && owns_binder(name, param.id().0)
+        })
+    };
+    let mut enclosing = Vec::new();
     // A method's struct parameters, and those of the struct whose method a
     // nested body is declared in: upstream's method generator lists them
     // before its own, and the lifted closure's generator inherits them.
-    for decl in method_owner_params(name, declarations) {
-        if !candidates.iter().any(|seen| seen.id() == decl.id()) {
-            candidates.push(decl);
+    if let Some((_, params)) = method_struct(ctx, name, module)? {
+        let declared = DeclaredParams::new(ctx, &params);
+        let params = declared.params().iter();
+        enclosing.extend(params.map(|param| Candidate::new(ctx, param)));
+    }
+    let mut link = declaration.enclosing.as_deref();
+    while let Some(outer) = link
+        .map(|outer| module.callee(ctx, outer))
+        .transpose()?
+        .flatten()
+    {
+        enclosing.extend(of(outer.signature, &binder));
+        enclosing.extend(of(outer.region_binders, &|_| true));
+        link = outer.declaration.enclosing.as_deref();
+    }
+    for candidate in enclosing {
+        if !candidates.iter().any(|seen| seen.id == candidate.id) {
+            candidates.push(candidate);
         }
     }
-    let mut link = declaration
-        .enclosing
-        .as_deref()
-        .and_then(|enclosing| declarations.function(enclosing));
-    while let Some(enclosing) = link {
-        for decl in enclosing
-            .argument_binders()
-            .chain(enclosing.mutability_binders())
-            .chain(&enclosing.region_binders)
-        {
-            if !candidates.iter().any(|seen| seen.id() == decl.id()) {
-                candidates.push(decl);
-            }
-        }
-        link = enclosing
-            .enclosing
-            .as_deref()
-            .and_then(|enclosing| declarations.function(enclosing));
-    }
-    candidates
+    Ok(candidates)
 }
 
-/// The names of the value binders among `candidates` whose read takes a
-/// slot ([`mojito_types::types::binder_read_takes_slot`]).
-fn slot_binder_names<'d>(candidates: &[&'d ParamDecl]) -> HashSet<&'d str> {
-    candidates
-        .iter()
-        .filter(|decl| {
-            matches!(decl, ParamDecl::Value { ty, .. }
-                if mojito_types::types::binder_read_takes_slot(ty.kind()))
-        })
-        .map(|decl| decl.name().trim_start_matches('*'))
-        .collect()
+/// Add to `references` each binder the parameter default `default` names.
+fn default_references(
+    ctx: &Context,
+    default: &PogDefault,
+    references: &mut Vec<PayloadBinder>,
+) -> std::result::Result<(), ParamError> {
+    match default {
+        PogDefault::Value(key) => {
+            references.extend(parameter_references(ctx, &PayloadTyArg::Val(*key))?);
+        }
+        PogDefault::Type(ty) => {
+            references.extend(parameter_references(ctx, &PayloadTyArg::Ty(*ty))?);
+        }
+        PogDefault::Callable(default) => match default.get(ctx) {
+            CallableDefaultPayload::Symbol { arguments, .. } => {
+                for argument in arguments {
+                    references.extend(parameter_references(ctx, argument)?);
+                }
+            }
+            CallableDefaultPayload::Parameter(binder) => references.push(binder.clone()),
+            CallableDefaultPayload::If {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                references.extend(parameter_references(ctx, &PayloadTyArg::Val(*condition))?);
+                for value in [then_value, else_value] {
+                    default_references(ctx, &PogDefault::Callable(*value), references)?;
+                }
+            }
+        },
+        PogDefault::Absent | PogDefault::Elided | PogDefault::Argument(_) => {}
+    }
+    Ok(())
+}
+
+/// The name a lifted body's `symbol` spells after its prefix, which its
+/// owner's leads; `None` for any other symbol.
+fn lifted_from(symbol: &str) -> Option<&str> {
+    symbol
+        .strip_prefix("$comptime$")
+        .or_else(|| symbol.strip_prefix("$default$"))
+}
+
+/// The refusal of a walk that reached a part it does not list.
+fn unwalked(error: ParamError) -> Error {
+    input_error_noloc!(error)
+}
+
+/// The refusal of a walk that named a function whose declaration does not
+/// read.
+fn undeclared(error: &Error) -> ParamError {
+    ParamError::Unsupported(error.to_string())
 }

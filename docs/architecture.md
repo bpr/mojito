@@ -63,9 +63,10 @@ folders). The rules that classify a type (`type_facts`, `lifecycle_rules`,
 `storage_parts`, `aggregate_parts`, `kgen::utils`), those over a struct's
 fields and deaths (`struct_reads`, `destructor_rules`, `pack_spreads`,
 `consumes`, `construction`), those that bind a call's operands
-(`call_bindings`, `call_contract`, `callable_contract`, `memory_rules`), and
-those that instantiate and inline a call (`instantiation`, `splice`,
-`inline_cost`, `symbol_table`) are asked of a Pliron type handle, a callee's
+(`call_bindings`, `call_contract`, `callable_contract`, `memory_rules`), those
+that instantiate and inline a call (`instantiation`, `splice`, `inline_cost`,
+`symbol_table`), and those for the parameters a callee reads
+(`parameter_rules`, `parameter_reads`) are asked of a Pliron type handle, a callee's
 signature read from its own `!kgen.generator` or `!kgen.func`
 (`call_contract::{CalleeSignature, CalleeResults}`), and of a struct through
 `TypeDeclInfo` or the module's `KgenModule`. The
@@ -75,7 +76,8 @@ emission sits in its parser. `mojito-ir` holds the three functions that ask
 `mojito-native-core` for a layout, among them whether an owned argument stays in
 memory, until the dialects compute it themselves (R3561). A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
-what an op's attributes hold comes from `attr_type_walker::attribute_parts`,
+what an op's attributes hold comes from `attr_type_walker::held_parts`, or as the
+values it stands for from `attribute_parts`,
 upstream's `AttrTypeWalker`, a replacement through them and the values' types
 from `attr_type_replacer`, upstream's `AttrTypeReplacer`, by its client's policy
 (`Replacement`: a call's binding, or the move of a closure storage's binders),
@@ -4083,7 +4085,7 @@ a default's body as `CheckedTraitMethod::default` (a `CheckedTraitDefault`),
 and the emitter lowers it through `member_functions` as a method with a
 receiver (`LoweringUnit::TraitMember`, `MemberOwner::Trait`), its receiver
 typed by the trait's binder and its calls on `self` dispatching through the
-bound. The emitter's method-owner binder lookup (`method_owner_params`) reads a
+bound. The census's method-owner lookup (`parameter_rules::method_struct`) reads a
 trait member's enclosing binder from its trait's declaration, and the
 elaborator keys each instance of the member on its trait's `_Self`, bound from
 the forwarding call's receiver and leading the member's own arguments
@@ -9539,8 +9541,8 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   included, which the verifier reads the call through
   (`UnreadParameters::member_callees`). The dialects take the same census of a
   `kgen.generator`'s ops (`mojito_dialect::transforms::unused_parameters`,
-  R3345): each value's type as its [`Ty`], through this walk
-  (`ParameterReads`). It reads the body as the pass does (R3346): without the
+  R3345): each value's type and each attribute's part as the op holds it, through this
+  walk (`ParameterReads`). It reads the body as the pass does (R3346): without the
   generator's own removed arguments, under its reduced declaration, without
   each call's forwards to a callee's removed argument or parameter and what
   only computed one, each rewritten op read as rewritten, through member calls,
@@ -9583,7 +9585,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   removed, as upstream rewrote the application without it, and
   `verify-parameters` counts none there, by the body's `callee_removed_params`
   snapshot. A method is a generator over its struct's parameters as well, as
-  upstream's method generator lists them before its own (`method_owner_params`,
+  upstream's method generator lists them before its own (`method_struct`,
   R909): they join its candidates. The struct spelled with no arguments (a
   receiver, `out self`, or `Self` result) reads them as the struct spelled at
   its own parameters does (R978): where a struct type reads its layout, the

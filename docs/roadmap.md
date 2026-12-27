@@ -1336,16 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3550 The rules for the parameters a callee reads take a `Ty`**
-
-  Slice W6.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `parameter_rules` (533 lines) and `parameter_reads` (1,412).
-  - They look a struct up in `Declarations` at 5 places, 3 of them in
-    `parameter_reads`. They take `KgenModule`.
-  - Done when no function of the two takes or returns a `Ty`.
-  - Depends on R3547 (W6.10), R3549 (W6.12).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3551 The emitter's own rules for a call's defaults, collectors, and
   loans take a `Ty`**
 
@@ -13011,9 +13001,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   argument holds a run-time register, so the field and everything that
   carries it are dead weight beside upstream's attribute-only call.
   - Delete `CallParamArg::value` (`crates/mojito-dialect/src/value.rs`).
-  - Delete `matched_parameter_arguments`
-    (`crates/mojito-dialect/src/parameter_rules.rs`) and
-    `bind_explicit_value_arguments` (`mono/unify.rs`).
+  - Delete `bind_explicit_value_arguments` (`mono/unify.rs`).
   - Delete the dialect's `PayloadParamArg::value`, `registers_held`,
     `verify_attribute_arguments`, and
     `RaiseEdgeInterface::trailing_registers`.

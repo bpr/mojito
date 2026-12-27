@@ -27,7 +27,6 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::{HMap, HSet};
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::ParamId;
 
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use crate::kgen::module::KgenModule;
@@ -122,6 +121,11 @@ impl<'d, 'a> StructReads<'d, 'a> {
     /// The context the types asked of are in.
     pub const fn context(&self) -> &'d Context {
         self.ctx
+    }
+
+    /// The module whose structs the reads are.
+    pub const fn module(&self) -> &'d KgenModule {
+        self.module
     }
 
     /// The declared lifecycle members whose removals a member read relied
@@ -391,7 +395,7 @@ impl<'d, 'a> StructReads<'d, 'a> {
             return Some(
                 declared
                     .arguments_params()
-                    .map(|param| (!is_among(param, removed)).then_some(Need::Whole))
+                    .map(|param| (!param.is_among(removed)).then_some(Need::Whole))
                     .collect(),
             );
         }
@@ -545,13 +549,6 @@ struct SymbolWalk {
 fn holds_pack(declared: &DeclaredParams<'_>) -> bool {
     let mut params = declared.params().iter();
     params.any(|param| param.is_variadic() && !param.is_origin())
-}
-
-/// Whether `param` is one of the parameters `ids`.
-fn is_among(param: &DeclaredParam<'_>, ids: &[ParamId]) -> bool {
-    let (owner, slot) = param.id();
-    ids.iter()
-        .any(|id| *id.owner == *owner && u64::try_from(id.slot) == Ok(slot))
 }
 
 /// The type parameter `ty` is.

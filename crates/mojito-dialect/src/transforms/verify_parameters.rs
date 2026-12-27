@@ -68,6 +68,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::declared_params::DeclaredParams;
+use crate::kgen::func::export_generator;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::{export_meta, export_param};
@@ -78,7 +79,7 @@ use crate::lit::structs::export_struct;
 use crate::lit::traits::export_trait;
 use crate::lit::var::VarDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
-use crate::parameter_rules::method_owner_params;
+use crate::parameter_rules::method_struct;
 use crate::pop::memory::StackAllocationOp;
 use crate::rewriter::{nested_ops, region_blocks};
 use crate::transforms::callee_reads::call_target;
@@ -193,7 +194,9 @@ fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Sco
             .transpose()?
             .flatten();
     }
-    scope.extend(binders(method_owner_params(name, types.declarations())));
+    if let Some((_, params)) = method_struct(ctx, name, types.module())? {
+        scope.extend(binders(&export_generator(ctx, types.params(), &params)?));
+    }
     Ok(scope)
 }
 

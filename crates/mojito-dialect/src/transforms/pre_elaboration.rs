@@ -61,7 +61,6 @@ use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
 use crate::parameter_rules::has_parameters;
 use crate::rewriter::{named_register_bound, named_values, nested_ops};
-use crate::types::ExportContext;
 use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
 
@@ -151,17 +150,15 @@ pub struct PipelineInputs<'a> {
 pub fn package_successors(
     ctx: &Context,
     (caller, function): (&str, Ptr<Operation>),
-    (symbols, declarations): (&KgenModule, &Declarations),
+    symbols: &KgenModule,
 ) -> Vec<String> {
     let followed = |callee: &str| {
-        let declaration = symbols.declaration(ctx, callee)?;
-        Ok(declaration.is_some_and(|declaration| {
-            has_parameters(declaration, declarations)
-                || inline_parametric::follows(declaration, declarations)
-        }))
+        let Some(callee) = symbols.callee(ctx, callee)? else {
+            return Ok(false);
+        };
+        Ok(inline_parametric::follows(callee) || has_parameters(ctx, callee, symbols)?)
     };
-    let params = ExportContext::default();
-    followed_callees(ctx, &params, (caller, function), symbols, followed).unwrap_or_default()
+    followed_callees(ctx, (caller, function), symbols, followed).unwrap_or_default()
 }
 
 /// Run [`PIPELINE`] over the package body `name`, the one generator of
@@ -623,6 +620,7 @@ mod tests {
     use super::*;
     use crate::export::export_declarations;
     use crate::print::tests::pass_case;
+    use crate::types::ExportContext;
 
     #[test]
     fn a_package_cycle_walk_follows_the_destructor_a_drop_runs() {
@@ -635,7 +633,7 @@ mod tests {
         let successors = |name: &str| {
             let op = generator(ctx, module, name).expect("the case holds the function");
             let symbols = KgenModule::of(ctx, module).expect("the module's symbols read");
-            package_successors(ctx, (name, op), (&symbols, declarations))
+            package_successors(ctx, (name, op), &symbols)
         };
         let deinit = "S.__deinit__".to_string();
         // `touch`'s body names no destructor: its drop of `s` does.

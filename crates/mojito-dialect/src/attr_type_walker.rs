@@ -2,12 +2,12 @@
 //! part, as MLIR's `AttrTypeWalker` visits them.
 //!
 //! Pliron has no walker over an attribute's parts, so this module lists
-//! what each attribute kind an op of a body carries holds
-//! ([`attribute_parts`]), a body keeping its slots included, each part read as
-//! the value it stands for
-//! ([`AttrPart`]). A part serializes as that value alone, so a structural
-//! walk over one ([`crate::parameter_reads`],
-//! [`crate::symbol_table`]) reads it as it reads the value elsewhere.
+//! what each attribute kind an op of a body carries holds ([`held_parts`]), a
+//! body keeping its slots included. A client reads each part as the attribute
+//! holds it ([`HeldPart`], as [`crate::parameter_reads`] does) or as the value
+//! it stands for ([`attribute_parts`], [`AttrPart`]). An [`AttrPart`]
+//! serializes as that value alone, so a structural walk over one
+//! ([`crate::symbol_table`]) reads it as it reads the value elsewhere.
 //!
 //! A value's type is no part: a client reads those off the op's results
 //! and operands. The signature a function symbol is typed by is none
@@ -25,7 +25,7 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::{ParamExpr, ParamRef};
+use mojito_types::param_expr::{ParamError, ParamExpr, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg};
 
@@ -34,20 +34,24 @@ use crate::index::CmpPredicateAttr;
 use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
 use crate::kgen::comptime::{ATTR_KEY_COND, ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
-use crate::kgen::constant::{ATTR_KEY_INLINE_COUNT, constant_of, export_const, export_constant};
+use crate::kgen::constant::{
+    ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of, export_const, export_constant,
+};
 use crate::kgen::func::export_generator;
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, export_param};
+use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
 use crate::lit::structs::TypeConventionAttr;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::mojito::call::{
-    CallAttr, CallIndirectAttr, CallParamAttr, CapturesAttr, MethodCallAttr, PayloadParamArg,
-    PayloadResultAdapter, export_param_args, name_of,
+    CallAttr, CallIndirectAttr, CallParamAttr, CapturesAttr, MethodCallAttr, OptionalParam,
+    PayloadParamArg, PayloadResultAdapter, export_param_args, name_of,
 };
 use crate::mojito::constant::{
-    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ConstFormAttr, SourceSitesAttr,
+    ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ConstFormAttr, PayloadConstForm,
+    SourceSitesAttr,
 };
 use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
@@ -66,7 +70,7 @@ use crate::pop::atomic::{
 };
 use crate::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, ExternalCallOp};
 use crate::pop::scalar::{ATTR_KEY_FASTMATH, CmpPredAttr};
-use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type};
 use crate::value::{CallParamArg, Const, GetWitness};
 
 /// One part of an op's attributes.
@@ -93,6 +97,98 @@ pub enum AttrPart {
     Witness(GetWitness),
 }
 
+/// One part of an op's attributes, as the attribute holds it.
+///
+/// [`AttrPart`] is the value each stands for ([`Self::export`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldPart {
+    Symbol(String),
+    /// A constant with its form gap.
+    Constant(Constant),
+    /// A compile-time condition.
+    Condition(ParamAttr),
+    Index(ParamAttr),
+    Expression(ParamAttr),
+    Binder(PayloadBinder),
+    Type(TypeHandle),
+    TypeArgs(Vec<PayloadTyArg>),
+    ParamArgs(Vec<PayloadParamArg>),
+    /// The `!kgen.generator` whose input list is a contract's parameters.
+    ParamDecls(TypeHandle),
+    Witness(GetWitnessAttr),
+}
+
+impl HeldPart {
+    /// The value the part stands for, exported under `params`.
+    ///
+    /// # Errors
+    ///
+    /// A part that does not export.
+    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<AttrPart> {
+        Ok(match self {
+            Self::Symbol(name) => AttrPart::Symbol(SymbolRef::new(name.as_str())),
+            Self::Constant(constant) => AttrPart::Constant(export_constant(ctx, params, constant)?),
+            Self::Condition(value) => AttrPart::Constant(export_const(ctx, params, value)?),
+            Self::Index(value) => AttrPart::Index(export_param(ctx, params, value)?),
+            Self::Expression(value) => AttrPart::Expression(export_param(ctx, params, value)?),
+            Self::Binder(binder) => AttrPart::Binder(binder.reference()?),
+            Self::Type(ty) => AttrPart::Type(export_type(ctx, params, *ty)?),
+            Self::TypeArgs(arguments) => {
+                AttrPart::TypeArgs(export_ty_args(ctx, params, arguments)?)
+            }
+            Self::ParamArgs(arguments) => {
+                AttrPart::ParamArgs(export_param_args(ctx, params, arguments, &[])?)
+            }
+            Self::ParamDecls(decls) => {
+                let Some(generator) = dyn_cast::<GeneratorType>(ctx, *decls) else {
+                    return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
+                };
+                AttrPart::ParamDecls(export_generator(ctx, params, &generator)?)
+            }
+            Self::Witness(witness) => AttrPart::Witness(witness.export(ctx, params)?),
+        })
+    }
+
+    /// Walk each type, parameter, and compile-time value the part holds
+    /// through `walk`, for the visitor `walk` asks. A symbol, a requirement's
+    /// name, and a binder the op declares are none.
+    ///
+    /// # Errors
+    ///
+    /// What the visitor refuses, or a type of no kind the walk lists.
+    pub fn walk<R: ParameterReplacer + ?Sized>(
+        &self,
+        walk: &mut Replacing<'_, R>,
+    ) -> std::result::Result<(), ParamError> {
+        match self {
+            Self::Symbol(_) | Self::Binder(_) => {}
+            Self::Constant(constant) => walk_constant(constant, walk)?,
+            Self::Condition(value) | Self::Index(value) | Self::Expression(value) => {
+                walk.param(value.0)?;
+            }
+            Self::Type(ty) | Self::ParamDecls(ty) => {
+                walk.ty(*ty)?;
+            }
+            Self::TypeArgs(arguments) => {
+                for argument in arguments {
+                    walk.ty_arg(argument)?;
+                }
+            }
+            Self::ParamArgs(arguments) => {
+                for argument in arguments {
+                    if let OptionalParam::Some(expr) = argument.expr {
+                        walk.param(expr)?;
+                    }
+                }
+            }
+            Self::Witness(witness) => {
+                walk.ty(witness.type_value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The ops whose `index` is a variant's, upstream's `pop.variant` family.
 pub const VARIANT_INDEXED: [&str; 6] = [
     "kgen.variant_create",
@@ -103,20 +199,33 @@ pub const VARIANT_INDEXED: [&str; 6] = [
     "pop.variant_bitcast",
 ];
 
-/// The parts of the attributes of `op`, its regions' ops aside.
+/// The parts of the attributes of `op`, its regions' ops aside, each as the
+/// value it stands for ([`held_parts`]).
+///
+/// # Errors
+///
+/// As [`held_parts`], or a part that does not export.
+pub fn attribute_parts(
+    ctx: &Context,
+    params: &ExportContext,
+    op: Ptr<Operation>,
+) -> Result<Vec<AttrPart>> {
+    held_parts(ctx, op)?
+        .iter()
+        .map(|part| part.export(ctx, params))
+        .collect()
+}
+
+/// The parts of the attributes of `op`, its regions' ops aside, as they hold
+/// them.
 ///
 /// A `pop.external_call`'s callee is none, since it names a symbol outside
 /// the module.
 ///
 /// # Errors
 ///
-/// A part that does not export, and an attribute of a kind no op of a body
-/// carries.
-pub fn attribute_parts(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-) -> Result<Vec<AttrPart>> {
+/// An attribute of a kind no op of a body carries.
+pub fn held_parts(ctx: &Context, op: Ptr<Operation>) -> Result<Vec<HeldPart>> {
     let mut parts = Vec::new();
     if Operation::is_op::<ExternalCallOp>(op, ctx) {
         return Ok(parts);
@@ -130,7 +239,7 @@ pub fn attribute_parts(
         }
         if let Some(constant) = constant_of(ctx, op, value_key, form_key) {
             constants.extend([value_key, form_key]);
-            parts.push(AttrPart::Constant(export_constant(ctx, params, &constant)?));
+            parts.push(HeldPart::Constant(constant));
         }
     }
     let operation = op.deref(ctx);
@@ -140,27 +249,26 @@ pub fn attribute_parts(
         }
         if let Some(value) = attribute.downcast_ref::<ParamAttr>() {
             parts.push(if *key == ATTR_KEY_COND {
-                AttrPart::Constant(export_const(ctx, params, value)?)
+                HeldPart::Condition(value.clone())
             } else if indexed && *key == ATTR_KEY_INDEX {
-                AttrPart::Index(export_param(ctx, params, value)?)
+                HeldPart::Index(value.clone())
             } else {
-                AttrPart::Expression(export_param(ctx, params, value)?)
+                HeldPart::Expression(value.clone())
             });
             continue;
         }
         if *key == ATTR_KEY_CONDS
             && let Some(conds) = attribute.downcast_ref::<VecAttr>()
         {
-            for cond in conds
-                .0
-                .iter()
-                .filter_map(|cond| cond.downcast_ref::<ParamAttr>())
-            {
-                parts.push(AttrPart::Constant(export_const(ctx, params, cond)?));
-            }
+            let conds = conds.0.iter();
+            parts.extend(
+                conds
+                    .filter_map(|cond| cond.downcast_ref::<ParamAttr>())
+                    .map(|cond| HeldPart::Condition(cond.clone())),
+            );
             continue;
         }
-        push_parts(ctx, params, &**attribute, &mut parts)?;
+        push_parts(ctx, &**attribute, &mut parts)?;
     }
     Ok(parts)
 }
@@ -224,83 +332,80 @@ pub fn holds_no_part(attribute: &dyn Attribute) -> bool {
         || attribute.is::<CapturesAttr>()
 }
 
-/// Add to `parts` those of `attribute`, which is no parameter expression.
-fn push_parts(
-    ctx: &Context,
-    params: &ExportContext,
-    attribute: &dyn Attribute,
-    parts: &mut Vec<AttrPart>,
-) -> Result<()> {
-    let symbol = |name: &str| AttrPart::Symbol(SymbolRef::new(name));
-    let param_args = |arguments: &[PayloadParamArg]| {
-        export_param_args(ctx, params, arguments, &[]).map(AttrPart::ParamArgs)
+/// Walk the constant `constant` through `walk`: its value, whose type is its
+/// op's result's, with the receiver of a function instance, or the expression
+/// it stands for with its own type.
+fn walk_constant<R: ParameterReplacer + ?Sized>(
+    constant: &Constant,
+    walk: &mut Replacing<'_, R>,
+) -> std::result::Result<(), ParamError> {
+    let ctx = walk.context();
+    let ConstantAttr::Param(attr) = &constant.value else {
+        return Ok(());
     };
+    let form = constant.form.as_ref().map(|form| &form.0);
+    if let Some(value) = constant.closed(ctx) {
+        walk.value(value)?;
+        if let Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) = form {
+            walk.ty(*receiver)?;
+        }
+    } else if let Some(PayloadConstForm::NameList(meta)) = form {
+        walk.param(attr.retyped(ctx, *meta).0)?;
+    } else {
+        walk.param(attr.0)?;
+    }
+    Ok(())
+}
+
+/// Add to `parts` those of `attribute`, which is no parameter expression.
+fn push_parts(ctx: &Context, attribute: &dyn Attribute, parts: &mut Vec<HeldPart>) -> Result<()> {
     if let Some(ty) = attribute.downcast_ref::<TypeAttr>() {
-        let ty = TypedAttrInterface::get_type(ty, ctx);
-        parts.push(AttrPart::Type(export_type(ctx, params, ty)?));
+        parts.push(HeldPart::Type(TypedAttrInterface::get_type(ty, ctx)));
     } else if let Some(decl) = attribute.downcast_ref::<ParamDeclAttr>() {
-        parts.push(AttrPart::Binder(decl.reference()?));
+        parts.push(HeldPart::Binder(decl.binder.clone()));
     } else if let Some(function) = attribute.downcast_ref::<FuncSymbolAttr>() {
-        parts.push(symbol(&function.symbol));
-        parts.push(AttrPart::TypeArgs(export_ty_args(
-            ctx,
-            params,
-            &function.arguments,
-        )?));
+        parts.push(HeldPart::Symbol(function.symbol.clone()));
+        parts.push(HeldPart::TypeArgs(function.arguments.clone()));
     } else if let Some(call) = attribute.downcast_ref::<CallAttr>() {
-        if let OptionalType::Some(receiver) = call.receiver {
-            parts.push(AttrPart::Type(export_type(ctx, params, receiver)?));
-        }
-        parts.push(param_args(&call.param_args)?);
+        parts.extend(optional_type(&call.receiver));
+        parts.push(HeldPart::ParamArgs(call.param_args.clone()));
     } else if let Some(call) = attribute.downcast_ref::<CallIndirectAttr>() {
-        parts.extend(name_of(&call.resolved).map(|name| symbol(&name)));
-        if let OptionalType::Some(contract) = call.instantiated_contract {
-            parts.push(AttrPart::Type(export_type(ctx, params, contract)?));
-        }
-        parts.push(param_decls(ctx, params, call.param_decls)?);
-        parts.push(AttrPart::TypeArgs(export_ty_args(
-            ctx,
-            params,
-            &call.instantiated_args,
-        )?));
-        parts.push(param_args(&call.param_args)?);
+        parts.extend(name_of(&call.resolved).map(HeldPart::Symbol));
+        parts.extend(optional_type(&call.instantiated_contract));
+        parts.push(HeldPart::ParamDecls(call.param_decls));
+        parts.push(HeldPart::TypeArgs(call.instantiated_args.clone()));
+        parts.push(HeldPart::ParamArgs(call.param_args.clone()));
     } else if let Some(call) = attribute.downcast_ref::<CallParamAttr>() {
         parts.extend(adapter_constructor(&call.result_adapter));
-        parts.push(param_decls(ctx, params, call.param_decls)?);
-        parts.push(AttrPart::TypeArgs(export_ty_args(
-            ctx,
-            params,
-            &call.instantiated_args,
-        )?));
-        parts.push(param_args(&call.param_args)?);
+        parts.push(HeldPart::ParamDecls(call.param_decls));
+        parts.push(HeldPart::TypeArgs(call.instantiated_args.clone()));
+        parts.push(HeldPart::ParamArgs(call.param_args.clone()));
     } else if let Some(call) = attribute.downcast_ref::<MethodCallAttr>() {
-        parts.extend(name_of(&call.resolved).map(|name| symbol(&name)));
+        parts.extend(name_of(&call.resolved).map(HeldPart::Symbol));
         parts.extend(adapter_constructor(&call.result_adapter));
-        parts.push(param_decls(ctx, params, call.param_decls)?);
-        parts.push(AttrPart::TypeArgs(export_ty_args(
-            ctx,
-            params,
-            &call.instantiated_args,
-        )?));
-        parts.push(param_args(&call.param_args)?);
+        parts.push(HeldPart::ParamDecls(call.param_decls));
+        parts.push(HeldPart::TypeArgs(call.instantiated_args.clone()));
+        parts.push(HeldPart::ParamArgs(call.param_args.clone()));
     } else if let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>() {
-        parts.push(AttrPart::Witness(witness.export(ctx, params)?));
+        parts.push(HeldPart::Witness(witness.clone()));
     } else if let Some(call) = attribute.downcast_ref::<OperatorCallAttr>() {
-        parts.push(symbol(&call.resolved));
+        parts.push(HeldPart::Symbol(call.resolved.clone()));
     } else if let Some(store) = attribute.downcast_ref::<VarStoreAttr>() {
-        parts.extend(optional_type(ctx, params, &store.binding_ty)?);
+        parts.extend(optional_type(&store.binding_ty));
     } else if let Some(place) = attribute.downcast_ref::<PlaceAttr>() {
-        for ty in [&place.root_ty, &place.ty] {
-            parts.extend(optional_type(ctx, params, ty)?);
-        }
+        parts.extend(
+            [&place.root_ty, &place.ty]
+                .into_iter()
+                .filter_map(optional_type),
+        );
     } else if let Some(generation) = attribute.downcast_ref::<LoansAttr>() {
-        for ty in generation
-            .loans
-            .iter()
-            .flat_map(|loan| [&loan.root_ty, &loan.ty])
-        {
-            parts.extend(optional_type(ctx, params, ty)?);
-        }
+        parts.extend(
+            generation
+                .loans
+                .iter()
+                .flat_map(|loan| [&loan.root_ty, &loan.ty])
+                .filter_map(optional_type),
+        );
     } else if !holds_no_part(attribute) {
         return input_err_noloc!(
             "no op of a body carries a `{}` attribute",
@@ -311,27 +416,20 @@ fn push_parts(
 }
 
 /// The type `ty` holds, when it holds one.
-fn optional_type(
-    ctx: &Context,
-    params: &ExportContext,
-    ty: &OptionalType,
-) -> Result<Option<AttrPart>> {
+const fn optional_type(ty: &OptionalType) -> Option<HeldPart> {
     match ty {
-        OptionalType::Some(ty) => export_type(ctx, params, *ty).map(|ty| Some(AttrPart::Type(ty))),
-        OptionalType::Absent => Ok(None),
+        OptionalType::Some(ty) => Some(HeldPart::Type(*ty)),
+        OptionalType::Absent => None,
     }
 }
 
 /// The constructor a call's `adapter` copies its result by, when it names
 /// one.
-fn adapter_constructor(adapter: &PayloadResultAdapter) -> Option<AttrPart> {
-    adapter.export()?.constructor.map(AttrPart::Symbol)
-}
-
-/// The parameters the `!kgen.generator` `handle` declares.
-fn param_decls(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Result<AttrPart> {
-    let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
-        return input_err_noloc!("a call's `param_decls` is a `!kgen.generator`");
-    };
-    export_generator(ctx, params, &generator).map(AttrPart::ParamDecls)
+fn adapter_constructor(adapter: &PayloadResultAdapter) -> Option<HeldPart> {
+    match adapter {
+        PayloadResultAdapter::CopyIteratorReference(constructor) => {
+            name_of(constructor).map(HeldPart::Symbol)
+        }
+        PayloadResultAdapter::Absent => None,
+    }
 }

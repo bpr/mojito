@@ -2,7 +2,7 @@
 //! read: the census upstream's `RemoveUnusedParams` takes of a generator
 //! by walking every attribute and type its ops hold.
 //!
-//! Each op is read by the parts of its attributes ([`attribute_parts`])
+//! Each op is read by the parts of its attributes ([`held_parts`])
 //! and each value by its type, by the walk of [`ParameterReads`].
 //! Every value an op holds and every type a value has is read by its
 //! lowered layout, as upstream's walk reads the structural types `LowerLIT`
@@ -41,7 +41,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
-use crate::attr_type_walker::{AttrPart, attribute_parts};
+use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::call_bindings::passes_receiver;
 use crate::export::{ScalarForm, defined_values, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp, LoopOp, MatchOp};
@@ -50,22 +50,24 @@ use crate::kgen::call::{CallOp, RaiseEdgeInterface};
 use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::StructGepOp;
-use crate::kgen::types::PointerType;
+use crate::kgen::module::Callee;
+use crate::kgen::types::{GeneratorType, PointerType};
 use crate::lifecycle_rules::destroyed_by;
 use crate::lit::ops::TryOp;
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::PayloadErrorSlot;
 use crate::mojito::aggregate::FieldGetOp;
-use crate::mojito::call::CallMethodOp;
+use crate::mojito::call::{CallMethodOp, PayloadParamArg};
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::OperatorCallOp;
+use crate::mojito::slot::referent;
 use crate::parameter_reads::{
-    LiftedBodies, ParameterReads, drop_arguments, drop_receiver_arguments,
+    CallParts, LiftedBodies, ParameterReads, drop_arguments, drop_receiver_arguments,
+    without_parameters,
 };
 use crate::parameter_rules::{
-    ForwardedParameters, RecursiveCall, Removals, UnreadParameters, declaration_without_arguments,
-    is_view_cast,
+    ForwardedParameters, RecursiveCall, Removals, UnreadParameters, is_view_cast,
 };
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
@@ -81,20 +83,16 @@ use crate::transforms::callee_reads::{
 use crate::transforms::forward_view::{Body, View};
 use crate::transforms::lifecycle_calls::destroy_witness;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{dyn_cast, export_type};
-use crate::value::CallParamArg;
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::receiver_value_ty;
+use crate::types::{PayloadTyArg, dyn_cast};
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::{ParamDecl, Ty, TyArg};
 
 /// A function op's body read without the arguments the function removed
 /// and those each of its calls passes for its callee's.
 pub struct ReducedBody<'b> {
     body: &'b Body<'b>,
     entry: Ptr<BasicBlock>,
-    /// The function's declaration without the arguments it removed.
-    declaration: FunctionDeclaration,
+    /// The arguments the function removed.
+    removed_args: Vec<u32>,
     viewed: ViewedBody,
     /// The entry arguments the function removed that nothing reads, whose
     /// types the body no longer holds.
@@ -110,7 +108,8 @@ impl<'b> ReducedBody<'b> {
     ///
     /// # Errors
     ///
-    /// A type or an attribute part that does not export.
+    /// An attribute or a type of no kind the walk lists, or a declaration that
+    /// does not read.
     pub fn of<'a>(
         body: &'b Body<'b>,
         entry: Ptr<BasicBlock>,
@@ -161,7 +160,7 @@ impl<'b> ReducedBody<'b> {
         Ok(Self {
             body,
             entry,
-            declaration: declaration_without_arguments(body.declaration, removed_args),
+            removed_args: removed_args.to_vec(),
             viewed: ViewedBody {
                 view,
                 erased,
@@ -180,15 +179,15 @@ impl<'b> ReducedBody<'b> {
         &self.argument_callees
     }
 
-    /// What the body names that its census reads through, `signature` the
-    /// function's own declaration.
+    /// What the body names that its census reads through, `function` its own
+    /// declaration.
     ///
     /// # Errors
     ///
-    /// A type or an attribute part that does not export.
-    pub fn named_bodies(&self, signature: Option<&FunctionDeclaration>) -> Result<NamedBodies> {
+    /// An attribute or a type of no kind the walk lists, or a declaration that
+    /// does not read.
+    pub fn named_bodies(&self, function: Option<&Callee>) -> Result<NamedBodies> {
         let ctx = self.body.ctx;
-        let params = self.body.types.params();
         let nested = |name: &str| -> Result<bool> {
             let declaration = self.body.types.module().declaration(ctx, name)?;
             Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
@@ -199,13 +198,12 @@ impl<'b> ReducedBody<'b> {
             targets: LifecycleRuns::of(ctx, ops.iter().copied()).callees(ctx, module),
             ..NamedBodies::default()
         };
-        let mut lifted = LiftedBodies::new();
-        if let Some(signature) = signature {
-            lifted.signature(signature);
+        let lifted = LiftedBodies::new(ctx);
+        if let Some(function) = function {
+            lifted.signature(function)?;
         }
-        let mut types: HashSet<TypeHandle> = HashSet::new();
         for value in self.entry.deref(ctx).arguments() {
-            types.insert(value.get_type(ctx));
+            lifted.ty(value.get_type(ctx))?;
         }
         for &op in ops {
             let target = call_target(ctx, op);
@@ -221,13 +219,12 @@ impl<'b> ReducedBody<'b> {
             {
                 named.valued.insert(name);
             }
-            for part in self.viewed.parts(self.body, op)? {
-                lifted.value(&part);
+            for part in self.viewed.parts(ctx, op)? {
+                lifted.part(&part)?;
             }
-            types.extend(op_values(ctx, op).map(|value| value.get_type(ctx)));
-        }
-        for ty in types {
-            lifted.ty(&export_type(ctx, params, ty)?);
+            for value in op_values(ctx, op) {
+                lifted.ty(value.get_type(ctx))?;
+            }
         }
         named.lifted = lifted.finish();
         Ok(named)
@@ -243,19 +240,15 @@ impl<'b> ReducedBody<'b> {
     ///
     /// # Errors
     ///
-    /// A type or an attribute part that does not export.
+    /// An attribute or a type of no kind the walk lists, or a declaration that
+    /// does not read.
     pub fn unread_parameters(
         &self,
         parameters: &Removals<'_>,
         nested: &Removals<'_>,
     ) -> Result<ForwardedParameters> {
         let symbol = self.body.symbol;
-        let mut values = ValueTypes {
-            ctx: self.body.ctx,
-            types: self.body.types,
-            exported: HashMap::new(),
-        };
-        let mut recursive = self.self_forwarded_parameters(&mut values)?;
+        let mut recursive = self.self_forwarded_parameters()?;
         loop {
             let callee_removals = |callee: &str| {
                 if callee == symbol && !recursive.is_empty() {
@@ -266,7 +259,7 @@ impl<'b> ReducedBody<'b> {
             };
             let nested = |name: &str| nested(name);
             let (viewed, forwarded) = self.without_removed_forwards(&callee_removals)?;
-            let unread = self.census(&viewed, (&nested, &callee_removals), &mut values)?;
+            let unread = self.census(&viewed, (&nested, &callee_removals))?;
             let removed = |callee: &str| callee_removals(callee).unwrap_or_default().to_vec();
             let discounted: Vec<(String, Vec<ParamId>)> = forwarded
                 .union(&unread.member_callees)
@@ -284,7 +277,7 @@ impl<'b> ReducedBody<'b> {
     /// The compile-time parameters every call of the function itself
     /// passes as themselves ([`RecursiveCall`]); none when it never calls
     /// itself.
-    fn self_forwarded_parameters(&self, values: &mut ValueTypes<'_>) -> Result<Vec<ParamId>> {
+    fn self_forwarded_parameters(&self) -> Result<Vec<ParamId>> {
         let symbol = self.body.symbol;
         let mut forwarded: Option<Vec<ParamId>> = None;
         for op in &self.viewed.ops {
@@ -296,7 +289,9 @@ impl<'b> ReducedBody<'b> {
             else {
                 continue;
             };
-            let Some(itself) = call.forwarded_parameters(symbol, values)? else {
+            let Some(itself) =
+                call.forwarded_parameters((self.body.ctx, self.body.types), symbol)?
+            else {
                 continue;
             };
             match &mut forwarded {
@@ -367,19 +362,16 @@ impl<'b> ReducedBody<'b> {
         &self,
         viewed: &ViewedBody,
         (nested, callees): (&Removals<'a>, &Removals<'a>),
-        values: &mut ValueTypes<'_>,
     ) -> Result<UnreadParameters> {
         let ctx = self.body.ctx;
-        let declarations = self.body.types.declarations();
-        let structs = StructReads::with_members(ctx, self.body.types.module(), callees);
-        let Some(reads) = ParameterReads::new(
-            self.body.symbol,
-            &self.declaration,
-            declarations,
-            (&structs, self.body.types.params()),
-            nested,
-            callees,
-        ) else {
+        let symbol = self.body.symbol;
+        let module = self.body.types.module();
+        let Some(function) = module.callee(ctx, symbol)? else {
+            return Ok(UnreadParameters::default());
+        };
+        let structs = StructReads::with_members(ctx, module, callees);
+        let function = (function, self.removed_args.as_slice());
+        let Some(reads) = ParameterReads::new(symbol, function, &structs, nested, callees)? else {
             return Ok(UnreadParameters::default());
         };
         let mut census = Census {
@@ -387,7 +379,6 @@ impl<'b> ReducedBody<'b> {
             slot_binders: reads.slot_binders(),
             reads,
             viewed,
-            values,
             destroyed: Vec::new(),
             allocations: Vec::new(),
             error_slots: HashSet::new(),
@@ -396,26 +387,25 @@ impl<'b> ReducedBody<'b> {
         defined.extend(defined_values(ctx, self.entry));
         for value in defined {
             if self.defines(viewed, value) {
-                let ty = census.values.value_ty(value)?;
-                census.reads.layout_ty(&ty);
+                census.reads.layout_ty(value.get_type(ctx))?;
             }
         }
         // The type of a receiver a kept call passes none of still spells
         // its struct's parameters.
         for op in &viewed.ops {
-            if let Some(dropped) = viewed.calls.get(op).and_then(|call| call.dropped.as_ref()) {
-                census.reads.layout_ty(dropped);
+            if let Some(dropped) = viewed.calls.get(op).and_then(|call| call.dropped) {
+                census.reads.layout_ty(dropped)?;
             }
         }
         census.block(self.entry, false)?;
         let Census {
-            mut reads,
+            reads,
             destroyed,
             allocations,
             error_slots,
             ..
         } = census;
-        reads.destroyed(&destroyed_by(ctx, destroyed, self.body.types.module()).structs)?;
+        reads.destroyed(&destroyed_by(ctx, destroyed, module).structs)?;
         let slot_reads = census_slot_reads(ctx, &viewed.view, &allocations, &error_slots)?;
         Ok(reads.finish(&slot_reads))
     }
@@ -452,11 +442,10 @@ struct ViewedBody {
 impl ViewedBody {
     /// The parts of the attributes of `op`, a direct call's as it still
     /// passes them.
-    fn parts(&self, body: &Body<'_>, op: Ptr<Operation>) -> Result<Vec<AttrPart>> {
-        self.calls.get(&op).map_or_else(
-            || attribute_parts(body.ctx, body.types.params(), op),
-            |call| Ok(call.parts()),
-        )
+    fn parts(&self, ctx: &Context, op: Ptr<Operation>) -> Result<Vec<HeldPart>> {
+        self.calls
+            .get(&op)
+            .map_or_else(|| held_parts(ctx, op), |call| Ok(call.parts()))
     }
 }
 
@@ -467,21 +456,22 @@ impl ViewedBody {
 struct DirectCall {
     callee: Option<String>,
     /// The callee, and the constructor its result adapter runs.
-    symbols: Vec<AttrPart>,
+    symbols: Vec<HeldPart>,
     /// Operand 0: a `kgen.call`'s first argument, or the receiver.
     leading: Option<Value>,
     /// Whether [`Self::leading`] is the receiver by the op's own shape
     /// rather than by its callee's.
     method: bool,
     /// The spelled receiver of a static call.
-    receiver: Option<Ty>,
+    receiver: Option<TypeHandle>,
     /// The type of the receiver a method call no longer passes.
-    dropped: Option<Ty>,
+    dropped: Option<TypeHandle>,
     /// The type of the error it may raise.
-    raises: Option<Ty>,
-    param_args: Vec<CallParamArg>,
-    param_decls: Vec<ParamDecl>,
-    instantiated_args: Vec<TyArg>,
+    raises: Option<TypeHandle>,
+    param_args: Vec<PayloadParamArg>,
+    /// The `!kgen.generator` declaring a method call's parameters.
+    param_decls: Option<TypeHandle>,
+    instantiated_args: Vec<PayloadTyArg>,
 }
 
 impl DirectCall {
@@ -497,8 +487,6 @@ impl DirectCall {
         if !method && !Operation::is_op::<CallOp>(op, ctx) {
             return Ok(None);
         }
-        let params = body.types.params();
-        let export = |ty| export_type(ctx, params, ty);
         let operands: Vec<Value> = op.deref(ctx).operands().collect();
         let split = op_cast::<dyn RaiseEdgeInterface>(Operation::get_op_dyn(op, ctx).as_ref())
             .and_then(|edge| edge.call_operands(ctx));
@@ -506,8 +494,7 @@ impl DirectCall {
             .as_ref()
             .and_then(|split| split.error_slot)
             .and_then(|slot| dyn_cast::<PointerType>(ctx, slot.get_type(ctx)))
-            .map(|pointer| export(pointer.element))
-            .transpose()?;
+            .map(|pointer| pointer.element);
         let receiver_dropped = view.dropped.contains(&(op, 0));
         let leading = if method {
             operands.first().copied()
@@ -528,20 +515,20 @@ impl DirectCall {
             dropped: None,
             raises,
             param_args: Vec::new(),
-            param_decls: Vec::new(),
+            param_decls: None,
             instantiated_args: Vec::new(),
         };
-        for part in attribute_parts(ctx, params, op)? {
+        for part in held_parts(ctx, op)? {
             match part {
-                AttrPart::Type(receiver) => call.receiver = Some(receiver),
-                AttrPart::TypeArgs(arguments) => call.instantiated_args = arguments,
-                AttrPart::ParamArgs(arguments) => call.param_args = arguments,
-                AttrPart::ParamDecls(decls) => call.param_decls = decls,
+                HeldPart::Type(receiver) => call.receiver = Some(receiver),
+                HeldPart::TypeArgs(arguments) => call.instantiated_args = arguments,
+                HeldPart::ParamArgs(arguments) => call.param_args = arguments,
+                HeldPart::ParamDecls(decls) => call.param_decls = Some(decls),
                 other => call.symbols.push(other),
             }
         }
         if receiver_dropped && let Some(first) = operands.first() {
-            let ty = export(first.get_type(ctx))?;
+            let ty = first.get_type(ctx);
             if method {
                 call.dropped = Some(ty);
             } else if call.receiver.is_none()
@@ -549,19 +536,19 @@ impl DirectCall {
                 && let Some(declaration) = body.types.module().declaration(ctx, callee)?
                 && passes_receiver(declaration)
             {
-                call.receiver = Some(receiver_value_ty(&ty).clone());
+                call.receiver = Some(referent(ctx, ty).unwrap_or(ty));
             }
         }
         Ok(Some(call))
     }
 
     /// The parts of the call's attributes.
-    fn parts(&self) -> Vec<AttrPart> {
+    fn parts(&self) -> Vec<HeldPart> {
         let mut parts = self.symbols.clone();
-        parts.extend(self.receiver.clone().map(AttrPart::Type));
-        parts.push(AttrPart::TypeArgs(self.instantiated_args.clone()));
-        parts.push(AttrPart::ParamArgs(self.param_args.clone()));
-        parts.push(AttrPart::ParamDecls(self.param_decls.clone()));
+        parts.extend(self.receiver.map(HeldPart::Type));
+        parts.push(HeldPart::TypeArgs(self.instantiated_args.clone()));
+        parts.push(HeldPart::ParamArgs(self.param_args.clone()));
+        parts.extend(self.param_decls.map(HeldPart::ParamDecls));
         parts
     }
 
@@ -569,29 +556,28 @@ impl DirectCall {
     /// passes as themselves; `None` when nothing declares it.
     fn forwarded_parameters(
         &self,
+        (ctx, types): (&Context, &TrivialTypes),
         symbol: &str,
-        values: &mut ValueTypes<'_>,
     ) -> Result<Option<Vec<ParamId>>> {
-        let types = values.types;
-        let callee = types.module().declaration(values.ctx, symbol)?;
-        let decls = match (self.method, callee) {
-            (true, _) => &self.param_decls,
-            (false, Some(callee)) => &callee.param_decls,
-            (false, None) => return Ok(None),
+        let module = types.module();
+        let callee = module.callee(ctx, symbol)?;
+        let decls = if self.method {
+            self.param_decls
+        } else {
+            callee.map(|callee| callee.signature)
         };
-        let receiver = match (&self.receiver, self.leading) {
-            (Some(spelled), _) => Some(spelled.clone()),
-            (None, Some(leading)) if self.method || callee.is_some_and(passes_receiver) => {
-                Some(values.value_ty(leading)?)
-            }
-            (None, _) => None,
+        let Some(decls) = decls.and_then(|decls| dyn_cast::<GeneratorType>(ctx, decls)) else {
+            return Ok(None);
         };
-        let call = RecursiveCall::new(decls, &self.param_args, &self.instantiated_args);
-        Ok(Some(call.forwarded_parameters(
-            symbol,
-            receiver.as_ref(),
-            types.declarations(),
-        )))
+        let passes =
+            self.method || callee.is_some_and(|callee| passes_receiver(&callee.declaration));
+        let leading = self.leading.filter(|_| passes);
+        let receiver = self
+            .receiver
+            .or_else(|| leading.map(|leading| leading.get_type(ctx)));
+        let call = RecursiveCall::new(&decls, &self.param_args, &self.instantiated_args);
+        call.forwarded_parameters(ctx, symbol, receiver, module)
+            .map(Some)
     }
 
     /// Pass nothing for the callee's `removed` parameters; the callee, when
@@ -615,65 +601,43 @@ impl DirectCall {
         let Some(ids) = removed(&callee) else {
             return Ok(None);
         };
-        if self.method {
-            let Some(dropped) = drop_arguments(
-                &callee,
-                &self.param_decls,
-                ids,
-                &mut self.param_args,
-                &mut self.instantiated_args,
-            ) else {
-                return Ok(None);
-            };
-            for index in dropped.into_iter().rev() {
-                self.param_decls.remove(index);
-            }
-            return Ok(Some(callee));
-        }
-        let Some(declaration) = types.module().declaration(ctx, &callee)? else {
+        let module = types.module();
+        let decls = if self.method {
+            self.param_decls
+        } else {
+            module.function_type(ctx, &callee)?
+        };
+        let Some(decls) = decls.and_then(|decls| dyn_cast::<GeneratorType>(ctx, decls)) else {
             return Ok(None);
         };
-        let receiver = drop_receiver_arguments(&mut self.receiver, types.declarations(), ids);
-        let arguments = drop_arguments(
-            &callee,
-            &declaration.param_decls,
+        let dropped = drop_arguments(
+            ctx,
+            &decls,
             ids,
             &mut self.param_args,
             &mut self.instantiated_args,
-        );
-        Ok((receiver || arguments.is_some()).then_some(callee))
-    }
-}
-
-/// The [`Ty`]s of a body's values, each exported once.
-struct ValueTypes<'c> {
-    ctx: &'c Context,
-    types: &'c TrivialTypes,
-    /// The [`Ty`] each value type read so far stands for.
-    exported: HashMap<TypeHandle, Ty>,
-}
-
-impl ValueTypes<'_> {
-    /// The [`Ty`] of `value`.
-    fn value_ty(&mut self, value: Value) -> Result<Ty> {
-        let handle = value.get_type(self.ctx);
-        if let Some(ty) = self.exported.get(&handle) {
-            return Ok(ty.clone());
+        )?;
+        if self.method {
+            if let Some(dropped) = &dropped {
+                self.param_decls = Some(without_parameters(ctx, &decls, dropped));
+            }
+            return Ok(dropped.map(|_| callee));
         }
-        let ty = export_type(self.ctx, self.types.params(), handle)?;
-        self.exported.insert(handle, ty.clone());
-        Ok(ty)
+        let receiver = self
+            .receiver
+            .and_then(|receiver| drop_receiver_arguments(ctx, module, receiver, ids));
+        self.receiver = receiver.or(self.receiver);
+        Ok((receiver.is_some() || dropped.is_some()).then_some(callee))
     }
 }
 
 /// One census in progress over a function op's body.
-struct Census<'c, 'd, 'a, 'v, 't> {
+struct Census<'c, 'd, 'a> {
     body: &'c Body<'c>,
     reads: ParameterReads<'d, 'a>,
     /// The candidates whose read takes a slot, by name.
-    slot_binders: HashSet<&'d str>,
+    slot_binders: HashSet<String>,
     viewed: &'c ViewedBody,
-    values: &'v mut ValueTypes<'t>,
     /// The type of each value a drop or a destroy witness tears down
     /// whole.
     destroyed: Vec<TypeHandle>,
@@ -684,7 +648,7 @@ struct Census<'c, 'd, 'a, 'v, 't> {
     error_slots: HashSet<u32>,
 }
 
-impl Census<'_, '_, '_, '_, '_> {
+impl Census<'_, '_, '_> {
     /// Read the ops of `block` and of their regions, but its terminator,
     /// which names only values; `in_match` when an `hlcf.match` nests it.
     fn block(&mut self, block: Ptr<BasicBlock>, in_match: bool) -> Result<()> {
@@ -718,15 +682,14 @@ impl Census<'_, '_, '_, '_, '_> {
         } else if Operation::is_op::<MatchOp>(op, ctx) {
             nested = true;
             for value in op_values(ctx, op) {
-                let ty = self.values.value_ty(value)?;
-                self.reads.whole_ty(&ty);
+                self.reads.whole_ty(value.get_type(ctx))?;
             }
         } else if Operation::is_op::<ComptimeIfOp>(op, ctx)
             || Operation::is_op::<ComptimeForOp>(op, ctx)
         {
-            for part in self.viewed.parts(self.body, op)? {
-                self.reads.layout(&part);
-                self.reads.whole(&part);
+            for part in self.viewed.parts(ctx, op)? {
+                self.reads.layout(&part)?;
+                self.reads.whole(&part)?;
             }
         } else if !Operation::is_op::<IfOp>(op, ctx) && !Operation::is_op::<LoopOp>(op, ctx) {
             self.leaf(op, in_match)?;
@@ -741,11 +704,11 @@ impl Census<'_, '_, '_, '_, '_> {
     /// and whole as its kind says.
     fn leaf(&mut self, op: Ptr<Operation>, in_match: bool) -> Result<()> {
         let ctx = self.body.ctx;
-        let parts = self.viewed.parts(self.body, op)?;
+        let parts = self.viewed.parts(ctx, op)?;
         for part in &parts {
-            self.reads.layout(part);
+            self.reads.layout(part)?;
             if in_match {
-                self.reads.whole(part);
+                self.reads.whole(part)?;
             }
         }
         if Operation::is_op::<StackAllocationOp>(op, ctx) {
@@ -762,14 +725,11 @@ impl Census<'_, '_, '_, '_, '_> {
         let destroys = destroy_witness(ctx, op).and_then(|call| call.callee(ctx));
         self.destroyed
             .extend(destroys.map(|witness| witness.type_value));
-        if self.reads_layout_alone(op)? {
+        if reads_layout_alone(ctx, op) {
             return Ok(());
         }
         if Operation::is_op::<ParamConstantOp>(op, ctx) {
-            for part in &parts {
-                self.reads.whole(part);
-            }
-            return Ok(());
+            return parts.iter().try_for_each(|part| self.reads.whole(part));
         }
         let copies = Operation::is_op::<ValueCopyOp>(op, ctx);
         if copies || Operation::is_op::<ValueMoveOp>(op, ctx) {
@@ -789,35 +749,27 @@ impl Census<'_, '_, '_, '_, '_> {
 
     /// Read `call`, the direct call `op`: whether its callee's declaration
     /// says what it reads.
-    fn call(&mut self, op: Ptr<Operation>, call: &DirectCall) -> Result<bool> {
+    fn call(&self, op: Ptr<Operation>, call: &DirectCall) -> Result<bool> {
         let ctx = self.body.ctx;
         let Some(callee) = call.callee.as_deref() else {
             return Ok(false);
         };
-        let parts = (&call.raises, &call.param_args, &call.instantiated_args);
-        let own_recorded =
-            |own: &[&ParamDecl]| own.is_empty() || call.instantiated_args.len() >= own.len();
-        let receiver = call
-            .leading
-            .map(|leading| self.values.value_ty(leading))
-            .transpose()?
-            .map(|ty| receiver_value_ty(&ty).clone());
-        let receiver = receiver.as_ref();
+        let parts = CallParts {
+            raises: call.raises,
+            param_args: &call.param_args,
+            instantiated_args: &call.instantiated_args,
+        };
+        let receiver = call.leading.map(|leading| {
+            let ty = leading.get_type(ctx);
+            referent(ctx, ty).unwrap_or(ty)
+        });
         if call.method {
-            return Ok(self
-                .reads
-                .member_call(callee, receiver, &parts, own_recorded));
+            return self.reads.member_call(callee, receiver, parts);
         }
         let constructed = op.deref(ctx).results().last();
-        let constructed = constructed
-            .map(|result| self.values.value_ty(result))
-            .transpose()?;
-        if self
-            .reads
-            .constructor_call(callee, constructed.as_ref(), &parts, own_recorded)?
-            || self
-                .reads
-                .destructor_call(callee, receiver, &parts, own_recorded)?
+        let constructed = constructed.map(|result| result.get_type(ctx));
+        if self.reads.constructor_call(callee, constructed, parts)?
+            || self.reads.destructor_call(callee, receiver, parts)?
         {
             return Ok(true);
         }
@@ -825,65 +777,32 @@ impl Census<'_, '_, '_, '_, '_> {
             return Ok(false);
         };
         let passes = passes_receiver(declaration);
-        if passes
-            && self
-                .reads
-                .member_call(callee, receiver, &parts, own_recorded)
-        {
+        if passes && self.reads.member_call(callee, receiver, parts)? {
             return Ok(true);
         }
-        self.reads.whole(&parts);
-        self.reads.whole(&call.receiver);
+        self.reads.call_parts(parts)?;
+        if let Some(spelled) = call.receiver {
+            self.reads.whole_ty(spelled)?;
+        }
         // A receiver operand 0 the call of a member its struct does
         // not declare passes (a trait's default) binds the callee's
         // `Self` whole, as upstream's call binds `_Self` to it.
         if let Some(value) = receiver.filter(|_| passes) {
-            self.reads.whole(value);
+            self.reads.whole_ty(value)?;
         }
         Ok(true)
-    }
-
-    /// Whether `op` runs no member and reads its values' types by their
-    /// layout alone: a built-in operator, a rebind, a field read, a struct
-    /// construction, a drop, an allocation and its lifetime markers, a
-    /// field address, a pointer conversion, a variant's payload or tag
-    /// address, a plain load or store, and a bitcast between views of one
-    /// layout ([`is_view_cast`]).
-    fn reads_layout_alone(&mut self, op: Ptr<Operation>) -> Result<bool> {
-        let ctx = self.body.ctx;
-        if Operation::is_op::<PointerBitcastOp>(op, ctx) {
-            let to = self.values.value_ty(op.deref(ctx).get_result(0))?;
-            let from = self.values.value_ty(op.deref(ctx).get_operand(0))?;
-            return Ok(is_view_cast(&to, &from));
-        }
-        Ok(matches!(
-            scalar_form(ctx, op),
-            Some(ScalarForm::Binary(_) | ScalarForm::Unary(_))
-        ) || Operation::is_op::<RebindOp>(op, ctx)
-            || Operation::is_op::<FieldGetOp>(op, ctx)
-            || Operation::is_op::<StructCreateOp>(op, ctx)
-            || Operation::is_op::<DropRegOp>(op, ctx)
-            || Operation::is_op::<StackAllocationOp>(op, ctx)
-            || Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
-            || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
-            || Operation::is_op::<StructGepOp>(op, ctx)
-            || Operation::is_op::<PointerConvertOp>(op, ctx)
-            || Operation::is_op::<RefToPointerOp>(op, ctx)
-            || Operation::is_op::<VariantBitcastOp>(op, ctx)
-            || Operation::is_op::<VariantDiscrGepOp>(op, ctx)
-            || ((Operation::is_op::<LoadOp>(op, ctx) || Operation::is_op::<StoreOp>(op, ctx))
-                && !is_atomic_access(ctx, op)))
     }
 
     /// Read `op`, which may run a member of a struct it names (a builtin
     /// such as `len` dispatches to its argument's `__len__`), whole: its
     /// attributes' `parts` and the type of each of its operands and
     /// results.
-    fn dispatching(&mut self, op: Ptr<Operation>, parts: &[AttrPart]) -> Result<()> {
+    fn dispatching(&self, op: Ptr<Operation>, parts: &[HeldPart]) -> Result<()> {
+        let ctx = self.body.ctx;
         for part in parts {
-            self.reads.whole(part);
+            self.reads.whole(part)?;
         }
-        let operation = op.deref(self.body.ctx);
+        let operation = op.deref(ctx);
         let dropped = &self.viewed.view.dropped;
         let values: Vec<Value> = operation
             .operands()
@@ -894,19 +813,44 @@ impl Census<'_, '_, '_, '_, '_> {
             .collect();
         drop(operation);
         for value in values {
-            let ty = self.values.value_ty(value)?;
-            self.reads.whole_ty(&ty);
+            self.reads.whole_ty(value.get_type(ctx))?;
         }
-        if let Some(dropped) = self
-            .viewed
-            .calls
-            .get(&op)
-            .and_then(|call| call.dropped.as_ref())
-        {
-            self.reads.whole_ty(dropped);
+        if let Some(dropped) = self.viewed.calls.get(&op).and_then(|call| call.dropped) {
+            self.reads.whole_ty(dropped)?;
         }
         Ok(())
     }
+}
+
+/// Whether `op` runs no member and reads its values' types by their
+/// layout alone: a built-in operator, a rebind, a field read, a struct
+/// construction, a drop, an allocation and its lifetime markers, a
+/// field address, a pointer conversion, a variant's payload or tag
+/// address, a plain load or store, and a bitcast between views of one
+/// layout ([`is_view_cast`]).
+fn reads_layout_alone(ctx: &Context, op: Ptr<Operation>) -> bool {
+    if Operation::is_op::<PointerBitcastOp>(op, ctx) {
+        let to = op.deref(ctx).get_result(0).get_type(ctx);
+        let from = op.deref(ctx).get_operand(0).get_type(ctx);
+        return is_view_cast(ctx, to, from);
+    }
+    matches!(
+        scalar_form(ctx, op),
+        Some(ScalarForm::Binary(_) | ScalarForm::Unary(_))
+    ) || Operation::is_op::<RebindOp>(op, ctx)
+        || Operation::is_op::<FieldGetOp>(op, ctx)
+        || Operation::is_op::<StructCreateOp>(op, ctx)
+        || Operation::is_op::<DropRegOp>(op, ctx)
+        || Operation::is_op::<StackAllocationOp>(op, ctx)
+        || Operation::is_op::<StackAllocLifetimeStartOp>(op, ctx)
+        || Operation::is_op::<StackAllocLifetimeEndOp>(op, ctx)
+        || Operation::is_op::<StructGepOp>(op, ctx)
+        || Operation::is_op::<PointerConvertOp>(op, ctx)
+        || Operation::is_op::<RefToPointerOp>(op, ctx)
+        || Operation::is_op::<VariantBitcastOp>(op, ctx)
+        || Operation::is_op::<VariantDiscrGepOp>(op, ctx)
+        || ((Operation::is_op::<LoadOp>(op, ctx) || Operation::is_op::<StoreOp>(op, ctx))
+            && !is_atomic_access(ctx, op))
 }
 
 /// The ops of `block` and their regions, each before those it nests, but

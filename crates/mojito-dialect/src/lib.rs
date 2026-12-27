@@ -56,9 +56,14 @@
 //! read ([`inline_cost`], [`splice`], [`instantiation`], [`parameter_rules`],
 //! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
 //! Those that classify a type ([`type_facts`], [`lifecycle_rules`],
-//! [`storage_parts`], [`aggregate_parts`], [`effects`], [`kgen::utils`]) or
-//! bind a call's operands ([`call_bindings`], [`call_contract`],
-//! [`callable_contract`], [`memory_rules`]) are asked of a type handle. The rest are asked of a `Ty` still, which stage W6 of
+//! [`storage_parts`], [`aggregate_parts`], [`effects`], [`kgen::utils`]), read a
+//! struct's fields and deaths ([`struct_reads`], [`destructor_rules`],
+//! [`consumes`], [`construction`]), bind a call's operands ([`call_bindings`],
+//! [`call_contract`], [`callable_contract`], [`memory_rules`]), instantiate and
+//! inline a call ([`instantiation`], [`splice`], [`inline_cost`],
+//! [`symbol_table`]), or say which parameters a callee reads
+//! ([`parameter_rules`], [`parameter_reads`]) are asked of a type handle. The
+//! rest are asked of a `Ty` still, which stage W6 of
 //! `docs/pliron-backend-pivot-plan.md` replaces with the dialects' types.
 //!
 //! The crate never depends on LLVM, so the default build holds it: the VM

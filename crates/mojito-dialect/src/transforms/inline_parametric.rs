@@ -91,7 +91,6 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
 use mojito_checked::declarations::Declarations;
 
@@ -118,7 +117,7 @@ use crate::rewriter::{
 };
 use crate::splice::{caller_scope, scoped_declaration};
 use crate::transforms::callees::{
-    Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
+    Callees, FollowsCallee, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
 };
 use crate::transforms::forward_view::erase_unread;
 use crate::transforms::inline_cost::{inline_cost, is_pointer_conversion};
@@ -302,7 +301,7 @@ impl<'a> Walk<'a> {
         package: Option<PackageSeam<'a>>,
     ) -> Result<Self> {
         let params = ExportContext::default();
-        let graph = ProgramGraph::build(ctx, module, &params, read, follows)?;
+        let graph = ProgramGraph::build(ctx, module, &params, read, FOLLOWS)?;
         let callees = Callees::of(graph.types.module());
         Ok(Self {
             module,
@@ -313,7 +312,7 @@ impl<'a> Walk<'a> {
             fresh: HashMap::new(),
             fresh_registers: HashMap::new(),
             unported: Vec::new(),
-            package: PackageCallees::new(package, PASS_NAME, follows, PackageCycles::Reached),
+            package: PackageCallees::new(package, PASS_NAME, FOLLOWS, PackageCycles::Reached),
         })
     }
 
@@ -934,6 +933,9 @@ enum CallBinding {
 
 /// Whether the pass reads the body of a callee so declared: an
 /// always-inline callee.
-pub(crate) const fn follows(declaration: &FunctionDeclaration, _: &Declarations) -> bool {
-    declaration.inline.is_always_inline()
+pub(crate) const fn follows(callee: &Callee) -> bool {
+    callee.declaration.inline.is_always_inline()
 }
+
+/// [`follows`], as a call graph asks it.
+const FOLLOWS: FollowsCallee = |_, callee, _| Ok(follows(callee));

@@ -7,7 +7,7 @@
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the emitter, the
 //! elaborator, and the backends ask over a `Ty`, and a change to one goes in
-//! both. R3550 to R3554 move what still asks those.
+//! both. R3551 to R3554 move what still asks those.
 
 use std::cell::RefCell;
 

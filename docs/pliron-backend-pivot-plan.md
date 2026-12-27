@@ -1261,7 +1261,7 @@ package's checked syntax.
 | W6.10 | R3547 (landed 2026-12-26) | The rules over a struct's fields and deaths take a `Ty`. Landed over type handles: `struct_reads`, `destructor_rules`, `pack_spreads`, `consumes`, and `construction`, with `TrivialTypes::struct_member`. Contrary to the entry: `struct_reads` takes the `KgenModule` a `TypeDeclInfo` holds, since it asks only for a declaration, and `destructor_rules` asked `Declarations` too. | No function of the five takes or returns a `Ty`, and `destructor_calls.rs` exports no element. What was measured is below. | W6.9 |
 | W6.11 | R3548 (landed 2026-12-26) | The rules that bind a call's operands take a `Ty`. Landed over type handles: `call_bindings`, `call_contract`, `callable_contract`, and `memory_rules`, over `call_contract::CalleeSignature`, a callee's inputs read out of its `!kgen.generator` or `!kgen.func`, which `kgen::module::Callee` holds as `operands`. `TypeDeclInfo::owned_in_memory` is the one asker that exports. Contrary to the entry: a declaration, a requirement, and a function value were three contracts and are one signature, so `Callee`, `ParameterContract`, `Contract`, and the `requirement_*` copies are gone; `index_parameter` and `call_instantiation`, which read what the check recorded, moved to the emitter; and the VM's and the LLVM lowering's bindings moved with them. | No other function of the four takes or returns a `Ty`. What was measured is below. | W6.4, W6.8, W6.9 |
 | W6.12 | R3549 (landed 2026-12-26) | The rules for instantiating and inlining a call take a `Ty`. Landed over type handles: `instantiation`, `splice`, `inline_cost`, and `symbol_table`. `Instantiation::new` pairs the callee's `!kgen.generator` with the call's arguments through `DeclaredParams`, and `call_contract::CalleeResults` reads what an instance gives back out of the same signature, where the splice was given an exported `FunctionDeclaration`. Contrary to the entry: `binder_scopes` names no `Ty`, and its `ParamDecl`s serve the specializer (R3557 to R3559); and `peel_refs` and `replace_abstract_self` are asked only above the dialects and by a verifier (R3552), so they moved to `mojito_types::types`. | No function of them takes or returns a `Ty`. What was measured is below. | W6.11 |
-| W6.13 | R3550 | The rules for the parameters a callee reads take a `Ty`. | No function of the two takes or returns a `Ty`. | W6.10, W6.12 |
+| W6.13 | R3550 (landed 2026-12-26) | The rules for the parameters a callee reads take a `Ty`. Landed over type handles: `parameter_rules` and `parameter_reads`, whose census is a `ParameterReplacer` that replaces nothing, as upstream's is an `AttrTypeWalker`, where it searched each value in its serialized form. It reads an op's attributes as they hold them (`attr_type_walker::HeldPart`) and a callee's signature out of its `!kgen.generator`, through `DeclaredParams`. Beyond the entry: `unused_parameters`, `unused_arguments`, `callee_reads`, and `remove_unused_params`'s rewrites moved with them. | No function of the two takes or returns a `Ty`. What was measured is below. | W6.10, W6.12 |
 | W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
 | W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
 | W6.16 | R3553 | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. | No verifier in the crate exports. | W6.11 |
@@ -1684,8 +1684,7 @@ package's checked syntax.
     `fold_site`, which exported every operand's type, is gone.
   - The elaborator closes an initializer's type as a `Ty` and imports it to ask
     `construction`, and its judge of a destroy exports to ask `Declarations`,
-    since its instances are keyed by `Ty` (R3559). `parameter_reads` exports what
-    `struct_reads` answers (R3550).
+    since its instances are keyed by `Ty` (R3559).
   - The elaborated module (`mojito emit-dialect`), or the refusal, is
     byte-identical for all 3,808 fixtures outside `parse_error`.
   - Four fixtures take 1.01 of the time in a release build, warm:
@@ -1730,6 +1729,22 @@ package's checked syntax.
     sampled `emit-mir` modules.
   - Four fixtures take between 0.81 and 0.98 of the time in a release build,
     warm, on a loaded machine.
+- What R3550 (W6.13) found, on 2026-12-26:
+  - The census has three readings of a type, by its layout, whole, or erased, and
+    keeps each type and parameter it has walked for each, since registers share
+    them.
+  - A binder is named by its owner and slot everywhere but a lowered body's slot
+    for a callable value or a pack, whose allocation is still found by name.
+  - `matched_parameter_arguments` served the elaborator alone, over a `Ty`'s
+    declarations, so it is gone into `mono/unify.rs`.
+  - What a call-graph pass follows is asked of a `kgen::module::Callee`
+    (`transforms::callees::FollowsCallee`), not of `Declarations`.
+  - `verify-parameters` exports the parameters of a method's struct for its
+    scope, as it does every declaration's (R3554).
+  - The elaborated module (`mojito emit-dialect`), or the refusal, is
+    byte-identical for all 3,817 fixtures.
+  - Four fixtures take between 0.91 and 0.97 of the time in a release build,
+    warm: `hello_world` 246 ms, `writable_trait_library` 1.77 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

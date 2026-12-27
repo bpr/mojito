@@ -141,9 +141,10 @@ pub(super) fn bind_explicit_value_arguments(
     enclosing: &Bindings,
 ) -> Result<(), MonoError> {
     let mut packs: Vec<(ParamRef, Vec<CtValue>)> = Vec::new();
-    for (declaration, _, argument) in
-        mojito_dialect::parameter_rules::matched_parameter_arguments(decls, arguments)
-    {
+    for argument in arguments.iter().filter(|argument| argument.value.is_some()) {
+        let Some(declaration) = argument.declaration_index(decls).map(|at| &decls[at]) else {
+            continue;
+        };
         match declaration {
             // A constant register is the value; an argument built from the
             // caller's value binders is its recorded expression under the

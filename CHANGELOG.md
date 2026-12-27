@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rules for the parameters a callee reads are asked of the dialects' own type
+  handles (R3550): `parameter_rules` and `parameter_reads`. The census
+  `remove-unused-params` takes walks an op's attributes and types as the op holds
+  them, as upstream's `RemoveUnusedParams` does, where each was exported and
+  searched in its serialized form. No program's output changes.
+
 - The rules that instantiate and inline a call are asked of the dialects' own
   type handles (R3549): `instantiation`, `splice`, `inline_cost`, and
   `symbol_table`. A call's binding pairs its callee's `!kgen.generator` with the

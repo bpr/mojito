@@ -99,7 +99,7 @@ impl ProgramGraph {
         module: ModuleOp,
         params: &ExportContext,
         read: Option<Declarations>,
-        follows: impl Fn(&FunctionDeclaration, &Declarations) -> bool,
+        follows: FollowsCallee,
     ) -> Result<Self> {
         let functions = function_ops(ctx, module)?;
         let rows: HashMap<String, usize> = functions
@@ -114,17 +114,15 @@ impl ProgramGraph {
         let types = TrivialTypes::of_module(ctx, module, declarations)?;
         let mut followed = HashSet::new();
         for (row, (name, _)) in functions.iter().enumerate() {
-            let declaration = types.module().declaration(ctx, name)?;
-            if declaration.is_some_and(|declaration| follows(declaration, types.declarations())) {
+            if follows_function(ctx, types.module(), follows, name)? {
                 followed.insert(row);
             }
         }
         let mut edges = Vec::with_capacity(functions.len());
         for (name, function) in &functions {
-            let callees =
-                followed_callees(ctx, params, (name, *function), types.module(), |callee| {
-                    Ok(rows.get(callee).is_some_and(|row| followed.contains(row)))
-                })?;
+            let callees = followed_callees(ctx, (name, *function), types.module(), |callee| {
+                Ok(rows.get(callee).is_some_and(|row| followed.contains(row)))
+            })?;
             edges.push(callees.iter().map(|callee| rows[callee]).collect());
         }
         let walk = bottom_up(&edges, &followed);
@@ -206,6 +204,10 @@ pub trait PackageGenerators {
     /// A declaration that does not import.
     fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()>;
 }
+
+/// Whether a call-graph pass follows the calls of a function so declared, a
+/// function of the module's.
+pub type FollowsCallee = fn(&Context, &Callee, &KgenModule) -> Result<bool>;
 
 /// Whether a pass follows the callee of a name, by its declaration in the
 /// context it is asked in.
@@ -363,7 +365,7 @@ pub(crate) struct PackageCallees<'a> {
     /// The pass's name, which keys the package's memo of the bodies that
     /// reach a cycle along the pass's own calls.
     pass: &'static str,
-    follows: fn(&FunctionDeclaration, &Declarations) -> bool,
+    follows: FollowsCallee,
     cycles: PackageCycles,
     /// Each callee asked for, by symbol, with its import's index when the pass
     /// reads its body.
@@ -383,7 +385,7 @@ impl<'a> PackageCallees<'a> {
     pub(crate) fn new(
         seam: Option<PackageSeam<'a>>,
         pass: &'static str,
-        follows: fn(&FunctionDeclaration, &Declarations) -> bool,
+        follows: FollowsCallee,
         cycles: PackageCycles,
     ) -> Self {
         Self {
@@ -597,10 +599,7 @@ impl<'a> PackageCallees<'a> {
 
     /// Whether the pass follows the function `name`, by its declaration.
     fn follows(&self, ctx: &Context, types: &TrivialTypes, name: &str) -> Result<bool> {
-        Ok(types
-            .module()
-            .declaration(ctx, name)?
-            .is_some_and(|declaration| (self.follows)(declaration, types.declarations())))
+        follows_function(ctx, types.module(), self.follows, name)
     }
 }
 
@@ -672,4 +671,16 @@ pub(crate) fn function_ops(
         }
     }
     Ok(ops)
+}
+
+/// Whether a pass following what `follows` accepts follows the function
+/// `name` of `module`; an undeclared one none does.
+fn follows_function(
+    ctx: &Context,
+    module: &KgenModule,
+    follows: FollowsCallee,
+    name: &str,
+) -> Result<bool> {
+    let callee = module.callee(ctx, name)?;
+    callee.map_or(Ok(false), |callee| follows(ctx, callee, module))
 }

@@ -14,6 +14,7 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_types::param_expr::ParamId;
 use mojito_types::types::binds_pack_elementwise;
 
 use super::param::boolean::read_binder;
@@ -318,6 +319,19 @@ impl DeclaredParam<'_> {
         self.decl.id()
     }
 
+    /// [`Self::id`], as a body's record of its removals names a parameter.
+    pub fn param_id(&self) -> ParamId {
+        let (owner, slot) = self.id();
+        ParamId::new(owner, slot as usize)
+    }
+
+    /// Whether the parameter is one of `ids`.
+    pub fn is_among(&self, ids: &[ParamId]) -> bool {
+        let (owner, slot) = self.id();
+        ids.iter()
+            .any(|id| *id.owner == *owner && u64::try_from(id.slot) == Ok(slot))
+    }
+
     /// Whether `binder` names the parameter.
     pub fn is(&self, binder: &PayloadBinder) -> bool {
         self.id() == (binder.owner.as_str(), binder.slot)
@@ -387,6 +401,26 @@ impl DeclaredParam<'_> {
             && matches!(self.decl, DeclExtra::Value { .. })
             && dyn_cast::<StructType>(ctx, self.input)
                 .is_some_and(|list| list.symbol == LangItem::TypeList.linked())
+    }
+
+    /// The implicit list parameter (`vs.values`, `Ts.values`) a pack's
+    /// visible parameter is declared over, which its `ParameterList` or
+    /// `TypeList` type reads. `None` for any other parameter.
+    pub fn pack_list(&self, ctx: &Context) -> Option<PayloadBinder> {
+        if !self.is_variadic() || !matches!(self.decl, DeclExtra::Value { .. }) {
+            return None;
+        }
+        let list = dyn_cast::<StructType>(ctx, self.input).filter(|list| {
+            [
+                LangItem::ParameterList.linked(),
+                LangItem::TypeList.linked(),
+            ]
+            .contains(&list.symbol.as_str())
+        })?;
+        match list.args.as_slice() {
+            [_, PayloadTyArg::Val(read)] => read_binder(ctx, *read).cloned(),
+            _ => None,
+        }
     }
 
     /// The value a type pack's visible parameter holds, its `TypeList`.
