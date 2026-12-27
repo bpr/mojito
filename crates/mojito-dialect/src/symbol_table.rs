@@ -7,8 +7,8 @@
 //! a compile-time application, a default's evaluator, a struct type —
 //! encodes its spelling as a symbol reference
 //! ([`mojito_types::symbol_ref`]). So the walk is structural: it visits a
-//! declaration's or a constant's serialized form, and a type's or a
-//! parameter's parts, and a symbol reference that spells a symbol of the
+//! struct or trait declaration's serialized form, and a signature's, a
+//! type's, or a parameter's parts, and a symbol reference that spells a symbol of the
 //! table is a use of it. A local, a field, a keyword, or a literal that
 //! spells a symbol is not a reference, so it keeps nothing live. Neither is
 //! a parameter's binder, which names the declaration that owns it. A leaf
@@ -30,12 +30,16 @@ use mojito_types::param_expr::ParamError;
 use mojito_types::symbol_ref::SYMBOL_REF;
 
 use crate::attr_type_walker::HeldPart;
+use crate::kgen::module::Callee;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use crate::kgen::pog::{CallableDefaultKey, CallableDefaultPayload, PogDefault};
+use crate::kgen::pog::{
+    ArgDefaultKey, ArgDefaultPayload, CallableDefaultKey, CallableDefaultPayload, OptionalType,
+    PogDefault,
+};
 use crate::kgen::types::GeneratorType;
-use crate::kgen::utils::mentions;
+use crate::kgen::utils::{function, mentions};
 use crate::lit::structs::StructDeclOp;
 use crate::lit::type_decl_info::instance_symbol;
 use crate::lit::types::StructType;
@@ -91,6 +95,25 @@ impl<'t> SymbolTable<'t> {
             _ => None,
         });
         Ok(uses)
+    }
+
+    /// The symbols the declaration of `callee` names: those its signature and
+    /// the `comptime for` indices it is declared under refer to, and those
+    /// its arguments' defaults run.
+    pub fn callee_uses(&self, ctx: &Context, callee: &Callee) -> Result<Vec<&'t str>, ParamError> {
+        let uses = RefCell::new(Vec::new());
+        {
+            let references = self.references(&uses);
+            let mut walk = Replacing::new(ctx, &references);
+            walk.ty(callee.signature)?;
+            walk.ty(callee.region_binders)?;
+            for pog in function(ctx, callee.signature).map_or_default(|func| func.args.pogs) {
+                if let PogDefault::Argument(default) = pog.default {
+                    references.argument_default(&mut walk, default)?;
+                }
+            }
+        }
+        Ok(uses.into_inner())
     }
 
     /// The symbols the struct `declaration`, whose op is `op`, names: in its
@@ -187,6 +210,45 @@ impl<F: Fn(&str)> References<F> {
                 self.callable_default(ctx, *else_value);
             }
         }
+    }
+
+    /// Visit the functions `default`, an argument's in a declaration, runs,
+    /// and what it runs them at.
+    fn argument_default(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        default: ArgDefaultKey,
+    ) -> Result<(), ParamError> {
+        let arguments = match default.get(walk.context()) {
+            ArgDefaultPayload::Construct {
+                target,
+                arg,
+                parameter,
+                arguments,
+            } => {
+                self.refer(target);
+                if let OptionalType::Some(parameter) = parameter {
+                    walk.ty(*parameter)?;
+                }
+                self.argument_default(walk, *arg)?;
+                arguments
+            }
+            ArgDefaultPayload::Evaluate {
+                function,
+                arguments,
+            } => {
+                self.refer(function);
+                arguments
+            }
+            ArgDefaultPayload::Int(_)
+            | ArgDefaultPayload::Float(_)
+            | ArgDefaultPayload::Bool(_)
+            | ArgDefaultPayload::String(_)
+            | ArgDefaultPayload::None => return Ok(()),
+        };
+        arguments
+            .iter()
+            .try_for_each(|argument| walk.ty_arg(argument).map(|_| ()))
     }
 }
 

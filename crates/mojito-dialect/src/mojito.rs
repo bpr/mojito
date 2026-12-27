@@ -17,11 +17,13 @@
 //! external-call, and LLVM-intrinsic ops' in [`foreign`], and the lowering
 //! passes' conversion cast in [`cast`] and run-time check in [`trap`].
 
+use pliron::context::{Context, Ptr};
 use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, CloneTypeIntoContext, StableHash, format,
     pliron_attr, pliron_type,
 };
 use pliron::location::Location;
+use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
@@ -365,6 +367,17 @@ pub struct FnDeclAttr {
     pub synthesized: bool,
     pub enclosing: OptionalName,
     pub region_binders: TypeHandle,
+}
+
+impl FnDeclAttr {
+    /// The one the function op `op` carries; `None` for a function nothing
+    /// declares, such as the module initializer.
+    pub fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        op.deref(ctx)
+            .attributes
+            .get::<Self>(&ATTR_KEY_MOJITO_FN_DECL)
+            .cloned()
+    }
 }
 
 /// `mojito.struct_decl`: what a struct declaration keeps beyond its

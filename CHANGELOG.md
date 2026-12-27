@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Every pass, the elaborator, and the artifact reader now look a declaration up
+  as an op of the program's module or of its package's (R3564), as upstream's
+  passes do. Several rebuilt the check's Rust table of the whole module first.
+  The checks only that rebuild made are the ops' own verifiers', so `mojito opt`
+  and `exec` refuse, naming the function, a method whose first input is no
+  `self`, an argument out of its order, and a parameter whose type and
+  declaration disagree. No program's output changes.
+
 - The LLVM lowering converts each type from the dialects' own (R3563), as
   upstream's `POPToLLVMTypeConverter` does, and reads a struct's fields from its
   `lit.struct_decl`. It converted each type to the check's Rust form first, over

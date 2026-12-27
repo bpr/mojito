@@ -175,6 +175,29 @@ impl CalleeSignature {
         }
     }
 
+    /// The convention slot `slot` of a body binds by.
+    pub fn convention(&self, slot: usize) -> Option<ArgConvention> {
+        self.slot(slot)?.1.convention
+    }
+
+    /// Whether slot `slot` of a body is consuming (`var`): the callee owns,
+    /// and drops, the value.
+    pub fn is_owned(&self, slot: usize) -> bool {
+        self.convention(slot) == Some(ArgConvention::Var)
+    }
+
+    /// Whether slot `slot` of a body is a `deinit` parameter, consumed at
+    /// its drop point without its whole-value `__deinit__`.
+    pub fn is_deinit(&self, slot: usize) -> bool {
+        self.convention(slot) == Some(ArgConvention::Deinit)
+    }
+
+    /// Whether slot `slot` of a body is a written-back reference
+    /// (`mut`/`ref`).
+    pub fn is_ref(&self, slot: usize) -> bool {
+        ArgConvention::is_reference(self.convention(slot))
+    }
+
     /// The type slot `slot` of a body binds: a regular parameter's or the
     /// result's as declared, and the receiver's or a collector's as `entry`,
     /// the body's own entry register, types it.
@@ -280,7 +303,7 @@ impl CalleeSignature {
                     read.collector = Some(input);
                 }
                 VariadicKind::KwVararg => {
-                    input.convention = Some(ArgConvention::Var);
+                    input = Input::new(ctx, ty, Some(ArgConvention::Var));
                     read.keyword_collector = Some(input);
                 }
             }
@@ -355,14 +378,27 @@ pub struct Input {
     /// Whether it binds its operand as a reference: a `mut` or `ref` one, or
     /// one whose function type spells a `ref` contract.
     pub reference: bool,
+    /// Whether the callee writes through the caller's place it retains: a
+    /// `mut`, `var`, or `deinit` one, or a `ref` one whose type is statically
+    /// mutable. A `ref` of an immutable or parametric mutability only reads,
+    /// since its body cannot prove more.
+    pub writes: bool,
 }
 
 impl Input {
     fn new(ctx: &Context, ty: TypeHandle, convention: Option<ArgConvention>) -> Self {
-        let referent = dyn_cast::<RefType>(ctx, ty)
-            .filter(|_| convention == Some(ArgConvention::Ref))
-            .map(|reference| reference.referent);
+        let reference =
+            dyn_cast::<RefType>(ctx, ty).filter(|_| convention == Some(ArgConvention::Ref));
+        let referent = reference.as_ref().map(|reference| reference.referent);
+        let mutable = reference.is_some_and(|reference| {
+            reference.origin.mutability(ctx) == Some(OriginMutSlot::Known(true))
+        });
         Self {
+            writes: mutable
+                || matches!(
+                    convention,
+                    Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit)
+                ),
             ty: referent.unwrap_or(ty),
             convention,
             reference: ArgConvention::is_reference(convention),

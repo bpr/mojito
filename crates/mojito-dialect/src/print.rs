@@ -186,7 +186,7 @@ pub(crate) mod tests {
         let module = parse_module(&mut ctx, &text)
             .and_then(|module| {
                 verify_operation(module.get_operation(), &ctx)?;
-                verify_symbol_uses(&ctx, module, &|_| None)?;
+                verify_symbol_uses(&ctx, module)?;
                 Ok(module)
             })
             .unwrap_or_else(|error| panic!("{name}: {}", error.disp(&ctx)));

@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`Box.get`'s signature holds no `PosVararg` argument `rest` passed `PosOrKw`

@@ -1347,8 +1347,8 @@ mod native_abi_cross_checks {
     };
     use llvm_sys::target_machine::LLVMGetHostCPUName;
     use mojito::ast::Dtype;
-    use mojito::dialect::export::export_declarations;
-    use mojito::dialect::types::{ExportContext, import_type};
+    use mojito::dialect::kgen::module::struct_decls;
+    use mojito::dialect::types::{ExportContext, export_type, import_type};
     use mojito::native::layout::{LayoutCx, StructFieldIndex, StructLayout};
     use mojito::native::rt_abi::{self, CAbiTy, RtFieldTy};
     use mojito::native::target::{NativeTarget, TargetCpu, Triple, host_cpu_name};
@@ -1546,12 +1546,12 @@ def main() raises:
         let (ctx, module) = compiled
             .module_at(ModuleStage::Concrete)
             .expect("elaborates");
-        let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
-            .expect("the concrete declarations read");
         let mut structs: HashMap<String, Vec<Ty>> = HashMap::new();
-        for declaration in declarations.structs {
-            let fields = declaration.fields.into_iter().map(|(_, ty)| ty);
-            structs.insert(declaration.name, fields.collect());
+        for (name, declaration) in struct_decls(&ctx, module).expect("the structs read") {
+            let fields = declaration.fields(&ctx).into_iter().map(|(_, ty)| {
+                export_type(&ctx, &ExportContext::default(), ty).expect("the field's type exports")
+            });
+            structs.insert(name, fields.collect());
         }
         structs.insert("Pair".to_string(), vec![Ty::int(), Ty::bool()]);
         structs.insert(

@@ -89,10 +89,10 @@ impl Instantiation<'_, '_, '_, '_> {
             });
         }
         let _span = mojito_common::timing::span("compile_bytecode");
-        let traits = &self.shared.generators.declarations().traits;
         let names: HashSet<&str> = request.members.iter().map(String::as_str).collect();
         let is_member = |symbol: &str| names.contains(symbol);
-        let module = match fragment_module(self.ctx, traits, &request.structs, is_member) {
+        let program = self.shared.generators.module();
+        let module = match fragment_module(self.ctx, program, &request.structs, is_member) {
             Ok(module) => module,
             Err(error) => {
                 return Ok(Some((

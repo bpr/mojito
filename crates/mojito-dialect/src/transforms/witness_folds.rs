@@ -276,8 +276,7 @@ fn calls_nested_body(ctx: &Context, receiver: TypeHandle, types: &TrivialTypes) 
     let Some((callee, _)) = inflated_callee(ctx, receiver) else {
         return Ok(false);
     };
-    let declaration = types.module().declaration(ctx, &callee)?;
-    Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
+    Ok(types.module().enclosing(ctx, &callee)?.is_some())
 }
 
 /// The member `receiver`'s witness table records for the dispatch symbol
@@ -319,7 +318,7 @@ fn member_call(
     gap: &MethodCallAttr,
     (member, callee): (String, &Callee),
 ) -> Result<Option<MethodCallAttr>> {
-    let declaration = &callee.declaration;
+    let returns_reference = callee.results.returns_reference;
     let adapted = matches!(
         gap.result_adapter,
         PayloadResultAdapter::CopyIteratorReference(_)
@@ -327,7 +326,7 @@ fn member_call(
     let returns_alike = if adapted {
         !gap.refresult
     } else {
-        declaration.returns_reference == gap.refresult
+        returns_reference == gap.refresult
     };
     let contract = generator_of(ctx, gap.param_decls)?;
     let witness = generator_of(ctx, callee.signature)?;
@@ -347,11 +346,11 @@ fn member_call(
         ..gap.clone()
     };
     if adapted {
-        if !declaration.returns_reference {
+        if !returns_reference {
             call.result_adapter = PayloadResultAdapter::Absent;
         }
         if call.receiver_convention == OptionalConvention::Absent {
-            call.receiver_convention = OptionalConvention::import(declaration.receiver_convention);
+            call.receiver_convention = OptionalConvention::import(callee.receiver_convention());
         }
     }
     Ok(Some(call))
@@ -499,7 +498,7 @@ fn fold_operator_call(ctx: &mut Context, call: OperatorCallOp, types: &TrivialTy
         refresult: false,
         result_adapter: PayloadResultAdapter::Absent,
         recv_writes: false,
-        receiver_convention: OptionalConvention::import(callee.declaration.receiver_convention),
+        receiver_convention: OptionalConvention::import(callee.receiver_convention()),
         param_decls: no_binders(ctx),
         instantiated_args: Vec::new(),
         spread: OptionalNumber::Absent,

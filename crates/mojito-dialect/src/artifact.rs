@@ -14,26 +14,27 @@
 
 use std::fmt;
 
+use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::Named as _;
 use pliron::context::Context;
 use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
-use pliron::operation::verify_operation;
+use pliron::operation::{Operation, verify_operation};
 use pliron::printable::Printable;
 use pliron::verify_err;
 
-use mojito_checked::declarations::Declarations;
-
-use crate::export::export_declarations;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::module::links_package;
+use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp};
+use crate::lit::structs::StructDeclOp;
+use crate::lit::traits::TraitDeclOp;
 use crate::mojito::slot::is_place_step;
 use crate::print::{named_text, parse_module};
 use crate::rewriter::{nested_ops, region_blocks};
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::verify_parameters::verify_parameters;
-use crate::types::ExportContext;
 
 pliron::dict_key!(
     /// The key of an artifact module's [`ArtifactVersionAttr`].
@@ -77,20 +78,17 @@ impl fmt::Display for ArtifactError {
 impl std::error::Error for ArtifactError {}
 
 /// A module artifact as it was read: the module an elaboration clones its
-/// generators from, and what it declares.
+/// generators from, which holds its declarations as ops.
 pub struct ModuleArtifact {
     /// What holds the module.
     pub ctx: Context,
     pub module: ModuleOp,
-    /// The declarations the module's own ops carry ([`read_module`]).
-    pub declarations: Declarations,
 }
 
 impl fmt::Debug for ModuleArtifact {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ModuleArtifact")
-            .field("declarations", &self.declarations)
             .finish_non_exhaustive()
     }
 }
@@ -115,7 +113,7 @@ pub fn write_artifact(ctx: &Context, module: ModuleOp) -> Result<String, Artifac
         ArtifactVersionAttr { major, minor },
     );
     verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+        .and_then(|()| verify_symbol_uses(ctx, module))
         .map_err(|error| refused(ctx, "the artifact does not verify", &error))?;
     named_text(ctx, module).map_err(|error| refused(ctx, "the artifact's print failed", &error))
 }
@@ -150,12 +148,8 @@ pub fn read_artifact(
     let mut ctx = context()?;
     let module = parse_module(&mut ctx, text)
         .map_err(|error| refused(&ctx, "the artifact does not parse", &error))?;
-    let declarations = read_module(&ctx, module)?;
-    Ok(ModuleArtifact {
-        ctx,
-        module,
-        declarations,
-    })
+    read_module(&ctx, module)?;
+    Ok(ModuleArtifact { ctx, module })
 }
 
 /// The version `module` carries, when it is an artifact.
@@ -179,18 +173,18 @@ pub fn clear_artifact_version(ctx: &Context, module: ModuleOp) {
         .remove(&ATTR_KEY_MOJITO_ARTIFACT_VERSION);
 }
 
-/// What the artifact `module` declares, read from its own ops.
+/// Check that `module` is an artifact this reader reads.
 ///
-/// Its version is checked, then the module and the parameters and symbols
-/// it names are verified ([`verify_parameters`]): the verifiers are the
-/// artifact's semantic gate.
+/// Its version is checked, then the module, its declarations among its ops,
+/// and the parameters and symbols it names are verified
+/// ([`verify_parameters`]): the verifiers are the artifact's semantic gate.
 ///
 /// # Errors
 ///
 /// A module carrying no version, another major, or a newer minor; a module
-/// linking a package; a module a verifier rejects; a value whose given name
-/// was erased; and a declaration that does not read.
-pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<Declarations, ArtifactError> {
+/// linking a package; an op no program's module holds; a module a verifier
+/// rejects; and a value whose given name was erased.
+pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<(), ArtifactError> {
     let (major, minor) = ARTIFACT_VERSION;
     match artifact_version(ctx, module) {
         None => {
@@ -213,11 +207,10 @@ pub fn read_module(ctx: &Context, module: ModuleOp) -> Result<Declarations, Arti
         ));
     }
     verify_operation(module.get_operation(), ctx)
+        .and_then(|()| verify_items(ctx, module))
         .and_then(|()| verify_parameters(ctx, module))
         .and_then(|()| verify_named(ctx, module))
-        .map_err(|error| refused(ctx, "the artifact does not verify", &error))?;
-    export_declarations(ctx, &ExportContext::default(), module, &|_| None)
-        .map_err(|error| refused(ctx, "the artifact's declarations do not read", &error))
+        .map_err(|error| refused(ctx, "the artifact does not verify", &error))
 }
 
 /// A fresh context with every dialect registered.
@@ -226,6 +219,24 @@ fn context() -> Result<Context, ArtifactError> {
     crate::register(&mut ctx)
         .map_err(|error| refused(&ctx, "the dialects do not register", &error))?;
     Ok(ctx)
+}
+
+/// Check that `module` holds functions, traits, and structs alone.
+fn verify_items(ctx: &Context, module: ModuleOp) -> pliron::result::Result<()> {
+    let item = |op| {
+        Operation::is_op::<GeneratorOp>(op, ctx)
+            || Operation::is_op::<ExternGeneratorOp>(op, ctx)
+            || Operation::is_op::<FuncOp>(op, ctx)
+            || Operation::is_op::<TraitDeclOp>(op, ctx)
+            || Operation::is_op::<StructDeclOp>(op, ctx)
+    };
+    let mut items = module.get_body(ctx, 0).deref(ctx).iter(ctx);
+    items.find(|op| !item(*op)).map_or(Ok(()), |op| {
+        verify_err!(
+            op.deref(ctx).loc(),
+            "a program's module holds generators, concrete functions, traits, and structs alone"
+        )
+    })
 }
 
 /// Check that each argument of a generator of `module` and each value an op

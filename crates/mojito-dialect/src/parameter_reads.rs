@@ -820,7 +820,7 @@ impl<'d, 'a> Census<'d, 'a> {
         let Some(callee) = module
             .callee(ctx, name)
             .map_err(|error| undeclared(&error))?
-            .filter(|callee| callee.declaration.enclosing.is_some())
+            .filter(|callee| callee.enclosing.is_some())
         else {
             return Ok(());
         };
@@ -1237,11 +1237,10 @@ fn candidate_parameters(
     if lifted_owner(name).is_some() {
         return Ok(of(callee.signature, &argument));
     }
-    let declaration = &callee.declaration;
-    let closure_method = declaration.is_closure_method() && !removed_args.contains(&0);
+    let closure_method = callee.is_closure_method() && !removed_args.contains(&0);
     // A nested body's own parameters, and a closure method's, keep the
     // owner their source declaration gave them.
-    let mut candidates: Vec<Candidate> = if declaration.enclosing.is_some() || closure_method {
+    let mut candidates: Vec<Candidate> = if callee.enclosing.is_some() || closure_method {
         let mut own = of(callee.signature, &binder);
         own.extend(of(callee.region_binders, &|_| true));
         own
@@ -1259,7 +1258,7 @@ fn candidate_parameters(
         let params = declared.params().iter();
         enclosing.extend(params.map(|param| Candidate::new(ctx, param)));
     }
-    let mut link = declaration.enclosing.as_deref();
+    let mut link = callee.enclosing.as_deref();
     while let Some(outer) = link
         .map(|outer| module.callee(ctx, outer))
         .transpose()?
@@ -1267,7 +1266,7 @@ fn candidate_parameters(
     {
         enclosing.extend(of(outer.signature, &binder));
         enclosing.extend(of(outer.region_binders, &|_| true));
-        link = outer.declaration.enclosing.as_deref();
+        link = outer.enclosing.as_deref();
     }
     for candidate in enclosing {
         if !candidates.iter().any(|seen| seen.id == candidate.id) {

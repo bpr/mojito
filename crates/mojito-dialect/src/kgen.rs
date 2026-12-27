@@ -30,6 +30,7 @@ pub mod conformance;
 pub mod constant;
 pub mod decl;
 pub mod declared_params;
+pub(crate) mod declared_signature;
 pub mod func;
 pub mod memory;
 pub mod module;

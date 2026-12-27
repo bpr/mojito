@@ -26,23 +26,19 @@ use pliron::value::Value;
 use pliron::{input_err, input_err_noloc};
 
 use mojito_ast::ast::ArgConvention;
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
 
-use crate::call_bindings::signature_passes_receiver;
 use crate::call_order::{BottomUp, bottom_up};
-use crate::export::export_declarations;
 use crate::fold::FoldAdaptor;
 use crate::inline_cost::FreshSplice;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::module::{Callee, FunctionTable, KgenModule};
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
+use crate::mojito::FnDeclAttr;
 use crate::mojito::call::{CallMethodOp, OptionalConvention};
 use crate::mojito::memory::passes_address_at;
 use crate::package::Removals;
 use crate::transforms::callee_reads::followed_callees;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::ExportContext;
 
 /// The functions of a `builtin.module`, as a fold reads the callee of a
 /// call.
@@ -63,7 +59,7 @@ impl Callees {
     ///
     /// # Errors
     ///
-    /// A declaration that does not export.
+    /// An op whose signature does not read.
     pub fn callee(&self, ctx: &Context, symbol: &str) -> Result<Option<&Callee>> {
         self.0.callee(ctx, symbol)
     }
@@ -82,36 +78,24 @@ pub struct ProgramGraph {
     /// The rows of the functions the pass follows.
     pub followed: HashSet<usize>,
     pub walk: BottomUp,
-    /// The module's symbols, and the declarations read, or its own.
+    /// What the module's symbols name.
     pub types: TrivialTypes,
 }
 
 impl ProgramGraph {
-    /// The graph of `module`, following each function `follows` accepts, read by `read` when given, and by the module's
-    /// own declarations otherwise, beside the package it links as the
-    /// context has loaded it ([`linked_package`](crate::kgen::module::linked_package)).
+    /// The graph of `module`, following each function `follows` accepts.
     ///
     /// # Errors
     ///
-    /// A declaration, type, or attribute that does not export.
-    pub fn build(
-        ctx: &Context,
-        module: ModuleOp,
-        params: &ExportContext,
-        read: Option<Declarations>,
-        follows: FollowsCallee,
-    ) -> Result<Self> {
+    /// A declaration or an attribute that does not read.
+    pub fn build(ctx: &Context, module: ModuleOp, follows: FollowsCallee) -> Result<Self> {
         let functions = function_ops(ctx, module)?;
         let rows: HashMap<String, usize> = functions
             .iter()
             .enumerate()
             .map(|(row, (name, _))| (name.clone(), row))
             .collect();
-        let declarations = match read {
-            Some(declarations) => declarations,
-            None => export_declarations(ctx, params, module, &|_| None)?,
-        };
-        let types = TrivialTypes::of_module(ctx, module, declarations)?;
+        let types = TrivialTypes::of_module(ctx, module)?;
         let mut followed = HashSet::new();
         for (row, (name, _)) in functions.iter().enumerate() {
             if follows_function(ctx, types.module(), follows, name)? {
@@ -187,13 +171,20 @@ pub trait PackageGenerators {
         name: &str,
     ) -> Result<Option<PackageCallee>>;
 
-    /// Declare the `_REMOVED_ARG` clone a body's finish made, in the package
-    /// and in `ctx`, the context the finish runs in.
+    /// Declare the `_REMOVED_ARG` clone of `signature` and `extra` a body's
+    /// finish made, in the package and in `ctx`, the context the finish runs
+    /// in.
     ///
     /// # Errors
     ///
-    /// A declaration that does not import.
-    fn declare_clone(&self, ctx: &mut Context, declaration: FunctionDeclaration) -> Result<()>;
+    /// A signature that is no function's, and a program's pass, which makes
+    /// no clone of a package's function.
+    fn declare_clone(
+        &self,
+        ctx: &mut Context,
+        signature: &Signature,
+        extra: FnDeclAttr,
+    ) -> Result<()>;
 
     /// Declare in `ctx` the `_REMOVED_ARG` clone `name` the package holds
     /// ([`Self::declare_clone`]), which the pass names; nothing when it
@@ -201,7 +192,7 @@ pub trait PackageGenerators {
     ///
     /// # Errors
     ///
-    /// A declaration that does not import.
+    /// A declaration that does not clone.
     fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()>;
 }
 
@@ -296,9 +287,7 @@ pub(crate) fn deinit_receiver(
         return Ok(None);
     };
     let ends = symbols.callee(ctx, &symbol)?.is_some_and(|callee| {
-        let convention = callee.operands.receiver.and_then(|input| input.convention);
-        convention == Some(ArgConvention::Deinit)
-            && signature_passes_receiver(&symbol, &callee.operands)
+        callee.receiver_convention() == Some(ArgConvention::Deinit) && callee.passes_receiver()
     });
     Ok(ends.then(|| call.arguments(ctx).first().copied()).flatten())
 }
@@ -395,7 +384,7 @@ impl<'a> PackageCallees<'a> {
     ///
     /// # Errors
     ///
-    /// As [`PackageGenerators::materialize`] and [`KgenModule::declaration`].
+    /// As [`PackageGenerators::materialize`] and [`KgenModule::callee`].
     pub(crate) fn body(
         &mut self,
         ctx: &mut Context,
@@ -439,7 +428,7 @@ impl<'a> PackageCallees<'a> {
     ///
     /// # Errors
     ///
-    /// As [`KgenModule::declaration`].
+    /// As [`KgenModule::callee`].
     pub(crate) fn prepare(
         &mut self,
         ctx: &mut Context,
@@ -461,7 +450,7 @@ impl<'a> PackageCallees<'a> {
     ///
     /// # Errors
     ///
-    /// As [`KgenModule::declaration`].
+    /// As [`KgenModule::callee`].
     pub(crate) fn prepare_clone(
         &mut self,
         ctx: &mut Context,
@@ -526,7 +515,7 @@ impl<'a> PackageCallees<'a> {
     ///
     /// # Errors
     ///
-    /// As [`KgenModule::declaration`].
+    /// As [`KgenModule::callee`].
     pub(crate) fn clone_removals(
         &self,
         ctx: &mut Context,

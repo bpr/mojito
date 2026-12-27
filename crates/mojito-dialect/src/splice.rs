@@ -137,7 +137,7 @@ pub fn scoped_declaration<'m>(
         if !region_binders(ctx, current).iter().all(in_scope) {
             return Ok(None);
         }
-        link = match &current.declaration.enclosing {
+        link = match &current.enclosing {
             Some(name) => module.callee(ctx, name)?,
             None => None,
         };
@@ -173,7 +173,7 @@ pub fn caller_scope(
             }
             scope.extend(region_binders(ctx, callee));
         }
-        link = declared.and_then(|callee| callee.declaration.enclosing.as_deref());
+        link = declared.and_then(|callee| callee.enclosing.as_deref());
     }
     Ok(scope)
 }

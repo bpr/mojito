@@ -3,8 +3,8 @@
 //! `out self`, and the owned variadic pack.
 
 use mojito_ast::ast::ArgConvention;
+use mojito_ast::call::LayoutSlot;
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Signature;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 
 use crate::call_contract::CalleeSignature;
@@ -91,12 +91,12 @@ pub fn out_self_slot_of(
     name: &str,
     params: usize,
     names: &[String],
-    signature: Signature<'_>,
+    signature: &CalleeSignature,
 ) -> Option<VarId> {
     if !mojito_symbol::symbol::is_initializer_symbol(name) {
         return None;
     }
-    let slot = params.checked_sub(usize::from(signature.byref_result()))?;
+    let slot = params.checked_sub(usize::from(signature.result.is_some()))?;
     (names.get(slot).map(String::as_str) == Some("self"))
         .then(|| VarId::try_from(slot).ok())
         .flatten()
@@ -118,17 +118,14 @@ pub fn signature_returns_out_self(name: &str, signature: &CalleeSignature) -> bo
     mojito_symbol::symbol::is_initializer_symbol(name) && signature.receiver.is_none()
 }
 
-/// The variable slot holding `declaration`'s owning (`var`) positional
-/// collector. Its elements are destroyed last to first, unlike a `Tuple`'s
-/// storage.
+/// The variable slot holding the owning (`var`) positional collector of a
+/// body of `signature`. Its elements are destroyed last to first, unlike a
+/// `Tuple`'s storage.
 #[must_use]
-pub fn owned_pack_slot(declaration: &FunctionDeclaration) -> Option<VarId> {
-    if declaration.variadic.is_none() || declaration.variadic_convention != Some(ArgConvention::Var)
-    {
-        return None;
-    }
-    let index = declaration
-        .variadic_index
-        .unwrap_or(declaration.param_names.len());
-    VarId::try_from(usize::from(declaration.has_receiver) + index).ok()
+pub fn owned_pack_slot(signature: &CalleeSignature) -> Option<VarId> {
+    signature
+        .collector
+        .filter(|collector| collector.convention == Some(ArgConvention::Var))?;
+    let index = signature.layout.position(LayoutSlot::Variadic)?;
+    VarId::try_from(usize::from(signature.receiver.is_some()) + index).ok()
 }

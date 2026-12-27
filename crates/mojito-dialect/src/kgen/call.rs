@@ -58,12 +58,11 @@ use pliron::verify_err;
 
 use super::aggregate::verify_struct_creations;
 use super::constant::ParamConstantOp;
-use super::decl::{import_declaration, passes_byref_result};
-use super::module::{linked_package, struct_decls};
+use super::decl::passes_byref_result;
+use super::module::struct_decls;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
-use crate::export::Packages;
 use crate::fold::rules::calls_directly;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
@@ -782,17 +781,16 @@ impl Verify for CallParamOp {
 /// A callee the module defines (a generator or extern generator whose symbol
 /// it is) has that op's `funcTypeGenerator` as its type, and a `kgen.func` its
 /// `mojito_declaration`, the declaration a call is typed by, or its own
-/// signature when undeclared. A callee it does not define is looked up in the
-/// package its link dependencies name, resolved through `packages`, and has
-/// the generator type that package's declaration signs
-/// ([`crate::kgen::decl::import_declaration`]). A nominal struct creation is
+/// signature when undeclared. A callee it does not define is one of the
+/// package its link dependencies name, as the context has loaded it, whose
+/// op's type it has ([`KgenModule::function_type`](super::module::KgenModule::function_type)). A nominal struct creation is
 /// judged against its struct's declaration, the module's or the package's
 /// ([`verify_struct_creations`]). Each call is held to
 /// its callee's declaration too ([`verify::verify_call_uses`]), and each place
 /// to its struct's and its function's, with each copy, move, and death to the
 /// member its type's struct records
 /// ([`crate::mojito::slot::verify::verify_place_uses`]).
-pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
+pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp) -> Result<()> {
     let block = module.get_body(ctx, 0);
     let mut defined = std::collections::HashMap::new();
     for op in block.deref(ctx).iter(ctx) {
@@ -814,7 +812,7 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
             );
         }
     }
-    let package = linked_package(ctx, module, packages)?;
+    let info = TypeDeclInfo::of(ctx, module)?;
     let mut uses = Vec::new();
     collect_symbol_uses(ctx, module.get_operation(), &mut uses);
     for (user, callee) in uses {
@@ -823,17 +821,13 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
         let signature = if let Some(signature) = defined.get(&callee.symbol) {
             *signature
         } else {
-            let Some(declaration) = package
-                .as_ref()
-                .and_then(|package| package.function(&callee.symbol))
-            else {
+            let Some(signature) = info.module().function_type(ctx, &callee.symbol)? else {
                 return verify_err!(
                     loc,
                     "`{name}` names `{}`, which neither the module nor a package it links defines",
                     callee.symbol
                 );
             };
-            let signature = import_declaration(ctx, declaration)?.0.func_type_generator;
             defined.insert(callee.symbol.clone(), signature);
             signature
         };
@@ -847,7 +841,6 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
             );
         }
     }
-    let info = TypeDeclInfo::of(ctx, module)?;
     verify_struct_creations(ctx, module, &info)?;
     verify::verify_call_uses(ctx, module, &info)?;
     verify_place_uses(ctx, module, &info)

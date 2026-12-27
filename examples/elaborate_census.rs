@@ -35,10 +35,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
 use mojito::compiler::ModuleStage;
-use mojito::dialect::export::export_declarations;
 use mojito::dialect::import::GeneratorModule;
 use mojito::dialect::kgen::module::entry_roots;
-use mojito::dialect::types::ExportContext;
 use mojito::native::elaborate::{
     Construct, ElaboratorOptions, elaborate_module, generator_constructs,
 };
@@ -173,8 +171,6 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
             .map_err(|error| format!("compile: {}", first_line(&error.to_string())))
     };
     let (mut ctx, module) = elaborable()?;
-    let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
-        .map_err(|error| format!("declarations: {}", first_line(&error.err.to_string())))?;
     let bodies = compiled.imported_package().map(|package| &package.bodies);
     let entries = entry_roots(&ctx, module);
     let target = NativeTarget::host();
@@ -184,7 +180,7 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         &mut ctx,
         &locate,
         None,
-        (module, &declarations),
+        module,
         bodies,
         &entries,
         ElaboratorOptions {
@@ -246,7 +242,7 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
         )
         .collect();
     let (mut reach, module) = elaborable()?;
-    let mut generators = GeneratorModule::of_module(&reach, module, &declarations, None)
+    let mut generators = GeneratorModule::of_module(&reach, module, None)
         .map_err(|error| format!("read: {}", first_line(&error.err.to_string())))?;
     for template in reached {
         let op = match bodies {

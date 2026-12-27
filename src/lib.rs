@@ -94,5 +94,5 @@ pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipErro
     let mut ctx = dialect::pliron::context::Context::new();
     let emitted = emission::emit_declared_program(&mut ctx, &checked, &declarations, &|_| None)
         .map_err(invalid)?;
-    dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module, &declarations)
+    dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module)
 }

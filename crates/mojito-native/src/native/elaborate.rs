@@ -194,7 +194,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use mojito_checked::declarations::Declarations;
+use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::consumes::{DestroyLowering, is_destroy_requirement};
 use mojito_dialect::display::source;
@@ -204,7 +204,7 @@ use mojito_dialect::header::body_size;
 use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
 };
-use mojito_dialect::import::{GeneratorModule, repick_pointer_conversion};
+use mojito_dialect::import::{GeneratorModule, STD_PACKAGE, repick_pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
@@ -216,6 +216,7 @@ use mojito_dialect::kgen::constant::{
     ATTR_KEY_INLINE_COUNT, Constant, ParamConstantOp, SourceLocOp,
 };
 use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_gep_index};
+use mojito_dialect::kgen::module::{links_package, loaded_package};
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
@@ -512,8 +513,8 @@ impl fmt::Display for Construct {
     }
 }
 
-/// Elaborate the generators the module `module` of `ctx` holds, declared
-/// by `declarations`, from `entries` against `package`, as `options` ask.
+/// Elaborate the generators the module `module` of `ctx` holds from `entries`
+/// against `package`, as `options` ask.
 ///
 /// The module is a program's, as the passes before elaboration left it, or
 /// an artifact's, as it was read, which links no package. `locate` places
@@ -532,14 +533,18 @@ pub fn elaborate_module(
     ctx: &mut Context,
     locate: &Placing<'_>,
     place: Option<(&Placing<'_>, PlacementFor)>,
-    (module, declarations): (ModuleOp, &Declarations),
+    module: ModuleOp,
     package: Option<&PackageBodies>,
     entries: &[String],
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
     on_elaborator_stack(|| {
+        // The elaborated module links no package.
+        let linked = links_package(ctx, module)
+            .then(|| loaded_package(ctx, STD_PACKAGE))
+            .flatten();
         let placement = place.map(|(place, reader)| Placement::of(reader, place, locate));
-        let elaborated = GeneratorModule::of_module(ctx, module, declarations, placement)
+        let elaborated = GeneratorModule::of_module(ctx, module, placement)
             .map_err(|error| MonoError {
                 kind: MonoErrorKind::Unsupported,
                 function: None,
@@ -548,7 +553,7 @@ pub fn elaborate_module(
             .and_then(|mut generators| {
                 elaborate_generators(ctx, &mut generators, package, entries, options)
             });
-        undecodable_declarations(declarations).map_or(elaborated, Err)
+        undecodable_declarations(linked.as_ref()).map_or(elaborated, Err)
     })
 }
 
@@ -3048,7 +3053,7 @@ fn verify_uses(ctx: &Context, module: ModuleOp) -> Result<(), MonoError> {
     if !cfg!(debug_assertions) {
         return Ok(());
     }
-    verify_symbol_uses(ctx, module, &|_| None)
+    verify_symbol_uses(ctx, module)
         .and_then(|()| verify_recorded_members(ctx, module))
         .map_err(|error| {
             module_failure(format_args!(
@@ -3068,15 +3073,12 @@ fn module_failure(construct: impl fmt::Display) -> MonoError {
     }
 }
 
-/// The failure of a package declaration the elaboration under
-/// `declarations` reached that does not decode: a miss to every lookup that
+/// The failure of a declaration of `linked`, the package the elaborated
+/// program links, the elaboration reached that does not decode: a miss to every lookup that
 /// reached it, so it outranks whatever that miss made the elaboration
 /// conclude, an import's failure and an instance's refusal included.
-fn undecodable_declarations(declarations: &Declarations) -> Option<MonoError> {
-    let failures = declarations
-        .imported
-        .as_ref()
-        .map_or_default(mojito_checked::declarations::ImportedDeclarations::failures);
+fn undecodable_declarations(linked: Option<&ImportedDeclarations>) -> Option<MonoError> {
+    let failures = linked.map_or_default(ImportedDeclarations::failures);
     (!failures.is_empty()).then(|| MonoError {
         kind: MonoErrorKind::Decode,
         function: None,

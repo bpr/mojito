@@ -36,7 +36,7 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use crate::export::export_declarations;
+use crate::call_contract::CalleeSignature;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
 use crate::kgen::param::ParamAttr;
@@ -45,8 +45,6 @@ use crate::rewriter::{PatternRewriter, named_values};
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::ExportContext;
-use mojito_checked::declarations::{Declarations, Signature};
 use mojito_common::error::OwnershipError;
 
 mod constructor_calls;
@@ -66,7 +64,7 @@ pub mod values;
 pub const PASS_NAME: &str = "check-lifetimes";
 
 /// Upstream's `CheckLifetimes` as a pass over a `builtin.module`:
-/// [`check_and_elaborate`] over the declarations the module holds.
+/// [`check_and_elaborate`].
 ///
 /// A package the module links is one its context has loaded.
 pub struct CheckLifetimesPass;
@@ -88,8 +86,7 @@ impl Pass for CheckLifetimesPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
-        let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)?;
-        if let Err(violation) = check_and_elaborate(ctx, module, &declarations)? {
+        if let Err(violation) = check_and_elaborate(ctx, module)? {
             return input_err!(violation_location(ctx, op, &violation), "{violation}");
         }
         let mut result = PassResult::default();
@@ -110,14 +107,14 @@ pub struct LifetimeCheck {
 }
 
 impl LifetimeCheck {
-    /// The check of the bodies of `module`, which `declarations` declares.
+    /// The check of the bodies of `module`.
     ///
     /// # Errors
     ///
     /// As [`TrivialTypes::of_module`].
-    pub fn new(ctx: &Context, module: ModuleOp, declarations: &Declarations) -> Result<Self> {
+    pub fn new(ctx: &Context, module: ModuleOp) -> Result<Self> {
         Ok(Self {
-            types: TrivialTypes::of_module(ctx, module, declarations.clone())?,
+            types: TrivialTypes::of_module(ctx, module)?,
             callees: Callees::default(),
         })
     }
@@ -146,7 +143,7 @@ impl LifetimeCheck {
         };
         let symbol = GeneratorSignature::of(ctx, function)?.symbol;
         let signature = self.types.module().signature(ctx, &symbol)?;
-        let body = facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Check)?;
+        let body = facts::MoveFacts::of(ctx, function, &signature, &reader, facts::Reading::Check)?;
         let receiver = {
             let slots = facts::Slots::of(ctx, function)?;
             destructors::stores::receiver(ctx, &facts::Body::new(ctx, &slots, &reader))?
@@ -167,9 +164,9 @@ impl LifetimeCheck {
         if moved.is_err() || symbol != MODULE_INITIALIZER {
             return Ok(moved);
         }
-        let undeclared = Signature::undeclared();
+        let undeclared = CalleeSignature::default();
         let body =
-            facts::MoveFacts::of(ctx, function, undeclared, &reader, facts::Reading::Refills)?;
+            facts::MoveFacts::of(ctx, function, &undeclared, &reader, facts::Reading::Refills)?;
         Ok(moves::check_module_scope_refills(ctx, &body))
     }
 
@@ -271,7 +268,7 @@ impl LifetimeCheck {
             let loans = loans::LoanFacts::of(ctx, function, &reader)?;
             let signature = self.types.module().signature(ctx, &slots.symbol)?;
             let moves =
-                facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
+                facts::MoveFacts::of(ctx, function, &signature, &reader, facts::Reading::Replay)?;
             let stores =
                 destructors::stores::plan(ctx, function, &body, values.as_ref(), &loans, &moves)?;
             let receiver = destructors::stores::receiver(ctx, &body)?;
@@ -491,8 +488,7 @@ impl LifetimeCheck {
     }
 }
 
-/// Upstream's `CheckLifetimes` over the generators of `module`, declared
-/// by `declarations`.
+/// Upstream's `CheckLifetimes` over the generators of `module`.
 ///
 /// Each, in the module's order, is checked ([`check_module`]'s check) and
 /// then gets its destructors ([`elaborate_drops`]'s), as upstream's
@@ -506,9 +502,8 @@ impl LifetimeCheck {
 pub fn check_and_elaborate(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &Declarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
-    let check = LifetimeCheck::new(ctx, module, declarations)?;
+    let check = LifetimeCheck::new(ctx, module)?;
     for function in generators(ctx, module) {
         if let Err(violation) = check.check(ctx, function)? {
             return Ok(Err(violation));
@@ -518,8 +513,8 @@ pub fn check_and_elaborate(
     Ok(Ok(()))
 }
 
-/// Check the ownership of the program the emitter built as `module`,
-/// declared by `declarations`, and rewrite nothing: [`check_module`] for a
+/// Check the ownership of the program the emitter built as `module`
+/// and rewrite nothing: [`check_module`] for a
 /// caller that wants the verdict alone.
 ///
 /// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) first
@@ -534,13 +529,12 @@ pub fn check_and_elaborate(
 pub fn check_emitted(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &Declarations,
 ) -> std::result::Result<(), OwnershipError> {
     {
         let _lower = mojito_common::timing::span("lower-semantic-cf");
         crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
     }
-    check_module(ctx, module, declarations).unwrap_or_else(|error| {
+    check_module(ctx, module).unwrap_or_else(|error| {
         Err(OwnershipError::InvalidInput(format!(
             "the check of lifetimes refused: {}",
             error.disp(ctx)
@@ -548,8 +542,8 @@ pub fn check_emitted(
     })
 }
 
-/// Check every generator of `module`, in its order, against
-/// `declarations`: its moves and interior origins, then its loans of
+/// Check every generator of `module`, in its order:
+/// its moves and interior origins, then its loans of
 /// places; the first violation.
 ///
 /// # Errors
@@ -558,9 +552,8 @@ pub fn check_emitted(
 pub fn check_module(
     ctx: &Context,
     module: ModuleOp,
-    declarations: &Declarations,
 ) -> Result<std::result::Result<(), OwnershipError>> {
-    let check = LifetimeCheck::new(ctx, module, declarations)?;
+    let check = LifetimeCheck::new(ctx, module)?;
     for function in generators(ctx, module) {
         if let Err(violation) = check.check(ctx, function)? {
             return Ok(Err(violation));
@@ -569,8 +562,8 @@ pub fn check_module(
     Ok(Ok(()))
 }
 
-/// Drop elaboration alone over every generator of `module`, declared by
-/// `declarations` and checked before.
+/// Drop elaboration alone over every generator of `module`, checked
+/// before.
 ///
 /// It is upstream's `DestructorInsertion`, the half of `CheckLifetimes`
 /// after its check. A package body gets it when it is finished, since the
@@ -583,12 +576,8 @@ pub fn check_module(
 /// # Errors
 ///
 /// A step's refusal.
-pub fn elaborate_drops(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<()> {
-    let check = LifetimeCheck::new(ctx, module, declarations)?;
+pub fn elaborate_drops(ctx: &mut Context, module: ModuleOp) -> Result<()> {
+    let check = LifetimeCheck::new(ctx, module)?;
     for function in generators(ctx, module) {
         check.elaborate(ctx, function)?;
     }

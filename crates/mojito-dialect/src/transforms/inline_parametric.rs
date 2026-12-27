@@ -92,9 +92,8 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_checked::declaration::InlineLevel;
-use mojito_checked::declarations::Declarations;
 
-use crate::call_bindings::{entry_value, is_initializer, passes_receiver};
+use crate::call_bindings::entry_value;
 use crate::export::{body_removals, ordered_ops};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
@@ -132,7 +131,7 @@ use crate::transforms::method_calls::{
 };
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
+use crate::types::{PayloadTyArg, dyn_cast};
 use crate::value::Reg;
 
 /// The pass's name, upstream's flag spelling.
@@ -141,23 +140,11 @@ pub const PASS_NAME: &str = "inline-parametric";
 /// `inline-parametric` over a `builtin.module` of `kgen.generator`s.
 #[derive(Debug, Default, Clone)]
 pub struct InlineParametricPass {
-    declarations: Option<Declarations>,
     unported: Vec<(String, Unported)>,
     fresh: HashMap<String, Vec<FreshSplice<Value>>>,
 }
 
 impl InlineParametricPass {
-    /// The pass reading `declarations`, the program's and its imported
-    /// package's, as `remove-unused-params` reads them. The default reads
-    /// the module's alone, and refuses a module that links a package.
-    pub fn reading(declarations: Declarations) -> Self {
-        Self {
-            declarations: Some(declarations),
-            unported: Vec::new(),
-            fresh: HashMap::new(),
-        }
-    }
-
     /// Each call the last run kept that it would splice but for a rule not
     /// ported, by the caller holding it, with why.
     pub fn unported(&self) -> &[(String, Unported)] {
@@ -187,7 +174,7 @@ impl Pass for InlineParametricPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
-        let run = inline_parametric(ctx, module, self.declarations.clone(), None)?;
+        let run = inline_parametric(ctx, module, None)?;
         self.unported = run.unported;
         self.fresh = run.fresh;
         let mut result = PassResult::default();
@@ -231,21 +218,19 @@ pub struct InlineParametricRun {
     pub registers: HashMap<String, u32>,
 }
 
-/// Run the pass over the generators of `module`, callees first, reading
-/// `declarations` when given and the module's own otherwise, and each
+/// Run the pass over the generators of `module`, callees first, reading each
 /// package callee across `package`, when given.
 ///
 /// # Errors
 ///
-/// A body or declaration that does not export, and a package callee's
-/// staged body that does not clone.
+/// A body or signature that does not read, and a package callee's staged
+/// body that does not clone.
 pub fn inline_parametric(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: Option<Declarations>,
     package: Option<PackageSeam<'_>>,
 ) -> Result<InlineParametricRun> {
-    let mut walk = Walk::new(ctx, module, declarations, package)?;
+    let mut walk = Walk::new(ctx, module, package)?;
     let ran = walk.run_all(ctx);
     walk.package.erase(ctx);
     let changed = ran?;
@@ -293,14 +278,8 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(
-        ctx: &Context,
-        module: ModuleOp,
-        read: Option<Declarations>,
-        package: Option<PackageSeam<'a>>,
-    ) -> Result<Self> {
-        let params = ExportContext::default();
-        let graph = ProgramGraph::build(ctx, module, &params, read, FOLLOWS)?;
+    fn new(ctx: &Context, module: ModuleOp, package: Option<PackageSeam<'a>>) -> Result<Self> {
+        let graph = ProgramGraph::build(ctx, module, FOLLOWS)?;
         let callees = Callees::of(graph.types.module());
         Ok(Self {
             module,
@@ -367,7 +346,7 @@ impl<'a> Walk<'a> {
             .collect();
         self.fresh_registers.insert(row, registers);
         self.fresh.insert(row, std::mem::take(&mut caller.records));
-        let Some(declaration) = self.graph.types.module().declaration(ctx, &name)? else {
+        let Some(declared) = self.graph.types.module().callee(ctx, &name)? else {
             return input_err!(
                 function.deref(ctx).loc(),
                 "`{PASS_NAME}` splices into `{name}`, which no declaration declares"
@@ -385,8 +364,7 @@ impl<'a> Walk<'a> {
         }
         erase_unread(
             ctx,
-            (&name, function),
-            declaration,
+            (declared, function),
             (&self.callees, &self.graph.types),
             &destroy_indexes,
         )?;
@@ -504,8 +482,8 @@ impl<'a> Walk<'a> {
             .graph
             .types
             .module()
-            .declaration(ctx, &symbol)?
-            .is_some_and(passes_receiver);
+            .callee(ctx, &symbol)?
+            .is_some_and(Callee::passes_receiver);
         if !takes_receiver || self.readable(ctx, &symbol)?.is_none() {
             return Ok(None);
         }
@@ -551,7 +529,6 @@ impl<'a> Walk<'a> {
         };
         let callee = self.callee_op(read);
         let callee_registers = self.callee_registers(ctx, read);
-        let declarations = self.graph.types.declarations();
         let module = self.graph.types.module();
         let Some(declared) =
             scoped_declaration(ctx, module, caller.name, &caller.binders, &symbol)?
@@ -560,42 +537,41 @@ impl<'a> Walk<'a> {
         };
         // A direct call names the generator without its removed arguments,
         // which no program's call of its own name reaches.
-        let refusal =
-            if !is_initializer(&symbol, declarations) && !body_removals(ctx, callee).0.is_empty() {
-                Some(Unported::RemovedArguments)
-            } else {
-                match declared.declaration.inline {
-                    InlineLevel::Never => return Ok(None),
-                    InlineLevel::Always
-                        if inline_cost(
-                            ctx,
-                            callee,
-                            &self.graph.types,
-                            &self.callees,
-                            self.records(read),
-                        )? >= INLINE_SIZE_BOUND =>
-                    {
-                        return Ok(None);
-                    }
-                    InlineLevel::Always
-                    | InlineLevel::NoDebug
-                    | InlineLevel::Builtin
-                    | InlineLevel::Automatic => {
-                        match self.binding(ctx, caller.name, (op, callee), (&symbol, declared)) {
-                            CallBinding::Kept => return Ok(None),
-                            CallBinding::Nothing => None,
-                            CallBinding::Parameters { arguments, owner } => {
-                                return self.splice_instance(
-                                    ctx,
-                                    caller,
-                                    (call, read, callee_registers),
-                                    (declared, owner.as_ref(), &arguments),
-                                );
-                            }
+        let refusal = if !declared.returns_out_self() && !body_removals(ctx, callee).0.is_empty() {
+            Some(Unported::RemovedArguments)
+        } else {
+            match declared.inline {
+                InlineLevel::Never => return Ok(None),
+                InlineLevel::Always
+                    if inline_cost(
+                        ctx,
+                        callee,
+                        &self.graph.types,
+                        &self.callees,
+                        self.records(read),
+                    )? >= INLINE_SIZE_BOUND =>
+                {
+                    return Ok(None);
+                }
+                InlineLevel::Always
+                | InlineLevel::NoDebug
+                | InlineLevel::Builtin
+                | InlineLevel::Automatic => {
+                    match self.binding(ctx, caller.name, (op, callee), (&symbol, declared)) {
+                        CallBinding::Kept => return Ok(None),
+                        CallBinding::Nothing => None,
+                        CallBinding::Parameters { arguments, owner } => {
+                            return self.splice_instance(
+                                ctx,
+                                caller,
+                                (call, read, callee_registers),
+                                (declared, owner.as_ref(), &arguments),
+                            );
                         }
                     }
                 }
-            };
+            }
+        };
         if let Some(reason) = refusal {
             self.unported.push((caller.name.to_string(), reason));
             return Ok(None);
@@ -752,7 +728,7 @@ impl<'a> Walk<'a> {
         let receiver = operands
             .arguments
             .first()
-            .filter(|_| passes_receiver(&declared.declaration))
+            .filter(|_| declared.passes_receiver())
             .map(|first| first.get_type(ctx));
         // The value an initializer's `out self` initializes: the result
         // slot's referent when the call passes one, else the call's own.
@@ -866,12 +842,7 @@ impl<'a> Walk<'a> {
             let Some(callee) = directly_called_method(ctx, call, symbols)? else {
                 continue;
             };
-            call_resolved_method(
-                ctx,
-                &mut rewriter,
-                (call, callee.signature),
-                &callee.declaration,
-            )?;
+            call_resolved_method(ctx, &mut rewriter, call, callee)?;
         }
         *next = rewriter.next_register();
         Ok(())
@@ -931,7 +902,7 @@ enum CallBinding {
 /// Whether the pass reads the body of a callee so declared: an
 /// always-inline callee.
 pub(crate) const fn follows(callee: &Callee) -> bool {
-    callee.declaration.inline.is_always_inline()
+    callee.inline.is_always_inline()
 }
 
 /// [`follows`], as a call graph asks it.

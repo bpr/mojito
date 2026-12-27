@@ -333,8 +333,7 @@ impl<'a> Splice<'a> {
             .cloned();
         let error_slot = body.as_ref().and_then(|body| body.error_slot.register());
         let elaborated = matches!(splicing, Splicing::Elaborated);
-        if elaborated
-            && (!declared.declaration.param_decls.is_empty() || !operands.registers.is_empty())
+        if elaborated && (declared.declares_parameters(ctx) || !operands.registers.is_empty())
             || body.is_some_and(|body| !body.removed_args.is_empty())
         {
             return Ok(None);
@@ -446,7 +445,7 @@ impl<'a> Splice<'a> {
             callee,
             template: instance.map_or(callee, |instance| instance.template),
             symbol,
-            inline: declared.declaration.inline,
+            inline: declared.inline,
             block,
             returned,
             returns_reference: results.returns_reference,

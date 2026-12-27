@@ -2,9 +2,10 @@ mod module_ops;
 
 use mojito::Ty;
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
-use mojito::dialect::export::{export_type_declarations, ordered_ops};
+use mojito::dialect::export::ordered_ops;
 use mojito::dialect::header::body_size;
 use mojito::dialect::kgen::memory::GepIndex;
+use mojito::dialect::kgen::module::struct_decls;
 use mojito::dialect::kgen::variant::VariantCreateOp;
 use mojito::dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use mojito::dialect::pliron::context::{Context, Ptr};
@@ -4768,13 +4769,14 @@ fn keyword_collector_construction_is_named_by_the_call() {
             .all(|name| name != "named"),
         "the `**kwargs` callee stays a call"
     );
-    let declarations = export_type_declarations(&ctx, &ExportContext::default(), module)
-        .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
-    for declaration in &declarations.structs {
+    let structs = struct_decls(&ctx, module).unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
+    for (name, declaration) in structs {
         assert!(
-            declaration.members_of("__init__").next().is_none(),
-            "`{}` records a constructor in its member table",
-            declaration.name
+            declaration
+                .members(&ctx)
+                .iter()
+                .all(|(member, _)| member.split('$').next() != Some("__init__")),
+            "`{name}` records a constructor in its member table"
         );
     }
 }

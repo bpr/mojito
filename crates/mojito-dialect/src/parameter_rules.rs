@@ -6,8 +6,7 @@
 //! ([`method_struct`]), and whether a pointer cast is a view
 //! ([`is_view_cast`]); and, for the runtime arguments upstream's
 //! `RemoveUnusedParams` removes first, which a function may lose
-//! ([`argument_candidates`]), its declaration without them
-//! ([`declaration_without_arguments`]), and the operands a call of it drops
+//! ([`argument_candidates`]) and the operands a call of it drops
 //! ([`removed_call_operands`]).
 
 use std::collections::BTreeSet;
@@ -19,15 +18,15 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::call::{CallLayout, LayoutSlot};
-use mojito_checked::declaration::{FunctionDeclaration, SlotParameter};
+use mojito_ast::call::LayoutSlot;
+use mojito_checked::declaration::SlotParameter;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
     is_initializer_member, lifted_owner, owns_binder, split_method_symbol,
 };
 use mojito_types::param_expr::ParamId;
 
-use crate::call_bindings::{passes_receiver, signature_passes_receiver};
+use crate::call_bindings::signature_passes_receiver;
 use crate::call_contract::CalleeSignature;
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use crate::kgen::func::PayloadConvention;
@@ -37,7 +36,7 @@ use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::{DeclExtra, PassingKind, VariadicKind};
-use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, PointerType};
+use crate::kgen::types::{GeneratorType, ParamType, ParamTypeBody, PointerType};
 use crate::kgen::utils::{function, mentions};
 use crate::lit::origin::{OriginKey, OriginPayload};
 use crate::lit::types::RefType;
@@ -175,11 +174,10 @@ impl<'i> RecursiveCall<'i> {
 ///
 /// As [`method_struct`].
 pub fn has_parameters(ctx: &Context, callee: &Callee, module: &KgenModule) -> Result<bool> {
-    let declaration = &callee.declaration;
-    let name = &declaration.lowered_name;
-    if declaration.has_receiver
-        || !declaration.param_names.is_empty()
-        || declaration.enclosing.is_some()
+    let name = &callee.symbol;
+    if callee.operands.receiver.is_some()
+        || !callee.operands.parameters.is_empty()
+        || callee.enclosing.is_some()
     {
         return Ok(true);
     }
@@ -205,7 +203,7 @@ pub fn has_parameters(ctx: &Context, callee: &Callee, module: &KgenModule) -> Re
 ///
 /// # Errors
 ///
-/// As [`KgenModule::declaration`] and [`KgenModule::lookup_trait`].
+/// As [`KgenModule::callee`] and [`KgenModule::lookup_trait`].
 pub fn method_struct(
     ctx: &Context,
     name: &str,
@@ -276,11 +274,11 @@ pub fn is_lifecycle_constructor_call(
         })
 }
 
-/// The parameter slots of `name`, so declared, that the pass may remove if
-/// nothing uses them, ascending.
+/// The parameter slots of `callee` that the pass may remove if nothing uses
+/// them, ascending.
 ///
-/// `signature` is the function's `!kgen.generator`, and `entries` type the
-/// values its body's slots bind, its receiver's and collectors' among them.
+/// `entries` type the values its body's slots bind, its receiver's and
+/// collectors' among them.
 ///
 /// Every function but a constructor, a lifecycle member, and a member a
 /// backend reaches from a value's type ([`table_member`]),
@@ -297,22 +295,11 @@ pub fn is_lifecycle_constructor_call(
 /// too, and the call of a generator without it passes none. A collector is
 /// one too, whose elements the rewritten call passes none of, but an owned
 /// collector's drop runs code, so it is a use.
-pub fn argument_candidates(
-    ctx: &Context,
-    name: &str,
-    (signature, declaration): (TypeHandle, &FunctionDeclaration),
-    entries: &[TypeHandle],
-) -> Vec<VarId> {
-    let Some(func) = function(ctx, signature) else {
+pub fn argument_candidates(ctx: &Context, callee: &Callee, entries: &[TypeHandle]) -> Vec<VarId> {
+    let operands = &callee.operands;
+    if operands.slot_count() != entries.len() || !reducible(callee) || ties_a_place(ctx, callee) {
         return Vec::new();
-    };
-    let operands = CalleeSignature::of_declaration(ctx, signature, declaration.has_receiver)
-        .filter(|operands| operands.slot_count() == entries.len());
-    let Some(operands) =
-        operands.filter(|_| reducible(name, declaration) && !ties_a_place(ctx, &func, declaration))
-    else {
-        return Vec::new();
-    };
+    }
     entries
         .iter()
         .enumerate()
@@ -329,83 +316,8 @@ pub fn argument_candidates(
         .collect()
 }
 
-/// `declaration` with the parameter slots `removed` gone.
-pub fn declaration_without_arguments(
-    declaration: &FunctionDeclaration,
-    removed: &[VarId],
-) -> FunctionDeclaration {
-    let mut declaration = declaration.clone();
-    let parameters: Vec<SlotParameter> = removed
-        .iter()
-        .map(|&slot| declaration.slot_parameter(slot as usize))
-        .collect();
-    let positions: BTreeSet<usize> = parameters
-        .iter()
-        .filter_map(|parameter| match parameter {
-            SlotParameter::Position(position) => Some(*position),
-            _ => None,
-        })
-        .collect();
-    let below = |limit: usize| positions.range(..limit).count();
-    declaration.variadic_index = declaration.variadic_index.map(|index| index - below(index));
-    for parameter in &parameters {
-        match parameter {
-            SlotParameter::Receiver => {
-                declaration.has_receiver = false;
-                declaration.receiver_convention = None;
-                declaration.receiver_ty = None;
-                declaration.receiver_ref = None;
-            }
-            SlotParameter::Variadic => {
-                declaration.variadic = None;
-                declaration.variadic_convention = None;
-                declaration.variadic_index = None;
-            }
-            SlotParameter::KwVariadic => {
-                declaration.kw_variadic = None;
-                declaration.kw_variadic_convention = None;
-            }
-            SlotParameter::Position(_) | SlotParameter::Result => {}
-        }
-    }
-    for &position in positions.iter().rev() {
-        let remove = |length: usize| position < length;
-        if remove(declaration.param_names.len()) {
-            declaration.param_names.remove(position);
-        }
-        if remove(declaration.param_types.len()) {
-            declaration.param_types.remove(position);
-        }
-        if remove(declaration.defaults.len()) {
-            declaration.defaults.remove(position);
-        }
-        if remove(declaration.required.len()) {
-            declaration.required.remove(position);
-        }
-        if remove(declaration.param_conventions.len()) {
-            declaration.param_conventions.remove(position);
-        }
-        if remove(declaration.ref_params.len()) {
-            declaration.ref_params.remove(position);
-        }
-    }
-    // A marker no kept parameter stands behind goes, but a positional
-    // collector's, which marks where the keyword-only parameters start.
-    let shifted = |limit: usize| limit - below(limit);
-    let count = declaration.param_types.len();
-    declaration.positional_only = declaration
-        .positional_only
-        .map(shifted)
-        .filter(|&at| at > 0);
-    declaration.keyword_only = declaration
-        .keyword_only
-        .map(shifted)
-        .filter(|&at| declaration.variadic.is_some() || at < count);
-    declaration
-}
-
-/// The operand indexes that bind the `removed` slots of `declaration`'s
-/// function in a call passing `positional` operands.
+/// The operand indexes that bind the `removed` slots of a function of
+/// `signature` in a call passing `positional` operands, its receiver aside.
 ///
 /// They are the operands upstream's rewritten call of the generator
 /// without those slots passes none of. A call passes its operands in the
@@ -413,92 +325,48 @@ pub fn declaration_without_arguments(
 /// position; a removed slot the call omits, whose default is never
 /// evaluated, binds none.
 pub fn removed_argument_operands(
-    declaration: &FunctionDeclaration,
-    removed: &[VarId],
-    positional: usize,
-) -> BTreeSet<usize> {
-    let bound = |slot| Some(declaration.slot_parameter(slot));
-    removed_operands(&declaration.call_layout(), bound, removed, positional)
-}
-
-/// [`removed_argument_operands`] of the function whose signature is
-/// `signature`.
-pub fn signature_removed_argument_operands(
     signature: &CalleeSignature,
-    removed: &[VarId],
-    positional: usize,
-) -> BTreeSet<usize> {
-    let bound = |slot| signature.slot(slot).map(|(parameter, _)| parameter);
-    removed_operands(&signature.layout, bound, removed, positional)
-}
-
-/// The operand indexes of a `kgen.call` of `declaration`'s function, passing
-/// `operands` operands, that bind its `removed` slots.
-///
-/// A call that passes its callee's receiver as operand 0
-/// ([`passes_receiver`]) binds slot *i* at operand *i*: the
-/// receiver's slot at 0 and each other slot one past its
-/// [`removed_argument_operands`] position.
-pub fn removed_call_operands(
-    declaration: &FunctionDeclaration,
-    removed: &[VarId],
-    operands: usize,
-) -> BTreeSet<usize> {
-    let bound = |positional| removed_argument_operands(declaration, removed, positional);
-    past_receiver(passes_receiver(declaration), bound, removed, operands)
-}
-
-/// [`removed_call_operands`] of a call of the function `symbol`, whose
-/// signature is `signature`.
-pub fn signature_removed_call_operands(
-    (symbol, signature): (&str, &CalleeSignature),
-    removed: &[VarId],
-    operands: usize,
-) -> BTreeSet<usize> {
-    let bound = |positional| signature_removed_argument_operands(signature, removed, positional);
-    let receives = signature_passes_receiver(symbol, signature);
-    past_receiver(receives, bound, removed, operands)
-}
-
-/// The operand each of the `removed` slots, whose parameters `bound` gives,
-/// binds in a call of `layout` passing `positional` operands.
-fn removed_operands(
-    layout: &CallLayout,
-    bound: impl Fn(usize) -> Option<SlotParameter>,
     removed: &[VarId],
     positional: usize,
 ) -> BTreeSet<usize> {
     removed
         .iter()
         .filter_map(|&slot| {
-            let slot = match bound(slot as usize)? {
+            let slot = match signature.slot(slot as usize)?.0 {
                 SlotParameter::Position(position) => LayoutSlot::Regular(position),
                 SlotParameter::Variadic => LayoutSlot::Variadic,
                 SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
                 SlotParameter::Receiver | SlotParameter::Result => return None,
             };
-            layout.position(slot).filter(|&at| at < positional)
+            signature
+                .layout
+                .position(slot)
+                .filter(|&at| at < positional)
         })
         .collect()
 }
 
-/// The operands of a call passing `operands`, its receiver first when it
-/// `receives` one, that bind the `removed` slots: `bound` gives those past the
-/// receiver.
-fn past_receiver(
-    receives: bool,
-    bound: impl Fn(usize) -> BTreeSet<usize>,
+/// The operand indexes of a `kgen.call` of the function `symbol`, whose
+/// signature is `signature`, passing `operands` operands, that bind its
+/// `removed` slots.
+///
+/// A call that passes its callee's receiver as operand 0
+/// ([`signature_passes_receiver`]) binds slot *i* at operand *i*: the
+/// receiver's slot at 0 and each other slot one past its
+/// [`removed_argument_operands`] position.
+pub fn removed_call_operands(
+    (symbol, signature): (&str, &CalleeSignature),
     removed: &[VarId],
     operands: usize,
 ) -> BTreeSet<usize> {
-    if !receives {
-        return bound(operands);
+    if !signature_passes_receiver(symbol, signature) {
+        return removed_argument_operands(signature, removed, operands);
     }
     let receiver = (operands > 0 && removed.contains(&0)).then_some(0);
     receiver
         .into_iter()
         .chain(
-            bound(operands.saturating_sub(1))
+            removed_argument_operands(signature, removed, operands.saturating_sub(1))
                 .into_iter()
                 .map(|position| position + 1),
         )
@@ -564,15 +432,16 @@ fn names_parameter(ctx: &Context, argument: &PayloadTyArg, param: &DeclaredParam
     }
 }
 
-/// Whether `name`, so declared, is a function whose arguments the pass may
-/// remove ([`argument_candidates`]).
-fn reducible(name: &str, declaration: &FunctionDeclaration) -> bool {
+/// Whether `callee` is a function whose arguments the pass may remove
+/// ([`argument_candidates`]).
+fn reducible(callee: &Callee) -> bool {
+    let name = callee.symbol.as_str();
     name != "__toplevel__"
-        && (declaration.enclosing.is_some()
+        && (callee.enclosing.is_some()
             || split_method_symbol(name).is_none_or(|(_, method)| {
                 !is_initializer_member(member_base(method)) && table_member(method).is_none()
             }))
-        && !declaration.returns_reference
+        && !callee.results.returns_reference
 }
 
 /// The method spelling `method` before any overload qualifier.
@@ -580,13 +449,16 @@ fn member_base(method: &str) -> &str {
     method.split('$').next().unwrap_or(method)
 }
 
-/// Whether the function type `func` of a function so declared names a place,
-/// which may be a parameter's, in a regular parameter's type or its result's.
-fn ties_a_place(ctx: &Context, func: &FuncType, declaration: &FunctionDeclaration) -> bool {
+/// Whether the function type of `callee` names a place, which may be a
+/// parameter's, in a regular parameter's type or its result's.
+fn ties_a_place(ctx: &Context, callee: &Callee) -> bool {
+    let Some(func) = function(ctx, callee.signature) else {
+        return false;
+    };
     let Some(values) = dyn_cast::<FunctionType>(ctx, func.values) else {
         return false;
     };
-    let receiver = usize::from(declaration.has_receiver);
+    let receiver = usize::from(callee.operands.receiver.is_some());
     values
         .arg_types()
         .into_iter()

@@ -34,7 +34,7 @@ use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mangling::{instance_symbol, member_table_name};
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::parameter_rules::{
-    CallOperands, signature_removed_argument_operands, signature_removed_call_operands,
+    CallOperands, removed_argument_operands, removed_call_operands,
 };
 use mojito_dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
 use mojito_dialect::pliron::builtin::types::FunctionType;
@@ -58,7 +58,6 @@ impl<'a> Specializer<'a> {
         package: Option<&'a PackageBodies>,
         target: Option<&'a NativeTarget>,
     ) -> Self {
-        let source = generators.declarations();
         Self {
             target,
             functions: headers::Headers::new(generators.headers(ctx), package),
@@ -77,12 +76,7 @@ impl<'a> Specializer<'a> {
             recorded_fragment: None,
             instance_types: HashMap::new(),
             applications: Rc::new(Applications {
-                declared: source
-                    .functions
-                    .iter()
-                    .map(|declaration| declaration.lowered_name.clone())
-                    .collect(),
-                imported: source.imported.clone(),
+                module: Rc::clone(generators.symbols()),
                 ..Applications::default()
             }),
             fuel: mojito_vm::crossing::CTFE_FUEL,
@@ -231,11 +225,8 @@ impl<'a> Specializer<'a> {
         let Some((callee, header)) = callee.zip(self.functions.get(target)) else {
             return Ok(Vec::new());
         };
-        let positional = signature_removed_argument_operands(
-            &callee.operands,
-            &header.removed_args,
-            operands.args.len(),
-        );
+        let positional =
+            removed_argument_operands(&callee.operands, &header.removed_args, operands.args.len());
         Ok(operands.remove(&positional))
     }
 
@@ -253,7 +244,7 @@ impl<'a> Specializer<'a> {
         let Some((callee, header)) = callee.zip(self.functions.get(target)) else {
             return Ok(Vec::new());
         };
-        let positional = signature_removed_call_operands(
+        let positional = removed_call_operands(
             (target, &callee.operands),
             &header.removed_args,
             operands.args.len(),

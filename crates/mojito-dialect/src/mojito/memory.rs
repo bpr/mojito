@@ -22,9 +22,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 use pliron::verify_err;
 
-use crate::call_bindings::{
-    call_operand_parameters, passes_receiver, signature_operand_parameters,
-};
+use crate::call_bindings::signature_operand_parameters;
 use crate::call_contract::CalleeSignature;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
@@ -221,12 +219,14 @@ fn parameter_ty(
 ) -> Option<TypeHandle> {
     if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
         let callee = adaptor.declared_callee(ctx, &call.callee(ctx)?.symbol)?;
-        let declaration = &callee.declaration;
-        let arguments = call.arguments(ctx).len();
-        let spread = spread_position(&call.gap(ctx)?.spread);
-        let parameters = call_operand_parameters(declaration, arguments, spread)?;
-        let bound = position.checked_sub(usize::from(passes_receiver(declaration)))?;
-        let parameter = (*parameters.get(bound)?)?;
+        let receiver = usize::from(callee.passes_receiver());
+        let arguments = call.arguments(ctx).len().checked_sub(receiver)?;
+        let spread = match spread_position(&call.gap(ctx)?.spread) {
+            Some(position) => Some(position.checked_sub(receiver)?),
+            None => None,
+        };
+        let parameters = signature_operand_parameters(&callee.operands, arguments, spread)?;
+        let parameter = (*parameters.get(position.checked_sub(receiver)?)?)?;
         return Some(callee.operands.parameters.get(parameter)?.ty);
     }
     let call = Operation::get_op::<CallIndirectOp>(op, ctx)?;

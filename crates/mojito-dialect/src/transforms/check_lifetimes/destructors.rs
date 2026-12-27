@@ -148,7 +148,7 @@ fn deaths(
 ) -> Result<(splice::Edits, Vec<Hole>)> {
     let slots = body.slots;
     let signature = body.reader.types.module().signature(ctx, &slots.symbol)?;
-    let receiver = slots.receiver(signature);
+    let receiver = slots.receiver(&signature);
     let set = values.set();
     let split_parameters = |flag: &dyn Fn(usize) -> bool| -> Vec<VarId> {
         (0..slots.params)
@@ -192,7 +192,7 @@ fn deaths(
         blocks: HashMap::new(),
     };
     walk_backward(ctx, &liveness, slots.entry, &mut plan);
-    let splice = splice::Splice::new(&liveness, &plan, (signature, receiver))?;
+    let splice = splice::Splice::new(&liveness, &plan, (&signature, receiver))?;
     let edits = splice.edits();
     Ok((edits, splice.into_holes()))
 }

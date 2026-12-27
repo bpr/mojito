@@ -33,6 +33,7 @@ pub(in crate::native) use method_call::{
 };
 use mojito_dialect::display::source;
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::generator::names_no_parameter;
 use mojito_dialect::kgen::param::value::{
     PayloadTarget, PayloadValue, elaborated_argument, elaborated_constant,
@@ -516,10 +517,9 @@ fn unread(ctx: &Context, error: &mojito_dialect::pliron::result::Error) -> MonoE
 /// it substitutes again ([`Specializer::answer_pending`]).
 #[derive(Default)]
 struct Applications {
-    /// The program's own lowered functions.
-    declared: HashSet<String>,
-    /// The package whose functions are lowered too.
-    imported: Option<mojito_checked::declarations::ImportedDeclarations>,
+    /// The program's module, whose functions and whose package's are
+    /// lowered.
+    module: Rc<KgenModule>,
     answered: RefCell<HashMap<(String, Vec<ParamKey>), PayloadValue>>,
     pending: RefCell<Vec<(String, Vec<ParamKey>)>>,
 }
@@ -556,11 +556,8 @@ impl Applications {
 
     /// Whether `function` is one the elaboration lowers and runs.
     fn lowers(&self, function: &str) -> bool {
-        self.declared.contains(function)
-            || self
-                .imported
-                .as_ref()
-                .is_some_and(|imported| imported.package().contains_function(function))
+        // One whose lookup fails is demanded, which reports why.
+        !matches!(self.module.lookup_function(function), Ok(None))
     }
 }
 

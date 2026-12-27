@@ -27,6 +27,7 @@ use super::super::region_walk::region_op;
 use super::super::register_loans::accesses::OpAccesses;
 use super::super::values::Death;
 use super::{DropLiveness, DropPlan, Exit, Hole, Need, ends_in_never_call, loan_extras};
+use crate::call_contract::CalleeSignature;
 use crate::hlcf::ops::{ComptimeIfOp, IfOp};
 use crate::import::place_reference;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
@@ -40,7 +41,6 @@ use crate::place::{OwnedStep, Place, Proj};
 use crate::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
 use crate::rewriter::{nested_ops, region_block, region_blocks};
 use crate::value_set::{DenseSet, ValueRef, droppable_root, overlap};
-use mojito_checked::declarations::Signature;
 
 /// The edits drop elaboration makes to one body: where its deaths go, and
 /// which of its slots are `deinit` parameters, whose whole death ends them
@@ -320,7 +320,7 @@ pub(super) struct Splice<'a> {
     ctx: &'a Context,
     liveness: &'a DropLiveness<'a>,
     plan: &'a DropPlan<'a>,
-    signature: Signature<'a>,
+    signature: &'a CalleeSignature,
     /// An initializer's `out self`, which a path leaving without returning
     /// destroys.
     receiver: Option<VarId>,
@@ -343,7 +343,7 @@ impl<'a> Splice<'a> {
     pub(super) fn new(
         liveness: &'a DropLiveness<'a>,
         plan: &'a DropPlan<'a>,
-        (signature, receiver): (Signature<'a>, Option<VarId>),
+        (signature, receiver): (&'a CalleeSignature, Option<VarId>),
     ) -> Result<Self> {
         let ctx = liveness.ctx;
         let body = liveness.body;

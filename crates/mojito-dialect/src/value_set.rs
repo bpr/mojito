@@ -36,9 +36,9 @@ use std::ops::Range;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_checked::declarations::Signature;
 use mojito_common::slot::VarId;
 
+use crate::call_contract::CalleeSignature;
 use crate::destructor_rules::droppable_store;
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::types::StructType;
@@ -450,16 +450,21 @@ pub struct RootRules<'a> {
     pack: Option<VarId>,
     params: usize,
     names: &'a [String],
-    signature: Signature<'a>,
+    signature: &'a CalleeSignature,
 }
 
 impl<'a> RootRules<'a> {
     /// The rules of the body `symbol`, whose first `params` slots of those
     /// named `names` are its parameters, and whose signature is `signature`.
-    pub fn new(symbol: &str, params: usize, names: &'a [String], signature: Signature<'a>) -> Self {
+    pub fn new(
+        symbol: &str,
+        params: usize,
+        names: &'a [String],
+        signature: &'a CalleeSignature,
+    ) -> Self {
         Self {
             receiver: out_self_slot_of(symbol, params, names, signature),
-            pack: signature.declaration().and_then(owned_pack_slot),
+            pack: owned_pack_slot(signature),
             params,
             names,
             signature,
@@ -658,7 +663,12 @@ impl Extend<u32> for DenseSet {
 /// the callee's entry); a borrowed parameter or a non-parameter `self`
 /// never is (the caller owns a borrow; `self` is written back / would
 /// recurse).
-pub fn droppable_root(params: usize, names: &[String], signature: Signature, v: VarId) -> bool {
+pub fn droppable_root(
+    params: usize,
+    names: &[String],
+    signature: &CalleeSignature,
+    v: VarId,
+) -> bool {
     let vi = v as usize;
     if vi < params {
         // A consuming `var` parameter is destroyed here; a `deinit` parameter
@@ -908,7 +918,13 @@ fn level_fields(
 
 #[cfg(test)]
 mod tests {
+    use mojito_ast::ast::ArgConvention;
+    use mojito_ast::call::CallLayout;
+    use mojito_types::types::Ty;
+
     use super::*;
+    use crate::call_contract::Input;
+    use crate::kgen::param::domain::closed_type;
     use crate::lit::types as lit;
 
     fn tuple(ctx: &Context, items: Vec<TypeHandle>) -> TypeHandle {
@@ -1097,29 +1113,34 @@ mod tests {
     #[test]
     fn self_is_never_droppable_even_when_its_stable_slot_is_not_leading() {
         let names: Vec<String> = vec!["argument".into(), "self".into(), "local".into()];
-        assert!(!droppable_root(1, &names, Signature::undeclared(), 1));
-        assert!(droppable_root(1, &names, Signature::undeclared(), 2));
+        let undeclared = CalleeSignature::default();
+        assert!(!droppable_root(1, &names, &undeclared, 1));
+        assert!(droppable_root(1, &names, &undeclared, 2));
     }
 
     #[test]
     fn consuming_receivers_are_droppable_roots_of_the_callee() {
-        use mojito_ast::ast::ArgConvention;
-        use mojito_checked::declaration::FunctionDeclaration;
-        use mojito_types::types::Ty;
-        let names: Vec<String> = vec!["self".into(), "other".into(), "local".into()];
-        let mut declaration =
-            FunctionDeclaration::positional("f", [("other".to_string(), Ty::int())], Ty::none());
-        declaration.has_receiver = true;
-        declaration.receiver_convention = Some(ArgConvention::Deinit);
-        let droppable = |declaration: &FunctionDeclaration, slot| {
-            droppable_root(2, &names, Signature::of(Some(declaration)), slot)
+        let ctx = &Context::new();
+        let input = |convention| Input {
+            ty: closed_type(ctx, &Ty::int()),
+            convention,
+            reference: false,
+            writes: false,
         };
-        assert!(droppable(&declaration, 0));
-        assert!(!droppable(&declaration, 1));
-
-        declaration.receiver_convention = None;
-        assert!(!droppable(&declaration, 0));
-        declaration.receiver_convention = Some(ArgConvention::Var);
-        assert!(droppable(&declaration, 0));
+        let names: Vec<String> = vec!["self".into(), "other".into(), "local".into()];
+        let droppable = |receiver, slot| {
+            let signature = CalleeSignature {
+                receiver: Some(input(receiver)),
+                parameters: vec![input(None)],
+                required: vec![true],
+                layout: CallLayout::new(1, None, false),
+                ..CalleeSignature::default()
+            };
+            droppable_root(2, &names, &signature, slot)
+        };
+        assert!(droppable(Some(ArgConvention::Deinit), 0));
+        assert!(!droppable(Some(ArgConvention::Deinit), 1));
+        assert!(!droppable(None, 0));
+        assert!(droppable(Some(ArgConvention::Var), 0));
     }
 }

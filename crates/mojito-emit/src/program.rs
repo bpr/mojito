@@ -98,7 +98,7 @@ pub fn emit_program(
         return Err(errors);
     }
     module
-        .declare_bodiless(ctx)
+        .declare_bodiless(ctx, declarations)
         .map_err(|error| refused(ctx, error))?;
     Ok(EmittedProgram {
         module: module.module(),

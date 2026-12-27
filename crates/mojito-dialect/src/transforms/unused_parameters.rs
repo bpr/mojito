@@ -42,7 +42,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
-use crate::call_bindings::passes_receiver;
 use crate::export::{ScalarForm, defined_values, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::StructCreateOp;
@@ -118,7 +117,7 @@ impl<'b> ReducedBody<'b> {
     ) -> Result<Self> {
         let ctx = body.ctx;
         let own = |callee: &str| {
-            if callee == body.symbol {
+            if callee == body.callee.symbol {
                 Some(removed_args)
             } else {
                 arguments(callee)
@@ -189,8 +188,8 @@ impl<'b> ReducedBody<'b> {
     pub fn named_bodies(&self, function: Option<&Callee>) -> Result<NamedBodies> {
         let ctx = self.body.ctx;
         let nested = |name: &str| -> Result<bool> {
-            let declaration = self.body.types.module().declaration(ctx, name)?;
-            Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
+            let declared = self.body.types.module().callee(ctx, name)?;
+            Ok(declared.is_some_and(|declared| declared.enclosing.is_some()))
         };
         let ops = &self.viewed.ops;
         let module = self.body.types.module();
@@ -247,7 +246,7 @@ impl<'b> ReducedBody<'b> {
         parameters: &Removals<'_>,
         nested: &Removals<'_>,
     ) -> Result<ForwardedParameters> {
-        let symbol = self.body.symbol;
+        let symbol = &self.body.callee.symbol;
         let mut recursive = self.self_forwarded_parameters()?;
         loop {
             let callee_removals = |callee: &str| {
@@ -278,7 +277,7 @@ impl<'b> ReducedBody<'b> {
     /// passes as themselves ([`RecursiveCall`]); none when it never calls
     /// itself.
     fn self_forwarded_parameters(&self) -> Result<Vec<ParamId>> {
-        let symbol = self.body.symbol;
+        let symbol = &self.body.callee.symbol;
         let mut forwarded: Option<Vec<ParamId>> = None;
         for op in &self.viewed.ops {
             let Some(call) = self
@@ -364,7 +363,7 @@ impl<'b> ReducedBody<'b> {
         (nested, callees): (&Removals<'a>, &Removals<'a>),
     ) -> Result<UnreadParameters> {
         let ctx = self.body.ctx;
-        let symbol = self.body.symbol;
+        let symbol = &self.body.callee.symbol;
         let module = self.body.types.module();
         let Some(function) = module.callee(ctx, symbol)? else {
             return Ok(UnreadParameters::default());
@@ -533,8 +532,8 @@ impl DirectCall {
                 call.dropped = Some(ty);
             } else if call.receiver.is_none()
                 && let Some(callee) = call.callee.as_deref()
-                && let Some(declaration) = body.types.module().declaration(ctx, callee)?
-                && passes_receiver(declaration)
+                && let Some(declared) = body.types.module().callee(ctx, callee)?
+                && declared.passes_receiver()
             {
                 call.receiver = Some(referent(ctx, ty).unwrap_or(ty));
             }
@@ -569,8 +568,7 @@ impl DirectCall {
         let Some(decls) = decls.and_then(|decls| dyn_cast::<GeneratorType>(ctx, decls)) else {
             return Ok(None);
         };
-        let passes =
-            self.method || callee.is_some_and(|callee| passes_receiver(&callee.declaration));
+        let passes = self.method || callee.is_some_and(Callee::passes_receiver);
         let leading = self.leading.filter(|_| passes);
         let receiver = self
             .receiver
@@ -773,10 +771,10 @@ impl Census<'_, '_, '_> {
         {
             return Ok(true);
         }
-        let Some(declaration) = self.body.types.module().declaration(ctx, callee)? else {
+        let Some(declared) = self.body.types.module().callee(ctx, callee)? else {
             return Ok(false);
         };
-        let passes = passes_receiver(declaration);
+        let passes = declared.passes_receiver();
         if passes && self.reads.member_call(callee, receiver, parts)? {
             return Ok(true);
         }

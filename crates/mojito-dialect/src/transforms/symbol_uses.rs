@@ -3,8 +3,7 @@
 //! by visiting every attribute and type an op holds.
 //!
 //! Pliron has no walker over a type's parts, so each type, constant, and
-//! declaration is read as the value it stands for and searched by
-//! [`SymbolTable`], each once: a pass here asks which symbols something
+//! signature is searched by [`SymbolTable`], each once: a pass here asks which symbols something
 //! uses, not how often (`docs/notes/dialect-lowering.md`, "Passes before
 //! the lowering").
 //!
@@ -25,13 +24,13 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 use pliron::{input_err, input_error_noloc};
 
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
+use mojito_checked::declaration::{StructDeclaration, TraitDeclaration};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
-use crate::export::export_function_declaration;
 use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, FuncSymbolAttr, callee_symbol};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp};
+use crate::kgen::module::Callee;
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamAttr, ParamKey, ParamPayload, PayloadNode};
@@ -171,9 +170,8 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
     pub fn function(&mut self, func: FuncOp) -> Result<()> {
         let ctx = self.ctx;
         let op = func.get_operation();
-        let signature = Signature::of(ctx, op)?;
-        if let Some(declaration) = export_function_declaration(ctx, &self.params, op, &signature)? {
-            self.named.extend(self.table.uses(&declaration));
+        if let Some(callee) = Callee::of(ctx, op)? {
+            self.callee(&callee)?;
         }
         self.regions(op)
     }
@@ -182,14 +180,10 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
     /// elaboration, so declared: every symbol its declaration, its ops'
     /// attributes, and its values' types name, each in
     /// [`Self::named`], since a generic body's calls are resolved later.
-    pub fn generator(
-        &mut self,
-        op: Ptr<Operation>,
-        declaration: Option<&FunctionDeclaration>,
-    ) -> Result<()> {
+    pub fn generator(&mut self, op: Ptr<Operation>, declared: Option<&Callee>) -> Result<()> {
         let ctx = self.ctx;
-        if let Some(declaration) = declaration {
-            self.named.extend(self.table.uses(declaration));
+        if let Some(callee) = declared {
+            self.callee(callee)?;
         }
         for block in region_blocks(ctx, op) {
             for argument in arguments(ctx, block) {
@@ -220,6 +214,14 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
     /// Read the trait `declaration`.
     pub fn trait_declaration(&mut self, declaration: &TraitDeclaration) {
         self.named.extend(self.table.uses(declaration));
+    }
+
+    /// Read the declaration of `callee`.
+    fn callee(&mut self, callee: &Callee) -> Result<()> {
+        let uses = self.table.callee_uses(self.ctx, callee);
+        self.named
+            .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
+        Ok(())
     }
 
     /// Read the ops `op`'s regions nest, and the types of their values.

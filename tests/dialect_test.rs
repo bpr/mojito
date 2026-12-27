@@ -7,10 +7,8 @@
 
 use std::path::Path;
 
-use mojito::dialect::export::export_declarations;
 use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::kgen::module::entry_roots;
-use mojito::dialect::types::ExportContext;
 use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate_module};
 use mojito::native::mono::MonoError;
 use mojito::native::target::NativeTarget;
@@ -212,21 +210,19 @@ fn generators_placed_before_elaboration_lower_as_placed_after_it() {
     }
 }
 
-/// `path`'s module as the elaborator reads it, with the package it links.
+/// `path`'s module as the elaborator reads it.
 fn elaborable_module(
     path: &str,
 ) -> (
     mojito::dialect::pliron::context::Context,
     mojito::dialect::pliron::builtin::ops::ModuleOp,
-    Option<mojito::declarations::ImportedDeclarations>,
 ) {
     let compiled = Compiler::default()
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-    let (ctx, module) = compiled
+    compiled
         .module_at(ModuleStage::Elaborable)
-        .unwrap_or_else(|error| panic!("{path} reaches the elaborator: {error}"));
-    (ctx, module, compiled.declarations().imported.clone())
+        .unwrap_or_else(|error| panic!("{path} reaches the elaborator: {error}"))
 }
 
 /// Every op beneath `op`, itself included, in order.
@@ -247,18 +243,15 @@ fn every_op(
     ops
 }
 
-/// The symbol-use verifier's verdict on `module`, its package `package`.
+/// The symbol-use verifier's verdict on `module`.
 fn symbol_uses(
     ctx: &mojito::dialect::pliron::context::Context,
     module: mojito::dialect::pliron::builtin::ops::ModuleOp,
-    package: Option<&mojito::declarations::ImportedDeclarations>,
 ) -> Result<(), String> {
     use mojito::dialect::pliron::printable::Printable;
 
-    mojito::dialect::kgen::call::verify_symbol_uses(ctx, module, &|name| {
-        package.filter(|_| name == STD_PACKAGE).cloned()
-    })
-    .map_err(|error| error.disp(ctx).to_string())
+    mojito::dialect::kgen::call::verify_symbol_uses(ctx, module)
+        .map_err(|error| error.disp(ctx).to_string())
 }
 
 /// A callee the program's linked package defines is typed by the
@@ -273,10 +266,10 @@ fn a_linked_callee_unlike_its_package_declaration_is_refused() {
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::operation::{Operation, verify_operation};
 
-    let (ctx, module, package) = elaborable_module("assets/ok/hello_world.mojo");
-    assert!(package.is_some());
+    let (ctx, module) = elaborable_module("assets/ok/hello_world.mojo");
+    assert!(mojito::dialect::kgen::module::links_package(&ctx, module));
     verify_operation(module.get_operation(), &ctx).unwrap();
-    symbol_uses(&ctx, module, package.as_ref()).unwrap();
+    symbol_uses(&ctx, module).unwrap();
     let defined: Vec<String> = module
         .get_body(&ctx, 0)
         .deref(&ctx)
@@ -316,7 +309,7 @@ fn a_linked_callee_unlike_its_package_declaration_is_refused() {
             ..linked.clone()
         },
     );
-    let error = symbol_uses(&ctx, module, package.as_ref()).unwrap_err();
+    let error = symbol_uses(&ctx, module).unwrap_err();
     assert!(
         error.contains("but its generator's `funcTypeGenerator` is"),
         "{error}"
@@ -339,10 +332,9 @@ fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
         (2, "passes 2 operands for the 1 fields of `Error`"),
         (1, "`kgen.struct_create`'s operand 0 is a"),
     ] {
-        let (mut ctx, module, package) =
-            elaborable_module("assets/ok/explicit_destroy_raise_edges.mojo");
+        let (mut ctx, module) = elaborable_module("assets/ok/explicit_destroy_raise_edges.mojo");
         verify_operation(module.get_operation(), &ctx).unwrap();
-        symbol_uses(&ctx, module, package.as_ref()).unwrap();
+        symbol_uses(&ctx, module).unwrap();
         let create = every_op(&ctx, module.get_operation())
             .into_iter()
             .find(|op| {
@@ -365,7 +357,7 @@ fn a_linked_struct_creation_unlike_its_package_declaration_is_refused() {
         };
         let edited = StructCreateOp::new(&mut ctx, elements, ty);
         edited.get_operation().insert_after(&ctx, create);
-        let message = symbol_uses(&ctx, module, package.as_ref()).unwrap_err();
+        let message = symbol_uses(&ctx, module).unwrap_err();
         assert!(message.contains(expected), "`{expected}` not in {message}");
     }
 }
@@ -453,10 +445,9 @@ fn materializes_on_demand(path: &str, roots: impl FnOnce(Vec<String>) -> Vec<Str
         .compile_path(Path::new(path))
         .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
     let bodies = &compiled.imported_package().expect("links std").bodies;
-    let declarations = compiled.declarations();
     let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
     let own = module_ops::names(&ctx, module);
-    let mut generators = GeneratorModule::of_module(&ctx, module, declarations, None).unwrap();
+    let mut generators = GeneratorModule::of_module(&ctx, module, None).unwrap();
     let mut reached = Vec::new();
     let mut work = roots(own.clone());
     let mut seen = std::collections::HashSet::new();
@@ -484,7 +475,7 @@ fn materializes_on_demand(path: &str, roots: impl FnOnce(Vec<String>) -> Vec<Str
     }
     verify_operation(module.get_operation(), &ctx)
         .unwrap_or_else(|error| panic!("{path}'s module verifies: {}", error.disp(&ctx)));
-    symbol_uses(&ctx, module, declarations.imported.as_ref()).unwrap();
+    symbol_uses(&ctx, module).unwrap();
     let joined: Vec<String> = own.into_iter().chain(reached.iter().cloned()).collect();
     assert_eq!(module_ops::names(&ctx, module), joined);
     reached.len()
@@ -520,8 +511,7 @@ fn a_package_body_materializes_once() {
         .unwrap();
     let bodies = &compiled.imported_package().unwrap().bodies;
     let (mut ctx, module) = compiled.module_at(ModuleStage::Elaborable).unwrap();
-    let mut module =
-        GeneratorModule::of_module(&ctx, module, compiled.declarations(), None).unwrap();
+    let mut module = GeneratorModule::of_module(&ctx, module, None).unwrap();
     let main = module.function("main").expect("the program's own body");
     assert_eq!(
         module.materialize(&mut ctx, bodies, "main").unwrap(),
@@ -560,15 +550,13 @@ fn elaborate(
     let (mut ctx, module) = compiled
         .module_at(ModuleStage::Elaborable)
         .unwrap_or_else(|error| panic!("the program reaches the elaborator: {error}"));
-    let declarations =
-        export_declarations(&ctx, &ExportContext::default(), module, &|_| None).unwrap();
     let entries = entry_roots(&ctx, module);
     let target = NativeTarget::host();
     let elaborated = elaborate_module(
         &mut ctx,
         &|span| compiled.source_point(span),
         None,
-        (module, &declarations),
+        module,
         compiled.imported_package().map(|package| &package.bodies),
         &entries,
         ElaboratorOptions {
@@ -1545,7 +1533,7 @@ fn a_recorded_member_the_module_does_not_define_is_refused() {
     let text = include_str!("dialect_passes/automatic-inline/lowered_erased_instance.mlir");
     let module = parse_module(&mut ctx, text)
         .unwrap_or_else(|error| panic!("the case parses: {}", error.disp(&ctx)));
-    symbol_uses(&ctx, module, None).unwrap();
+    symbol_uses(&ctx, module).unwrap();
     let refusal = verify_recorded_members(&ctx, module)
         .expect_err("a member was cut")
         .disp(&ctx)
@@ -1583,12 +1571,6 @@ fn a_generator_module_reads_its_linked_packages_structs() {
         &mut AnalysisManager::default(),
     )
     .unwrap();
-    assert!(
-        types
-            .declarations()
-            .structure("__module$std$string$String")
-            .is_some()
-    );
     let structure = types
         .module()
         .lookup_struct("__module$std$string$String")
@@ -1626,12 +1608,6 @@ fn a_module_linking_no_package_reads_none_of_a_loaded_one() {
         &mut AnalysisManager::default(),
     )
     .unwrap();
-    assert!(
-        types
-            .declarations()
-            .structure("__module$std$string$String")
-            .is_none()
-    );
     assert!(
         types
             .module()
@@ -1708,10 +1684,10 @@ fn a_linked_function_and_trait_are_found_as_ops() {
     assert!(Operation::is_op::<ExternGeneratorOp>(first.0, &ctx));
     assert_eq!(
         symbols(&ctx)
-            .declaration(&ctx, &function.lowered_name)
+            .callee(&ctx, &function.lowered_name)
             .unwrap()
             .unwrap()
-            .param_names,
+            .argument_names(&ctx),
         function.param_names
     );
     let again = mojito::declarations::Declarations::of_package(package.clone());
@@ -1737,6 +1713,7 @@ fn a_linked_function_and_trait_are_found_as_ops() {
 /// an error naming it, not a miss.
 #[test]
 fn a_package_clone_is_found_once_it_is_declared() {
+    use mojito::dialect::kgen::decl::import_declaration;
     use mojito::dialect::kgen::module::{KgenModule, declare_package_function};
     use mojito::dialect::pliron::printable::Printable;
 
@@ -1751,7 +1728,7 @@ fn a_package_clone_is_found_once_it_is_declared() {
     let imported = compiled.declarations().imported.clone().unwrap();
     let mut clone = imported.package().function_at(0).unwrap().clone();
     clone.lowered_name = CLONE.to_string();
-    imported.package().register_clone(clone.clone());
+    imported.package().register_clone(CLONE);
     let message = symbols
         .lookup_function(CLONE)
         .expect_err("no op stands for the clone")
@@ -1759,10 +1736,11 @@ fn a_package_clone_is_found_once_it_is_declared() {
         .to_string();
     assert!(message.contains(CLONE), "{message}");
 
-    declare_package_function(&mut ctx, STD_PACKAGE, &clone).unwrap();
+    let (signature, extra) = import_declaration(&ctx, &clone).unwrap();
+    declare_package_function(&mut ctx, STD_PACKAGE, &signature, extra.clone()).unwrap();
     let found = symbols.lookup_function(CLONE).unwrap();
     assert!(found.is_some());
-    declare_package_function(&mut ctx, STD_PACKAGE, &clone).unwrap();
+    declare_package_function(&mut ctx, STD_PACKAGE, &signature, extra).unwrap();
     let again = KgenModule::of(&ctx, module).unwrap();
     assert_eq!(again.lookup_function(CLONE).unwrap(), found);
 }

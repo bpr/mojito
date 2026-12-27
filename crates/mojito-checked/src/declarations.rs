@@ -33,10 +33,9 @@
 //! returns nothing, and never raises.
 
 use crate::declaration::{
-    FunctionDeclaration, SlotParameter, StructDeclaration, TraitDeclaration, TraitRequirement,
+    FunctionDeclaration, StructDeclaration, TraitDeclaration, TraitRequirement,
 };
 use crate::package::{PackageDeclarations, ReachedFailures};
-use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::origin::RefTy;
 use mojito_types::param_expr::ParamContext;
@@ -89,12 +88,6 @@ impl Declarations {
             imported: Some(ImportedDeclarations { package, reached }),
             ..Self::default()
         }
-    }
-
-    /// The signature of the body lowered as `name`, read from its
-    /// declaration ([`Signature`]).
-    pub fn signature(&self, name: &str) -> Signature<'_> {
-        Signature::of(self.function(name))
     }
 
     /// The function declaration lowered as `name`.
@@ -900,6 +893,13 @@ impl ImportedDeclarations {
         self.reached.messages(&self.package)
     }
 
+    /// Why the first record of the package that does not decode does not,
+    /// decoding each.
+    pub fn first_undecodable(&self) -> Option<&str> {
+        let package = &self.package;
+        (0..package.directory().declaration_count()).find_map(|entry| package.decode(entry)?.err())
+    }
+
     /// Append every package declaration `declarations` does not declare
     /// itself, in package order, its traits sorted by name.
     fn materialize_into(&self, declarations: &mut Declarations) {
@@ -942,144 +942,6 @@ impl ImportedDeclarations {
                 declarations.traits.insert(position, declaration.clone());
             }
         }
-    }
-}
-
-/// A body's signature, read from its declaration: upstream's
-/// `getFunctionType()` on the body's generator.
-#[derive(Debug, Clone, Copy)]
-pub struct Signature<'d> {
-    declaration: Option<&'d FunctionDeclaration>,
-}
-
-impl<'d> Signature<'d> {
-    /// The signature `declaration` gives its body; an undeclared body's
-    /// ([`Self::undeclared`]) for `None`.
-    pub const fn of(declaration: Option<&'d FunctionDeclaration>) -> Self {
-        Self { declaration }
-    }
-
-    /// The module initializer's signature: no parameters, a `None`
-    /// result, and no raise.
-    pub const fn undeclared() -> Self {
-        Self { declaration: None }
-    }
-
-    /// The declaration the signature reads, `None` for an undeclared body.
-    pub const fn declaration(&self) -> Option<&'d FunctionDeclaration> {
-        self.declaration
-    }
-
-    /// The parameter slots a body binds: its receiver, its regular
-    /// parameters, its collectors, and its `byref_result`.
-    pub fn slot_count(&self) -> usize {
-        self.declaration.map_or(0, |declaration| {
-            usize::from(declaration.has_receiver)
-                + declaration.param_types.len()
-                + usize::from(declaration.variadic.is_some())
-                + usize::from(declaration.kw_variadic.is_some())
-                + usize::from(declaration.byref_result())
-        })
-    }
-
-    /// The slot of the `byref_result` the result initializes, the last
-    /// parameter slot ([`FunctionDeclaration::byref_result`]); `None`
-    /// when the function returns its result as its value.
-    pub fn result_slot(&self) -> Option<usize> {
-        self.declaration
-            .filter(|declaration| declaration.byref_result())
-            .map(|_| self.slot_count() - 1)
-    }
-
-    /// Whether the result is passed in memory
-    /// ([`FunctionDeclaration::byref_result`]).
-    pub fn byref_result(&self) -> bool {
-        self.declaration
-            .is_some_and(FunctionDeclaration::byref_result)
-    }
-
-    /// The convention slot `slot` binds by.
-    pub fn convention(&self, slot: usize) -> Option<ArgConvention> {
-        let declaration = self.declaration.filter(|_| slot < self.slot_count())?;
-        match declaration.slot_parameter(slot) {
-            SlotParameter::Receiver => declaration.receiver_convention,
-            SlotParameter::Position(index) => {
-                declaration.param_conventions.get(index).copied().flatten()
-            }
-            SlotParameter::Variadic => declaration.variadic_convention,
-            SlotParameter::KwVariadic => declaration.kw_variadic_convention,
-            SlotParameter::Result => Some(ArgConvention::Out),
-        }
-    }
-
-    /// Whether slot `slot` is consuming (`var`): the callee owns, and
-    /// drops, the value.
-    pub fn is_owned(&self, slot: usize) -> bool {
-        matches!(self.convention(slot), Some(ArgConvention::Var))
-    }
-
-    /// Whether slot `slot` is a `deinit` parameter, consumed at its drop
-    /// point without its whole-value `__deinit__`.
-    pub fn is_deinit(&self, slot: usize) -> bool {
-        matches!(self.convention(slot), Some(ArgConvention::Deinit))
-    }
-
-    /// Whether slot `slot` is a written-back reference (`mut`/`ref`).
-    pub fn is_ref(&self, slot: usize) -> bool {
-        ArgConvention::is_reference(self.convention(slot))
-    }
-
-    /// The type slot `slot` binds: a regular parameter's value type (a
-    /// `ref` argument's referent, [`FunctionDeclaration::value_ty`]), the
-    /// `byref_result`'s declared result, and the receiver's or a
-    /// collector's as `entry` types it, a body's entry slot or a function
-    /// op's entry-block argument, as upstream types its entry block.
-    pub fn param_ty_with(
-        &self,
-        slot: usize,
-        entry: impl FnOnce(usize) -> Option<Ty>,
-    ) -> Option<Ty> {
-        let declaration = self.declaration.filter(|_| slot < self.slot_count())?;
-        match declaration.slot_parameter(slot) {
-            SlotParameter::Position(index) => declaration.value_ty(index).cloned(),
-            SlotParameter::Result => Some(declaration.ret_ty.clone()),
-            SlotParameter::Receiver | SlotParameter::Variadic | SlotParameter::KwVariadic => {
-                entry(slot)
-            }
-        }
-    }
-
-    /// What the body returns: the declared result, or the `None` type
-    /// when the result is passed in memory, as upstream's full result type
-    /// is `None` beside a `byref_result`, and for an undeclared body.
-    pub fn ret_ty(&self) -> Ty {
-        self.declaration
-            .filter(|declaration| !declaration.byref_result())
-            .map_or_else(Ty::none, |declaration| declaration.ret_ty.clone())
-    }
-
-    /// Whether the result is a reference.
-    pub fn returns_reference(&self) -> bool {
-        self.declaration
-            .is_some_and(|declaration| declaration.returns_reference)
-    }
-
-    /// Whether the function raises.
-    pub fn raises(&self) -> bool {
-        self.declaration
-            .is_some_and(|declaration| declaration.raises)
-    }
-
-    /// The declared error type of a typed `raises`.
-    pub fn error_ty(&self) -> Option<&'d Ty> {
-        self.declaration?.error_ty.as_ref()
-    }
-
-    /// Whether a call of the function can leave by a raise: it raises,
-    /// and its error type is not `Never`, which elaborating a `raises E`
-    /// at `E = Never` leaves and which no raise produces.
-    pub fn can_raise(&self) -> bool {
-        self.raises() && self.error_ty().is_none_or(|ty| *ty != TyKind::Never)
     }
 }
 

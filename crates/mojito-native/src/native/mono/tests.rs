@@ -1,21 +1,25 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito::CompiledProgram;
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
-use mojito_checked::declarations::{Declarations, entry_parameter_ty};
-use mojito_dialect::export::{binary_operator, body_removals, export_declarations, ordered_ops};
+use mojito_checked::declaration::TraitDeclaration;
+use mojito_checked::declarations::entry_parameter_ty;
+use mojito_dialect::export::{binary_operator, body_removals, ordered_ops};
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
-use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::kgen::decl::undeclared_signature;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
-use mojito_dialect::kgen::ops::{FuncOp, Signature};
+use mojito_dialect::kgen::module::{Callee, KgenModule, struct_decls};
+use mojito_dialect::kgen::ops::{ExternGeneratorOp, FuncOp, Signature};
 use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::import_param;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::value::import_value;
+use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintOwner, import_constraint};
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::ops::TryOp;
+use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::types::{MetaType, TraitType};
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
@@ -28,15 +32,15 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{StackAllocationOp, StoreOp};
 use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
 use mojito_dialect::transforms::lower_lit_types::module_functions;
-use mojito_dialect::types::{ExportContext, export_type, import_ty_args, import_type};
+use mojito_dialect::types::{ExportContext, dyn_cast, export_type, import_ty_args, import_type};
 use mojito_dialect::value::Const;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ConstraintOperand, GenericConstraint, OriginKind, ParamDecl, Ty, TyArg,
-    TyKind, peel_refs,
+    AddressSpaceSlot, ConstraintOperand, GenericConstraint, OriginKind, Ty, TyArg, TyKind,
+    peel_refs,
 };
 use std::path::Path;
 
@@ -45,7 +49,6 @@ use std::path::Path;
 struct Program {
     ctx: Context,
     module: ModuleOp,
-    declarations: Declarations,
     /// What the elaboration's compile-time applications wrote.
     compile_time_output: String,
 }
@@ -70,7 +73,7 @@ impl Program {
 
     /// The generators, as the specializer looks one up.
     fn generator_module(&self) -> GeneratorModule<'_> {
-        GeneratorModule::of_module(&self.ctx, self.module, &self.declarations, None)
+        GeneratorModule::of_module(&self.ctx, self.module, None)
             .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
     }
 
@@ -87,12 +90,9 @@ impl Program {
     fn read(ctx: Context, module: ModuleOp) -> Self {
         verify_operation(module.get_operation(), &ctx)
             .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
-        let declarations = export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
-            .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
         Self {
             ctx,
             module,
-            declarations,
             compile_time_output: String::new(),
         }
     }
@@ -102,16 +102,13 @@ impl Program {
     /// parameter.
     fn elaborate(self, package: Option<&PackageBodies>, root: &str) -> Result<Self, MonoError> {
         let Self {
-            mut ctx,
-            module,
-            declarations,
-            ..
+            mut ctx, module, ..
         } = self;
         let elaborated = crate::native::elaborate::elaborate_module(
             &mut ctx,
             &|_| None,
             None,
-            (module, &declarations),
+            module,
             package,
             &[root.to_string()],
             crate::native::elaborate::ElaboratorOptions {
@@ -181,28 +178,55 @@ impl Program {
             .unwrap_or_else(|| panic!("no `{name}`: {:?}", self.names(|_| true)))
     }
 
-    fn declaration(&self, name: &str) -> &FunctionDeclaration {
-        self.declarations
-            .functions
-            .iter()
-            .find(|declaration| declaration.lowered_name == name)
+    /// What the function `name`'s op declares.
+    fn declaration(&self, name: &str) -> Callee {
+        Callee::of(&self.ctx, self.function(name))
+            .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
             .unwrap_or_else(|| panic!("`{name}` is declared"))
     }
 
+    /// The `!kgen.generator` a call of the function `name` is typed by.
+    fn generator(&self, name: &str) -> GeneratorType {
+        dyn_cast::<GeneratorType>(&self.ctx, self.declaration(name).signature)
+            .map(|generator| generator.clone())
+            .expect("a function's signature is a generator")
+    }
+
+    /// The structs the module itself declares, in its order.
+    fn structs(&self) -> Vec<(String, StructDeclOp)> {
+        struct_decls(&self.ctx, self.module)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
+    }
+
     /// The module's own declaration of the struct `name`.
-    fn structure(&self, name: &str) -> &StructDeclaration {
-        self.declarations
-            .structs
-            .iter()
-            .find(|declaration| declaration.name == name)
+    fn structure(&self, name: &str) -> StructDeclOp {
+        self.structs()
+            .into_iter()
+            .find_map(|(known, declaration)| (known == name).then_some(declaration))
             .unwrap_or_else(|| panic!("`{name}` is declared: {:?}", self.struct_names()))
     }
 
-    fn struct_names(&self) -> Vec<&str> {
-        self.declarations
-            .structs
-            .iter()
-            .map(|declaration| declaration.name.as_str())
+    fn struct_names(&self) -> Vec<String> {
+        self.structs().into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// The fields of the struct `name`.
+    fn fields(&self, name: &str) -> Vec<(String, Ty)> {
+        self.structure(name)
+            .fields(&self.ctx)
+            .into_iter()
+            .map(|(field, ty)| (field, self.exported(ty)))
+            .collect()
+    }
+
+    /// The symbols the struct `declaration` tables for the member `base`:
+    /// each overload and instance of it.
+    fn members_of(&self, declaration: StructDeclOp, base: &str) -> Vec<String> {
+        declaration
+            .members(&self.ctx)
+            .into_iter()
+            .filter(|(member, _)| member.split('$').next() == Some(base))
+            .map(|(_, symbol)| symbol)
             .collect()
     }
 
@@ -267,12 +291,12 @@ impl Program {
     }
 
     fn ty(&self, value: Value) -> Ty {
-        export_type(
-            &self.ctx,
-            &ExportContext::default(),
-            value.get_type(&self.ctx),
-        )
-        .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
+        self.exported(value.get_type(&self.ctx))
+    }
+
+    fn exported(&self, ty: TypeHandle) -> Ty {
+        export_type(&self.ctx, &ExportContext::default(), ty)
+            .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
     }
 
     /// The type of the value each argument of the instance `name` passes.
@@ -989,11 +1013,14 @@ fn distinct_instantiations_split_into_owner_named_instances() {
             specialized.names(|_| true)
         );
     }
-    let field_ty = |instance: &str| specialized.structure(instance).fields[0].1.clone();
+    let field_ty = |instance: &str| specialized.fields(instance)[0].1.clone();
     assert_eq!(field_ty("Pairing$mono$TInt"), Ty::int());
     assert_eq!(field_ty("Pairing$mono$TBool"), Ty::bool());
     assert!(
-        !specialized.struct_names().contains(&"Pairing"),
+        !specialized
+            .struct_names()
+            .iter()
+            .any(|name| name == "Pairing"),
         "the shared template declaration must not survive canonicalization"
     );
 }
@@ -1195,13 +1222,13 @@ fn discovered_member_its_instance_disproves_is_left_out() {
             .expect("constructor symbol retargets");
         specialized.defines(&name)
     };
-    let owners: Vec<&str> = specialized
+    let owners: Vec<String> = specialized
         .struct_names()
         .into_iter()
         .filter(|name| name.starts_with("Slot$mono"))
         .collect();
     let [with, without] = ["Int", "NoDefault"].map(|argument| {
-        *owners
+        owners
             .iter()
             .find(|owner| owner.contains(argument))
             .unwrap_or_else(|| panic!("no `Slot[{argument}]` in {owners:?}"))
@@ -1213,10 +1240,10 @@ fn discovered_member_its_instance_disproves_is_left_out() {
     );
     assert!(
         specialized
-            .declarations
-            .functions
+            .names(|_| true)
             .iter()
-            .all(|declaration| declaration.availability.is_empty()),
+            .flat_map(|name| specialized.generator(name).params.body_constraints)
+            .all(|constraint| constraint.decl != ConstraintOwner::Function),
         "an instance's clauses are decided"
     );
 }
@@ -1224,14 +1251,22 @@ fn discovered_member_its_instance_disproves_is_left_out() {
 #[test]
 fn an_application_that_waits_hides_the_one_its_value_decides_against() {
     // `f() or g()`, which `cond(f(), True, g())` is.
-    let ctx = registered();
+    let mut ctx = registered();
+    let symbols = KgenModule::default();
+    for name in ["f", "g"] {
+        let signature = undeclared_signature(&ctx, name).expect("it has a signature");
+        let symbol = name.try_into().expect("it is an identifier");
+        let op = ExternGeneratorOp::new(&mut ctx, symbol, &signature).expect("it is a function");
+        symbols
+            .insert(&ctx, op.get_operation())
+            .expect("it carries its symbol");
+    }
     let bool_ty = held(&ctx, &Ty::bool());
     let applied = |function: &str| apply(&ctx, function, Vec::new(), bool_ty);
     let holds = ParamAttr::constant(&ctx, bool_ty, PayloadValue::Bool(true)).0;
     let either = cond(&ctx, [applied("f"), holds, applied("g")]).expect("both arms are `Bool`");
     let applications = Rc::new(Applications {
-        declared: ["f", "g"].map(String::from).into(),
-        imported: None,
+        module: Rc::new(symbols),
         answered: RefCell::default(),
         pending: RefCell::default(),
     });
@@ -1397,13 +1432,19 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let minted = held(&program.ctx, &boxed("Box$mono$TInt", Ty::int()));
     bindings.types.insert(element.clone(), minted);
     let decide = |clause: GenericConstraint| {
-        let declaration = FunctionDeclaration {
-            availability: vec![clause],
-            ..callee("Cell.bits").declaration.clone()
-        };
-        let (signature, _) =
-            import_declaration(&program.ctx, &declaration).expect("the clause imports");
-        let signature = signature.func_type_generator;
+        let mut generator = program.generator("Cell.bits");
+        generator.params.body_constraints = vec![BodyConstraint {
+            decl: ConstraintOwner::Function,
+            constraint: import_constraint(&program.ctx, &clause).expect("the clause imports"),
+        }];
+        let signature = GeneratorType::get(
+            &program.ctx,
+            generator.inputs,
+            generator.body,
+            generator.params,
+            generator.decls,
+        )
+        .into();
         match specializer.availability(&program.ctx, signature, &bindings) {
             Availability::Proven => true,
             Availability::Disproven(_) => false,
@@ -2193,7 +2234,7 @@ fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
     let origins = specialized
         .param_tys(name)
         .iter()
-        .chain([&specialized.declaration(name).ret_ty])
+        .chain([&specialized.exported(specialized.declaration(name).results.returned)])
         .flat_map(struct_origins)
         .collect::<Vec<_>>();
     assert!(
@@ -2211,17 +2252,15 @@ fn specialized_with_removed(source: &str, function: &str, removed: &str) -> Prog
     let compiled = compiled(source);
     let generators = Program::generators(&compiled);
     let (_, removals) = body_removals(&generators.ctx, generators.function(function));
-    let id = generators
-        .declaration(function)
-        .param_decls
+    let generator = generators.generator(function);
+    let id = DeclaredParams::new(&generators.ctx, &generator)
+        .params()
         .iter()
-        .find(|decl| decl.name() == removed)
-        .map_or_else(
-            || panic!("`{function}` declares `{removed}`"),
-            ParamDecl::id,
-        );
+        .find(|param| param.pog.name == removed)
+        .unwrap_or_else(|| panic!("`{function}` declares `{removed}`"))
+        .param_id();
     assert!(
-        removals.contains(id),
+        removals.contains(&id),
         "`{function}` removed `{removed}`: {removals:?}"
     );
     let package = compiled.imported_package().map(|package| &package.bodies);
@@ -2281,8 +2320,8 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
     )
     .into();
     assert_eq!(specialized.param_tys("fb$mono"), [erased]);
-    let declared = specialized.structure("Box$mono$V$5fREMOVED$5fARG");
-    assert_eq!(declared.fields, [("v".to_string(), Ty::int())]);
+    let fields = specialized.fields("Box$mono$V$5fREMOVED$5fARG");
+    assert_eq!(fields, [("v".to_string(), Ty::int())]);
 }
 
 #[test]
@@ -2332,23 +2371,21 @@ fn an_erased_pointer_field_points_to_none() {
          \x20   print(fpb(PtrBox[Float64](9)))\n";
     let specialized = specialized_with_removed(source, "fpb", "T");
     assert_eq!(main_callees(&specialized, "fpb"), ["fpb$mono", "fpb$mono"]);
-    let declared = specialized
-        .declarations
-        .structs
-        .iter()
-        .find(|declaration| {
-            mojito_types::types::struct_template(&declaration.name) == "PtrBox"
-                && declaration.name.contains("REMOVED")
+    let erased = specialized
+        .struct_names()
+        .into_iter()
+        .find(|name| {
+            mojito_types::types::struct_template(name) == "PtrBox" && name.contains("REMOVED")
         })
         .expect("the erased instance is declared");
+    let fields = specialized.fields(&erased);
     assert!(
         matches!(
-            declared.fields.as_slice(),
+            fields.as_slice(),
             [(_, k), (_, p)] if *k == Ty::int()
                 && p.pointer_element() == Some(&Ty::none())
         ),
-        "the pointer field points to `None`: {:?}",
-        declared.fields
+        "the pointer field points to `None`: {fields:?}"
     );
 }
 
@@ -2365,13 +2402,9 @@ fn a_type_s_fields_have_its_own_origins() {
          \x20   var x = 3\n\
          \x20   print(View(Pointer(to=x)).p[])\n";
     let Program {
-        mut ctx,
-        module,
-        declarations,
-        ..
+        mut ctx, module, ..
     } = Program::generators(&compiled(source));
-    let generators =
-        GeneratorModule::of_module(&ctx, module, &declarations, None).expect("the module reads");
+    let generators = GeneratorModule::of_module(&ctx, module, None).expect("the module reads");
     let mut specializer = Specializer::new(&ctx, &generators, None, None);
     let pointer = |origin: u32, pointee: Ty| {
         Ty::pointer(
@@ -2785,11 +2818,7 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
     ] {
         let ty = mojito_types::types::canonical_simd_ty(dtype, width);
         let name = table_name(&specialized, &ty).expect("a closed SIMD names one");
-        let table: Vec<&str> = specialized
-            .structure(&name)
-            .members_of(member)
-            .map(|entry| entry.symbol.as_str())
-            .collect();
+        let table = specialized.members_of(specialized.structure(&name), member);
         let [instance] = table.as_slice() else {
             panic!("`{name}` tables one `{member}`, got {table:?}");
         };
@@ -2832,12 +2861,16 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
             panic!("`{name}` has one `write_repr_to` instance, got {named:?}");
         };
         // An instance the program declares tables that member.
-        if let Some(declaration) = specialized.declarations.structure(&name) {
-            assert!(declaration.fields.is_empty(), "`{name}` is field-less");
+        if specialized.struct_names().contains(&name) {
             assert!(
-                declaration
-                    .members_of("write_repr_to")
-                    .all(|entry| entry.symbol == *instance),
+                specialized.fields(&name).is_empty(),
+                "`{name}` is field-less"
+            );
+            assert!(
+                specialized
+                    .members_of(specialized.structure(&name), "write_repr_to")
+                    .iter()
+                    .all(|symbol| symbol == instance),
                 "`{name}` tables its own `write_repr_to`"
             );
         }
@@ -2858,7 +2891,7 @@ fn an_undisplayed_simd_type_declares_its_instance() {
     let ty = mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::Int32, 1);
     let name = table_name(&specialized, &ty).expect("a closed SIMD names one");
     assert_eq!(
-        specialized.structure(&name).fields,
+        specialized.fields(&name),
         [(
             mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
             mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int32, 1)
@@ -2893,11 +2926,7 @@ fn assert_one_instance_tabled(
     for argument in ["V1", "V2"] {
         let name = format!("{owner}$mono${argument}");
         assert_eq!(
-            specialized
-                .structure(&name)
-                .members_of(member)
-                .map(|entry| entry.symbol.as_str())
-                .collect::<Vec<_>>(),
+            specialized.members_of(specialized.structure(&name), member),
             table,
             "`{name}`'s member table"
         );
@@ -3016,7 +3045,7 @@ fn a_method_call_names_the_generator_without_its_unused_receiver() {
     let specialized = specialized_main(source);
     let name = "Grid.k3$REMOVED$ARG$mono";
     assert_eq!(specialized.param_tys(name).len(), 0);
-    assert!(!specialized.declaration(name).has_receiver);
+    assert!(specialized.declaration(name).operands.receiver.is_none());
     let calls = calls_of(&specialized, "main", "Grid.k3");
     assert_eq!(
         calls,
@@ -3052,15 +3081,14 @@ fn a_reduced_instance_is_no_member_table_entry() {
         specialized.names(|name| name.contains("G.__add__")),
         ["G.__add__$REMOVED$ARG$mono"]
     );
-    let entries: Vec<&str> = specialized
-        .declarations
-        .structs
-        .iter()
-        .flat_map(|declaration| &declaration.members)
-        .map(|entry| entry.symbol.as_str())
+    let entries: Vec<String> = specialized
+        .structs()
+        .into_iter()
+        .flat_map(|(_, declaration)| declaration.members(&specialized.ctx))
+        .map(|(_, symbol)| symbol)
         .filter(|symbol| symbol.contains("$REMOVED$ARG"))
         .collect();
-    assert_eq!(entries, Vec::<&str>::new());
+    assert_eq!(entries, Vec::<String>::new());
 }
 
 /// `len` and `==` are calls of `__len__` and `__eq__`, as upstream's
@@ -3362,7 +3390,9 @@ fn a_closed_origin_mutability_keys_its_struct_instance() {
     let specialized = specialized_main(source);
     let structs = specialized.struct_names();
     assert!(
-        structs.contains(&"Q$mono$Vtrue") && structs.contains(&"Q$mono$Vfalse"),
+        ["Q$mono$Vtrue", "Q$mono$Vfalse"]
+            .iter()
+            .all(|instance| structs.iter().any(|name| name == instance)),
         "`Q[True, o]` and `Q[False, o]` are two instances: {structs:?}"
     );
 }

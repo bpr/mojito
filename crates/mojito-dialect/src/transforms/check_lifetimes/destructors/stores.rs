@@ -358,7 +358,7 @@ impl Stores<'_> {
 pub(in super::super) fn receiver(ctx: &Context, body: &Body<'_>) -> Result<Option<(VarId, Node)>> {
     let module = body.reader.types.module();
     let signature = module.signature(ctx, &body.slots.symbol)?;
-    Ok(body.slots.receiver(signature).map(|slot| {
+    Ok(body.slots.receiver(&signature).map(|slot| {
         let ty = slot_type(ctx, body, slot);
         let fields = ty.and_then(|ty| receiver_fields(ctx, ty, module));
         (slot, receiver_entry(fields))

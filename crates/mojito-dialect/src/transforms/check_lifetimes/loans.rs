@@ -34,7 +34,6 @@ use mojito_symbol::symbol::requirement_method;
 
 use super::facts::{Body, Reader, Slots, VarId, call_operands, through};
 use super::region_walk::{BackwardScan, ForwardScan, walk_backward, walk_forward};
-use crate::call_bindings::passes_receiver;
 use crate::call_contract::{CalleeSignature, callable_bound_requirement};
 use crate::export::{ordered_ops, value_register};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp};
@@ -580,8 +579,9 @@ impl OpReader<'_> {
             return body.shape();
         };
         let symbol = callee.symbol;
-        let declaration = self.body.reader.types.module().declaration(ctx, &symbol)?;
-        let method = declaration.filter(|declaration| passes_receiver(declaration));
+        let declared = self.body.reader.types.module().callee(ctx, &symbol)?;
+        let method = declared.filter(|declared| declared.passes_receiver());
+        let operands = declared.map(|declared| &declared.operands);
         let mut places = places.into_iter();
         let receiver = method.and_then(|_| places.next()).flatten();
         let spread = spread_position(&gap.spread);
@@ -594,12 +594,12 @@ impl OpReader<'_> {
             .map(|value| value.get_type(ctx));
         let mut accesses = Vec::new();
         if let (Some(place), Some(method), Some(ty)) = (&receiver, method, receiver_ty) {
-            let access = receiver_access(ctx, method.receiver_convention, ty);
+            let access = receiver_access(ctx, method.receiver_convention(), ty);
             accesses.push((place.clone(), access, span.clone()));
         }
         for (parameter, place) in places.enumerate() {
             if let Some(place) = place {
-                let access = positional_access(declaration, parameter, spread);
+                let access = positional_access(operands, parameter, spread);
                 accesses.push((place, access, span.clone()));
             }
         }
@@ -694,13 +694,14 @@ impl OpReader<'_> {
             && call
                 .leading
                 .is_some_and(|value| is_closure_storage(ctx, value.get_type(ctx)));
-        let declaration = match resolved.as_deref() {
-            Some(callee) => body.reader.types.module().declaration(ctx, callee)?,
+        let declared = match resolved.as_deref() {
+            Some(callee) => body.reader.types.module().callee(ctx, callee)?,
             None => None,
         };
+        let operands = declared.map(|declared| &declared.operands);
         let argument_access = |argument: usize| match &bound {
             Some(contract) => contract_access(Some(contract), argument),
-            None => positional_access(declaration, argument, spread),
+            None => positional_access(operands, argument, spread),
         };
         let receiver_access = if recv_writes {
             LoanAccess::Write

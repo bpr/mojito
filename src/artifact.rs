@@ -2,8 +2,8 @@
 //!
 //! This module composes the artifact reader
 //! ([`crate::dialect::artifact::read_artifact`]: the dialects' module,
-//! parsed and verified) with the elaborator, which clones the generators of the module that was read, and
-//! the backend's execution entry. It
+//! parsed and verified) with the elaborator, which clones the generators of
+//! the module that was read, and the backend's execution entry. It
 //! deliberately bypasses [`crate::compiler::Compiler`]: artifacts carry no
 //! Mojo source, imports, or checked AST — the serialized, drop-elaborated
 //! program is the complete program, and it is elaborated after it is read.
@@ -28,19 +28,17 @@ use std::fmt;
 /// read is not drop-elaborated or ownership-analyzed again, and only a
 /// body not yet lowered runs the dialects' `lower-lit`
 /// ([`crate::dialect::transforms::pre_elaboration::lower_artifact_module`]).
-/// Its generators are elaborated where they were read, from its entry roots as the elaborator's
-/// `kgen.func` ops, the rest of the optimizing pipeline runs over them,
-/// and the VM runs the module, as for a compiled source program.
+/// Its generators are elaborated where they were read, from its entry roots,
+/// as the elaborator's `kgen.func` ops, the rest of the optimizing pipeline
+/// runs over them, and the VM runs the module, as for a compiled source
+/// program.
 pub fn run_artifact(
     input: &[u8],
     source_name: impl Into<String>,
     backend: BackendKind,
 ) -> Result<Execution, ArtifactRunError> {
-    let ModuleArtifact {
-        mut ctx,
-        module,
-        declarations,
-    } = read_artifact(input, source_name).map_err(|error| ArtifactRunError::Read(error.0))?;
+    let ModuleArtifact { mut ctx, module } =
+        read_artifact(input, source_name).map_err(|error| ArtifactRunError::Read(error.0))?;
     let unplaced = |_: &crate::token::SourceSpan| None;
     let target = crate::native::target::NativeTarget::host();
     let mut backend = backend
@@ -55,16 +53,12 @@ pub fn run_artifact(
         .into_iter()
         .any(|function| lowers_memory(&ctx, function))
     {
-        lower_artifact_module(&mut ctx, module, &declarations)
-            .map_err(ArtifactRunError::LowerLit)?;
+        lower_artifact_module(&mut ctx, module).map_err(ArtifactRunError::LowerLit)?;
     }
     let entries = entry_roots(&ctx, module);
-    let generators = (module, &declarations);
-    let elaborated = elaborate_module(
-        &mut ctx, &unplaced, place, generators, None, &entries, options,
-    )
-    .and_then(Elaborated::whole)
-    .map_err(ArtifactRunError::Elaborate)?;
+    let elaborated = elaborate_module(&mut ctx, &unplaced, place, module, None, &entries, options)
+        .and_then(Elaborated::whole)
+        .map_err(ArtifactRunError::Elaborate)?;
     let roots: Vec<String> = elaborated.entries.values().cloned().collect();
     finish_elaborated(
         &mut ctx,

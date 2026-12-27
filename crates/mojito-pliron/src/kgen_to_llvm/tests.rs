@@ -57,7 +57,7 @@ fn placed(text: &str, locate: Locate<'_>) -> (Context, ModuleOp) {
     let module =
         parse_module(&mut ctx, text).unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
     verify_operation(module.get_operation(), &ctx)
-        .and_then(|()| verify_symbol_uses(&ctx, module, &|_| None))
+        .and_then(|()| verify_symbol_uses(&ctx, module))
         .and_then(|()| place_for_lowering(&mut ctx, module, locate, locate))
         .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)));
     (ctx, module)

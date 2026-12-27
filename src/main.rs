@@ -1128,29 +1128,19 @@ fn elaborate_generators(
     module: mojito::dialect::pliron::builtin::ops::ModuleOp,
     bodies: Option<&mojito::dialect::package::PackageBodies>,
 ) -> Result<(), String> {
-    use mojito::dialect::kgen::module::elaboration_roots;
+    use mojito::dialect::kgen::module::{KgenModule, elaboration_roots};
     use mojito::native::elaborate::{Elaborated, ElaboratorOptions, elaborate_module};
-    let params = mojito::dialect::types::ExportContext::default();
-    let declarations =
-        mojito::dialect::export::export_declarations(ctx, &params, module, &|_| None)
-            .map_err(|e| e.disp(ctx).to_string())?;
-    let entries = elaboration_roots(ctx, module, &declarations, &[]);
+    let entries = KgenModule::of(ctx, module)
+        .and_then(|symbols| elaboration_roots(ctx, module, &symbols, &[]))
+        .map_err(|e| e.disp(ctx).to_string())?;
     let target = mojito::native::target::NativeTarget::host();
     let options = ElaboratorOptions {
         target: target.as_ref(),
         optimize_interpreter: false,
     };
-    elaborate_module(
-        ctx,
-        &|_| None,
-        None,
-        (module, &declarations),
-        bodies,
-        &entries,
-        options,
-    )
-    .and_then(Elaborated::whole)
-    .map_err(|e| e.to_string())?;
+    elaborate_module(ctx, &|_| None, None, module, bodies, &entries, options)
+        .and_then(Elaborated::whole)
+        .map_err(|e| e.to_string())?;
     mojito::dialect::artifact::clear_artifact_version(ctx, module);
     Ok(())
 }
@@ -1186,7 +1176,7 @@ fn run_passes(
     use mojito::dialect::pliron::pass::AnalysisManager;
     let verify = |ctx: &mojito::dialect::pliron::context::Context, after: &str| {
         mojito::dialect::pliron::operation::verify_operation(module.get_operation(), ctx)
-            .and_then(|()| mojito::dialect::kgen::call::verify_symbol_uses(ctx, module, &|_| None))
+            .and_then(|()| mojito::dialect::kgen::call::verify_symbol_uses(ctx, module))
             .map_err(|e| format!("the module does not verify{after}: {}", e.disp(ctx)))
     };
     verify(ctx, "")?;

@@ -35,8 +35,8 @@
 //! as its own finish staged them. A module holding the one package body a
 //! finish runs the pipeline over ([`SeamCaller::PackageBody`]) reads its
 //! package callees' removals in its census too, and its clone is handed over
-//! rather than kept ([`RemoveUnusedParamsRun::clone`]): the package registers
-//! its declaration, and the clone is finished from the next pass on first use.
+//! rather than kept ([`RemoveUnusedParamsRun::clone`]): the package declares
+//! it, and the clone is finished from the next pass on first use.
 
 use mojito_ast::ast::InfixOp;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, removed_argument_symbol};
@@ -60,18 +60,14 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
 use mojito_types::param_expr::ParamId;
 
-use crate::call_bindings::{
-    addressed_operand, by_address_parameter, by_address_receiver, passes_receiver,
-};
-use crate::export::{binary_operator, body_removals, export_function_declaration};
+use crate::call_bindings::{addressed_operand, by_address_parameter, by_address_receiver};
+use crate::export::{binary_operator, body_removals};
 use crate::import::{STD_PACKAGE, param_id as record_param};
 use crate::kgen::call::{CallOp, CallOpInterface, FuncSymbolAttr, RaiseEdgeInterface};
-use crate::kgen::decl::import_declaration;
-use crate::kgen::module::declare_package_function;
+use crate::kgen::decl::without_arguments;
+use crate::kgen::module::{Callee, declare_package_function};
 use crate::kgen::ops::{GeneratorOp, Signature, function_type};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::call::{CallAttr, CallMethodOp, name_of, optional_name};
@@ -83,8 +79,7 @@ use crate::mojito::{
     PayloadErrorSlot,
 };
 use crate::parameter_rules::{
-    ForwardedParameters, declaration_without_arguments, has_parameters, removed_argument_operands,
-    removed_call_operands,
+    ForwardedParameters, has_parameters, removed_argument_operands, removed_call_operands,
 };
 use crate::rewriter::{arguments, nested_ops, region_blocks, remove_arguments, remove_operands};
 use crate::transforms::callee_reads::{call_target, direct_callers};
@@ -96,30 +91,14 @@ use crate::transforms::forward_view::{Body, View, apply_exits, drop_results, era
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::ReducedBody;
-use crate::types::{ExportContext, dyn_cast};
+use crate::types::dyn_cast;
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "remove-unused-params";
 
 /// `remove-unused-params` over a `builtin.module` of `kgen.generator`s.
-#[derive(Debug, Default, Clone)]
-pub struct RemoveUnusedParamsPass {
-    declarations: Option<Declarations>,
-}
-
-impl RemoveUnusedParamsPass {
-    /// The pass reading `declarations`, the program's and its imported
-    /// package's, which the module's own ops do not hold all of: a call of
-    /// a package function is read by the function's declaration, and the
-    /// package the module links resolves to the one
-    /// `declarations` import. The default reads the module's alone, and
-    /// refuses a module that links a package.
-    pub const fn reading(declarations: Declarations) -> Self {
-        Self {
-            declarations: Some(declarations),
-        }
-    }
-}
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RemoveUnusedParamsPass;
 
 impl Pass for RemoveUnusedParamsPass {
     fn name(&self) -> &str {
@@ -139,8 +118,7 @@ impl Pass for RemoveUnusedParamsPass {
             );
         };
         let mut result = PassResult::default();
-        let declarations = self.declarations.clone();
-        let run = remove_unused_params(ctx, module, declarations, None)?;
+        let run = remove_unused_params(ctx, module, None)?;
         result.ir_changed = IRStatus::from(run.changed);
         Ok(result)
     }
@@ -152,7 +130,7 @@ pub struct RemoveUnusedParamsRun {
     pub changed: bool,
     /// The clone without its unused arguments of the package body the module
     /// holds, as the run that first removed one of its arguments made it
-    /// ([`SeamCaller::PackageBody`]), its declaration registered with the
+    /// ([`SeamCaller::PackageBody`]), declared in the
     /// package. It is the module's last op, which the caller takes out: the
     /// rest of the pipeline finishes it from the next index in a module of
     /// its own.
@@ -161,24 +139,23 @@ pub struct RemoveUnusedParamsRun {
 
 /// Run the pass over the generators of `module`, callees first.
 ///
-/// It reads `declarations` when given and the module's own otherwise, and
-/// the removals of each package callee across `package`, when given: at a
-/// program's seam only those a direct call's rewrite to the callee's clone
-/// reads, and in a package body's finish those its census reads too.
+/// It reads the removals of each package callee across `package`, when
+/// given: at a program's seam only those a direct call's rewrite to the
+/// callee's clone reads, and in a package body's finish those its census
+/// reads too.
 ///
 /// # Errors
 ///
-/// A body or declaration that does not export, a census that refuses a
+/// A body or declaration that does not read, a census that refuses a
 /// generator, and a call whose rewrite to a clone this port does not
 /// make: one of a member that keeps its receiver, where the member's call
 /// is named later (`call_resolved_methods`).
 pub fn remove_unused_params(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: Option<Declarations>,
     package: Option<PackageSeam<'_>>,
 ) -> Result<RemoveUnusedParamsRun> {
-    let mut walk = Walk::new(ctx, module, declarations, package)?;
+    let mut walk = Walk::new(ctx, module, package)?;
     let (mut changed, mut clone) = (false, None);
     for row in walk.order.clone() {
         changed |= walk.rewrite_package_calls(ctx, row)?;
@@ -196,22 +173,26 @@ pub fn remove_unused_params(
     Ok(RemoveUnusedParamsRun { changed, clone })
 }
 
-/// Add to the back of `module` the clone of the generator `op` without the
-/// arguments its record says a run of the pass removed, declared by
-/// `declaration`, `op`'s without them.
+/// Add to the back of `module` the clone `clone` of the generator `op`
+/// without the arguments its record says a run of the pass removed.
 ///
 /// # Errors
 ///
-/// An op that is no `kgen.generator`, a body that reads an argument its
-/// run removed, and a declaration that does not import.
+/// An op that is no `kgen.generator` or carries no declaration, and a body
+/// that reads an argument its run removed.
 pub(crate) fn clone_without_removed_arguments(
     ctx: &mut Context,
     module: ModuleOp,
     op: Ptr<Operation>,
-    declaration: &FunctionDeclaration,
+    clone: &str,
 ) -> Result<Ptr<Operation>> {
     let (slots, _) = body_removals(ctx, op);
-    let (signature, extra) = import_declaration(ctx, declaration)?;
+    let Some((signature, extra)) = clone_signature(ctx, op, &slots, clone)? else {
+        return input_err!(
+            op.deref(ctx).loc(),
+            "`{clone}`'s generator has no declaration"
+        );
+    };
     make_clone(ctx, module, op, &slots, &signature, extra)
 }
 
@@ -229,8 +210,7 @@ struct Walk<'a> {
     order: Vec<usize>,
     /// The rows that call each callee directly when the walk began.
     callers: HashMap<String, Vec<usize>>,
-    /// The program's symbols and declarations, each clone's included as it
-    /// is added.
+    /// What the module's symbols name, each clone's included as it is added.
     types: TrivialTypes,
     callees: Callees,
     /// The package callees whose removals a direct call's rewrite reads.
@@ -238,20 +218,14 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    fn new(
-        ctx: &Context,
-        module: ModuleOp,
-        read: Option<Declarations>,
-        package: Option<PackageSeam<'a>>,
-    ) -> Result<Self> {
-        let params = ExportContext::default();
+    fn new(ctx: &Context, module: ModuleOp, package: Option<PackageSeam<'a>>) -> Result<Self> {
         let ProgramGraph {
             functions,
             rows,
             followed,
             walk,
             types,
-        } = ProgramGraph::build(ctx, module, &params, read, has_parameters)?;
+        } = ProgramGraph::build(ctx, module, has_parameters)?;
         let callers = direct_callers(ctx, functions.iter().map(|(_, function)| *function));
         let callees = Callees::of(types.module());
         Ok(Self {
@@ -278,8 +252,8 @@ impl<'a> Walk<'a> {
     /// the arguments its own run removed ([`PackageCallees::clone_removals`]),
     /// before the function's run; returns whether it rewrote one.
     ///
-    /// The clone's declaration is the one the package registered when its
-    /// finish made it.
+    /// The clone's declaration is the one the package holds since its finish
+    /// made it.
     fn rewrite_package_calls(&self, ctx: &mut Context, row: usize) -> Result<bool> {
         if !self.package.crosses() {
             return Ok(false);
@@ -298,19 +272,20 @@ impl<'a> Walk<'a> {
                 continue;
             };
             let symbols = self.types.module();
-            let Some(declaration) = symbols.declaration(ctx, name)? else {
+            let Some(callee) = symbols.callee(ctx, name)? else {
                 continue;
             };
             let clone = removed_argument_symbol(name);
-            // The package registers each clone its finish makes; one it has
+            // The package declares each clone its finish makes; one it has
             // not is declared as the clone step declares a program's.
             if let Some(package) = self.package.generators() {
                 package.import_clone(ctx, &clone)?;
             }
-            if symbols.lookup_function(&clone)?.is_none() {
-                let mut cloned = declaration_without_arguments(declaration, &slots);
-                cloned.lowered_name.clone_from(&clone);
-                declare_package_function(ctx, STD_PACKAGE, &cloned)?;
+            if symbols.lookup_function(&clone)?.is_none()
+                && let Some(op) = symbols.lookup_function(name)?
+                && let Some((signature, extra)) = clone_signature(ctx, op, &slots, &clone)?
+            {
+                declare_package_function(ctx, STD_PACKAGE, &signature, extra)?;
             }
             let Some(cloned) = symbols.callee(ctx, &clone)? else {
                 return input_err!(
@@ -322,9 +297,8 @@ impl<'a> Walk<'a> {
                 name,
                 clone: &clone,
                 slots: &slots,
-                declaration,
-                cloned: &cloned.declaration,
-                signature: cloned.signature,
+                callee,
+                cloned,
             };
             if retarget_calls(
                 ctx,
@@ -430,25 +404,23 @@ impl<'a> Walk<'a> {
         removed_args: &[u32],
         arguments: &dyn Fn(&str) -> Option<&'r [u32]>,
     ) -> Result<std::result::Result<Census, BTreeSet<String>>> {
-        let signature = Signature::of(ctx, op)?;
-        let declaration = export_function_declaration(ctx, self.types.params(), op, &signature)?;
-        let (Some(declaration), Some(entry)) =
-            (&declaration, region_blocks(ctx, op).first().copied())
-        else {
+        let (Some(callee), Some(entry)) = (
+            self.types.module().callee(ctx, name)?,
+            region_blocks(ctx, op).first().copied(),
+        ) else {
             return Ok(Ok(Census::default()));
         };
         let body = Body {
             ctx,
             function: op,
             ops: nested_ops(ctx, op),
-            symbol: name,
-            declaration,
+            callee,
             callees: &self.callees,
             types: &self.types,
             destroy_indexes: &HashSet::new(),
         };
         let reduced = ReducedBody::of(&body, entry, removed_args, arguments)?;
-        let reads = reduced.named_bodies(self.types.module().callee(ctx, name)?)?;
+        let reads = reduced.named_bodies(Some(callee))?;
         let read: BTreeSet<&String> = reads
             .targets
             .iter()
@@ -553,21 +525,23 @@ impl<'a> Walk<'a> {
         if slots.is_empty() || name == MODULE_INITIALIZER {
             return Ok(false);
         }
-        let Some(declaration) = self.types.module().declaration(ctx, &name)?.cloned() else {
-            return Ok(false);
-        };
         let clone = removed_argument_symbol(&name);
         let added = !self.rows.contains_key(&clone);
-        let mut cloned = declaration_without_arguments(&declaration, &slots);
-        cloned.lowered_name.clone_from(&clone);
-        let (signature, extra) = import_declaration(ctx, &cloned)?;
+        let Some((signature, extra)) = clone_signature(ctx, op, &slots, &clone)? else {
+            return Ok(false);
+        };
+        let (Some(callee), Some(cloned)) = (
+            self.types.module().callee(ctx, &name)?,
+            Callee::declared(ctx, signature.clone(), &extra),
+        ) else {
+            return Ok(false);
+        };
         let target = Retarget {
             name: &name,
             clone: &clone,
             slots: &slots,
-            declaration: &declaration,
+            callee,
             cloned: &cloned,
-            signature: signature.func_type_generator,
         };
         let mut changed = false;
         let callers = self.callers.get(&name).cloned().unwrap_or_default();
@@ -595,12 +569,10 @@ impl<'a> Walk<'a> {
             let at = self.functions.len();
             self.functions.push((clone.clone(), made));
             self.rows.insert(clone, at);
-            // The rules a census asks read the clone from the table.
-            let mut declarations = self.types.declarations().clone();
-            declarations.functions.push(cloned);
-            self.types = TrivialTypes::of_module(ctx, self.module, declarations)?;
-            self.callees = Callees::of(self.types.module());
+            // The rules a census asks read the clone from the module, whose
+            // table `callees` shares.
             let module = self.types.module();
+            module.insert(ctx, made)?;
             if let Some(clone) = module.callee(ctx, &self.functions[at].0)?
                 && has_parameters(ctx, clone, module)?
             {
@@ -615,10 +587,9 @@ impl<'a> Walk<'a> {
     }
 
     /// Add the clone of the package body at `row` without the arguments its run
-    /// removed: register its declaration with the package, rewrite the body's
-    /// own direct calls of itself to call the clone ([`retarget_calls`]), and
-    /// give the clone, the module's last op; `None` when the run removed no
-    /// argument.
+    /// removed: declare it in the package, rewrite the body's own direct calls
+    /// of itself to call the clone ([`retarget_calls`]), and give the clone, the
+    /// module's last op; `None` when the run removed no argument.
     fn package_clone(&self, ctx: &mut Context, row: usize) -> Result<Option<Ptr<Operation>>> {
         let (name, op) = self.functions[row].clone();
         let (slots, _) = body_removals(ctx, op);
@@ -628,21 +599,23 @@ impl<'a> Walk<'a> {
         if slots.is_empty() || name == MODULE_INITIALIZER {
             return Ok(None);
         }
-        let Some(declaration) = self.types.module().declaration(ctx, &name)?.cloned() else {
+        let clone = removed_argument_symbol(&name);
+        let Some((signature, extra)) = clone_signature(ctx, op, &slots, &clone)? else {
             return Ok(None);
         };
-        let clone = removed_argument_symbol(&name);
-        let mut cloned = declaration_without_arguments(&declaration, &slots);
-        cloned.lowered_name.clone_from(&clone);
-        let (signature, extra) = import_declaration(ctx, &cloned)?;
-        package.declare_clone(ctx, cloned.clone())?;
+        let (Some(callee), Some(cloned)) = (
+            self.types.module().callee(ctx, &name)?,
+            Callee::declared(ctx, signature.clone(), &extra),
+        ) else {
+            return Ok(None);
+        };
+        package.declare_clone(ctx, &signature, extra.clone())?;
         let target = Retarget {
             name: &name,
             clone: &clone,
             slots: &slots,
-            declaration: &declaration,
+            callee,
             cloned: &cloned,
-            signature: signature.func_type_generator,
         };
         if retarget_calls(ctx, &self.types, &self.callees, (&name, op), &target)? {
             retarget_removals(ctx, op, &name, &clone);
@@ -732,10 +705,8 @@ struct Retarget<'r> {
     name: &'r str,
     clone: &'r str,
     slots: &'r [u32],
-    declaration: &'r FunctionDeclaration,
-    cloned: &'r FunctionDeclaration,
-    /// The clone's `!kgen.generator`.
-    signature: TypeHandle,
+    callee: &'r Callee,
+    cloned: &'r Callee,
 }
 
 /// How one call of a [`Retarget`]'s function becomes the call of its clone.
@@ -796,16 +767,12 @@ fn retarget_calls(
             view.dropped.insert((*op, index));
         }
     }
-    let declaration = types
-        .module()
-        .declaration(ctx, caller)?
-        .unwrap_or(target.declaration);
+    let callee = types.module().callee(ctx, caller)?.unwrap_or(target.callee);
     let body = Body {
         ctx,
         function,
         ops: ops.clone(),
-        symbol: caller,
-        declaration,
+        callee,
         callees,
         types,
         destroy_indexes: &HashSet::new(),
@@ -830,8 +797,8 @@ fn rewrite_of(
     op: Ptr<Operation>,
     target: &Retarget<'_>,
 ) -> Result<Option<Rewrite>> {
-    let declaration = target.declaration;
-    let receiver_removed = declaration.has_receiver && target.slots.contains(&0);
+    let signature = &target.callee.operands;
+    let receiver_removed = signature.receiver.is_some() && target.slots.contains(&0);
     let spelled = |value: Value| {
         let ty = value.get_type(ctx);
         referent(ctx, ty).unwrap_or(ty)
@@ -845,11 +812,14 @@ fn rewrite_of(
         if callee.symbol != target.name {
             return Ok(None);
         }
-        let positional: Vec<usize> =
-            removed_call_operands(declaration, target.slots, operands.arguments.len())
-                .into_iter()
-                .collect();
-        let receiver = if passes_receiver(declaration)
+        let positional: Vec<usize> = removed_call_operands(
+            (target.name, signature),
+            target.slots,
+            operands.arguments.len(),
+        )
+        .into_iter()
+        .collect();
+        let receiver = if target.callee.passes_receiver()
             && positional.contains(&0)
             && gap.receiver == OptionalType::Absent
         {
@@ -870,9 +840,9 @@ fn rewrite_of(
             return Ok(None);
         }
         let positional: BTreeSet<usize> =
-            removed_argument_operands(declaration, target.slots, operands.arguments.len());
+            removed_argument_operands(signature, target.slots, operands.arguments.len());
         if !receiver_removed {
-            if passes_receiver(target.cloned) {
+            if target.cloned.passes_receiver() {
                 return input_err!(
                     op.deref(ctx).loc(),
                     "`{PASS_NAME}` makes no `kgen.call` of `{}` from a method call keeping its receiver",
@@ -910,11 +880,8 @@ fn rewrite_of(
         (operation.get_operand(0), operation.get_operand(1))
     };
     let (a_ty, b_ty) = (a.get_type(ctx), b.get_type(ctx));
-    let Some(callee) = types.module().callee(ctx, target.name)? else {
-        return Ok(None);
-    };
-    let (signature, info) = (&callee.operands, types.type_decl_info());
-    let argument_removed = removed_argument_operands(declaration, target.slots, 1).contains(&0);
+    let info = types.type_decl_info();
+    let argument_removed = removed_argument_operands(signature, target.slots, 1).contains(&0);
     let receiver_fits = receiver_removed
         || referent(ctx, a_ty).is_some()
         || by_address_receiver(ctx, signature, a_ty, info)?.is_none();
@@ -979,7 +946,7 @@ fn rewrite_call(ctx: &mut Context, op: Ptr<Operation>, rewrite: Rewrite, target:
             let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
                 return;
             };
-            call.drop_arguments(ctx, &positional, target.signature);
+            call.drop_arguments(ctx, &positional, target.cloned.signature);
             let (Some(mut callee), Some(mut gap)) = (call.callee(ctx), call.gap(ctx)) else {
                 return;
             };
@@ -1059,7 +1026,7 @@ fn static_call(
     let callee = FuncSymbolAttr {
         symbol: target.clone.to_string(),
         arguments: instantiated,
-        signature: target.signature,
+        signature: target.cloned.signature,
     };
     let gap = CallAttr {
         receiver: OptionalType::Some(receiver),
@@ -1141,6 +1108,28 @@ fn retarget_removals(ctx: &Context, function: Ptr<Operation>, name: &str, clone:
         }
     }
     op.attributes.set(ATTR_KEY_MOJITO_BODY.clone(), body);
+}
+
+/// What the clone `clone` of the function op `op` without the arguments at
+/// `slots` carries; `None` when `op` carries no declaration.
+fn clone_signature(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    slots: &[u32],
+    clone: &str,
+) -> Result<Option<(Signature, FnDeclAttr)>> {
+    let Some(extra) = FnDeclAttr::of(ctx, op) else {
+        return Ok(None);
+    };
+    let signature = Signature::of(ctx, op)?;
+    let (func_type_generator, extra) =
+        without_arguments(ctx, signature.func_type_generator, &extra, slots)?;
+    let signature = Signature {
+        symbol: clone.to_string(),
+        func_type_generator,
+        ..signature
+    };
+    Ok(Some((signature, extra)))
 }
 
 /// Add to the back of `module` the clone of the generator `op` without the

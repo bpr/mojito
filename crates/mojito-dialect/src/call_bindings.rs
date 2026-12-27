@@ -5,13 +5,13 @@
 //! `mut` or `ref` parameter, or a `read` one of a memory-only type) as a
 //! `!lit.ref` of the caller's storage. These are the rules the emitter and the
 //! dialects' passes read: which parameter each operand binds
-//! ([`call_operand_parameters`], [`signature_operand_parameters`]), which it
-//! receives by address ([`by_address_parameter`], [`by_address_receiver`]),
-//! how a function's parameters bind ([`parameter_bindings_of`]), and which
-//! operands upstream's `LowerArgConventions` loads or spills at a call
-//! ([`loaded_call_operands`], [`spilled_call_operands`]). A checked call's
-//! operands bind as its contract says ([`OperandBinding`]), its receiver read
-//! at the call's setup ([`reads_receiver_by_value`]) and passed by address
+//! ([`signature_operand_parameters`]), which it receives by address
+//! ([`by_address_parameter`], [`by_address_receiver`]), how a function's
+//! parameters bind ([`parameter_bindings_of`]), and which operands upstream's
+//! `LowerArgConventions` loads or spills at a call ([`loaded_call_operands`],
+//! [`spilled_call_operands`]). A checked call's operands bind as its contract
+//! says ([`OperandBinding`]), its receiver read at the call's setup
+//! ([`reads_receiver_by_value`]) and passed by address
 //! ([`receiver_by_address`]) as the emitter passes it. A chained comparison's
 //! link binds its operands as its dunder's call does ([`chain_link_sides`]),
 //! and a middle operand takes the binding both of its links agree on
@@ -22,10 +22,9 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::call::{CallLayout, LayoutSlot};
+use mojito_ast::call::LayoutSlot;
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink};
 use mojito_checked::declaration::{FunctionDeclaration, SlotParameter};
-use mojito_checked::declarations::Declarations;
 use mojito_types::origin::Mutability;
 
 use crate::call_contract::{CalleeSignature, Input};
@@ -38,7 +37,6 @@ use crate::memory_rules::{EntryRebinding, entry_rebinding};
 use crate::mojito::memory::reference_depth;
 use crate::mojito::slot::{peeled, referent};
 use crate::pop::memory::address_element;
-use crate::slots::returns_out_self;
 use crate::types::{dyn_cast, isa};
 
 /// How a call operand binds the parameter its call's selected callee
@@ -320,60 +318,36 @@ pub fn signature_passes_receiver(symbol: &str, signature: &CalleeSignature) -> b
         .is_some_and(|input| receiver_leads(symbol, input.convention))
 }
 
-/// Whether a call of `declaration` in a lowered body passes the address of
-/// the storage its result initializes (a `kgen.call`'s result).
+/// The regular parameter each of a call's `positional` operands binds in a
+/// callee of `signature`, the receiver excluded, as upstream's `lit.call`
+/// binds the callee's `!lit.fn` signature.
 ///
-/// Upstream's signature makes an `out` result a trailing `byref_result`
-/// input, whose address the call passes, unless the result's type is
-/// register-passable and the function does not raise
-/// (`Signatures.cpp`, `TypeConvention::MemoryOnly`): the declaration's
-/// [`FunctionDeclaration::byref_result`], its body's last parameter
-/// slot. Every other function returns its result as the call's value.
-#[must_use]
-pub const fn passes_result_slot(declaration: &FunctionDeclaration) -> bool {
-    declaration.byref_result()
-}
-
-/// The regular parameter each operand of a direct call of `declaration`
-/// binds, its receiver operand excluded.
+/// A call passes its operands in its callee's layout ([`CallLayout`]), one
+/// per declared parameter in order: each binds the slot at its position, a
+/// collector's binding none. A `spread` operand is the positional pack the
+/// call passes whole, at the positional collector's slot. `None` overall
+/// when the operands do not bind.
 ///
-/// One entry per operand after the receiver a call of a method passes as
-/// operand 0 ([`passes_receiver`]), and per operand of any other call;
-/// `None` for an operand a collector takes. The `spread` operand, the
-/// positional pack the call passes, binds the positional collector; it
-/// counts among all the operands. `None` overall when the call does not
-/// bind.
-#[must_use]
-pub fn call_operand_parameters(
-    declaration: &FunctionDeclaration,
-    operands: usize,
-    spread: Option<usize>,
-) -> Option<Vec<Option<usize>>> {
-    if passes_receiver(declaration) {
-        let positional = operands.checked_sub(1)?;
-        let spread = match spread {
-            Some(position) => Some(position.checked_sub(1)?),
-            None => None,
-        };
-        return method_operand_parameters(declaration, positional, spread);
-    }
-    method_operand_parameters(declaration, operands, spread)
-}
-
-/// The regular parameter each operand of a call of `signature` binds, its
-/// receiver excluded, as upstream's `lit.call` binds the callee's `!lit.fn`
-/// signature.
-///
-/// One entry per operand, `None` for an operand a collector takes, the
-/// `spread` pack among them. `None`
-/// overall when the operands do not bind.
+/// [`CallLayout`]: mojito_ast::call::CallLayout
 #[must_use]
 pub fn signature_operand_parameters(
     signature: &CalleeSignature,
     positional: usize,
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
-    operand_parameters(&signature.required, &signature.layout, positional, spread)
+    let layout = &signature.layout;
+    let operands = layout.bind(&[], &signature.required, positional).ok()?;
+    if spread.is_some() && spread != operands.variadic {
+        return None;
+    }
+    Some(
+        (0..positional)
+            .map(|index| match layout.slot(index) {
+                Some(LayoutSlot::Regular(parameter)) => Some(parameter),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// How a callee receives its regular parameter `parameter`, whose operand
@@ -455,21 +429,6 @@ pub enum ParameterBinding {
     Value,
     Address,
     Out,
-}
-
-/// Whether the function `name` is an initializer, whose result is its
-/// `out self`.
-///
-/// It is an initializer symbol
-/// ([`mojito_symbol::symbol::is_initializer_symbol`]) whose declaration,
-/// when there is one, declares no receiver
-/// ([`returns_out_self`]).
-#[must_use]
-pub fn is_initializer(name: &str, declarations: &Declarations) -> bool {
-    mojito_symbol::symbol::is_initializer_symbol(name)
-        && declarations
-            .function(name)
-            .is_none_or(|declaration| returns_out_self(name, declaration))
 }
 
 /// How a call binds each parameter slot of a function of `signature` whose
@@ -787,7 +746,7 @@ impl<'c> BoundCall<'c> {
 
     /// A direct call of `callee`.
     fn declared(callee: &'c Callee, operands: usize, spread: Option<usize>) -> Option<Self> {
-        let receiver = passes_receiver(&callee.declaration);
+        let receiver = callee.passes_receiver();
         Self::of(Some(&callee.operands), receiver, operands, spread)
     }
 
@@ -885,54 +844,6 @@ fn receiver_leads(symbol: &str, convention: Option<ArgConvention>) -> bool {
         .and_then(|(_, member)| member.split('$').next())
         .is_some_and(mojito_symbol::symbol::is_initializer_member);
     convention != Some(ArgConvention::Out) && !initializer
-}
-
-/// The regular parameter each operand of a call of `declaration` binds, its
-/// receiver excluded.
-///
-/// One entry per operand, `None` for an operand a collector takes, the
-/// `spread` pack among them. `None`
-/// overall when the operands do not bind.
-fn method_operand_parameters(
-    declaration: &FunctionDeclaration,
-    positional: usize,
-    spread: Option<usize>,
-) -> Option<Vec<Option<usize>>> {
-    operand_parameters(
-        &declaration.required,
-        &declaration.call_layout(),
-        positional,
-        spread,
-    )
-}
-
-/// The regular parameter each of a call's `positional` operands binds, the
-/// receiver excluded ([`call_operand_parameters`]), in a callee of the operand
-/// layout `layout` whose regular parameters `required` have no default.
-///
-/// A call passes its operands in its callee's layout ([`CallLayout`]), as
-/// upstream's call passes one per declared parameter in order: each binds
-/// the slot at its position, a collector's binding none. A `spread`
-/// operand is the positional pack the call passes whole, at the positional
-/// collector's slot.
-fn operand_parameters(
-    required: &[bool],
-    layout: &CallLayout,
-    positional: usize,
-    spread: Option<usize>,
-) -> Option<Vec<Option<usize>>> {
-    let operands = layout.bind(&[], required, positional).ok()?;
-    if spread.is_some() && spread != operands.variadic {
-        return None;
-    }
-    Some(
-        (0..positional)
-            .map(|index| match layout.slot(index) {
-                Some(LayoutSlot::Regular(parameter)) => Some(parameter),
-                _ => None,
-            })
-            .collect(),
-    )
 }
 
 /// How `input`, at type `ty`, is received by address ([`by_address`]).

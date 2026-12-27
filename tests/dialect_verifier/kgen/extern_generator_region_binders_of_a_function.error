@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+declaration `Box.get`'s region binders are a `!kgen.generator` over `kgen.none`

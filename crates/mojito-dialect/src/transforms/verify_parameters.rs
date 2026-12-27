@@ -53,12 +53,13 @@ use mojito_types::param_expr::{COMPTIME_FOR_OWNER, ParamId};
 use mojito_types::types::{Ty, address_space_ty, binds_pack_elementwise, simd_length_ty};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
-use crate::export::{body_removals, export_declarations, export_function_declaration, param_id};
+use crate::export::{body_removals, param_id};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::verify_symbol_uses;
 use crate::kgen::constant::{Constant, ConstantAttr};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
+use crate::kgen::module::Callee;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::domain::{
@@ -100,7 +101,7 @@ use crate::transforms::forward_view::Body;
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::transforms::unused_arguments::identify_unused_arguments;
 use crate::transforms::unused_parameters::ReducedBody;
-use crate::types::{ExportContext, PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 
 /// The name the pass is registered under.
 pub const PASS_NAME: &str = "verify-parameters";
@@ -138,9 +139,7 @@ impl Pass for VerifyParametersPass {
 /// The first use that does not hold, naming the declaration it is in, and
 /// an attribute of a kind no op of a body carries.
 pub fn verify_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
-    let params = ExportContext::default();
-    let declarations = export_declarations(ctx, &params, module, &|_| None)?;
-    let types = &TrivialTypes::of_module(ctx, module, declarations)?;
+    let types = &TrivialTypes::of_module(ctx, module)?;
     let declaration = |name: &str, held: Held| match held {
         Ok(()) => Ok(()),
         Err(finding) => input_err!(module.loc(ctx), "`{name}`: {finding}"),
@@ -172,7 +171,7 @@ pub fn verify_parameters(ctx: &Context, module: ModuleOp) -> Result<()> {
         }
         .generator(op)?;
     }
-    verify_symbol_uses(ctx, module, &|_| None)
+    verify_symbol_uses(ctx, module)
 }
 
 /// Whether the uses read so far hold: the first that does not, in words.
@@ -195,7 +194,6 @@ fn function_scope(ctx: &Context, name: &str, types: &TrivialTypes) -> Result<Sco
             }
         }
         link = callee
-            .declaration
             .enclosing
             .as_deref()
             .map(|enclosing| types.module().callee(ctx, enclosing))
@@ -563,9 +561,7 @@ impl GeneratorVerifier<'_> {
                 (entry.callee.as_str(), params)
             })
             .collect();
-        let params = self.types.params();
-        let Some(declaration) = export_function_declaration(ctx, params, op, self.signature)?
-        else {
+        let Some(callee) = Callee::of(ctx, op)? else {
             return Ok(());
         };
         let callee_params = |callee: &str| removed.get(callee).map(Vec::as_slice);
@@ -573,8 +569,7 @@ impl GeneratorVerifier<'_> {
             ctx,
             function: op,
             ops: nested_ops(ctx, op),
-            symbol: &self.signature.symbol,
-            declaration: &declaration,
+            callee: &callee,
             callees: self.callees,
             types: self.types,
             destroy_indexes: &HashSet::new(),

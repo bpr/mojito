@@ -1,20 +1,13 @@
-//! What a `builtin.module` of the dialects' ops says of itself: the
-//! declarations its items carry, and the queries of an op a pass or a
-//! backend reads.
-//!
-//! A declaration's expressions are rebuilt raw, so nothing folds. The
-//! module's link dependency resolves through the caller's `packages`, and
-//! the collector lists the program's `*xs` bodies are spelled over are
-//! rebuilt from the declarations, as linking builds them.
+//! The queries of an op a pass or a backend reads: the register a value
+//! stands for, the source operator an op applies, the place an access
+//! reaches, and a body's ops and values in source order.
 //!
 //! A value stands for the register its given name `r<N>` names
 //! ([`value_register`]), and the ops and values of a body are listed in source
 //! order ([`ordered_ops`], [`defined_values`]).
 
 use pliron::basic_block::BasicBlock;
-use pliron::builtin::attributes::TypeAttr;
-use pliron::builtin::op_interfaces::{OneResultInterface, SingleBlockRegionInterface};
-use pliron::builtin::ops::ModuleOp;
+use pliron::builtin::op_interfaces::OneResultInterface;
 use pliron::common_traits::Named;
 use pliron::context::{Context, Ptr};
 use pliron::input_err_noloc;
@@ -25,10 +18,6 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::CollectorParams;
-use mojito_checked::declarations::Declarations;
-use mojito_checked::declarations::ImportedDeclarations;
 use mojito_types::mlir::{CmpPredicate, PopOp};
 use mojito_types::param_expr::ParamId;
 
@@ -38,23 +27,15 @@ use crate::index::{
     MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
 use crate::kgen::call::RaiseEdgeInterface;
-use crate::kgen::decl::export_declaration;
 use crate::kgen::memory::{GepIndex, gep_index};
-use crate::kgen::module::linked_package;
-use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ops::{ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
-use crate::lit::structs::{StructDeclOp, export_struct, export_struct_type};
-use crate::lit::traits::{TraitDeclOp, export_trait};
 use crate::lit::var::{GerElement, RefStructGerOp, VarDeclOp};
 use crate::mojito::scalar::{NotOp, OperatorCallOp};
 use crate::mojito::slot::{
     PayloadProject, PayloadVar, PlaceAttr, RefProjectOp, SlotsAttr, referent,
 };
-use crate::mojito::{
-    ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
-    FnDeclAttr, PayloadParamId,
-};
+use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadParamId};
 use crate::place::{Place, Proj};
 use crate::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
@@ -62,102 +43,7 @@ use crate::pop::scalar::{
     RemOp, RoundOp, SelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp, StringAddressOp,
     StringSizeOp, SubOp, TruncOp,
 };
-use crate::types::ExportContext;
 use crate::value::Reg;
-
-/// The packages a module's link dependencies name, by symbol.
-pub type Packages<'a> = &'a dyn Fn(&str) -> Option<ImportedDeclarations>;
-
-/// The struct and trait declarations of the concrete program `module`
-/// stands for, as a lowering to LLVM reads them, their expressions into
-/// `params`.
-///
-/// Each struct holds what a value of its type needs
-/// ([`export_struct_type`]). The functions' declarations are left out, as
-/// each is read at its own op ([`export_function_declaration`]), and a
-/// concrete module imports no package.
-pub fn export_type_declarations(
-    ctx: &Context,
-    params: &ExportContext,
-    module: ModuleOp,
-) -> Result<Declarations> {
-    let mut declarations = Declarations::default();
-    let block = module.get_body(ctx, 0);
-    for op in block.deref(ctx).iter(ctx) {
-        if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-            declarations
-                .structs
-                .push(export_struct_type(ctx, params, structure)?);
-        } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
-            declarations
-                .traits
-                .push(export_trait(ctx, params, declaration)?);
-        }
-    }
-    Ok(completed(declarations))
-}
-
-/// The declarations of the program `module` stands for, its expressions
-/// into `params`, its imported package resolved through `packages`.
-///
-/// # Errors
-///
-/// A declaration that does not export, or an op no program's module holds.
-pub fn export_declarations(
-    ctx: &Context,
-    params: &ExportContext,
-    module: ModuleOp,
-    packages: Packages<'_>,
-) -> Result<Declarations> {
-    let mut declarations = Declarations {
-        imported: linked_package(ctx, module, packages)?,
-        ..Declarations::default()
-    };
-    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
-        declare(ctx, params, op, &mut declarations)?;
-    }
-    Ok(completed(declarations))
-}
-
-/// The source declaration the function op `op`, carrying `signature`,
-/// stands for, when it carries one, its expressions into `params`.
-///
-/// A generator's is its own signature. A `kgen.func`'s is its
-/// `mojito_declaration`, which it carries exactly when it carries a
-/// `mojito.fn_decl`.
-pub fn export_function_declaration(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-    signature: &Signature,
-) -> Result<Option<FunctionDeclaration>> {
-    let concrete = Operation::is_op::<FuncOp>(op, ctx);
-    let declared = if concrete {
-        op.deref(ctx)
-            .attributes
-            .get::<TypeAttr>(&ATTR_KEY_MOJITO_DECLARATION)
-            .map(|declared| declared.get_type(ctx))
-    } else {
-        Some(signature.func_type_generator)
-    };
-    let extra = declaration_extra(ctx, op);
-    if concrete && declared.is_some() != extra.is_some() {
-        return input_err_noloc!(
-            "`kgen.func` `{}` carries a `mojito_declaration` exactly when it carries a `mojito.fn_decl`",
-            signature.symbol
-        );
-    }
-    extra
-        .zip(declared)
-        .map(|(extra, declared)| {
-            let source = Signature {
-                func_type_generator: declared,
-                ..signature.clone()
-            };
-            export_declaration(ctx, params, &source, &extra)
-        })
-        .transpose()
-}
 
 /// The register a value's given name `r<N>` names.
 pub fn value_register(ctx: &Context, value: Value) -> Result<u32> {
@@ -459,75 +345,6 @@ pub(crate) fn param_id(id: &PayloadParamId) -> ParamId {
     }
 }
 
-/// The `mojito.fn_decl` an op carries, if any.
-fn declaration_extra(ctx: &Context, op: pliron::context::Ptr<Operation>) -> Option<FnDeclAttr> {
-    op.deref(ctx)
-        .attributes
-        .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL)
-        .cloned()
-}
-
-/// The item the module-level op `op` stands for, its expressions into
-/// `params`.
-/// Add the declaration the module's item `op` carries, if it carries one, to
-/// `declarations`.
-fn declare(
-    ctx: &Context,
-    params: &ExportContext,
-    op: Ptr<Operation>,
-    declarations: &mut Declarations,
-) -> Result<()> {
-    if Operation::is_op::<GeneratorOp>(op, ctx) || Operation::is_op::<FuncOp>(op, ctx) {
-        let signature = Signature::of(ctx, op)?;
-        declarations
-            .functions
-            .extend(export_function_declaration(ctx, params, op, &signature)?);
-    } else if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
-        declarations
-            .traits
-            .push(export_trait(ctx, params, declaration)?);
-    } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-        declarations
-            .structs
-            .push(export_struct(ctx, params, structure)?);
-    } else if Operation::is_op::<ExternGeneratorOp>(op, ctx) {
-        let signature = Signature::of(ctx, op)?;
-        let Some(extra) = declaration_extra(ctx, op) else {
-            return input_err_noloc!(
-                "extern generator `{}` carries its declaration",
-                signature.symbol
-            );
-        };
-        declarations
-            .functions
-            .push(export_declaration(ctx, params, &signature, &extra)?);
-    } else {
-        return input_err_noloc!(
-            "a program's module holds generators, concrete functions, traits, and structs alone"
-        );
-    }
-    Ok(())
-}
-
-/// `declarations`, read from a module's items in their order, as a lookup
-/// reads them: the traits by name, and the collector lists resolved.
-fn completed(mut declarations: Declarations) -> Declarations {
-    declarations
-        .traits
-        .sort_by(|left, right| left.name.cmp(&right.name));
-    declarations.collectors = collector_params(&declarations);
-    declarations
-}
-
-/// The collector lists `declarations` spell, as linking builds them.
-fn collector_params(declarations: &Declarations) -> CollectorParams {
-    CollectorParams::of(|name| {
-        declarations
-            .structure(name)
-            .map(|declaration| declaration.param_decls.as_slice())
-    })
-}
-
 /// Push the values [`ops_defined_values`] lists of `ops` onto `out`, named
 /// or not.
 fn push_defined_values(ctx: &Context, ops: &[Ptr<Operation>], out: &mut Vec<Value>) {
@@ -592,7 +409,10 @@ const fn compare_form(predicate: CmpPredicate) -> ScalarForm {
 
 #[cfg(test)]
 mod tests {
+    use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
+
     use super::*;
+    use crate::kgen::ops::GeneratorOp;
     use crate::print::tests::verifier_case;
 
     /// An op's results come before its regions' entry arguments, an `if`'s
@@ -620,31 +440,6 @@ mod tests {
                 .map(|value| value_register(&ctx, value).unwrap())
                 .collect();
             assert_eq!(found, registers, "{case}");
-        }
-    }
-    /// Each function's declaration exports at its own op, a generator's, a
-    /// bodiless one's, and an instance's alike, and the types' declarations
-    /// without them.
-    #[test]
-    fn a_module_s_declarations_export_without_its_bodies() {
-        for case in ["kgen/call", "mojito/value_copy_in_an_instance"] {
-            let (ctx, module) = verifier_case(case);
-            let params = ExportContext::default();
-            let types = export_type_declarations(&ctx, &params, module).unwrap();
-            assert!(types.functions.is_empty(), "{case}");
-            let mut symbols = Vec::new();
-            let mut exported = Vec::new();
-            for op in module.get_body(&ctx, 0).deref(&ctx).iter(&ctx) {
-                let Ok(signature) = Signature::of(&ctx, op) else {
-                    continue;
-                };
-                let declaration =
-                    export_function_declaration(&ctx, &params, op, &signature).unwrap();
-                exported.extend(declaration.map(|declaration| declaration.lowered_name));
-                symbols.push(signature.symbol);
-            }
-            assert!(!symbols.is_empty(), "{case}");
-            assert_eq!(exported, symbols, "{case}");
         }
     }
 }

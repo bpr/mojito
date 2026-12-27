@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`Box.__init__`'s implicit inputs are its `__error__`, then its result, not `__error__`

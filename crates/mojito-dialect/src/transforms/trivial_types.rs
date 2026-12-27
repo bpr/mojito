@@ -15,44 +15,33 @@ use pliron::pass::{Analysis, AnalysisManager};
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_checked::declarations::Declarations;
-
-use crate::export::export_type_declarations;
-use crate::kgen::module::{KgenModule, linked_package};
+use crate::kgen::module::KgenModule;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::types::ExportContext;
 
 /// The analysis of a `builtin.module`, whose struct declarations it reads.
 ///
 /// It also reads those of the package the module links, as the context has
-/// loaded it ([`linked_package`], [`KgenModule`]): a generator's module
+/// loaded it ([`KgenModule`]): a generator's module
 /// declares none of its package's structs. The default is an analysis of a
 /// module declaring nothing.
 #[derive(Default)]
 pub struct TrivialTypes {
-    declarations: Declarations,
     info: TypeDeclInfo,
     params: ExportContext,
 }
 
 impl TrivialTypes {
-    /// The answers for `module`, whose declarations are `declarations`, read
-    /// outside its analysis.
+    /// The answers for `module`, read outside its analysis.
     ///
     /// # Errors
     ///
     /// As [`KgenModule::of`].
-    pub fn of_module(ctx: &Context, module: ModuleOp, declarations: Declarations) -> Result<Self> {
+    pub fn of_module(ctx: &Context, module: ModuleOp) -> Result<Self> {
         Ok(Self {
-            declarations,
             info: TypeDeclInfo::of(ctx, module)?,
             ..Self::default()
         })
-    }
-
-    /// The module's struct and trait declarations.
-    pub const fn declarations(&self) -> &Declarations {
-        &self.declarations
     }
 
     /// The structs the module's symbols name.
@@ -95,14 +84,6 @@ impl Analysis for TrivialTypes {
                 "the trivial types are a `builtin.module`'s"
             );
         };
-        let params = ExportContext::default();
-        let declarations = Declarations {
-            imported: linked_package(ctx, module, &|_| None)?,
-            ..export_type_declarations(ctx, &params, module)?
-        };
-        Ok(Self {
-            params,
-            ..Self::of_module(ctx, module, declarations)?
-        })
+        Self::of_module(ctx, module)
     }
 }

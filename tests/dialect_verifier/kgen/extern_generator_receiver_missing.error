@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+method `Box.get`'s first input is its receiver, `self`

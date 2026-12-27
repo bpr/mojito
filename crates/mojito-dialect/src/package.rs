@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
+use pliron::input_err_noloc;
 use pliron::irbuild::cloning::{IrMapping, clone_operation, clone_operation_into_context};
 use pliron::irbuild::listener::DummyListener;
 use pliron::irbuild::rewriter::IRRewriter;
@@ -48,7 +49,6 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_checked::package::{Package, PackageUnit, PackageView};
 use mojito_checked::unit::UnitProgram;
@@ -60,8 +60,12 @@ use crate::export::body_removals;
 use crate::header::GeneratorHeader;
 use crate::import::{GeneratorModule, STD_PACKAGE};
 use crate::inline_cost::FreshSplice;
-use crate::kgen::module::{KgenModule, declare_package_function, load_package, view_package};
+use crate::kgen::module::{
+    KgenModule, declare_package_function, load_package, package_function, view_package,
+};
+use crate::kgen::ops::Signature;
 use crate::link::called_clones;
+use crate::mojito::FnDeclAttr;
 use crate::rewriter::named_register_bound;
 use crate::transforms::callees::{Follows, PackageCallee, PackageGenerators, define_callee};
 use crate::transforms::pre_elaboration::{generator, lower_lit_pipeline, package_successors};
@@ -203,7 +207,7 @@ impl PackageBodies {
                 .transpose()
         })?;
         if let Some(op) = copied {
-            import_clone(ctx, &self.package, name)?;
+            self.import_clone(ctx, name)?;
             self.declare_called_clones(ctx, op)?;
         }
         Ok(copied)
@@ -217,11 +221,11 @@ impl PackageBodies {
     ///
     /// # Errors
     ///
-    /// A clone's declaration that does not import.
+    /// A clone's declaration that does not clone.
     pub fn declare_called_clones(&self, ctx: &mut Context, root: Ptr<Operation>) -> Result<()> {
         for clone in called_clones(ctx, root) {
-            if self.package.declarations.function(&clone).is_some() || self.contains(&clone) {
-                import_clone(ctx, &self.package, &clone)?;
+            if self.package.declarations.holds_clone(&clone) || self.contains(&clone) {
+                self.import_clone(ctx, &clone)?;
             }
         }
         Ok(())
@@ -315,6 +319,35 @@ impl PackageBodies {
     /// How many units have been emitted so far.
     pub fn units_lowered(&self) -> usize {
         self.locked(|_, bodies| bodies.table.borrow().units.len())
+    }
+
+    /// Declare in `ctx`, a context of a program's, the function `name` when it
+    /// is a clone the package holds ([`declare_package_function`]), as the
+    /// package's own context declares it.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not clone.
+    fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()> {
+        if removed_argument_generator(name) == name
+            || package_function(ctx, STD_PACKAGE, name).is_some()
+        {
+            return Ok(());
+        }
+        let copied = self.locked(|held, _| {
+            package_function(held, STD_PACKAGE, name)
+                .map(|op| copy_into(held, op, ctx, &mut IrMapping::new()))
+                .transpose()
+        })?;
+        let Some(op) = copied else {
+            return Ok(());
+        };
+        if let Some(extra) = FnDeclAttr::of(ctx, op) {
+            let signature = Signature::of(ctx, op)?;
+            declare_package_function(ctx, STD_PACKAGE, &signature, extra)?;
+        }
+        Operation::erase(op, ctx);
+        Ok(())
     }
 
     /// Run `read` with the package's context, under its lock.
@@ -780,7 +813,7 @@ impl<'a> HeldBodies<'a> {
         let lowered = viewed(ctx, &view, |ctx| {
             let module = lone_module(ctx, (name, op), declarations)
                 .map_err(|error| error.disp(ctx).to_string())?;
-            let finding = match lower_lit_pipeline(ctx, module, declarations) {
+            let finding = match lower_lit_pipeline(ctx, module) {
                 Ok(findings) => findings.into_iter().next(),
                 Err(error) => Some(format!(
                     "the package body's `lower-lit` refused: {}",
@@ -1053,14 +1086,23 @@ impl PackageGenerators for StagedGenerators<'_> {
         Ok(callee)
     }
 
-    fn declare_clone(&self, ctx: &mut Context, declaration: FunctionDeclaration) -> Result<()> {
-        declare_package_function(ctx, STD_PACKAGE, &declaration)?;
-        self.bodies.package.declarations.register_clone(declaration);
+    fn declare_clone(
+        &self,
+        ctx: &mut Context,
+        signature: &Signature,
+        extra: FnDeclAttr,
+    ) -> Result<()> {
+        declare_package_function(ctx, STD_PACKAGE, signature, extra)?;
+        self.bodies
+            .package
+            .declarations
+            .register_clone(&signature.symbol);
         Ok(())
     }
 
-    fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()> {
-        import_clone(ctx, self.bodies.package, name)
+    /// The package's own context declares each clone as its finish makes it.
+    fn import_clone(&self, _: &mut Context, _: &str) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -1132,36 +1174,23 @@ impl PackageGenerators for ProgramGenerators<'_> {
                 .transpose()
         })?;
         if let Some(callee) = &callee {
-            import_clone(ctx, &self.bodies.package, name)?;
+            self.bodies.import_clone(ctx, name)?;
             self.bodies.declare_called_clones(ctx, callee.op)?;
             define_callee(ctx, module, symbols, (name, callee.op))?;
         }
         Ok(callee)
     }
 
-    fn declare_clone(&self, ctx: &mut Context, declaration: FunctionDeclaration) -> Result<()> {
-        declare_package_function(ctx, STD_PACKAGE, &declaration)?;
-        self.bodies.package.declarations.register_clone(declaration);
-        Ok(())
+    fn declare_clone(&self, _: &mut Context, signature: &Signature, _: FnDeclAttr) -> Result<()> {
+        input_err_noloc!(
+            "a program's pass makes no clone of a package's function, and made `{}`",
+            signature.symbol
+        )
     }
 
     fn import_clone(&self, ctx: &mut Context, name: &str) -> Result<()> {
-        import_clone(ctx, &self.bodies.package, name)
+        self.bodies.import_clone(ctx, name)
     }
-}
-
-/// Declare in `ctx` the function `name` when it is a clone `package` holds
-/// ([`declare_package_function`]).
-fn import_clone(ctx: &mut Context, package: &Package, name: &str) -> Result<()> {
-    if removed_argument_generator(name) == name {
-        return Ok(());
-    }
-    package
-        .declarations
-        .function(name)
-        .map_or(Ok(()), |declaration| {
-            declare_package_function(ctx, STD_PACKAGE, declaration)
-        })
 }
 
 /// The generator `name` is a `_REMOVED_ARG` clone of, and how many clones

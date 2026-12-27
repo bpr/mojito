@@ -43,10 +43,8 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_symbol::symbol::is_trait_dispatch_symbol;
 
-use crate::call_bindings::passes_receiver;
 use crate::call_contract::{calls_bound_callee, method_witness};
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{
@@ -154,17 +152,17 @@ pub fn method_as_call(
 pub fn call_resolved_method(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
-    (call, signature): (CallMethodOp, TypeHandle),
-    declaration: &FunctionDeclaration,
+    call: CallMethodOp,
+    callee: &Callee,
 ) -> Result<Option<CallOp>> {
     let Some(gap) = call.gap(ctx) else {
         return Ok(None);
     };
-    let Some(made) = resolved_call(ctx, call, signature) else {
+    let Some(made) = resolved_call(ctx, call, callee.signature) else {
         return Ok(None);
     };
     let op = call.get_operation();
-    if !gap.recv_writes && declaration.receiver_convention == Some(ArgConvention::Ref) {
+    if !gap.recv_writes && callee.receiver_convention() == Some(ArgConvention::Ref) {
         let receiver = op.deref(ctx).get_operand(0);
         lend_immutably(ctx, receiver);
     }
@@ -173,7 +171,7 @@ pub fn call_resolved_method(
     Operation::erase(op, ctx);
     let adapted = gap.result_adapter != PayloadResultAdapter::Absent;
     let value = made.value_result(ctx);
-    if value.is_none() || !adapted || !declaration.returns_reference {
+    if value.is_none() || !adapted || !callee.results.returns_reference {
         return Ok(Some(made));
     }
     let after = match postlude_placement(ctx, made) {
@@ -290,7 +288,7 @@ pub fn directly_called_method<'d>(
     }
     Ok(symbols
         .callee(ctx, callee)?
-        .filter(|callee| passes_receiver(&callee.declaration)))
+        .filter(|callee| callee.passes_receiver()))
 }
 
 /// Put `made`, a call standing for the call `op`, in its place: its results

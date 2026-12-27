@@ -15,9 +15,6 @@ use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
-use mojito_checked::declarations::Declarations;
-
-use crate::export::export_declarations;
 use crate::kgen::ops::Signature;
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_ops::lower_function_ops;
@@ -25,7 +22,6 @@ use crate::transforms::lower_lit_types::{
     function_bindings, lower_function_types, module_functions,
 };
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::ExportContext;
 
 /// The pass's name, upstream's `LowerLIT`'s argument.
 pub const PASS_NAME: &str = "lower-lit";
@@ -53,16 +49,14 @@ impl Pass for LowerLitPass {
                 "`{PASS_NAME}` runs on a `builtin.module`"
             );
         };
-        let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)?;
-        let changed = lower_lit(ctx, module, &declarations)?;
+        let changed = lower_lit(ctx, module)?;
         let mut result = PassResult::default();
         result.ir_changed = IRStatus::from(!changed.is_empty());
         Ok(result)
     }
 }
 
-/// `lower-lit` over each body of `module`, whose declarations are
-/// `declarations`. Returns the symbol of each function it changed, in the
+/// `lower-lit` over each body of `module`. Returns the symbol of each function it changed, in the
 /// module's order.
 ///
 /// Every function's parameter bindings are read before any is lowered,
@@ -72,12 +66,8 @@ impl Pass for LowerLitPass {
 ///
 /// Either phase's refusal ([`crate::transforms::lower_lit_ops::lower_lit_ops`],
 /// [`crate::transforms::lower_lit_types::lower_lit_types`]).
-pub fn lower_lit(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<Vec<String>> {
-    let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
+pub fn lower_lit(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
+    let types = TrivialTypes::of_module(ctx, module)?;
     let callees = Callees::default();
     let functions = module_functions(ctx, module);
     let bindings = function_bindings(ctx, &functions, &types)?;

@@ -7,11 +7,9 @@ use pliron::operation::Operation;
 
 use super::LifetimeCheck;
 use super::facts::VarId;
-use crate::export::export_declarations;
 use crate::kgen::ops::Signature;
 use crate::print::tests::pass_case;
 use crate::transforms::lower_lit_types::module_functions;
-use crate::types::ExportContext;
 
 mod owned_values;
 mod register_loans;
@@ -31,13 +29,11 @@ struct Case {
 /// The generator `name` of the case `file` of the pass.
 fn case(file: &str, name: &str) -> Case {
     let (ctx, module) = pass_case(&format!("check-lifetimes/{file}"));
-    let declarations =
-        export_declarations(&ctx, &ExportContext::default(), module, &|_| None).unwrap();
     let generator = module_functions(&ctx, module)
         .into_iter()
         .find(|function| Signature::of(&ctx, *function).is_ok_and(|found| found.symbol == name))
         .unwrap();
-    let check = LifetimeCheck::new(&ctx, module, &declarations).unwrap();
+    let check = LifetimeCheck::new(&ctx, module).unwrap();
     Case {
         ctx,
         generator,

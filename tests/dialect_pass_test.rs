@@ -151,6 +151,6 @@ fn context() -> Result<Context, String> {
 
 fn verify(ctx: &Context, module: ModuleOp) -> Result<(), String> {
     verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+        .and_then(|()| verify_symbol_uses(ctx, module))
         .map_err(|error| error.disp(ctx).to_string())
 }

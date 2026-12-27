@@ -19,13 +19,13 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_checked::declarations::Signature;
 pub(super) use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 
 use super::interior::InteriorFacts;
 use super::region_walk::{known_terminator, region_op};
 use super::register_ends::RegisterEnds;
+use crate::call_contract::CalleeSignature;
 use crate::destructor_rules::droppable_store;
 use crate::export::{ordered_ops, slot_values};
 use crate::fold::FoldAdaptor;
@@ -248,7 +248,7 @@ impl MoveFacts {
     pub(super) fn of(
         ctx: &Context,
         function: Ptr<Operation>,
-        signature: Signature<'_>,
+        signature: &CalleeSignature,
         reader: &Reader<'_>,
         reading: Reading,
     ) -> Result<Self> {
@@ -324,7 +324,7 @@ pub(super) struct Slots {
 impl Slots {
     /// The `out self`, when the body, whose signature is `signature`, is an
     /// initializer's.
-    pub(super) fn receiver(&self, signature: Signature<'_>) -> Option<VarId> {
+    pub(super) fn receiver(&self, signature: &CalleeSignature) -> Option<VarId> {
         out_self_slot_of(&self.symbol, self.params, &self.names, signature)
     }
 
@@ -727,7 +727,7 @@ impl<'a> Body<'a> {
     fn context(
         &self,
         ordered: &[Ptr<Operation>],
-        signature: Signature<'_>,
+        signature: &CalleeSignature,
         facts: &mut MoveFacts,
     ) -> Result<Handles> {
         let ctx = self.ctx;

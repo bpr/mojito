@@ -61,7 +61,6 @@ use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::package::{FinishedPipeline, HeldBodies, PackageBodies, StagedBody};
 use crate::parameter_rules::has_parameters;
 use crate::rewriter::{named_register_bound, named_values, nested_ops};
-use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
 
 /// One pass of [`PIPELINE`].
@@ -220,7 +219,7 @@ pub fn lower_package_body(
 }
 
 /// Upstream's `buildCheckLITPipeline` over the generators of `module`, the
-/// emitter's, declared by `declarations`.
+/// emitter's.
 ///
 /// It is `LowerSemanticCF`'s copy of each `finally`
 /// ([`crate::transforms::lower_semantic_cf`]), timed as
@@ -240,7 +239,6 @@ pub fn lower_package_body(
 pub fn check_lit_pipeline(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &Declarations,
 ) -> Result<std::result::Result<Vec<String>, OwnershipError>> {
     let findings = lower_semantic_cf_module(ctx, module);
     if !findings.is_empty() {
@@ -248,7 +246,7 @@ pub fn check_lit_pipeline(
     }
     let checked = {
         let _check = mojito_common::timing::span(crate::transforms::check_lifetimes::PASS_NAME);
-        crate::transforms::check_lifetimes::check_and_elaborate(ctx, module, declarations)?
+        crate::transforms::check_lifetimes::check_and_elaborate(ctx, module)?
     };
     let step = crate::transforms::check_lifetimes::PASS_NAME;
     Ok(checked.map(|()| verified(ctx, module, format_args!("`{step}`"), false)))
@@ -257,7 +255,7 @@ pub fn check_lit_pipeline(
 /// Upstream's `buildLowerLITPipeline` over the generators of `module`, a
 /// package body's, whose ownership the library's build has checked.
 ///
-/// They are as the emitter built them, declared by `declarations`. The pipeline is
+/// They are as the emitter built them. The pipeline is
 /// [`check_lit_pipeline`] with no check: `lower-semantic-cf`, then
 /// `CheckLifetimes`' drop elaboration
 /// ([`crate::transforms::check_lifetimes::elaborate_drops`]), timed as
@@ -270,30 +268,25 @@ pub fn check_lit_pipeline(
 /// # Errors
 ///
 /// A step's refusal.
-pub fn lower_lit_pipeline(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<Vec<String>> {
+pub fn lower_lit_pipeline(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
     let findings = lower_semantic_cf_module(ctx, module);
     if !findings.is_empty() {
         return Ok(findings);
     }
     {
         let _drops = mojito_common::timing::span("drops.elaborate");
-        crate::transforms::check_lifetimes::elaborate_drops(ctx, module, declarations)?;
+        crate::transforms::check_lifetimes::elaborate_drops(ctx, module)?;
     }
     let step = crate::transforms::check_lifetimes::PASS_NAME;
     let findings = verified(ctx, module, format_args!("`{step}`"), false);
     if !findings.is_empty() {
         return Ok(findings);
     }
-    lower_lit_module(ctx, module, declarations)
+    lower_lit_module(ctx, module)
 }
 
 /// `LowerLIT` ([`crate::transforms::lower_lit::lower_lit`]) over the
-/// generators of `module`, whose drops are elaborated, declared by
-/// `declarations`, timed as `lower-lit`.
+/// generators of `module`, whose drops are elaborated, timed as `lower-lit`.
 ///
 /// In debug builds the module is verified after it, and the finding, if
 /// any, is returned, naming `lower-lit`.
@@ -301,21 +294,16 @@ pub fn lower_lit_pipeline(
 /// # Errors
 ///
 /// `lower-lit`'s refusal.
-pub fn lower_lit_module(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<Vec<String>> {
+pub fn lower_lit_module(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
     {
         let _lower = mojito_common::timing::span("lower-lit");
-        crate::transforms::lower_lit::lower_lit(ctx, module, declarations)?;
+        crate::transforms::lower_lit::lower_lit(ctx, module)?;
     }
     let step = crate::transforms::lower_lit::PASS_NAME;
     Ok(verified(ctx, module, format_args!("`{step}`"), true))
 }
 
-/// Lower the bodies of the artifact module `module`, declared by
-/// `declarations`, that keep their slots.
+/// Lower the bodies of the artifact module `module` that keep their slots.
 ///
 /// Their drops are elaborated already: `lower-semantic-cf` runs, then
 /// [`lower_lit_module`]. A body already lowered holds nothing to lower.
@@ -327,10 +315,9 @@ pub fn lower_lit_module(
 pub fn lower_artifact_module(
     ctx: &mut Context,
     module: ModuleOp,
-    declarations: &Declarations,
 ) -> std::result::Result<(), String> {
     crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
-    let findings = lower_lit_module(ctx, module, declarations)
+    let findings = lower_lit_module(ctx, module)
         .map_err(|error| format!("`lower-lit` refused: {}", error.disp(ctx)))?;
     findings.into_iter().next().map_or(Ok(()), Err)
 }
@@ -428,7 +415,7 @@ fn finish(
                 }
             }
             PreElaborationPass::RemoveUnusedParams => {
-                let run = remove_unused_params(ctx, module, None, Some(seam))?;
+                let run = remove_unused_params(ctx, module, Some(seam))?;
                 changed |= run.changed;
                 if let Some(made) = run.clone {
                     made.unlink(ctx);
@@ -438,7 +425,7 @@ fn finish(
                 removals.push((stage, body_removals(ctx, op)));
             }
             PreElaborationPass::InlineParametric => {
-                let mut run = inline_parametric(ctx, module, None, Some(seam))?;
+                let mut run = inline_parametric(ctx, module, Some(seam))?;
                 changed |= run.changed;
                 if changed {
                     let op = generator(ctx, module, name)?;
@@ -540,7 +527,7 @@ fn verified(
             if parameters {
                 verify_parameters(ctx, module)
             } else {
-                verify_symbol_uses(ctx, module, &|_| None)
+                verify_symbol_uses(ctx, module)
             }
         })
         .err()
@@ -596,11 +583,9 @@ fn run_pass(
     });
     match pass {
         PreElaborationPass::RemoveUnusedParams => {
-            remove_unused_params(ctx, module, None, seam).map(|_| ())
+            remove_unused_params(ctx, module, seam).map(|_| ())
         }
-        PreElaborationPass::InlineParametric => {
-            inline_parametric(ctx, module, None, seam).map(|_| ())
-        }
+        PreElaborationPass::InlineParametric => inline_parametric(ctx, module, seam).map(|_| ()),
         PreElaborationPass::EliminateDeadSymbols => EliminateDeadSymbolsPass::new(inputs.exports)
             .run(module.get_operation(), ctx, &mut AnalysisManager::default())
             .map(|_| ()),
@@ -618,17 +603,13 @@ fn run_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::export_declarations;
     use crate::print::tests::pass_case;
-    use crate::types::ExportContext;
 
     #[test]
     fn a_package_cycle_walk_follows_the_destructor_a_drop_runs() {
         let (mut ctx, module) = pass_case("check-lifetimes/destructor_closes_cycle");
         let ctx = &mut ctx;
-        let declarations = &export_declarations(ctx, &ExportContext::default(), module, &|_| None)
-            .expect("the case's declarations read");
-        let findings = lower_lit_pipeline(ctx, module, declarations).expect("the case lowers");
+        let findings = lower_lit_pipeline(ctx, module).expect("the case lowers");
         assert!(findings.is_empty(), "{findings:?}");
         let successors = |name: &str| {
             let op = generator(ctx, module, name).expect("the case holds the function");

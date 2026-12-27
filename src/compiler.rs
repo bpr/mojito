@@ -5,6 +5,7 @@ use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
 use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
 use crate::ct::CtValue;
+use crate::dialect::kgen::module::{KgenModule, elaboration_roots};
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::dialect::transforms::verify_parameters;
@@ -160,31 +161,21 @@ impl CompiledProgram {
         let ProgramModule { mut ctx, module } = self
             .elaborable_module()
             .map_err(ElaborationFailure::Verify)?;
-        let declarations = crate::dialect::export::export_declarations(
-            &ctx,
-            &crate::dialect::types::ExportContext::default(),
-            module,
-            &|_| None,
-        )
-        .map_err(|error| {
-            ElaborationFailure::Verify(vec![format!(
-                "the module's declarations do not read: {}",
-                error.disp(&ctx)
-            )])
-        })?;
-        let entries = crate::dialect::kgen::module::elaboration_roots(
-            &ctx,
-            module,
-            &declarations,
-            &self.exports,
-        );
+        let entries = KgenModule::of(&ctx, module)
+            .and_then(|symbols| elaboration_roots(&ctx, module, &symbols, &self.exports))
+            .map_err(|error| {
+                ElaborationFailure::Verify(vec![format!(
+                    "the module's declarations do not read: {}",
+                    error.disp(&ctx)
+                )])
+            })?;
         let _elaborate = timing::span("elaborate");
         let elaborated = with_compile_time_defines(&self.defines, || {
             crate::native::elaborate::elaborate_module(
                 &mut ctx,
                 &|span| self.source_point(span),
                 place,
-                (module, &declarations),
+                module,
                 self.package.as_deref().map(|package| &package.bodies),
                 &entries,
                 crate::native::elaborate::ElaboratorOptions {
@@ -295,12 +286,9 @@ impl CompiledProgram {
     /// Its refusal, or the verifier's finding after it.
     fn lit_lowered_module(&self) -> Result<ProgramModule, Vec<String>> {
         let ProgramModule { mut ctx, module } = self.checked_module()?;
-        let findings = crate::dialect::transforms::pre_elaboration::lower_lit_module(
-            &mut ctx,
-            module,
-            &self.declarations,
-        )
-        .map_err(|error| vec![format!("`lower-lit` refused: {}", error.disp(&ctx))])?;
+        let findings =
+            crate::dialect::transforms::pre_elaboration::lower_lit_module(&mut ctx, module)
+                .map_err(|error| vec![format!("`lower-lit` refused: {}", error.disp(&ctx))])?;
         if findings.is_empty() {
             Ok(ProgramModule { ctx, module })
         } else {
@@ -1273,18 +1261,15 @@ fn emit_and_check(
     debug_verified_parameters(&ctx, module)
         .map_err(|finding| CompilerError::Verify(vec![finding]))?;
     let ownership = timing::span("ownership");
-    let findings = crate::dialect::transforms::pre_elaboration::check_lit_pipeline(
-        &mut ctx,
-        module,
-        declarations,
-    )
-    .map_err(|error| {
-        CompilerError::Verify(vec![format!(
-            "the check of lifetimes refused: {}",
-            error.disp(&ctx)
-        )])
-    })?
-    .map_err(CompilerError::Ownership)?;
+    let findings =
+        crate::dialect::transforms::pre_elaboration::check_lit_pipeline(&mut ctx, module)
+            .map_err(|error| {
+                CompilerError::Verify(vec![format!(
+                    "the check of lifetimes refused: {}",
+                    error.disp(&ctx)
+                )])
+            })?
+            .map_err(CompilerError::Ownership)?;
     drop(ownership);
     if findings.is_empty() {
         Ok((ProgramModule { ctx, module }, emitted))

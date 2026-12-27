@@ -37,7 +37,6 @@ use super::loans::LoanFacts;
 use super::region_walk::{ForwardObserver, ForwardScan, region_op, walk_forward};
 use super::register_ends::{RegisterEnds, terminator};
 use super::values::DropValues;
-use crate::call_bindings::passes_receiver;
 use crate::call_contract::{ArgumentBinding, CalleeSignature};
 use crate::export::{ordered_ops, value_register};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp};
@@ -426,12 +425,12 @@ impl StepReader<'_> {
                 .callee(ctx)
                 .map(|callee| {
                     let module = self.body.reader.types.module();
-                    module.declaration(ctx, &callee.symbol)
+                    module.callee(ctx, &callee.symbol)
                 })
                 .transpose()?
                 .flatten()
-                .is_some_and(|declaration| {
-                    passes_receiver(declaration) && (declaration.returns_reference || tracked)
+                .is_some_and(|callee| {
+                    callee.passes_receiver() && (callee.results.returns_reference || tracked)
                 });
             method
                 .then(|| {
@@ -624,7 +623,7 @@ impl StepReader<'_> {
             let spread = spread_position(&gap.spread);
             // A call of a method passes its receiver as operand 0.
             let (arguments, spread, offset) = match split.arguments.split_first() {
-                Some((receiver, rest)) if passes_receiver(&callee.declaration) => {
+                Some((receiver, rest)) if callee.passes_receiver() => {
                     if !self.placed(*receiver)? {
                         self.receiver(&callee.operands, *receiver, &mut loaded)?;
                     }

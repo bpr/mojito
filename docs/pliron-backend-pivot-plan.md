@@ -1279,7 +1279,7 @@ package's checked syntax.
 | W6.24 | R3561 (landed 2026-12-27) | A type's native layout is computed from a `Ty`. Landed as the interface upstream's types implement: each dialect type answers for its own layout (`DataLayoutInterface`), and a constant's bytes are read off its attribute. What was measured is below. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
 | W6.25 | R3562 (landed 2026-12-27) | The VM loads each type and constant through a Rust copy. Landed with the loader over type handles and attributes, declarations included, and a compile-time result returned as an attribute. What was measured is below. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
 | W6.26 | R3563 (landed 2026-12-27) | The LLVM lowering converts a type by way of `Ty`. Landed as a converter over type handles, which reads a struct's fields from its own `lit.struct_decl`, and a pass that erases those declarations once no pass converts a type. What was measured is below. | `mojito-pliron` names no `Ty`, and `layout::TyLayoutCx` is deleted. | W6.23, W6.24, W6.25 |
-| W6.27 | R3564 | The declarations are exported from the module for the readers left. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
+| W6.27 | R3564 (landed 2026-12-27) | The declarations are exported from the module for the readers left. Landed with every reader on `KgenModule` or the op itself, and the rules only an export held given to the verifiers of the ops that carry a signature. What was measured is below. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
 | W6.28 | R3565 | The export from Pliron types to Rust types has no reader left. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
 
 #### W7: the check types with the dialects' types
@@ -2050,6 +2050,25 @@ package's checked syntax.
   - `mojito-pliron` exports no declaration either, so R3564 has no site there.
   - The LLVM text of 59 fixtures is the same but for the names of blocks and
     values, which Pliron numbers by its arenas.
+- What R3564 (W6.27) found, on 2026-12-27:
+  - `witness_call_target` was no site. The emitter reads the check's own table
+    of declarations, which no export builds.
+  - A `_REMOVED_ARG` clone was a record of the checked package beside its op.
+    It is the op alone now, and the package keeps only its name, so that a
+    lookup of a clone no op declares is an error rather than a miss.
+  - The rules the exports held are one module, `kgen::declared_signature`,
+    which four verifiers ask: a generator's, an extern generator's, a
+    `kgen.func`'s over its source declaration, and a `lit.fn`'s. None of the
+    1,313 modules of the test suites' dialect text broke one. An extern generator without
+    its `mojito.fn_decl`, and a `kgen.func` with a declaration and no
+    `mojito.fn_decl` or the reverse, were accepted and are refused.
+  - Three passes and a liveness walk still export one struct or one trait from
+    its op, to read the symbols it names. They are R3565's.
+  - The emitted module's text and what `mojito run` prints are the same as
+    before, with the same exit code, for 246 programs, one in nine of
+    `assets/ok` among them.
+  - In a release build with a warm cache, `hello_world` takes 0.21 s, from 0.23,
+    and `writable_trait_library` 1.70 s, from 1.75.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

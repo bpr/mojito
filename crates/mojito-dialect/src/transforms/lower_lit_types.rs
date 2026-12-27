@@ -71,7 +71,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::call_bindings::{
@@ -130,20 +129,15 @@ mod places;
 /// How a call binds each parameter of each function, by its symbol.
 pub type Bindings = HashMap<String, Vec<ParameterBinding>>;
 
-/// The type phase over each body of `module`, whose declarations are
-/// `declarations`. Returns the symbol of each function it changed, in the
+/// The type phase over each body of `module`. Returns the symbol of each function it changed, in the
 /// module's order.
 ///
 /// # Errors
 ///
 /// An access the phase cannot address, or a type that does not import or
 /// export.
-pub fn lower_lit_types(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<Vec<String>> {
-    let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
+pub fn lower_lit_types(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
+    let types = TrivialTypes::of_module(ctx, module)?;
     let callees = Callees::default();
     let functions = module_functions(ctx, module);
     let bindings = function_bindings(ctx, &functions, &types)?;

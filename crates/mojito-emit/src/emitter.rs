@@ -31,7 +31,7 @@ use mojito_checked::checked::{
     CheckedStmtOp, CheckedTables,
 };
 use mojito_checked::declaration::TraitDeclaration;
-use mojito_checked::declarations::{Declarations, Signature as BodySignature};
+use mojito_checked::declarations::Declarations;
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::slot::VarId;
@@ -1114,7 +1114,11 @@ impl Frame {
             .take(params.len())
             .map(|(_, ty)| slot_type(ctx, *ty))
             .collect();
-        let ret_ty = BodySignature::of(declaration).ret_ty();
+        // A result passed in memory leaves `None` returned, as an undeclared
+        // body, the module initializer's, returns it.
+        let ret_ty = declaration
+            .filter(|declaration| !declaration.byref_result())
+            .map_or_else(Ty::none, |declaration| declaration.ret_ty.clone());
         let result = import_type(ctx, &ret_ty).map_err(failed)?;
         let function_type = FunctionType::get(ctx, entry_types, vec![result]).into();
         let symbol = Legaliser::default().legalise(&name);

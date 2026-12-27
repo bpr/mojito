@@ -54,6 +54,7 @@ use mojito_checked::declaration::{
 use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
 use crate::kgen::decl::{export_declaration, import_declaration};
+use crate::kgen::declared_signature::verify_declared_signature;
 use crate::kgen::func::{PayloadConvention, export_generator, import_generator};
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
 use crate::kgen::pog::{ConstraintOwner, VariadicKind};
@@ -281,6 +282,7 @@ impl Verify for FnOp {
                 "a `lit.fn` carries its `sourceName` and its `mojito.trait_fn`"
             );
         }
+        verify_declared_signature(ctx, &self.loc(ctx), &signature, true)?;
         if !signs_requirement(ctx, &signature)? {
             return verify_err!(
                 self.loc(ctx),

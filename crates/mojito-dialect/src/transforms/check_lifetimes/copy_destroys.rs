@@ -40,17 +40,16 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_checked::declaration::FunctionDeclaration;
 
 use super::destructors::stores::slot_type;
 use super::facts::{Body, VarId, place_step, through};
 use super::loans::LoanFacts;
 use super::register_ends::RegisterEnds;
-use crate::call_bindings::passes_receiver;
 use crate::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initializer};
 use crate::export::ordered_ops;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
+use crate::kgen::module::Callee;
 use crate::kgen::param::order::same_type;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
@@ -535,26 +534,26 @@ impl Reading<'_> {
             Some(receiver) => body.addressed(receiver)?.map(|place| place.root),
             None => None,
         };
-        let read_receiver = |declaration: &FunctionDeclaration| {
+        let read_receiver = |callee: &Callee| {
             matches!(
-                declaration.receiver_convention,
+                callee.receiver_convention(),
                 None | Some(ArgConvention::Imm)
             )
         };
-        let declaration = |symbol: Option<String>| {
+        let declared = |symbol: Option<String>| {
             symbol
-                .map(|symbol| module.declaration(ctx, &symbol))
+                .map(|symbol| module.callee(ctx, &symbol))
                 .transpose()
                 .map(Option::flatten)
         };
         let addressed: Vec<Value> = if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let arguments = call.arguments(ctx);
-            let skip = declaration(call.callee(ctx).map(|callee| callee.symbol))?
-                .is_some_and(|callee| passes_receiver(callee) && !read_receiver(callee));
+            let skip = declared(call.callee(ctx).map(|callee| callee.symbol))?
+                .is_some_and(|callee| callee.passes_receiver() && !read_receiver(callee));
             arguments.into_iter().skip(usize::from(skip)).collect()
         } else if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
             let resolved = call.gap(ctx).and_then(|gap| name_of(&gap.resolved));
-            if declaration(resolved)?.is_some_and(read_receiver) {
+            if declared(resolved)?.is_some_and(read_receiver) {
                 op.deref(ctx).operands().next().into_iter().collect()
             } else {
                 Vec::new()

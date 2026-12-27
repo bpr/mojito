@@ -140,8 +140,8 @@ fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialType
     let slots = Slots::of(ctx, function)?;
     let owned_pack = types
         .module()
-        .declaration(ctx, &slots.symbol)?
-        .and_then(owned_pack_slot);
+        .callee(ctx, &slots.symbol)?
+        .and_then(|declared| owned_pack_slot(&declared.operands));
     let runs_no_code = |ty: TypeHandle| types.type_decl_info().drop_runs_no_code(ctx, ty);
     let mut refined = Vec::new();
     for op in ordered_ops(ctx, function) {

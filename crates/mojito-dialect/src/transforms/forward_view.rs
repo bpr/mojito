@@ -19,11 +19,12 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::{Use, Value};
 
-use crate::call_bindings::passes_receiver;
+use crate::call_contract::CalleeSignature;
 use crate::export::{ScalarForm, binary_operator, scalar_form, value_register};
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{BreakOp, IfOp, LoopOp, YieldOp};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::kgen::module::Callee;
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
@@ -44,7 +45,6 @@ use crate::pop::memory::{
 use crate::rewriter::{error_slots, nested_ops, remove_operands, remove_results};
 use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
-use mojito_checked::declaration::FunctionDeclaration;
 /// Erase from `function`, the function op `symbol` so declared, each op
 /// nothing reads that only computes its results, each allocation only
 /// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until
@@ -60,8 +60,7 @@ use mojito_checked::declaration::FunctionDeclaration;
 /// A type the module cannot export.
 pub fn erase_unread(
     ctx: &mut Context,
-    (symbol, function): (&str, Ptr<Operation>),
-    declaration: &FunctionDeclaration,
+    (callee, function): (&Callee, Ptr<Operation>),
     (callees, types): (&Callees, &TrivialTypes),
     destroy_indexes: &HashSet<Ptr<Operation>>,
 ) -> Result<bool> {
@@ -71,8 +70,7 @@ pub fn erase_unread(
         ctx,
         function,
         ops: ops.clone(),
-        symbol,
-        declaration,
+        callee,
         callees,
         types,
         destroy_indexes,
@@ -173,8 +171,8 @@ pub struct Body<'b> {
     pub function: Ptr<Operation>,
     /// Every op of the body, each before those in its regions.
     pub ops: Vec<Ptr<Operation>>,
-    pub symbol: &'b str,
-    pub declaration: &'b FunctionDeclaration,
+    /// The function, as it is declared.
+    pub callee: &'b Callee,
     pub callees: &'b Callees,
     pub types: &'b TrivialTypes,
     /// The index constants a destroy reads: those an inliner's run minted
@@ -306,10 +304,10 @@ impl Body<'_> {
     pub fn self_forwarded_arguments(&self, arguments: &[Value]) -> Vec<u32> {
         let views = self.argument_views(arguments);
         let itself = |slot: u32, value: Value| views.get(&value) == Some(&slot);
-        let declaration = self.declaration;
+        let (_symbol, signature) = (self.callee.symbol.as_str(), &self.callee.operands);
         let mut forwarded: Option<Vec<u32>> = None;
         for &op in &self.ops {
-            let Some(call) = SelfCall::of(self.ctx, op, self.symbol, declaration) else {
+            let Some(call) = SelfCall::of(self.ctx, op, self.callee) else {
                 continue;
             };
             let passed: Vec<u32> = (0..arguments.len() as u32)
@@ -317,11 +315,11 @@ impl Body<'_> {
                     if call.spread {
                         return false;
                     }
-                    if declaration.has_receiver && slot == 0 {
+                    if signature.receiver.is_some() && slot == 0 {
                         return call.receiver.is_some_and(|receiver| itself(slot, receiver));
                     }
                     let positional =
-                        removed_argument_operands(declaration, &[slot], call.arguments.len());
+                        removed_argument_operands(signature, &[slot], call.arguments.len());
                     positional.len() == 1
                         && positional
                             .iter()
@@ -354,8 +352,9 @@ impl Body<'_> {
             };
             return Ok(self.callee(&callee.symbol, removed)?.map_or_else(
                 Vec::new,
-                |(slots, declaration)| {
-                    removed_call_operands(declaration, slots, operands.arguments.len())
+                |(slots, signature)| {
+                    let callee = (callee.symbol.as_str(), signature);
+                    removed_call_operands(callee, slots, operands.arguments.len())
                         .into_iter()
                         .collect()
                 },
@@ -378,38 +377,38 @@ impl Body<'_> {
         let Some(target) = target else {
             return Ok(Vec::new());
         };
-        let Some((slots, declaration)) = self.callee(&target, removed)? else {
+        let Some((slots, signature)) = self.callee(&target, removed)? else {
             return Ok(Vec::new());
         };
         // The receiver leads the operands.
-        let receiver = (declaration.has_receiver && slots.contains(&0)).then_some(0);
+        let receiver = (signature.receiver.is_some() && slots.contains(&0)).then_some(0);
         Ok(receiver
             .into_iter()
             .chain(
-                removed_argument_operands(declaration, slots, arguments)
+                removed_argument_operands(signature, slots, arguments)
                     .into_iter()
                     .map(|position| position + 1),
             )
             .collect())
     }
 
-    /// The `removed` arguments of the callee `target` and its declaration,
+    /// The `removed` arguments of the callee `target` and its signature,
     /// when it removes any: the body's own for a call of itself.
     fn callee<'r>(
         &self,
         target: &str,
         removed: &dyn Fn(&str) -> Option<&'r [u32]>,
-    ) -> Result<Option<(&'r [u32], &FunctionDeclaration)>> {
+    ) -> Result<Option<(&'r [u32], &CalleeSignature)>> {
         let Some(slots) = removed(target).filter(|slots| !slots.is_empty()) else {
             return Ok(None);
         };
-        if target == self.symbol {
-            return Ok(Some((slots, self.declaration)));
+        if target == self.callee.symbol {
+            return Ok(Some((slots, &self.callee.operands)));
         }
         Ok(self
             .callees
             .callee(self.ctx, target)?
-            .map(|callee| (slots, &callee.declaration)))
+            .map(|callee| (slots, &callee.operands)))
     }
 
     /// Whether `op` only computes its results: one that would be trivially
@@ -606,16 +605,12 @@ struct SelfCall {
 }
 
 impl SelfCall {
-    /// The operands `op` passes `symbol`, so declared, if it calls it: a
+    /// The operands `op` passes the function `callee`, if it calls it: a
     /// `kgen.call`, whose operand 0 is the receiver of a method
-    /// ([`passes_receiver`]), a resolved `mojito.call_method`, or a
+    /// ([`Callee::passes_receiver`]), a resolved `mojito.call_method`, or a
     /// resolved `mojito.operator_call`, whose left operand is the receiver.
-    fn of(
-        ctx: &Context,
-        op: Ptr<Operation>,
-        symbol: &str,
-        declaration: &FunctionDeclaration,
-    ) -> Option<Self> {
+    fn of(ctx: &Context, op: Ptr<Operation>, callee: &Callee) -> Option<Self> {
+        let symbol = callee.symbol.as_str();
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             if call.callee(ctx)?.symbol != symbol {
                 return None;
@@ -624,8 +619,8 @@ impl SelfCall {
                 .gap(ctx)
                 .is_some_and(|gap| gap.spread != OptionalNumber::Absent);
             let mut arguments = call.call_operands(ctx)?.arguments;
-            let receiver = (passes_receiver(declaration) && !arguments.is_empty())
-                .then(|| arguments.remove(0));
+            let receiver =
+                (callee.passes_receiver() && !arguments.is_empty()).then(|| arguments.remove(0));
             return Some(Self {
                 receiver,
                 arguments,

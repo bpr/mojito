@@ -482,7 +482,7 @@ fn library_bodies(
     )?;
     let module: ModuleOp = emitted.module;
     verify_operation(module.get_operation(), ctx)
-        .and_then(|()| verify_symbol_uses(ctx, module, &|_| None))
+        .and_then(|()| verify_symbol_uses(ctx, module))
         .map_err(|error| vec![error.disp(ctx).to_string()])?;
     debug_verified_parameters(ctx, module).map_err(|finding| vec![finding])?;
     let mut bodies = BTreeMap::new();
@@ -681,7 +681,7 @@ mod tests {
     use super::*;
     use crate::checked_package::{DeclarationRecords, PACKAGE_FORMAT, Package};
     use crate::declarations::Declarations;
-    use crate::dialect::export::{export_declarations, ordered_ops};
+    use crate::dialect::export::ordered_ops;
     use crate::dialect::import::STD_PACKAGE;
     use crate::dialect::kgen::aggregate::StructCreateOp;
     use crate::dialect::kgen::constant::SourceLocOp;
@@ -689,7 +689,6 @@ mod tests {
     use crate::dialect::mojito::aggregate::FieldGetOp;
     use crate::dialect::package::{BodyFinish, FinishedPipeline, HeldBodies};
     use crate::dialect::transforms::callees::{PackageCallee, PackageGenerators};
-    use crate::dialect::types::ExportContext;
 
     /// A package `header` names, of the library under `/a/stdlib`, holding
     /// one empty module.
@@ -1109,9 +1108,9 @@ mod tests {
         compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
-        elaborate_importing(compiled, bodies, |ctx, declarations| {
-            crate::declarations::link_declarations(declarations, &bodies.package().declarations);
-            let imported = declarations.imported.clone().expect("the package links");
+        elaborate_importing(compiled, bodies, |ctx| {
+            let declarations = Declarations::of_package(Arc::clone(&bodies.package().declarations));
+            let imported = declarations.imported.expect("a package's declarations");
             load_package(ctx, STD_PACKAGE, imported).expect("the package's structs import");
         })
     }
@@ -1194,30 +1193,27 @@ mod tests {
         compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
-        elaborate_importing(compiled, bodies, |_, _| {})
+        elaborate_importing(compiled, bodies, |_| {})
     }
 
     /// Elaborate `compiled` from its entry roots against `bodies`, as the
     /// elaborator's `kgen.func` ops, once `link` has changed the package its
-    /// module and its declarations link.
+    /// context has loaded.
     fn elaborate_importing(
         compiled: &crate::compiler::CompiledProgram,
         bodies: &PackageBodies,
-        link: impl FnOnce(&mut Context, &mut Declarations),
+        link: impl FnOnce(&mut Context),
     ) -> Result<(), crate::native::mono::MonoError> {
         let (mut ctx, module) = compiled
             .module_at(crate::ModuleStage::Elaborable)
             .expect("the program reaches the elaborator");
-        let mut declarations =
-            export_declarations(&ctx, &ExportContext::default(), module, &|_| None)
-                .expect("the module's declarations read");
-        link(&mut ctx, &mut declarations);
+        link(&mut ctx);
         let entries = entry_roots(&ctx, module);
         crate::native::elaborate::elaborate_module(
             &mut ctx,
             &|_| None,
             None,
-            (module, &declarations),
+            module,
             Some(bodies),
             &entries,
             crate::native::elaborate::ElaboratorOptions::default(),

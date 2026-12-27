@@ -1387,36 +1387,6 @@ Track: `waist-w6d`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3564 The declarations are exported from the module for the readers
-  left**
-
-  Slice W6.27 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `link.rs`, `artifact.rs`, `package.rs`, and the facade's
-    `package.rs`, `compiler.rs`, and `main.rs`.
-  - Also the passes that still build the table: 11 files of `transforms/` call
-    one of the three today. `check-lifetimes` and `verify-parameters` build it
-    only to fill `TrivialTypes`, whose
-    `declarations` `inline_parametric.rs` and `remove_unused_params.rs` alone
-    read.
-  - Three readers still look a function or a requirement up in the table:
-    `fold::FoldAdaptor::callee_declaration`, the emitter's
-    `witness_call_target` (`mojito-emit/src/calls.rs`), which has no module
-    to ask while a package unit is emitted, and the rules
-    `remove_unused_params.rs` adds each clone to the table for.
-  - Read each declaration through the lookups of R3540 (W6.3) and R3541
-    (W6.4).
-  - The exports refuse a malformed signature that no verifier does: a method
-    whose first input is no `self`, a parameter whose pog and declaration
-    disagree on its kind, a collector out of place (`export_declaration`,
-    `export_func`, `export_decl`). Give each rule to the verifier of the op that
-    carries the signature, as `lit.fn` has its own (`signs_requirement`), before
-    its export goes.
-  - Done when `export_declarations`, `export_type_declarations`, and
-    `export_function_declaration` are deleted.
-  - Depends on R3552 (W6.15), R3553 (W6.16), R3554 (W6.17), R3562 (W6.25),
-    R3563 (W6.26).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3565 The export from Pliron types to Rust types has no reader left**
 
   Slice W6.28 of `docs/pliron-backend-pivot-plan.md`.
@@ -1429,6 +1399,10 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     by exporting the operator (`kgen::param::canonical_operator`). Spell it from
     its own node with `mojito_dialect::display`, as `spelled_type`,
     `spelled_param`, and `spelled_value` spell theirs.
+  - `generator_liveness.rs`, `eliminate_dead_symbols.rs`,
+    `eliminate_duplicate_functions.rs`, and `dead_argument_elimination.rs`
+    export each struct and trait to read the symbols it names
+    (`SymbolUses::{structure, trait_declaration}`). Read them off the op.
   - `compiler::exported_bindings` exports a snippet's top-level variables for
     the CLI's dump and for `tests/evaluator_test.rs`, which compares them as
     `CtValue`. Read both off the constants.

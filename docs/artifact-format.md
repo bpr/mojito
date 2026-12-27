@@ -76,8 +76,8 @@ from.
 
 `read_artifact` parses the text as a module into a fresh context
 (`print::parse_module`), checks its version, verifies it as above and by
-`verify-parameters`, checks that each value is named, and reads what it
-declares from its own ops (`export::export_declarations`). A module that
+`verify-parameters`, and checks that each value is named. What it declares is
+its own ops, whose verifiers check each signature. A module that
 links a package is refused. Text that begins with `mojito-mir ` is format 1 and
 is refused by name, with how to upgrade it.
 

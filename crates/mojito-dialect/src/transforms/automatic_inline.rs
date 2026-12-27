@@ -237,9 +237,10 @@ impl CallGraph {
             .collect();
         let mut followed = HashSet::new();
         for (row, (symbol, _)) in nodes.iter().enumerate() {
-            if callees.callee(ctx, symbol)?.is_some_and(|callee| {
-                optimization_level > 0 || callee.declaration.inline.is_always_inline()
-            }) {
+            if callees
+                .callee(ctx, symbol)?
+                .is_some_and(|callee| optimization_level > 0 || callee.inline.is_always_inline())
+            {
                 followed.insert(row);
             }
         }
@@ -361,7 +362,7 @@ fn should_inline_callee(
     let Some(declared) = callees.callee(ctx, &symbol)? else {
         return Ok(false);
     };
-    Ok(match declared.declaration.inline {
+    Ok(match declared.inline {
         InlineLevel::Never => false,
         InlineLevel::Automatic => {
             threshold > 0 && inline_cost(ctx, callee, types, callees, &[])? < threshold

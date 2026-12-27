@@ -13,15 +13,13 @@ use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 use pliron::result::Result;
 
-use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
+use mojito_checked::declaration::TraitDeclaration;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, OV_SEP, split_method_symbol};
 
 use super::callee_reads::LifecycleRuns;
 use super::callees::function_ops;
 use super::symbol_uses::SymbolUses;
-use crate::export::export_function_declaration;
-use crate::kgen::module::{links_package, struct_decls, trait_decls};
-use crate::kgen::ops::Signature;
+use crate::kgen::module::{Callee, links_package, struct_decls, trait_decls};
 use crate::kgen::param::domain::declared_struct;
 use crate::lifecycle_rules::{close_over_fields, relocated_types};
 use crate::lit::structs::DeclaredStruct;
@@ -48,9 +46,8 @@ pub fn live_symbols(ctx: &Context, module: ModuleOp, exports: &[String]) -> Resu
     let functions = function_ops(ctx, module)?;
     let mut declarations = HashMap::new();
     for (name, op) in &functions {
-        let signature = Signature::of(ctx, *op)?;
-        if let Some(declaration) = export_function_declaration(ctx, &params, *op, &signature)? {
-            declarations.insert(name.as_str(), declaration);
+        if let Some(callee) = Callee::of(ctx, *op)? {
+            declarations.insert(name.as_str(), callee);
         }
     }
     let traits = trait_decls(ctx, module)?
@@ -79,7 +76,7 @@ pub struct LiveSymbols {
 /// A module's own symbols, indexed for the liveness walk.
 struct Symbols<'p> {
     functions: HashMap<&'p str, Ptr<Operation>>,
-    declarations: &'p HashMap<&'p str, FunctionDeclaration>,
+    declarations: &'p HashMap<&'p str, Callee>,
     structs: HashMap<&'p str, &'p DeclaredStruct>,
     traits: &'p [TraitDeclaration],
     /// Whether the module links a package, whose bodies the walk does not
@@ -105,10 +102,7 @@ impl<'p> Symbols<'p> {
         module: ModuleOp,
         ops: &'p [(String, Ptr<Operation>)],
         structs: &'p [(String, DeclaredStruct)],
-        (declarations, traits): (
-            &'p HashMap<&'p str, FunctionDeclaration>,
-            &'p [TraitDeclaration],
-        ),
+        (declarations, traits): (&'p HashMap<&'p str, Callee>, &'p [TraitDeclaration]),
     ) -> Self {
         let functions: HashMap<_, _> = ops.iter().map(|(name, op)| (name.as_str(), *op)).collect();
         let structs: HashMap<_, _> = structs
@@ -140,7 +134,7 @@ impl<'p> Symbols<'p> {
             families.entry(family(name)).or_default().push(name);
             if let Some(enclosing) = declarations
                 .get(name)
-                .and_then(|declaration| declaration.enclosing.as_deref())
+                .and_then(|callee| callee.enclosing.as_deref())
             {
                 nested.entry(enclosing).or_default().push(name);
             }
@@ -189,8 +183,8 @@ impl<'p> Symbols<'p> {
             if let Some(&op) = self.functions.get(name)
                 && live.insert(name)
             {
-                let declaration = self.declarations.get(name);
-                uses.generator(op, declaration)?;
+                let declared = self.declarations.get(name);
+                uses.generator(op, declared)?;
                 let runs = LifecycleRuns::of(ctx, nested_ops(ctx, op));
                 let run = self.run_members(ctx, runs);
                 if run.symbolic && !every_member {
@@ -203,8 +197,7 @@ impl<'p> Symbols<'p> {
                 // The enclosing declaration scopes a nested body's
                 // binders, which a clone of the enclosing function
                 // without its unused arguments names in its place.
-                pending
-                    .extend(declaration.and_then(|declaration| declaration.enclosing.as_deref()));
+                pending.extend(declared.and_then(|callee| callee.enclosing.as_deref()));
                 pending.extend(self.families.get(family(name)).into_iter().flatten());
                 pending.extend(self.nested.get(name).into_iter().flatten());
             }

@@ -16,20 +16,17 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 
-use mojito_checked::declarations::ImportedDeclarations;
 use mojito_symbol::symbol::removed_argument_generator;
 
-use crate::export::export_declarations;
 use crate::import::GeneratorModule;
 use crate::kgen::call::callee_symbol;
-use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, linked_package};
+use crate::kgen::module::{ATTR_KEY_DEPENDENCIES, links_package};
 use crate::kgen::ops::GeneratorOp;
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
 use crate::package::PackageBodies;
 use crate::rewriter::nested_ops;
 use crate::transforms::callee_reads::direct_callee;
-use crate::types::ExportContext;
 
 /// Join the package `module` links, as the context has it loaded, to
 /// `module`, which links none after.
@@ -45,40 +42,31 @@ use crate::types::ExportContext;
 ///
 /// A package that is not loaded, a body that does not verify or clone
 /// ([`GeneratorModule::materialize`]), and a declaration of the package
-/// that does not decode or import.
+/// that does not decode.
 pub fn link_package(
     ctx: &mut Context,
     module: ModuleOp,
     bodies: Option<&PackageBodies>,
     reached: &[String],
 ) -> Result<()> {
-    if linked_package(ctx, module, &|_| None)?.is_none() {
+    if !links_package(ctx, module) {
         return Ok(());
     }
-    let params = ExportContext::default();
-    let own = export_declarations(ctx, &params, module, &|_| None)?;
+    let mut generators = GeneratorModule::of_module(ctx, module, None)?;
     if let Some(bodies) = bodies {
-        let mut generators = GeneratorModule::of_module(ctx, module, &own, None)?;
         for name in reached {
             generators.materialize(ctx, bodies, name)?;
         }
     }
-    let mut linked = own.materialized();
-    let failures = own
-        .imported
-        .as_ref()
-        .map_or_default(ImportedDeclarations::failures);
-    if let Some(failure) = failures.first() {
+    let undecodable = generators
+        .symbols()
+        .package()
+        .and_then(|(package, _)| package.first_undecodable());
+    if let Some(failure) = undecodable {
         return input_err_noloc!("{failure}");
     }
-    linked.functions.extend(
-        called_clones(ctx, module.get_operation())
-            .iter()
-            .filter_map(|name| own.imported.as_ref()?.function(name).cloned()),
-    );
-    let mut generators = GeneratorModule::of_module(ctx, module, &linked, None)?;
-    generators.declare_missing_types(ctx)?;
-    generators.declare_bodiless(ctx)?;
+    let clones = called_clones(ctx, module.get_operation());
+    generators.declare_package(ctx, &clones)?;
     order_items(ctx, module);
     module
         .get_operation()

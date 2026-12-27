@@ -672,7 +672,7 @@ initializer's `out self` is its result, as upstream's `out` argument is: its
 declaration takes no receiver and returns the struct, by value when the struct
 declares `RegisterPassable` and the initializer does not raise, and otherwise
 through a trailing `byref_result` slot (`FunctionDeclaration::byref_result`,
-`Signature::result_slot`), its body binding `self` after its arguments; a
+`kgen::decl::passes_byref_result`), its body binding `self` after its arguments; a
 direct call of an initializer that keeps its result in memory passes the
 address of a caller-allocated result slot as that last input
 (`passes_result_slot`), and loads the value after it (`pass_result_slots`,
@@ -3145,8 +3145,7 @@ upstream keeps an origin's memory live while a value whose type names it is,
 and copy elision's `lend` re-roots the operand's `mojito.ref_make`. The
 verifier rejects a value at every operand of a `kgen.call` or resolved
 `mojito.call_method` that binds a parameter by its callee's declaration
-(`call_operand_parameters`, `signature_operand_parameters`), each operand at its
-layout slot, the operands of defaulted and variadic calls included (a spread
+(`signature_operand_parameters`), each operand at its layout slot, the operands of defaulted and variadic calls included (a spread
 pack at the positional collector's slot), wherever `by_address_parameter` takes
 the parameter by address, a `mut`/`ref` one and a `read` one whose declared
 type is not proven register-passable, as upstream's `lit.call` takes a
@@ -3202,7 +3201,7 @@ leading arguments bind the binders in scope where it is declared
 (`binder_scopes::nested_application_params`; the elaborator applies the nested
 generator over `nested_application_scope`, its copy), and the verifier checks the call against the result
 (`mojito_dialect::callable_contract::inflated_bound_contract`).
-`call_operand_parameters` maps each operand to its parameter. A method call's
+`signature_operand_parameters` maps each operand to its parameter. A method call's
 receiver is one more such operand (`by_address_receiver`): a `mut`/`ref`
 receiver, or a `read` one of a memory-only type, is a `mojito.ref_make` of the
 receiver's storage, so `p.bump(q)` and `Big.bump(p, q)` pass two addresses; its
@@ -6922,21 +6921,16 @@ the source of the temporary it names. Upstream's op has one location (R3160).
 A value's span and type go with it at every stage, as MLIR erases a value's
 location and type with the op defining it.
 
-A body keeps no signature: its parameter types and conventions, its result,
-`returns_reference`, and its raising effect are its declaration's, as
-upstream's body reads its signature from its generator. Every reader asks
-`Declarations::signature(name)` for a `Signature`
-(`mojito_checked::declarations`, below the emitter and the dialects), which
-types a regular parameter by the declaration, and the receiver and collectors,
-whose types the declaration does not spell per body, by the body's entry
-(`Signature::param_ty_with`): a body's entry registers (a `!kgen.pointer`
-entry's pointee) or, before `lower-lit`, its slots, and a function op's
-entry-block arguments, as upstream types its entry block arguments. A body no
-declaration declares is the module initializer's: it takes no parameters,
-returns `None`, and never raises. `Signature::of` refuses a declared body whose
-slot count is not its declaration's or whose receiver or collector its entry
-does not type, and an undeclared body that takes parameters; the dialect's
-import and export refuse by the same findings. `inline-parametric` substitutes
+A body's op carries its signature, as upstream's `funcTypeGenerator` does: its
+parameter types and conventions, its result, `returns_reference`, and its
+raising effect. A pass, the elaborator, and the VM's loader ask
+`kgen::module::KgenModule::callee` for a `Callee`, read from the op the module
+or the package it links declares the function with. A receiver and a collector,
+whose types the signature does not spell per body, are typed by the body's
+entry-block arguments, which the generator's verifier compares with what it
+signs. A body no declaration declares is the module initializer's: it takes no
+parameters, returns `None`, and never raises, and its verifier refuses any
+other undeclared body. `inline-parametric` substitutes
 an instance's declaration beside its body, as upstream instantiates the
 generator, and the elaborator reads an instance's signature from the
 declaration it records for it (`Specializer::instance_signature`). A
@@ -9840,9 +9834,9 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   treats a generator the module materialized from a package like its own (the
   pin's program calls a package's `ignores_REMOVED_ARG`): the first run of the
   pass over a package body that removes one of its arguments makes the body's
-  clone (`remove_unused_params.rs`), registers its declaration with the package
-  (`PackageDeclarations::register_clone`, which
-  `ImportedDeclarations::function` answers), rewrites the body's self-calls,
+  clone (`remove_unused_params.rs`), declares it as an op of the package's
+  module (`kgen::module::declare_package_function`), registers its name with
+  the package (`PackageDeclarations::register_clone`), rewrites the body's self-calls,
   and keeps the clone's body as that run left it (`FinishedPipeline::clone`),
   which `PackageBodies` finishes through the passes after it on first use of
   its name (`run_pipeline`'s `from`), recording the clone's removals at the run
@@ -10066,9 +10060,9 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   by the verifier's report. The passes of upstream's
   `buildLowerLITPipeline` are registered with the others:
   `lower-semantic-cf`, `check-lifetimes` (`check_and_elaborate`), and
-  `lower-lit`, the last two over the declarations
-  the module holds (`export::export_declarations`), where the production
-  seams call the same functions with the declarations they hold. The module
+  `lower-lit`, the last two over the declarations the module and the package
+  it links hold as ops (`kgen::module::KgenModule`), as the production seams
+  run them. The module
   they begin from is what `mojito import-mojo` prints
   (`Compiler::import_source`), after upstream's `kgen-translate
   -import-mojo`: plain dialect text linking `std`, its ownership not
@@ -10609,6 +10603,15 @@ either: the elaborator writes every drop as its parts' destructor calls
 Pliron's lowering refuses an op no pass converted by its own name
 (`kgen_to_llvm/legality.rs`), and the VM loads every op it does not run as
 `Op::Unsupported`, which traps only when control reaches it.
+
+An op that carries a declared function's signature checks that signature: a
+`kgen.generator`, a `kgen.extern_generator`, a `kgen.func`'s source declaration,
+and a trait's `lit.fn` (`kgen::declared_signature`). A method's first input is
+its receiver, `self`; positional-only arguments, a positional collector,
+keyword-only arguments, and a keyword collector stand in that order; an error
+and an in-memory result are the last inputs; and a parameter's input type, pog,
+and declaration are of one kind. A reader of a declaration can then rely on
+those.
 
 The ops' own verifiers hold their operands. Upstream's `pop` lane ops take lanes
 of one scalar or SIMD storage type, or `Bool`, never a pointer, a string, or a

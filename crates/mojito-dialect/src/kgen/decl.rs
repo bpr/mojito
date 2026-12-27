@@ -37,6 +37,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::ResultConvention;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
+use mojito_common::slot::VarId;
 use mojito_types::origin::{CallableEnvironment, RefTy};
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
@@ -275,6 +276,67 @@ pub fn import_declaration(
     Ok((signature, extra))
 }
 
+/// The signature `signature`, a declared function's, and its `extra`
+/// without the inputs the body slots `removed` bind: slot *i* binds input
+/// *i*, a method's receiver the first.
+///
+/// Every input left keeps its passing kind, so a `/` or `*` marker still
+/// stands where it stood among them.
+///
+/// # Errors
+///
+/// A `signature` that is no function's.
+pub fn without_arguments(
+    ctx: &Context,
+    signature: TypeHandle,
+    extra: &FnDeclAttr,
+    removed: &[VarId],
+) -> Result<(TypeHandle, FnDeclAttr)> {
+    let Some(generator) = dyn_cast::<GeneratorType>(ctx, signature).map(|ty| ty.clone()) else {
+        return input_err_noloc!("a declaration's `funcTypeGenerator` is a `!kgen.generator`");
+    };
+    let Some(func) = dyn_cast::<FuncType>(ctx, generator.body).map(|ty| ty.clone()) else {
+        return input_err_noloc!("a declaration's generator is over a `!kgen.func`");
+    };
+    let kept = |slot: usize| !removed.iter().any(|&removed| removed as usize == slot);
+    let (inputs, results) = function_parts(ctx, func.values)?;
+    let FuncType {
+        mut metadata,
+        mut args,
+        ..
+    } = func;
+    // A `ref` contract stands for each regular argument alone.
+    let mut contracts = args
+        .pogs
+        .iter()
+        .enumerate()
+        .filter(|(_, pog)| {
+            pog.variadic == VariadicKind::NotVararg && pog.passing != PassingKind::Implicit
+        })
+        .map(|(slot, _)| kept(slot));
+    metadata
+        .origins
+        .ref_args
+        .retain(|_| contracts.next().unwrap_or(true));
+    let inputs = without_slots(inputs, kept);
+    metadata.conventions = without_slots(metadata.conventions, kept);
+    args.pogs = without_slots(args.pogs, kept);
+    let values = FunctionType::get(ctx, inputs, results).into();
+    let body = FuncType::get(ctx, values, metadata, args).into();
+    let signature = GeneratorType::get(
+        ctx,
+        generator.inputs,
+        body,
+        generator.params,
+        generator.decls,
+    );
+    let extra = FnDeclAttr {
+        method: extra.method && kept(0),
+        ..extra.clone()
+    };
+    Ok((signature.into(), extra))
+}
+
 /// The signature of a body no function is declared for (the module
 /// initializer): no parameters, a `None` result, and no raise.
 ///
@@ -493,9 +555,22 @@ fn region_binders(
     export_generator(ctx, params, &generator)
 }
 
+/// `items`, one per input, without those of the slots not `kept`.
+fn without_slots<T>(items: Vec<T>, kept: impl Fn(usize) -> bool) -> Vec<T> {
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(slot, _)| kept(*slot))
+        .map(|(_, item)| item)
+        .collect()
+}
+
 /// The inputs and results of the `builtin.function` a `!kgen.func`'s
 /// `values` is.
-fn function_parts(ctx: &Context, values: TypeHandle) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {
+pub(super) fn function_parts(
+    ctx: &Context,
+    values: TypeHandle,
+) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {
     let Some(function) = dyn_cast::<FunctionType>(ctx, values) else {
         return input_err_noloc!("a `!kgen.func`'s values are a `builtin.function`");
     };

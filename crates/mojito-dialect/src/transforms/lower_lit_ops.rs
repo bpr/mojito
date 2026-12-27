@@ -44,7 +44,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
-use mojito_checked::declarations::Declarations;
 use mojito_common::timing;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::types::{Ty, kgen_simd_ty};
@@ -87,8 +86,7 @@ use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
 use crate::transforms::trivial_types::TrivialTypes;
 use crate::types::{import_type, isa};
 
-/// The op phase over each body of `module`, whose declarations are
-/// `declarations`. Returns the symbol of each function it changed, in the
+/// The op phase over each body of `module`. Returns the symbol of each function it changed, in the
 /// module's order.
 ///
 /// # Errors
@@ -96,12 +94,8 @@ use crate::types::{import_type, isa};
 /// A marker whose result is read, a death of a slot or a place naming its
 /// destructor, a destroy's destructor or witness no declaration declares,
 /// or a type that does not import or export.
-pub fn lower_lit_ops(
-    ctx: &mut Context,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<Vec<String>> {
-    let types = TrivialTypes::of_module(ctx, module, declarations.clone())?;
+pub fn lower_lit_ops(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
+    let types = TrivialTypes::of_module(ctx, module)?;
     let callees = Callees::default();
     let functions: Vec<Ptr<Operation>> = module
         .get_body(ctx, 0)

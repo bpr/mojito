@@ -27,8 +27,7 @@ use mojito_common::error::OwnershipError;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 
-use mojito_checked::declaration::FunctionDeclaration;
-
+use crate::call_contract::{CalleeSignature, Input};
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::compare_paths;
 use crate::lit::origin::PayloadSeg;
@@ -69,34 +68,46 @@ pub const fn convention_access(convention: Option<ArgConvention>) -> LoanAccess 
 }
 
 /// The access a call performs through the place at its positional operand
-/// `argument`, by the parameter of the callee `declaration` the operand
-/// binds.
+/// `argument`, by the parameter of `callee`, the called function's
+/// signature, the operand binds.
 ///
 /// `spread` is the operand the callee's positional collector takes whole. A
 /// call carries no conventions of its own: as upstream reads an operand's
 /// convention off its callee's type, a retained place is an exclusive write only
 /// where the parameter it binds writes through it
-/// ([`FunctionDeclaration::writes`]: `mut`, or a `ref` whose `!lit.ref` type is
+/// ([`Input::writes`]: `mut`, or a `ref` whose `!lit.ref` type is
 /// mutable). A place lent to any other slot (a read convention, or an immutable,
 /// parametric, or bare `ref`) is a shared read. The access of an unknown
 /// callee, or past the callee's layout, is unclassified. A construction calls
 /// its `__init__`, whose declaration it names.
 pub fn positional_access(
-    declaration: Option<&FunctionDeclaration>,
+    callee: Option<&CalleeSignature>,
     argument: usize,
     spread: Option<usize>,
 ) -> LoanAccess {
-    let Some(declaration) = declaration else {
+    let Some(callee) = callee else {
         return LoanAccess::Unclassified;
     };
+    let collected = |collector: Option<Input>| {
+        convention_access(collector.and_then(|collector| collector.convention))
+    };
     if spread == Some(argument) {
-        return convention_access(declaration.variadic_convention);
+        return collected(callee.collector);
     }
-    match declaration.call_layout().slot(argument) {
-        Some(LayoutSlot::Regular(slot)) if declaration.writes(slot) => LoanAccess::Write,
-        Some(LayoutSlot::Regular(_)) => LoanAccess::Read,
-        Some(LayoutSlot::Variadic) => convention_access(declaration.variadic_convention),
-        Some(LayoutSlot::KwVariadic) => convention_access(declaration.kw_variadic_convention),
+    match callee.layout.slot(argument) {
+        Some(LayoutSlot::Regular(slot)) => {
+            if callee
+                .parameters
+                .get(slot)
+                .is_some_and(|input| input.writes)
+            {
+                LoanAccess::Write
+            } else {
+                LoanAccess::Read
+            }
+        }
+        Some(LayoutSlot::Variadic) => collected(callee.collector),
+        Some(LayoutSlot::KwVariadic) => collected(callee.keyword_collector),
         None => LoanAccess::Unclassified,
     }
 }

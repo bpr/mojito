@@ -42,15 +42,12 @@ use mojito_common::timing;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::effects::op_effects;
-use crate::export::export_function_declaration;
 use crate::kgen::call::{ATTR_KEY_CALLEE, CallOp, FuncSymbolAttr};
-use crate::kgen::decl::{import_declaration, passes_byref_result};
+use crate::kgen::decl::{passes_byref_result, without_arguments};
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::lit::structs::export_struct;
 use crate::lit::traits::export_trait;
 use crate::mojito::FnDeclAttr;
-use crate::parameter_rules::declaration_without_arguments;
-use crate::types::ExportContext;
 
 #[cfg(doc)]
 use crate::effects::Effects;
@@ -98,10 +95,9 @@ impl Pass for DeadArgumentEliminationPass {
         let symbols = ModuleSymbols::of(ctx, module)?;
         let (reducible, calls) = call_graph(ctx, &symbols, &self.exports)?;
         let dead = survey(ctx, &symbols, &reducible);
-        let params = ExportContext::default();
         let mut reductions = HashMap::new();
         for (name, arguments) in &dead {
-            let reduction = Reduction::of(ctx, &params, reducible[name].func, arguments)?;
+            let reduction = Reduction::of(ctx, reducible[name].func, arguments)?;
             reductions.insert(*name, reduction);
         }
         for (callee, call) in calls {
@@ -157,19 +153,13 @@ struct Reduction {
 }
 
 impl Reduction {
-    fn of(
-        ctx: &Context,
-        params: &ExportContext,
-        func: FuncOp,
-        arguments: &DeadArguments,
-    ) -> Result<Self> {
+    fn of(ctx: &Context, func: FuncOp, arguments: &DeadArguments) -> Result<Self> {
         let op = func.get_operation();
-        let signature = Signature::of(ctx, op)?;
-        let Some(declaration) = export_function_declaration(ctx, params, op, &signature)? else {
+        let Some((declared, extra)) = func.declared(ctx).zip(FnDeclAttr::of(ctx, op)) else {
             return input_err!(
                 func.loc(ctx),
                 "`{}` loses an argument no declaration declares",
-                signature.symbol
+                Signature::of(ctx, op)?.symbol
             );
         };
         let slots: Vec<u32> = arguments
@@ -177,12 +167,11 @@ impl Reduction {
             .iter()
             .map(|&position| position as u32)
             .collect();
-        let reduced = declaration_without_arguments(&declaration, &slots);
-        let (declared, extra) = import_declaration(ctx, &reduced)?;
+        let (declared, extra) = without_arguments(ctx, declared, &extra, &slots)?;
         Ok(Self {
             func,
             positions: arguments.positions.clone(),
-            declared: declared.func_type_generator,
+            declared,
             extra,
         })
     }

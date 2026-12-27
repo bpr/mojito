@@ -47,6 +47,7 @@ use mojito_checked::declaration::InlineLevel;
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::types::TransferSet;
 
+use super::declared_signature::verify_declaration;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::param::domain::spelled_type;
 use super::pog::{PogList, VariadicKind};
@@ -206,7 +207,13 @@ impl Verify for ExternGeneratorOp {
                 "a `kgen.extern_generator`'s `functionType` is its signature's values"
             );
         }
-        Ok(())
+        let Some(extra) = FnDeclAttr::of(ctx, self.get_operation()) else {
+            return verify_err!(
+                self.loc(ctx),
+                "a `kgen.extern_generator` carries its `mojito_fn_decl`"
+            );
+        };
+        verify_declaration(ctx, &self.loc(ctx), &signature, &extra)
     }
 }
 
@@ -388,7 +395,20 @@ impl Verify for FuncOp {
                 input.disp(ctx)
             );
         }
-        Ok(())
+        match (self.declared(ctx), FnDeclAttr::of(ctx, operation)) {
+            (Some(declared), Some(extra)) => {
+                let signature = Signature {
+                    func_type_generator: declared,
+                    ..signature
+                };
+                verify_declaration(ctx, &self.loc(ctx), &signature, &extra)
+            }
+            (None, None) => Ok(()),
+            _ => verify_err!(
+                self.loc(ctx),
+                "a `kgen.func` carries its `mojito_declaration` with its `mojito_fn_decl`"
+            ),
+        }
     }
 }
 
@@ -640,12 +660,9 @@ fn verify_signed_body(
             "a `kgen.generator`'s `functionType` returns what its `funcTypeGenerator` signs"
         );
     }
-    let declared = operation
-        .deref(ctx)
-        .attributes
-        .0
-        .contains_key(&ATTR_KEY_MOJITO_FN_DECL);
-    if !declared && (func.metadata.effects.throws || !signed.is_empty()) {
+    if let Some(extra) = FnDeclAttr::of(ctx, operation) {
+        verify_declaration(ctx, &generator.loc(ctx), &signature, &extra)?;
+    } else if func.metadata.effects.throws || !signed.is_empty() {
         return verify_err!(
             generator.loc(ctx),
             "a `kgen.generator` carrying no `mojito_fn_decl` takes no argument and raises nothing"
@@ -717,6 +734,8 @@ mod tests {
     use super::*;
     use crate::hlcf::ReturnOp;
     use crate::kgen::func::{import_func, import_generator};
+    use crate::kgen::module::declare_function;
+    use crate::kgen::types::NoneType;
     use crate::mojito::OptionalName;
     use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
     use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
@@ -771,12 +790,11 @@ mod tests {
             &signature,
             function_type,
         );
-        let none = crate::types::import_type(ctx, &Ty::none_type()).unwrap();
         let declared = FnDeclAttr {
             method: false,
             synthesized: false,
             enclosing: OptionalName::Absent,
-            region_binders: import_generator(ctx, &[], none).unwrap(),
+            region_binders: import_generator(ctx, &[], NoneType::get(ctx).into()).unwrap(),
         };
         let recorded = BodyAttr {
             error_slot: PayloadErrorSlot::Absent,
@@ -923,17 +941,16 @@ mod tests {
     #[test]
     fn an_extern_generator_takes_its_signature_values() {
         let mut ctx = Context::new();
-        let (module, _) = one_generator(&mut ctx);
+        let (module, generator) = one_generator(&mut ctx);
         let signature = signature(&ctx, Vec::new());
-        let op = ExternGeneratorOp::new(&mut ctx, Identifier::try_from("g").unwrap(), &signature)
-            .unwrap();
-        op.get_operation()
-            .insert_at_back(module.get_body(&ctx, 0), &ctx);
+        let extra = FnDeclAttr::of(&ctx, generator.get_operation()).unwrap();
+        let name = Identifier::try_from("g").unwrap();
+        let op = declare_function(&mut ctx, name, &signature, extra).unwrap();
+        op.insert_at_back(module.get_body(&ctx, 0), &ctx);
         verify_operation(module.get_operation(), &ctx).unwrap();
         let int = crate::types::import_type(&ctx, &Ty::int()).unwrap();
         let function_type = FunctionType::get(&ctx, vec![int], vec![int]).into();
-        op.get_operation()
-            .deref_mut(&ctx)
+        op.deref_mut(&ctx)
             .attributes
             .set(ATTR_KEY_FUNCTION_TYPE.clone(), TypeAttr::new(function_type));
         assert!(message(&ctx, module.get_operation()).contains("signature's values"));

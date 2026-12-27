@@ -154,7 +154,7 @@ impl DropValues {
         let types = body.reader.types;
         let info = types.type_decl_info();
         let signature = types.module().signature(ctx, &slots.symbol)?;
-        let rules = RootRules::new(&slots.symbol, slots.params, &slots.names, signature);
+        let rules = RootRules::new(&slots.symbol, slots.params, &slots.names, &signature);
         let mut slot_types: Vec<Option<TypeHandle>> = vec![None; slots.names.len()];
         for (value, slot) in &slots.values {
             if let Some(referent) = referent(ctx, value.get_type(ctx)) {

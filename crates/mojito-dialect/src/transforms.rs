@@ -281,7 +281,7 @@ const REGISTERED: &[RegisteredPass] = &[
     },
     RegisteredPass {
         name: remove_unused_params::PASS_NAME,
-        build: |_| Box::new(RemoveUnusedParamsPass::default()),
+        build: |_| Box::new(RemoveUnusedParamsPass),
         generators: true,
         concrete: false,
     },

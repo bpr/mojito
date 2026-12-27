@@ -14,7 +14,9 @@
 //! ([`LinkDependenciesAttr`]), and a reader of its declarations reattaches
 //! it. Its bodies join the module one at a time, each when the elaboration
 //! first reaches it ([`GeneratorModule::materialize`]), a generator
-//! carrying the package's declaration.
+//! carrying the package's declaration, and a module that is to link none
+//! takes the package's own declaration ops
+//! ([`GeneratorModule::declare_package`]).
 //!
 //! The lowering to LLVM reads its ops in another form, one location each
 //! and no names but the error slots, which
@@ -37,7 +39,7 @@
 //! ordering, a closed ordering upstream's `#pop.atomic_ordering` and a
 //! template's its expression.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::{PoisonError, RwLock};
 
@@ -54,20 +56,18 @@ use pliron::irbuild::cloning::{IrMapping, clone_operation};
 use pliron::irbuild::listener::DummyListener;
 use pliron::irbuild::rewriter::IRRewriter;
 use pliron::linked_list::ContainsLinkedList;
-use pliron::op::Op;
+use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
 use mojito_checked::declarations::Declarations;
-use mojito_symbol::symbol::removed_argument_symbol;
+use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_types::symbol_ref::SymbolRef;
 
-use crate::export::body_removals;
 use crate::header::GeneratorHeader;
 use crate::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
@@ -77,6 +77,7 @@ use crate::kgen::decl::import_declaration;
 use crate::kgen::memory::GepIndex;
 use crate::kgen::module::{
     ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, declare_function, load_package,
+    trait_decls,
 };
 use crate::kgen::ops::GeneratorOp;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -92,7 +93,6 @@ use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::slot::{PayloadProject, PlaceAttr, RefProjectOp};
 use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
 use crate::package::PackageBodies;
-use crate::parameter_rules::declaration_without_arguments;
 use crate::place::{Place, Proj};
 use crate::pop::atomic::{
     AtomicCmpxchgOp, AtomicRmwOp, FenceOp, Ordering, import_syncscope, set_access_ordering,
@@ -124,11 +124,9 @@ pub const STD_PACKAGE: &str = "std";
 /// upstream materializes a package's generator on its first use.
 ///
 /// A package body's generator carries the package's declaration, as an
-/// own body's carries the program's, so a pass reads either alike; export
-/// declares it as the program's own.
+/// own body's carries the program's, so a pass reads either alike.
 pub struct GeneratorModule<'a> {
     module: ModuleOp,
-    declarations: &'a Declarations,
     legalizer: Legaliser,
     /// What each symbol names: a function's is its body's generator, or a
     /// bodiless declaration's `kgen.extern_generator`.
@@ -148,7 +146,7 @@ impl<'a> GeneratorModule<'a> {
     /// # Errors
     ///
     /// A type's declaration that does not import.
-    pub fn declaring(ctx: &mut Context, declarations: &'a Declarations) -> Result<Self> {
+    pub fn declaring(ctx: &mut Context, declarations: &Declarations) -> Result<Self> {
         let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
         if let Some(imported) = &declarations.imported {
             module.get_operation().deref_mut(ctx).attributes.set(
@@ -161,7 +159,6 @@ impl<'a> GeneratorModule<'a> {
         declare_types(ctx, module.get_body(ctx, 0), &mut legalizer, declarations)?;
         Ok(Self {
             module,
-            declarations,
             legalizer,
             symbols: Rc::new(KgenModule::of(ctx, module)?),
             placement: None,
@@ -183,14 +180,18 @@ impl<'a> GeneratorModule<'a> {
         self.symbols.insert(ctx, op)
     }
 
-    /// Declare each function of the program's the module defines no body
-    /// for, a `kgen.extern_generator` at its end.
+    /// Declare each function of `declarations`, the program's, the module
+    /// defines no body for, a `kgen.extern_generator` at its end.
     ///
     /// # Errors
     ///
     /// A declaration that does not import.
-    pub fn declare_bodiless(&mut self, ctx: &mut Context) -> Result<()> {
-        for declaration in &self.declarations.functions {
+    pub fn declare_bodiless(
+        &mut self,
+        ctx: &mut Context,
+        declarations: &Declarations,
+    ) -> Result<()> {
+        for declaration in &declarations.functions {
             if self.function(&declaration.lowered_name).is_some() {
                 continue;
             }
@@ -203,42 +204,70 @@ impl<'a> GeneratorModule<'a> {
         Ok(())
     }
 
-    /// Declare each trait and struct of the program's the module does not
-    /// hold, at its end.
+    /// Declare each trait, struct, and function of the package the module
+    /// links that the module does not hold, a copy of the package's own op at
+    /// the module's end.
+    ///
+    /// The `_REMOVED_ARG` clones `clones` names follow, each the package
+    /// declares: another of the package's clones is no function of the
+    /// program's.
     ///
     /// # Errors
     ///
-    /// A declaration that does not import.
-    pub fn declare_missing_types(&mut self, ctx: &mut Context) -> Result<()> {
+    /// A declaration that names no symbol.
+    pub(crate) fn declare_package(
+        &mut self,
+        ctx: &mut Context,
+        clones: &BTreeSet<String>,
+    ) -> Result<()> {
+        let Some((_, package)) = self.symbols.package() else {
+            return Ok(());
+        };
         let block = self.module.get_body(ctx, 0);
-        let (mut traits, mut structs) = (HashSet::new(), HashSet::new());
-        for op in block.deref(ctx).iter(ctx) {
-            if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
-                traits.extend(declaration.symbol(ctx));
-            } else if let Some(structure) = Operation::get_op::<StructDeclOp>(op, ctx) {
-                structs.extend(structure.symbol(ctx));
+        let declared = |module: ModuleOp| -> Vec<(String, Ptr<Operation>)> {
+            let ops = module.get_body(ctx, 0).deref(ctx).iter(ctx);
+            ops.filter_map(|op| Some((declared_symbol(ctx, op)?, op)))
+                .collect()
+        };
+        let types = |op| {
+            Operation::is_op::<TraitDeclOp>(op, ctx) || Operation::is_op::<StructDeclOp>(op, ctx)
+        };
+        let own: HashSet<(bool, String)> = declared(self.module)
+            .into_iter()
+            .map(|(name, op)| (types(op), name))
+            .collect();
+        let (mut traits, mut structs, mut functions) = (Vec::new(), Vec::new(), Vec::new());
+        let mut called = BTreeMap::new();
+        for (name, op) in declared(package) {
+            if own.contains(&(types(op), name.clone())) {
+                continue;
+            }
+            if Operation::is_op::<TraitDeclOp>(op, ctx) {
+                traits.push(op);
+            } else if Operation::is_op::<StructDeclOp>(op, ctx) {
+                structs.push(op);
+            } else if removed_argument_generator(&name) == name {
+                functions.push(op);
+            } else if clones.contains(&name) {
+                called.insert(name, op);
             }
         }
-        for declaration in &self.declarations.traits {
-            if !traits.contains(&declaration.name) {
-                let op = import_trait(ctx, &mut self.legalizer, declaration)?;
-                op.get_operation().insert_at_back(block, ctx);
-            }
-        }
-        for declaration in &self.declarations.structs {
-            if !structs.contains(&declaration.name) {
-                let op = import_struct(ctx, &mut self.legalizer, declaration)?;
-                op.get_operation().insert_at_back(block, ctx);
-            }
+        for op in traits
+            .into_iter()
+            .chain(structs)
+            .chain(functions)
+            .chain(called.into_values())
+        {
+            let copied = copy(ctx, op);
+            place_declaration(ctx, block, &mut self.legalizer, copied);
         }
         self.symbols = Rc::new(KgenModule::of(ctx, self.module)?);
         Ok(())
     }
 
-    /// The generators the module `module` already holds, declared by
-    /// `declarations`: a program's, as the emitter built it and the passes
-    /// before elaboration left it, or an artifact's, as it was read. A
-    /// package it links is one `declarations` imports. With `placement`, each
+    /// The generators the module `module` already holds: a program's, as the
+    /// emitter built it and the passes before elaboration left it, or an
+    /// artifact's, as it was read. With `placement`, each
     /// is placed for its reader, and so is each package body materialized
     /// after ([`Placement::place`]). Its values keep their names, and for the
     /// VM its named allocations theirs
@@ -256,12 +285,10 @@ impl<'a> GeneratorModule<'a> {
     pub fn of_module(
         ctx: &Context,
         module: ModuleOp,
-        declarations: &'a Declarations,
         placement: Option<Placement<'a>>,
     ) -> Result<Self> {
         let mut built = Self {
             module,
-            declarations,
             legalizer: Legaliser::default(),
             symbols: Rc::new(KgenModule::of(ctx, module)?),
             placement,
@@ -269,8 +296,10 @@ impl<'a> GeneratorModule<'a> {
         for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
             // The names the import legalized, in its order, so a symbol
             // made later is distinct from each.
-            for symbol in declared_symbols(ctx, op) {
-                built.legalizer.legalise(&symbol);
+            for declaring in declaring_ops(ctx, op) {
+                if let Some(symbol) = declared_symbol(ctx, declaring) {
+                    built.legalizer.legalise(&symbol);
+                }
             }
             if Operation::is_op::<GeneratorOp>(op, ctx) {
                 built.place(ctx, op)?;
@@ -287,12 +316,6 @@ impl<'a> GeneratorModule<'a> {
     /// What the module's symbols name, its package's behind them.
     pub const fn symbols(&self) -> &Rc<KgenModule> {
         &self.symbols
-    }
-
-    /// The declarations of the program the module stands for, its
-    /// package's behind them.
-    pub const fn declarations(&self) -> &'a Declarations {
-        self.declarations
     }
 
     /// The header of each generator the module holds, by name.
@@ -375,10 +398,10 @@ impl<'a> GeneratorModule<'a> {
         if let Some(finding) = bodies.findings(name).first() {
             return input_err_noloc!("the package body `{name}` does not verify: {finding}");
         }
-        if self.declarations.imported.is_none() {
+        if self.symbols.package().is_none() {
             return input_err_noloc!("a module linking no package takes no package body `{name}`");
         }
-        if self.declarations.function(name).is_none() {
+        if self.symbols.lookup_function(name)?.is_none() {
             return input_err_noloc!("the linked package declares no `{name}`");
         }
         self.define(ctx, name, op)?;
@@ -394,8 +417,8 @@ impl<'a> GeneratorModule<'a> {
     ///
     /// # Errors
     ///
-    /// When the module holds no declared `name`, its body reads an argument it
-    /// removed, or the clone's declaration does not import.
+    /// When the module holds no declared `name`, or its body reads an argument
+    /// it removed.
     pub fn without_removed_arguments(
         &mut self,
         ctx: &mut Context,
@@ -408,14 +431,7 @@ impl<'a> GeneratorModule<'a> {
         let Some(op) = self.function(name) else {
             return input_err_noloc!("the module holds no generator `{name}`");
         };
-        let Some(declaration) = self.symbols.declaration(ctx, name)? else {
-            return input_err_noloc!("`{name}` has no declaration");
-        };
-        let declaration = FunctionDeclaration {
-            lowered_name: clone.clone(),
-            ..declaration_without_arguments(declaration, &body_removals(ctx, op).0)
-        };
-        let made = clone_without_removed_arguments(ctx, self.module, op, &declaration)?;
+        let made = clone_without_removed_arguments(ctx, self.module, op, &clone)?;
         let symbol = self.legalizer.legalise(&clone);
         if let Some(generator) = Operation::get_op::<GeneratorOp>(made, ctx) {
             generator.set_symbol_name(ctx, symbol);
@@ -433,7 +449,7 @@ impl<'a> GeneratorModule<'a> {
     }
 }
 
-/// A module holding the declarations of `traits` and a clone of each struct
+/// A module holding a clone of each trait `program` declares and of each struct
 /// instance of `structs`, whose member table names the functions `is_member`
 /// answers for alone.
 ///
@@ -445,25 +461,22 @@ impl<'a> GeneratorModule<'a> {
 ///
 /// # Errors
 ///
-/// A trait that does not import, and a struct that names no symbol.
+/// A trait or a struct that names no symbol.
 pub fn fragment_module(
     ctx: &mut Context,
-    traits: &[TraitDeclaration],
+    program: ModuleOp,
     structs: &[StructDeclOp],
     is_member: impl Fn(&str) -> bool,
 ) -> Result<ModuleOp> {
     let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
     let block = module.get_body(ctx, 0);
     let mut legalizer = Legaliser::default();
-    declare_traits(ctx, block, &mut legalizer, traits)?;
+    for (_, declaration) in trait_decls(ctx, program)? {
+        let clone = copy(ctx, declaration.get_operation());
+        place_declaration(ctx, block, &mut legalizer, clone);
+    }
     for structure in structs {
-        let clone = clone_operation(
-            structure.get_operation(),
-            ctx,
-            &mut IRRewriter::<DummyListener>::default(),
-            &mut IrMapping::new(),
-        );
-        let clone = StructDeclOp::from_operation(clone);
+        let clone = StructDeclOp::from_operation(copy(ctx, structure.get_operation()));
         clone.retain_members(ctx, &is_member);
         place_struct(ctx, block, &mut legalizer, clone)?;
     }
@@ -846,23 +859,53 @@ pub(crate) fn param_id(id: &mojito_types::param_expr::ParamId) -> PayloadParamId
     }
 }
 
-/// The names the import legalizes for the module-level op `op`, in its
-/// order: its own, and, for a trait, each of its requirements'.
-fn declared_symbols(ctx: &Context, op: Ptr<Operation>) -> Vec<String> {
+/// The ops the import legalizes a name of for the module-level op `op`, in
+/// its order: `op`, and, for a trait, each of its requirements.
+fn declaring_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
     let requirements = if Operation::is_op::<TraitDeclOp>(op, ctx) {
         nested_ops(ctx, op)
     } else {
         Vec::new()
     };
-    std::iter::once(op)
-        .chain(requirements)
-        .filter_map(|op| {
-            op.deref(ctx)
-                .attributes
-                .get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL)
-                .map(|symbol| symbol.as_str().to_string())
-        })
-        .collect()
+    std::iter::once(op).chain(requirements).collect()
+}
+
+/// The name the declaration `op` carries.
+fn declared_symbol(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
+    op.deref(ctx)
+        .attributes
+        .get::<StringAttr>(&ATTR_KEY_MOJITO_SYMBOL)
+        .map(|symbol| symbol.as_str().to_string())
+}
+
+/// A detached copy of `op`.
+fn copy(ctx: &mut Context, op: Ptr<Operation>) -> Ptr<Operation> {
+    clone_operation(
+        op,
+        ctx,
+        &mut IRRewriter::<DummyListener>::default(),
+        &mut IrMapping::new(),
+    )
+}
+
+/// Place the unlinked declaration `op` at the back of `block`, its symbols
+/// legalized by `legalizer`.
+fn place_declaration(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    legalizer: &mut Legaliser,
+    op: Ptr<Operation>,
+) {
+    for declaring in declaring_ops(ctx, op) {
+        let Some(name) = declared_symbol(ctx, declaring) else {
+            continue;
+        };
+        let dynamic = Operation::get_op_dyn(declaring, ctx);
+        if let Some(named) = op_cast::<dyn SymbolOpInterface>(dynamic.as_ref()) {
+            named.set_symbol_name(ctx, legalizer.legalise(&name));
+        }
+    }
+    op.insert_at_back(block, ctx);
 }
 
 /// Declare each of `declarations`' traits, then each of its structs, at
@@ -873,23 +916,12 @@ fn declare_types(
     legalizer: &mut Legaliser,
     declarations: &Declarations,
 ) -> Result<()> {
-    declare_traits(ctx, block, legalizer, &declarations.traits)?;
-    for declaration in &declarations.structs {
-        let op = import_struct(ctx, legalizer, declaration)?;
+    for declaration in &declarations.traits {
+        let op = import_trait(ctx, legalizer, declaration)?;
         op.get_operation().insert_at_back(block, ctx);
     }
-    Ok(())
-}
-
-/// Declare each of `traits` at the back of `block`.
-fn declare_traits(
-    ctx: &mut Context,
-    block: Ptr<BasicBlock>,
-    legalizer: &mut Legaliser,
-    traits: &[TraitDeclaration],
-) -> Result<()> {
-    for declaration in traits {
-        let op = import_trait(ctx, legalizer, declaration)?;
+    for declaration in &declarations.structs {
+        let op = import_struct(ctx, legalizer, declaration)?;
         op.get_operation().insert_at_back(block, ctx);
     }
     Ok(())
@@ -903,11 +935,10 @@ fn place_struct(
     legalizer: &mut Legaliser,
     structure: StructDeclOp,
 ) -> Result<()> {
-    let Some(name) = structure.symbol(ctx) else {
+    if structure.symbol(ctx).is_none() {
         return input_err_noloc!("a struct instance carries its symbol");
-    };
-    structure.set_symbol_name(ctx, legalizer.legalise(&name));
-    structure.get_operation().insert_at_back(block, ctx);
+    }
+    place_declaration(ctx, block, legalizer, structure.get_operation());
     Ok(())
 }
 

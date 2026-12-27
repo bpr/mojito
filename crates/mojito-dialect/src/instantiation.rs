@@ -32,7 +32,6 @@ use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::Ty;
 
 use crate::attr_type_replacer::Replacement;
-use crate::call_bindings::passes_receiver;
 use crate::call_contract::CalleeResults;
 use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, holds_place, lone_pack_arguments,
@@ -58,7 +57,6 @@ use crate::lit::origin::{
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::slot::peeled;
 use crate::mojito::{RuntimePackType, VariadicPackType};
-use crate::slots::returns_out_self;
 use crate::splice::ParamIdentity;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
@@ -182,13 +180,12 @@ pub fn call_owner(
     spelled: Option<TypeHandle>,
     (receiver, result_ty): (Option<TypeHandle>, Option<TypeHandle>),
 ) -> Option<(Option<TypeHandle>, Option<String>)> {
-    let declaration = &callee.declaration;
     let template_of = |ty| dyn_cast::<StructType>(ctx, ty).map(|applied| applied.symbol.clone());
     if let Some(ty) = spelled {
         let ty = peeled(ctx, ty);
         return Some((Some(ty), template_of(ty)));
     }
-    if passes_receiver(declaration) {
+    if callee.passes_receiver() {
         let receiver = receiver?;
         let owner = dyn_cast::<PointerType>(ctx, receiver)
             .map_or_else(|| peeled(ctx, receiver), |pointer| pointer.element);
@@ -199,7 +196,7 @@ pub fn call_owner(
     }
     // An initializer takes no receiver: its owner is the struct its
     // `out self` result declares.
-    let owner = result_ty.filter(|_| returns_out_self(name, declaration))?;
+    let owner = result_ty.filter(|_| callee.returns_out_self())?;
     Some((Some(owner), template_of(declared_result(ctx, callee)?)))
 }
 

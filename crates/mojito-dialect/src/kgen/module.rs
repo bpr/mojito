@@ -23,13 +23,14 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::{input_err, input_err_noloc};
 
+use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
-use mojito_checked::declarations::{
-    Declarations, ImportedDeclarations, Signature as DeclaredSignature,
-};
+use mojito_checked::declaration::{InlineLevel, TraitDeclaration};
+use mojito_checked::declarations::ImportedDeclarations;
 use mojito_checked::package::PackageDeclarations;
-use mojito_symbol::symbol::{MODULE_INITIALIZER, is_trait_dispatch_symbol};
+use mojito_symbol::symbol::{
+    MODULE_INITIALIZER, is_closure_storage_name, is_trait_dispatch_symbol, split_method_symbol,
+};
 use mojito_types::conformance::LIFECYCLE_TRAITS;
 use mojito_types::types::struct_template;
 
@@ -37,17 +38,20 @@ use super::decl::import_declaration;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::param::domain::declared_struct;
 use super::pog::{PassingKind, PogMetadata, VariadicKind};
+use super::types::GeneratorType;
 use super::utils::function;
-use crate::call_contract::CalleeSignature;
-use crate::export::{Packages, export_function_declaration};
+use crate::call_bindings::signature_passes_receiver;
+use crate::call_contract::{CalleeResults, CalleeSignature};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
 use crate::lit::type_decl_info::parameter_bounds;
 use crate::lit::types::StructType;
+use crate::mojito::call::name_of;
 use crate::mojito::slot::{peeled, referent};
-use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr, OptionalName};
+use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
+use crate::slots::signature_returns_out_self;
 use crate::transforms::lower_lit_types::module_functions;
-use crate::types::{ExportContext, dyn_cast};
+use crate::types::dyn_cast;
 
 pliron::dict_key!(
     /// The key of a module's [`LinkDependenciesAttr`]. Upstream hangs it on
@@ -89,7 +93,7 @@ pliron::dict_key!(
 /// ([`KgenModule::lookup_struct`]). A `_REMOVED_ARG` clone the package gains
 /// after joins them through [`declare_package_function`].
 ///
-/// A module linking `name` resolves through it ([`linked_package`]), so a
+/// A module linking `name` resolves through it ([`KgenModule::of`]), so a
 /// pass reads an imported declaration as it reads the module's own.
 ///
 /// # Errors
@@ -128,8 +132,8 @@ pub fn load_package(
     Ok(())
 }
 
-/// Declare the function `declaration` in the package `name` the context has
-/// loaded, once.
+/// Declare the function of `signature` and `extra` in the package `name` the
+/// context has loaded, once.
 ///
 /// It is a `_REMOVED_ARG` clone a body's finish made, which the package's
 /// records hold none of. A context that has not loaded the package is left
@@ -140,16 +144,23 @@ pub fn load_package(
 ///
 /// # Errors
 ///
-/// A declaration that does not import.
+/// A signature that is no function's.
 pub fn declare_package_function(
     ctx: &mut Context,
     name: &str,
-    declaration: &FunctionDeclaration,
+    signature: &Signature,
+    extra: FnDeclAttr,
 ) -> Result<()> {
     let ops = packages(ctx)
         .and_then(|loaded| loaded.get(name))
         .map(|held| Arc::clone(&held.ops));
-    ops.map_or(Ok(()), |ops| ops.declare(ctx, declaration))
+    ops.map_or(Ok(()), |ops| ops.declare(ctx, signature, extra))
+}
+
+/// The op that declares the function `symbol` in the package `name` the
+/// context has loaded.
+pub(crate) fn package_function(ctx: &Context, name: &str, symbol: &str) -> Option<Ptr<Operation>> {
+    packages(ctx)?.get(name)?.ops.functions.op(symbol)
 }
 
 /// Answer for the package `name`, which the context has loaded
@@ -173,21 +184,92 @@ pub fn loaded_package(ctx: &Context, name: &str) -> Option<ImportedDeclarations>
     Some(packages(ctx)?.get(name)?.view.clone())
 }
 
-/// A function a call may name.
+/// A function a call may name, as its op declares it.
 pub struct Callee {
+    pub symbol: String,
     /// The `!kgen.generator` a call of it types its callee by.
     pub signature: TypeHandle,
     /// How its operands bind.
     pub operands: CalleeSignature,
+    /// What a call of it gives back.
+    pub results: CalleeResults,
     /// The `!kgen.generator` whose input list is the indices of the
     /// `comptime for` regions it is declared in (`FnDeclAttr`).
     pub region_binders: TypeHandle,
     /// The declaration it is nested in.
     pub enclosing: Option<String>,
-    pub declaration: FunctionDeclaration,
+    /// Whether the compiler synthesized it for a struct that declares none.
+    pub synthesized: bool,
+    pub inline: InlineLevel,
 }
 
 impl Callee {
+    /// What a function so declared is; `None` for a signature that is no
+    /// function's.
+    pub fn declared(ctx: &Context, signature: Signature, extra: &FnDeclAttr) -> Option<Self> {
+        let generator = signature.func_type_generator;
+        Some(Self {
+            symbol: signature.symbol,
+            signature: generator,
+            operands: CalleeSignature::of_declaration(ctx, generator, extra.method)?,
+            results: CalleeResults::of(ctx, generator)?,
+            region_binders: extra.region_binders,
+            enclosing: name_of(&extra.enclosing),
+            synthesized: extra.synthesized,
+            inline: signature.inline,
+        })
+    }
+
+    /// What the function op `op` declares, a `kgen.func` by its source
+    /// declaration; `None` for one that carries none, such as the module
+    /// initializer.
+    ///
+    /// # Errors
+    ///
+    /// An op whose signature does not read.
+    pub fn of(ctx: &Context, op: Ptr<Operation>) -> Result<Option<Self>> {
+        let mut signature = Signature::of(ctx, op)?;
+        if let Some(func) = Operation::get_op::<FuncOp>(op, ctx) {
+            let Some(declared) = func.declared(ctx) else {
+                return Ok(None);
+            };
+            signature.func_type_generator = declared;
+        }
+        Ok(FnDeclAttr::of(ctx, op).and_then(|extra| Self::declared(ctx, signature, &extra)))
+    }
+
+    /// Whether a `kgen.call` of it passes its receiver as operand 0
+    /// ([`signature_passes_receiver`]).
+    pub fn passes_receiver(&self) -> bool {
+        signature_passes_receiver(&self.symbol, &self.operands)
+    }
+
+    /// Whether it is an initializer's, whose `out self` is its result
+    /// ([`signature_returns_out_self`]).
+    pub fn returns_out_self(&self) -> bool {
+        signature_returns_out_self(&self.symbol, &self.operands)
+    }
+
+    /// The convention it takes its receiver by.
+    pub fn receiver_convention(&self) -> Option<ArgConvention> {
+        self.operands.receiver.and_then(|input| input.convention)
+    }
+
+    /// Whether it is a closure's body, the method of its storage struct
+    /// ([`mojito_symbol::symbol::closure_method_name`]).
+    pub fn is_closure_method(&self) -> bool {
+        self.operands.receiver.is_some()
+            && split_method_symbol(&self.symbol)
+                .is_some_and(|(owner, _)| is_closure_storage_name(owner))
+    }
+
+    /// Whether it declares compile-time parameters, the binders its origins
+    /// are spelled over among them.
+    pub fn declares_parameters(&self, ctx: &Context) -> bool {
+        dyn_cast::<GeneratorType>(ctx, self.signature)
+            .is_some_and(|generator| !generator.decls.is_empty())
+    }
+
     /// The names of its arguments, a collector's and an implicit one's left
     /// out.
     pub fn argument_names(&self, ctx: &Context) -> Vec<String> {
@@ -221,7 +303,7 @@ impl FunctionTable {
     ///
     /// # Errors
     ///
-    /// A declaration that does not export.
+    /// An op whose signature does not read.
     pub fn callee(&self, ctx: &Context, symbol: &str) -> Result<Option<&Callee>> {
         self.0
             .get(symbol)
@@ -290,6 +372,13 @@ impl KgenModule {
             functions: Arc::new(functions),
             package,
         })
+    }
+
+    /// The package the module links: the view it is read through, and the
+    /// module holding its declarations as ops.
+    pub fn package(&self) -> Option<(&ImportedDeclarations, ModuleOp)> {
+        let package = self.package.as_ref()?;
+        Some((&package.view, package.ops.module))
     }
 
     /// What the package `name` the context has loaded declares, for a reader
@@ -402,19 +491,11 @@ impl KgenModule {
     ///
     /// # Errors
     ///
-    /// As [`Self::lookup_function`], or a declaration that does not export.
+    /// As [`Self::lookup_function`], or an op whose signature does not
+    /// read.
     pub fn callee(&self, ctx: &Context, name: &str) -> Result<Option<&Callee>> {
         self.table_of(name)?
             .map_or(Ok(None), |functions| functions.callee(ctx, name))
-    }
-
-    /// The declaration of the function `name` ([`Self::callee`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::callee`].
-    pub fn declaration(&self, ctx: &Context, name: &str) -> Result<Option<&FunctionDeclaration>> {
-        Ok(self.callee(ctx, name)?.map(|callee| &callee.declaration))
     }
 
     /// The `!kgen.generator` a call of `name` types its callee by
@@ -503,13 +584,16 @@ impl KgenModule {
         Ok(false)
     }
 
-    /// The signature of the body `name`, read from its declaration.
+    /// How the slots of the body `name` bind its arguments: the default
+    /// signature's, which takes none, for a body nothing declares.
     ///
     /// # Errors
     ///
     /// As [`Self::callee`].
-    pub fn signature(&self, ctx: &Context, name: &str) -> Result<DeclaredSignature<'_>> {
-        Ok(DeclaredSignature::of(self.declaration(ctx, name)?))
+    pub fn signature(&self, ctx: &Context, name: &str) -> Result<Cow<'_, CalleeSignature>> {
+        Ok(self
+            .callee(ctx, name)?
+            .map_or_else(Cow::default, |callee| Cow::Borrowed(&callee.operands)))
     }
 
     /// The member a call through a bound runs on a `receiver`.
@@ -644,7 +728,7 @@ impl KgenModule {
         if package.ops.functions.op(name).is_some() {
             return Ok(Some(&package.ops.functions));
         }
-        if package.view.function(name).is_some() {
+        if package.view.function(name).is_some() || package.view.package().holds_clone(name) {
             return input_err_noloc!("the linked package's function `{name}` has no op");
         }
         Ok(None)
@@ -727,26 +811,6 @@ pub fn links_package(ctx: &Context, module: ModuleOp) -> bool {
     !link_dependencies(ctx, module).is_empty()
 }
 
-/// The package `module`'s link dependencies name, resolved through
-/// `packages`, else through the packages the context has loaded
-/// ([`loaded_package`]); `None` when it names none.
-pub fn linked_package(
-    ctx: &Context,
-    module: ModuleOp,
-    packages: Packages<'_>,
-) -> Result<Option<ImportedDeclarations>> {
-    match link_dependencies(ctx, module).as_slice() {
-        [] => Ok(None),
-        [package] => packages(package)
-            .or_else(|| loaded_package(ctx, package))
-            .map_or_else(
-                || input_err_noloc!("package `{package}` does not resolve"),
-                |imported| Ok(Some(imported)),
-            ),
-        _ => input_err_noloc!("a program imports one package"),
-    }
-}
-
 /// The entry roots of the program `module` holds: `main` and the module
 /// initializer `__toplevel__`, each when the module defines it.
 ///
@@ -766,25 +830,34 @@ pub fn entry_roots(ctx: &Context, module: ModuleOp) -> Vec<String> {
 /// As upstream's `ElaborateGenerators` picks them, they are the entry roots
 /// and each of `exports` the module defines, else, when there are none,
 /// every generator it defines. A generator declaring a parameter is no root.
+///
+/// `symbols` is the module's own.
+///
+/// # Errors
+///
+/// As [`KgenModule::callee`].
 pub fn elaboration_roots(
     ctx: &Context,
     module: ModuleOp,
-    declarations: &Declarations,
+    symbols: &KgenModule,
     exports: &[String],
-) -> Vec<String> {
-    let mut defined = defined_symbols(ctx, module);
-    defined.retain(|name| {
-        declarations
-            .function(name)
-            .is_some_and(|declaration| declaration.param_decls.is_empty())
-    });
+) -> Result<Vec<String>> {
+    let mut defined = Vec::new();
+    for name in defined_symbols(ctx, module) {
+        if symbols
+            .callee(ctx, &name)?
+            .is_some_and(|callee| !callee.declares_parameters(ctx))
+        {
+            defined.push(name);
+        }
+    }
     let mut roots = entry_roots(ctx, module);
     for export in exports {
         if defined.contains(export) && !roots.contains(export) {
             roots.push(export.clone());
         }
     }
-    if roots.is_empty() { defined } else { roots }
+    Ok(if roots.is_empty() { defined } else { roots })
 }
 
 /// The symbols of the functions `module` defines, in its order.
@@ -867,7 +940,8 @@ fn import_package(
         functions: FunctionTable::default(),
     };
     for declaration in (0..package.body_count()).filter_map(|at| package.function_at(at)) {
-        ops.declare(ctx, declaration)?;
+        let (signature, extra) = import_declaration(ctx, declaration)?;
+        ops.declare(ctx, &signature, extra)?;
     }
     Ok(ops)
 }
@@ -886,41 +960,12 @@ impl DeclaredFunction {
         }
     }
 
-    /// The function as a call of it reads it, a `kgen.func` by its source
-    /// declaration.
+    /// The function as a call of it reads it ([`Callee::of`]).
     fn callee(&self, ctx: &Context) -> Result<Option<&Callee>> {
         if let Some(callee) = self.callee.get() {
             return Ok(callee.as_ref());
         }
-        let carried = Signature::of(ctx, self.op)?;
-        let signature = match Operation::get_op::<FuncOp>(self.op, ctx) {
-            Some(func) => func.declared(ctx),
-            None => Some(carried.func_type_generator),
-        };
-        let params = ExportContext::default();
-        let declaration = export_function_declaration(ctx, &params, self.op, &carried)?;
-        let extra = self
-            .op
-            .deref(ctx)
-            .attributes
-            .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL)
-            .map(|extra| (*extra).clone());
-        let read =
-            signature
-                .zip(declaration)
-                .zip(extra)
-                .and_then(|((signature, declaration), extra)| {
-                    Some(Callee {
-                        signature,
-                        operands: CalleeSignature::of_declaration(ctx, signature, extra.method)?,
-                        region_binders: extra.region_binders,
-                        enclosing: match extra.enclosing {
-                            OptionalName::Some(name) => Some(name),
-                            OptionalName::Absent => None,
-                        },
-                        declaration,
-                    })
-                });
+        let read = Callee::of(ctx, self.op)?;
         Ok(self.callee.get_or_init(|| read).as_ref())
     }
 }
@@ -949,20 +994,46 @@ struct PackageOps {
 }
 
 impl PackageOps {
-    /// Declare the function `declaration` at the module's end, unless it is
-    /// declared.
-    fn declare(&self, ctx: &mut Context, declaration: &FunctionDeclaration) -> Result<()> {
-        if self.functions.op(&declaration.lowered_name).is_some() {
+    /// Declare the function of `signature` and `extra` at the module's end,
+    /// unless it is declared.
+    fn declare(&self, ctx: &mut Context, signature: &Signature, extra: FnDeclAttr) -> Result<()> {
+        if self.functions.op(&signature.symbol).is_some() {
             return Ok(());
         }
-        let (signature, extra) = import_declaration(ctx, declaration)?;
         let symbol = self
             .legalizer
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .legalise(&declaration.lowered_name);
-        let op = declare_function(ctx, symbol, &signature, extra)?;
+            .legalise(&signature.symbol);
+        let op = declare_function(ctx, symbol, signature, extra)?;
         op.insert_at_back(self.module.get_body(ctx, 0), ctx);
         self.functions.insert(ctx, op)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::print::tests::verifier_case;
+
+    /// Each function op answers for its own declaration, a generator, a
+    /// bodiless one, and an instance alike.
+    #[test]
+    fn each_function_op_declares_itself() {
+        for case in ["kgen/call", "mojito/value_copy_in_an_instance"] {
+            let (ctx, module) = verifier_case(case);
+            let mut symbols = Vec::new();
+            let mut declared = Vec::new();
+            for op in module.get_body(&ctx, 0).deref(&ctx).iter(&ctx) {
+                let Ok(signature) = Signature::of(&ctx, op) else {
+                    continue;
+                };
+                let callee = Callee::of(&ctx, op).unwrap();
+                declared.extend(callee.map(|callee| callee.symbol));
+                symbols.push(signature.symbol);
+            }
+            assert!(!symbols.is_empty(), "{case}");
+            assert_eq!(declared, symbols, "{case}");
+        }
     }
 }

@@ -20,7 +20,6 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use super::facts::{Body, Reader, call_operands};
-use crate::call_bindings::passes_receiver;
 use crate::call_contract::{CalleeSignature, callable_contract, owned_convention, owned_register};
 use crate::export::{ScalarForm, ordered_ops, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
@@ -392,7 +391,7 @@ impl Ends<'_> {
             };
             let mut arguments = (0, split.arguments.as_slice());
             let mut spread = spread_position(&gap.spread);
-            if passes_receiver(&callee.declaration)
+            if callee.passes_receiver()
                 && let Some((receiver, rest)) = arguments.1.split_first()
             {
                 if !self.placed(*receiver)? && callee.operands.consumes_receiver() {

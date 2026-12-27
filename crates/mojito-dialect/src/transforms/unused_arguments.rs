@@ -37,8 +37,8 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use crate::export::export_function_declaration;
-use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
+use crate::kgen::module::Callee;
+use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::types::PointerType;
 use crate::parameter_rules::argument_candidates;
 use crate::rewriter::nested_ops;
@@ -59,7 +59,7 @@ use crate::types::dyn_cast;
 /// # Errors
 ///
 /// An op that is no function op, or whose declaration or callees'
-/// declarations do not export.
+/// declarations do not read.
 pub fn identify_unused_arguments<'a>(
     ctx: &Context,
     op: Ptr<Operation>,
@@ -76,9 +76,7 @@ pub fn identify_unused_arguments<'a>(
             "an argument census reads a `kgen.generator` or a `kgen.func`"
         );
     };
-    let signature = Signature::of(ctx, op)?;
-    let Some(declaration) = export_function_declaration(ctx, types.params(), op, &signature)?
-    else {
+    let Some(callee) = Callee::of(ctx, op)? else {
         return Ok(Vec::new());
     };
     let arguments: Vec<Value> = block.deref(ctx).arguments().collect();
@@ -91,29 +89,23 @@ pub fn identify_unused_arguments<'a>(
             dyn_cast::<PointerType>(ctx, ty).map_or(ty, |pointer| pointer.element)
         })
         .collect();
-    let candidates = argument_candidates(
-        ctx,
-        &signature.symbol,
-        (signature.func_type_generator, &declaration),
-        &entries,
-    );
+    let candidates = argument_candidates(ctx, &callee, &entries);
     let body = Body {
         ctx,
         function: op,
         ops: nested_ops(ctx, op),
-        symbol: &signature.symbol,
-        declaration: &declaration,
+        callee: &callee,
         callees,
         types,
         destroy_indexes: &HashSet::new(),
     };
     let mut recursive = body.self_forwarded_arguments(&arguments);
     loop {
-        let callee_removals = |callee: &str| {
-            if callee == body.symbol {
+        let callee_removals = |name: &str| {
+            if name == callee.symbol {
                 (!recursive.is_empty()).then_some(recursive.as_slice())
             } else {
-                removals(callee)
+                removals(name)
             }
         };
         let view = body.view(&callee_removals)?;
