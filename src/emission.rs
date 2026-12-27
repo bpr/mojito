@@ -5,11 +5,14 @@
 
 use crate::checked::CheckedProgram;
 use crate::checked_unit::UnitProgram;
+use crate::dialect::import::STD_PACKAGE;
+use crate::dialect::kgen::module::{KgenModule, load_package, loaded_package};
+use crate::dialect::lit::type_decl_info::TypeDeclInfo;
 use crate::dialect::location::Locate;
 use crate::dialect::pliron::context::{Context, Ptr};
 use crate::dialect::pliron::operation::Operation;
 use crate::dialect::pliron::printable::Printable;
-use crate::dialect::types::ExportContext;
+use crate::dialect::pliron::result::Result as DialectResult;
 use crate::emit::{EmitInput, EmittedProgram, emit_program, emit_unit};
 use crate::timing;
 use mojito_checked::declarations::Declarations;
@@ -29,15 +32,7 @@ pub fn emit_declared_program(
 ) -> Result<EmittedProgram, Vec<String>> {
     crate::dialect::register(ctx).map_err(|error| vec![error.disp(ctx).to_string()])?;
     let _emit = timing::span("emit");
-    emit_program(
-        ctx,
-        &EmitInput {
-            checked,
-            declarations,
-            locate,
-            exports: &ExportContext::default(),
-        },
-    )
+    emit_program(ctx, checked, declarations, locate)
 }
 
 /// Emit a package's checked `unit` alone into `ctx`, whose dialects are
@@ -59,16 +54,19 @@ pub fn emit_package_unit(
     let lowering = unit
         .unit()
         .ok_or_else(|| "the unit's nodes are not of its kind".to_string())?;
-    let exports = ExportContext::default();
-    let input = EmitInput {
-        checked: unit.program(),
-        declarations,
-        locate: &crate::locations::package_locate,
-        exports: &exports,
-    };
     let mut functions = Vec::new();
     let mut errors = Vec::new();
-    for (name, body) in emit_unit(ctx, &input, lowering) {
+    let emitted = with_package(ctx, declarations, |ctx, types| {
+        let input = EmitInput {
+            checked: unit.program(),
+            declarations,
+            types,
+            locate: &crate::locations::package_locate,
+        };
+        emit_unit(ctx, &input, lowering)
+    })
+    .map_err(|error| error.disp(ctx).to_string())?;
+    for (name, body) in emitted {
         match body {
             Ok(op) => functions.push((name, op)),
             Err(error) => errors.push(error.to_string()),
@@ -82,4 +80,25 @@ pub fn emit_package_unit(
         }
         Err(errors.join("; "))
     }
+}
+
+/// Run `emit` over the types the package `declarations` import declares,
+/// answered through that view of it, which notes each record reached that
+/// does not decode; then answer through the view the context held before.
+fn with_package<T>(
+    ctx: &mut Context,
+    declarations: &Declarations,
+    emit: impl FnOnce(&mut Context, &TypeDeclInfo) -> T,
+) -> DialectResult<T> {
+    let Some(imported) = &declarations.imported else {
+        return Ok(emit(ctx, &TypeDeclInfo::default()));
+    };
+    let outer = loaded_package(ctx, STD_PACKAGE);
+    load_package(ctx, STD_PACKAGE, imported.clone())?;
+    let types = TypeDeclInfo::new(KgenModule::of_package(ctx, STD_PACKAGE)?);
+    let value = emit(ctx, &types);
+    if let Some(outer) = outer {
+        load_package(ctx, STD_PACKAGE, outer)?;
+    }
+    Ok(value)
 }

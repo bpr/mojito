@@ -31,7 +31,7 @@ use crate::declaration::{
 use mojito_types::ct::CtValue;
 use mojito_types::origin::RefTy;
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, TyRewrite};
+use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, TyRewrite, rewrite_func_ref};
 use std::collections::HashMap;
 
 /// A checked value whose recorded types a [`TyRewrite`] rebuilds in
@@ -696,6 +696,7 @@ impl RewriteTypes for CheckedCallee {
             instantiated_args,
             param_decls,
             callable_contract,
+            callable_defaults,
             conventions: _,
             capture_accesses: _,
             raise_conversion,
@@ -713,6 +714,11 @@ impl RewriteTypes for CheckedCallee {
         if let Some((contract, arguments)) = callable_contract {
             contract.rewrite_types(rewrite);
             arguments.rewrite_types(rewrite);
+        }
+        if let Some(function) = callable_defaults
+            && let Ok(rebuilt) = rewrite_func_ref(function, rewrite)
+        {
+            **function = rebuilt;
         }
         raise_conversion.rewrite_types(rewrite);
     }

@@ -29,11 +29,11 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::lit::origin::PayloadSeg;
 use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
+use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::BINDING_SLOT_TAG;
-use mojito_dialect::types::import_type;
 use mojito_types::origin::{CaptureAccess, CaptureOrigin, Mutability, Origin, OwnerId};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::Ty;
 
 use crate::calls::CallTarget;
 use crate::closure_analysis::{
@@ -82,28 +82,25 @@ impl Emitter<'_> {
     ) -> Result<(), EmitError> {
         let origin = (&storage.location, storage.slot);
         for capture in &storage.fields {
-            let handle_ty = capture.handle_ty();
-            let mut place = self.typed_root(ctx, storage.slot, &storage.ty)?;
-            self.project(
-                ctx,
-                &mut place,
+            let handle_ty = self.imported(ctx, &capture.handle_ty())?;
+            let mut place = Place::root(storage.slot, Some(self.imported(ctx, &storage.ty)?));
+            place.project(
                 Proj::Field(capture.field.clone()),
-                &capture.ty,
-            )?;
+                self.imported(ctx, &capture.ty)?,
+            );
             let handle = if capture.stores_handle() {
                 let borrow_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-                let borrow = self.place_reference(ctx, &place, &borrow_ty, origin)?;
+                let borrow = self.place_reference(ctx, &place, borrow_ty, origin)?;
                 let read = self.fresh(&storage.location, Some(storage.slot));
-                let ty = import_type(ctx, &handle_ty).map_err(|error| self.failed(&error))?;
-                let op = RefLoadOp::new(ctx, borrow, None, ty).get_operation();
+                let op = RefLoadOp::new(ctx, borrow, None, handle_ty).get_operation();
                 self.define(ctx, op, &[read]);
                 op.deref(ctx).get_result(0)
             } else {
-                self.place_reference(ctx, &place, &handle_ty, origin)?
+                self.place_reference(ctx, &place, handle_ty, origin)?
             };
-            self.slot_tys.insert(capture.slot, handle_ty.clone());
+            self.slot_tys.insert(capture.slot, handle_ty);
             self.bind_reference(ctx, capture.slot)?;
-            self.store_handle(ctx, handle, capture.slot, &handle_ty)?;
+            self.store_handle(ctx, handle, capture.slot, handle_ty)?;
         }
         Ok(())
     }
@@ -144,13 +141,13 @@ impl Emitter<'_> {
                 Some(reference) if !moved => {
                     let handle_ty =
                         self.place_handle_ty(ctx, &place, reference.mutability.clone())?;
-                    self.place_reference(ctx, &place, &handle_ty, origin)?
+                    self.place_reference(ctx, &place, handle_ty, origin)?
                 }
                 _ if moved && place.through.is_none() => self.slot_forward(ctx, place.root, at)?,
                 _ if declared.by_address => self.addressed_place(ctx, &place, at)?,
                 _ => {
-                    let value = self.load_place(ctx, &place, field, origin)?;
-                    self.value_tys.insert(value, field.clone());
+                    let value = self.load_place(ctx, &place, self.imported(ctx, field)?, origin)?;
+                    self.value_tys.insert(value, self.imported(ctx, field)?);
                     value
                 }
             });
@@ -165,7 +162,7 @@ impl Emitter<'_> {
             ctx,
             CallTarget::function(callee),
             operands,
-            (dest, ty.clone()),
+            (dest, self.imported(ctx, &ty)?),
             (None, None),
         )
     }
@@ -188,7 +185,8 @@ impl Emitter<'_> {
         };
         self.emit_closure(ctx, def);
         let value = self.closure_storage(ctx, &info, storage, &node.location())?;
-        self.hold(ctx, value, &storage.instance_ty).map(Some)
+        self.hold(ctx, value, self.imported(ctx, &storage.instance_ty)?)
+            .map(Some)
     }
 
     /// The receiver a call at `location` of the closure `info` by name passes
@@ -211,12 +209,13 @@ impl Emitter<'_> {
         let place = self.capture_place(ctx, &closure_capture(info, storage.ty.clone()))?;
         let origin = (location, place.root);
         if storage.declared.register_passable() {
-            let value = self.load_place(ctx, &place, &storage.ty, origin)?;
-            self.value_tys.insert(value, storage.ty.clone());
+            let value = self.load_place(ctx, &place, self.imported(ctx, &storage.ty)?, origin)?;
+            self.value_tys
+                .insert(value, self.imported(ctx, &storage.ty)?);
             return Ok(Some(value));
         }
         let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-        self.place_reference(ctx, &place, &handle_ty, origin)
+        self.place_reference(ctx, &place, handle_ty, origin)
             .map(Some)
     }
 
@@ -268,11 +267,7 @@ impl Emitter<'_> {
 
     /// The loans the value of the closure `info` carries into its storage: one
     /// of each owner its reference captures reach, mutable as the capture is.
-    pub fn capture_loans(
-        &self,
-        ctx: &Context,
-        info: &NestedInfo,
-    ) -> Result<Vec<PlaceLoan>, EmitError> {
+    pub fn capture_loans(&self, info: &NestedInfo) -> Vec<PlaceLoan> {
         let mut reached: Vec<(VarId, CaptureKind)> = Vec::new();
         let mut seen = HashSet::new();
         for capture in &info.captures {
@@ -284,14 +279,12 @@ impl Emitter<'_> {
         }
         reached
             .into_iter()
-            .map(|(slot, kind)| {
-                Ok(PlaceLoan {
-                    place: self.slot_root(ctx, slot)?,
-                    mutable: matches!(kind, CaptureKind::Mut | CaptureKind::Ref),
-                    interior: None,
-                    shared: false,
-                    setup: false,
-                })
+            .map(|(slot, kind)| PlaceLoan {
+                place: self.slot_root(slot),
+                mutable: matches!(kind, CaptureKind::Mut | CaptureKind::Ref),
+                interior: None,
+                shared: false,
+                setup: false,
             })
             .collect()
     }
@@ -336,16 +329,16 @@ impl Emitter<'_> {
             place.through = Some(slot);
             return Ok(place);
         }
-        let ty = self
-            .slot_tys
-            .entry(slot)
-            .or_insert_with(|| capture.ty.clone())
-            .clone();
-        let mut place = self.typed_root(ctx, slot, &ty)?;
+        let ty = self.or_imported(ctx, self.slot_tys.get(&slot).copied(), Some(&capture.ty))?;
+        let Some(ty) = ty else {
+            return self.refuse("expr.untyped");
+        };
+        self.slot_tys.insert(slot, ty);
+        let mut place = Place::root(slot, Some(ty));
         if self.runtime_aliases.contains(&slot)
-            && let TyKind::Ref(reference) = ty.kind()
+            && let Some(held) = referent(ctx, ty)
         {
-            place.ty = Some(self.imported(ctx, &reference.referent)?);
+            place.ty = Some(held);
             place.through = Some(slot);
         }
         Ok(place)

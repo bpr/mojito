@@ -491,6 +491,142 @@ pub fn static_at(ctx: &Context, mutable: bool) -> TypedOrigin {
     }
 }
 
+/// The origin below a mutability cast.
+pub fn uncast(ctx: &Context, origin: OriginKey) -> OriginKey {
+    match origin.get(ctx) {
+        OriginPayload::MutCast { operand, .. } => *operand,
+        _ => origin,
+    }
+}
+
+/// `base` with the step `segment` applied, whatever it names.
+///
+/// [`projected`] is the projection a program spells.
+pub fn step(ctx: &Context, base: OriginKey, segment: PayloadSeg) -> OriginKey {
+    let node = match segment {
+        PayloadSeg::Field(name) => OriginPayload::Field { base, name },
+        PayloadSeg::AnyIndex => OriginPayload::AnyIndex(base),
+        PayloadSeg::Element(index) => OriginPayload::Element { base, index },
+        PayloadSeg::Interior(tag) => OriginPayload::Interior { base, tag },
+        PayloadSeg::Subtree => OriginPayload::Subtree(base),
+    };
+    Uniqued::new(ctx, node)
+}
+
+/// The storage places `origin` names, in order: itself, or a union's
+/// members, below their mutability casts.
+pub fn places(ctx: &Context, origin: OriginKey) -> Vec<OriginKey> {
+    match origin.get(ctx) {
+        OriginPayload::MutCast { operand, .. } => places(ctx, *operand),
+        OriginPayload::Union(members) => members
+            .iter()
+            .flat_map(|member| places(ctx, *member))
+            .collect(),
+        _ if place_owner(ctx, origin).is_some() => vec![origin],
+        _ => Vec::new(),
+    }
+}
+
+/// The owner of the storage place `origin` is, and its steps below it.
+///
+/// `None` for an origin that is no place: a union, a cast, a binder's, or one
+/// no owner roots.
+pub fn place_parts(ctx: &Context, origin: OriginKey) -> Option<(OwnerId, Vec<PayloadSeg>)> {
+    let (root, path) = root_and_path(ctx, origin);
+    match root.get(ctx) {
+        OriginPayload::Local(owner) => Some((OwnerId(*owner), path)),
+        _ => None,
+    }
+}
+
+/// The owner of the storage place `origin` is ([`place_parts`]).
+pub fn place_owner(ctx: &Context, origin: OriginKey) -> Option<OwnerId> {
+    let mut at = origin;
+    loop {
+        at = match at.get(ctx) {
+            OriginPayload::Local(owner) => return Some(OwnerId(*owner)),
+            OriginPayload::Field { base, .. }
+            | OriginPayload::Element { base, .. }
+            | OriginPayload::Interior { base, .. }
+            | OriginPayload::Subtree(base)
+            | OriginPayload::AnyIndex(base) => *base,
+            _ => return None,
+        };
+    }
+}
+
+/// The origin a pointer under `origin` keeps a loan on: the storage below a
+/// mutability cast, a binder's or the receiver's projection dropped.
+///
+/// `None` for the static, untracked, and unsafe-any origins, which hold no
+/// loan, and for an unbound slot.
+pub fn loan_origin(ctx: &Context, origin: OriginKey) -> Option<OriginKey> {
+    let storage = uncast(ctx, origin);
+    let (root, path) = root_and_path(ctx, storage);
+    match root.get(ctx) {
+        OriginPayload::Local(_) => Some(storage),
+        OriginPayload::Binder(_) | OriginPayload::SelfRef => Some(root),
+        OriginPayload::OriginOf(id) if path.is_empty() => {
+            Some(Uniqued::new(ctx, OriginPayload::Binder(*id)))
+        }
+        OriginPayload::Union(_) if path.is_empty() => Some(root),
+        _ => None,
+    }
+}
+
+/// The order of two union members, as
+/// [`Origin::union`](mojito_types::origin::Origin::union) sorts them.
+pub fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Ordering {
+    if left == right {
+        return Ordering::Equal;
+    }
+    let (left, left_path) = root_and_path(ctx, left);
+    let (right, right_path) = root_and_path(ctx, right);
+    let rank = |root: OriginKey, path: &[PayloadSeg]| match root.get(ctx) {
+        OriginPayload::Local(_) => 1,
+        _ if !path.is_empty() => 8,
+        OriginPayload::Binder(_) => 0,
+        OriginPayload::Untracked(_) => 3,
+        OriginPayload::Union(_) => 4,
+        OriginPayload::SelfRef => 5,
+        OriginPayload::Unbound => 6,
+        OriginPayload::MutCast { .. } => 7,
+        OriginPayload::Any(_) => 9,
+        OriginPayload::OriginOf(_) => 10,
+        _ => 2,
+    };
+    let roots = || match (left.get(ctx), right.get(ctx)) {
+        (OriginPayload::Binder(left), OriginPayload::Binder(right))
+        | (OriginPayload::OriginOf(left), OriginPayload::OriginOf(right))
+        | (OriginPayload::Local(left), OriginPayload::Local(right)) => left.cmp(right),
+        (OriginPayload::Untracked(left), OriginPayload::Untracked(right))
+        | (OriginPayload::Any(left), OriginPayload::Any(right)) => {
+            compare_mutability(ctx, *left, *right)
+        }
+        (
+            OriginPayload::MutCast { operand: left, ty },
+            OriginPayload::MutCast {
+                operand: right,
+                ty: other,
+            },
+        ) => compare_members(ctx, *left, *right).then_with(|| compare_mutability(ctx, *ty, *other)),
+        (OriginPayload::Union(left), OriginPayload::Union(right)) => {
+            left.len().cmp(&right.len()).then_with(|| {
+                left.iter()
+                    .zip(right)
+                    .map(|(left, right)| compare_members(ctx, *left, *right))
+                    .find(|ordering| ordering.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            })
+        }
+        _ => rank(left, &[]).cmp(&rank(right, &[])),
+    };
+    rank(left, &left_path)
+        .cmp(&rank(right, &right_path))
+        .then_with(roots)
+        .then_with(|| order::compare_paths(ctx, &left_path, &right_path))
+}
+
 /// Whether `origin` names static storage, under any mutability cast.
 pub fn is_static_storage(ctx: &Context, origin: OriginKey) -> bool {
     is_static(ctx, uncast(ctx, origin))
@@ -674,31 +810,11 @@ pub(crate) fn binder_slot(slot: u64) -> Result<usize> {
         .map_err(|_| input_error_noloc!("index {slot} is beyond this host's usize"))
 }
 
-/// The origin below a mutability cast.
-fn uncast(ctx: &Context, origin: OriginKey) -> OriginKey {
-    match origin.get(ctx) {
-        OriginPayload::MutCast { operand, .. } => *operand,
-        _ => origin,
-    }
-}
-
 /// Whether `origin` is `StaticConstantOrigin`, the one field of the static
 /// root.
 fn is_static(ctx: &Context, origin: OriginKey) -> bool {
     matches!(origin.get(ctx), OriginPayload::Field { base, .. }
         if matches!(base.get(ctx), OriginPayload::StaticRoot))
-}
-
-/// `base` with the step `segment` applied.
-fn step(ctx: &Context, base: OriginKey, segment: PayloadSeg) -> OriginKey {
-    let node = match segment {
-        PayloadSeg::Field(name) => OriginPayload::Field { base, name },
-        PayloadSeg::AnyIndex => OriginPayload::AnyIndex(base),
-        PayloadSeg::Element(index) => OriginPayload::Element { base, index },
-        PayloadSeg::Interior(tag) => OriginPayload::Interior { base, tag },
-        PayloadSeg::Subtree => OriginPayload::Subtree(base),
-    };
-    Uniqued::new(ctx, node)
 }
 
 /// `origin` as its root and the steps below it, the static origin being a
@@ -736,59 +852,6 @@ fn is_pointer_place(ctx: &Context, origin: OriginKey) -> bool {
             .all(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Element(_))),
         _ => false,
     }
-}
-
-/// The order of two union members, as
-/// [`Origin::union`](mojito_types::origin::Origin::union) sorts them.
-fn compare_members(ctx: &Context, left: OriginKey, right: OriginKey) -> Ordering {
-    if left == right {
-        return Ordering::Equal;
-    }
-    let (left, left_path) = root_and_path(ctx, left);
-    let (right, right_path) = root_and_path(ctx, right);
-    let rank = |root: OriginKey, path: &[PayloadSeg]| match root.get(ctx) {
-        OriginPayload::Local(_) => 1,
-        _ if !path.is_empty() => 8,
-        OriginPayload::Binder(_) => 0,
-        OriginPayload::Untracked(_) => 3,
-        OriginPayload::Union(_) => 4,
-        OriginPayload::SelfRef => 5,
-        OriginPayload::Unbound => 6,
-        OriginPayload::MutCast { .. } => 7,
-        OriginPayload::Any(_) => 9,
-        OriginPayload::OriginOf(_) => 10,
-        _ => 2,
-    };
-    let roots = || match (left.get(ctx), right.get(ctx)) {
-        (OriginPayload::Binder(left), OriginPayload::Binder(right))
-        | (OriginPayload::OriginOf(left), OriginPayload::OriginOf(right))
-        | (OriginPayload::Local(left), OriginPayload::Local(right)) => left.cmp(right),
-        (OriginPayload::Untracked(left), OriginPayload::Untracked(right))
-        | (OriginPayload::Any(left), OriginPayload::Any(right)) => {
-            compare_mutability(ctx, *left, *right)
-        }
-        (
-            OriginPayload::MutCast { operand: left, ty },
-            OriginPayload::MutCast {
-                operand: right,
-                ty: other,
-            },
-        ) => compare_members(ctx, *left, *right).then_with(|| compare_mutability(ctx, *ty, *other)),
-        (OriginPayload::Union(left), OriginPayload::Union(right)) => {
-            left.len().cmp(&right.len()).then_with(|| {
-                left.iter()
-                    .zip(right)
-                    .map(|(left, right)| compare_members(ctx, *left, *right))
-                    .find(|ordering| ordering.is_ne())
-                    .unwrap_or(Ordering::Equal)
-            })
-        }
-        _ => rank(left, &[]).cmp(&rank(right, &[])),
-    };
-    rank(left, &left_path)
-        .cmp(&rank(right, &right_path))
-        .then_with(roots)
-        .then_with(|| order::compare_paths(ctx, &left_path, &right_path))
 }
 
 /// The order of the mutabilities two `!lit.origin<m>` types hold, a known one

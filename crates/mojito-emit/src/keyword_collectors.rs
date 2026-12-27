@@ -16,17 +16,19 @@
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::call::CallOp;
+use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::mojito::call::{CallAttr, import_spread};
-use mojito_dialect::types::import_type;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyArg};
+use mojito_types::types::Ty;
 
 use crate::call_defaults::{DefaultBindings, constructed_arguments};
 use crate::call_shape::CallShape;
@@ -40,41 +42,41 @@ impl Emitter<'_> {
     pub fn keyword_collector(
         &mut self,
         ctx: &mut Context,
-        (shape, bindings): (&CallShape<'_>, &DefaultBindings),
+        (shape, bindings): (&CallShape, &DefaultBindings),
         keywords: &[(&str, Value)],
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         self.begin_fill();
-        let first_type = || self.value_tys.get(&keywords.first()?.1).cloned();
-        let Some(ty) = shape.kw_variadic.and_then(|element| {
-            keyword_collector_type(&shape.param_decls, element, bindings, first_type)
+        let first_type = || self.value_tys.get(&keywords.first()?.1).copied();
+        let Some(ty) = shape.kw_variadic().and_then(|element| {
+            keyword_collector_type(ctx, (shape, element), bindings, first_type)
         }) else {
             return self.refuse("call.variadic.unbound");
         };
         self.at(Some(location.clone()), |this| {
             let init = LangMethod::StringDictInit.symbol();
-            let arguments = constructed_arguments(init, &ty, this.declarations);
-            let built = this.library_call(ctx, (init, &arguments), Vec::new(), (&ty, location))?;
-            let slot = this.filled_result_slot(ctx, built, (&ty, true))?;
+            let arguments = constructed_arguments(ctx, init, ty, this.declarations)
+                .map_err(|error| this.failed(&error))?;
+            let none = this.imported(ctx, &Ty::none())?;
+            let built = this.library_call(ctx, (init, arguments), Vec::new(), (ty, location))?;
+            let slot = this.filled_result_slot(ctx, built, (ty, true))?;
             for (keyword, value) in keywords {
-                let key_ty = Ty::string_literal_of(keyword);
+                let key_ty = this.imported(ctx, &Ty::string_literal_of(keyword))?;
                 // The key's binder is its literal type's text.
-                let arguments = key_ty
-                    .kind()
-                    .as_non_simd_struct()
-                    .map_or_default(|(_, text)| text.clone());
+                let arguments =
+                    declared_struct(ctx, key_ty).map_or_default(|literal| literal.args.clone());
                 let text = Const::Str((*keyword).to_string());
-                let (key, _) = this.filled_constant(ctx, (&key_ty, &text), location)?;
+                let (key, _) = this.filled_constant(ctx, (key_ty, &text), location)?;
                 let receiver =
-                    this.filled_slot_reference(ctx, slot, (&ty, Mutability::Mutable), location)?;
+                    this.filled_slot_reference(ctx, slot, (ty, Mutability::Mutable), location)?;
                 this.library_call(
                     ctx,
-                    (LangMethod::StringDictInsert.symbol(), &arguments),
+                    (LangMethod::StringDictInsert.symbol(), arguments),
                     vec![receiver, key, *value],
-                    (&Ty::none(), location),
+                    (none, location),
                 )?;
             }
-            this.filled_slot_forward(ctx, slot, &ty, location)
+            this.filled_slot_forward(ctx, slot, ty, location)
         })
     }
 
@@ -85,23 +87,22 @@ impl Emitter<'_> {
     pub fn library_call(
         &mut self,
         ctx: &mut Context,
-        (symbol, arguments): (&str, &[TyArg]),
+        (symbol, arguments): (&str, Vec<PayloadTyArg>),
         operands: Vec<Value>,
-        (ty, location): (&Ty, &SourceSpan),
+        (ty, location): (TypeHandle, &SourceSpan),
     ) -> Result<(Value, usize), EmitError> {
         let result = self.reserve_filled(location);
-        let callee = self.callee_symbol(ctx, symbol, arguments)?;
+        let callee = self.applied_symbol(ctx, symbol, arguments)?;
         let gap = CallAttr {
             receiver: OptionalType::Absent,
             spread: import_spread(None).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),
         };
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = CallOp::new(ctx, callee, gap, operands, vec![handle]).get_operation();
+        let op = CallOp::new(ctx, callee, gap, operands, vec![ty]).get_operation();
         let reservation = result.0;
         self.define_filled(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        self.value_tys.insert(value, ty);
         Ok((value, reservation))
     }
 }

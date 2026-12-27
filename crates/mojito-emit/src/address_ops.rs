@@ -9,6 +9,7 @@
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{AddressOp, CheckedExpr};
@@ -16,6 +17,7 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::mojito::lifecycle::{PointerDestroyOp, PointerTakeOp};
+use mojito_dialect::place::Place;
 use mojito_dialect::types::import_type;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
@@ -35,13 +37,13 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         op: &AddressOp,
-        (owned, result): (bool, Option<Ty>),
+        (owned, result): (bool, Option<TypeHandle>),
     ) -> Result<Value, EmitError> {
         let location = node.location();
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Address");
         };
-        let Some(ty) = result.or_else(|| node.ty.clone()) else {
+        let Some(ty) = self.or_imported(ctx, result, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         match op {
@@ -51,13 +53,12 @@ impl Emitter<'_> {
                     return self.reference_handle(ctx, call, reference);
                 }
                 let place = self.lvalue(ctx, operand)?;
-                self.place_reference(ctx, &place, &ty, (&location, place.root))
+                self.place_reference(ctx, &place, ty, (&location, place.root))
             }
             AddressOp::LitRefAsMvalue => {
                 let value = self.value(ctx, operand)?;
                 let dest = self.fresh(&location, None);
-                let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-                let op = pointer_conversion(ctx, value, handle);
+                let op = pointer_conversion(ctx, value, ty);
                 self.define(ctx, op, &[dest]);
                 let value = op.deref(ctx).get_result(0);
                 self.value_tys.insert(value, ty);
@@ -71,11 +72,11 @@ impl Emitter<'_> {
                 let op = PointerTakeOp::new(ctx, pointer, index, into, into).get_operation();
                 self.define(ctx, op, &[taken]);
                 let taken = op.deref(ctx).get_result(0);
-                let slot = self.hold(ctx, taken, element)?;
+                let slot = self.hold(ctx, taken, into)?;
                 if owned {
                     self.slot_forward(ctx, slot, &location)
                 } else {
-                    self.move_out_held(ctx, slot, element, &location)
+                    self.move_out_held(ctx, slot, into, &location)
                 }
             }
             AddressOp::DestroyOwnedValue { element } => {
@@ -88,7 +89,6 @@ impl Emitter<'_> {
                     .map(|destructor| self.callee_symbol(ctx, destructor, &[]))
                     .transpose()?;
                 let element = import_type(ctx, element).map_err(|error| self.failed(&error))?;
-                let ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
                 let op = PointerDestroyOp::new(ctx, pointer, index, element, ty, destructor)
                     .get_operation();
                 self.define(ctx, op, &[dest]);
@@ -108,7 +108,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (target, node): (&HirExpr, &CheckedExpr),
-        element: &Ty,
+        element: TypeHandle,
         value: &HirExpr,
     ) -> Result<(), EmitError> {
         let Some(at) = self
@@ -126,11 +126,11 @@ impl Emitter<'_> {
             return self.refuse("store.uninit_lvalue");
         };
         let (pointer, ty) = self.untracked_pointer(ctx, &node.location(), address)?;
-        let slot = self.hold(ctx, pointer, &ty)?;
+        let slot = self.hold(ctx, pointer, ty)?;
         let index = self.constant(ctx, node, &Const::Int(0))?;
-        let mut place = self.typed_root(ctx, slot, &ty)?;
+        let mut place = Place::root(slot, Some(ty));
         let step = self.index_step(index)?;
-        self.project(ctx, &mut place, step, element)?;
+        place.project(step, element);
         self.store_at(ctx, &place, src)
     }
 
@@ -143,7 +143,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         location: &SourceSpan,
         address: &HirExpr,
-    ) -> Result<(Value, Ty), EmitError> {
+    ) -> Result<(Value, TypeHandle), EmitError> {
         let value = self.value(ctx, address)?;
         let ty = self
             .tables
@@ -163,11 +163,11 @@ impl Emitter<'_> {
             address_space,
         );
         let dest = self.fresh(location, None);
-        let handle = import_type(ctx, &pointer).map_err(|error| self.failed(&error))?;
+        let handle = self.imported(ctx, &pointer)?;
         let op = StructCreateOp::new(ctx, vec![value], handle).get_operation();
         self.define(ctx, op, &[dest]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, pointer.clone());
-        Ok((value, pointer))
+        self.value_tys.insert(value, handle);
+        Ok((value, handle))
     }
 }

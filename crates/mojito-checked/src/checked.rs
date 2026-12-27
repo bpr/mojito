@@ -1729,6 +1729,10 @@ pub struct CheckedCallee {
     /// declaration order, defaults included: the substitution witness an
     /// indirect call's op keeps.
     pub callable_contract: Option<(Ty, Vec<mojito_types::types::TyArg>)>,
+    /// The function whose declared defaults fill the arguments a call through a
+    /// function value leaves out, as the value's type names it
+    /// ([`FuncTy::defaults`](mojito_types::types::FuncTy::defaults)).
+    pub callable_defaults: Option<Box<mojito_types::ct::FuncSymbolRef>>,
     /// The effective conventions the callee binds the call's run-time
     /// arguments by, one per argument, a `*args` collector's elements
     /// included, for a call that records no `contract` (whose
@@ -7268,6 +7272,7 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
             .or_else(|| facts.bound_instantiation.clone()),
         param_decls: facts.parameterized_method_call.clone(),
         callable_contract: facts.instantiated_callable_contract.clone(),
+        callable_defaults: facts.callable_defaults.clone(),
         conventions: facts.call_conventions.clone(),
         capture_accesses: facts.call_capture_accesses.clone(),
         raise_conversion: facts.raise_conversion.clone(),
@@ -7392,6 +7397,8 @@ node_facts! {
         call_capture_accesses: Vec<mojito_types::origin::CaptureOrigin>,
         /// See [`CheckedCallee::callable_contract`].
         instantiated_callable_contract: (Ty, Vec<mojito_types::types::TyArg>),
+        /// See [`CheckedCallee::callable_defaults`].
+        callable_defaults: Box<mojito_types::ct::FuncSymbolRef>,
         /// See [`CheckedSubscriptLValue::Set`].
         setter_value_keyword: String,
         /// See [`CheckedStmtOp::For`]'s `protocol`.

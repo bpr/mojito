@@ -18,6 +18,7 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{ContinueOp, IfOp, LoopOp, YieldOp, loop_label_name, set_label};
+use mojito_dialect::place::Place;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::types::Ty;
@@ -58,7 +59,7 @@ impl Emitter<'_> {
         )?;
         self.move_out_of(
             ctx,
-            (collection, &construction.target),
+            (collection, self.imported(ctx, &construction.target)?),
             Some((&node.location(), Some(collection))),
         )
     }
@@ -94,11 +95,11 @@ impl Emitter<'_> {
             ctx,
             CallTarget::function(callee),
             Vec::new(),
-            (dest, target.clone()),
+            (dest, self.imported(ctx, target)?),
             (None, None),
         )?;
-        let slot = self.synthetic_slot(ctx, target)?;
-        self.store_binding(ctx, slot, empty, target)?;
+        let slot = self.synthetic_slot(ctx, self.imported(ctx, target)?)?;
+        self.store_binding(ctx, slot, empty, self.imported(ctx, target)?)?;
         Ok(slot)
     }
 
@@ -185,6 +186,7 @@ impl Emitter<'_> {
     ) -> Result<(), EmitError> {
         let source = self.intern_slot(ctx, &format!("$compiter{}", self.vars.len()))?;
         if let Some(origin) = &protocol.borrowed_origin {
+            let origin = self.imported_origin(ctx, origin)?;
             self.borrow_iteration_source(ctx, (source, iterable), origin, false)?;
         } else {
             let Some(ty) = self
@@ -195,7 +197,8 @@ impl Emitter<'_> {
                 return self.refuse("expr.untyped");
             };
             let value = self.value(ctx, iterable)?;
-            self.store_binding(ctx, source, value, &ty)?;
+            let ty = self.imported(ctx, &ty)?;
+            self.store_binding(ctx, source, value, ty)?;
             self.slot_tys.insert(source, ty);
         }
         let iterator = self.intern_slot(ctx, &format!("$compiterobj{}", self.vars.len()))?;
@@ -213,10 +216,12 @@ impl Emitter<'_> {
         self.in_region(ctx, (op, 0), |this, ctx| {
             let plan = &binding.plan;
             let raw = this.intern_slot(ctx, &format!("$compyield{var}${}", binding.owner.0))?;
+            let yielded = this.imported(ctx, &plan.yielded_ty)?;
+            let exhaustion = this.imported(ctx, &protocol.exhaustion)?;
             this.next_or_break(
                 ctx,
-                (iterator, raw, &plan.yielded_ty),
-                (&protocol.next, &protocol.exhaustion),
+                (iterator, raw, yielded),
+                (&protocol.next, exhaustion),
                 label,
             )?;
             this.bind_iteration(ctx, plan, (raw, dest, iterator), binding.owner)?;
@@ -272,17 +277,17 @@ impl Emitter<'_> {
             .map(|operand| self.value(ctx, operand))
             .collect::<Result<Vec<_>, _>>()?;
         let CollectionConstruction { target, insert, .. } = collection.construction;
-        let place = self.typed_root(ctx, collection.slot, target)?;
+        let place = Place::root(collection.slot, Some(self.imported(ctx, target)?));
         let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
         let receiver =
-            self.place_reference(ctx, &place, &handle_ty, (&location, collection.slot))?;
+            self.place_reference(ctx, &place, handle_ty, (&location, collection.slot))?;
         let callee = self.callee_symbol(ctx, insert, &[])?;
         let dest = self.fresh(&location, None);
         self.call_op(
             ctx,
             CallTarget::function(callee),
             std::iter::once(receiver).chain(element).collect(),
-            (dest, Ty::none()),
+            (dest, self.imported(ctx, &Ty::none())?),
             (None, None),
         )?;
         Ok(())

@@ -27,6 +27,7 @@
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
@@ -40,17 +41,22 @@ use mojito_dialect::hlcf::ops::{ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::constant::ParamConstantOp;
+use mojito_dialect::kgen::param::domain::{closed_type, declared_struct};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
+use mojito_dialect::lit::origin::{PayloadSeg, place_parts};
+use mojito_dialect::lit::type_decl_info::is_string_literal;
+use mojito_dialect::lit::types::RefType;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
-use mojito_dialect::move_lattice::owns_droppable_storage;
 use mojito_dialect::place::{Place, PlaceLoan, UseMode};
+use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
-use mojito_dialect::types::import_type;
+use mojito_dialect::type_facts::owns_droppable_storage;
+use mojito_dialect::types::{import_type, isa};
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::single_nominal_string_ctor;
 use mojito_types::ct::MLIR_VALUE_FIELD;
@@ -63,13 +69,14 @@ use crate::calls::{CallTarget, CollectorOperand};
 use crate::collectors::Gathered;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::{Uses, callable_value};
+use crate::origin_loans::{construction_origin_places, pointer_place_loan};
 use crate::places::read_origin;
 
 /// Whether the body defines `value`, typed `ty`, fresh: a call's result, a
 /// copy, a constant, a literal's materialization, a construction, the value a
 /// conditional's arms yield, a slot's copy, or a pointer formed from a place;
 /// a slot's forward or move is not.
-pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
+pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<TypeHandle>) -> bool {
     let DefiningEntity::Op(op) = value.defining_entity() else {
         return false;
     };
@@ -81,7 +88,7 @@ pub fn owned_temporary(ctx: &Context, value: Value, ty: Option<&Ty>) -> bool {
         || is(Operation::is_op::<StructCreateOp>)
         || is(Operation::is_op::<IfOp>)
         || is(Operation::is_op::<ComptimeIfOp>)
-        || (is(Operation::is_op::<RefMakeOp>) && ty.is_some_and(Ty::is_pointer))
+        || (is(Operation::is_op::<RefMakeOp>) && ty.is_some_and(|ty| pointer_struct(ctx, ty).is_some()))
         || (is(Operation::is_op::<RefLoadOp>)
             && Access::carried(ctx, op).iter().any(|access| {
                 matches!(
@@ -175,7 +182,8 @@ impl Emitter<'_> {
             ReadSource::Unheld(value) => (value, true),
         };
         if let Some(parameter) = &conversion.source_literal {
-            argument = self.materialize(ctx, argument, parameter, &location)?;
+            argument =
+                self.materialize(ctx, argument, self.imported(ctx, parameter)?, &location)?;
         }
         if let Some(materialization) = &conversion.materialization {
             argument = self.materialize_source(ctx, argument, materialization, &location)?;
@@ -186,15 +194,16 @@ impl Emitter<'_> {
             &conversion.instantiated_args,
         )?;
         let dest = self.fresh(&location, None);
-        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), &location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (self.imported_option(ctx, conversion.raises.as_ref())?, None),
+            &location,
+        )?;
         if unheld {
-            let ty = self
-                .value_tys
-                .get(&argument)
-                .cloned()
-                .or_else(|| source_node.ty.clone());
+            let argument_ty = self.value_tys.get(&argument).copied();
+            let ty = self.or_imported(ctx, argument_ty, source_node.ty.as_ref())?;
             if let Some(ty) = ty.filter(|_| self.materializable(ctx, source, argument)) {
-                argument = self.materialize_in_slot(ctx, source, argument, &ty)?;
+                argument = self.materialize_in_slot(ctx, source, argument, ty)?;
             }
         }
         let (operands, collector) = self.constructor_operands(
@@ -209,7 +218,7 @@ impl Emitter<'_> {
         self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
-            (dest, conversion.ty.clone()),
+            (dest, self.imported(ctx, &conversion.ty)?),
             (edge.as_ref(), None),
         )
     }
@@ -234,7 +243,7 @@ impl Emitter<'_> {
         self.constructor_shape(&conversion.constructor)?;
         let mut argument = value;
         if let Some(parameter) = &conversion.source_literal {
-            argument = self.materialize(ctx, argument, parameter, location)?;
+            argument = self.materialize(ctx, argument, self.imported(ctx, parameter)?, location)?;
         }
         if let Some(materialization) = &conversion.materialization {
             argument = self.materialize_source(ctx, argument, materialization, location)?;
@@ -245,7 +254,11 @@ impl Emitter<'_> {
             &conversion.instantiated_args,
         )?;
         let dest = self.fresh(location, None);
-        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (self.imported_option(ctx, conversion.raises.as_ref())?, None),
+            location,
+        )?;
         let (operands, collector) = self.constructor_operands(
             ctx,
             (
@@ -258,7 +271,7 @@ impl Emitter<'_> {
         self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
-            (dest, conversion.ty.clone()),
+            (dest, self.imported(ctx, &conversion.ty)?),
             (edge.as_ref(), None),
         )
     }
@@ -272,7 +285,7 @@ impl Emitter<'_> {
     pub fn converted_error(
         &mut self,
         ctx: &mut Context,
-        (slot, ty): (VarId, &Ty),
+        (slot, ty): (VarId, TypeHandle),
         conversion: &ConversionMaterialization,
         site: &SourceSpan,
     ) -> Result<Value, EmitError> {
@@ -282,9 +295,9 @@ impl Emitter<'_> {
         );
         self.constructor_shape(constructor.0)?;
         let raised = if conversion.by_address {
-            let place = self.typed_root(ctx, slot, ty)?;
+            let place = Place::root(slot, Some(ty));
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, (site, slot))?
+            self.place_reference(ctx, &place, handle_ty, (site, slot))?
         } else {
             self.move_out_of(ctx, (slot, ty), Some((site, None)))?
         };
@@ -294,7 +307,7 @@ impl Emitter<'_> {
         self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
-            (dest, conversion.ty.clone()),
+            (dest, self.imported(ctx, &conversion.ty)?),
             (None, None),
         )
     }
@@ -305,7 +318,7 @@ impl Emitter<'_> {
     pub fn view_loans(
         &mut self,
         ctx: &Context,
-        (source, built): (&HirExpr, &Ty),
+        (source, built): (&HirExpr, TypeHandle),
         mutable: bool,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         if !self.names_place(source) {
@@ -313,7 +326,7 @@ impl Emitter<'_> {
         }
         let loans = self.storage_loans(ctx, source, mutable, false)?;
         let source = loans.first().map(|loan| loan.place.clone());
-        let interiors = self.interior_place_loans(ctx, built, mutable, source.as_ref())?;
+        let interiors = self.interior_place_loans(ctx, built, mutable, source.as_ref());
         Ok(if interiors.is_empty() {
             loans
         } else {
@@ -326,19 +339,16 @@ impl Emitter<'_> {
     pub fn interior_place_loans(
         &mut self,
         ctx: &Context,
-        built: &Ty,
+        built: TypeHandle,
         mutable: bool,
         source: Option<&mojito_dialect::place::Place>,
-    ) -> Result<Vec<PlaceLoan>, EmitError> {
+    ) -> Vec<PlaceLoan> {
         let mut interiors = Vec::new();
-        for named in crate::origin_loans::construction_origin_places(built)
-            .map_or_default(|(named, _)| named)
-        {
-            let interior = named
-                .0
-                .path
-                .iter()
-                .any(|segment| matches!(segment, mojito_types::origin::OriginSeg::Interior(_)));
+        for named in construction_origin_places(ctx, built).map_or_default(|(named, _)| named) {
+            let interior = place_parts(ctx, named.0).is_some_and(|(_, path)| {
+                path.iter()
+                    .any(|segment| matches!(segment, PayloadSeg::Interior(_)))
+            });
             if interior && !interiors.contains(&named) {
                 interiors.push(named);
             }
@@ -349,8 +359,7 @@ impl Emitter<'_> {
                 .filter_map(|(place, cast)| {
                     let mutable = cast.unwrap_or(mutable);
                     let source = source.cloned();
-                    crate::origin_loans::pointer_place_loan(slots, &place, mutable, source, true)
-                        .transpose()
+                    pointer_place_loan(slots, place, mutable, source, true)
                 })
                 .collect()
         })
@@ -366,7 +375,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         expression: &HirExpr,
         value: Value,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Value, EmitError> {
         let Some(location) = self
             .tables
@@ -378,7 +387,7 @@ impl Emitter<'_> {
         let place = self.materialized_place(ctx, value, ty)?;
         let slot = place.root;
         let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-        let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
+        let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
         let loans = self.aggregate_borrows(ctx, expression)?;
         self.establish_loans(ctx, slot, &loans, &location)?;
         if !loans.is_empty() {
@@ -397,7 +406,7 @@ impl Emitter<'_> {
         expression: &HirExpr,
         temporary: MaterializedTemporary,
     ) -> Result<(VarId, Option<Value>), EmitError> {
-        if let Some(slot) = self.holding_slot(temporary) {
+        if let Some(slot) = self.holding_slot(ctx, temporary) {
             return Ok((slot, None));
         }
         let Some(location) = self
@@ -410,7 +419,7 @@ impl Emitter<'_> {
         let inner = self.handled(expression);
         let value = self.value(ctx, inner)?;
         let slot = self.materialized_slot(ctx, (inner, value), temporary, &location)?;
-        Ok((slot, self.is_reference(value).then_some(value)))
+        Ok((slot, self.is_reference(ctx, value).then_some(value)))
     }
 
     /// The value of call operand `expression`, a temporary the check
@@ -437,14 +446,14 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let place = self.hidden_place(ctx, slot)?;
-        let Some(ty) = self.place_ty(ctx, &place)? else {
+        let Some(ty) = place.ty else {
             return self.refuse("slot.untyped");
         };
         if let Some(wanted) = wanted {
             let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
-            return self.place_reference(ctx, &place, &handle_ty, (&location, slot));
+            return self.place_reference(ctx, &place, handle_ty, (&location, slot));
         }
-        let read = self.load_place(ctx, &place, &ty, (&location, slot))?;
+        let read = self.load_place(ctx, &place, ty, (&location, slot))?;
         self.value_tys.insert(read, ty);
         Ok(read)
     }
@@ -471,12 +480,11 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        (name, ty): (&str, &Ty),
+        (name, ty): (&str, TypeHandle),
     ) -> Result<VarId, EmitError> {
         let slot = self.typed_slot(ctx, name, ty)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(handle),
+            binding_ty: OptionalType::Some(ty),
             in_place: false,
         });
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
@@ -490,13 +498,13 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Place, EmitError> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
         let slot = self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?;
-        self.typed_root(ctx, slot, ty)
+        Ok(Place::root(slot, Some(ty)))
     }
 
     /// Whether `expression`, under the uses over it, names a place a view can
@@ -527,24 +535,20 @@ impl Emitter<'_> {
         if let Some(slot) = self.owner_slots.get(&temporary.owner).copied() {
             return Ok(slot);
         }
-        let ty = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(inner.node)
-                .and_then(|node| node.ty.clone())
-        });
+        let ty = self.value_or_node_ty(ctx, value, inner.node)?;
         let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
             return self.refuse("expr.untyped");
         };
         if self.binders.lifted {
             let slot = self.intern_slot(ctx, &format!("{MATERIALIZED_SLOT}{reg}"))?;
-            self.comptime_memory(ctx, location, slot, (value, &ty), Mutability::Mutable)?;
+            self.comptime_memory(ctx, location, slot, (value, ty), &Mutability::Mutable)?;
             self.owner_slots.insert(temporary.owner, slot);
             return Ok(slot);
         }
         let slot = if self.indirect_result(inner) {
-            self.call_result_slot(ctx, value, (reg, &ty))?
+            self.call_result_slot(ctx, value, (reg, ty))?
         } else {
-            self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), &ty))?
+            self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?
         };
         self.owner_slots.insert(temporary.owner, slot);
         let loans = self.aggregate_borrows(ctx, inner)?;
@@ -563,17 +567,15 @@ impl Emitter<'_> {
         let Some(node) = self.tables.expression(self.handled(expression).node) else {
             return false;
         };
-        let addressed = self.value_tys.get(&value).is_some_and(|ty| {
-            matches!(ty.kind(), TyKind::Ref(_))
-                && !node
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-        });
+        let addressed = self.is_reference(ctx, value)
+            && !node
+                .ty
+                .as_ref()
+                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)));
         !addressed
             && (fresh_temporary(node)
                 || matches!(node.op, CheckedOp::Transfer { .. })
-                || owned_temporary(ctx, value, self.value_tys.get(&value)))
+                || owned_temporary(ctx, value, self.value_tys.get(&value).copied()))
     }
 
     /// `value`, a chained comparison's operand already evaluated, as one
@@ -586,14 +588,14 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         adjustments: &[CheckedCallValueAdjustment],
-        parameter_ty: Option<&Ty>,
+        parameter_ty: Option<TypeHandle>,
         (value, location): (Value, &SourceSpan),
     ) -> Result<Value, EmitError> {
         let mut value = value;
         for adjustment in adjustments {
             value = match adjustment {
                 CheckedCallValueAdjustment::MaterializeLiteral { target } => {
-                    self.materialize(ctx, value, target, location)?
+                    self.materialize(ctx, value, self.imported(ctx, target)?, location)?
                 }
                 CheckedCallValueAdjustment::ImplicitConversion {
                     target,
@@ -602,7 +604,7 @@ impl Emitter<'_> {
                 } => {
                     let callee = self.callee_symbol(ctx, target, instantiated_args)?;
                     let dest = self.fresh(location, None);
-                    let ty = parameter_ty.cloned().unwrap_or_else(Ty::error);
+                    let ty = parameter_ty.unwrap_or_else(|| closed_type(ctx, &Ty::error()));
                     self.call_op(
                         ctx,
                         CallTarget::function(callee),
@@ -648,9 +650,11 @@ impl Emitter<'_> {
             return Ok((vec![argument], None));
         };
         let callee = ShapedCallee::Declared(declaration);
-        let bindings = || self.callee_bindings((constructor, callee), None, instantiated_args);
-        let filled = self.place_filled(callee, bindings, (vec![0], Vec::new()))?;
-        let collected = filled.collected.as_ref().map(|_| bindings());
+        let shape = self.shape(ctx, callee)?;
+        let bindings =
+            || self.callee_bindings(ctx, (constructor, callee, &shape), None, instantiated_args);
+        let filled = self.place_filled(ctx, &shape, bindings, (vec![0], Vec::new()))?;
+        let collected = filled.collected.as_ref().map(|_| bindings()).transpose()?;
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
         let collector = match (collected, filled.collector_position()) {
             (Some(bindings), Some(position)) => {
@@ -660,7 +664,7 @@ impl Emitter<'_> {
                     unpacked: false,
                 }];
                 let (pack, postlude) =
-                    self.collector(ctx, (&callee.shape(), &bindings), &elements, location)?;
+                    self.collector(ctx, (&shape, &bindings), &elements, location)?;
                 defaults.push(pack);
                 Some(CollectorOperand {
                     position,
@@ -692,18 +696,26 @@ impl Emitter<'_> {
     ) -> Result<Value, EmitError> {
         let ty = conversion.ty.clone();
         let slot = if conversion.indirect_result {
-            self.call_result_slot(ctx, value, (reg, &ty))?
+            self.call_result_slot(ctx, value, (reg, self.imported(ctx, &ty)?))?
         } else {
-            self.hidden_slot(ctx, value, (&format!("{VIEW_SLOT}{reg}"), &ty))?
+            self.hidden_slot(
+                ctx,
+                value,
+                (&format!("{VIEW_SLOT}{reg}"), self.imported(ctx, &ty)?),
+            )?
         };
         self.establish_loans(ctx, slot, &loans, location)?;
         self.aggregate_loans.insert(slot, loans);
         if uses.addressed {
-            return self.lent_place(ctx, &self.typed_root(ctx, slot, &ty)?, location);
+            return self.lent_place(
+                ctx,
+                &Place::root(slot, Some(self.imported(ctx, &ty)?)),
+                location,
+            );
         }
         if uses.owned && conversion.indirect_result {
             let value = self.slot_forward(ctx, slot, location)?;
-            self.value_tys.insert(value, ty);
+            self.value_tys.insert(value, self.imported(ctx, &ty)?);
             return Ok(value);
         }
         let read = self.fresh(location, Some(slot));
@@ -717,7 +729,7 @@ impl Emitter<'_> {
         let op = RefLoadOp::new(ctx, self.slot(slot)?, Some(access), handle).get_operation();
         self.define(ctx, op, &[read]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty);
+        self.value_tys.insert(value, self.imported(ctx, &ty)?);
         Ok(value)
     }
 
@@ -748,17 +760,13 @@ impl Emitter<'_> {
             ..Uses::default()
         };
         let value = self.operand(ctx, source, uses)?;
-        if self
-            .value_tys
-            .get(&value)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-        {
+        if self.is_reference(ctx, value) {
             return Ok(ReadSource::Reference(value));
         }
         if let Some(slot) = self.result_storage(ctx, source, value)? {
-            let place = self.slot_root(ctx, slot)?;
+            let place = self.slot_root(slot);
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            let reference = self.place_reference(ctx, &place, &handle_ty, (&location, slot))?;
+            let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
             return Ok(ReadSource::Reference(reference));
         }
         Ok(ReadSource::Unheld(value))
@@ -800,7 +808,7 @@ impl Emitter<'_> {
             } else {
                 place.root
             };
-            self.place_reference(ctx, &place, &handle_ty, (location, origin))?
+            self.place_reference(ctx, &place, handle_ty, (location, origin))?
         };
         let callee = self.callee_symbol(
             ctx,
@@ -809,7 +817,11 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, Some(place.root));
         let reg = dest.0;
-        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (self.imported_option(ctx, conversion.raises.as_ref())?, None),
+            location,
+        )?;
         let (operands, collector) = self.constructor_operands(
             ctx,
             (
@@ -822,11 +834,11 @@ impl Emitter<'_> {
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
-            (dest, conversion.ty.clone()),
+            (dest, self.imported(ctx, &conversion.ty)?),
             (edge.as_ref(), None),
         )?;
         let loans = if self.names_place(source) {
-            self.view_loans(ctx, (source, &conversion.ty), mutable)?
+            self.view_loans(ctx, (source, self.imported(ctx, &conversion.ty)?), mutable)?
         } else if let Some(handle) = place.through {
             self.aggregate_loans
                 .get(&handle)
@@ -854,17 +866,17 @@ impl Emitter<'_> {
 
     /// The slot of `temporary`'s owner once it holds the temporary, one that is
     /// no reference.
-    fn holding_slot(&self, temporary: MaterializedTemporary) -> Option<VarId> {
+    fn holding_slot(&self, ctx: &Context, temporary: MaterializedTemporary) -> Option<VarId> {
         let slot = self.owner_slots.get(&temporary.owner).copied()?;
         let ty = self.slot_tys.get(&slot)?;
-        (!matches!(ty.kind(), TyKind::Ref(_))).then_some(slot)
+        (!isa::<RefType>(ctx, *ty)).then_some(slot)
     }
 
     /// Whether `value` is typed as a reference.
-    fn is_reference(&self, value: Value) -> bool {
+    pub fn is_reference(&self, ctx: &Context, value: Value) -> bool {
         self.value_tys
             .get(&value)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
+            .is_some_and(|ty| isa::<RefType>(ctx, *ty))
     }
 
     /// The conversion `conversion` of `source`, at `location`, whose source is
@@ -891,19 +903,19 @@ impl Emitter<'_> {
         let Some(inner_node) = self.tables.expression(inner.node) else {
             return self.refuse("expr.unchecked");
         };
-        let (slot, reference) = if let Some(slot) = self.holding_slot(temporary) {
+        let (slot, reference) = if let Some(slot) = self.holding_slot(ctx, temporary) {
             (slot, None)
         } else {
             let mut value = self.value(ctx, inner)?;
             value = self.nominal_string_view(ctx, value, conversion, location)?;
             if let Some(parameter) = &conversion.source_literal {
-                value = self.materialize(ctx, value, parameter, location)?;
+                value = self.materialize(ctx, value, self.imported(ctx, parameter)?, location)?;
             }
             let slot = self.materialized_slot(ctx, (inner, value), temporary, location)?;
-            (slot, self.is_reference(value).then_some(value))
+            (slot, self.is_reference(ctx, value).then_some(value))
         };
         let place = self.hidden_place(ctx, slot)?;
-        let Some(slot_ty) = self.place_ty(ctx, &place)? else {
+        let Some(slot_ty) = place.ty else {
             return self.refuse("slot.untyped");
         };
         let wanted = match conversion.source {
@@ -915,10 +927,10 @@ impl Emitter<'_> {
             (Some(reference), _) => reference,
             (None, Some(wanted)) => {
                 let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
-                self.place_reference(ctx, &place, &handle_ty, (location, slot))?
+                self.place_reference(ctx, &place, handle_ty, (location, slot))?
             }
             (None, None) => {
-                let read = self.load_place(ctx, &place, &slot_ty, (location, slot))?;
+                let read = self.load_place(ctx, &place, slot_ty, (location, slot))?;
                 self.value_tys.insert(read, slot_ty);
                 read
             }
@@ -930,7 +942,11 @@ impl Emitter<'_> {
         )?;
         let dest = self.fresh(location, Some(slot));
         let reg = dest.0;
-        let edge = self.raise_edge(ctx, (conversion.raises.as_ref(), None), location)?;
+        let edge = self.raise_edge(
+            ctx,
+            (self.imported_option(ctx, conversion.raises.as_ref())?, None),
+            location,
+        )?;
         let (operands, collector) = self.constructor_operands(
             ctx,
             (
@@ -943,7 +959,7 @@ impl Emitter<'_> {
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
-            (dest, conversion.ty.clone()),
+            (dest, self.imported(ctx, &conversion.ty)?),
             (edge.as_ref(), None),
         )?;
         let mutable = match conversion.source {
@@ -984,28 +1000,22 @@ impl Emitter<'_> {
         let Some(literal) = self
             .value_tys
             .get(&value)
-            .filter(|ty| ty.is_string_literal())
+            .copied()
+            .filter(|ty| is_string_literal(ctx, *ty))
             .filter(|_| single_nominal_string_ctor(conversion.constructor.as_str()))
-            .cloned()
         else {
             return Ok(value);
         };
-        let arguments = literal
-            .kind()
-            .as_non_simd_struct()
-            .map_or_default(|(_, text)| text.clone());
-        let callee = self.callee_symbol(
-            ctx,
-            LangMethod::StringFromStringLiteral.symbol(),
-            &arguments,
-        )?;
+        let text = declared_struct(ctx, literal).map_or_default(|literal| literal.args.clone());
+        let callee =
+            self.applied_symbol(ctx, LangMethod::StringFromStringLiteral.symbol(), text)?;
         let dest = self.fresh(location, None);
         let ty: Ty = TyKind::Struct(SymbolRef::from(LangItem::String), Vec::new()).into();
         self.call_op(
             ctx,
             CallTarget::function(callee),
             vec![value],
-            (dest, ty),
+            (dest, self.imported(ctx, &ty)?),
             (None, None),
         )
     }
@@ -1023,7 +1033,7 @@ impl Emitter<'_> {
         materialization: &ConversionMaterialization,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let ty = materialization.ty.clone();
+        let ty = self.imported(ctx, &materialization.ty)?;
         let callee = self.callee_symbol(
             ctx,
             &materialization.constructor,
@@ -1035,19 +1045,19 @@ impl Emitter<'_> {
             ctx,
             CallTarget::function(callee),
             vec![value],
-            (dest, ty.clone()),
+            (dest, ty),
             (None, None),
         )?;
-        if !materialization.reads || !owns_droppable_storage(&ty) {
+        if !materialization.reads || !owns_droppable_storage(ctx, ty) {
             return Ok(built);
         }
-        let slot = self.call_result_slot(ctx, built, (reg, &ty))?;
-        let place = self.typed_root(ctx, slot, &ty)?;
+        let slot = self.call_result_slot(ctx, built, (reg, ty))?;
+        let place = Place::root(slot, Some(ty));
         if materialization.by_address {
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            return self.place_reference(ctx, &place, &handle_ty, (location, slot));
+            return self.place_reference(ctx, &place, handle_ty, (location, slot));
         }
-        let read = self.load_place(ctx, &place, &ty, (location, slot))?;
+        let read = self.load_place(ctx, &place, ty, (location, slot))?;
         self.value_tys.insert(read, ty);
         Ok(read)
     }

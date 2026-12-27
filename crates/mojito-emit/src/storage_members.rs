@@ -20,7 +20,8 @@ use mojito_checked::checked::CheckedDef;
 use mojito_checked::declaration::SlotParameter;
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ReturnOp;
-use mojito_dialect::place::UseMode;
+use mojito_dialect::kgen::param::domain::closed_type;
+use mojito_dialect::place::{Place, UseMode};
 use mojito_hir::hir::Cfg;
 use mojito_types::types::{ParamDecl, Ty, TyKind};
 
@@ -135,14 +136,15 @@ impl Emitter<'_> {
         let mut operands = Vec::with_capacity(call.arguments.len());
         for (slot, (ty, forwarded)) in call.arguments.iter().enumerate() {
             let slot = slot as VarId;
-            let place = self.typed_root(ctx, slot, ty)?;
+            let ty = self.imported(ctx, ty)?;
+            let place = Place::root(slot, Some(ty));
             operands.push(match forwarded {
                 ForwardedArgument::Owned => self.take_slot(ctx, slot, ty, UseMode::Forward)?,
                 ForwardedArgument::Address(mutability) => {
                     let handle = self
                         .handle_ty(ctx, &place, false, Some(mutability))?
-                        .unwrap_or_else(Ty::error);
-                    self.lend_place(ctx, &place, &handle)?
+                        .unwrap_or_else(|| closed_type(ctx, &Ty::error()));
+                    self.lend_place(ctx, &place, handle)?
                 }
                 ForwardedArgument::Value => self.take_place(ctx, &place, ty, UseMode::Copy)?,
             });
@@ -158,7 +160,8 @@ impl Emitter<'_> {
             || method.ret_ty.clone(),
             |reference| TyKind::Ref(reference).into(),
         );
-        let value = self.forwarding_call(ctx, callee, operands, (spread, &ty))?;
+        let value =
+            self.forwarding_call(ctx, callee, operands, (spread, self.imported(ctx, &ty)?))?;
         let returned = (method.ret_ty != TyKind::None).then_some(value);
         let exit = ReturnOp::new(ctx, returned).get_operation();
         self.terminate(ctx, exit);

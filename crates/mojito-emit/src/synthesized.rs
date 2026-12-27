@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
@@ -20,15 +21,15 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::owned_convention;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
+use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use mojito_dialect::place::{Place, Proj, UseMode};
-use mojito_dialect::types::import_type;
 use mojito_hir::hir::Cfg;
 use mojito_types::origin::RefTy;
-use mojito_types::types::{ParamDecl, Ty, TyKind, trivially_register_passable_leaf};
+use mojito_types::types::{ParamDecl, Ty, TyKind};
 
 use crate::closure_analysis::CaptureSlots;
 use crate::closures::ClosureScope;
@@ -157,9 +158,11 @@ impl Emitter<'_> {
         self.at(Some(body.location.clone()), |this| {
             let mut returned = None;
             if let Some(result) = result {
+                let result_ty = this.imported(ctx, &result.ty)?;
                 for (name, ty, step) in &body.fields {
-                    let mut field = this.typed_root(ctx, result.slot, &result.ty)?;
-                    this.project(ctx, &mut field, Proj::Field(name.clone()), ty)?;
+                    let ty = this.imported(ctx, ty)?;
+                    let mut field = Place::root(result.slot, Some(result_ty));
+                    field.project(Proj::Field(name.clone()), ty);
                     let source = Place {
                         root: 0,
                         ..field.clone()
@@ -167,13 +170,15 @@ impl Emitter<'_> {
                     let value = match step {
                         FieldStep::Argument(slot, mode) => this.take_slot(ctx, *slot, ty, *mode)?,
                         FieldStep::Reference(slot, reference) => {
-                            let mut place = this.typed_root(ctx, *slot, &reference.referent)?;
+                            let reference = Ty::new(TyKind::Ref(reference.clone()));
+                            let reference = this.imported(ctx, &reference)?;
+                            let mut place = Place::root(*slot, referent(ctx, reference));
                             place.through = Some(*slot);
-                            this.lend_place(ctx, &place, &TyKind::Ref(reference.clone()).into())?
+                            this.lend_place(ctx, &place, reference)?
                         }
                         FieldStep::Copied => {
                             let read = this.take_place(ctx, &source, ty, UseMode::Copy)?;
-                            if trivially_register_passable_leaf(ty.kind()) {
+                            if is_trivially_register_passable_leaf(ctx, ty) {
                                 read
                             } else {
                                 this.copy_field(ctx, read, ty)?
@@ -184,7 +189,7 @@ impl Emitter<'_> {
                     this.store_into(ctx, &field, value)?;
                 }
                 if !result.in_memory {
-                    let value = this.take_slot(ctx, result.slot, &result.ty, UseMode::Forward)?;
+                    let value = this.take_slot(ctx, result.slot, result_ty, UseMode::Forward)?;
                     returned = Some(value);
                 }
             }
@@ -199,21 +204,20 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         var: VarId,
-        ty: &Ty,
+        ty: TypeHandle,
         mode: UseMode,
     ) -> Result<Value, EmitError> {
-        let constructor = use_constructor_member(mode)
-            .and_then(|member| self.declarations.struct_member(ty, member));
+        let constructor =
+            use_constructor_member(mode).and_then(|member| self.struct_member(ctx, ty, member));
         let access = Access::Use(VarUseAttr {
             mode: PayloadUseMode::import(mode),
             constructor: optional_name(constructor),
         });
         let reference = self.slot(var)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let op = if mode == UseMode::Copy {
-            RefLoadOp::new(ctx, reference, Some(access), handle).get_operation()
+            RefLoadOp::new(ctx, reference, Some(access), ty).get_operation()
         } else {
-            LoadConsumeOp::new(ctx, reference, access, handle).get_operation()
+            LoadConsumeOp::new(ctx, reference, access, ty).get_operation()
         };
         Ok(self.unspanned(ctx, Vec::new(), op))
     }
@@ -224,16 +228,15 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         place: &Place,
-        ty: &Ty,
+        ty: TypeHandle,
         mode: UseMode,
     ) -> Result<Value, EmitError> {
         let (reference, attr, steps) = self.place_operand(ctx, place)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Place(attr);
         let op = if mode == UseMode::Move {
-            LoadConsumeOp::new(ctx, reference, access, handle).get_operation()
+            LoadConsumeOp::new(ctx, reference, access, ty).get_operation()
         } else {
-            RefLoadOp::new(ctx, reference, Some(access), handle).get_operation()
+            RefLoadOp::new(ctx, reference, Some(access), ty).get_operation()
         };
         Ok(self.unspanned(ctx, steps, op))
     }
@@ -243,19 +246,22 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         place: &Place,
-        handle_ty: &Ty,
+        handle_ty: TypeHandle,
     ) -> Result<Value, EmitError> {
         let (root, attr, steps) = self.place_operand(ctx, place)?;
-        let handle = import_type(ctx, handle_ty).map_err(|error| self.failed(&error))?;
-        let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
+        let op = RefMakeOp::new(ctx, root, attr, handle_ty).get_operation();
         Ok(self.unspanned(ctx, steps, op))
     }
 
     /// The copy of `value`, of type `ty`, by its type's constructor.
-    fn copy_field(&mut self, ctx: &mut Context, value: Value, ty: &Ty) -> Result<Value, EmitError> {
+    fn copy_field(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        ty: TypeHandle,
+    ) -> Result<Value, EmitError> {
         let constructor = self.constructor(ctx, ty, UseMode::Copy)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = ValueCopyOp::named(ctx, value, handle, constructor).get_operation();
+        let op = ValueCopyOp::named(ctx, value, ty, constructor).get_operation();
         Ok(self.unspanned(ctx, Vec::new(), op))
     }
 

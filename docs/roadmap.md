@@ -1336,23 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3551 The emitter's own rules for a call's defaults, collectors, and
-  loans take a `Ty`**
-
-  Slice W6.14 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules R3539 (W6.2) moved to `mojito-emit`: `call_shape`,
-    `call_defaults`, `collector_rules`, and `origin_loans` (30 mentions of an
-    `Origin`).
-  - A place holds type handles (R3544), and the emitter types its slots with a
-    `Ty`. So `places.rs` imports each type it gives a place, and exports the
-    type of a place it reads through `EmitInput::exports`.
-  - Move with them `variadic_list` of `mojito-dialect`, the five functions
-    `list_displays.rs` shares with the emitter.
-  - Done when no function of the four modules takes or returns a `Ty` or an
-    `Origin`.
-  - Depends on R3547 (W6.10), R3549 (W6.12).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3552 The verifiers of the `kgen` ops check types rebuilt as `Ty`**
 
   Slice W6.15 of `docs/pliron-backend-pivot-plan.md`.
@@ -13017,7 +13000,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   A `kgen.call_param` naming no requirement is refused, but
   `CallUses::verify_method` (`kgen/call/verify.rs`) accepts a
   `__trait_dispatch.…` `mojito.call_method` whose requirement
-  `Declarations::call_requirement` does not find.
+  `KgenModule::call_requirement` does not find.
   - Fix: once every dispatch call binds, report one that does not.
   - A census of unbound dispatch calls leaves out a `def(...)` bound's
     `__call__`, which `verify_call_method` checks by its function type,
@@ -16002,6 +15985,9 @@ follow-ups the landed producer stages filed come last.
     (`docs/notes/hlcf-dialect.md` §Gaps).
   - Probe: a collector's pog is named `""` in both the function type and
     the declaration, where upstream's carries `args` or `kwargs`.
+  - Probe: a call through a function value that leaves an argument out reads
+    the default from the check (`CheckedCallee::callable_defaults`, read by
+    `callables.rs`), since the value's type holds only that it has one.
   - Lever: once R2173 records a default as its parameter expression, the
     declaration's and the function type's argument lists hold it, and
     `required` derives from it.
@@ -16398,7 +16384,7 @@ follow-ups the landed producer stages filed come last.
     names, though nothing calls it (`Symbols::live`,
     `transforms/generator_liveness.rs`).
   - Readers: a witness call's requirement
-    (`Declarations::call_requirement`) and the elaborator's conformance
+    (`KgenModule::call_requirement`) and the elaborator's conformance
     lookups. Each is to find what it needs in the struct's witness table.
   - Probe: `tests/dialect_passes/eliminate-dead-symbols/trait_requirement_struct.mojo`
     keeps `Box`.

@@ -22,6 +22,7 @@ use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
@@ -40,6 +41,9 @@ use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};
 use mojito_dialect::kgen::ops::GeneratorOp;
+use mojito_dialect::kgen::param::domain::closed_type;
+use mojito_dialect::kgen::param::order::same_type;
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::var::VarDeclOp;
 use mojito_dialect::location::{Locate, OpLoc, RegSpan, arguments_location, locate_op};
 use mojito_dialect::mojito::slot::{
@@ -50,7 +54,7 @@ use mojito_dialect::mojito::{
 };
 use mojito_dialect::place::{LoopLabel, PlaceLoan, TryLabel};
 use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
-use mojito_dialect::types::{ExportContext, import_type};
+use mojito_dialect::types::import_type;
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
@@ -74,13 +78,15 @@ use crate::walruses::WalrusYield;
 use crate::write_backs::PendingWriteBack;
 
 /// What a body's ops are emitted from: the checked program, the
-/// program's declarations, and where a span's start is placed.
+/// program's declarations, those the module's symbols name, and where a
+/// span's start is placed.
 pub struct EmitInput<'a> {
     pub checked: &'a CheckedProgram,
     pub declarations: &'a Declarations,
+    /// What the module the bodies are emitted beside declares, which answers
+    /// a rule over a type.
+    pub types: &'a TypeDeclInfo,
     pub locate: Locate<'a>,
-    /// Where the types the emitter reads back out of a place rebuild.
-    pub exports: &'a ExportContext,
 }
 
 /// Why a body was not emitted.
@@ -223,8 +229,8 @@ pub struct Emitter<'a> {
     /// named result, those holding its captures aside.
     pub n_params: usize,
     pub declarations: &'a Declarations,
+    pub types: &'a TypeDeclInfo,
     pub locate: Locate<'a>,
-    pub exports: &'a ExportContext,
     /// The program's overload sets, which tell a function's name read as
     /// a value from an unbound name.
     pub overloads: &'a ProgramOverloads,
@@ -252,7 +258,7 @@ pub struct Emitter<'a> {
     entry: Ptr<BasicBlock>,
     /// Each slot's type, by its `VarId`, as the walk has typed it: the
     /// entry's and the declarations' before it, then each binding's.
-    pub slot_tys: HashMap<VarId, Ty>,
+    pub slot_tys: HashMap<VarId, TypeHandle>,
     /// The slots holding a reference a read or a write goes through: the
     /// reference parameters.
     pub runtime_aliases: HashSet<VarId>,
@@ -281,7 +287,7 @@ pub struct Emitter<'a> {
     pub thunks: &'a ComptimeThunks,
     /// The type a function lifted for one expression returns it at, which
     /// its value converts to as it returns; `None` for any other body.
-    pub thunk_result: Option<Ty>,
+    pub thunk_result: Option<TypeHandle>,
     /// Whether the body returns a reference, so a `return` returns its
     /// value's place's reference.
     pub returns_reference: bool,
@@ -291,7 +297,7 @@ pub struct Emitter<'a> {
     pub owner_slots: HashMap<OwnerId, VarId>,
     /// The type of each value typed as it is built, a literal's, a copy's, or
     /// a reference's; any other value is typed only once its body is built.
-    pub value_tys: HashMap<Value, Ty>,
+    pub value_tys: HashMap<Value, TypeHandle>,
     /// The place each read of a place loaded or each reference to one
     /// addresses, as the read or the reference was built: where a chained
     /// comparison's middle operand lies, which its next link reads again.
@@ -329,7 +335,7 @@ pub struct Emitter<'a> {
     pub receiver_result: Option<VarId>,
     /// The slot of a named result the body returns, and its type: every
     /// exit returning nothing else forwards it.
-    pub returned_result: Option<(VarId, Ty)>,
+    pub returned_result: Option<(VarId, TypeHandle)>,
     /// The values each exit forwards the returned result into, in the
     /// order the walk reaches them, which are numbered after the body's.
     pub pending_exits: Vec<Value>,
@@ -444,13 +450,8 @@ impl Emitter<'_> {
     /// A slot the argument fill binds a default or a collected value to,
     /// typed `ty`, named once the body is numbered ([`SlotName`]): declared
     /// after every other slot, once the body is built.
-    pub fn filled_slot(
-        &mut self,
-        ctx: &mut Context,
-        ty: &Ty,
-        named_by: SlotName,
-    ) -> Result<VarId, EmitError> {
-        let handle = slot_type(ctx, ty).map_err(|error| self.failed(&error))?;
+    pub fn filled_slot(&mut self, ctx: &mut Context, ty: TypeHandle, named_by: SlotName) -> VarId {
+        let handle = slot_type(ctx, ty);
         let payload = PayloadVar {
             name: CALL_RESULT_SLOT.to_string(),
             ref_binding: false,
@@ -467,11 +468,11 @@ impl Emitter<'_> {
         self.pending_slots.push(PendingSlot {
             decl,
             value: decl.deref(ctx).get_result(0),
-            ty: ty.clone(),
+            ty,
             named_by,
             part: self.fill_part,
         });
-        Ok(slot)
+        slot
     }
 
     /// Begin a part of the argument fill: what one call's fill reserves
@@ -546,7 +547,7 @@ impl Emitter<'_> {
             return Ok(index as VarId);
         }
         let slot = self.vars.len() as VarId;
-        let ty = slot_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+        let ty = slot_type(ctx, closed_type(ctx, &Ty::none()));
         let payload = PayloadVar {
             name: name.to_string(),
             ref_binding: false,
@@ -571,7 +572,11 @@ impl Emitter<'_> {
     /// A fresh synthetic slot, `$sc<N>` after the body's slot count, holding a
     /// temporary or a conditional expression's result: declared typed `ty`, as
     /// upstream's `lit.var.decl` is.
-    pub fn synthetic_slot(&mut self, ctx: &mut Context, ty: &Ty) -> Result<VarId, EmitError> {
+    pub fn synthetic_slot(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+    ) -> Result<VarId, EmitError> {
         let name = format!("$sc{}", self.vars.len());
         self.typed_slot(ctx, &name, ty)
     }
@@ -582,12 +587,11 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         name: &str,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<VarId, EmitError> {
         let slot = self.intern_slot(ctx, name)?;
-        let handle = slot_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        self.slot(slot)?.set_type(ctx, handle);
-        self.slot_tys.insert(slot, ty.clone());
+        self.slot(slot)?.set_type(ctx, slot_type(ctx, ty));
+        self.slot_tys.insert(slot, ty);
         Ok(slot)
     }
 
@@ -954,14 +958,16 @@ impl TryTarget {
     /// The handler a raise of `raised`, its type before conversion,
     /// enters, and that handler's slot; `None` for a raise of a type the
     /// routes do not name.
-    pub fn handler(&self, raised: Option<&Ty>) -> Option<(u32, VarId)> {
+    pub fn handler(&self, ctx: &Context, raised: Option<TypeHandle>) -> Option<(u32, VarId)> {
         let handler = if self.routes.is_empty() {
             0
         } else {
             let raised = raised?;
             self.routes
                 .iter()
-                .find(|route| route.raised == *raised)?
+                .find(|route| {
+                    import_type(ctx, &route.raised).is_ok_and(|ty| same_type(ctx, ty, raised))
+                })?
                 .handler
         };
         Some((handler, *self.slots.get(handler as usize)?))
@@ -1052,22 +1058,36 @@ impl Frame {
             message: error.err.to_string(),
         };
         let mut vars = cfg.vars.clone();
-        let mut slot_tys: HashMap<VarId, Ty> = params
+        let imported = |ctx: &Context, ty: &Ty| import_type(ctx, ty).map_err(failed);
+        let mut slot_tys: HashMap<VarId, TypeHandle> = params
             .iter()
             .enumerate()
-            .map(|(slot, ty)| (slot as VarId, ty.clone()))
-            .collect();
-        if let Some(result) = &named_result {
-            slot_tys.insert(result.slot, result.ty.clone());
+            .map(|(slot, ty)| Ok((slot as VarId, imported(ctx, ty)?)))
+            .collect::<Result<_, EmitError>>()?;
+        let returned_ty = named_result
+            .as_ref()
+            .map(|result| imported(ctx, &result.ty))
+            .transpose()?;
+        if let (Some(result), Some(ty)) = (&named_result, returned_ty) {
+            slot_tys.insert(result.slot, ty);
         }
-        declared_types(&cfg, &mut slot_tys);
+        declared_types(ctx, &cfg, &mut slot_tys).map_err(failed)?;
         let ref_bindings = ref_binding_slots(&cfg);
-        let error_slot = error.map(|ty| {
-            let slot = vars.len() as VarId;
-            vars.push("$error".to_string());
-            slot_tys.insert(slot, ty);
-            slot
-        });
+        let error_slot = match error {
+            Some(ty) => {
+                let slot = vars.len() as VarId;
+                vars.push("$error".to_string());
+                slot_tys.insert(slot, imported(ctx, &ty)?);
+                Some(slot)
+            }
+            None => None,
+        };
+        let thunk_result = match &source {
+            BodySource::Expression(ty) => Some(imported(ctx, ty)?),
+            BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
+                None
+            }
+        };
         let declaration = input.declarations.function(&name);
         let (signature, extra) = match declaration {
             Some(declaration) => {
@@ -1077,7 +1097,7 @@ impl Frame {
             None => (undeclared_signature(ctx, &name).map_err(failed)?, None),
         };
         // A slot the walk types holds `None` until its body is built.
-        let slots: Vec<(PayloadVar, Ty)> = vars
+        let slots: Vec<(PayloadVar, TypeHandle)> = vars
             .iter()
             .enumerate()
             .map(|(slot, var)| {
@@ -1085,16 +1105,15 @@ impl Frame {
                     name: var.clone(),
                     ref_binding: ref_bindings.contains(&(slot as VarId)),
                 };
-                let ty = slot_tys.get(&(slot as VarId)).cloned();
-                (payload, ty.unwrap_or_else(Ty::none))
+                let ty = slot_tys.get(&(slot as VarId)).copied();
+                (payload, ty.unwrap_or_else(|| closed_type(ctx, &Ty::none())))
             })
             .collect();
         let entry_types = slots
             .iter()
             .take(params.len())
-            .map(|(_, ty)| slot_type(ctx, ty))
-            .collect::<pliron::result::Result<Vec<_>>>()
-            .map_err(failed)?;
+            .map(|(_, ty)| slot_type(ctx, *ty))
+            .collect();
         let ret_ty = BodySignature::of(declaration).ret_ty();
         let result = import_type(ctx, &ret_ty).map_err(failed)?;
         let function_type = FunctionType::get(ctx, entry_types, vec![result]).into();
@@ -1104,8 +1123,6 @@ impl Frame {
         let block = generator.body(ctx);
         block.deref_mut(ctx).set_loc(Location::Unknown);
         let built = (|| {
-            let slots: Vec<(PayloadVar, &Ty)> =
-                slots.iter().map(|(var, ty)| (var.clone(), ty)).collect();
             let (values, params_attr) =
                 declare_slots(ctx, block, &slots, params.len()).map_err(failed)?;
             let last_decl = values.iter().skip(params.len()).last().and_then(|value| {
@@ -1120,8 +1137,8 @@ impl Frame {
                 cfg: &cfg,
                 n_params: cfg.n_params - captures.locals(),
                 declarations: input.declarations,
+                types: input.types,
                 locate: input.locate,
-                exports: input.exports,
                 overloads: input.checked.overloads(),
                 binders: scope.binders.clone(),
                 program: input.checked,
@@ -1143,12 +1160,7 @@ impl Frame {
                 returns_reference,
                 returns_value: !ret_ty.is_none_or_none_type(),
                 thunks,
-                thunk_result: match &source {
-                    BodySource::Expression(ty) => Some(ty.clone()),
-                    BodySource::Statements
-                    | BodySource::Synthesized(_)
-                    | BodySource::StorageCall(_) => None,
-                },
+                thunk_result,
                 owner_slots: captures
                     .owners
                     .iter()
@@ -1175,7 +1187,7 @@ impl Frame {
                 returned_result: named_result
                     .as_ref()
                     .filter(|result| !result.in_memory)
-                    .map(|result| (result.slot, result.ty.clone())),
+                    .and_then(|result| Some((result.slot, returned_ty?))),
                 pending_exits: Vec::new(),
                 pending_reads: Vec::new(),
                 pending_stores: Vec::new(),
@@ -1218,7 +1230,7 @@ impl Frame {
                 let Some(ty) = emitter.slot_tys.get(&(slot as VarId)) else {
                     return emitter.refuse("slot.untyped");
                 };
-                value.set_type(ctx, slot_type(ctx, ty).map_err(failed)?);
+                value.set_type(ctx, slot_type(ctx, *ty));
             }
             let attributes = &mut op.deref_mut(ctx).attributes;
             if !emitter.vars.is_empty() {
@@ -1292,7 +1304,7 @@ struct FilledValue {
 struct PendingSlot {
     decl: Ptr<Operation>,
     value: Value,
-    ty: Ty,
+    ty: TypeHandle,
     named_by: SlotName,
     part: usize,
 }
@@ -1657,12 +1669,17 @@ fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
 
 /// Type each slot a declaration without a value declares, before the walk
 /// reaches the declaration.
-fn declared_types(cfg: &Cfg, slot_tys: &mut HashMap<VarId, Ty>) {
+fn declared_types(
+    ctx: &Context,
+    cfg: &Cfg,
+    slot_tys: &mut HashMap<VarId, TypeHandle>,
+) -> pliron::result::Result<()> {
     for block in cfg.g.node_weights() {
         for instruction in &block.instrs {
             if let HirInstr::Declare { dest, ty, .. } = instruction {
-                slot_tys.insert(*dest, ty.clone());
+                slot_tys.insert(*dest, import_type(ctx, ty)?);
             }
         }
     }
+    Ok(())
 }

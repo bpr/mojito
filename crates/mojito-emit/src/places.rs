@@ -30,13 +30,15 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedOp, ImplicitOp, MaterializedTemporary, VariantOp,
+    CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, MaterializedTemporary, VariantOp,
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::import::place_reference;
 use mojito_dialect::kgen::memory::GepIndex;
-use mojito_dialect::lit::origin::{PayloadSeg, import_path};
+use mojito_dialect::kgen::param::domain::{closed_type, declared_struct};
+use mojito_dialect::kgen::types::GeneratorType;
+use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, import_origin, import_path};
 use mojito_dialect::lit::types::OriginMutSlot;
 use mojito_dialect::mojito::loan::{LoansAttr, LoansEstablishOp, OptionalPath, PayloadLoan};
 use mojito_dialect::mojito::slot::{PayloadIntrinsic, PlaceAttr, StorageGetOp};
@@ -45,13 +47,14 @@ use mojito_dialect::place::{
     place_value_ty, stored_handle,
 };
 use mojito_dialect::slots::MATERIALIZED_SLOT;
-use mojito_dialect::types::{export_type, import_type};
+use mojito_dialect::types::import_type;
 use mojito_dialect::value::{IntrinsicSubscript, Reg};
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::origin::{Mutability, OriginSeg};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::origin::{Mutability, Origin, OriginSeg};
+use mojito_types::types::{ParamDecl, Ty, TyKind};
 
+use crate::call_defaults::declared_params;
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::{Uses, op_label};
@@ -65,20 +68,8 @@ pub fn read_origin(place: &Place) -> VarId {
 }
 
 /// The whole of slot `slot`, typed as `types` types it.
-///
-/// # Errors
-///
-/// A type the dialects do not import.
-pub fn slot_root<S: BuildHasher>(
-    ctx: &Context,
-    types: &HashMap<VarId, Ty, S>,
-    slot: VarId,
-) -> pliron::result::Result<Place> {
-    let ty = types
-        .get(&slot)
-        .map(|ty| import_type(ctx, ty))
-        .transpose()?;
-    Ok(Place::root(slot, ty))
+pub fn slot_root<S: BuildHasher>(types: &HashMap<VarId, TypeHandle, S>, slot: VarId) -> Place {
+    Place::root(slot, types.get(&slot).copied())
 }
 
 impl Emitter<'_> {
@@ -370,7 +361,7 @@ impl Emitter<'_> {
             loans: payloads,
             dest_interior: self.interior_operand(dest_interior, &mut roots)?,
         };
-        let ty = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+        let ty = closed_type(ctx, &Ty::none());
         let reference = self.slot(reference)?;
         let op = LoansEstablishOp::new(ctx, reference, places, roots, attr, ty);
         self.define_after_steps(ctx, steps, op.get_operation(), &[marker]);
@@ -395,6 +386,11 @@ impl Emitter<'_> {
         self.establish_loans_into(ctx, reference, &loans, (&site, origin), None)?;
         self.aggregate_loans.insert(reference, loans);
         Ok(())
+    }
+
+    /// The checked origin `origin` as the dialects hold it.
+    pub fn imported_origin(&self, ctx: &Context, origin: &Origin) -> Result<OriginKey, EmitError> {
+        import_origin(ctx, origin).map_err(|error| self.failed(&error))
     }
 
     /// The payload segments of origin path `path`.
@@ -431,22 +427,25 @@ impl Emitter<'_> {
         };
         if intrinsic == IntrinsicSubscript::VariadicStorage {
             let place = self.lvalue(ctx, expression)?;
-            let ty = self.place_ty(ctx, &place)?.unwrap_or(ty);
+            let ty = match place.ty {
+                Some(ty) => ty,
+                None => self.imported(ctx, &ty)?,
+            };
             let loaded = self.fresh(&location, Some(place.root));
             self.interior_invalidations(ctx, expression)?;
-            let value = self.load_place_as(ctx, &place, &ty, loaded)?;
-            self.value_tys.insert(value, ty.clone());
+            let value = self.load_place_as(ctx, &place, ty, loaded)?;
+            self.value_tys.insert(value, ty);
             if !uses.copy {
                 return Ok(value);
             }
-            return self.copy_read(ctx, value, &ty, (&location, Some(place.root)));
+            return self.copy_read(ctx, value, ty, (&location, Some(place.root)));
         }
         let base = self.value(ctx, object)?;
         let at = self.index_operand(ctx, index)?;
         let dest = self.fresh(&location, None);
         self.interior_invalidations(ctx, index)?;
         self.interior_invalidations(ctx, expression)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let handle = self.imported(ctx, &ty)?;
         let op = StorageGetOp::new(ctx, base, at, PayloadIntrinsic::import(intrinsic), handle)
             .get_operation();
         self.define(ctx, op, &[dest]);
@@ -481,9 +480,39 @@ impl Emitter<'_> {
                 .and_then(|_| node.place_ty.clone())
                 .or_else(|| node.ty.clone())
         {
+            let ty = self.imported(ctx, &ty)?;
             self.slot_tys.insert(slot, ty);
         }
-        self.slot_root(ctx, slot)
+        Ok(self.slot_root(slot))
+    }
+
+    /// The type `value` was typed as it was built, else the type of the
+    /// expression `node` it is the value of; `None` for an untyped one.
+    pub fn value_or_node_ty(
+        &self,
+        ctx: &Context,
+        value: Value,
+        node: CheckedNodeId,
+    ) -> Result<Option<TypeHandle>, EmitError> {
+        match self.value_tys.get(&value) {
+            Some(ty) => Ok(Some(*ty)),
+            None => self.node_ty(ctx, node),
+        }
+    }
+
+    /// The type of expression `node`; `None` for an untyped one, or for an
+    /// overload set, which has no type.
+    pub fn node_ty(
+        &self,
+        ctx: &Context,
+        node: CheckedNodeId,
+    ) -> Result<Option<TypeHandle>, EmitError> {
+        self.tables
+            .expression(node)
+            .and_then(|node| node.ty.as_ref())
+            .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)))
+            .map(|ty| self.imported(ctx, ty))
+            .transpose()
     }
 
     /// The dialect's type of `ty`.
@@ -491,38 +520,63 @@ impl Emitter<'_> {
         import_type(ctx, ty).map_err(|error| self.failed(&error))
     }
 
-    /// The whole of slot `slot`, whose type is `ty`.
-    pub fn typed_root(&self, ctx: &Context, slot: VarId, ty: &Ty) -> Result<Place, EmitError> {
-        Ok(Place::root(slot, Some(self.imported(ctx, ty)?)))
+    /// The dialect's type of `ty`, when there is one.
+    pub fn imported_option(
+        &self,
+        ctx: &Context,
+        ty: Option<&Ty>,
+    ) -> Result<Option<TypeHandle>, EmitError> {
+        ty.map(|ty| self.imported(ctx, ty)).transpose()
+    }
+
+    /// The parameters `decls` declare, as the input list of a generator.
+    pub fn imported_params(
+        &self,
+        ctx: &Context,
+        decls: &[ParamDecl],
+    ) -> Result<GeneratorType, EmitError> {
+        declared_params(ctx, decls).map_err(|error| self.failed(&error))
+    }
+
+    /// The type `typed` when there is one, else the dialect's type of `ty`.
+    pub fn or_imported(
+        &self,
+        ctx: &Context,
+        typed: Option<TypeHandle>,
+        ty: Option<&Ty>,
+    ) -> Result<Option<TypeHandle>, EmitError> {
+        match typed {
+            Some(typed) => Ok(Some(typed)),
+            None => self.imported_option(ctx, ty),
+        }
+    }
+
+    /// The type of slot `slot` as the walk has typed it, else the error type.
+    pub fn slot_ty(&self, ctx: &Context, slot: VarId) -> TypeHandle {
+        self.slot_tys
+            .get(&slot)
+            .copied()
+            .unwrap_or_else(|| closed_type(ctx, &Ty::error()))
+    }
+
+    /// Whether a value of type `ty` is passed in a register
+    /// ([`TypeDeclInfo::register_passable`](mojito_dialect::lit::type_decl_info::TypeDeclInfo::register_passable)).
+    pub fn register_passable(&self, ctx: &Context, ty: TypeHandle) -> Result<bool, EmitError> {
+        self.types
+            .register_passable(ctx, ty)
+            .map_err(|error| self.failed(&error))
+    }
+
+    /// The lifecycle member `member` of the struct `ty` names, `None` for a
+    /// struct without one or any other type.
+    pub fn struct_member(&self, ctx: &Context, ty: TypeHandle, member: &str) -> Option<&str> {
+        let declared = declared_struct(ctx, ty)?;
+        self.declarations.lifecycle_member(&declared.symbol, member)
     }
 
     /// The whole of slot `slot`, typed as the walk has typed it.
-    pub fn slot_root(&self, ctx: &Context, slot: VarId) -> Result<Place, EmitError> {
-        slot_root(ctx, &self.slot_tys, slot).map_err(|error| self.failed(&error))
-    }
-
-    /// Follow `place` by the step `projection` to storage of type `ty`.
-    pub fn project(
-        &self,
-        ctx: &Context,
-        place: &mut Place,
-        projection: Proj,
-        ty: &Ty,
-    ) -> Result<(), EmitError> {
-        place.project(projection, self.imported(ctx, ty)?);
-        Ok(())
-    }
-
-    /// The type of the storage `place` designates.
-    pub fn place_ty(&self, ctx: &Context, place: &Place) -> Result<Option<Ty>, EmitError> {
-        place.ty.map(|ty| self.exported(ctx, ty)).transpose()
-    }
-
-    /// Whether `place` designates storage of type `ty`.
-    pub fn lies_at(&self, ctx: &Context, place: &Place, ty: &Ty) -> bool {
-        place
-            .ty
-            .is_some_and(|at| self.imported(ctx, ty).is_ok_and(|ty| at == ty))
+    pub fn slot_root(&self, slot: VarId) -> Place {
+        slot_root(&self.slot_tys, slot)
     }
 
     /// Whether `place` designates a `ref` binding's own slot
@@ -533,10 +587,8 @@ impl Emitter<'_> {
 
     /// The type of the value an operand at `place` passes
     /// ([`place_value_ty`]).
-    pub fn place_value_ty(&self, ctx: &Context, place: &Place) -> Result<Option<Ty>, EmitError> {
+    pub fn place_value_ty(&self, ctx: &Context, place: &Place) -> Option<TypeHandle> {
         place_value_ty(ctx, place, self.ref_bindings.contains(&place.root))
-            .map(|ty| self.exported(ctx, ty))
-            .transpose()
     }
 
     /// The type of the reference `place` lends at `requested`
@@ -548,13 +600,11 @@ impl Emitter<'_> {
         place: &Place,
         binds_root: bool,
         requested: Option<&Mutability>,
-    ) -> Result<Option<Ty>, EmitError> {
+    ) -> Result<Option<TypeHandle>, EmitError> {
         let requested = requested
             .map(|mutability| self.mutability(ctx, mutability))
             .transpose()?;
-        place_handle_ty(ctx, place, binds_root, requested)
-            .map(|ty| self.exported(ctx, ty))
-            .transpose()
+        Ok(place_handle_ty(ctx, place, binds_root, requested))
     }
 
     /// How `place` lends the reference it holds as mutable as `wanted`
@@ -565,11 +615,10 @@ impl Emitter<'_> {
         place: &Place,
         binds_root: bool,
         wanted: &Mutability,
-    ) -> Result<Option<(Place, Ty)>, EmitError> {
+    ) -> Result<Option<(Place, TypeHandle)>, EmitError> {
         let wanted = self.mutability(ctx, wanted)?;
-        stored_handle(ctx, place, binds_root, wanted)
-            .map(|StoredHandle { place, handle }| Ok((place, self.exported(ctx, handle)?)))
-            .transpose()
+        Ok(stored_handle(ctx, place, binds_root, wanted)
+            .map(|StoredHandle { place, handle }| (place, handle)))
     }
 
     /// The place `expression` designates, the ops reaching a call's
@@ -609,7 +658,7 @@ impl Emitter<'_> {
                 let Some(slot) = self.owner_slots.get(&temporary.owner).copied() else {
                     return self.refuse("place.materialized");
                 };
-                self.slot_root(reach.ctx(), slot)
+                Ok(self.slot_root(slot))
             }
             // A transfer whose place is projected takes nothing out of it,
             // and uses all of it.
@@ -651,7 +700,7 @@ impl Emitter<'_> {
                 else {
                     return self.refuse("place.untyped");
                 };
-                self.project(reach.ctx(), &mut place, Proj::Field(field.clone()), &ty)?;
+                place.project(Proj::Field(field.clone()), self.imported(reach.ctx(), &ty)?);
                 Ok(place)
             }
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
@@ -683,7 +732,7 @@ impl Emitter<'_> {
                 let step = Proj::Variant(
                     GepIndex::import(reach.ctx(), index).map_err(|error| self.failed(&error))?,
                 );
-                self.project(reach.ctx(), &mut place, step, &ty)?;
+                place.project(step, self.imported(reach.ctx(), &ty)?);
                 Ok(place)
             }
             CheckedOp::Index { .. } if node.op.selected_call().is_none() => {
@@ -702,7 +751,7 @@ impl Emitter<'_> {
                 let Some(ty) = node.place_ty.clone().or_else(|| node.ty.clone()) else {
                     return self.refuse("place.untyped");
                 };
-                self.project(reach.ctx(), &mut place, step, &ty)?;
+                place.project(step, self.imported(reach.ctx(), &ty)?);
                 Ok(place)
             }
             op => self.refuse(&format!("place.{}", op_label(op))),
@@ -731,7 +780,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let value = self.value(ctx, index)?;
-        self.materialize_at(ctx, value, &Ty::int(), &at)
+        self.materialize_at(ctx, value, closed_type(ctx, &Ty::int()), &at)
     }
 
     /// Whether `object`, a member's object, is an owned expression temporary
@@ -782,7 +831,7 @@ impl Emitter<'_> {
                 },
             }
         };
-        self.slot_root(ctx, slot)
+        Ok(self.slot_root(slot))
     }
 
     /// The place of `object`, a member's object the check materialized as
@@ -808,15 +857,11 @@ impl Emitter<'_> {
         expression: &HirExpr,
         value: Value,
     ) -> Result<VarId, EmitError> {
-        let ty = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(expression.node)
-                .and_then(|node| node.ty.clone())
-        });
+        let ty = self.value_or_node_ty(ctx, value, expression.node)?;
         let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
             return self.refuse("expr.untyped");
         };
-        self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), &ty))
+        self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))
     }
 
     /// The place name node `node` roots: the place the `ref` binding it names
@@ -840,11 +885,6 @@ impl Emitter<'_> {
         };
         roots.push(self.slot(interior.root)?);
         Ok(OptionalPath::Some(interior.path.clone()))
-    }
-
-    /// The type `handle` stands for.
-    pub fn exported(&self, ctx: &Context, handle: TypeHandle) -> Result<Ty, EmitError> {
-        export_type(ctx, self.exports, handle).map_err(|error| self.failed(&error))
     }
 
     /// The origin mutability `mutability` is.

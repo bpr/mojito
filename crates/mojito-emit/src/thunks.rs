@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
@@ -21,15 +22,17 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::origin::TypedOrigin;
+use mojito_dialect::lit::types::RefType;
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::constant::StoreToMemOp;
-use mojito_dialect::mojito::slot::VarStoreAttr;
+use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::Place;
-use mojito_dialect::types::import_type;
+use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::{Cfg, HirExpr};
-use mojito_types::origin::{Mutability, Origin, OwnerId, RefTy};
+use mojito_types::origin::{Mutability, Origin, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::Ty;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::child;
@@ -137,7 +140,12 @@ impl Emitter<'_> {
                 _ => None,
             };
             return self
-                .param_constant(ctx, node, &application, literal_target)
+                .param_constant(
+                    ctx,
+                    node,
+                    &application,
+                    self.imported_option(ctx, literal_target)?,
+                )
                 .map(Some);
         }
         let displays = self.thunks.displays_read(self.tables, node.id);
@@ -209,23 +217,18 @@ impl Emitter<'_> {
         ctx: &mut Context,
         location: &SourceSpan,
         var: VarId,
-        (value, ty): (Value, &Ty),
-        mutability: Mutability,
+        (value, ty): (Value, TypeHandle),
+        mutability: &Mutability,
     ) -> Result<(), EmitError> {
-        let reference: Ty = TyKind::Ref(RefTy {
-            referent: ty.clone(),
-            origin: Origin::Static,
-            mutability,
-            address_space: AddressSpaceSlot::GENERIC,
-        })
-        .into();
+        let origin = TypedOrigin::import(ctx, &Origin::Static, mutability)
+            .map_err(|error| self.failed(&error))?;
+        let handle_ty = RefType::get(ctx, ty, origin, PayloadAddressSpace::Known(0)).into();
         let handle = self.fresh(location, Some(var));
-        let handle_ty = import_type(ctx, &reference).map_err(|error| self.failed(&error))?;
         let op = StoreToMemOp::new(ctx, value, handle_ty).get_operation();
         self.define(ctx, op, &[handle]);
         let stored = op.deref(ctx).get_result(0);
-        self.value_tys.insert(stored, reference.clone());
-        self.slot_tys.insert(var, reference);
+        self.value_tys.insert(stored, handle_ty);
+        self.slot_tys.insert(var, handle_ty);
         self.bind_reference(ctx, var)?;
         let access = Access::Store(VarStoreAttr {
             binding_ty: OptionalType::Some(handle_ty),
@@ -238,18 +241,19 @@ impl Emitter<'_> {
 
     /// The place of hidden slot `var`.
     pub fn hidden_place(&self, ctx: &Context, var: VarId) -> Result<Place, EmitError> {
-        let Some(ty) = self.slot_tys.get(&var).cloned() else {
+        let Some(ty) = self.slot_tys.get(&var).copied() else {
             return self.refuse("slot.untyped");
         };
-        let mut place = self.typed_root(ctx, var, &ty)?;
+        let mut place = Place::root(var, Some(ty));
         if self.runtime_aliases.contains(&var)
-            && let TyKind::Ref(reference) = ty.kind()
+            && let Some(referent) = referent(ctx, ty)
         {
-            place.ty = Some(self.imported(ctx, &reference.referent)?);
+            place.ty = Some(referent);
             place.through = Some(var);
         }
         Ok(place)
     }
+
     /// Build a local display binding into its slot, for the crossing that
     /// reads it next.
     fn build_display(

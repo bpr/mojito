@@ -27,9 +27,9 @@ use super::parameter_replacer::is_pack_value;
 use super::pog::{DeclExtra, OptionalNumber, PogDefault, PogMetadata, VariadicKind};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
 use crate::lit::origin::{OriginKey, OriginPayload};
-use crate::lit::types::{OriginMutSlot, OriginType, StructType};
+use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType};
 use crate::mojito::RuntimePackType;
-use crate::types::{PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
 /// The parameters one generator declares, in order.
 pub struct DeclaredParams<'g>(Vec<DeclaredParam<'g>>);
@@ -193,6 +193,53 @@ impl<'g> DeclaredParams<'g> {
             }
         }
         Application { evaluator, unbound }
+    }
+
+    /// The application that binds each parameter `named` names, a pack's without
+    /// its `*`, to the argument paired with it.
+    ///
+    /// Each raw `_mlir_origin` binder is bound to the origin its sibling takes,
+    /// any other origin to [`OriginPayload::Unbound`], and any other parameter
+    /// to its own read. It is what the compiler spells when it builds an
+    /// instance of a declaration it knows by its parameters' names.
+    pub fn apply_named(&self, ctx: &Context, named: &[(&str, PayloadTyArg)]) -> Vec<PayloadTyArg> {
+        let mut arguments: Vec<PayloadTyArg> = self
+            .0
+            .iter()
+            .map(|param| {
+                let name = param.pog.name.trim_start_matches('*');
+                named
+                    .iter()
+                    .find(|(binder, _)| *binder == name)
+                    .map_or_else(|| param.deferred(ctx), |(_, argument)| argument.clone())
+            })
+            .collect();
+        self.place_raw_origins(&mut arguments);
+        arguments
+    }
+
+    /// Give each raw origin binder the origin its sibling holds in `arguments`,
+    /// one for each parameter, as upstream infers `o._mlir_origin` from `o`.
+    pub fn place_raw_origins(&self, arguments: &mut [PayloadTyArg]) {
+        if arguments.len() != self.0.len() {
+            return;
+        }
+        for (index, param) in self.0.iter().enumerate() {
+            let Some(number) = self.raw_origin_source(param) else {
+                continue;
+            };
+            let source = self.0.iter().position(|candidate| {
+                matches!(candidate.decl, DeclExtra::Origin { origin, .. } if *origin == number)
+            });
+            if let Some(PayloadTyArg::Origin { origin, .. }) =
+                source.and_then(|source| arguments.get(source))
+            {
+                arguments[index] = PayloadTyArg::Origin {
+                    origin: *origin,
+                    kind: PayloadOriginKind::Origin,
+                };
+            }
+        }
     }
 
     /// The type and value parameters an application's [`Self::view`] gives a
@@ -446,6 +493,27 @@ impl DeclaredParam<'_> {
         Uniqued::new(ctx, ParamPayload { ty, node })
     }
 
+    /// The argument that leaves the parameter for a later phase to bind: its own
+    /// read, or for an origin [`OriginPayload::Unbound`].
+    pub fn deferred(&self, ctx: &Context) -> PayloadTyArg {
+        if !self.is_origin() {
+            return PayloadTyArg::Val(self.own_read(ctx));
+        }
+        PayloadTyArg::Origin {
+            origin: Uniqued::new(ctx, OriginPayload::Unbound),
+            kind: self.origin_kind(ctx),
+        }
+    }
+
+    /// The kind of origin the parameter takes.
+    pub fn origin_kind(&self, ctx: &Context) -> PayloadOriginKind {
+        if isa::<OriginSetType>(ctx, self.input) {
+            PayloadOriginKind::Set
+        } else {
+            PayloadOriginKind::Origin
+        }
+    }
+
     /// Bind the parameter to `argument`, one that is not closed included, and
     /// answer whether it could be: a removed argument binds nothing, and neither
     /// does a pack's visible parameter or a list whose types are not known.
@@ -477,7 +545,7 @@ impl DeclaredParam<'_> {
 
     /// Whether `argument` is the parameter itself: a type parameter's own type,
     /// a value parameter's own read, or a pack's visible parameter's value.
-    fn is_own(&self, ctx: &Context, argument: &PayloadTyArg) -> bool {
+    pub fn is_own(&self, ctx: &Context, argument: &PayloadTyArg) -> bool {
         match (self.decl, argument) {
             (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => dyn_cast::<ParamType>(ctx, *ty)
                 .is_some_and(|held| {

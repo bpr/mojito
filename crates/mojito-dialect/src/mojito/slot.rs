@@ -53,8 +53,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::Ty;
-
 use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -65,7 +63,7 @@ use crate::lit::types::{OriginMutSlot, RefType};
 use crate::lit::var::{RefStructGerOp, VarDeclOp};
 use crate::mojito::OptionalName;
 use crate::place::UseMode;
-use crate::types::{dyn_cast, import_type};
+use crate::types::dyn_cast;
 use crate::value::IntrinsicSubscript;
 
 pliron::dict_key!(
@@ -536,13 +534,8 @@ impl Verify for StorageGetOp {
 
 /// The `!lit.ref` a slot holding `referent` is: mutable, in the generic
 /// address space, under the untracked origin.
-pub fn slot_type(ctx: &Context, referent: &Ty) -> Result<TypeHandle> {
-    let referent = import_type(ctx, referent)?;
-    Ok(RefType::untracked(
-        ctx,
-        referent,
-        OriginMutSlot::Known(true),
-    ))
+pub fn slot_type(ctx: &Context, referent: TypeHandle) -> TypeHandle {
+    RefType::untracked(ctx, referent, OriginMutSlot::Known(true))
 }
 
 /// The referent of the `!lit.ref` `ty`; `None` for any other type.
@@ -620,11 +613,11 @@ pub fn carried_place(ctx: &Context, op: Ptr<Operation>) -> Option<PlaceAttr> {
 ///
 /// # Errors
 ///
-/// A slot type that does not import.
+/// A slot whose label is no identifier.
 pub fn declare_slots(
     ctx: &mut Context,
     block: Ptr<BasicBlock>,
-    slots: &[(PayloadVar, &Ty)],
+    slots: &[(PayloadVar, TypeHandle)],
     params: usize,
 ) -> Result<(Vec<Value>, SlotsAttr)> {
     let mut values = Vec::with_capacity(slots.len());
@@ -632,7 +625,7 @@ pub fn declare_slots(
         let value = if slot < params {
             block.deref(ctx).get_argument(slot)
         } else {
-            let ty = slot_type(ctx, ty)?;
+            let ty = slot_type(ctx, *ty);
             let decl = VarDeclOp::new(ctx, VarAttr(var.clone()), ty);
             decl.get_operation().insert_at_back(block, ctx);
             decl.get_result(ctx)

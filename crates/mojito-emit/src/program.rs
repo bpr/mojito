@@ -9,8 +9,12 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::printable::Printable;
 
+use mojito_checked::checked::CheckedProgram;
+use mojito_checked::declarations::Declarations;
 use mojito_checked::unit::LoweringUnit;
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+use mojito_dialect::location::Locate;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::emitter::{EmitInput, Emitted, emit_module_initializer, emit_unit};
@@ -25,7 +29,8 @@ pub struct EmittedProgram {
     pub units: Vec<Range<usize>>,
 }
 
-/// Emit the program of `input` into `ctx`, whose dialects are registered.
+/// Emit `checked`, declared by `declarations`, into `ctx`, whose dialects are
+/// registered, each site of it placed by `locate`.
 ///
 /// The module holds the program's declarations, then each function its
 /// lowering units lower to, in unit order, the functions the module
@@ -38,11 +43,20 @@ pub struct EmittedProgram {
 /// import, each in words.
 pub fn emit_program(
     ctx: &mut Context,
-    input: &EmitInput<'_>,
+    checked: &CheckedProgram,
+    declarations: &Declarations,
+    locate: Locate<'_>,
 ) -> Result<EmittedProgram, Vec<String>> {
     let refused = |ctx: &Context, error: pliron::result::Error| vec![error.disp(ctx).to_string()];
     let mut module =
-        GeneratorModule::declaring(ctx, input.declarations).map_err(|error| refused(ctx, error))?;
+        GeneratorModule::declaring(ctx, declarations).map_err(|error| refused(ctx, error))?;
+    let types = TypeDeclInfo::of(ctx, module.module()).map_err(|error| refused(ctx, error))?;
+    let input = &EmitInput {
+        checked,
+        declarations,
+        types: &types,
+        locate,
+    };
     let mut defined = HashSet::new();
     let mut functions = Vec::new();
     let mut errors = Vec::new();
@@ -61,7 +75,7 @@ pub fn emit_program(
             }
             start..functions.len()
         };
-    let units = input.checked.lowering_units();
+    let units = checked.lowering_units();
     let constants = units
         .iter()
         .position(|unit| matches!(unit, LoweringUnit::Constant { .. }))

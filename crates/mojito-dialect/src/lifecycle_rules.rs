@@ -33,15 +33,13 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::pog::DeclExtra;
 use crate::kgen::types::{GeneratorType, ParamType};
 use crate::kgen::utils::{elements, is_parametric, positional_elements};
-use crate::lit::origin::{OriginKey, OriginPayload};
 use crate::lit::structs::StructDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
-use crate::lit::types::OriginSetType;
 use crate::mojito::InferType;
 use crate::place::UseMode;
 use crate::pop::types::ArrayType;
 use crate::slots::returns_out_self;
-use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// Whether a copy or move naming no constructor is the value itself, as
 /// upstream's copy and move insertion leaves a trivially copyable or
@@ -124,17 +122,7 @@ pub fn initializer_arguments(
     let mut arguments =
         lone_pack_arguments(ctx, &own, &applied.args).unwrap_or_else(|| applied.args.clone());
     let left_out = declared.params().iter().skip(arguments.len());
-    arguments.extend(left_out.map(|param| match param.decl {
-        DeclExtra::Origin { .. } => PayloadTyArg::Origin {
-            origin: OriginKey::new(ctx, OriginPayload::Unbound),
-            kind: if isa::<OriginSetType>(ctx, param.input) {
-                PayloadOriginKind::Set
-            } else {
-                PayloadOriginKind::Origin
-            },
-        },
-        _ => PayloadTyArg::Val(param.own_read(ctx)),
-    }));
+    arguments.extend(left_out.map(|param| param.deferred(ctx)));
     arguments
 }
 

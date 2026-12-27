@@ -5,9 +5,9 @@
 //! read at the type's arguments through a
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
 //!
-//! `mojito_checked::declarations::Declarations` has the copies the emitter, the
-//! elaborator, and the backends ask over a `Ty`, and a change to one goes in
-//! both. R3551 to R3554 move what still asks those.
+//! `mojito_checked::declarations::Declarations` has the copies the elaborator and
+//! the backends ask over a `Ty`, and a change to one goes in both. R3552 to
+//! R3554 move what still asks those.
 
 use std::cell::RefCell;
 
@@ -573,6 +573,22 @@ pub fn is_machine_scalar(ctx: &Context, ty: TypeHandle) -> bool {
         })
 }
 
+/// Whether `ty` is a compiler-known type upstream declares
+/// `TrivialRegisterPassable`, whose copy is a bit copy. A `StringLiteral` is a
+/// declared struct, judged by its declared conformance.
+pub fn is_trivially_register_passable_leaf(ctx: &Context, ty: TypeHandle) -> bool {
+    is_scalar_storage(ctx, ty)
+        || isa::<NoneType>(ctx, ty)
+        || is_address(ctx, ty)
+        || vector(ctx, ty).is_some()
+        || is_numeric_literal(ctx, ty)
+}
+
+/// Whether `ty` is a `StringLiteral` of a string, known or not.
+pub fn is_string_literal(ctx: &Context, ty: TypeHandle) -> bool {
+    matches!(literal_slot(ctx, ty), Some((LiteralKind::String, _)))
+}
+
 /// A rule of [`TypeDeclInfo`] whose answers it keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Rule {
@@ -633,22 +649,6 @@ fn is_address(ctx: &Context, ty: TypeHandle) -> bool {
         || isa::<RefType>(ctx, ty)
         || isa::<RefPackType>(ctx, ty)
         || pointer_struct(ctx, ty).is_some()
-}
-
-/// Whether `ty` is a compiler-known type upstream declares
-/// `TrivialRegisterPassable`, whose copy is a bit copy. A `StringLiteral` is a
-/// declared struct, judged by its declared conformance.
-fn is_trivially_register_passable_leaf(ctx: &Context, ty: TypeHandle) -> bool {
-    is_scalar_storage(ctx, ty)
-        || isa::<NoneType>(ctx, ty)
-        || is_address(ctx, ty)
-        || vector(ctx, ty).is_some()
-        || is_numeric_literal(ctx, ty)
-}
-
-/// Whether `ty` is a `StringLiteral` of a string, known or not.
-fn is_string_literal(ctx: &Context, ty: TypeHandle) -> bool {
-    matches!(literal_slot(ctx, ty), Some((LiteralKind::String, _)))
 }
 
 /// Whether `ty` is an address, or a function value that captures nothing.

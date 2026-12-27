@@ -6,7 +6,10 @@
 //! struct instance lays out ([`erased_instance_of`]), what a place's steps
 //! and the reference reaching it may do ([`indexed_place_element_types`],
 //! [`reference_capability`]), and what LLVM translation rejects
-//! ([`is_untranslatable`], [`llvm_index_finding`]).
+//! ([`is_untranslatable`], [`llvm_index_finding`]). They ask for the
+//! emitter whether a value owns storage ([`owns_droppable_storage`]) and
+//! what it converts to ([`casts_to_scalar`], [`literal_materializes_to`]),
+//! and what a requirement's type is at a call ([`replace_abstract_self`]).
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -22,7 +25,8 @@ use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::domain::{
-    declared_struct, is_struct, known_dtype, known_width, literal_slot, storage, vector,
+    LiteralKind, declared_struct, is_numeric_literal, is_struct, known, known_dtype, known_width,
+    literal_slot, storage, vector,
 };
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{same, same_lowered, same_type, same_value};
@@ -32,12 +36,14 @@ use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{DeclExtra, VariadicKind};
 use crate::kgen::types::{
-    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, PointerType,
-    SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType,
+    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody,
+    PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType, VariantType,
 };
-use crate::kgen::utils::{elements, function, mentions, signature_types};
+use crate::kgen::utils::{elements, function, mentions, positional_elements, signature_types};
 use crate::lit::application::application;
-use crate::lit::origin::{OriginPayload, is_static_storage, static_at};
+use crate::lit::origin::{
+    OriginKey, OriginPayload, TypedOrigin, is_static_storage, loan_origin, pointer_parts, static_at,
+};
 use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
@@ -343,6 +349,17 @@ pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &ErasedOrigins).ty(ty).unwrap_or(ty)
 }
 
+/// `ty`, a type a trait requirement spells over the abstract `Self`, with
+/// `Self` the type `receiver` a call is made on.
+pub fn replace_abstract_self(ctx: &Context, ty: TypeHandle, receiver: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &SelfAs(receiver)).ty(ty).unwrap_or(ty)
+}
+
+/// Whether `ty` is, or a type nested in it, the abstract `Self` of a trait.
+pub fn names_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
+    mentions(ctx, ty, &|held| is_abstract_self(ctx, held))
+}
+
 /// Whether an atomic op's value or result of type `found` is held at an
 /// address of `element`.
 ///
@@ -479,6 +496,67 @@ pub fn contains_type_param(ctx: &Context, ty: TypeHandle) -> bool {
     held_types(ctx, ty).is_some_and(|held| any(&held))
 }
 
+/// Whether a value of type `ty` owns storage that destruction must release.
+///
+/// That is an aggregate (a struct with a destructor or owning fields, the
+/// built-in tuple/pack storage, a variant, or a still-abstract parameter
+/// type). A struct whose copy is its operand (a numeric literal, upstream's
+/// `TrivialRegisterPassable` `IntLiteral[v]`/`FloatLiteral[v]`, or a
+/// `Pointer`) owns none. Drop elaboration refines it by
+/// [`TypeDeclInfo::copy_is_identity`](crate::lit::type_decl_info::TypeDeclInfo::copy_is_identity).
+pub fn owns_droppable_storage(ctx: &Context, ty: TypeHandle) -> bool {
+    if declared_struct(ctx, ty).is_some() {
+        return pointer_struct(ctx, ty).is_none() && !is_numeric_literal(ctx, ty);
+    }
+    isa::<StructType>(ctx, ty)
+        || isa::<RuntimePackType>(ctx, ty)
+        || isa::<VariantType>(ctx, ty)
+        || isa::<ComptimeListType>(ctx, ty)
+        || dyn_cast::<ParamType>(ctx, ty).is_some_and(|param| {
+            matches!(
+                param.0,
+                ParamTypeBody::Binder { .. } | ParamTypeBody::Assoc { .. }
+            )
+        })
+}
+
+/// The `!kgen.simd` storage a `SIMD` vector `ty` holds, its `_mlir_value`'s
+/// type; `None` for any other type.
+pub fn simd_storage(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let SimdType { width, dtype } = vector(ctx, ty)?;
+    Some(SimdType::get(ctx, width, dtype).into())
+}
+
+/// Whether a value of type `ty` converts to a scalar as a cast: a numeric
+/// literal, a `Bool`, or a vector of one lane.
+pub fn casts_to_scalar(ctx: &Context, ty: TypeHandle) -> bool {
+    is_numeric_literal(ctx, ty)
+        || is_struct(ctx, ty, LangItem::Bool)
+        || has_lane_count(ctx, ty, |lanes| lanes == 1)
+}
+
+/// Whether a literal of type `found` materializes at type `target` as a
+/// written literal argument does: a numeric literal at a scalar, or at a
+/// vector it splats to.
+pub fn literal_materializes_to(ctx: &Context, found: TypeHandle, target: TypeHandle) -> bool {
+    let is_float = || {
+        vector(ctx, target)
+            .and_then(|target| known_dtype(ctx, &target))
+            .is_some_and(Dtype::is_float)
+    };
+    match literal_slot(ctx, found) {
+        Some((LiteralKind::Int, _)) => {
+            has_lane_count(ctx, target, |lanes| lanes == 1)
+                || vector(ctx, target)
+                    .is_some_and(|target| known(ctx, &target).is_some_and(|(_, lanes)| lanes > 1))
+        }
+        Some((LiteralKind::Float, _)) => {
+            has_lane_count(ctx, target, |lanes| lanes >= 1) && is_float()
+        }
+        _ => false,
+    }
+}
+
 /// The reference a value of type `ty` holds.
 ///
 /// It is a reference's own record, or a `Pointer`'s `!lit.ref` at the
@@ -601,6 +679,27 @@ pub fn is_untranslatable(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
+/// The `!lit.ref` a `Pointer` holds, or a `!lit.ref` whose origin and
+/// mutability a pointer could hold.
+pub fn pointer_or_lit_ref(ctx: &Context, ty: TypeHandle) -> Option<RefType> {
+    match dyn_cast::<RefType>(ctx, ty) {
+        Some(reference) => holdable_by_pointer(ctx, &reference.origin).then(|| reference.clone()),
+        None => pointer_struct(ctx, ty)?.reference(ctx),
+    }
+}
+
+/// The loan-tracked origins `ty` names.
+///
+/// They are a pointer's or a reference's tracked provenance and each struct
+/// origin argument, through type arguments, tuples, and referents. A value of
+/// the type keeps the storage these origins name live, as upstream's lifetime
+/// checking keeps an origin's memory live while a value whose type names it is.
+pub fn named_origins(ctx: &Context, ty: TypeHandle) -> Vec<OriginKey> {
+    let mut origins = Vec::new();
+    collect_named_origins(ctx, ty, &mut origins);
+    origins
+}
+
 /// Whether a value of `ty` can hold a reference to storage outside itself.
 ///
 /// Its copy then carries its source's loans: a reference, a pointer, a
@@ -628,6 +727,70 @@ pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
             .iter()
             .any(|element| carries_references(ctx, *element))
     })
+}
+
+/// [`named_origins`], into `out`.
+fn collect_named_origins(ctx: &Context, ty: TypeHandle, out: &mut Vec<OriginKey>) {
+    if let Some(reference) = pointer_or_lit_ref(ctx, ty) {
+        out.extend(loan_origin(ctx, reference.origin.origin));
+        collect_named_origins(ctx, reference.referent, out);
+    } else if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
+        out.push(reference.origin.origin);
+        collect_named_origins(ctx, reference.referent, out);
+    } else if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
+        if holdable_by_pointer(ctx, &pack.origin) {
+            out.extend(loan_origin(ctx, pack.origin.origin));
+        }
+        for element in &pack.elements {
+            collect_named_origins(ctx, *element, out);
+        }
+    } else if let Some(applied) = declared_struct(ctx, ty) {
+        for argument in &applied.args {
+            match argument {
+                PayloadTyArg::Ty(held) => collect_named_origins(ctx, *held, out),
+                PayloadTyArg::Origin { origin, .. } => out.push(*origin),
+                PayloadTyArg::Val(key) => {
+                    if let PayloadNode::TypeShape(held)
+                    | PayloadNode::Constant(PayloadValue::Type(held)) = &key.get(ctx).node
+                    {
+                        collect_named_origins(ctx, *held, out);
+                    }
+                }
+            }
+        }
+    } else if !isa::<VariantType>(ctx, ty)
+        && let Some(elements) = positional_elements(ctx, ty)
+    {
+        for element in elements {
+            collect_named_origins(ctx, element, out);
+        }
+    }
+}
+
+/// Whether a pointer can hold `origin` at the mutability its type gives it
+/// ([`pointer_parts`]).
+fn holdable_by_pointer(ctx: &Context, origin: &TypedOrigin) -> bool {
+    origin
+        .mutability(ctx)
+        .is_some_and(|mutability| pointer_parts(ctx, origin.origin, mutability).is_some())
+}
+
+/// Whether `ty` is the abstract `Self` of a trait.
+fn is_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<ParamType>(ctx, ty).is_some_and(|param| matches!(param.0, ParamTypeBody::SelfType))
+}
+
+/// The replacement [`replace_abstract_self`] is.
+struct SelfAs(TypeHandle);
+
+impl ParameterReplacer for SelfAs {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        Ok(is_abstract_self(walk.context(), ty).then_some(self.0))
+    }
 }
 
 /// The replacement [`erase_origins`] is.
@@ -1063,4 +1226,12 @@ fn named_parameters(ctx: &Context, key: ParamKey) -> Vec<(String, u64)> {
         .into_iter()
         .map(|binder| (binder.owner, binder.slot))
         .collect()
+}
+
+/// Whether `ty` is a vector whose lane count is known and `counts` holds of
+/// it.
+fn has_lane_count(ctx: &Context, ty: TypeHandle, counts: impl Fn(i64) -> bool) -> bool {
+    vector(ctx, ty)
+        .and_then(|vector| known_width(ctx, &vector))
+        .is_some_and(counts)
 }

@@ -1262,7 +1262,7 @@ package's checked syntax.
 | W6.11 | R3548 (landed 2026-12-26) | The rules that bind a call's operands take a `Ty`. Landed over type handles: `call_bindings`, `call_contract`, `callable_contract`, and `memory_rules`, over `call_contract::CalleeSignature`, a callee's inputs read out of its `!kgen.generator` or `!kgen.func`, which `kgen::module::Callee` holds as `operands`. `TypeDeclInfo::owned_in_memory` is the one asker that exports. Contrary to the entry: a declaration, a requirement, and a function value were three contracts and are one signature, so `Callee`, `ParameterContract`, `Contract`, and the `requirement_*` copies are gone; `index_parameter` and `call_instantiation`, which read what the check recorded, moved to the emitter; and the VM's and the LLVM lowering's bindings moved with them. | No other function of the four takes or returns a `Ty`. What was measured is below. | W6.4, W6.8, W6.9 |
 | W6.12 | R3549 (landed 2026-12-26) | The rules for instantiating and inlining a call take a `Ty`. Landed over type handles: `instantiation`, `splice`, `inline_cost`, and `symbol_table`. `Instantiation::new` pairs the callee's `!kgen.generator` with the call's arguments through `DeclaredParams`, and `call_contract::CalleeResults` reads what an instance gives back out of the same signature, where the splice was given an exported `FunctionDeclaration`. Contrary to the entry: `binder_scopes` names no `Ty`, and its `ParamDecl`s serve the specializer (R3557 to R3559); and `peel_refs` and `replace_abstract_self` are asked only above the dialects and by a verifier (R3552), so they moved to `mojito_types::types`. | No function of them takes or returns a `Ty`. What was measured is below. | W6.11 |
 | W6.13 | R3550 (landed 2026-12-26) | The rules for the parameters a callee reads take a `Ty`. Landed over type handles: `parameter_rules` and `parameter_reads`, whose census is a `ParameterReplacer` that replaces nothing, as upstream's is an `AttrTypeWalker`, where it searched each value in its serialized form. It reads an op's attributes as they hold them (`attr_type_walker::HeldPart`) and a callee's signature out of its `!kgen.generator`, through `DeclaredParams`. Beyond the entry: `unused_parameters`, `unused_arguments`, `callee_reads`, and `remove_unused_params`'s rewrites moved with them. | No function of the two takes or returns a `Ty`. What was measured is below. | W6.10, W6.12 |
-| W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
+| W6.14 | R3551 (landed 2026-12-26) | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. Landed over type handles: `call_shape`, `call_defaults`, `collector_rules`, and `origin_loans`, with `variadic_list`. `CallShape` is read out of the callee's `!kgen.generator` or `!kgen.func`, `DefaultBindings` closes a type through a `ParameterEvaluator`, and a loan's place comes from an `OriginKey`. Beyond the entry: the emitter's slots and values hold handles as its places do, so its export is gone, and `TypeDeclInfo` answers what it asked `Declarations` about a type. | No function of the four modules takes or returns a `Ty` or an `Origin`. What was measured is below. | W6.10, W6.12 |
 | W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
 | W6.16 | R3553 | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. | No verifier in the crate exports. | W6.11 |
 | W6.16a | R3703 | A fold reads its operands' types as `Ty`. | `FoldAdaptor::ty` returns a type handle. | W6.9, W6.11 |
@@ -1699,8 +1699,8 @@ package's checked syntax.
     its origins, and folds a width that closes (`Buf[k + 1]`).
   - A requirement's keyword collector takes ownership of its arguments, as a
     declaration's did.
-  - The emitter still places what a call names by a `Ty` (`CallShape`), so it
-    exports a derived contract once (R3551). `register_loans.rs` exports a
+  - The emitter still placed what a call names by a `Ty` (`CallShape`), so it
+    exported a derived contract once, until R3551. `register_loans.rs` exports a
     parameter's type to ask `aliases_owned_storage` (R3554).
   - `run` gives the same output, errors, and status for all 3,808 fixtures
     outside `parse_error`. Of 476 sampled `emit-mir` modules, 474 differ in no
@@ -1745,6 +1745,25 @@ package's checked syntax.
     byte-identical for all 3,817 fixtures.
   - Four fixtures take between 0.91 and 0.97 of the time in a release build,
     warm: `hello_world` 246 ms, `writable_trait_library` 1.77 s.
+- What R3551 (W6.14) found, on 2026-12-26:
+  - Two handles of one type differ by how a parameter is spelled, which a `Ty`
+    comparison ignored. Where the emitter compared two types it now asks
+    `kgen::param::order::same_type`: a collector's element, a peeled handle, a
+    rebound value, and a handler's error.
+  - A `!kgen.func` holds that an input has a default and not which (R3176). The
+    check records the function whose defaults a value's type holds
+    (`CheckedCallee::callable_defaults`), and the call through it reads them there.
+  - The emitter reads a callee's signature by importing its declaration at each
+    call, and a checked fact's type where it reads the fact (R3579).
+  - `emit_package_unit` loads the package its unit's declarations import, for the
+    `TypeDeclInfo` a rule asks.
+  - `Declarations::call_requirement` had no other reader, so it is gone.
+    `call_shape::bound_requirement` asks the bounds of the receiver's handle.
+  - The text the emitter gives (`emit-mir`), the elaborated module
+    (`mojito emit-dialect`), and `run`'s output, or the refusal, are
+    byte-identical for all 3,808 fixtures outside `parse_error`.
+  - Four fixtures take between 0.99 and 1.01 of the time in a release build,
+    warm: `hello_world` 243 ms, `writable_trait_library` 1.76 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

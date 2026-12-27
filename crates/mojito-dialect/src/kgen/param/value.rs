@@ -762,6 +762,22 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     })
 }
 
+/// The integer literal whose decimal digits are `digits`.
+pub fn int_literal(digits: &str) -> Result<IntLiteral> {
+    IntLiteral::parse_radix(digits, 10).map_or_else(
+        || input_err_noloc!("`{digits}` is no decimal integer literal"),
+        Ok,
+    )
+}
+
+/// The float literal whose exact text is `text`.
+pub fn float_literal(text: &str) -> Result<FloatLiteral> {
+    FloatLiteral::parse_exact(text).map_or_else(
+        || input_err_noloc!("`{text}` is no exact float literal"),
+        Ok,
+    )
+}
+
 /// The constant `value` of the type `ty`.
 pub(crate) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     let node = PayloadNode::Constant(value);
@@ -841,18 +857,4 @@ pub(super) fn typed_constant(
 pub(crate) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
     export_value(ctx, &ExportContext::default(), value)
         .map_or_else(|_| value.disp(ctx).to_string(), |value| value.to_string())
-}
-
-pub(crate) fn int_literal(digits: &str) -> Result<IntLiteral> {
-    IntLiteral::parse_radix(digits, 10).map_or_else(
-        || input_err_noloc!("`{digits}` is no decimal integer literal"),
-        Ok,
-    )
-}
-
-pub(crate) fn float_literal(text: &str) -> Result<FloatLiteral> {
-    FloatLiteral::parse_exact(text).map_or_else(
-        || input_err_noloc!("`{text}` is no exact float literal"),
-        Ok,
-    )
 }

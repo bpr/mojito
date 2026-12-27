@@ -20,21 +20,24 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::SlotParameter;
 use mojito_symbol::symbol::{
-    is_callable_contract_dispatch, is_inflated_function_name, is_trait_dispatch_symbol,
+    callable_requirement_target, is_callable_contract_dispatch, is_inflated_function_name,
+    is_trait_dispatch_symbol,
 };
 use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigMutability, SigOrigin};
 
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::pog::{PassingKind, PogDefault, VariadicKind};
-use crate::kgen::types::{FuncType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::pog::{PassingKind, PogDefault, PogList, VariadicKind};
+use crate::kgen::types::{
+    FuncType, GeneratorType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
+};
 use crate::kgen::utils::function;
 use crate::lit::signature::PayloadRefArg;
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
 use crate::lit::types::{MetaType, RefType, StructType, TraitType};
 use crate::mojito::slot::{peeled, referent};
-use crate::types::{PayloadTyArg, dyn_cast, isa};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
 
 /// What a callee's signature says of the operands a call passes it, read
 /// from the inputs of its `!kgen.func`.
@@ -405,6 +408,52 @@ pub fn callable_contract(ctx: &Context, ty: TypeHandle) -> Option<FuncType> {
 /// The `def(...)` bound of the type parameter `ty`, through any references.
 pub fn bound_callee(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     callable_bound(ctx, peeled(ctx, ty))
+}
+
+/// The `__call__` requirement a call through a value of type `ty` calls: that
+/// of the `def(...)` bound of the type parameter `ty` is, through any
+/// references, as the witness tables of a conforming struct name it.
+///
+/// # Errors
+///
+/// A bound that does not export, whose spelling the name takes.
+pub fn bound_requirement(ctx: &Context, ty: TypeHandle) -> Result<Option<String>> {
+    bound_callee(ctx, ty)
+        .map(|bound| export_type(ctx, &ExportContext::default(), bound))
+        .transpose()
+        .map(|bound| callable_requirement_target(&bound?))
+}
+
+/// The declared list of the generic callable `ty`, a reference to one, or a
+/// type parameter bounded by one, as a generator of nothing; the empty list
+/// for any other type.
+pub fn callable_binders(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    let ty = peeled(ctx, ty);
+    if let Some(bound) = callable_bound(ctx, ty) {
+        return callable_binders(ctx, bound);
+    }
+    let none = NoneType::get(ctx).into();
+    match dyn_cast::<GeneratorType>(ctx, ty).filter(|generic| isa::<FuncType>(ctx, generic.body)) {
+        Some(generic) => GeneratorType::get(
+            ctx,
+            generic.inputs.clone(),
+            none,
+            generic.params.clone(),
+            generic.decls.clone(),
+        )
+        .into(),
+        None => GeneratorType::get(
+            ctx,
+            Vec::new(),
+            none,
+            PogList {
+                pogs: Vec::new(),
+                body_constraints: Vec::new(),
+            },
+            Vec::new(),
+        )
+        .into(),
+    }
 }
 
 /// The `def(...)` bound whose `__call__` requirement a call of `target` on a

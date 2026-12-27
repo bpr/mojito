@@ -6,34 +6,44 @@
 //! a heterogeneous `*args: *Ts` takes a `VariadicPack` over a
 //! `!lit.ref.pack` of references to them, and a homogeneous `*xs: T` a
 //! `VariadicList` over their references. Which operands the collector
-//! takes ([`CollectedOperands`]), its type ([`collector_type`]) and kind
-//! ([`CollectorKind`]), the segments a pack the call concatenates is made of ([`Concatenation`]), the type of the references a pack
-//! holds ([`pack_value_type`]) and of an owned pack rebuilt for its
-//! callee ([`converted_pack_type`]), and the order the places it borrows
-//! are kept live after the call ([`kept_order`]) are decided here, as are
-//! the keyword operands a `**kwargs` collector takes
+//! takes ([`CollectedOperands`]), its kind ([`collector_kind`]), the segments
+//! a pack the call concatenates is made of ([`Concatenation`]), the type of
+//! the references a pack holds ([`pack_value_type`]) and of an owned pack
+//! rebuilt for its callee ([`converted_pack_type`]), and the order the places
+//! it borrows are kept live after the call ([`kept_order`]) are decided here,
+//! as are the keyword operands a `**kwargs` collector takes
 //! ([`collected_keywords`]) and its type ([`keyword_collector_type`]). The
-//! types of a list's parts, which the elaborator's list displays read too, are
+//! types of a list's and a pack's parts are
 //! [`mojito_dialect::variadic_list`]'s.
 //! [`crate::collectors`] and [`crate::keyword_collectors`] build the ops.
 
-use mojito_ast::ast::{ArgConvention, FORWARDED_KWARGS_NAME};
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::ast::FORWARDED_KWARGS_NAME;
 use mojito_ast::call::{ArgSlot, CallSlots};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::slot::VarId;
+use mojito_dialect::instantiation::default_literal;
+use mojito_dialect::kgen::declared_params::{DeclaredParams, computed_spread};
+use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::order::same;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::kgen::parameter_evaluator::parameter_references;
+use mojito_dialect::kgen::parameter_replacer::spreads_pack;
+use mojito_dialect::kgen::types::{self as kgen, ParamType, ParamTypeBody};
+use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefPackType, StructType};
+use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use mojito_dialect::place::Place;
-use mojito_dialect::variadic_list::element_origin;
-use mojito_types::ct::CtValue;
-use mojito_types::origin::Mutability;
-use mojito_types::param_expr::ParamKind;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    CollectorDecls, ParamDecl, Ty, TyArg, TyKind, collector_pack_spread, default_literal,
-    list_spread, list_spread_elements, names_binder, pack_spread, spread_variadic_pack_type,
-    variadic_collector_type, variadic_pack_elements, variadic_pack_owned,
+use mojito_dialect::type_facts::names_abstract_self;
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
+use mojito_dialect::variadic_list::{
+    element_origin, pack_element_types, pack_owned, pack_spread, pack_trait, variadic_pack_type,
 };
 
-use crate::call_defaults::{DefaultBindings, close_parameter_type};
+use crate::call_defaults::DefaultBindings;
 use crate::call_shape::CallShape;
 
 /// The operands a call passes its callee's regular parameters and its
@@ -55,8 +65,8 @@ impl CollectedOperands {
     /// passes each regular parameter's operand, then the collector of the
     /// rest. `None` when a regular parameter is left to its default, whose
     /// call keeps its operands.
-    pub fn of(matched: &CallSlots, shape: &CallShape<'_>, leading: usize) -> Option<Self> {
-        let names = shape.param_names.get(leading..).unwrap_or_default().len();
+    pub fn of(matched: &CallSlots, shape: &CallShape, leading: usize) -> Option<Self> {
+        let names = shape.names.get(leading..).unwrap_or_default().len();
         let limit = shape
             .keyword_only
             .and_then(|limit| limit.checked_sub(leading))
@@ -100,85 +110,69 @@ pub enum Bound {
 }
 
 /// What a collector of type `VariadicPack(…)` is, once closed
-/// ([`collector_type`]).
+/// ([`collector_kind`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectorKind {
     /// A homogeneous `*xs: T`'s `VariadicList` of `T`s.
-    List(Ty),
+    List(TypeHandle),
     /// A heterogeneous `*args: *Ts`'s `VariadicPack` of these elements.
-    Pack(Vec<Ty>),
+    Pack(Vec<TypeHandle>),
 }
 
-impl CollectorKind {
-    /// The kind of collector `ty` is; `None` for a type that is neither,
-    /// whose call keeps its operands.
-    pub fn of(ty: &Ty) -> Option<Self> {
-        match ty.kind() {
-            TyKind::VariadicPack(element)
-                if pack_spread(std::slice::from_ref(element)).is_none() =>
-            {
-                Some(Self::List(element.clone()))
-            }
-            TyKind::Tuple(elements) => Some(Self::Pack(elements.clone())),
-            _ => None,
-        }
-    }
-}
-
-/// The type of the collector a call builds for a callee collecting
+/// The kind of collector a call builds for a callee of `shape` collecting
 /// `element`s, in the caller's binder scope.
 ///
-/// It is `VariadicPack(element)` under the call's `bindings`, which a
-/// bound type pack turns into its elements' tuple, and whose closed
-/// element is a homogeneous collector's `VariadicList`'s.
+/// It is `VariadicPack(element)`'s under the call's `bindings`: a bound type
+/// pack makes it a pack of its elements, and a closed element a homogeneous
+/// collector's list. `None` for a type that is neither.
 ///
-/// A binder of the callee's own `param_decls` the call binds no argument
-/// for, or one of the trait a requirement is spelled over, is read off the
-/// collected operands' types instead (`operand_types`, each literal
-/// materialized), as the elaborator infers it: a type pack is the tuple of
-/// them, a homogeneous element the first one.
-pub fn collector_type(
-    param_decls: &[ParamDecl],
-    element: &Ty,
+/// A binder of the callee's own the call binds no argument for, or one of the
+/// trait a requirement is spelled over, is read off the collected operands'
+/// types instead (`operand_types`, each literal materialized), as the
+/// elaborator infers it: a type pack is all of them, a homogeneous element the
+/// first one.
+pub fn collector_kind(
+    ctx: &Context,
+    (shape, element): (&CallShape, TypeHandle),
     bindings: &DefaultBindings,
-    operand_types: impl FnOnce() -> Option<Vec<Ty>>,
-) -> Option<Ty> {
-    let slot = Ty::new(TyKind::VariadicPack(element.clone()));
-    if let Some(closed) = close_parameter_type(&slot, &bindings.bound)
-        && !leaves_unbound(&closed, param_decls, bindings)
+    operand_types: impl FnOnce() -> Option<Vec<TypeHandle>>,
+) -> Option<CollectorKind> {
+    let slot = VariadicPackType::get(ctx, element).into();
+    if let Some(closed) = bindings.close_type(ctx, slot)
+        && !leaves_unbound(ctx, closed, shape, bindings)
     {
-        return Some(closed);
+        return match dyn_cast::<VariadicPackType>(ctx, closed) {
+            Some(held) => (!spreads_pack(ctx, held.0)).then_some(CollectorKind::List(held.0)),
+            None => dyn_cast::<kgen::StructType>(ctx, closed)
+                .map(|elements| CollectorKind::Pack(elements.0.clone())),
+        };
     }
     let types = operand_types()?;
-    if pack_spread(std::slice::from_ref(element)).is_some() {
-        Some(Ty::new(TyKind::Tuple(types)))
+    if spreads_pack(ctx, element) {
+        Some(CollectorKind::Pack(types))
     } else {
-        types
-            .into_iter()
-            .next()
-            .map(|first| Ty::new(TyKind::VariadicPack(first)))
+        types.into_iter().next().map(CollectorKind::List)
     }
 }
 
-/// The type of the keyword collector a call of a callee collecting
+/// The type of the keyword collector a call of a callee of `shape` collecting
 /// `element`s in `**kwargs` builds, in the caller's binder scope.
 ///
 /// It is `StringDict[element]` under the call's `bindings`, or, when they
 /// leave the element open, over the first collected operand's type
 /// (`first_type`), its literal materialized, as the elaborator infers it.
 pub fn keyword_collector_type(
-    param_decls: &[ParamDecl],
-    element: &Ty,
+    ctx: &Context,
+    (shape, element): (&CallShape, TypeHandle),
     bindings: &DefaultBindings,
-    first_type: impl FnOnce() -> Option<Ty>,
-) -> Option<Ty> {
-    let element = close_parameter_type(element, &bindings.bound)
-        .filter(|closed| !leaves_unbound(closed, param_decls, bindings))
-        .or_else(|| first_type().as_ref().map(default_literal))?;
-    Some(Ty::new(TyKind::Struct(
-        SymbolRef::from(LangItem::StringDict),
-        vec![TyArg::Ty(element)],
-    )))
+    first_type: impl FnOnce() -> Option<TypeHandle>,
+) -> Option<TypeHandle> {
+    let element = bindings
+        .close_type(ctx, element)
+        .filter(|closed| !leaves_unbound(ctx, *closed, shape, bindings))
+        .or_else(|| first_type().map(|ty| default_literal(ctx, ty)))?;
+    let symbol = LangItem::StringDict.linked().to_string();
+    Some(StructType::get(ctx, symbol, vec![PayloadTyArg::Ty(element)]).into())
 }
 
 /// The keyword operands the collector a call builds for its callee's
@@ -202,7 +196,7 @@ pub fn collected_keywords<'m>(matched: &'m CallSlots, keywords: &[&str]) -> Opti
 pub struct Concatenation {
     /// The spread of the lists' concatenation the call binds the callee's
     /// pack to.
-    pub list: Ty,
+    pub list: TypeHandle,
     /// Its segments, in the operands' order.
     pub segments: Vec<Segment>,
 }
@@ -214,7 +208,7 @@ pub enum Segment {
     /// The pack an operand unpacks.
     Unpacked(usize),
     /// A run of plain operands, each with its element's type.
-    Run(Vec<(usize, Ty)>),
+    Run(Vec<(usize, TypeHandle)>),
 }
 
 impl Concatenation {
@@ -222,18 +216,26 @@ impl Concatenation {
     /// `bindings`, `unpacked` telling of each operand it gathers whether it
     /// unpacks a pack. `None` when the call binds the callee's pack to no
     /// concatenation of as many lists, or to a run of another length.
-    pub fn of(element: &Ty, bindings: &DefaultBindings, unpacked: &[bool]) -> Option<Self> {
-        let TyKind::Param { binder, .. } = element.kind() else {
+    pub fn of(
+        ctx: &Context,
+        element: TypeHandle,
+        bindings: &DefaultBindings,
+        unpacked: &[bool],
+    ) -> Option<Self> {
+        let pack = dyn_cast::<ParamType>(ctx, element)?;
+        let ParamTypeBody::Binder { binder, .. } = &pack.0 else {
             return None;
         };
-        let list = bindings
+        let (list, spread) = bindings
             .bound
             .iter()
-            .find_map(|(decl, argument)| match argument {
-                TyArg::Ty(ty) if decl.id() == &binder.id && list_spread(ty).is_some() => Some(ty),
+            .find_map(|bound| match bound.argument {
+                PayloadTyArg::Ty(ty) if bound.is((&binder.owner, binder.slot)) => {
+                    Some((ty, computed_spread(ctx, ty)?))
+                }
                 _ => None,
             })?;
-        let ParamKind::ListConcat { lists } = list_spread(list)?.kind() else {
+        let PayloadNode::ListConcat { lists } = &spread.get(ctx).node else {
             return None;
         };
         let operands: Vec<(usize, bool)> = unpacked.iter().copied().enumerate().collect();
@@ -245,94 +247,86 @@ impl Concatenation {
         }
         let segments = runs
             .into_iter()
-            .zip(lists.iter())
+            .zip(lists)
             .map(|(run, list)| {
                 if let [(index, true)] = run {
                     return Some(Segment::Unpacked(*index));
                 }
-                let types = list_spread_elements(list).ok()?;
+                let types = known_types(ctx, *list, None).unwrap_or_else(|| {
+                    vec![ParamType::get(ctx, ParamTypeBody::Expr(*list)).into()]
+                });
                 (types.len() == run.len())
                     .then(|| Segment::Run(run.iter().map(|(index, _)| *index).zip(types).collect()))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            list: list.clone(),
-            segments,
-        })
+        Some(Self { list, segments })
     }
 
-    /// The type of the pack, for a callee collecting `element`s, its
-    /// references `mutable` for a `mut *args`.
-    pub fn pack_type(&self, decls: CollectorDecls<'_>, element: &Ty, mutable: bool) -> Ty {
-        spread_variadic_pack_type(
-            decls.pack,
-            element,
-            &self.list,
-            mutable,
-            element_origin(mutable),
-        )
-    }
-
-    /// The type of the `lit.ref.pack.concat` the pack is made over.
-    pub fn references_type(&self, mutable: bool) -> Ty {
-        TyKind::LitRefPack {
-            elements: vec![self.list.clone()],
-            origin: element_origin(mutable),
-            mutability: Mutability::of(mutable),
-        }
-        .into()
+    /// The type of the pack, over `pack`, the parameters `VariadicPack`
+    /// declares, for a callee collecting `element`s, its references `mutable`
+    /// for a `mut *args`.
+    pub fn pack_type(
+        &self,
+        ctx: &Context,
+        pack: &DeclaredParams<'_>,
+        element: TypeHandle,
+        mutable: bool,
+    ) -> TypeHandle {
+        let list = PayloadTyArg::Ty(self.list);
+        variadic_pack_type(ctx, pack, (element, list), (mutable, false))
     }
 }
 
 /// The type of `pack`'s `_value`, the `!lit.ref.pack` it holds.
 ///
 /// It is over the pack's own elements, or their open list, and its own
-/// origin, at `mutability`. `None` for a type that is no `VariadicPack`.
-pub fn pack_value_type(pack: &Ty, mutability: Mutability) -> Option<Ty> {
-    let elements = variadic_pack_elements(pack.kind())
-        .or_else(|| collector_pack_spread(pack).map(|list| vec![list.clone()]))?;
-    let TyKind::Struct(_, arguments) = pack.kind() else {
-        return None;
-    };
-    let origin = arguments.iter().find_map(|argument| match argument {
-        TyArg::Origin(origin, ..) => Some(origin.clone()),
-        _ => None,
-    })?;
-    Some(
-        TyKind::LitRefPack {
-            elements,
-            origin,
-            mutability,
-        }
-        .into(),
-    )
+/// origin, its references `mutable` or not. `None` for a type that is no
+/// `VariadicPack`.
+pub fn pack_value_type(ctx: &Context, pack: TypeHandle, mutable: bool) -> Option<TypeHandle> {
+    let elements =
+        pack_element_types(ctx, pack).or_else(|| pack_spread(ctx, pack).map(|list| vec![list]))?;
+    let origin =
+        dyn_cast::<StructType>(ctx, pack)?
+            .args
+            .iter()
+            .find_map(|argument| match argument {
+                PayloadTyArg::Origin { origin, .. } => Some(*origin),
+                _ => None,
+            })?;
+    Some(reference_pack_at(ctx, elements, origin, mutable))
 }
 
 /// The type an owned `pack` a call forwards whole (`take(*args^)`) is
 /// rebuilt at for a callee collecting `element`s: `pack` at the callee's
 /// trait. `None` when the callee takes `pack` as it is.
-pub fn converted_pack_type(pack: &Ty, element: &Ty, decls: CollectorDecls<'_>) -> Option<Ty> {
-    let trait_of = |ty: &Ty| match ty.kind() {
-        TyKind::Struct(_, arguments) => arguments
-            .iter()
-            .position(|argument| matches!(argument.as_value(), Some(CtValue::Trait(_))))
-            .map(|at| (at, arguments[at].clone())),
-        _ => None,
-    };
-    if variadic_pack_owned(pack.kind()) != Some(true) {
+pub fn converted_pack_type(
+    ctx: &Context,
+    pack: TypeHandle,
+    element: TypeHandle,
+) -> Option<TypeHandle> {
+    let heterogeneous = isa::<RuntimePackType>(ctx, element) || spreads_pack(ctx, element);
+    if pack_owned(ctx, pack) != Some(true) || !heterogeneous {
         return None;
     }
-    let callee = variadic_collector_type(decls, element.clone(), Some(ArgConvention::Var));
-    let (at, own) = trait_of(pack)?;
-    let (_, wanted) = trait_of(&callee)?;
-    let TyKind::Struct(name, arguments) = pack.kind() else {
+    let held = dyn_cast::<StructType>(ctx, pack)?;
+    let (at, own) = held
+        .args
+        .iter()
+        .enumerate()
+        .find_map(|(at, argument)| Some((at, trait_value(ctx, argument)?)))?;
+    let wanted = pack_trait(ctx, element);
+    if trait_value(ctx, &wanted).is_some_and(|wanted| same(ctx, own, wanted)) {
         return None;
-    };
-    (own != wanted).then(|| {
-        let mut converted = arguments.clone();
-        converted[at] = wanted;
-        TyKind::Struct(name.clone(), converted).into()
-    })
+    }
+    let mut converted = held.args.clone();
+    converted[at] = wanted;
+    Some(StructType::get(ctx, held.symbol.clone(), converted).into())
+}
+
+/// The type of the `!lit.ref.pack` of references to `elements`, `mutable` or
+/// not, its origin the pack's own ([`element_origin`]).
+pub fn reference_pack_type(ctx: &Context, elements: Vec<TypeHandle>, mutable: bool) -> TypeHandle {
+    reference_pack_at(ctx, elements, element_origin(ctx, mutable), mutable)
 }
 
 /// What keeps a pack's referents live through its call, in the order the
@@ -363,70 +357,92 @@ pub fn kept_order(
     lived
 }
 
+/// The type of the `!lit.ref.pack` of references to `elements` under `origin`,
+/// `mutable` or not.
+fn reference_pack_at(
+    ctx: &Context,
+    elements: Vec<TypeHandle>,
+    origin: OriginKey,
+    mutable: bool,
+) -> TypeHandle {
+    let ty = OriginType::get(ctx, OriginMutSlot::Known(mutable)).into();
+    RefPackType::get(ctx, elements, TypedOrigin { origin, ty }).into()
+}
+
+/// The trait or composition `argument` is, when it is one.
+fn trait_value(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
+    match argument {
+        PayloadTyArg::Val(key)
+            if matches!(
+                key.get(ctx).node.as_constant(),
+                Some(PayloadValue::Trait(_))
+            ) =>
+        {
+            Some(*key)
+        }
+        _ => None,
+    }
+}
+
 /// Whether `closed`, a collector's type under a call's `bindings`, still
-/// names one of the callee's own `param_decls` the call binds no argument
-/// for, or the abstract `Self` of the trait a requirement is spelled over.
-fn leaves_unbound(closed: &Ty, param_decls: &[ParamDecl], bindings: &DefaultBindings) -> bool {
-    mojito_types::types::mentions(closed, &|ty| matches!(ty.kind(), TyKind::SelfType))
-        || param_decls.iter().any(|decl| {
-            !bindings.bound.iter().any(|(own, _)| own.id() == decl.id())
-                && names_binder(closed, &decl.binder())
+/// names one of the own parameters of the callee of `shape` the call binds no
+/// argument for, or the abstract `Self` of the trait a requirement is spelled
+/// over.
+fn leaves_unbound(
+    ctx: &Context,
+    closed: TypeHandle,
+    shape: &CallShape,
+    bindings: &DefaultBindings,
+) -> bool {
+    if names_abstract_self(ctx, closed) {
+        return true;
+    }
+    let Some(params) = &shape.params else {
+        return false;
+    };
+    let Ok(named) = parameter_references(ctx, &PayloadTyArg::Ty(closed)) else {
+        return true;
+    };
+    DeclaredParams::new(ctx, params)
+        .arguments_params()
+        .any(|param| {
+            !bindings.bound.iter().any(|bound| bound.is(param.id()))
+                && named.iter().any(|binder| param.is(binder))
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
-    use mojito_ast::call::CallLayout;
+    use mojito_dialect::kgen::param::domain::closed_type;
+    use mojito_dialect::kgen::param::list::{concat, type_list};
+    use mojito_dialect::kgen::param::{ParamKey, import_param};
+    use mojito_dialect::kgen::types::{ParamType, ParamTypeBody};
     use mojito_dialect::place::{Place, Proj};
-    use mojito_dialect::types::import_type;
-    use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
-    use mojito_types::types::{DependentType, ParamDecl, Ty, TyArg, TyKind};
+    use mojito_dialect::types::{PayloadTyArg, import_type};
+    use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
+    use mojito_types::types::{Ty, TyKind};
     use pliron::context::Context;
-    use std::borrow::Cow;
+    use pliron::r#type::TypeHandle;
 
-    use crate::call_defaults::DefaultBindings;
-    use crate::call_shape::CallShape;
-
-    fn shape<'a>(
-        names: &'a [String],
-        required: &'a [bool],
-        keyword_only: Option<usize>,
-    ) -> CallShape<'a> {
-        CallShape {
-            param_names: names,
-            required,
-            positional_only: None,
-            keyword_only,
-            variadic: None,
-            variadic_convention: None,
-            kw_variadic: None,
-            param_decls: Cow::Borrowed(&[]),
-            layout: CallLayout::new(names.len(), Some(keyword_only), false),
-        }
-    }
-
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_string()).collect()
-    }
+    use crate::call_defaults::{BoundParam, DefaultBindings};
+    use crate::call_shape::tests::{context, declaration, shape};
 
     fn collected(
-        names: &[String],
+        names: &[&str],
         required: &[bool],
-        keyword_only: Option<usize>,
+        keyword_only: usize,
         (positional, keywords): (usize, &[&str]),
     ) -> Option<CollectedOperands> {
-        let ty = Ty::int();
-        let mut shape = shape(names, required, keyword_only);
-        shape.variadic = Some(&ty);
+        let declaration = declaration(names, required, Some(keyword_only), true);
+        let shape = shape(&context(), &declaration);
         let matched = shape.match_slots(0, positional, keywords).ok()?;
         CollectedOperands::of(&matched, &shape, 0)
     }
 
     #[test]
     fn the_overflow_past_the_regular_parameters_is_collected() {
-        let params = names(&["a", "sep"]);
-        let collected = collected(&params, &[true, false], Some(1), (3, &["sep"]));
+        let collected = collected(&["a", "sep"], &[true, false], 1, (3, &["sep"]));
         assert_eq!(
             collected,
             Some(CollectedOperands {
@@ -438,9 +454,8 @@ mod tests {
 
     #[test]
     fn a_keyword_filling_a_regular_parameter_moves_ahead_of_the_collector() {
-        let params = names(&["a", "b"]);
         let collected =
-            collected(&params, &[true, true], Some(2), (1, &["b"])).expect("the call binds");
+            collected(&["a", "b"], &[true, true], 2, (1, &["b"])).expect("the call binds");
         assert_eq!(
             collected.regular,
             vec![Bound::Positional(0), Bound::Keyword(0)]
@@ -451,80 +466,79 @@ mod tests {
 
     #[test]
     fn a_regular_parameter_left_to_its_default_keeps_the_operands() {
-        let params = names(&["a", "b"]);
-        assert_eq!(collected(&params, &[true, false], Some(2), (1, &[])), None);
+        assert_eq!(collected(&["a", "b"], &[true, false], 2, (1, &[])), None);
     }
 
     /// The element `*Ts` of a collector, and bindings of `Ts` to the
     /// concatenation of `lists`.
-    fn concatenating(lists: &[ParamExpr]) -> (Ty, DefaultBindings) {
-        let id = ParamId::new("callee", 0);
+    fn concatenating(ctx: &Context, lists: &[ParamKey]) -> (TypeHandle, DefaultBindings) {
         let element = Ty::from(TyKind::Param {
             binder: ParamRef {
-                id: id.clone(),
+                id: ParamId::new("callee", 0),
                 name: "*Ts".into(),
             },
             bounds: Vec::new(),
             callable_bound: None,
             trait_param: None,
         });
-        let decl = ParamDecl::Type {
-            id,
-            name: "Ts".to_string(),
-            bounds: Vec::new(),
-            trait_param: None,
-            callable_bound: None,
-            default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: true,
-            constraints: Vec::new(),
-        };
-        let list = ParamContext::detached()
-            .list_concat(lists)
-            .expect("the lists concatenate");
-        let list = Ty::from(TyKind::Dependent(DependentType::Parameter(list)));
+        let list = concat(ctx, lists).expect("the lists concatenate");
+        let list = ParamType::get(ctx, ParamTypeBody::Expr(list)).into();
         let bindings = DefaultBindings {
-            bound: vec![(decl, TyArg::Ty(list))],
+            bound: vec![BoundParam {
+                owner: "callee".to_string(),
+                slot: 0,
+                argument: PayloadTyArg::Ty(list),
+                own: false,
+            }],
             self_type: None,
         };
-        (element, bindings)
+        (closed_type(ctx, &element), bindings)
     }
 
-    fn open_pack(owner: &str) -> ParamExpr {
-        ParamContext::detached().decl_ref(ParamId::new(owner, 0), "Us", MetaTy::type_list())
+    fn open_pack(ctx: &Context, owner: &str) -> ParamKey {
+        let list =
+            ParamContext::detached().decl_ref(ParamId::new(owner, 0), "Us", MetaTy::type_list());
+        import_param(ctx, &list).expect("imports").0
     }
 
-    fn known(types: &[Ty]) -> ParamExpr {
-        ParamContext::detached().type_list(types.to_vec())
+    fn known(ctx: &Context, types: &[Ty]) -> ParamKey {
+        let types: Vec<TypeHandle> = types.iter().map(|ty| closed_type(ctx, ty)).collect();
+        type_list(ctx, &types)
     }
 
     #[test]
     fn each_run_between_unpacks_is_one_segment() {
-        let (element, bindings) = concatenating(&[
-            known(&[Ty::int(), Ty::bool()]),
-            open_pack("caller"),
-            open_pack("other"),
-            known(&[Ty::float64()]),
-        ]);
+        let ctx = context();
+        let (element, bindings) = concatenating(
+            &ctx,
+            &[
+                known(&ctx, &[Ty::int(), Ty::bool()]),
+                open_pack(&ctx, "caller"),
+                open_pack(&ctx, "other"),
+                known(&ctx, &[Ty::float64()]),
+            ],
+        );
         let concatenation =
-            Concatenation::of(&element, &bindings, &[false, false, true, true, false])
+            Concatenation::of(&ctx, element, &bindings, &[false, false, true, true, false])
                 .expect("the call concatenates");
+        let ty = |ty: Ty| closed_type(&ctx, &ty);
         assert_eq!(
             concatenation.segments,
             vec![
-                Segment::Run(vec![(0, Ty::int()), (1, Ty::bool())]),
+                Segment::Run(vec![(0, ty(Ty::int())), (1, ty(Ty::bool()))]),
                 Segment::Unpacked(2),
                 Segment::Unpacked(3),
-                Segment::Run(vec![(4, Ty::float64())]),
+                Segment::Run(vec![(4, ty(Ty::float64()))]),
             ]
         );
     }
 
     #[test]
     fn a_binding_of_other_segments_is_no_concatenation() {
-        let (element, bindings) = concatenating(&[known(&[Ty::int()]), open_pack("caller")]);
-        let of = |unpacked: &[bool]| Concatenation::of(&element, &bindings, unpacked);
+        let ctx = context();
+        let lists = [known(&ctx, &[Ty::int()]), open_pack(&ctx, "caller")];
+        let (element, bindings) = concatenating(&ctx, &lists);
+        let of = |unpacked: &[bool]| Concatenation::of(&ctx, element, &bindings, unpacked);
         assert!(of(&[false, true]).is_some());
         assert_eq!(of(&[false, false, true]), None);
         assert_eq!(of(&[false, true, true]), None);

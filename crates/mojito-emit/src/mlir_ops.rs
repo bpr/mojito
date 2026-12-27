@@ -8,9 +8,11 @@
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_ast::ast::PrefixOp;
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, MlirOpKind};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
@@ -19,12 +21,13 @@ use mojito_dialect::import::{
 };
 use mojito_dialect::kgen::aggregate::{StructExtractOp, StructLoadIndirectOp};
 use mojito_dialect::kgen::constant::{Constant, SourceLocOp, import_constant};
-use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::kgen::param::domain::is_struct;
+use mojito_dialect::kgen::types::{DeferredType, NoneType, ParamType, PointerType, SimdType};
 use mojito_dialect::lit::ownership::{MarkDestroyedOp, MarkInitializedOp};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::constant::SourceSitesAttr;
-use mojito_dialect::move_lattice::owns_droppable_storage;
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::memory::{ArrayGepOp, GlobalConstantOp, PointerBitcastOp};
@@ -33,13 +36,15 @@ use mojito_dialect::pop::simd::{
     BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
     SimdSelectOp, SplatOp, import_mask,
 };
+use mojito_dialect::type_facts::owns_droppable_storage;
+use mojito_dialect::types::{PayloadAddressSpace, dyn_cast, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
-use mojito_types::origin::{Mutability, Origin, RefTy};
+use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::types::Ty;
 
 use crate::emitter::{EmitError, Emitter};
 
@@ -59,10 +64,10 @@ impl Emitter<'_> {
     ) -> Result<Value, EmitError> {
         let operands = &expression.children;
         let location = node.location();
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
-        let at = (&location, &ty);
+        let at = (&location, ty);
         match op {
             MlirOpKind::ParamMember { value } => {
                 self.parameter_receiver(ctx, expression)?;
@@ -113,8 +118,7 @@ impl Emitter<'_> {
                 let [pack] = self.values(ctx, operands)?[..] else {
                     return self.refuse("mlir.operands");
                 };
-                let handle = self.imported(ctx, &ty)?;
-                let op = StructLoadIndirectOp::new(ctx, pack, handle).get_operation();
+                let op = StructLoadIndirectOp::new(ctx, pack, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
             MlirOpKind::Rebind => self.rebind_op(ctx, operands, at),
@@ -123,9 +127,8 @@ impl Emitter<'_> {
                 let [value, other] = self.values(ctx, operands)?[..] else {
                     return self.refuse("mlir.operands");
                 };
-                let handle = self.imported(ctx, &ty)?;
                 let mask = import_mask(ctx, mask).map_err(|error| self.failed(&error))?;
-                let op = ShuffleOp::new(ctx, value, other, mask, handle).get_operation();
+                let op = ShuffleOp::new(ctx, value, other, mask, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
             MlirOpKind::ArrayRepeat
@@ -133,15 +136,14 @@ impl Emitter<'_> {
             | MlirOpKind::ArrayReplace { .. }
             | MlirOpKind::ArrayGep => self.array_op(ctx, op, operands, at),
             MlirOpKind::GlobalConstant { value } => {
-                let handle = self.imported(ctx, &ty)?;
-                let value = GlobalConstantOp::import_value(ctx, &attribute(value), handle)
+                let value = GlobalConstantOp::import_value(ctx, &attribute(value), ty)
                     .map_err(|error| self.failed(&error))?;
-                let op = GlobalConstantOp::new(ctx, value, handle).get_operation();
+                let op = GlobalConstantOp::new(ctx, value, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
             MlirOpKind::MarkInitialized | MlirOpKind::MarkDestroyed => {
                 self.ownership_mark(ctx, operands, matches!(op, MlirOpKind::MarkInitialized))?;
-                self.none_at(ctx, &location, Ty::none())
+                self.none_at(ctx, &location, self.imported(ctx, &Ty::none())?)
             }
         }
     }
@@ -176,7 +178,7 @@ impl Emitter<'_> {
                     continue;
                 }
                 let value = self.value(ctx, operand)?;
-                if self.owned_operand_ty(operand).is_some() {
+                if self.owned_operand_ty(ctx, operand)?.is_some() {
                     self.temporary_operand_slot(ctx, operand, value, ARRAY_SLOT)?;
                 }
             }
@@ -203,16 +205,16 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        (location, ty): (&SourceSpan, &Ty),
+        (location, ty): (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         if op.deref(ctx).get_num_results() == 0 {
             self.define(ctx, op, &[]);
-            return self.none_at(ctx, location, ty.clone());
+            return self.none_at(ctx, location, ty);
         }
         let result = self.fresh(location, None);
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        self.value_tys.insert(value, ty);
         Ok(value)
     }
 
@@ -221,7 +223,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         location: &SourceSpan,
-        ty: Ty,
+        ty: TypeHandle,
     ) -> Result<Value, EmitError> {
         self.constant_at(ctx, location, (Some(ty), None), &Const::None)
     }
@@ -232,13 +234,15 @@ impl Emitter<'_> {
         ctx: &mut Context,
         op: MlirOp,
         (values, flags): (Vec<Value>, Option<Constant>),
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
-        let typed = |this: &Self, value: Value| this.value_tys.get(&value).map(Ty::kind).cloned();
-        let ty = self.imported(ctx, at.1)?;
+        let typed = |ctx: &Context, value: &Value, holds: fn(&Context, TypeHandle) -> bool| {
+            self.value_tys.get(value).is_some_and(|ty| holds(ctx, *ty))
+        };
+        let ty = at.1;
         let built = match (op.lowering(), values.as_slice()) {
             (MlirLowering::Binary(infix), [lhs, rhs]) => {
-                let over_index = matches!(typed(self, *lhs), Some(TyKind::Index));
+                let over_index = typed(ctx, lhs, isa::<IndexType>);
                 binary_op(
                     ctx,
                     (infix, self.name),
@@ -250,7 +254,7 @@ impl Emitter<'_> {
                 .map_err(|error| self.failed(&error))?
             }
             (MlirLowering::Negate, [value]) => {
-                let over_index = matches!(typed(self, *value), Some(TyKind::Index));
+                let over_index = typed(ctx, value, isa::<IndexType>);
                 unary_op(ctx, (PrefixOp::Neg, self.name), *value, ty, over_index)
                     .map_err(|error| self.failed(&error))?
             }
@@ -282,7 +286,7 @@ impl Emitter<'_> {
             (MlirLowering::Pop(op), _) => pop_op(ctx, (op, self.name), values, ty, flags)
                 .map_err(|error| self.failed(&error))?,
             (MlirLowering::BuiltinCast, [value]) => {
-                let to_builtin = matches!(typed(self, *value), Some(TyKind::KgenSimd { .. }));
+                let to_builtin = typed(ctx, value, isa::<SimdType>);
                 builtin_cast(ctx, *value, ty, to_builtin)
             }
             _ => return self.refuse("mlir.operands"),
@@ -297,13 +301,13 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (named, spread): ((&Const, &Const), Option<usize>),
         operands: &[HirExpr],
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let values = self.values(ctx, operands)?;
-        let results = if at.1.kind().is_none_or_none_type() {
+        let results = if isa::<NoneType>(ctx, at.1) || is_struct(ctx, at.1, LangItem::NoneType) {
             Vec::new()
         } else {
-            vec![self.imported(ctx, at.1)?]
+            vec![at.1]
         };
         let op = CallLlvmIntrinsicOp::new(ctx, named, values, results, spread)
             .map_err(|error| self.failed(&error))?
@@ -319,7 +323,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         index: &ParamExpr,
         operands: &[HirExpr],
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let [base] = self.values(ctx, operands)?[..] else {
             return self.refuse("mlir.operands");
@@ -333,7 +337,7 @@ impl Emitter<'_> {
             index => index,
         };
         let index = self.index_attribute(ctx, &index)?;
-        let ty = self.imported(ctx, at.1)?;
+        let ty = at.1;
         let op = StructExtractOp::new(ctx, base, index, ty).get_operation();
         self.yielded(ctx, op, at)
     }
@@ -343,20 +347,16 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         operands: &[HirExpr],
-        (location, ty): (&SourceSpan, &Ty),
+        (location, ty): (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let [operand] = operands else {
             return self.refuse("mlir.operands");
         };
         let value = self.value(ctx, operand)?;
-        let Some(source) = self
-            .tables
-            .expression(operand.node)
-            .and_then(|node| node.ty.as_ref())
-        else {
+        let Some(source) = self.node_ty(ctx, operand.node)? else {
             return self.refuse("expr.untyped");
         };
-        self.rebound_value(ctx, value, (source, ty), location)
+        Ok(self.rebound_value(ctx, value, (source, ty), location))
     }
 
     /// The call site `count` inlined calls out from the op's own.
@@ -364,11 +364,11 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         count: &ParamExpr,
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let count = self.index_attribute(ctx, &attribute(count))?;
         let sites = SourceSitesAttr::import(&[at.0.clone().without_syntax()], self.locate);
-        let ty = self.imported(ctx, at.1)?;
+        let ty = at.1;
         let op = SourceLocOp::new(ctx, count, (sites, 0), ty).get_operation();
         self.yielded(ctx, op, at)
     }
@@ -381,7 +381,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         op: PointerOp,
         operands: &[HirExpr],
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let values = self.values(ctx, operands)?;
         match (op, values.as_slice()) {
@@ -389,7 +389,7 @@ impl Emitter<'_> {
                 self.converted_pointer(ctx, *value, at)
             }
             (PointerOp::Bitcast, [value]) => {
-                let ty = self.imported(ctx, at.1)?;
+                let ty = at.1;
                 let op = PointerBitcastOp::new(ctx, *value, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
@@ -399,25 +399,25 @@ impl Emitter<'_> {
                 } else {
                     PopOp::PointerToIndex
                 };
-                let ty = self.imported(ctx, at.1)?;
+                let ty = at.1;
                 let op = pop_op(ctx, (op, self.name), values, ty, None)
                     .map_err(|error| self.failed(&error))?;
                 self.yielded(ctx, op, at)
             }
             (PointerOp::Load, [pointer]) => {
-                let (_, space) = self.pointee(*pointer)?;
-                let reference = untracked(at.1.clone(), Mutability::Immutable, space);
-                let reference = self.converted_pointer(ctx, *pointer, (at.0, &reference))?;
+                let (_, space) = self.pointee(ctx, *pointer)?;
+                let reference = untracked(ctx, at.1, false, space);
+                let reference = self.converted_pointer(ctx, *pointer, (at.0, reference))?;
                 self.loaded(ctx, reference, at)
             }
             (PointerOp::Store, [value, pointer]) => {
-                let (element, space) = self.pointee(*pointer)?;
+                let (element, space) = self.pointee(ctx, *pointer)?;
                 let slot = self.temporary_operand_slot(ctx, &operands[0], *value, STORE_SLOT)?;
-                let bits = self.slot_bits(ctx, slot, (at.0, &element))?;
-                let reference = untracked(element, Mutability::Mutable, space);
-                let reference = self.converted_pointer(ctx, *pointer, (at.0, &reference))?;
+                let bits = self.slot_bits(ctx, slot, (at.0, element))?;
+                let reference = untracked(ctx, element, true, space);
+                let reference = self.converted_pointer(ctx, *pointer, (at.0, reference))?;
                 let op = RefStoreOp::new(ctx, bits, reference, None).get_operation();
-                self.yielded(ctx, op, (at.0, &Ty::none()))
+                self.yielded(ctx, op, (at.0, self.imported(ctx, &Ty::none())?))
             }
             _ => self.refuse("mlir.operands"),
         }
@@ -430,7 +430,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (op, attributes): (AtomicOp, (Const, Option<Const>, Option<Const>)),
         operands: &[HirExpr],
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let mut values = self.values(ctx, operands)?;
         let pointer = match op {
@@ -440,21 +440,16 @@ impl Emitter<'_> {
         };
         let reference = match pointer {
             Some(pointer) => {
-                let (element, space) = self.pointee(pointer)?;
-                let mutability = if op == AtomicOp::Load {
-                    Mutability::Immutable
-                } else {
-                    Mutability::Mutable
-                };
-                let reference = untracked(element, mutability, space);
-                Some(self.converted_pointer(ctx, pointer, (at.0, &reference))?)
+                let (element, space) = self.pointee(ctx, pointer)?;
+                let reference = untracked(ctx, element, op != AtomicOp::Load, space);
+                Some(self.converted_pointer(ctx, pointer, (at.0, reference))?)
             }
             None => None,
         };
         let result = if matches!(op, AtomicOp::Store | AtomicOp::Fence) {
             None
         } else {
-            Some(self.imported(ctx, at.1)?)
+            Some(at.1)
         };
         let (ordering, failure_ordering, syncscope) = &attributes;
         let attributes = AtomicAttributes {
@@ -479,7 +474,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         op: &MlirOpKind,
         operands: &[HirExpr],
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         if let (MlirOpKind::ArrayGet { .. }, [array]) = (op, operands)
             && let Some(element) = self.repeated_element(array).cloned()
@@ -494,7 +489,7 @@ impl Emitter<'_> {
                 .map(|operand| self.array_operand(ctx, operand))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let ty = self.imported(ctx, at.1)?;
+        let ty = at.1;
         let op = match (op, values.as_slice()) {
             (MlirOpKind::ArrayRepeat, [_]) => ArrayRepeatOp::new(ctx, values, ty).get_operation(),
             (MlirOpKind::ArrayGet { index }, [array]) => {
@@ -534,30 +529,29 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        let Some(ty) = self.owned_operand_ty(operand) else {
+        let Some(ty) = self.owned_operand_ty(ctx, operand)? else {
             return self.value(ctx, operand);
         };
         if self.names_place(operand) && self.field_chain(operand) {
             let place = self.place(ctx, operand)?;
-            let value = self.load_place(ctx, &place, &ty, (&location, place.root))?;
+            let value = self.load_place(ctx, &place, ty, (&location, place.root))?;
             self.value_tys.insert(value, ty);
             return Ok(value);
         }
         let value = self.value(ctx, operand)?;
         let slot = self.temporary_operand_slot(ctx, operand, value, ARRAY_SLOT)?;
-        self.slot_bits(ctx, slot, (&location, &ty))
+        self.slot_bits(ctx, slot, (&location, ty))
     }
 
     /// The type of `operand` when it is concrete and owns droppable storage.
-    fn owned_operand_ty(&self, operand: &HirExpr) -> Option<Ty> {
-        self.tables
-            .expression(self.handled(operand).node)?
-            .ty
-            .clone()
-            .filter(|ty| {
-                owns_droppable_storage(ty)
-                    && !matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. })
-            })
+    fn owned_operand_ty(
+        &self,
+        ctx: &Context,
+        operand: &HirExpr,
+    ) -> Result<Option<TypeHandle>, EmitError> {
+        Ok(self
+            .node_ty(ctx, self.handled(operand).node)?
+            .filter(|ty| owns_droppable_storage(ctx, *ty) && !isa::<ParamType>(ctx, *ty)))
     }
 
     /// The hidden slot, named `prefix` and its register, that `value`, the
@@ -569,15 +563,11 @@ impl Emitter<'_> {
         value: Value,
         prefix: &str,
     ) -> Result<VarId, EmitError> {
-        let ty = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(operand.node)
-                .and_then(|node| node.ty.clone())
-        });
+        let ty = self.value_or_node_ty(ctx, value, operand.node)?;
         let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
             return self.refuse("expr.untyped");
         };
-        self.hidden_slot(ctx, value, (&format!("{prefix}{reg}"), &ty))
+        self.hidden_slot(ctx, value, (&format!("{prefix}{reg}"), ty))
     }
 
     /// The bits of the value `slot` holds, read through an untracked
@@ -586,15 +576,15 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         slot: VarId,
-        (location, ty): (&SourceSpan, &Ty),
+        (location, ty): (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
-        let place = self.slot_root(ctx, slot)?;
+        let place = self.slot_root(slot);
         let Some(handle) = self.handle_ty(ctx, &place, false, Some(&Mutability::Immutable))? else {
             return self.refuse("expr.untyped");
         };
-        let handle = self.place_reference(ctx, &place, &handle, (location, slot))?;
-        let reference = untracked(ty.clone(), Mutability::Immutable, AddressSpaceSlot::GENERIC);
-        let reference = self.converted_pointer(ctx, handle, (location, &reference))?;
+        let handle = self.place_reference(ctx, &place, handle, (location, slot))?;
+        let reference = untracked(ctx, ty, false, PayloadAddressSpace::Known(0));
+        let reference = self.converted_pointer(ctx, handle, (location, reference))?;
         self.loaded(ctx, reference, (location, ty))
     }
 
@@ -603,9 +593,9 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
-        let ty = self.imported(ctx, at.1)?;
+        let ty = at.1;
         let op = pointer_conversion(ctx, value, ty);
         self.yielded(ctx, op, at)
     }
@@ -615,22 +605,24 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         reference: Value,
-        at: (&SourceSpan, &Ty),
+        at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
-        let ty = self.imported(ctx, at.1)?;
+        let ty = at.1;
         let op = RefLoadOp::new(ctx, reference, None, ty).get_operation();
         self.yielded(ctx, op, at)
     }
 
     /// The element and address space of `pointer`, a `!kgen.pointer`.
-    fn pointee(&self, pointer: Value) -> Result<(Ty, AddressSpaceSlot), EmitError> {
-        match self.value_tys.get(&pointer).map(Ty::kind) {
-            Some(TyKind::KgenPointer {
-                element,
-                address_space,
-            }) => Ok((element.clone(), address_space.clone())),
-            _ => self.refuse("mlir.pointee"),
-        }
+    fn pointee(
+        &self,
+        ctx: &Context,
+        pointer: Value,
+    ) -> Result<(TypeHandle, PayloadAddressSpace), EmitError> {
+        self.value_tys
+            .get(&pointer)
+            .and_then(|ty| dyn_cast::<PointerType>(ctx, *ty))
+            .map(|pointer| (pointer.element, pointer.address_space.clone()))
+            .map_or_else(|| self.refuse("mlir.pointee"), Ok)
     }
 
     /// Mark the place `operands`' one address names initialized, else
@@ -669,14 +661,11 @@ fn attribute(value: &ParamExpr) -> Const {
 }
 
 /// The untracked reference to a `referent`.
-fn untracked(referent: Ty, mutability: Mutability, address_space: AddressSpaceSlot) -> Ty {
-    TyKind::Ref(RefTy {
-        referent,
-        origin: Origin::Untracked {
-            mutable: mutability == Mutability::Mutable,
-        },
-        mutability,
-        address_space,
-    })
-    .into()
+fn untracked(
+    ctx: &Context,
+    referent: TypeHandle,
+    mutable: bool,
+    address_space: PayloadAddressSpace,
+) -> TypeHandle {
+    RefType::untracked_in(ctx, referent, OriginMutSlot::Known(mutable), address_space)
 }

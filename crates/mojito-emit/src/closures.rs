@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
@@ -34,7 +35,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::attr_type_replacer::replace_generator;
 use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
-use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::OwnerId;
 use mojito_types::types::{Ty, TyArg};
@@ -206,14 +206,15 @@ impl Emitter<'_> {
                 let Some(ty) = info.callable_ty.clone() else {
                     return self.refuse("expr.untyped");
                 };
-                let value = self.made_closure(ctx, &info, (Vec::new(), &ty), &at)?;
+                let value =
+                    self.made_closure(ctx, &info, (Vec::new(), self.imported(ctx, &ty)?), &at)?;
                 (value, ty)
             }
             None => return Ok(()),
         };
         let slot = self.declare_binding_slot(ctx, info.binding, &name)?;
-        self.slot_tys.insert(slot, ty.clone());
-        self.store_binding(ctx, slot, value, &ty)
+        self.slot_tys.insert(slot, self.imported(ctx, &ty)?);
+        self.store_binding(ctx, slot, value, self.imported(ctx, &ty)?)
     }
 
     /// The closure a bracket `node` over the name `object` reads as a value
@@ -238,7 +239,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         info: &NestedInfo,
-        result: Option<Ty>,
+        result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         if info.storage.is_none() && !info.captures.is_empty() {
             return self.refuse("closure.captures_without_storage");
@@ -250,7 +251,7 @@ impl Emitter<'_> {
         let Some((args, keywords)) = node.op.call_arguments() else {
             return self.refuse("expr.Call");
         };
-        self.refuse_call_shapes(node, result.as_ref())?;
+        self.refuse_call_shapes(node, result)?;
         let arguments = node
             .op
             .callee()
@@ -311,20 +312,21 @@ impl Emitter<'_> {
         else {
             return self.refuse("expr.untyped");
         };
+        let ty = self.imported(ctx, &ty)?;
         let location = node.location();
         match held {
             Some(slot) if self.runtime_aliases.contains(&slot) => {
-                let Some(slot_ty) = self.slot_tys.get(&slot).cloned() else {
+                let Some(slot_ty) = self.slot_tys.get(&slot).copied() else {
                     return self.refuse("expr.untyped");
                 };
-                let value = self.referent(ctx, slot, (&slot_ty, &ty), &location)?;
+                let value = self.referent(ctx, slot, (slot_ty, ty), &location)?;
                 self.value_tys.insert(value, ty);
                 Ok(value)
             }
-            Some(slot) => self.borrowed_slot(ctx, slot, &ty, &location),
+            Some(slot) => self.borrowed_slot(ctx, slot, ty, &location),
             None if info.storage.is_some() => self.refuse("closure.storage_unheld"),
             None if !info.captures.is_empty() => self.refuse("closure.captures_without_storage"),
-            None => self.made_closure(ctx, info, (arguments, &ty), &location),
+            None => self.made_closure(ctx, info, (arguments, ty), &location),
         }
     }
 
@@ -357,16 +359,15 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         info: &NestedInfo,
-        (arguments, ty): (Vec<TyArg>, &Ty),
+        (arguments, ty): (Vec<TyArg>, TypeHandle),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let callee = self.callee_symbol(ctx, &info.mangled, &arguments)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = ClosureMakeOp::new(ctx, callee, Vec::new(), handle).get_operation();
+        let op = ClosureMakeOp::new(ctx, callee, Vec::new(), ty).get_operation();
         let result = self.fresh(location, None);
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        self.value_tys.insert(value, ty);
         Ok(value)
     }
 
@@ -385,8 +386,8 @@ impl Emitter<'_> {
         let input = EmitInput {
             checked: self.program,
             declarations: self.declarations,
+            types: self.types,
             locate: self.locate,
-            exports: self.exports,
         };
         let sites = def
             .params

@@ -15,27 +15,30 @@ use pliron::input_err_noloc;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyArg, variadic_list_type};
+use mojito_types::types::{Ty, TyArg};
 
 use crate::import::pointer_conversion;
 use crate::kgen::call::{CallOp, FuncSymbolAttr};
 use crate::kgen::constant::{ParamConstantOp, import_constant};
+use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::domain::closed_type;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
+use crate::kgen::types::{GeneratorType, NoneType, PointerType};
 use crate::mojito::call::CallAttr;
 use crate::pop::array::ArrayCreateOp;
 use crate::pop::memory::{StackAllocLifetimeStartOp, StackAllocationOp, StoreOp};
 use crate::rewriter::PatternRewriter;
 use crate::transforms::lifecycle_calls::plain_gap;
-use crate::types::{ExportContext, import_ty_args, import_type};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, import_ty_args, import_type};
 use crate::value::Const;
 use crate::variadic_list::{
     array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
-    list_constructor_args,
+    list_constructor_args, variadic_list_type,
 };
 
 /// The display a constant is built as.
@@ -82,22 +85,25 @@ pub fn construct_display(
         arguments,
         owned,
     } = *display;
+    let element = import_type(ctx, element)?;
+    let arguments = import_ty_args(ctx, arguments)?;
     let values = elements
         .iter()
         .map(|value| writer.constant(ctx, value, element))
         .collect::<Result<Vec<_>>>()?;
-    let reference = element_lit_ref_type(element, owned);
+    let reference = element_lit_ref_type(ctx, element, owned);
     let references = values
         .into_iter()
-        .map(|value| writer.spill(ctx, value, (element, &reference)))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|value| writer.spill(ctx, value, (element, reference)))
+        .collect();
     let list = writer.list(ctx, references, element, owned)?;
-    let none = writer.constant(ctx, &Const::None, &Ty::none())?;
+    let none = writer.constant(ctx, &Const::None, NoneType::get(ctx).into())?;
+    let none_type = closed_type(ctx, &Ty::none_type());
     let marker = writer.call(
         ctx,
-        (LangMethod::NoneFromNone.symbol(), &[]),
+        (LangMethod::NoneFromNone.symbol(), Vec::new()),
         vec![none],
-        &Ty::none_type(),
+        none_type,
     )?;
     // The initializer takes the keyword-only `__list_literal__` marker after
     // its collector, operand 0.
@@ -144,8 +150,7 @@ impl DisplayWriter<'_, '_, '_> {
         value
     }
 
-    fn constant(&mut self, ctx: &mut Context, value: &Const, ty: &Ty) -> Result<Value> {
-        let ty = import_type(ctx, ty)?;
+    fn constant(&mut self, ctx: &mut Context, value: &Const, ty: TypeHandle) -> Result<Value> {
         let value = import_constant(ctx, value, ty)?;
         let constant = ParamConstantOp::new(ctx, value, ty).get_operation();
         Ok(self.define(ctx, constant))
@@ -157,13 +162,9 @@ impl DisplayWriter<'_, '_, '_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        (ty, reference): (&Ty, &Ty),
-    ) -> Result<Value> {
-        let pointer = import_type(
-            ctx,
-            &Ty::kgen_pointer(ty.clone(), AddressSpaceSlot::GENERIC),
-        )?;
-        let reference = import_type(ctx, reference)?;
+        (ty, reference): (TypeHandle, TypeHandle),
+    ) -> Value {
+        let pointer = PointerType::get(ctx, ty, PayloadAddressSpace::Known(0)).into();
         let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
         let address = self.define(ctx, allocation);
         let start = StackAllocLifetimeStartOp::new(ctx, vec![address]).get_operation();
@@ -173,7 +174,7 @@ impl DisplayWriter<'_, '_, '_> {
             self.insert(ctx, op);
         }
         let converted = pointer_conversion(ctx, address, reference);
-        Ok(self.define(ctx, converted))
+        self.define(ctx, converted)
     }
 
     /// The `VariadicList` of the `element`s `references` address, which its
@@ -182,56 +183,59 @@ impl DisplayWriter<'_, '_, '_> {
         &mut self,
         ctx: &mut Context,
         references: Vec<Value>,
-        element: &Ty,
+        element: TypeHandle,
         owned: bool,
     ) -> Result<Value> {
         let name = LangItem::VariadicList.linked();
-        let Some(list) = self.symbols.lookup_struct(name) else {
+        let list = self.symbols.lookup_struct(name);
+        let Some(list) = list.and_then(|list| list.generator(ctx)) else {
             return input_err_noloc!("a list display's `{name}` is declared by nothing");
         };
-        let list = list.param_decls(ctx, &ExportContext::default())?;
-        let constructor = self
-            .symbols
-            .declaration(ctx, LangMethod::VariadicListInit.symbol())?
-            .map_or(&[][..], |declaration| declaration.param_decls.as_slice());
+        let symbol = LangMethod::VariadicListInit.symbol();
+        let Some(constructor) = self.symbols.function_type(ctx, symbol)? else {
+            return input_err_noloc!("a list display's callee `{symbol}` is declared by nothing");
+        };
         let length = references.len();
-        let array_ty = list_array_type(element, owned, length);
-        let array = import_type(ctx, &array_ty)?;
-        let array = ArrayCreateOp::new(ctx, references, array).get_operation();
+        let array_ty = list_array_type(ctx, element, owned, length);
+        let array = ArrayCreateOp::new(ctx, references, array_ty).get_operation();
         let array = self.define(ctx, array);
-        let array = self.spill(ctx, array, (&array_ty, &array_lit_ref_type(&array_ty)))?;
-        let list = variadic_list_type(&list, element.clone(), owned, owned, element_origin(owned));
-        let arguments = list_constructor_args(constructor, element, owned, length);
-        self.call(
-            ctx,
-            (LangMethod::VariadicListInit.symbol(), &arguments),
-            vec![array],
-            &list,
-        )
+        let array = self.spill(ctx, array, (array_ty, array_lit_ref_type(ctx, array_ty)));
+        let origin = element_origin(ctx, owned);
+        let list = DeclaredParams::new(ctx, &list);
+        let list = variadic_list_type(ctx, &list, element, (owned, owned), origin);
+        let arguments = dyn_cast::<GeneratorType>(ctx, constructor).map_or_default(|constructor| {
+            let constructor = DeclaredParams::new(ctx, &constructor);
+            list_constructor_args(ctx, &constructor, element, owned, length)
+        });
+        self.call(ctx, (symbol, arguments), vec![array], list)
     }
 
     /// The `result` of the call of `symbol` at `arguments` on `operands`.
     fn call(
         &mut self,
         ctx: &mut Context,
-        (symbol, arguments): (&str, &[TyArg]),
+        (symbol, arguments): (&str, Vec<PayloadTyArg>),
         operands: Vec<Value>,
-        result: &Ty,
+        result: TypeHandle,
     ) -> Result<Value> {
         let callee = self.callee(ctx, symbol, arguments)?;
-        let result = import_type(ctx, result)?;
         let call = CallOp::new(ctx, callee, plain_gap(), operands, vec![result]).get_operation();
         Ok(self.define(ctx, call))
     }
 
     /// The callee attribute of a call of `symbol` at `arguments`.
-    fn callee(&self, ctx: &Context, symbol: &str, arguments: &[TyArg]) -> Result<FuncSymbolAttr> {
+    fn callee(
+        &self,
+        ctx: &Context,
+        symbol: &str,
+        arguments: Vec<PayloadTyArg>,
+    ) -> Result<FuncSymbolAttr> {
         let Some(signature) = self.symbols.function_type(ctx, symbol)? else {
             return input_err_noloc!("a list display's callee `{symbol}` is declared by nothing");
         };
         Ok(FuncSymbolAttr {
             symbol: symbol.to_string(),
-            arguments: import_ty_args(ctx, arguments)?,
+            arguments,
             signature,
         })
     }

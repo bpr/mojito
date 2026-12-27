@@ -1201,6 +1201,7 @@ impl Checker {
                 Some((contract, arguments));
         }
         super::type_resolution::reject_trait_callable_call(&ty)?;
+        self.record_callable_defaults(&span, &ty);
         let (ret, _, error, _, _, attributes, ty) = self.infer_callable_ty(
             &span,
             name,
@@ -1506,6 +1507,14 @@ impl Checker {
         let ty = self.infer(&spelled)?;
         self.record_spelled_construction(call, spelled, &ty)?;
         Ok(ty)
+    }
+
+    /// Record on the call at `span` of a value of type `ty` the function whose
+    /// defaults its type holds.
+    pub(super) fn record_callable_defaults(&self, span: &SourceSpan, ty: &Ty) {
+        if let Some(defaults) = ty.callable().and_then(|func| func.defaults.clone()) {
+            self.record_at(span.clone()).callable_defaults = Some(defaults);
+        }
     }
 
     /// Check a call of `ty`, named `name`, with bracket `param_args`;

@@ -14,17 +14,19 @@
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, CheckedSubscriptLValue};
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::types::RefType;
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::place::Place;
-use mojito_dialect::types::import_type;
+use mojito_dialect::pop::memory::pointer_struct;
+use mojito_dialect::types::isa;
 use mojito_hir::hir::HirExpr;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
@@ -45,7 +47,7 @@ pub struct WalrusYield {
     /// The node of the value the setter takes.
     pub value: CheckedNodeId,
     /// The walrus's type.
-    pub ty: Option<Ty>,
+    pub ty: Option<TypeHandle>,
     /// The copy of the value, once it is built.
     pub copy: Option<Value>,
 }
@@ -62,11 +64,12 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.Named");
         };
         if self.stores_through_setter(target) {
-            let enclosing = self.walrus_yield.replace(WalrusYield {
+            let walrus = WalrusYield {
                 value: self.handled(value).node,
-                ty: node.ty.clone(),
+                ty: self.imported_option(ctx, node.ty.as_ref())?,
                 copy: None,
-            });
+            };
+            let enclosing = self.walrus_yield.replace(walrus);
             let stored = self.store_place(ctx, target, value);
             let yielded = std::mem::replace(&mut self.walrus_yield, enclosing);
             stored?;
@@ -76,11 +79,11 @@ impl<'a> Emitter<'a> {
             };
         }
         let place = self.walrus_place(ctx, (expression, node))?;
-        let Some(ty) = self.place_ty(ctx, &place)?.or_else(|| node.ty.clone()) else {
+        let Some(ty) = self.or_imported(ctx, place.ty, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
-        self.place_use(ctx, (&place, &ty), &location, uses)
+        self.place_use(ctx, (&place, ty), &location, uses)
     }
 
     /// Whether the walrus `node`, which `expression` evaluates, yields its
@@ -134,13 +137,13 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         let place = self.lvalue(ctx, operand)?;
         if place.is_whole_root() {
-            let Some(ty) = self.place_ty(ctx, &place)? else {
+            let Some(ty) = place.ty else {
                 return self.refuse("expr.untyped");
             };
-            return self.move_out_held(ctx, place.root, &ty, &node.location());
+            return self.move_out_held(ctx, place.root, ty, &node.location());
         }
         let value = self.move_place(ctx, &place, node)?;
-        if let Some(ty) = self.place_ty(ctx, &place)? {
+        if let Some(ty) = place.ty {
             self.value_tys.insert(value, ty);
         }
         Ok(value)
@@ -176,7 +179,7 @@ impl<'a> Emitter<'a> {
             .walrus_yield
             .as_ref()
             .filter(|walrus| walrus.value == node && walrus.copy.is_none())
-            .map(|walrus| walrus.ty.clone())
+            .map(|walrus| walrus.ty)
         else {
             return Ok(());
         };
@@ -184,7 +187,7 @@ impl<'a> Emitter<'a> {
         else {
             return self.refuse("expr.untyped");
         };
-        let copied = self.copy_read(ctx, value, &ty, (&at, None))?;
+        let copied = self.copy_read(ctx, value, ty, (&at, None))?;
         if let Some(walrus) = &mut self.walrus_yield {
             walrus.copy = Some(copied);
         }
@@ -292,8 +295,8 @@ impl<'a> Emitter<'a> {
         if let Some(binding) = target.binding {
             self.owner_slots.entry(binding).or_insert(slot);
         }
-        let stored = match self.slot_tys.get(&slot).cloned() {
-            Some(ty) => self.materialize_at(ctx, stored, &ty, &at)?,
+        let stored = match self.slot_tys.get(&slot).copied() {
+            Some(ty) => self.materialize_at(ctx, stored, ty, &at)?,
             None => stored,
         };
         let access = Access::Store(VarStoreAttr {
@@ -315,29 +318,33 @@ impl<'a> Emitter<'a> {
         (target, node): (&HirExpr, &CheckedExpr),
         handle: Value,
     ) -> Result<Place, EmitError> {
-        let Some(ty) = self.value_tys.get(&handle).cloned() else {
+        let Some(ty) = self.value_tys.get(&handle).copied() else {
             return self.refuse("expr.untyped");
         };
-        let (handle, reference) = match ty.kind() {
-            TyKind::Ref(reference) => (handle, reference.clone()),
-            kind => {
-                let Some(reference) = kind.pointer_lit_ref() else {
-                    return self.refuse("place.Named");
-                };
-                let ty = Ty::new(TyKind::Ref(reference.clone()));
-                let dest = self.fresh(&node.location(), None);
-                let into = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-                let op = pointer_conversion(ctx, handle, into);
-                self.define(ctx, op, &[dest]);
-                let converted = op.deref(ctx).get_result(0);
-                self.value_tys.insert(converted, ty);
-                (converted, reference)
-            }
+        let (handle, reference) = if isa::<RefType>(ctx, ty) {
+            (handle, ty)
+        } else {
+            let pointer = pointer_struct(ctx, ty).and_then(|pointer| pointer.reference(ctx));
+            let Some(reference) = pointer else {
+                return self.refuse("place.Named");
+            };
+            let RefType {
+                referent,
+                origin,
+                address_space,
+            } = reference;
+            let reference = RefType::get(ctx, referent, origin, address_space).into();
+            let dest = self.fresh(&node.location(), None);
+            let op = pointer_conversion(ctx, handle, reference);
+            self.define(ctx, op, &[dest]);
+            let converted = op.deref(ctx).get_result(0);
+            self.value_tys.insert(converted, reference);
+            (converted, reference)
         };
         self.held_reference_place(
             ctx,
             (target, node),
-            (&reference, handle),
+            (reference, handle),
             (false, false, false),
         )
     }

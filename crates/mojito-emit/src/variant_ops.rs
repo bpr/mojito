@@ -37,7 +37,7 @@ impl Emitter<'_> {
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Variant");
         };
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         match op {
@@ -57,27 +57,28 @@ impl Emitter<'_> {
                 index,
                 payload,
             } => {
-                let payload = self.placed_payload(ctx, node, operand, payload)?;
+                let payload =
+                    self.placed_payload(ctx, node, operand, self.imported(ctx, payload)?)?;
                 self.made_variant(ctx, node, (alternatives, index), payload)
             }
-            VariantOp::Project { .. } => self.payload_read(ctx, (expression, node), &ty, uses),
+            VariantOp::Project { .. } => self.payload_read(ctx, (expression, node), ty, uses),
             VariantOp::Get { .. } if self.lends_place(operand) => {
-                self.payload_read(ctx, (expression, node), &ty, uses)
+                self.payload_read(ctx, (expression, node), ty, uses)
             }
             VariantOp::Get { index, .. } => {
-                self.storage_op(ctx, (operand, node), &ty, |ctx, variant, ty| {
+                self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
                     let index = GepIndex::import(ctx, index)?;
                     Ok(VariantGetOp::new(ctx, variant, index, ty).get_operation())
                 })
             }
             VariantOp::Is { index, .. } => {
-                self.storage_op(ctx, (operand, node), &ty, |ctx, variant, ty| {
+                self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
                     let index = GepIndex::import(ctx, index)?;
                     Ok(VariantIsOp::new(ctx, variant, index, ty).get_operation())
                 })
             }
             VariantOp::Tag { .. } => {
-                self.storage_op(ctx, (operand, node), &ty, |ctx, variant, ty| {
+                self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
                     Ok(VariantTagOp::new(ctx, variant, ty).get_operation())
                 })
             }
@@ -90,9 +91,8 @@ impl Emitter<'_> {
                 let variant = self.move_place_into(ctx, &place, moved)?;
                 let dest = self.fresh(&node.location(), None);
                 self.interior_invalidations(ctx, expression)?;
-                let into = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
                 let index = GepIndex::import(ctx, index).map_err(|error| self.failed(&error))?;
-                let op = VariantTakeOp::new(ctx, variant, index, into).get_operation();
+                let op = VariantTakeOp::new(ctx, variant, index, ty).get_operation();
                 self.define(ctx, op, &[dest]);
                 Ok(op.deref(ctx).get_result(0))
             }
@@ -106,7 +106,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        ty: &Ty,
+        ty: TypeHandle,
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let location = node.location();
@@ -126,13 +126,12 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (operand, node): (&HirExpr, &CheckedExpr),
-        ty: &Ty,
+        ty: TypeHandle,
         build: impl FnOnce(&mut Context, Value, TypeHandle) -> pliron::result::Result<Ptr<Operation>>,
     ) -> Result<Value, EmitError> {
         let variant = self.value(ctx, operand)?;
         let dest = self.fresh(&node.location(), None);
-        let into = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = build(ctx, variant, into).map_err(|error| self.failed(&error))?;
+        let op = build(ctx, variant, ty).map_err(|error| self.failed(&error))?;
         self.define(ctx, op, &[dest]);
         Ok(op.deref(ctx).get_result(0))
     }
@@ -151,7 +150,7 @@ impl Emitter<'_> {
         let into = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         let index = GepIndex::import(ctx, index).map_err(|error| self.failed(&error))?;
         let payload_ty = index.known().and_then(|at| alternatives.get(at));
-        let moved_by = match payload_ty {
+        let moved_by = match self.imported_option(ctx, payload_ty)? {
             Some(ty) => self.constructor(ctx, ty, UseMode::Move)?,
             None => None,
         };

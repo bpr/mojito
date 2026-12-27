@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter's own rules for a call's defaults, collectors, and loans are asked
+  of the dialects' own type handles (R3551): `call_shape`, `call_defaults`,
+  `collector_rules`, and `origin_loans`, with `variadic_list` of the dialects. The
+  emitter's slots, values, and places hold handles, so it exports no type. A call
+  is shaped by its callee's own signature, as upstream's is. No program's output
+  changes.
+
 - The rules for the parameters a callee reads are asked of the dialects' own type
   handles (R3550): `parameter_rules` and `parameter_reads`. The census
   `remove-unused-params` takes walks an op's attributes and types as the op holds

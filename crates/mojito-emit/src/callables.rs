@@ -32,7 +32,9 @@ use mojito_checked::checked::{
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_contract::bound_callee;
+use mojito_dialect::call_contract::{
+    bound_callee, bound_requirement, callable_binders, callable_contract,
+};
 use mojito_dialect::callable_contract::applied_callable_contract;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -42,20 +44,17 @@ use mojito_dialect::mojito::call::{
     CallIndirectAttr, MethodCallAttr, OptionalBound, OptionalConvention, PayloadParamArg,
     PayloadResultAdapter, import_spread, optional_name,
 };
-use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
+use mojito_dialect::mojito::slot::{self, PayloadUseMode, VarUseAttr};
 use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::types::{PayloadTyArg, import_ty_args, import_type};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_symbol::symbol::callable_requirement_target;
-use mojito_types::types::{ParamDecl, Ty, TyKind, callable_contract_ty, peel_refs};
 
 use crate::call_defaults::{DefaultBindings, value_bindings};
 use crate::call_shape::{CallShape, ShapedCallee};
 use crate::calls::{
     CallSetup, CallTail, CallTarget, child, raise_conversion, unnamed_param_args, written,
 };
-use crate::closure_analysis::generic_callable_param_decls;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
@@ -69,7 +68,7 @@ use crate::origin_loans::anchors_call_arguments;
 struct ValueCallee {
     value: Value,
     place: Option<Place>,
-    ty: Ty,
+    ty: TypeHandle,
 }
 
 /// What a call of a value records beside its callee: the function the
@@ -80,7 +79,7 @@ struct ValueCallee {
 struct ValueCall<'c> {
     resolved: Option<&'c str>,
     returns_reference: bool,
-    decls: Vec<ParamDecl>,
+    decls: Option<TypeHandle>,
     contract: Option<TypeHandle>,
     arguments: Vec<PayloadTyArg>,
     param_args: Vec<PayloadParamArg>,
@@ -105,16 +104,17 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         name: &str,
-        result: Option<Ty>,
+        result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
-        self.refuse_call_shapes(node, result.as_ref())?;
+        self.refuse_call_shapes(node, result)?;
         let location = node.location();
         if !self.names_local(node, name) {
             let Some((constant, ty)) = self.binders.callable(name) else {
                 return self.refuse("callee.name");
             };
             let constant = Const::Param(constant);
-            let value = self.constant_at(ctx, &location, (Some(ty.clone()), None), &constant)?;
+            let ty = self.imported(ctx, &ty)?;
+            let value = self.constant_at(ctx, &location, (Some(ty), None), &constant)?;
             let callee = ValueCallee {
                 value,
                 place: None,
@@ -126,22 +126,19 @@ impl Emitter<'_> {
         if self.aliases.contains_key(&slot) {
             return self.refuse("callee.alias");
         }
-        let Some(ty) = self.slot_tys.get(&slot).cloned() else {
+        let Some(ty) = self.slot_tys.get(&slot).copied() else {
             return self.refuse("callee.untyped");
         };
-        let place = self.typed_root(ctx, slot, &ty)?;
-        let value = if self.is_callable_bound(ctx, &ty)? {
+        let place = Place::root(slot, Some(ty));
+        let value = if Self::is_callable_bound(ctx, ty) {
             self.bound_callee(ctx, &place, (&location, node))?
         } else if self.runtime_aliases.contains(&slot) {
-            let referent = match ty.kind() {
-                TyKind::Ref(reference) => reference.referent.clone(),
-                _ => ty.clone(),
-            };
-            let value = self.referent(ctx, slot, (&ty, &referent), &location)?;
+            let referent = slot::referent(ctx, ty).unwrap_or(ty);
+            let value = self.referent(ctx, slot, (ty, referent), &location)?;
             self.value_tys.insert(value, referent);
             value
         } else {
-            self.borrowed_slot(ctx, slot, &ty, &location)?
+            self.borrowed_slot(ctx, slot, ty, &location)?
         };
         let callee = ValueCallee {
             value,
@@ -163,7 +160,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        result: Option<Ty>,
+        result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let CheckedOp::Invoke {
             callee, param_args, ..
@@ -179,7 +176,7 @@ impl Emitter<'_> {
         {
             return self.initializer_witness_call(ctx, expression, node);
         }
-        self.refuse_call_shapes(node, result.as_ref())?;
+        self.refuse_call_shapes(node, result)?;
         let Some(callee) = child(expression, *callee) else {
             return self.refuse("call.operand");
         };
@@ -203,25 +200,25 @@ impl Emitter<'_> {
             && let Some(object) = core.children.first()
             && self.type_receiver(object).is_none()
         {
-            let Some(ty) = callee_node.ty.clone() else {
+            let Some(ty) = self.imported_option(ctx, callee_node.ty.as_ref())? else {
                 return self.refuse("callee.untyped");
             };
             let mut place = self.place(ctx, object)?;
-            self.project(ctx, &mut place, Proj::Field(field.clone()), &ty)?;
+            place.project(Proj::Field(field.clone()), ty);
             let callee = self.placed_callee(ctx, place, ty, (&location, node))?;
             return self.value_call(ctx, (expression, node), callee, result);
         }
         let value = self.value(ctx, callee)?;
-        let Some(ty) = callee_node
-            .ty
-            .clone()
-            .or_else(|| self.value_tys.get(&value).cloned())
-        else {
+        let ty = match &callee_node.ty {
+            Some(ty) => Some(self.imported(ctx, ty)?),
+            None => self.value_tys.get(&value).copied(),
+        };
+        let Some(ty) = ty else {
             return self.refuse("callee.untyped");
         };
         let callee = if matches!(callee_node.op, CheckedOp::Lambda { .. }) {
-            let slot = self.hold(ctx, value, &ty)?;
-            let place = self.typed_root(ctx, slot, &ty)?;
+            let slot = self.hold(ctx, value, ty)?;
+            let place = Place::root(slot, Some(ty));
             self.placed_callee(ctx, place, ty, (&location, node))?
         } else {
             ValueCallee {
@@ -242,18 +239,17 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
         factory: &HirExpr,
-        payload: &Ty,
+        payload: TypeHandle,
     ) -> Result<Value, EmitError> {
         let core = self.handled(factory);
         let Some(factory_node) = self.tables.expression(core.node) else {
             return self.refuse("expr.unchecked");
         };
-        let Some(ty) = factory_node.ty.clone() else {
+        let Some(ty) = self.imported_option(ctx, factory_node.ty.as_ref())? else {
             return self.refuse("callee.untyped");
         };
         let at = factory_node.location();
-        let bound = self
-            .is_callable_bound(ctx, &ty)?
+        let bound = Self::is_callable_bound(ctx, ty)
             .then(|| self.place(ctx, factory).ok())
             .flatten();
         let callee = match (bound, &factory_node.op) {
@@ -263,20 +259,14 @@ impl Emitter<'_> {
                 if self.runtime_aliases.contains(&slot) || self.aliases.contains_key(&slot) {
                     self.value(ctx, factory)?
                 } else {
-                    self.borrowed_slot(ctx, slot, &ty, &at)?
+                    self.borrowed_slot(ctx, slot, ty, &at)?
                 }
             }
             _ => self.value(ctx, factory)?,
         };
         let dest = self.fresh(&node.location(), None);
-        let target = self.call_target(ctx, &ty, ValueCall::default())?;
-        self.call_op(
-            ctx,
-            target,
-            vec![callee],
-            (dest, payload.clone()),
-            (None, None),
-        )
+        let target = self.call_target(ctx, ty, ValueCall::default())?;
+        self.call_op(ctx, target, vec![callee], (dest, payload), (None, None))
     }
 
     /// The callee of type `ty` at `place`, read for call `node` at
@@ -286,14 +276,14 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         place: Place,
-        ty: Ty,
+        ty: TypeHandle,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<ValueCallee, EmitError> {
-        let value = if self.is_callable_bound(ctx, &ty)? {
+        let value = if Self::is_callable_bound(ctx, ty) {
             self.bound_callee(ctx, &place, (location, node))?
         } else {
-            let value = self.load_place(ctx, &place, &ty, (location, place.root))?;
-            self.value_tys.insert(value, ty.clone());
+            let value = self.load_place(ctx, &place, ty, (location, place.root))?;
+            self.value_tys.insert(value, ty);
             value
         };
         Ok(ValueCallee {
@@ -322,7 +312,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         slot: VarId,
-        ty: &Ty,
+        ty: TypeHandle,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let read = self.fresh(location, Some(slot));
@@ -330,11 +320,10 @@ impl Emitter<'_> {
             mode: PayloadUseMode::import(UseMode::BorrowShared),
             constructor: optional_name(None),
         });
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = RefLoadOp::new(ctx, self.slot(slot)?, Some(access), handle).get_operation();
+        let op = RefLoadOp::new(ctx, self.slot(slot)?, Some(access), ty).get_operation();
         self.define(ctx, op, &[read]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        self.value_tys.insert(value, ty);
         Ok(value)
     }
 
@@ -347,34 +336,42 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
         callee: ValueCallee,
-        result: Option<Ty>,
+        result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let Some((args, keywords)) = node.op.call_arguments() else {
             return self.refuse("expr.Call");
         };
         let written = written(args, keywords);
-        let instantiated = self.call_instantiation(ctx, node.op.callee(), &callee.ty)?;
-        let contract = instantiated.map_or_else(
-            || Ok(peel_refs(&callee.ty).clone()),
-            |(contract, _)| self.exported(ctx, contract),
-        )?;
-        let declared = peel_refs(&callee.ty)
-            .callable()
-            .and_then(|func| func.defaults.as_deref())
+        let instantiated = self.call_instantiation(ctx, node.op.callee(), callee.ty)?;
+        let contract =
+            instantiated.map_or_else(|| slot::peeled(ctx, callee.ty), |(contract, _)| contract);
+        let declared = node
+            .op
+            .callee()
+            .and_then(|callee| callee.callable_defaults.as_deref())
             .and_then(|source| Some((source, self.declarations.function(&source.symbol)?)));
         let shape = match declared {
-            Some((_, declaration)) => Some(CallShape::from(declaration)),
-            None => callable_contract_ty(&contract)
-                .and_then(Ty::callable)
-                .map(CallShape::from),
+            Some((_, declaration)) => Some(self.shape(ctx, ShapedCallee::Declared(declaration))?),
+            None => {
+                callable_contract(ctx, contract).and_then(|func| CallShape::of_value(ctx, &func))
+            }
         };
-        let bindings = DefaultBindings {
-            bound: declared.map_or_default(|(source, declaration)| {
-                value_bindings(source, declaration, self.name, self.declarations)
-            }),
-            self_type: None,
+        let bindings = match (declared, &shape) {
+            (Some((source, declaration)), Some(shape)) => import_ty_args(ctx, &source.arguments)
+                .and_then(|arguments| {
+                    value_bindings(
+                        ctx,
+                        (&source.symbol, &arguments),
+                        (declaration, shape),
+                        self.name,
+                        self.declarations,
+                    )
+                })
+                .map_err(|error| self.failed(&error))?,
+            _ => DefaultBindings::default(),
         };
         let filled = self.place_value_operands(
+            ctx,
             (shape.as_ref(), declared.map(|(_, declaration)| declaration)),
             &bindings,
             (args.len(), keywords),
@@ -396,10 +393,13 @@ impl Emitter<'_> {
         let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(
             ctx,
-            (node.effects.raises.as_ref(), raise_conversion(node)),
+            (
+                self.imported_option(ctx, node.effects.raises.as_ref())?,
+                raise_conversion(node),
+            ),
             &location,
         )?;
-        let Some(ty) = result.or_else(|| node.ty.clone()) else {
+        let Some(ty) = self.or_imported(ctx, result, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let placed: Vec<Option<CheckedNodeId>> = filled.operands(
@@ -410,7 +410,7 @@ impl Emitter<'_> {
         let roots = self.transfer_roots(ctx, expression, node, called_on, &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
-        let target = self.value_target(ctx, node, &callee.ty, filled.collector_position())?;
+        let target = self.value_target(ctx, node, callee.ty, filled.collector_position())?;
         let mut built = self.filled_defaults(ctx, &filled.defaults, &location)?;
         let collector = match shape.as_ref().filter(|_| filled.collects()) {
             Some(shape) => self.written_collectors(
@@ -447,7 +447,8 @@ impl Emitter<'_> {
     /// passed first; else against the type itself, which leaves none out.
     fn place_value_operands(
         &self,
-        (shape, declared): (Option<&CallShape<'_>>, Option<&FunctionDeclaration>),
+        ctx: &Context,
+        (shape, declared): (Option<&CallShape>, Option<&FunctionDeclaration>),
         bindings: &DefaultBindings,
         (positional, keywords): (usize, &[CheckedKwArg]),
     ) -> Result<FilledCall, EmitError> {
@@ -465,8 +466,9 @@ impl Emitter<'_> {
                 return self.refuse("call_value.receiver");
             };
             let filled = self.place_filled_call(
-                ShapedCallee::Declared(declaration),
-                || bindings.clone(),
+                ctx,
+                shape,
+                || Ok(bindings.clone()),
                 (positional, keywords),
             )?;
             return Ok(if declaration.has_receiver {
@@ -501,7 +503,7 @@ impl Emitter<'_> {
         &self,
         ctx: &Context,
         node: &CheckedExpr,
-        callee_ty: &Ty,
+        callee_ty: TypeHandle,
         spread: Option<usize>,
     ) -> Result<CallTarget, EmitError> {
         let (CheckedOp::Call { param_args, .. } | CheckedOp::Invoke { param_args, .. }) = &node.op
@@ -516,7 +518,7 @@ impl Emitter<'_> {
                 .op
                 .selected_call()
                 .is_some_and(|contract| contract.reference_result.is_some()),
-            decls: generic_callable_param_decls(callee_ty),
+            decls: Some(callable_binders(ctx, callee_ty)),
             contract,
             arguments: arguments.unwrap_or_default(),
             param_args: unnamed_param_args(param_args),
@@ -529,12 +531,14 @@ impl Emitter<'_> {
     fn call_target(
         &self,
         ctx: &Context,
-        callee_ty: &Ty,
+        callee_ty: TypeHandle,
         call: ValueCall<'_>,
     ) -> Result<CallTarget, EmitError> {
         let failed = |error| self.failed(&error);
-        let param_decls =
-            import_generator(ctx, &call.decls, NoneType::get(ctx).into()).map_err(failed)?;
+        let param_decls = match call.decls {
+            Some(decls) => decls,
+            None => import_generator(ctx, &[], NoneType::get(ctx).into()).map_err(failed)?,
+        };
         let spread = import_spread(call.spread).map_err(failed)?;
         if let Some(requirement) = self.called_bound_requirement(ctx, callee_ty, call.resolved)? {
             return Ok(CallTarget::Bound(MethodCallAttr {
@@ -577,7 +581,7 @@ impl Emitter<'_> {
         &self,
         ctx: &Context,
         callee: Option<&CheckedCallee>,
-        callable_ty: &Ty,
+        callable_ty: TypeHandle,
     ) -> Result<Option<(TypeHandle, Vec<PayloadTyArg>)>, EmitError> {
         let failed = |error| self.failed(&error);
         let Some(callee) = callee else {
@@ -591,9 +595,8 @@ impl Emitter<'_> {
         let Some(arguments) = &callee.instantiated_args else {
             return Ok(None);
         };
-        let callable = import_type(ctx, callable_ty).map_err(failed)?;
         let arguments = import_ty_args(ctx, arguments).map_err(failed)?;
-        Ok(applied_callable_contract(ctx, callable, &arguments)
+        Ok(applied_callable_contract(ctx, callable_ty, &arguments)
             .map(|contract| (contract, arguments)))
     }
 
@@ -605,20 +608,17 @@ impl Emitter<'_> {
     fn called_bound_requirement(
         &self,
         ctx: &Context,
-        callee: &Ty,
+        callee: TypeHandle,
         resolved: Option<&str>,
     ) -> Result<Option<String>, EmitError> {
-        Ok(self
-            .is_callable_bound(ctx, callee)?
-            .then(|| callable_requirement_target(peel_refs(callee)))
-            .flatten()
+        Ok(bound_requirement(ctx, callee)
+            .map_err(|error| self.failed(&error))?
             .filter(|requirement| resolved.is_none_or(|target| target == requirement)))
     }
 
     /// Whether `ty`, through any references, is a type parameter with a
     /// `def(...)` bound ([`bound_callee`]).
-    fn is_callable_bound(&self, ctx: &Context, ty: &Ty) -> Result<bool, EmitError> {
-        let ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        Ok(bound_callee(ctx, ty).is_some())
+    fn is_callable_bound(ctx: &Context, ty: TypeHandle) -> bool {
+        bound_callee(ctx, ty).is_some()
     }
 }

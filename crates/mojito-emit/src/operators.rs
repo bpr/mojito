@@ -27,6 +27,7 @@ use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
@@ -45,14 +46,16 @@ use mojito_dialect::kgen::constant::import_const;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
+use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::scalar::{NotOp, ScalarTruthOp};
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarStoreAttr, VarUseAttr};
 use mojito_dialect::place::{Place, UseMode};
-use mojito_dialect::types::import_type;
+use mojito_dialect::pop::memory::pointer_struct;
+use mojito_dialect::type_facts::{casts_to_scalar, owns_droppable_storage};
+use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::ct::ScalarConversion;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
@@ -81,7 +84,7 @@ impl<'a> Emitter<'a> {
         }
         if op == PrefixOp::Not && self.truthiness_of(operand).is_some() {
             let truth = self.value(ctx, operand)?;
-            return self.unary(ctx, node, (op, truth), &Ty::bool());
+            return self.unary(ctx, node, (op, truth), self.imported(ctx, &Ty::bool())?);
         }
         let value = self.operator_operand(ctx, operand)?;
         if op == PrefixOp::Pos {
@@ -90,7 +93,7 @@ impl<'a> Emitter<'a> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
-        self.unary(ctx, node, (op, value), &ty)
+        self.unary(ctx, node, (op, value), self.imported(ctx, &ty)?)
     }
 
     /// Infix operator `op`, node `node`, over `(left, right)`, a built-in one:
@@ -120,22 +123,23 @@ impl<'a> Emitter<'a> {
         let lhs = self.setup_operand(ctx, left, &mut setup)?;
         let mut rhs = self.setup_operand(ctx, right, &mut setup)?;
         setup.close(self, ctx);
-        if self.value_tys.get(&lhs).is_some_and(Ty::is_pointer) {
+        if self
+            .value_tys
+            .get(&lhs)
+            .is_some_and(|ty| pointer_struct(ctx, *ty).is_some())
+        {
             let location = self
                 .tables
                 .expression(self.tables.held(right.node))
                 .map_or_else(|| node.location(), CheckedExpr::location);
-            rhs = self.materialize_at(ctx, rhs, &Ty::int(), &location)?;
+            let int = self.imported(ctx, &Ty::int())?;
+            rhs = self.materialize_at(ctx, rhs, int, &location)?;
         }
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let result = self.fresh(&node.location(), None);
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let over_index = self
-            .value_tys
-            .get(&lhs)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Index));
+        let over_index = self.over_index(ctx, lhs);
         let resolved = node
             .op
             .callee()
@@ -145,7 +149,7 @@ impl<'a> Emitter<'a> {
             ctx,
             (op, self.name),
             (lhs, rhs),
-            handle,
+            ty,
             (resolved.as_ref(), None),
             (over_index, None),
         )
@@ -164,10 +168,9 @@ impl<'a> Emitter<'a> {
         let Some(tested) = self.tables.expression(self.tables.held(operand.node)) else {
             return self.refuse("expr.unchecked");
         };
-        if tested
-            .ty
-            .as_ref()
-            .is_some_and(|ty| !ScalarConversion::Bool.casts_from(ty))
+        if self
+            .imported_option(ctx, tested.ty.as_ref())?
+            .is_some_and(|ty| !casts_to_scalar(ctx, ty))
         {
             return self.refuse("truthy.non_scalar");
         }
@@ -189,13 +192,12 @@ impl<'a> Emitter<'a> {
         (cond, comptime): (&HirExpr, Option<&ParamExpr>),
         (then, orelse): (&HirExpr, &HirExpr),
     ) -> Result<Value, EmitError> {
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let test = self.arm_test(ctx, cond, comptime)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         if node.op.result() == Some(ResultConvention::Direct) {
-            let op = test.op(ctx, vec![handle]);
+            let op = test.op(ctx, vec![ty]);
             for (index, arm) in [then, orelse].into_iter().enumerate() {
                 self.in_region(ctx, (op, index), |this, ctx| {
                     let value = this.value(ctx, arm)?;
@@ -210,7 +212,7 @@ impl<'a> Emitter<'a> {
             self.value_tys.insert(value, ty);
             return Ok(value);
         }
-        let slot = self.slot_arms(ctx, (test, &ty), (then, orelse))?;
+        let slot = self.slot_arms(ctx, (test, ty), (then, orelse))?;
         self.forward_slot(ctx, slot, ty, (&node.location(), None))
     }
 
@@ -228,10 +230,9 @@ impl<'a> Emitter<'a> {
         reference: &RefTy,
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let ty = Ty::new(TyKind::Ref(reference.clone()));
+        let ty = self.imported(ctx, &Ty::new(TyKind::Ref(reference.clone())))?;
         let test = self.arm_test(ctx, cond, comptime)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = test.op(ctx, vec![handle]);
+        let op = test.op(ctx, vec![ty]);
         for (index, arm) in arms.into_iter().enumerate() {
             self.in_region(ctx, (op, index), |this, ctx| {
                 let mut place = this.lvalue(ctx, arm)?;
@@ -239,7 +240,7 @@ impl<'a> Emitter<'a> {
                     place.through = place.through.or(Some(place.root));
                 }
                 let origin = place.root;
-                let value = this.place_reference(ctx, &place, &ty, (&location, origin))?;
+                let value = this.place_reference(ctx, &place, ty, (&location, origin))?;
                 this.flush_anchors(ctx)?;
                 test.yield_values(this, ctx, vec![value]);
                 Ok::<_, EmitError>(())
@@ -268,7 +269,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.untyped");
         };
         let test = self.arm_test(ctx, cond, comptime)?;
-        self.slot_arms(ctx, (test, &ty), (then, orelse))
+        self.slot_arms(ctx, (test, self.imported(ctx, &ty)?), (then, orelse))
     }
 
     /// The result slot of `a and b` or `a or b`, node `node`, whose result is
@@ -295,10 +296,10 @@ impl<'a> Emitter<'a> {
             let (value, Some(ty)) = self.tested_value(ctx, &tested)? else {
                 return self.refuse("expr.untyped");
             };
-            (HeldOperand::Slot(self.hold(ctx, value, &ty)?), ty)
+            (HeldOperand::Slot(self.hold(ctx, value, ty)?), ty)
         };
-        let cond = self.test_held_operand(ctx, &tested, (&held, &held_ty), &locations)?;
-        let slot = self.synthetic_slot(ctx, &ty)?;
+        let cond = self.test_held_operand(ctx, &tested, (&held, held_ty), &locations)?;
+        let slot = self.synthetic_slot(ctx, self.imported(ctx, &ty)?)?;
         let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
         self.in_region(ctx, (built, evaluates_right), |this, ctx| {
@@ -309,7 +310,7 @@ impl<'a> Emitter<'a> {
             Ok::<_, EmitError>(())
         })?;
         self.in_region(ctx, (built, yields_left), |this, ctx| {
-            let taken = this.take_held_operand(ctx, &held, &held_ty, &locations.left)?;
+            let taken = this.take_held_operand(ctx, &held, held_ty, &locations.left)?;
             let converted = this.convert_tested(ctx, &tested, taken, &locations.source)?;
             this.store_into_slot(ctx, converted, slot, (tested.operand, &locations.left))?;
             let yielded = new_op::<YieldOp>(ctx, Vec::new(), Vec::new(), 0).get_operation();
@@ -327,23 +328,19 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         node: &CheckedExpr,
         (op, value): (PrefixOp, Value),
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Value, EmitError> {
         let result = self.fresh(&node.location(), None);
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let over_index = self
-            .value_tys
-            .get(&value)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Index));
+        let over_index = self.over_index(ctx, value);
         let built = if op == PrefixOp::Not {
-            NotOp::new(ctx, value, handle).get_operation()
+            NotOp::new(ctx, value, ty).get_operation()
         } else {
-            unary_op(ctx, (op, self.name), value, handle, over_index)
+            unary_op(ctx, (op, self.name), value, ty, over_index)
                 .map_err(|error| self.failed(&error))?
         };
         self.define(ctx, built, &[result]);
         let value = built.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        self.value_tys.insert(value, ty);
         Ok(value)
     }
 
@@ -405,7 +402,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         slot: VarId,
-        ty: Ty,
+        ty: TypeHandle,
         (location, origin): (&SourceSpan, Option<VarId>),
     ) -> Result<Value, EmitError> {
         let result = self.fresh(location, origin);
@@ -413,8 +410,7 @@ impl<'a> Emitter<'a> {
             mode: PayloadUseMode::import(UseMode::Forward),
             constructor: optional_name(None),
         });
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, handle).get_operation();
+        let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, ty).get_operation();
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
@@ -457,20 +453,22 @@ impl<'a> Emitter<'a> {
         op: InfixOp,
         (left, right): (&HirExpr, &HirExpr),
     ) -> Result<Value, EmitError> {
-        let Some(ty) = node.ty.clone() else {
+        let Some(checked_ty) = node.ty.as_ref() else {
             return self.refuse("expr.untyped");
         };
+        let ty = self.imported(ctx, checked_ty)?;
         if node.op.result() != Some(ResultConvention::Direct) {
             let slot = self.short_circuit_into_slot(ctx, node, op, (left, right))?;
             return self.forward_slot(ctx, slot, ty, (&node.location(), None));
         }
         let tested = self.tested_operand(left);
-        if (tested.truthiness.is_some() || tested.conversion.is_some()) && !ty.kind().is_bool() {
+        if (tested.truthiness.is_some() || tested.conversion.is_some())
+            && !checked_ty.kind().is_bool()
+        {
             return self.value_short_circuit(ctx, (node, ty), op, (left, &tested), right);
         }
         let cond = self.value(ctx, left)?;
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let built = IfOp::new(ctx, cond, vec![handle], 0).get_operation();
+        let built = IfOp::new(ctx, cond, vec![ty], 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
         self.in_region(ctx, (built, yields_left), |this, ctx| {
             let yielded = new_op::<YieldOp>(ctx, Vec::new(), vec![cond], 0).get_operation();
@@ -494,43 +492,42 @@ impl<'a> Emitter<'a> {
     fn value_short_circuit(
         &mut self,
         ctx: &mut Context,
-        (node, ty): (&CheckedExpr, Ty),
+        (node, ty): (&CheckedExpr, TypeHandle),
         op: InfixOp,
         (left, tested): (&HirExpr, &TestedOperand<'_>),
         right: &HirExpr,
     ) -> Result<Value, EmitError> {
         let locations = self.test_locations(node, left, tested);
         let left_operand = match self.copied_place(ctx, tested.source)? {
-            Some((place, ty)) if !ScalarConversion::Bool.casts_from(&ty) => {
+            Some((place, ty)) if !casts_to_scalar(ctx, ty) => {
                 LeftOperand::Held(HeldOperand::Lent(place), ty)
             }
             _ => match self.tested_value(ctx, tested)? {
-                (value, Some(ty)) if !ScalarConversion::Bool.casts_from(&ty) => {
-                    LeftOperand::Held(HeldOperand::Slot(self.hold(ctx, value, &ty)?), ty)
+                (value, Some(ty)) if !casts_to_scalar(ctx, ty) => {
+                    LeftOperand::Held(HeldOperand::Slot(self.hold(ctx, value, ty)?), ty)
                 }
                 (value, _) => LeftOperand::Scalar(value),
             },
         };
         let cond = match &left_operand {
             LeftOperand::Held(held, ty) => {
-                self.test_held_operand(ctx, tested, (held, ty), &locations)?
+                self.test_held_operand(ctx, tested, (held, *ty), &locations)?
             }
             LeftOperand::Scalar(value) => match self.constant_truth(tested.source) {
                 Some(truth) => {
-                    let bool_ty = Some(Ty::bool());
+                    let bool_ty = self.imported(ctx, &Ty::bool())?;
                     let constant = Const::Bool(truth);
-                    self.constant_at(ctx, &locations.left, (bool_ty, None), &constant)?
+                    self.constant_at(ctx, &locations.left, (Some(bool_ty), None), &constant)?
                 }
                 None => self.scalar_truth(ctx, *value, &locations.left)?,
             },
         };
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let built = IfOp::new(ctx, cond, vec![handle], 0).get_operation();
+        let built = IfOp::new(ctx, cond, vec![ty], 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
         self.in_region(ctx, (built, yields_left), |this, ctx| {
             let taken = match &left_operand {
                 LeftOperand::Held(held, held_ty) => {
-                    this.take_held_operand(ctx, held, held_ty, &locations.left)?
+                    this.take_held_operand(ctx, held, *held_ty, &locations.left)?
                 }
                 LeftOperand::Scalar(value) => *value,
             };
@@ -568,7 +565,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         source: &HirExpr,
-    ) -> Result<Option<(Place, Ty)>, EmitError> {
+    ) -> Result<Option<(Place, TypeHandle)>, EmitError> {
         let source = self.unread(source);
         let Some(node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
@@ -590,7 +587,7 @@ impl<'a> Emitter<'a> {
         if self.place(ctx, copied).is_err() && self.read_reference(copied).is_none() {
             return Ok(None);
         }
-        Ok(Some((self.lvalue(ctx, copied)?, ty)))
+        Ok(Some((self.lvalue(ctx, copied)?, self.imported(ctx, &ty)?)))
     }
 
     /// The truth of `source` when it is a numeric constant.
@@ -614,7 +611,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         tested: &TestedOperand<'_>,
-    ) -> Result<(Value, Option<Ty>), EmitError> {
+    ) -> Result<(Value, Option<TypeHandle>), EmitError> {
         let source = self.unread(tested.source);
         let transfers = self
             .tables
@@ -629,11 +626,7 @@ impl<'a> Emitter<'a> {
         } else {
             self.value(ctx, source)?
         };
-        let ty = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(tested.source.node)
-                .and_then(|source| source.ty.clone())
-        });
+        let ty = self.value_or_node_ty(ctx, value, tested.source.node)?;
         Ok((value, ty))
     }
 
@@ -646,11 +639,11 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         tested: &TestedOperand<'_>,
-        (held, ty): (&HeldOperand, &Ty),
+        (held, ty): (&HeldOperand, TypeHandle),
         locations: &TestLocations,
     ) -> Result<Value, EmitError> {
         let place = match held {
-            HeldOperand::Slot(slot) => self.typed_root(ctx, *slot, ty)?,
+            HeldOperand::Slot(slot) => Place::root(*slot, Some(ty)),
             HeldOperand::Lent(place) => place.clone(),
         };
         let at = (&locations.left, place.root);
@@ -658,14 +651,14 @@ impl<'a> Emitter<'a> {
             self.load_place(ctx, &place, ty, at)?
         } else {
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, at)?
+            self.place_reference(ctx, &place, handle_ty, at)?
         };
         match tested.truthiness {
             Some(TruthTest::BoolCall(truthiness)) => {
                 let callee = self.method_callee(&truthiness.call.target)?;
                 self.bool_call_on(ctx, truthiness, (callee, read), &locations.source)
             }
-            _ if !ScalarConversion::Bool.casts_from(ty) => self.refuse("truthy.non_scalar"),
+            _ if !casts_to_scalar(ctx, ty) => self.refuse("truthy.non_scalar"),
             _ => self.scalar_truth(ctx, read, &locations.source),
         }
     }
@@ -676,14 +669,14 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         held: &HeldOperand,
-        ty: &Ty,
+        ty: TypeHandle,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         match held {
             HeldOperand::Slot(slot) => self.move_out_held(ctx, *slot, ty, location),
             HeldOperand::Lent(place) => {
                 let read = self.load_place(ctx, place, ty, (location, place.root))?;
-                self.value_tys.insert(read, ty.clone());
+                self.value_tys.insert(read, ty);
                 self.copy_read(ctx, read, ty, (location, None))
             }
         }
@@ -701,7 +694,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         match tested.conversion {
             Some(TestedConversion::Literal(target)) => {
-                self.materialize(ctx, value, target, location)
+                self.materialize(ctx, value, self.imported(ctx, target)?, location)
             }
             Some(TestedConversion::Construct(conversion)) => {
                 self.convert_value(ctx, conversion, value, location)
@@ -753,7 +746,7 @@ impl<'a> Emitter<'a> {
     fn slot_arms(
         &mut self,
         ctx: &mut Context,
-        (test, ty): (ArmTest, &Ty),
+        (test, ty): (ArmTest, TypeHandle),
         (then, orelse): (&HirExpr, &HirExpr),
     ) -> Result<VarId, EmitError> {
         let slot = self.synthetic_slot(ctx, ty)?;
@@ -789,7 +782,11 @@ impl<'a> Emitter<'a> {
         let value = if transfers {
             value
         } else {
-            self.move_out_of_temporary(ctx, (value, node.ty.as_ref()), &location)?
+            self.move_out_of_temporary(
+                ctx,
+                (value, self.imported_option(ctx, node.ty.as_ref())?),
+                &location,
+            )?
         };
         self.store_into_slot(ctx, value, slot, (arm, &location))
     }
@@ -799,14 +796,14 @@ impl<'a> Emitter<'a> {
     fn move_out_of_temporary(
         &mut self,
         ctx: &mut Context,
-        (value, ty): (Value, Option<&Ty>),
+        (value, ty): (Value, Option<TypeHandle>),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let Some(ty) = self.value_tys.get(&value).or(ty).cloned() else {
+        let Some(ty) = self.value_tys.get(&value).copied().or(ty) else {
             return self.refuse("expr.untyped");
         };
-        let slot = self.hold(ctx, value, &ty)?;
-        self.move_out_held(ctx, slot, &ty, location)
+        let slot = self.hold(ctx, value, ty)?;
+        self.move_out_held(ctx, slot, ty, location)
     }
 
     /// The value of operator operand `operand`, read by value and taken
@@ -927,6 +924,13 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Whether `value` is an `index`, which `index` ops compute over.
+    fn over_index(&self, ctx: &Context, value: Value) -> bool {
+        self.value_tys
+            .get(&value)
+            .is_some_and(|ty| isa::<IndexType>(ctx, *ty))
+    }
+
     /// The location of node `id`, else of `node`.
     fn location_at(&self, id: CheckedNodeId, node: &CheckedExpr) -> SourceSpan {
         self.tables
@@ -936,11 +940,15 @@ impl<'a> Emitter<'a> {
 
     /// `value`, an owned value of type `ty`, stored into a slot of its own,
     /// typed at its binding. Returns the slot.
-    pub fn hold(&mut self, ctx: &mut Context, value: Value, ty: &Ty) -> Result<VarId, EmitError> {
+    pub fn hold(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        ty: TypeHandle,
+    ) -> Result<VarId, EmitError> {
         let slot = self.synthetic_slot(ctx, ty)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(handle),
+            binding_ty: OptionalType::Some(ty),
             in_place: false,
         });
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
@@ -954,21 +962,20 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         held: VarId,
-        ty: &Ty,
+        ty: TypeHandle,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let moved = self.fresh(location, Some(held));
         let constructor = use_constructor_member(UseMode::Move)
-            .and_then(|member| self.declarations.struct_member(ty, member));
+            .and_then(|member| self.struct_member(ctx, ty, member));
         let access = Access::Use(VarUseAttr {
             mode: PayloadUseMode::import(UseMode::Move),
             constructor: optional_name(constructor),
         });
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
-        let op = LoadConsumeOp::new(ctx, self.slot(held)?, access, handle).get_operation();
+        let op = LoadConsumeOp::new(ctx, self.slot(held)?, access, ty).get_operation();
         self.define(ctx, op, &[moved]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.clone());
+        self.value_tys.insert(value, ty);
         Ok(value)
     }
 
@@ -1003,11 +1010,11 @@ impl<'a> Emitter<'a> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let result = self.fresh(location, None);
-        let handle = import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?;
-        let op = ScalarTruthOp::new(ctx, value, handle).get_operation();
+        let bool_ty = self.imported(ctx, &Ty::bool())?;
+        let op = ScalarTruthOp::new(ctx, value, bool_ty).get_operation();
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, Ty::bool());
+        self.value_tys.insert(value, bool_ty);
         Ok(value)
     }
 
@@ -1166,7 +1173,7 @@ impl<'a> Emitter<'a> {
             Some(ChainMiddle::Read(value, _)) => value,
             Some(ChainMiddle::Slot(slot, ty)) => {
                 let address = left_address.map(|wanted| (wanted.clone(), role(true)));
-                self.chain_place(ctx, &self.typed_root(ctx, slot, &ty)?, address, &location)?
+                self.chain_place(ctx, &Place::root(slot, Some(ty)), address, &location)?
             }
             Some(ChainMiddle::Lent(place)) => {
                 let address = left_address.map(|wanted| (wanted.clone(), role(true)));
@@ -1185,7 +1192,7 @@ impl<'a> Emitter<'a> {
         let left = self.value_adjustments(
             ctx,
             &link.left_adjustments,
-            left_parameter_ty.as_ref(),
+            self.imported_option(ctx, left_parameter_ty.as_ref())?,
             (left, &location),
         )?;
         let left = match sides.left_by_address.as_ref().filter(|_| !left_lent) {
@@ -1198,7 +1205,7 @@ impl<'a> Emitter<'a> {
             self.value_adjustments(
                 ctx,
                 &link.right_adjustments,
-                right_parameter_ty.as_ref(),
+                self.imported_option(ctx, right_parameter_ty.as_ref())?,
                 (right, &location),
             )?
         };
@@ -1243,20 +1250,20 @@ impl<'a> Emitter<'a> {
         } else {
             (left, right_value)
         };
-        let result_ty = contract.result_ty.clone();
+        let result_ty = self.imported(ctx, &contract.result_ty)?;
         let target = self.method_call_target(
             ctx,
             (contract, &link.instantiated_args),
             callee,
             (receiver_value, 1, None),
-            &result_ty,
+            result_ty,
         )?;
         let dest = self.fresh(&location, None);
         let compared = self.call_op(
             ctx,
             target,
             vec![receiver_value, argument_value],
-            (dest, result_ty.clone()),
+            (dest, result_ty),
             CallTail {
                 invalidations,
                 ..CallTail::default()
@@ -1269,8 +1276,7 @@ impl<'a> Emitter<'a> {
             Some((slot, ty)) => ChainMiddle::Slot(slot, ty),
             None => self.chain_middle(ctx, operand, right, (index == 0, lent))?,
         };
-        let handle = import_type(ctx, &result_ty).map_err(|error| self.failed(&error))?;
-        let built = IfOp::new(ctx, compared, vec![handle], 0).get_operation();
+        let built = IfOp::new(ctx, compared, vec![result_ty], 0).get_operation();
         self.in_region(ctx, (built, 0), |this, ctx| {
             let value = this.chain_link(ctx, chain, index + 1, Some(middle))?;
             this.flush_anchors(ctx)?;
@@ -1380,7 +1386,7 @@ impl<'a> Emitter<'a> {
         operand: &HirExpr,
         value: Value,
         mutability: &Mutability,
-    ) -> Result<(Value, Option<(VarId, Ty)>), EmitError> {
+    ) -> Result<(Value, Option<(VarId, TypeHandle)>), EmitError> {
         // A value defined outside the block being built is owned only as the
         // operand's node is.
         let local = matches!(
@@ -1394,23 +1400,14 @@ impl<'a> Emitter<'a> {
                 fresh_operand(node) || matches!(node.op, CheckedOp::Transfer { .. })
             });
         let materializable = fresh || (local && self.materializable(ctx, operand, value));
-        if *mutability == Mutability::Mutable
-            || self
-                .value_tys
-                .get(&value)
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-            || !materializable
-        {
+        if *mutability == Mutability::Mutable || self.is_reference(ctx, value) || !materializable {
             return Ok((value, None));
         }
-        let Some(ty) = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(self.tables.held(operand.node))
-                .and_then(|node| node.ty.clone())
-        }) else {
+        let held = self.tables.held(operand.node);
+        let Some(ty) = self.value_or_node_ty(ctx, value, held)? else {
             return self.refuse("expr.untyped");
         };
-        let reference = self.materialize_in_slot(ctx, operand, value, &ty)?;
+        let reference = self.materialize_in_slot(ctx, operand, value, ty)?;
         let slot = self.value_places.get(&reference).map(|place| place.root);
         Ok((reference, slot.map(|slot| (slot, ty))))
     }
@@ -1425,7 +1422,7 @@ impl<'a> Emitter<'a> {
         address: Option<(Mutability, ChainRole<'_>)>,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let Some(ty) = self.place_ty(ctx, place)? else {
+        let Some(ty) = place.ty else {
             return self.refuse("expr.untyped");
         };
         if let Some((mutability, role)) = address {
@@ -1433,12 +1430,13 @@ impl<'a> Emitter<'a> {
                 return self.refuse("operator.compare_chain_reference");
             }
             let handle_ty = lent(
+                ctx,
                 self.place_handle_ty(ctx, place, mutability)?,
                 role.receiver && role.lends_immutably,
             );
-            return self.place_reference(ctx, place, &handle_ty, (location, place.root));
+            return self.place_reference(ctx, place, handle_ty, (location, place.root));
         }
-        let value = self.load_place(ctx, place, &ty, (location, place.root))?;
+        let value = self.load_place(ctx, place, ty, (location, place.root))?;
         self.value_tys.insert(value, ty);
         Ok(value)
     }
@@ -1481,30 +1479,26 @@ impl<'a> Emitter<'a> {
                 ChainMiddle::Read(value, read_place)
             });
         }
-        let ty = self
-            .value_tys
-            .get(&value)
-            .cloned()
-            .or_else(|| node.ty.clone());
-        let Some(ty) = ty.filter(mojito_dialect::move_lattice::owns_droppable_storage) else {
+        let ty = self.value_or_node_ty(ctx, value, node.id)?;
+        let Some(ty) = ty.filter(|ty| owns_droppable_storage(ctx, *ty)) else {
             return Ok(ChainMiddle::Read(value, read_place));
         };
         let location = node.location();
         let owned = if place {
             let copied_from = match &read_place {
                 Some(source) => {
-                    let reread = self.load_place(ctx, source, &ty, (&location, source.root))?;
-                    self.value_tys.insert(reread, ty.clone());
+                    let reread = self.load_place(ctx, source, ty, (&location, source.root))?;
+                    self.value_tys.insert(reread, ty);
                     reread
                 }
                 None => value,
             };
-            self.copy_read(ctx, copied_from, &ty, (&location, None))?
+            self.copy_read(ctx, copied_from, ty, (&location, None))?
         } else {
             value
         };
         Ok(ChainMiddle::Slot(
-            self.chain_middle_slot(ctx, owned, &ty)?,
+            self.chain_middle_slot(ctx, owned, ty)?,
             ty,
         ))
     }
@@ -1528,7 +1522,7 @@ impl<'a> Emitter<'a> {
                 ChainMiddle::Lent(place)
             });
         }
-        let Some(ty) = self.place_ty(ctx, &place)? else {
+        let Some(ty) = place.ty else {
             return Ok(ChainMiddle::Lent(place));
         };
         let Some(location) = self
@@ -1538,14 +1532,14 @@ impl<'a> Emitter<'a> {
         else {
             return self.refuse("expr.unchecked");
         };
-        let reread = self.load_place(ctx, &place, &ty, (&location, place.root))?;
-        self.value_tys.insert(reread, ty.clone());
-        if !mojito_dialect::move_lattice::owns_droppable_storage(&ty) {
+        let reread = self.load_place(ctx, &place, ty, (&location, place.root))?;
+        self.value_tys.insert(reread, ty);
+        if !owns_droppable_storage(ctx, ty) {
             return Ok(ChainMiddle::Read(reread, Some(place)));
         }
-        let copied = self.copy_read(ctx, reread, &ty, (&location, None))?;
+        let copied = self.copy_read(ctx, reread, ty, (&location, None))?;
         Ok(ChainMiddle::Slot(
-            self.chain_middle_slot(ctx, copied, &ty)?,
+            self.chain_middle_slot(ctx, copied, ty)?,
             ty,
         ))
     }
@@ -1556,7 +1550,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         owned: Value,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<VarId, EmitError> {
         let Some(reg) = self.value_regs.get(&owned).copied() else {
             return self.refuse("expr.unnumbered");
@@ -1643,7 +1637,7 @@ enum HeldOperand {
 enum LeftOperand {
     Scalar(Value),
     /// A value of the type beside it, tested in memory.
-    Held(HeldOperand, Ty),
+    Held(HeldOperand, TypeHandle),
 }
 
 /// How a truthiness test decides its operand's truth.
@@ -1689,7 +1683,7 @@ enum ChainMiddle<'e> {
     Place(&'e HirExpr),
     /// The hidden slot holding the first middle's owned temporary, of its
     /// type.
-    Slot(VarId, Ty),
+    Slot(VarId, TypeHandle),
     /// The place a later middle lies at, which its link lent or addressed.
     Lent(Place),
 }

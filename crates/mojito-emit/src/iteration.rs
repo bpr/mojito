@@ -13,6 +13,8 @@
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
@@ -26,15 +28,18 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ops::{
     ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
 };
-use mojito_dialect::lit::origin::PayloadSeg;
+use mojito_dialect::lit::origin::{
+    OriginKey, OriginPayload, PayloadSeg, TypedOrigin, place_owner, place_parts, places, step,
+    union,
+};
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
-use mojito_dialect::place::{LoopLabel, PlaceLoan, TryLabel};
-use mojito_dialect::types::import_type;
+use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel};
+use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, Origin, OriginSeg, OwnerId, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
+use mojito_types::origin::{Mutability, OwnerId};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;
@@ -60,17 +65,20 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (dest, expression): (VarId, &HirExpr),
-        origin: &Origin,
+        origin: OriginKey,
         mutable: bool,
     ) -> Result<(), EmitError> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
             self.stored_temporary(ctx, expression, temporary)?;
         }
+        // A single place is the one lowered here; each of a union's is its
+        // owner's slot.
+        let whole = place_owner(ctx, origin).is_some();
         let returned = self
             .read_reference(expression)
             .and_then(|(_, call)| self.tables.expression(call.node))
             .filter(|node| {
-                !matches!(origin, Origin::Place(_))
+                !whole
                     || !matches!(
                         node.op,
                         CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
@@ -79,7 +87,7 @@ impl Emitter<'_> {
         if let Some(node) = returned {
             let binding = (expression, dest);
             self.reference_binding(ctx, binding, (mutable, Some(origin)), &node.location())?;
-            let place = self.slot_root(ctx, dest)?;
+            let place = self.slot_root(dest);
             self.iteration_sources.insert(dest, place);
             return Ok(());
         }
@@ -88,24 +96,21 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let span = node.location();
-        let place_ty = self.place_ty(ctx, &place)?;
-        let Some(value_ty) = node.ty.clone().or(place_ty) else {
+        let place_ty = place.ty;
+        let Some(value_ty) = self.node_ty(ctx, node.id)?.or(place_ty) else {
             return self.refuse("expr.untyped");
         };
-        // A single place is the one lowered here; each of a union's is its
-        // owner's slot.
-        let whole = matches!(origin, Origin::Place(_));
         let mut loans = Vec::new();
-        for named in origin.places() {
+        for named in places(ctx, origin) {
             let fallback = whole.then_some(place.root);
-            let canonical = self.loaned(ctx, |slots| slots.interior_origin(named, fallback))?;
+            let canonical = self.loaned(ctx, |slots| slots.interior_origin(named, fallback));
             let Some(canonical) = canonical else {
                 continue;
             };
             let mut loan_place = if whole || canonical.root == place.root {
                 place.clone()
             } else {
-                self.slot_root(ctx, canonical.root)?
+                self.slot_root(canonical.root)
             };
             if canonical.root != loan_place.root && loan_place.through.is_none() {
                 loan_place.through = Some(loan_place.root);
@@ -123,17 +128,16 @@ impl Emitter<'_> {
                 setup: false,
             });
         }
-        let ref_ty = Ty::new(TyKind::Ref(RefTy {
-            referent: value_ty,
-            origin: outside_interiors(origin),
-            mutability: Mutability::Immutable,
-            address_space: AddressSpaceSlot::GENERIC,
-        }));
-        self.slot_tys.insert(dest, ref_ty.clone());
+        let origin = TypedOrigin {
+            origin: outside_interiors(ctx, origin),
+            ty: OriginType::get(ctx, OriginMutSlot::Known(false)).into(),
+        };
+        let ref_ty = RefType::get(ctx, value_ty, origin, PayloadAddressSpace::Known(0)).into();
+        self.slot_tys.insert(dest, ref_ty);
         self.mark_ref_binding(ctx, dest)?;
         self.iteration_sources.insert(dest, place.clone());
-        let handle = self.place_reference(ctx, &place, &ref_ty, (&span, place.root))?;
-        self.store_binding(ctx, dest, handle, &ref_ty)?;
+        let handle = self.place_reference(ctx, &place, ref_ty, (&span, place.root))?;
+        self.store_binding(ctx, dest, handle, ref_ty)?;
         self.establish_loans(ctx, dest, &loans, &span)?;
         self.aggregate_loans.insert(dest, loans);
         Ok(())
@@ -154,7 +158,8 @@ impl Emitter<'_> {
         (source, dest): (VarId, VarId),
         protocol: &IterationProtocol,
     ) -> Result<(), EmitError> {
-        self.slot_tys.insert(dest, protocol.iterator_ty.clone());
+        self.slot_tys
+            .insert(dest, self.imported(ctx, &protocol.iterator_ty)?);
         let borrowed_place = self.iteration_sources.remove(&source);
         let span = SourceSpan::new(None, DUMMY_SPAN);
         let contract = protocol.prepare_contract();
@@ -166,26 +171,26 @@ impl Emitter<'_> {
                 place.through = Some(source);
                 Some(place)
             }
-            (_, None) => Some(self.slot_root(ctx, source)?),
+            (_, None) => Some(self.slot_root(source)),
         };
         let receiver = match (&receiver_place, protocol.prepare_receiver.clone()) {
             (Some(place), Some(wanted)) => {
-                let handle = lent(self.place_handle_ty(ctx, place, wanted)?, lends);
-                self.place_reference(ctx, place, &handle, (&span, place.root))?
+                let handle = lent(ctx, self.place_handle_ty(ctx, place, wanted)?, lends);
+                self.place_reference(ctx, place, handle, (&span, place.root))?
             }
             (Some(place), None) => {
-                let Some(ty) = self.place_value_ty(ctx, place)? else {
+                let Some(ty) = self.place_value_ty(ctx, place) else {
                     return self.refuse("iter.untyped");
                 };
-                let value = self.load_place(ctx, place, &ty, (&span, source))?;
+                let value = self.load_place(ctx, place, ty, (&span, source))?;
                 self.value_tys.insert(value, ty);
                 value
             }
             (None, _) => {
-                let Some(ty) = self.slot_tys.get(&source).cloned() else {
+                let Some(ty) = self.slot_tys.get(&source).copied() else {
                     return self.refuse("iter.untyped");
                 };
-                self.move_out_of(ctx, (source, &ty), Some((&span, Some(source))))?
+                self.move_out_of(ctx, (source, ty), Some((&span, Some(source))))?
             }
         };
         let target = self.method_call_target(
@@ -193,18 +198,25 @@ impl Emitter<'_> {
             (&contract, &protocol.prepare_instantiated_args),
             callee,
             (receiver, 0, None),
-            &protocol.iterator_ty,
+            self.imported(ctx, &protocol.iterator_ty)?,
         )?;
         let iterator = self.fresh(&span, Some(dest));
-        let edge = self.raise_edge(ctx, (protocol.prepare_raises.as_ref(), None), &span)?;
+        let edge = self.raise_edge(
+            ctx,
+            (
+                self.imported_option(ctx, protocol.prepare_raises.as_ref())?,
+                None,
+            ),
+            &span,
+        )?;
         let value = self.call_op(
             ctx,
             target,
             vec![receiver],
-            (iterator, protocol.iterator_ty.clone()),
+            (iterator, self.imported(ctx, &protocol.iterator_ty)?),
             (edge.as_ref(), None),
         )?;
-        self.store_binding(ctx, dest, value, &protocol.iterator_ty)?;
+        self.store_binding(ctx, dest, value, self.imported(ctx, &protocol.iterator_ty)?)?;
         if protocol.borrowed_origin.is_some() && protocol.source_retained {
             let loans = self
                 .aggregate_loans
@@ -223,26 +235,27 @@ impl Emitter<'_> {
     pub fn call_next(
         &mut self,
         ctx: &mut Context,
-        (iter, raw, raw_ty): (VarId, VarId, &Ty),
+        (iter, raw, raw_ty): (VarId, VarId, TypeHandle),
         call: &CheckedIteratorCall,
-        error: &Ty,
+        error: TypeHandle,
     ) -> Result<(), EmitError> {
         let span = SourceSpan::new(None, DUMMY_SPAN);
         let contract = call.contract();
         let callee = self.method_callee(call.target.as_str())?;
         let lends = self.method_lends(&callee, &contract, (0, false))?;
-        let place = self.slot_root(ctx, iter)?;
+        let place = self.slot_root(iter);
         let handle = lent(
+            ctx,
             self.place_handle_ty(ctx, &place, Mutability::Mutable)?,
             lends,
         );
-        let receiver = self.place_reference(ctx, &place, &handle, (&span, iter))?;
+        let receiver = self.place_reference(ctx, &place, handle, (&span, iter))?;
         let target = self.method_call_target(
             ctx,
             (&contract, &call.instantiated_args),
             callee,
             (receiver, 0, None),
-            &call.result_ty,
+            self.imported(ctx, &call.result_ty)?,
         )?;
         let element = self.fresh(&span, Some(iter));
         let edge = self.raise_edge(ctx, (Some(error), None), &span)?;
@@ -250,10 +263,10 @@ impl Emitter<'_> {
             ctx,
             target,
             vec![receiver],
-            (element, call.result_ty.clone()),
+            (element, self.imported(ctx, &call.result_ty)?),
             (edge.as_ref(), None),
         )?;
-        self.slot_tys.insert(raw, raw_ty.clone());
+        self.slot_tys.insert(raw, raw_ty);
         self.store_binding(ctx, raw, value, raw_ty)
     }
 
@@ -264,8 +277,8 @@ impl Emitter<'_> {
     pub fn next_or_break(
         &mut self,
         ctx: &mut Context,
-        next: (VarId, VarId, &Ty),
-        (call, error): (&CheckedIteratorCall, &Ty),
+        next: (VarId, VarId, TypeHandle),
+        (call, error): (&CheckedIteratorCall, TypeHandle),
         label: LoopLabel,
     ) -> Result<(), EmitError> {
         let try_label = TryLabel(self.next_try);
@@ -286,7 +299,7 @@ impl Emitter<'_> {
         });
         self.raise_target = enclosing;
         called?;
-        self.slot_tys.entry(slot).or_insert_with(|| error.clone());
+        self.slot_tys.entry(slot).or_insert_with(|| error);
         self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
             let leave = terminator_op::<BreakOp>(ctx);
             set_label(ctx, leave, Some(loop_label_name(label)));
@@ -318,36 +331,34 @@ impl Emitter<'_> {
         if plan.yields_reference() {
             self.mark_ref_binding(ctx, raw)?;
         }
+        let yielded = self.imported(ctx, &plan.yielded_ty)?;
+        let bound = self.imported(ctx, &plan.binding_ty)?;
         match plan.action {
             IterationBindingAction::MoveValue | IterationBindingAction::BorrowValue => {
-                let value =
-                    self.move_out_of(ctx, (raw, &plan.binding_ty), Some((&span, Some(raw))))?;
-                self.slot_tys.insert(dest, plan.binding_ty.clone());
-                self.store_binding(ctx, dest, value, &plan.binding_ty)?;
-                let loans = self.loaned(ctx, |slots| {
-                    view_type_interior_loans(slots, &plan.binding_ty, None)
-                })?;
+                let value = self.move_out_of(ctx, (raw, bound), Some((&span, Some(raw))))?;
+                self.slot_tys.insert(dest, bound);
+                self.store_binding(ctx, dest, value, bound)?;
+                let loans = self.loaned(ctx, |slots| view_type_interior_loans(slots, bound, None));
                 self.establish_copied_loans(ctx, dest, loans)
             }
             IterationBindingAction::CopyReference => {
-                let place = self.typed_root(ctx, raw, &plan.yielded_ty)?;
-                let handle = self.place_reference(ctx, &place, &plan.yielded_ty, (&span, raw))?;
+                let place = Place::root(raw, Some(yielded));
+                let handle = self.place_reference(ctx, &place, yielded, (&span, raw))?;
                 let read = self.fresh(&span, None);
-                let ty = import_type(ctx, &plan.binding_ty).map_err(|error| self.failed(&error))?;
-                let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
+                let op = RefLoadOp::new(ctx, handle, None, bound).get_operation();
                 self.define(ctx, op, &[read]);
                 let value = op.deref(ctx).get_result(0);
-                self.value_tys.insert(value, plan.binding_ty.clone());
-                let owned = self.copy_read(ctx, value, &plan.binding_ty, (&span, None))?;
-                self.slot_tys.insert(dest, plan.binding_ty.clone());
-                self.store_binding(ctx, dest, owned, &plan.binding_ty)
+                self.value_tys.insert(value, bound);
+                let owned = self.copy_read(ctx, value, bound, (&span, None))?;
+                self.slot_tys.insert(dest, bound);
+                self.store_binding(ctx, dest, owned, bound)
             }
             IterationBindingAction::BorrowReference => {
-                let place = self.typed_root(ctx, raw, &plan.yielded_ty)?;
-                let handle = self.place_reference(ctx, &place, &plan.binding_ty, (&span, raw))?;
+                let place = Place::root(raw, Some(yielded));
+                let handle = self.place_reference(ctx, &place, bound, (&span, raw))?;
                 self.bind_reference(ctx, dest)?;
-                self.slot_tys.insert(dest, plan.binding_ty.clone());
-                self.store_binding(ctx, dest, handle, &plan.binding_ty)?;
+                self.slot_tys.insert(dest, bound);
+                self.store_binding(ctx, dest, handle, bound)?;
                 let loans = self
                     .aggregate_loans
                     .get(&iter)
@@ -368,11 +379,10 @@ impl Emitter<'_> {
         ctx: &mut Context,
         dest: VarId,
         value: Value,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<(), EmitError> {
-        let binding_ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(binding_ty),
+            binding_ty: OptionalType::Some(ty),
             in_place: false,
         });
         let slot = self.slot(dest)?;
@@ -382,21 +392,21 @@ impl Emitter<'_> {
     }
 }
 
-/// `origin` with each place it names cut before its first `Interior`
-/// segment.
-fn outside_interiors(origin: &Origin) -> Origin {
-    match origin {
-        Origin::Place(place) => {
-            let mut place = place.clone();
-            let outside = place
-                .path
-                .iter()
-                .position(|segment| matches!(segment, OriginSeg::Interior(_)))
-                .unwrap_or(place.path.len());
-            place.path.truncate(outside);
-            Origin::Place(place)
-        }
-        Origin::Union(members) => Origin::union(members.iter().map(outside_interiors)),
-        other => other.clone(),
+/// `origin` with each place it names cut before its first interior step.
+fn outside_interiors(ctx: &Context, origin: OriginKey) -> OriginKey {
+    if let OriginPayload::Union(members) = origin.get(ctx) {
+        return union(
+            ctx,
+            members.iter().map(|member| outside_interiors(ctx, *member)),
+        );
     }
+    let Some((owner, path)) = place_parts(ctx, origin) else {
+        return origin;
+    };
+    path.into_iter()
+        .take_while(|segment| !matches!(segment, PayloadSeg::Interior(_)))
+        .fold(
+            Uniqued::new(ctx, OriginPayload::Local(owner.0)),
+            |place, segment| step(ctx, place, segment),
+        )
 }

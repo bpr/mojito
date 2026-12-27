@@ -11,7 +11,7 @@
 //!
 //! The dialects' `lit::type_decl_info::TypeDeclInfo` has the copies of the
 //! rules over a struct type that the passes ask of a type handle, and a change
-//! to one goes in both. R3551 to R3554 move what still asks the ones here.
+//! to one goes in both. R3552 to R3554 move what still asks the ones here.
 //!
 //! An importer lowers only its own declarations; the declarations a package
 //! compiled come from the package, so a call into it, a type it declares,
@@ -820,31 +820,6 @@ impl Declarations {
             pending.extend(declaration.refines.iter().map(String::as_str));
         }
         None
-    }
-
-    /// The requirement a method or subscript call of the trait-dispatch
-    /// symbol `target` binds over a receiver of type `receiver`, as
-    /// upstream's `lit.call` names `@Trait::method`: the one the bound it
-    /// was selected through declares (`refined_bound`, upstream's downcast
-    /// receiver, and the element bound of a pack element receiver), else
-    /// the one the receiver type parameter's own bounds
-    /// declare, through any reference to it.
-    pub fn call_requirement(
-        &self,
-        target: &str,
-        receiver: Option<&Ty>,
-        refined_bound: Option<&[String]>,
-    ) -> Option<&TraitRequirement> {
-        if !mojito_symbol::symbol::is_trait_dispatch_symbol(target) {
-            return None;
-        }
-        let bounds = refined_bound.or_else(|| {
-            match receiver.map(|receiver| receiver_value_ty(receiver).kind()) {
-                Some(TyKind::Param { bounds, .. }) => Some(bounds.as_slice()),
-                _ => None,
-            }
-        })?;
-        self.bound_requirement(bounds, target)
     }
 
     /// Whether the struct `owner`'s method `method` (its symbol's part after

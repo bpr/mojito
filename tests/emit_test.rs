@@ -61,7 +61,10 @@ use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::import::STD_PACKAGE;
 use mojito::dialect::kgen::constant::ParamConstantOp;
-use mojito::dialect::kgen::module::{ATTR_KEY_DEPENDENCIES, LinkDependenciesAttr, load_package};
+use mojito::dialect::kgen::module::{
+    ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, load_package,
+};
+use mojito::dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito::dialect::lit::var::RefLoadOp;
 use mojito::dialect::location::{RegSpan, op_spans};
 use mojito::dialect::mojito::memory::PointerConvertOp;
@@ -9004,13 +9007,6 @@ fn library_bodies_emit() {
 /// which is among them.
 fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
     let unit = package.unit(row)?;
-    let exports = mojito::dialect::types::ExportContext::default();
-    let input = EmitInput {
-        checked: unit.program.program(),
-        declarations: &unit.declarations,
-        locate: &mojito::locations::package_locate,
-        exports: &exports,
-    };
     let lowering = unit
         .program
         .unit()
@@ -9024,6 +9020,15 @@ fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
         imported.ok_or("the unit imports no package")?,
     )
     .map_err(|error| error.disp(&ctx).to_string())?;
+    let types = KgenModule::of_package(&ctx, STD_PACKAGE)
+        .map(TypeDeclInfo::new)
+        .map_err(|error| error.disp(&ctx).to_string())?;
+    let input = EmitInput {
+        checked: unit.program.program(),
+        declarations: &unit.declarations,
+        types: &types,
+        locate: &mojito::locations::package_locate,
+    };
     let module = ModuleOp::new(&mut ctx, "emitted".try_into().expect("an identifier"));
     module.get_operation().deref_mut(&ctx).attributes.set(
         ATTR_KEY_DEPENDENCIES.clone(),

@@ -617,6 +617,15 @@ impl Replacement for Instantiation<'_> {
     }
 }
 
+/// The runtime type an exact literal materializes to when no context selects
+/// another (`IntLiteral` is `Int`, `FloatLiteral` is `Float64`), applied
+/// through struct arguments, packs, and variants.
+///
+/// `mojito_types::types::default_literal` is the check's copy.
+pub fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
+}
+
 /// The settling of each symbolic cast pointer (`Pointer[m, T,
 /// o.unsafe_mut_cast[m]()]`) whose `m` stays a binder's read to the pointer to
 /// `o` at that binder's mutability.
@@ -826,15 +835,6 @@ fn owner_arguments(
         }
     }
     Some(declared)
-}
-
-/// The runtime type an exact literal materializes to when no context selects
-/// another (`IntLiteral` is `Int`, `FloatLiteral` is `Float64`), applied
-/// through struct arguments, packs, and variants.
-///
-/// `mojito_types::types::default_literal` is the check's copy.
-fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
-    Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
 }
 
 /// The origin argument `arguments` gives the origin parameter among

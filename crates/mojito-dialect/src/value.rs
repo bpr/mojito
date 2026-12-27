@@ -1,10 +1,16 @@
 //! Registers, constants, and the compile-time arguments and contracts of
 //! a call, as an op's operands and attributes hold them.
 
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+
 use mojito_common::slot::VarId;
 use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+
+use crate::types::import_type;
 
 /// A virtual ("infinite") register — a fresh one per intermediate value (SSA-ish).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -158,8 +164,16 @@ impl Const {
     /// type, and a callable constant's `function_ty`, its expression's
     /// checked type. `None` for one typed by its register alone
     /// ([`Self::UninitMem`]), or a callable with no `function_ty`.
-    pub fn value_ty(&self, function_ty: Option<Ty>) -> Option<Ty> {
-        match self {
+    ///
+    /// # Errors
+    ///
+    /// A parameter constant's type that does not import.
+    pub fn value_ty(
+        &self,
+        ctx: &Context,
+        function_ty: Option<TypeHandle>,
+    ) -> Result<Option<TypeHandle>> {
+        let ty = match self {
             Self::Int(_) => Some(Ty::int()),
             Self::Float(_) => Some(Ty::float64()),
             Self::IntLiteral(value) => Some(Ty::int_literal_of(value)),
@@ -168,13 +182,14 @@ impl Const {
             Self::Str(text) => Some(Ty::string_literal_of(text)),
             Self::None => Some(Ty::none()),
             Self::Dtype(_) => Some(Ty::kgen_dtype()),
-            Self::Function(_) | Self::FunctionInstance { .. } => function_ty,
+            Self::Function(_) | Self::FunctionInstance { .. } => return Ok(function_ty),
             Self::Param(value) => value.meta().as_value().cloned(),
             Self::Value(value) => mojito_types::param_expr::MetaTy::of_value(value)
                 .as_value()
                 .cloned(),
             Self::UninitMem => None,
-        }
+        };
+        ty.map(|ty| import_type(ctx, &ty)).transpose()
     }
 
     /// The element a closed `index` attribute constant names

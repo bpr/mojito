@@ -254,7 +254,7 @@ impl Constant {
     }
 
     /// The expression `attr`, of its own type, read at the type `ty`.
-    fn expression(ctx: &Context, attr: ParamAttr, ty: TypeHandle) -> Self {
+    pub fn expression(ctx: &Context, attr: ParamAttr, ty: TypeHandle) -> Self {
         let meta = attr.get_type(ctx);
         if meta != ty && is_string_list(ctx, meta) && is_array(ctx, ty) {
             return Self {

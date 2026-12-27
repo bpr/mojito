@@ -774,7 +774,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             let element = self.ty(held.0)?;
             return Ok(
                 match dyn_cast::<RuntimePackType>(ctx, element)
-                    .filter(|_| spread_binder(ctx, held.0))
+                    .filter(|_| spreads_pack(ctx, held.0))
                 {
                     Some(elements) => kgen::StructType::get(ctx, elements.0.clone()).into(),
                     None => VariadicPackType::get(ctx, element).into(),
@@ -1286,7 +1286,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// elements the replacement made known.
     fn spread(&mut self, ty: TypeHandle) -> Result<Option<Vec<TypeHandle>>, ParamError> {
         let ctx = self.ctx;
-        if spread_binder(ctx, ty) {
+        if spreads_pack(ctx, ty) {
             let replaced = self.ty(ty)?;
             return Ok(dyn_cast::<RuntimePackType>(ctx, replaced).map(|pack| pack.0.clone()));
         }
@@ -1378,6 +1378,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     }
 }
 
+/// Whether `ty` is the spread of a pack binder, whose name keeps its star.
+pub fn spreads_pack(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<ParamType>(ctx, ty).is_some_and(
+        |held| matches!(&held.0, ParamTypeBody::Binder { binder, .. } if binder.name.starts_with('*')),
+    )
+}
+
 /// What a walk replaced, by handle and depth.
 #[derive(Default)]
 struct Memo {
@@ -1394,13 +1401,6 @@ fn declared_binders(decl: &DeclExtra) -> Vec<ScopedBinder> {
         DeclExtra::Origin { origin, .. } => vec![own, ScopedBinder::Origin(*origin)],
         _ => vec![own],
     }
-}
-
-/// Whether `ty` is the spread of a pack binder, whose name keeps its star.
-fn spread_binder(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<ParamType>(ctx, ty).is_some_and(
-        |held| matches!(&held.0, ParamTypeBody::Binder { binder, .. } if binder.name.starts_with('*')),
-    )
 }
 
 /// Whether `argument` is a pack's visible binder's value, the field-less

@@ -599,20 +599,6 @@ pub fn forwarded_reference(method: &FunctionDeclaration) -> Option<RefTy> {
     })
 }
 
-/// The declared list of the generic callable `callable`, or of the one a
-/// reference to it (a captured callable) refers to.
-pub fn generic_callable_param_decls(callable: &Ty) -> Vec<ParamDecl> {
-    match callable.kind() {
-        TyKind::GenericFunc(generic) => generic.decls.clone(),
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => generic_callable_param_decls(bound),
-        TyKind::Ref(reference) => generic_callable_param_decls(&reference.referent),
-        _ => Vec::new(),
-    }
-}
-
 /// The declaration at `site`, named as the check named it.
 fn analyze_node(checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
     let NestedDefSite { node, loops } = site;

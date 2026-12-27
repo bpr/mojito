@@ -93,6 +93,7 @@ use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::traits::requirement_declaration;
+use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
@@ -102,17 +103,18 @@ use mojito_dialect::mojito::call::{
     optional_name, set_captures,
 };
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
-use mojito_dialect::move_lattice::owns_droppable_storage;
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr, referent};
 use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::pop::call::ExternalCallOp;
+use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
-use mojito_dialect::types::{dyn_cast, import_ty_args, import_type};
+use mojito_dialect::type_facts::owns_droppable_storage;
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind, trivially_register_passable_leaf};
+use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind};
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{CallShape, ShapedCallee};
@@ -275,7 +277,7 @@ pub fn raise_conversion(node: &CheckedExpr) -> Option<&ConversionMaterialization
 pub struct RaiseEdge {
     flag: (u32, RegSpan),
     slot: VarId,
-    ty: Ty,
+    ty: TypeHandle,
     conversion: Option<(ConversionMaterialization, SourceSpan)>,
 }
 
@@ -297,7 +299,7 @@ pub struct FunctionCall {
     pub arguments: Vec<TyArg>,
     pub param_args: Vec<PayloadParamArg>,
     pub receiver: Option<Ty>,
-    pub result: Option<Ty>,
+    pub result: Option<TypeHandle>,
     pub anchors: bool,
     pub transfers: bool,
 }
@@ -429,7 +431,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         expression: &HirExpr,
         node: &CheckedExpr,
-        (name, result): (&str, Option<Ty>),
+        (name, result): (&str, Option<TypeHandle>),
     ) -> Result<Value, EmitError> {
         let CheckedOp::Call {
             param_args,
@@ -476,7 +478,7 @@ impl Emitter<'_> {
         {
             return self.copy_construction(ctx, (expression, node), (source, keyword));
         }
-        self.refuse_call_shapes(node, result.as_ref())?;
+        self.refuse_call_shapes(node, result)?;
         let target = match node.op.callable_target() {
             Some(target) => target.to_string(),
             None if self.overloads.function_is_overloaded(name, args.len()) => {
@@ -536,19 +538,20 @@ impl Emitter<'_> {
         };
         let written = written(args, &call.keywords);
         let callee = ShapedCallee::Declared(declaration);
-        let shape = callee.shape();
+        let shape = self.shape(ctx, callee)?;
         let storage = call
             .closure
             .as_ref()
             .and_then(|info| info.storage.as_ref())
             .map(|storage| &storage.ty);
-        let receiver_ty = call.receiver.as_ref().or(storage);
-        let bindings = || self.callee_bindings((target, callee), receiver_ty, &call.arguments);
-        let filled = self.place_filled_call(callee, bindings, (args.len(), &call.keywords))?;
-        let collects = filled.collects().then(bindings);
+        let receiver_ty = self.imported_option(ctx, call.receiver.as_ref().or(storage))?;
+        let bindings =
+            || self.callee_bindings(ctx, (target, callee, &shape), receiver_ty, &call.arguments);
+        let filled = self.place_filled_call(ctx, &shape, bindings, (args.len(), &call.keywords))?;
+        let collects = filled.collects().then(bindings).transpose()?;
         let mut setup = CallSetup::default();
         let anchors = std::mem::replace(&mut self.anchors_allowed, call.anchors);
-        let segments = self.concatenates(args, &filled, callee);
+        let segments = self.concatenates(args, &filled, &shape);
         let positional =
             self.call_operands_into(ctx, (expression, node), (args, segments), &mut setup);
         self.anchors_allowed = anchors;
@@ -574,10 +577,13 @@ impl Emitter<'_> {
         let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(
             ctx,
-            (node.effects.raises.as_ref(), raise_conversion(node)),
+            (
+                self.imported_option(ctx, node.effects.raises.as_ref())?,
+                raise_conversion(node),
+            ),
             &location,
         )?;
-        let Some(ty) = call.result.or_else(|| node.ty.clone()) else {
+        let Some(ty) = self.or_imported(ctx, call.result, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let roots = if call.transfers {
@@ -637,7 +643,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (written, operands): (&[CheckedNodeId], &[Value]),
         (keywords, defaults): (&[CheckedKwArg], &mut Vec<Value>),
-        (filled, shape, bindings): (&FilledCall, &CallShape<'_>, &DefaultBindings),
+        (filled, shape, bindings): (&FilledCall, &CallShape, &DefaultBindings),
         (location, leading): (&SourceSpan, usize),
     ) -> Result<Option<CollectorOperand>, EmitError> {
         if let Some(gathered) = &filled.keywords {
@@ -677,7 +683,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (written, operands): (&[CheckedNodeId], &[Value]),
-        (filled, shape, bindings): (&FilledCall, &CallShape<'_>, &DefaultBindings),
+        (filled, shape, bindings): (&FilledCall, &CallShape, &DefaultBindings),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
         let Some(gathered) = &filled.collected else {
@@ -688,15 +694,16 @@ impl Emitter<'_> {
             .iter()
             .map(|&index| {
                 let argument = written.get(index).copied();
-                Gathered {
+                Ok(Gathered {
                     value: operands[index],
-                    ty: argument
-                        .and_then(|argument| self.tables.expression(argument))
-                        .and_then(|argument| argument.ty.clone()),
+                    ty: match argument {
+                        Some(argument) => self.node_ty(ctx, argument)?,
+                        None => None,
+                    },
                     unpacked: argument.is_some_and(|argument| self.unpacks(argument)),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, EmitError>>()?;
         self.collector(ctx, (shape, bindings), &elements, location)
     }
 
@@ -800,7 +807,13 @@ impl Emitter<'_> {
         };
         let target = self.witness_call_target(ctx, witness, requirement, gap)?;
         let dest = self.fresh(&node.location(), None);
-        self.call_op(ctx, target, operands, (dest, ty), (None, None))
+        self.call_op(
+            ctx,
+            target,
+            operands,
+            (dest, self.imported(ctx, &ty)?),
+            (None, None),
+        )
     }
 
     /// The callee `symbol` names at compile-time arguments `arguments`,
@@ -811,6 +824,17 @@ impl Emitter<'_> {
         symbol: &str,
         arguments: &[TyArg],
     ) -> Result<FuncSymbolAttr, EmitError> {
+        let arguments = import_ty_args(ctx, arguments).map_err(|error| self.failed(&error))?;
+        self.applied_symbol(ctx, symbol, arguments)
+    }
+
+    /// [`Self::callee_symbol`] at `arguments` the dialects hold.
+    pub fn applied_symbol(
+        &self,
+        ctx: &Context,
+        symbol: &str,
+        arguments: Vec<PayloadTyArg>,
+    ) -> Result<FuncSymbolAttr, EmitError> {
         let Some(declaration) = self.declarations.function(symbol) else {
             return self.refuse("call.undeclared");
         };
@@ -820,7 +844,7 @@ impl Emitter<'_> {
             .func_type_generator;
         Ok(FuncSymbolAttr {
             symbol: symbol.to_string(),
-            arguments: import_ty_args(ctx, arguments).map_err(|error| self.failed(&error))?,
+            arguments,
             signature,
         })
     }
@@ -862,7 +886,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         target: CallTarget,
         operands: Vec<Value>,
-        result: ((u32, RegSpan), Ty),
+        result: ((u32, RegSpan), TypeHandle),
         tail: impl Into<CallTail<'t>>,
     ) -> Result<Value, EmitError> {
         self.collecting_call_op(ctx, (target, operands, None), result, tail)
@@ -876,7 +900,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (target, operands, collector): (CallTarget, Vec<Value>, Option<CollectorOperand>),
-        (dest, ty): ((u32, RegSpan), Ty),
+        (dest, ty): ((u32, RegSpan), TypeHandle),
         tail: impl Into<CallTail<'t>>,
     ) -> Result<Value, EmitError> {
         let CallTail {
@@ -886,8 +910,7 @@ impl Emitter<'_> {
             captures,
         } = tail.into();
         let spread = collector.as_ref().map(|collector| collector.position);
-        let result_ty = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
-        let borrows = self.register_borrows(ctx, &operands);
+        let borrows = self.register_borrows(ctx, &operands)?;
         let mut values = operands;
         let mut types = Vec::new();
         let mut results = Vec::new();
@@ -896,7 +919,7 @@ impl Emitter<'_> {
             types.push(import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?);
             results.push(edge.flag.clone());
         }
-        types.push(result_ty);
+        types.push(ty);
         results.push(dest);
         let mut accesses = Vec::with_capacity(captures.len());
         for (root, access) in captures {
@@ -953,8 +976,9 @@ impl Emitter<'_> {
         }
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
-            self.value_tys.insert(flag, Ty::bool());
-            self.error_region(ctx, flag, (edge.slot, &edge.ty), edge.conversion.as_ref())?;
+            self.value_tys
+                .insert(flag, self.imported(ctx, &Ty::bool())?);
+            self.error_region(ctx, flag, (edge.slot, edge.ty), edge.conversion.as_ref())?;
         }
         Ok(value)
     }
@@ -969,9 +993,9 @@ impl Emitter<'_> {
         ctx: &mut Context,
         callee: FuncSymbolAttr,
         mut operands: Vec<Value>,
-        (spread, ty): (Option<usize>, &Ty),
+        (spread, ty): (Option<usize>, TypeHandle),
     ) -> Result<Value, EmitError> {
-        let mut types = vec![import_type(ctx, ty).map_err(|error| self.failed(&error))?];
+        let mut types = vec![ty];
         let mut registers = vec![self.next_register()];
         if let Some(slot) = self.error_slot {
             operands.push(self.slot(slot)?);
@@ -987,11 +1011,11 @@ impl Emitter<'_> {
         let op = CallOp::new(ctx, callee, gap, operands, types).get_operation();
         self.define_unspanned(ctx, op, &registers);
         if let Some(slot) = self.error_slot {
-            let Some(error) = self.slot_tys.get(&slot).cloned() else {
+            let Some(error) = self.slot_tys.get(&slot).copied() else {
                 return self.refuse("slot.untyped");
             };
             let flag = op.deref(ctx).get_result(0);
-            self.error_region(ctx, flag, (slot, &error), None)?;
+            self.error_region(ctx, flag, (slot, error), None)?;
         }
         Ok(op.deref(ctx).get_result(registers.len() - 1))
     }
@@ -1030,6 +1054,7 @@ impl Emitter<'_> {
         self.install_call_transfers(ctx, node, &roots)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
+        let ty = self.imported(ctx, &ty)?;
         if returns {
             let value = op.deref(ctx).get_result(0);
             self.value_tys.insert(value, ty);
@@ -1054,17 +1079,16 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let Some(ty) = self
-            .value_tys
-            .get(&value)
-            .cloned()
-            .or_else(|| node.ty.clone())
-            .filter(|ty| owns_droppable_storage(ty) || trivially_register_passable_leaf(ty.kind()))
+            .or_imported(ctx, self.value_tys.get(&value).copied(), node.ty.as_ref())?
+            .filter(|ty| {
+                owns_droppable_storage(ctx, *ty) || is_trivially_register_passable_leaf(ctx, *ty)
+            })
         else {
             return Ok(None);
         };
         let constant = defined_by::<mojito_dialect::kgen::constant::ParamConstantOp>(ctx, value);
         let indirect =
-            self.indirect_result(expression) || (constant && owns_droppable_storage(&ty));
+            self.indirect_result(expression) || (constant && owns_droppable_storage(ctx, ty));
         if !indirect || defined_by::<LoadConsumeOp>(ctx, value) && forwards_value(ctx, value) {
             return Ok(None);
         }
@@ -1074,7 +1098,7 @@ impl Emitter<'_> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        self.call_result_slot(ctx, value, (reg, &ty)).map(Some)
+        self.call_result_slot(ctx, value, (reg, ty)).map(Some)
     }
 
     /// Bind `value`, register `reg` typed `ty`, which its producer returns
@@ -1085,13 +1109,12 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        (reg, ty): (u32, &Ty),
+        (reg, ty): (u32, TypeHandle),
     ) -> Result<VarId, EmitError> {
         let in_place = self.produced_in_place(ctx, value);
         let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{reg}"), ty)?;
-        let handle = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
         let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(handle),
+            binding_ty: OptionalType::Some(ty),
             in_place,
         });
         let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
@@ -1146,15 +1169,15 @@ impl Emitter<'_> {
     pub fn raise_edge(
         &mut self,
         ctx: &mut Context,
-        (raised, conversion): (Option<&Ty>, Option<&ConversionMaterialization>),
+        (raised, conversion): (Option<TypeHandle>, Option<&ConversionMaterialization>),
         location: &SourceSpan,
     ) -> Result<Option<RaiseEdge>, EmitError> {
-        let Some(ty) = raised.cloned() else {
+        let Some(ty) = raised else {
             return Ok(None);
         };
         let flag = self.fresh(location, None);
         let routed = match &self.raise_target {
-            Some(target) => match target.handler(Some(&ty)) {
+            Some(target) => match target.handler(ctx, Some(ty)) {
                 Some((_, slot)) => Some(slot),
                 None => return self.refuse("call.raise_unrouted"),
             },
@@ -1162,9 +1185,9 @@ impl Emitter<'_> {
         };
         let slot = match routed {
             Some(slot) => slot,
-            None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?,
+            None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?,
         };
-        self.slot_tys.entry(slot).or_insert_with(|| ty.clone());
+        self.slot_tys.entry(slot).or_insert(ty);
         let Some(conversion) = conversion else {
             return Ok(Some(RaiseEdge {
                 flag,
@@ -1173,8 +1196,8 @@ impl Emitter<'_> {
                 conversion: None,
             }));
         };
-        let slot = self.typed_slot(ctx, &format!("$edge_error{}", flag.0), &ty)?;
-        self.slot_tys.insert(slot, ty.clone());
+        let slot = self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?;
+        self.slot_tys.insert(slot, ty);
         Ok(Some(RaiseEdge {
             flag,
             slot,
@@ -1192,7 +1215,7 @@ impl Emitter<'_> {
         ctx: &Context,
         place: &Place,
         wanted: Mutability,
-    ) -> Result<Ty, EmitError> {
+    ) -> Result<TypeHandle, EmitError> {
         let binds_root = self.ref_bindings.contains(&place.root);
         let immutable_root = binds_root
             && place.root_ty.is_some_and(|ty| {
@@ -1307,8 +1330,7 @@ impl Emitter<'_> {
         };
         let made = self.fresh(location, Some(place.root));
         let (root, attr, steps) = self.place_operand(ctx, &handle_place)?;
-        let ty = import_type(ctx, &handle).map_err(|error| self.failed(&error))?;
-        let op = RefMakeOp::new(ctx, root, attr, ty).get_operation();
+        let op = RefMakeOp::new(ctx, root, attr, handle).get_operation();
         self.define_after_steps(ctx, steps, op, &[made]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, handle);
@@ -1349,11 +1371,8 @@ impl Emitter<'_> {
             return Ok(None);
         }
         let Some(ty) = self
-            .value_tys
-            .get(&value)
-            .cloned()
-            .or_else(|| node.ty.clone())
-            .filter(owns_droppable_storage)
+            .or_imported(ctx, self.value_tys.get(&value).copied(), node.ty.as_ref())?
+            .filter(|ty| owns_droppable_storage(ctx, *ty))
         else {
             return Ok(None);
         };
@@ -1364,7 +1383,7 @@ impl Emitter<'_> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
+        let slot = self.call_result_slot(ctx, value, (reg, ty))?;
         self.establish_loans(ctx, slot, &loans, &node.location())?;
         self.aggregate_loans.insert(slot, loans);
         Ok(Some(slot))
@@ -1389,7 +1408,12 @@ impl Emitter<'_> {
             ScalarKind::UInt => {
                 let value = self.constant(ctx, node, &Const::IntLiteral(0.into()))?;
                 return self
-                    .materialize(ctx, value, &Ty::uint(), &node.location())
+                    .materialize(
+                        ctx,
+                        value,
+                        self.imported(ctx, &Ty::uint())?,
+                        &node.location(),
+                    )
                     .map(Some);
             }
             ScalarKind::Float64 => Const::Float(0.0),
@@ -1421,6 +1445,7 @@ impl Emitter<'_> {
         let Some(ty) = node.ty.clone() else {
             return self.refuse("expr.untyped");
         };
+        let handle = self.imported(ctx, &ty)?;
         let (read, place_ty, by_address) = if self.simple_place(source) {
             self.copy_source(ctx, node, source)?
         } else {
@@ -1428,12 +1453,8 @@ impl Emitter<'_> {
             let [read] = operands[..] else {
                 return self.refuse("call.operand");
             };
-            let read_ty = self
-                .value_tys
-                .get(&read)
-                .cloned()
-                .unwrap_or_else(|| ty.clone());
-            let by_address = matches!(read_ty.kind(), TyKind::Ref(_));
+            let read_ty = self.value_tys.get(&read).copied().unwrap_or(handle);
+            let by_address = isa::<RefType>(ctx, read_ty);
             (read, read_ty, by_address)
         };
         let call_location = node.location();
@@ -1449,16 +1470,15 @@ impl Emitter<'_> {
         self.call_sites
             .insert(call_location.clone().without_syntax());
         self.called.insert(node.id);
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
         if ty.is_pointer() {
-            if by_address || !place_ty.is_pointer() {
+            if by_address || pointer_struct(ctx, place_ty).is_none() {
                 return self.refuse("call.copy_pointer");
             }
             let op = pointer_conversion(ctx, read, handle);
             self.define(ctx, op, &[dest]);
             self.invalidate_after_call(ctx, &invalidations)?;
             let value = op.deref(ctx).get_result(0);
-            self.value_tys.insert(value, ty);
+            self.value_tys.insert(value, handle);
             return Ok(value);
         }
         if let Some(initializer) = self.declarations.copy_initializer(&ty) {
@@ -1485,7 +1505,7 @@ impl Emitter<'_> {
                 self.postludes.insert(op, last);
             }
             let value = op.deref(ctx).get_result(0);
-            self.value_tys.insert(value, ty);
+            self.value_tys.insert(value, handle);
             return Ok(value);
         }
         let copied = if by_address {
@@ -1495,12 +1515,12 @@ impl Emitter<'_> {
         } else {
             read
         };
-        let constructor = self.constructor(ctx, &ty, UseMode::Copy)?;
+        let constructor = self.constructor(ctx, handle, UseMode::Copy)?;
         let op = ValueCopyOp::named(ctx, copied, handle, constructor).get_operation();
         self.define(ctx, op, &[dest]);
         self.invalidate_after_call(ctx, &invalidations)?;
         let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty);
+        self.value_tys.insert(value, handle);
         self.constructed_copies.insert(value);
         Ok(value)
     }
@@ -1515,7 +1535,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
         source: &HirExpr,
-    ) -> Result<(Value, Ty, bool), EmitError> {
+    ) -> Result<(Value, TypeHandle, bool), EmitError> {
         let Some(value_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
@@ -1525,17 +1545,15 @@ impl Emitter<'_> {
             Some(OperandBinding::Read { by_address: true })
         );
         let location = value_node.location();
-        let Some(place_ty) = self
-            .place_value_ty(ctx, &place)?
-            .or_else(|| value_node.ty.clone())
-        else {
+        let value_ty = self.place_value_ty(ctx, &place);
+        let Some(place_ty) = self.or_imported(ctx, value_ty, value_node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let read = if by_address {
             self.addressed_place(ctx, &place, &location)?
         } else {
-            let value = self.load_place(ctx, &place, &place_ty, (&location, place.root))?;
-            self.value_tys.insert(value, place_ty.clone());
+            let value = self.load_place(ctx, &place, place_ty, (&location, place.root))?;
+            self.value_tys.insert(value, place_ty);
             value
         };
         Ok((read, place_ty, by_address))
@@ -1555,10 +1573,10 @@ impl Emitter<'_> {
         if let Some((place, handle)) =
             self.stored_handle(ctx, place, binds_root, &Mutability::Immutable)?
         {
-            return self.place_reference(ctx, &place, &handle, origin);
+            return self.place_reference(ctx, &place, handle, origin);
         }
         let handle_ty = self.place_handle_ty(ctx, place, Mutability::Immutable)?;
-        self.place_reference(ctx, place, &handle_ty, origin)
+        self.place_reference(ctx, place, handle_ty, origin)
     }
 
     /// Whether `source` is a simple place, a name or a field, whose place a
@@ -1577,7 +1595,7 @@ impl Emitter<'_> {
     pub fn refuse_call_shapes(
         &self,
         node: &CheckedExpr,
-        result: Option<&Ty>,
+        result: Option<TypeHandle>,
     ) -> Result<(), EmitError> {
         if result.is_none()
             && node
@@ -1611,13 +1629,13 @@ impl Emitter<'_> {
     /// arguments `args`, built in source order into `setup`, each as the
     /// parameter it binds takes it ([`Self::call_operand`]); a pack one
     /// unpacks is read where it is written, outside the setup
-    /// ([`Self::unpacked_operand`]), as a segment at mutability `segments`
+    /// ([`Self::unpacked_operand`]), as a segment as mutable as `segments`
     /// when the call concatenates it ([`Self::concatenates`]).
     pub fn call_operands_into(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        (args, segments): (&[CheckedNodeId], Option<Mutability>),
+        (args, segments): (&[CheckedNodeId], Option<bool>),
         setup: &mut CallSetup,
     ) -> Result<Vec<Value>, EmitError> {
         let mut operands = Vec::new();
@@ -1626,7 +1644,7 @@ impl Emitter<'_> {
                 return self.refuse("call.operand");
             };
             if self.unpacks(*argument) {
-                operands.push(self.unpacked_operand(ctx, operand, segments.clone())?);
+                operands.push(self.unpacked_operand(ctx, operand, segments)?);
                 continue;
             }
             let source = CheckedCallArgumentSource::Positional(position);
@@ -1638,19 +1656,19 @@ impl Emitter<'_> {
         Ok(operands)
     }
 
-    /// The mutability a call of `callee` over the positional `args`, placed
-    /// as `filled`, holds its elements at when it concatenates the packs
+    /// Whether a call of a callee of `shape` over the positional `args`, placed
+    /// as `filled`, holds its elements mutably when it concatenates the packs
     /// `args` unpack with its other operands; `None` for a call that
     /// unpacks none, or forwards one whole.
     pub fn concatenates(
         &self,
         args: &[CheckedNodeId],
         filled: &FilledCall,
-        callee: ShapedCallee<'_>,
-    ) -> Option<Mutability> {
+        shape: &CallShape,
+    ) -> Option<bool> {
         let gathered = filled.collected.as_ref()?;
         (gathered.operands.len() > 1 && args.iter().any(|argument| self.unpacks(*argument)))
-            .then(|| Mutability::of(callee.shape().variadic_convention == Some(ArgConvention::Mut)))
+            .then(|| shape.variadic_convention() == Some(ArgConvention::Mut))
     }
 
     /// Close call `node`'s setup `setup`, its reads, then its forwards,
@@ -1678,18 +1696,27 @@ impl Emitter<'_> {
     /// upstream's `emitRegisterBorrowUses` uses each source once the call
     /// returns: a register-passable place loaded where it lies. A type whose
     /// copy is the identity needs none, since nothing moves out of its place.
-    fn register_borrows(&self, ctx: &Context, operands: &[Value]) -> Vec<(SourceSpan, Postlude)> {
-        operands
-            .iter()
-            .filter(|value| defined_by::<RefLoadOp>(ctx, **value))
-            .filter_map(|value| {
-                let place = self.value_places.get(value)?;
-                let ty = self.value_tys.get(value)?;
-                let (span, _) = self.value_spans.get(value)?;
-                (self.declarations.register_passable(ty) && !self.declarations.copy_is_identity(ty))
-                    .then(|| (span.clone(), Postlude::keeping(place.clone())))
-            })
-            .collect()
+    fn register_borrows(
+        &self,
+        ctx: &Context,
+        operands: &[Value],
+    ) -> Result<Vec<(SourceSpan, Postlude)>, EmitError> {
+        let mut borrows = Vec::new();
+        for value in operands {
+            if defined_by::<RefLoadOp>(ctx, *value)
+                && let Some(place) = self.value_places.get(value)
+                && let Some(ty) = self.value_tys.get(value)
+                && let Some((span, _)) = self.value_spans.get(value)
+                && self.register_passable(ctx, *ty)?
+                && !self
+                    .types
+                    .copy_is_identity(ctx, *ty)
+                    .map_err(|error| self.failed(&error))?
+            {
+                borrows.push((span.clone(), Postlude::keeping(place.clone())));
+            }
+        }
+        Ok(borrows)
     }
 
     /// Whether `argument` unpacks a pack (`*args`, `*args^`).
@@ -1701,14 +1728,15 @@ impl Emitter<'_> {
 
     /// The pack the argument `spread` unpacks: an owned one moved out of its
     /// binding (`*args^`), any other loaded, through the reference a capture
-    /// holds it by. A concatenation at mutability `segment` takes the pack's
+    /// holds it by. A concatenation of references `segment` calls mutable or not
+    /// takes the pack's
     /// `_value`, its `!lit.ref.pack`, in the pack's stead, as upstream's
     /// `emitUnpackedPackSegment` reads it.
     fn unpacked_operand(
         &mut self,
         ctx: &mut Context,
         spread: &HirExpr,
-        segment: Option<Mutability>,
+        segment: Option<bool>,
     ) -> Result<Value, EmitError> {
         let Some(pack) = self.handled(spread).children.first() else {
             return self.refuse("call.operand");
@@ -1721,26 +1749,24 @@ impl Emitter<'_> {
             return self.value(ctx, pack);
         }
         let mut place = self.place(ctx, used)?;
-        let referent = place
-            .ty
-            .and_then(|ty| dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent));
+        let referent = place.ty.and_then(|ty| referent(ctx, ty));
         if let Some(referent) = referent {
             place.ty = Some(referent);
             place.through = Some(place.root);
         }
-        if let Some(mutability) = segment {
-            let Some(value) = self
-                .place_ty(ctx, &place)?
-                .and_then(|pack| pack_value_type(&pack, mutability))
+        if let Some(mutable) = segment {
+            let Some(value) = place
+                .ty
+                .and_then(|pack| pack_value_type(ctx, pack, mutable))
             else {
                 return self.refuse("collector.unpacked");
             };
-            self.project(ctx, &mut place, Proj::Field("_value".to_string()), &value)?;
+            place.project(Proj::Field("_value".to_string()), value);
         }
-        let Some(ty) = self.place_ty(ctx, &place)? else {
+        let Some(ty) = place.ty else {
             return self.refuse("expr.untyped");
         };
-        let value = self.load_place(ctx, &place, &ty, (&node.location(), place.root))?;
+        let value = self.load_place(ctx, &place, ty, (&node.location(), place.root))?;
         self.value_tys.insert(value, ty);
         Ok(value)
     }
@@ -2080,17 +2106,17 @@ impl Emitter<'_> {
         if self.reaches_reference_result(operand) || self.takes_ops(operand) {
             let place = self.lvalue(ctx, operand)?;
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
-            return self.place_reference(ctx, &place, &handle_ty, (location, place.root));
+            return self.place_reference(ctx, &place, handle_ty, (location, place.root));
         }
         let place = self.place(ctx, operand)?;
         let binds_root = self.ref_bindings.contains(&place.root);
         if let Some((handle_place, handle)) =
             self.stored_handle(ctx, &place, binds_root, &Mutability::Mutable)?
         {
-            return self.place_reference(ctx, &handle_place, &handle, (location, place.root));
+            return self.place_reference(ctx, &handle_place, handle, (location, place.root));
         }
         let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
-        self.place_reference(ctx, &place, &handle_ty, (location, read_origin(&place)))
+        self.place_reference(ctx, &place, handle_ty, (location, read_origin(&place)))
     }
 
     /// The immutable reference a `read` parameter takes of `place` at
@@ -2106,7 +2132,7 @@ impl Emitter<'_> {
             return self.stored_handle_operand(ctx, (place, Mutability::Immutable), location);
         }
         let handle_ty = self.place_handle_ty(ctx, place, Mutability::Immutable)?;
-        self.place_reference(ctx, place, &handle_ty, (location, read_origin(place)))
+        self.place_reference(ctx, place, handle_ty, (location, read_origin(place)))
     }
 
     /// The name `operand` reads under the uses over it, when a reference
@@ -2196,7 +2222,7 @@ impl Emitter<'_> {
             self.place_reference(
                 ctx,
                 &place,
-                &handle_ty,
+                handle_ty,
                 (&node.location(), read_origin(&place)),
             )?
         } else if by_address && !copies && self.reaches_reference_result(read) {
@@ -2205,21 +2231,21 @@ impl Emitter<'_> {
                 .then(|| node.location());
             let place = self.at(at, |this| this.lvalue(ctx, read))?;
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, (&node.location(), place.root))?
+            self.place_reference(ctx, &place, handle_ty, (&node.location(), place.root))?
         } else if by_address {
             if copies {
                 return self.refuse("arg.read_copy");
             }
             let place = self.place(ctx, read)?;
             self.addressed_read(ctx, &place, &node.location())?
-        } else if !copies && self.borrows_reference_result(read) {
+        } else if !copies && self.borrows_reference_result(ctx, read) {
             self.uncopied_reference_value(ctx, read)?
         } else if !copies && self.aggregate_name(read) {
             let place = self.place(ctx, read)?;
-            let Some(ty) = self.place_ty(ctx, &place)?.or_else(|| node.ty.clone()) else {
+            let Some(ty) = self.or_imported(ctx, place.ty, node.ty.as_ref())? else {
                 return self.refuse("expr.untyped");
             };
-            let value = self.load_place(ctx, &place, &ty, (&node.location(), place.root))?;
+            let value = self.load_place(ctx, &place, ty, (&node.location(), place.root))?;
             self.value_tys.insert(value, ty);
             value
         } else {
@@ -2344,7 +2370,7 @@ impl Emitter<'_> {
         {
             let place = self.lvalue(ctx, value)?;
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            return self.place_reference(ctx, &place, &handle_ty, (&location, read_origin(&place)));
+            return self.place_reference(ctx, &place, handle_ty, (&location, read_origin(&place)));
         }
         let before = self.block().deref(ctx).iter(ctx).count();
         let reads = match binding {
@@ -2378,8 +2404,8 @@ impl Emitter<'_> {
             };
             slot
         };
-        let ty = self.slot_tys.get(&slot).cloned().unwrap_or_else(Ty::error);
-        let place = self.typed_root(ctx, slot, &ty)?;
+        let ty = self.slot_ty(ctx, slot);
+        let place = Place::root(slot, Some(ty));
         let taken = if !reads {
             if by_address {
                 return self.refuse("arg.materialized");
@@ -2387,9 +2413,9 @@ impl Emitter<'_> {
             self.slot_forward(ctx, slot, &location)?
         } else if by_address {
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, (&location, slot))?
+            self.place_reference(ctx, &place, handle_ty, (&location, slot))?
         } else {
-            self.load_place(ctx, &place, &ty, (&location, slot))?
+            self.load_place(ctx, &place, ty, (&location, slot))?
         };
         self.value_tys.entry(taken).or_insert(ty);
         setup.defer(self, ctx, before, false);
@@ -2505,29 +2531,25 @@ impl Emitter<'_> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        let Some(ty) = self
-            .value_tys
-            .get(&value)
-            .cloned()
-            .or_else(|| node.ty.clone())
-        else {
+        let value_ty = self.value_tys.get(&value).copied();
+        let Some(ty) = self.or_imported(ctx, value_ty, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         if self.indirect_result(expression) {
-            let slot = self.call_result_slot(ctx, value, (reg, &ty))?;
+            let slot = self.call_result_slot(ctx, value, (reg, ty))?;
             self.establish_loans(ctx, slot, &loans, &location)?;
             self.aggregate_loans.insert(slot, loans);
             return Ok(Some(Anchor::Slot(slot)));
         }
-        let slot = self.hidden_slot(ctx, value, (&format!("{ARG_LOAN_SLOT}{reg}"), &ty))?;
+        let slot = self.hidden_slot(ctx, value, (&format!("{ARG_LOAN_SLOT}{reg}"), ty))?;
         self.establish_loans(ctx, slot, &loans, &location)?;
         self.aggregate_loans.insert(slot, loans);
-        let place = self.typed_root(ctx, slot, &ty)?;
+        let place = Place::root(slot, Some(ty));
         let read = if addressed {
             let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Immutable)?;
-            self.place_reference(ctx, &place, &handle_ty, (&location, slot))?
+            self.place_reference(ctx, &place, handle_ty, (&location, slot))?
         } else {
-            let read = self.load_place(ctx, &place, &ty, (&location, slot))?;
+            let read = self.load_place(ctx, &place, ty, (&location, slot))?;
             self.value_tys.insert(read, ty);
             read
         };
@@ -2553,24 +2575,13 @@ impl Emitter<'_> {
         if defined_by::<RefLoadOp>(ctx, value) {
             return self.refuse("arg.materialized_load");
         }
-        let ty = self.value_tys.get(&value).cloned().or_else(|| {
-            self.tables
-                .expression(expression.node)
-                .and_then(|node| node.ty.clone())
-        });
-        let Some(ty) = ty else {
+        let Some(ty) = self.value_or_node_ty(ctx, value, expression.node)? else {
             return Ok(value);
         };
-        let addressed = self.value_tys.get(&value).is_some_and(|operand| {
-            matches!(operand.kind(), TyKind::Ref(_)) && !matches!(ty.kind(), TyKind::Ref(_))
-        });
-        if addressed
-            || matches!(ty.kind(), TyKind::Overload(_))
-            || !owned_temporary(ctx, value, Some(&ty))
-        {
+        if !owned_temporary(ctx, value, Some(ty)) {
             return Ok(value);
         }
-        self.materialize_in_slot(ctx, expression, value, &ty)
+        self.materialize_in_slot(ctx, expression, value, ty)
     }
 
     /// The error region of a call raising an error of type `ty` into slot
@@ -2583,12 +2594,12 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         flag: Value,
-        (slot, ty): (VarId, &Ty),
+        (slot, ty): (VarId, TypeHandle),
         conversion: Option<&(ConversionMaterialization, SourceSpan)>,
     ) -> Result<(), EmitError> {
         let op = IfOp::new(ctx, flag, Vec::new(), 0).get_operation();
         self.in_region(ctx, (op, 0), |this, ctx| {
-            let place = this.typed_root(ctx, slot, ty)?;
+            let place = Place::root(slot, Some(ty));
             let (reference, attr, steps) = this.place_operand(ctx, &place)?;
             let marked = MarkInitializedOp::new(ctx, reference, attr).get_operation();
             this.define_after_steps(ctx, steps, marked, &[]);
@@ -2600,7 +2611,7 @@ impl Emitter<'_> {
             }
             let exit = match &this.raise_target {
                 Some(target) => {
-                    let Some((handler, _)) = target.handler(Some(ty)) else {
+                    let Some((handler, _)) = target.handler(ctx, Some(ty)) else {
                         return this.refuse("call.raise_unrouted");
                     };
                     TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation()
@@ -2959,11 +2970,13 @@ impl Emitter<'_> {
     /// Whether `read` reads the reference an accessor or a call returns
     /// whose referent may own droppable storage or depends on a parameter,
     /// which is read where it lies, uncopied.
-    fn borrows_reference_result(&self, read: &HirExpr) -> bool {
+    fn borrows_reference_result(&self, ctx: &Context, read: &HirExpr) -> bool {
         self.used(read, "arg").is_ok_and(|(used, _)| {
             self.read_reference(used).is_some_and(|(reference, _)| {
-                owns_droppable_storage(&reference.referent)
-                    || matches!(reference.referent.kind(), TyKind::Dependent(_))
+                matches!(reference.referent.kind(), TyKind::Dependent(_))
+                    || self
+                        .imported(ctx, &reference.referent)
+                        .is_ok_and(|ty| owns_droppable_storage(ctx, ty))
             })
         })
     }

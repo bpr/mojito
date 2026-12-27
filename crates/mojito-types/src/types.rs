@@ -8935,6 +8935,20 @@ pub fn rewrite_tyargs(
         .collect()
 }
 
+/// [`rewrite_tyargs`] over a function reference's applied arguments.
+pub fn rewrite_func_ref(
+    function: &crate::ct::FuncSymbolRef,
+    rewrite: &mut dyn TyRewrite,
+) -> Result<crate::ct::FuncSymbolRef, ParamError> {
+    if let Some(replacement) = rewrite.func_symbol(function) {
+        return Ok(replacement);
+    }
+    Ok(crate::ct::FuncSymbolRef {
+        symbol: function.symbol.clone(),
+        arguments: rewrite_tyargs(&function.arguments, rewrite)?,
+    })
+}
+
 /// [`rewrite_ty`] over a compile-time value: embedded types, a function
 /// symbol's arguments, and every aggregate child.
 pub fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtValue, ParamError> {
@@ -10458,20 +10472,6 @@ fn rewrite_callable_default(
             then_value: Box::new(rewrite_callable_default(then_value, rewrite)?),
             else_value: Box::new(rewrite_callable_default(else_value, rewrite)?),
         },
-    })
-}
-
-/// [`rewrite_tyargs`] over a function reference's applied arguments.
-fn rewrite_func_ref(
-    function: &crate::ct::FuncSymbolRef,
-    rewrite: &mut dyn TyRewrite,
-) -> Result<crate::ct::FuncSymbolRef, ParamError> {
-    if let Some(replacement) = rewrite.func_symbol(function) {
-        return Ok(replacement);
-    }
-    Ok(crate::ct::FuncSymbolRef {
-        symbol: function.symbol.clone(),
-        arguments: rewrite_tyargs(&function.arguments, rewrite)?,
     })
 }
 

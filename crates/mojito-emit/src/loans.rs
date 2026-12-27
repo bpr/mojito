@@ -13,18 +13,23 @@
 
 use mojito_ast::ast::InfixOp;
 use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedTransferDest, ConversionSource, ImplicitOp, ValueCategory, VariantOp,
 };
 use mojito_common::slot::VarId;
+use mojito_dialect::lit::origin::{
+    OriginKey, PayloadSeg, PayloadTag, compare_members, place_owner, place_parts, places, step,
+    uncast,
+};
+use mojito_dialect::lit::types::RefType;
 use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
-use mojito_dialect::type_facts::carries_references;
-use mojito_dialect::types::import_type;
+use mojito_dialect::pop::memory::pointer_struct;
+use mojito_dialect::type_facts::{carries_references, pointer_or_lit_ref};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Origin, OriginPlace, OriginSeg, OwnerId};
-use mojito_types::types::Ty;
+use mojito_types::origin::{Origin, OriginPlace, OwnerId};
 
 use crate::calls::child;
 use crate::conversions::fresh_temporary;
@@ -32,8 +37,9 @@ use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
 use crate::origin_loans::{
     LoanSlots, borrowed_ref_arguments, construction_origin_places, field_interior, interior_path,
-    is_construction, origin_places, place_fields, pointer_origin_loans, pointer_place_loan,
-    source_within, transfer_destinations, transferred_loans, view_type_interior_loans,
+    is_construction, is_union, lies_in_interior, place_fields, pointer_origin_loans,
+    pointer_place_loan, source_within, transfer_destinations, transferred_loans,
+    view_type_interior_loans,
 };
 
 /// The roots of a call's transfer destinations: its receiver's, and each
@@ -87,7 +93,7 @@ impl Emitter<'_> {
             }
             return match conversion.source {
                 ConversionSource::Borrow { mutable } => {
-                    self.view_loans(ctx, (source, &conversion.ty), mutable)
+                    self.view_loans(ctx, (source, self.imported(ctx, &conversion.ty)?), mutable)
                 }
                 _ => self.aggregate_borrows(ctx, source),
             };
@@ -96,7 +102,7 @@ impl Emitter<'_> {
             && let Some(slot) = self.owner_slots.get(&temporary.owner).copied()
         {
             return Ok(vec![PlaceLoan {
-                place: self.slot_root(ctx, slot)?,
+                place: self.slot_root(slot),
                 mutable: temporary.mutable,
                 interior: None,
                 shared: false,
@@ -112,7 +118,9 @@ impl Emitter<'_> {
         {
             return Ok(loans);
         }
-        let holds_references = node.ty.as_ref().is_some_and(|ty| holds_references(ctx, ty));
+        let holds_references = self
+            .imported_option(ctx, node.ty.as_ref())?
+            .is_some_and(|ty| carries_references(ctx, ty));
         match &node.op {
             CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. } => {
                 let arms = match &node.op {
@@ -131,7 +139,7 @@ impl Emitter<'_> {
             CheckedOp::Lambda { .. } | CheckedOp::Identifier(..)
                 if let Some(info) = self.named_closure(node) =>
             {
-                self.capture_loans(ctx, info)
+                Ok(self.capture_loans(info))
             }
             CheckedOp::Identifier(name, _) if self.function_name(node, name).is_some() => {
                 Ok(Vec::new())
@@ -224,7 +232,7 @@ impl Emitter<'_> {
                     None => vec![match self.aliases.get(&slot) {
                         Some(alias) => alias.clone(),
                         None => PlaceLoan {
-                            place: self.slot_root(ctx, slot)?,
+                            place: self.slot_root(slot),
                             mutable,
                             interior: None,
                             shared: false,
@@ -269,11 +277,11 @@ impl Emitter<'_> {
             return Ok(loans);
         }
         let lent = self.storage_loans(ctx, object, false, false)?;
-        let Some(ty) = node.ty.as_ref() else {
+        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         let receiver = lent.first().map(|loan| loan.place.root);
-        let interiors = self.loaned(ctx, |slots| view_type_interior_loans(slots, ty, receiver))?;
+        let interiors = self.loaned(ctx, |slots| view_type_interior_loans(slots, ty, receiver));
         Ok(if interiors.is_empty() {
             lent
         } else {
@@ -295,7 +303,7 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
-        let Some(ty) = node.ty.as_ref() else {
+        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
             return self.refuse("expr.untyped");
         };
         if is_construction(&node.op)
@@ -313,16 +321,14 @@ impl Emitter<'_> {
                 return Ok(loans);
             }
         }
-        if let Some(reference) = ty.pointer_lit_ref()
-            && let Some(mutable) = reference.mutability.known()
-            && let Some(loans) = self.loaned(ctx, |slots| {
-                pointer_origin_loans(slots, &reference.origin, mutable)
-            })?
+        if let Some((origin, mutable)) = pointer_loan_parts(ctx, ty)
+            && let Some(loans) =
+                self.loaned(ctx, |slots| pointer_origin_loans(slots, origin, mutable))
             && !loans.is_empty()
         {
             return Ok(loans);
         }
-        if !holds_references(ctx, ty) {
+        if !carries_references(ctx, ty) {
             return Ok(Vec::new());
         }
         let mut loans = Vec::new();
@@ -373,7 +379,7 @@ impl Emitter<'_> {
             };
             *root = match self.place(ctx, operand) {
                 Ok(place) => vec![place.root],
-                Err(_) => self.projected_roots(operand),
+                Err(_) => self.projected_roots(ctx, operand)?,
             };
             if root.is_empty() && self.stands_in_place(operand) {
                 return self.refuse("call.transfer_destination");
@@ -407,48 +413,45 @@ impl Emitter<'_> {
             .collect();
         for (transfer, root) in installs {
             let whole = transfer.dest_path.is_empty();
-            let domain = (root, transfer.dest_path.clone());
+            let domain = (root, self.payload_path(ctx, &transfer.dest_path)?);
             let held = if whole {
                 self.aggregate_loans.get(&root).cloned()
             } else {
                 self.transfer_domain_loans.get(&domain).cloned()
             };
+            let sources = transfer
+                .sources
+                .iter()
+                .map(|source| self.imported_origin(ctx, source))
+                .collect::<Result<Vec<_>, _>>()?;
             let added = self.loaned(ctx, |slots| {
-                transferred_loans(slots, transfer, held.unwrap_or_default())
-            })?;
+                let adding = (sources.as_slice(), transfer.mutable);
+                transferred_loans(slots, adding, held.unwrap_or_default())
+            });
             let Some(loans) = added else {
                 continue;
             };
+            let interior = (!whole).then(|| InteriorOrigin {
+                root,
+                path: domain.1.clone(),
+            });
             if whole {
                 self.aggregate_loans.insert(root, loans.clone());
             } else {
                 self.transfer_domain_loans.insert(domain, loans.clone());
             }
-            let interior = if whole {
-                None
-            } else {
-                Some(InteriorOrigin {
-                    root,
-                    path: self.payload_path(ctx, &transfer.dest_path)?,
-                })
-            };
             self.establish_loans_into(ctx, root, &loans, (&site, root), interior.as_ref())?;
         }
         Ok(())
     }
 
     /// What `find` finds over the slots this body's loans are placed on.
-    pub fn loaned<T>(
-        &mut self,
-        ctx: &Context,
-        find: impl FnOnce(&mut LoanSlots<'_>) -> pliron::result::Result<T>,
-    ) -> Result<T, EmitError> {
+    pub fn loaned<T>(&mut self, ctx: &Context, find: impl FnOnce(&mut LoanSlots<'_>) -> T) -> T {
         find(&mut LoanSlots {
             ctx,
             owners: &mut self.owner_slots,
             types: &self.slot_tys,
         })
-        .map_err(|error| self.failed(&error))
     }
 
     /// The loans the address of a place, built by
@@ -464,28 +467,27 @@ impl Emitter<'_> {
         let Some(source) = expression.children.first() else {
             return self.refuse("bind.aggregate_borrow");
         };
-        let reference = node
-            .ty
-            .as_ref()
-            .and_then(|ty| ty.kind().pointer_or_lit_ref());
-        if let Some(reference) = &reference
-            && let Origin::Place(origin) = reference.origin.uncast()
-            && lies_in_interior(origin)
+        let ty = self.imported_option(ctx, node.ty.as_ref())?;
+        let named = |reference: RefType| uncast(ctx, reference.origin.origin);
+        if let Some(origin) = ty
+            .and_then(|ty| pointer_or_lit_ref(ctx, ty))
+            .map(named)
+            .filter(|origin| lies_in_interior(ctx, *origin))
         {
             let place = self.container_place(ctx, source)?;
             let loan = self.loaned(ctx, |slots| {
                 pointer_place_loan(slots, origin, mutable, place, true)
-            })?;
+            });
             return Ok(loan.into_iter().collect());
         }
         let mut loans = self.storage_loans(ctx, source, mutable, true)?;
         let roots: Vec<VarId> = loans.iter().map(|loan| loan.place.root).collect();
-        if let Some(reference) = node.ty.as_ref().and_then(Ty::pointer_lit_ref)
-            && matches!(reference.origin.uncast(), Origin::Union(_))
+        if let Some(origin) = ty
+            .and_then(|ty| pointer_struct(ctx, ty)?.reference(ctx))
+            .map(named)
+            .filter(|origin| is_union(ctx, *origin))
         {
-            let named = self.loaned(ctx, |slots| {
-                pointer_origin_loans(slots, &reference.origin, mutable)
-            })?;
+            let named = self.loaned(ctx, |slots| pointer_origin_loans(slots, origin, mutable));
             loans.extend(
                 named
                     .into_iter()
@@ -503,20 +505,14 @@ impl Emitter<'_> {
         ctx: &Context,
         node: &CheckedExpr,
     ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
-        let Some((reference, mutable)) = node
-            .op
-            .selected_call()
-            .and_then(|contract| contract.result_ty.pointer_lit_ref())
-            .and_then(|reference| {
-                let mutable = reference.mutability.known()?;
-                Some((reference, mutable))
-            })
+        let result = node.op.selected_call().map(|contract| &contract.result_ty);
+        let Some((origin, mutable)) = self
+            .imported_option(ctx, result)?
+            .and_then(|ty| pointer_loan_parts(ctx, ty))
         else {
             return Ok(None);
         };
-        self.loaned(ctx, |slots| {
-            pointer_origin_loans(slots, &reference.origin, mutable)
-        })
+        Ok(self.loaned(ctx, |slots| pointer_origin_loans(slots, origin, mutable)))
     }
 
     /// The loans the result of method call `node`, an operator's call of its
@@ -539,8 +535,9 @@ impl Emitter<'_> {
         ) else {
             return self.refuse("bind.aggregate_borrow");
         };
+        let ty = self.imported_option(ctx, node.ty.as_ref())?;
         if borrowed_ref_arguments(&node.op).is_some()
-            && let Some(ty) = &node.ty
+            && let Some(ty) = ty
             && let Some(loans) = self.construction_loans(ctx, expression, node, ty)?
         {
             return Ok(loans);
@@ -554,7 +551,7 @@ impl Emitter<'_> {
         }
         let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {
             if self.type_receiver(object).is_none()
-                || !node.ty.as_ref().is_none_or(|ty| holds_references(ctx, ty))
+                || !ty.is_none_or(|ty| carries_references(ctx, ty))
             {
                 return Ok(Vec::new());
             }
@@ -567,9 +564,9 @@ impl Emitter<'_> {
         // A result type naming interiors of the receiver's own storage names
         // what it borrows exactly, the field each lies below included.
         if self.field_path(object)
-            && let Some(ty) = &node.ty
+            && let Some(ty) = ty
         {
-            let loans = self.interior_place_loans(ctx, ty, false, None)?;
+            let loans = self.interior_place_loans(ctx, ty, false, None);
             let receiver = self.place(ctx, object)?.root;
             if !loans.is_empty() && loans.iter().all(|loan| loan.place.root == receiver) {
                 return Ok(loans);
@@ -600,27 +597,27 @@ impl Emitter<'_> {
         named: &[String],
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = self.aggregate_borrows(ctx, source)?;
-        let mut lent = self.subscripted_origins(source);
+        let mut lent = self.subscripted_origins(ctx, source)?;
         if named.is_empty() {
-            lent.retain(lies_in_interior);
+            lent.retain(|origin| lies_in_interior(ctx, *origin));
         }
         if !lent.is_empty() {
             let container = self.container_place(ctx, source)?.map(|place| place.root);
-            for mut origin in lent {
-                if named.is_empty() {
-                    origin.path.push(OriginSeg::Subtree);
+            for origin in lent {
+                let origin = if named.is_empty() {
+                    step(ctx, origin, PayloadSeg::Subtree)
                 } else {
-                    let tags = named.iter().cloned();
-                    origin
-                        .path
-                        .extend(tags.map(|tag| OriginSeg::Interior(tag.into())));
-                }
-                let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, container))?;
+                    named.iter().fold(origin, |origin, tag| {
+                        let tag = PayloadTag::Known(tag.clone());
+                        step(ctx, origin, PayloadSeg::Interior(tag))
+                    })
+                };
+                let named = self.loaned(ctx, |slots| slots.interior_origin(origin, container));
                 let Some(interior) = named else {
                     continue;
                 };
                 loans.push(PlaceLoan {
-                    place: self.slot_root(ctx, interior.root)?,
+                    place: self.slot_root(interior.root),
                     mutable: false,
                     interior: Some(interior),
                     shared: false,
@@ -659,24 +656,45 @@ impl Emitter<'_> {
     /// The places the reference value of `expression` may point into: its
     /// interior references, and those the origin of the reference it reads
     /// names.
-    pub fn reference_places(&self, expression: &HirExpr) -> Vec<OriginPlace> {
-        let mut places: Vec<OriginPlace> = match self.computed_op(expression) {
+    pub fn reference_places(
+        &self,
+        ctx: &Context,
+        expression: &HirExpr,
+    ) -> Result<Vec<OriginKey>, EmitError> {
+        let interior = match self.computed_op(expression) {
             Some(CheckedOp::Variant {
                 op: VariantOp::Project { interior, .. },
                 ..
-            }) => interior.clone(),
+            }) => interior.as_ref(),
             op => op
                 .and_then(CheckedOp::callee)
-                .and_then(|callee| callee.interior_reference.clone()),
-        }
-        .into_iter()
-        .collect();
-        if let Some((reference, _)) = self.read_reference(expression) {
-            origin_places(&reference.origin, &mut places);
-        }
-        places.sort();
-        places.dedup();
-        places
+                .and_then(|callee| callee.interior_reference.as_ref()),
+        };
+        let read = self
+            .read_reference(expression)
+            .map(|(reference, _)| self.imported_origin(ctx, &reference.origin))
+            .transpose()?;
+        self.named_places(ctx, interior, read)
+    }
+
+    /// The place a check recorded as `interior` and those the origin `read`
+    /// names, in canonical order, each once.
+    pub fn named_places(
+        &self,
+        ctx: &Context,
+        interior: Option<&OriginPlace>,
+        read: Option<OriginKey>,
+    ) -> Result<Vec<OriginKey>, EmitError> {
+        let interior = interior
+            .map(|place| self.imported_origin(ctx, &Origin::Place(place.clone())))
+            .transpose()?;
+        let mut named: Vec<OriginKey> = interior
+            .into_iter()
+            .chain(read.map_or_default(|origin| places(ctx, origin)))
+            .collect();
+        named.sort_by(|left, right| compare_members(ctx, *left, *right));
+        named.dedup();
+        Ok(named)
     }
 
     /// The loans a borrow of place `source` takes, `shared` when a pointer's:
@@ -707,14 +725,14 @@ impl Emitter<'_> {
         }
         let root = container.as_ref().map(|place| place.root);
         let mut loans = Vec::new();
-        for origin in self.projected_origins(source) {
-            let named = self.loaned(ctx, |slots| slots.interior_origin(&origin, root))?;
+        for origin in self.projected_origins(ctx, source)? {
+            let named = self.loaned(ctx, |slots| slots.interior_origin(origin, root));
             let Some(canonical) = named else {
                 continue;
             };
             let place = match &container {
                 Some(place) if place.root == canonical.root => place.clone(),
-                _ => self.slot_root(ctx, canonical.root)?,
+                _ => self.slot_root(canonical.root),
             };
             loans.push(loan(place, interior_path(&canonical)));
         }
@@ -752,11 +770,15 @@ impl Emitter<'_> {
     /// The origins a view receiver `source` read through a subscript lies
     /// at: those of the reference the subscript returns, below which its
     /// fields lie; none for a receiver no name's subscript reaches.
-    fn subscripted_origins(&self, source: &HirExpr) -> Vec<OriginPlace> {
+    fn subscripted_origins(
+        &self,
+        ctx: &Context,
+        source: &HirExpr,
+    ) -> Result<Vec<OriginKey>, EmitError> {
         if self.subscript_root(source).is_none() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        self.projected_origins(source)
+        self.projected_origins(ctx, source)
     }
 
     /// Whether borrowed place `expression` is reached by fields and
@@ -778,39 +800,48 @@ impl Emitter<'_> {
     /// The places borrowed place `expression` lies in when a subscript or a
     /// call's reference result reaches it: each place that reference may
     /// point into, then the fields projected below it.
-    fn projected_origins(&self, expression: &HirExpr) -> Vec<OriginPlace> {
+    fn projected_origins(
+        &self,
+        ctx: &Context,
+        expression: &HirExpr,
+    ) -> Result<Vec<OriginKey>, EmitError> {
         let mut fields = Vec::new();
         let mut current = expression;
         while !self.crosses_reference(current) {
             match self.computed_op(current) {
                 Some(CheckedOp::Member { field, .. }) => {
-                    fields.push(OriginSeg::Field(field.clone()));
+                    fields.push(PayloadSeg::Field(field.clone()));
                 }
                 _ => fields.clear(),
             }
             let Some(object) = self.projected_object(current) else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             current = object;
         }
-        let mut places = self.reference_places(current);
-        for place in &mut places {
-            place.path.extend(fields.iter().rev().cloned());
-        }
-        places
+        let projected = |place| {
+            let below = fields.iter().rev().cloned();
+            below.fold(place, |place, field| step(ctx, place, field))
+        };
+        let reached = self.reference_places(ctx, current)?;
+        Ok(reached.into_iter().map(projected).collect())
     }
 
     /// The slots borrowed place `expression` may lie in when a subscript or a
     /// call's reference result reaches it ([`Self::projected_origins`]).
-    fn projected_roots(&self, expression: &HirExpr) -> Vec<VarId> {
+    fn projected_roots(
+        &self,
+        ctx: &Context,
+        expression: &HirExpr,
+    ) -> Result<Vec<VarId>, EmitError> {
         let mut roots: Vec<VarId> = self
-            .projected_origins(expression)
-            .iter()
-            .filter_map(|place| self.owner_slots.get(&place.root).copied())
+            .projected_origins(ctx, expression)?
+            .into_iter()
+            .filter_map(|place| self.owner_slots.get(&place_owner(ctx, place)?).copied())
             .collect();
         roots.sort_unstable();
         roots.dedup();
-        roots
+        Ok(roots)
     }
 
     /// Whether `expression` reads its place through a subscript or a call's
@@ -895,15 +926,13 @@ impl Emitter<'_> {
         ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
-        let Some((named, binders)) = construction_origin_places(ty) else {
+        let Some((named, binders)) = construction_origin_places(ctx, ty) else {
             return Ok(None);
         };
-        let result_mutable = ty
-            .kind()
-            .pointer_or_lit_ref()
-            .and_then(|reference| reference.mutability.known());
+        let result_mutable = pointer_or_lit_ref(ctx, ty)
+            .and_then(|reference| reference.origin.mutability(ctx)?.known());
         let recorded = borrowed_ref_arguments(&node.op).unwrap_or_default();
         let mut candidates: Vec<(&HirExpr, Option<bool>)> = Vec::new();
         for &(source, mutable) in recorded {
@@ -929,7 +958,10 @@ impl Emitter<'_> {
         let mut chosen_sources = Vec::new();
         let mut carried: Option<Vec<PlaceLoan>> = None;
         for (place, cast) in named {
-            let Some(root) = self.owner_slots.get(&place.root).copied() else {
+            let Some((owner, path)) = place_parts(ctx, place) else {
+                continue;
+            };
+            let Some(root) = self.owner_slots.get(&owner).copied() else {
                 continue;
             };
             let chosen = candidates
@@ -937,10 +969,9 @@ impl Emitter<'_> {
                 .zip(&lowered)
                 .position(|((argument, _), source)| match source {
                     Some(source) => {
-                        source.root == root
-                            && source_within(place_fields(source).as_deref(), &place.path)
+                        source.root == root && source_within(place_fields(source).as_deref(), &path)
                     }
-                    None => self.subscript_root(argument) == Some(place.root),
+                    None => self.subscript_root(argument) == Some(owner),
                 });
             chosen_sources.extend(chosen);
             let mutable = result_mutable
@@ -957,7 +988,7 @@ impl Emitter<'_> {
                 None => None,
             };
             match source {
-                Some(source) if source.root == root && !lies_in_interior(&place) => {
+                Some(source) if source.root == root && !lies_in_interior(ctx, place) => {
                     loans.push(PlaceLoan {
                         place: source,
                         mutable,
@@ -967,8 +998,8 @@ impl Emitter<'_> {
                     });
                 }
                 Some(source) => loans.extend(self.loaned(ctx, |slots| {
-                    pointer_place_loan(slots, &place, mutable, Some(source), true)
-                })?),
+                    pointer_place_loan(slots, place, mutable, Some(source), true)
+                })),
                 None => {
                     if carried.is_none() {
                         carried = Some(self.value_argument_loans(ctx, expression, node)?);
@@ -982,8 +1013,8 @@ impl Emitter<'_> {
                         .collect();
                     if from_values.is_empty() {
                         let kept = self.loaned(ctx, |slots| {
-                            pointer_place_loan(slots, &place, mutable, None, true)
-                        })?;
+                            pointer_place_loan(slots, place, mutable, None, true)
+                        });
                         loans.extend(kept.map(|loan| PlaceLoan {
                             setup: true,
                             ..loan
@@ -1048,7 +1079,7 @@ impl Emitter<'_> {
         ctx: &Context,
         expression: &HirExpr,
         node: &CheckedExpr,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let arguments = positional_then_keyword(expression, node);
         let mut loans = Vec::new();
@@ -1071,7 +1102,7 @@ impl Emitter<'_> {
             [sole] => Some(sole.place.root),
             _ => None,
         };
-        let mut loans = self.loaned(ctx, |slots| view_type_interior_loans(slots, ty, receiver))?;
+        let mut loans = self.loaned(ctx, |slots| view_type_interior_loans(slots, ty, receiver));
         for loan in lent {
             if loans.iter().all(|held| held.place.root != loan.place.root) {
                 loans.push(loan);
@@ -1137,14 +1168,6 @@ impl Emitter<'_> {
     }
 }
 
-/// Whether origin place `place` lies in an owned interior or a subtree.
-fn lies_in_interior(place: &OriginPlace) -> bool {
-    place
-        .path
-        .iter()
-        .any(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
-}
-
 /// The arguments of call `node`, which `expression` evaluates: its
 /// positional ones, then its keyword ones.
 pub fn positional_then_keyword<'e>(
@@ -1162,9 +1185,12 @@ pub fn positional_then_keyword<'e>(
     )
 }
 
-/// Whether a value of the checked type `ty` holds a reference.
-fn holds_references(ctx: &Context, ty: &Ty) -> bool {
-    import_type(ctx, ty).is_ok_and(|ty| carries_references(ctx, ty))
+/// The origin a `Pointer` of type `ty` holds and whether it lends it mutably;
+/// `None` for any other type, and at a binder's mutability.
+fn pointer_loan_parts(ctx: &Context, ty: TypeHandle) -> Option<(OriginKey, bool)> {
+    let reference = pointer_struct(ctx, ty)?.reference(ctx)?;
+    let mutable = reference.origin.mutability(ctx)?.known()?;
+    Some((reference.origin.origin, mutable))
 }
 
 /// The argument call `node`, which `expression` evaluates, binds from

@@ -964,6 +964,7 @@ impl Checker {
                 }
                 super::type_resolution::reject_trait_callable_call(&callable)?;
                 let target = self.indirect_callable_target(&callable);
+                self.record_callable_defaults(&expr.source_span(), &callable);
                 let (ret, _, error, _, _, attributes, _) = self.infer_callable_ty(
                     &expr.source_span(),
                     &callee_label(callee),

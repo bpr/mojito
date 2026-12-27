@@ -72,7 +72,9 @@ signature read from its own `!kgen.generator` or `!kgen.func`
 `TypeDeclInfo` or the module's `KgenModule`. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
-emission sits in its parser. `mojito-ir` holds the three functions that ask
+emission sits in its parser, and are asked of handles too: a call is shaped by
+its callee's `!kgen.generator` or `!kgen.func`, and its loans by the origin
+attributes of its types. `mojito-ir` holds the three functions that ask
 `mojito-native-core` for a layout, among them whether an owned argument stays in
 memory, until the dialects compute it themselves (R3561). A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
@@ -3139,7 +3141,7 @@ operands by a function type, so the verifier rejects a value at every slot
 call can pass a keyword operand: the fill places each recorded keyword at its
 parameter's slot or reports an invariant error naming it. A
 `mojito.call_method` or checked subscript accessor through a trait bound
-(`__trait_dispatch.…`) binds the requirement `Declarations::call_requirement`
+(`__trait_dispatch.…`) binds the requirement `KgenModule::call_requirement`
 finds over its recorded `refined_bound` (a pack element's always records its
 element bound), else the receiver type parameter's bounds, the one resolver
 `CalleeSignature::resolve` also uses, as upstream's `lit.call` of `@Trait::method` is verified against the
@@ -5793,9 +5795,9 @@ Its types are the ops' own handles, a parametric step's index
 (`Proj::Variant`, `Proj::FieldAt`) is the attribute the step's op holds, and an
 `InteriorOrigin`'s path is made of `lit::origin::PayloadSeg`s, so a pass reads
 a place out of its op (`export::chain_place`) with nothing exported. The
-emitter, which types its slots with a `Ty`, imports each type before it builds
-a place (`Emitter::typed_root`, `Emitter::project`) and exports the type of a
-place it reads (`Emitter::place_ty`).
+emitter types its slots, its values, and its places with handles too: it
+imports a checked type where it reads the checked fact (`Emitter::imported`),
+and exports nothing.
 
 A place is something that can be read, written, moved from, or borrowed:
 
