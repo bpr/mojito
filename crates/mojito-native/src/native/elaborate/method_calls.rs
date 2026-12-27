@@ -21,10 +21,8 @@ use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::export::{binary_operator, ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
-use mojito_dialect::kgen::func::export_generator;
 use mojito_dialect::kgen::param::domain::is_numeric_literal;
 use mojito_dialect::kgen::pog::OptionalNumber;
-use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::mojito::call::{CallMethodOp, PayloadParamArg, PayloadResultAdapter, name_of};
 use mojito_dialect::mojito::scalar::OperatorCallOp;
 use mojito_dialect::pliron::context::{Context, Ptr};
@@ -39,9 +37,8 @@ use mojito_dialect::transforms::method_calls::{
     Placement, builtin_copy, concretize_callee, postlude_placement, read_reference_result,
 };
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{PayloadTyArg, dyn_cast};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::{PatternRewriter, named_register_bound};
-use mojito_types::types::ParamDecl;
 
 use super::{Construct, Instantiation, member_symbol};
 use crate::native::mono::{
@@ -357,17 +354,6 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// The compile-time parameters the method call `call` declares.
-    fn method_param_decls(&self, call: &MethodCall) -> Result<Vec<ParamDecl>, String> {
-        let Some(handle) = call.param_decls else {
-            return Ok(Vec::new());
-        };
-        let ctx = &*self.ctx;
-        let generator = dyn_cast::<GeneratorType>(ctx, handle)
-            .ok_or_else(|| "a method call's `param_decls` is a `!kgen.generator`".to_string())?;
-        export_generator(ctx, self.params, &generator).map_err(|error| error.disp(ctx).to_string())
-    }
-
     /// Bind the method call `call`, which `op` holds, from its `facts`
     /// closed under `bindings`, and make `op` the `kgen.call` of the
     /// instance it names; a kept result adapter's postlude waits for the
@@ -381,18 +367,11 @@ impl Instantiation<'_, '_, '_, '_> {
     ) -> Result<(), MonoError> {
         let name = Operation::get_opid(op, self.ctx).to_string();
         let detail = format!("`{name}` of `{}`", call.method);
-        let param_decls = match self.method_param_decls(&call) {
-            Ok(param_decls) => param_decls,
-            Err(error) => {
-                self.refuse(Construct::NotAGeneratorOp, error);
-                return Ok(());
-            }
-        };
         let site = MethodCallSite {
             method: &call.method,
             resolved: call.resolved.as_deref(),
             arguments: call.arguments.len(),
-            param_decls: &param_decls,
+            param_decls: call.param_decls,
         };
         let template = self.template.clone();
         // A binding reads the call's facts as the instance closes them.
@@ -432,14 +411,17 @@ impl Instantiation<'_, '_, '_, '_> {
         let mut kept = call.arguments;
         if bound.reduced {
             self.specializer.drop_removed_arguments(
+                self.ctx,
                 &bound.target,
                 mojito_dialect::parameter_rules::CallOperands {
                     args: &mut kept,
                     spread: &mut spread,
                 },
-            );
+            )?;
         }
-        let receiver = !(bound.reduced && self.specializer.removes_receiver(&bound.target));
+        let removes =
+            bound.reduced && self.specializer.removes_receiver(self.ctx, &bound.target)?;
+        let receiver = !removes;
         let arguments = receiver
             .then_some(call.receiver)
             .into_iter()
@@ -479,18 +461,11 @@ impl Instantiation<'_, '_, '_, '_> {
             return Ok(());
         }
         let facts = self.method_call_facts(&call);
-        let param_decls = match self.method_param_decls(&call) {
-            Ok(param_decls) => param_decls,
-            Err(error) => {
-                self.refuse(Construct::NotAGeneratorOp, error);
-                return Ok(());
-            }
-        };
         let site = MethodCallSite {
             method: &call.method,
             resolved: call.resolved.as_deref(),
             arguments: call.arguments.len(),
-            param_decls: &param_decls,
+            param_decls: call.param_decls,
         };
         let template = self.template.clone();
         let facts = match self.answered(|ctx, specializer| {
@@ -526,7 +501,7 @@ impl Instantiation<'_, '_, '_, '_> {
             let operation = op.deref(ctx);
             operation.get_result(operation.get_num_results() - 1)
         };
-        let receiver = match self.specializer.direct_receiver(&symbol, true) {
+        let receiver = match self.specializer.direct_receiver(self.ctx, &symbol, true)? {
             Some(DirectReceiver::Out) => Some((out, true)),
             Some(DirectReceiver::FirstArgument) => {
                 call.arguments.first().map(|&value| (value, false))
@@ -543,7 +518,7 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         // A nested callee's leading arguments apply its generator to the
         // instance it is declared in, which the call then binds.
-        let nested = self.specializer.is_nested(&symbol);
+        let nested = self.specializer.is_nested(self.ctx, &symbol)?;
         let binding = self.answered(|ctx, specializer| {
             let binding = if nested {
                 specializer.bind_nested_bound_call(ctx, &template, &symbol, &facts)?
@@ -572,12 +547,13 @@ impl Instantiation<'_, '_, '_, '_> {
                 let mut arguments = call.arguments;
                 if reduced {
                     self.specializer.drop_removed_call_arguments(
+                        self.ctx,
                         &target,
                         mojito_dialect::parameter_rules::CallOperands {
                             args: &mut arguments,
                             spread: &mut spread,
                         },
-                    );
+                    )?;
                 }
                 let arguments = arguments.into_iter().chain(call.error_slot).collect();
                 let spread = spread.map_or(OptionalNumber::Absent, |position| {

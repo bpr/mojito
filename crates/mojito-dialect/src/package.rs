@@ -65,7 +65,6 @@ use crate::link::called_clones;
 use crate::rewriter::named_register_bound;
 use crate::transforms::callees::{Follows, PackageCallee, PackageGenerators, define_callee};
 use crate::transforms::pre_elaboration::{generator, lower_lit_pipeline, package_successors};
-use crate::types::ExportContext;
 
 /// A package's function bodies, each emitted with its unit the first time
 /// something asks for it, then finished as its importer finishes a body it
@@ -230,17 +229,11 @@ impl PackageBodies {
 
     /// The header of the finished generator of `name`, finishing it on first
     /// use; `None` when the package holds none.
-    ///
-    /// # Errors
-    ///
-    /// As [`GeneratorHeader::of`].
-    pub fn header(&self, name: &str) -> Result<Option<GeneratorHeader>> {
+    pub fn header(&self, name: &str) -> Option<GeneratorHeader> {
         self.locked(|held, bodies| {
             bodies
                 .finished_generator(held, name)
-                .map_or(Ok(None), |op| {
-                    GeneratorHeader::of(held, &ExportContext::default(), op)
-                })
+                .and_then(|op| GeneratorHeader::of(held, op))
         })
     }
 
@@ -681,7 +674,7 @@ impl<'a> HeldBodies<'a> {
             Some((op, recorded)) => (Some(op), Some(recorded)),
             None => (self.emit_again(ctx, row, name), None),
         };
-        self.verdict(ctx, (generator, recorded), &view, (reached, findings))
+        self.verdict((generator, recorded), &view, (reached, findings))
     }
 
     /// Finish the clone `name`, made by the pipeline pass at `stage` as
@@ -711,12 +704,7 @@ impl<'a> HeldBodies<'a> {
             Some((op, recorded)) => (op, Some(recorded)),
             None => (seed, None),
         };
-        self.verdict(
-            ctx,
-            (Some(generator), recorded),
-            &view,
-            (Vec::new(), findings),
-        )
+        self.verdict((Some(generator), recorded), &view, (Vec::new(), findings))
     }
 
     /// Run the package's [`BodyFinish`] over `module`, whose one generator
@@ -754,17 +742,10 @@ impl<'a> HeldBodies<'a> {
     /// `findings`.
     fn verdict(
         self,
-        ctx: &Context,
         (generator, recorded): (Option<Ptr<Operation>>, Option<FinishedPipeline>),
         view: &PackageView,
-        (mut reached, mut findings): (Vec<String>, Vec<String>),
+        (mut reached, findings): (Vec<String>, Vec<String>),
     ) -> FinishedBody {
-        // The elaborator reads the generator by its header first.
-        if let Some(op) = generator
-            && let Err(error) = GeneratorHeader::of(ctx, &ExportContext::default(), op)
-        {
-            findings.push(error.disp(ctx).to_string());
-        }
         for message in view.reached.messages(&self.package.declarations) {
             if !reached.contains(&message) {
                 reached.push(message);

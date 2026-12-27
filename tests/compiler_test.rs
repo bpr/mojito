@@ -4308,7 +4308,7 @@ fn a_package_body_calls_its_callees_clone() {
     }
     let clone = "IntLiteral.__neg__$REMOVED$ARG";
     assert!(bodies.contains(clone), "the package holds the clone");
-    assert!(matches!(bodies.header(clone), Ok(Some(_))) && bodies.findings(clone).is_empty());
+    assert!(bodies.header(clone).is_some() && bodies.findings(clone).is_empty());
     assert!(
         !package
             .declarations

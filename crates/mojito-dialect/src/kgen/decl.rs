@@ -4,8 +4,9 @@
 //!
 //! - `funcTypeGenerator`, a `!kgen.generator` of its `param_decls` over the
 //!   `!kgen.func` of its signature ([`super::func`]). A method's receiver is
-//!   the function's first input, named `self` and typed `kgen.param<Self>`, as
-//!   upstream's method signature holds it. Each argument default is its pog's
+//!   the function's first input, named `self` and typed as it is declared, or
+//!   `kgen.param<Self>` when it declares no type of its own, as upstream's
+//!   method signature holds it. Each argument default is its pog's
 //!   default ([`PogDefault::Argument`]), and an optional argument whose value
 //!   the declaration keeps elsewhere (a defaulted trait requirement's) an
 //!   elided one ([`PogDefault::Elided`]); each collector's convention its
@@ -36,7 +37,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::ResultConvention;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
-use mojito_types::origin::CallableEnvironment;
+use mojito_types::origin::{CallableEnvironment, RefTy};
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
 use super::func::{
@@ -160,13 +161,24 @@ pub fn import_declaration(
             declaration.lowered_name
         );
     }
-    if declaration.has_receiver {
-        func.params.push(
-            declaration
-                .receiver_ref
-                .clone()
-                .map_or_else(|| Ty::new(TyKind::SelfType), Ty::lit_ref),
+    if !declaration.has_receiver && declaration.receiver_ty.is_some() {
+        return input_err_noloc!(
+            "declaration `{}` has a receiver type and no receiver",
+            declaration.lowered_name
         );
+    }
+    if declaration.has_receiver {
+        let receiver = declaration
+            .receiver_ty
+            .clone()
+            .unwrap_or_else(|| Ty::new(TyKind::SelfType));
+        func.params.push(match declaration.receiver_ref.clone() {
+            Some(reference) => Ty::lit_ref(RefTy {
+                referent: receiver,
+                ..reference
+            }),
+            None => receiver,
+        });
         func.names.push(RECEIVER.to_string());
         func.required.push(true);
         func.conventions.push(declaration.receiver_convention);
@@ -390,28 +402,28 @@ pub fn export_declaration(
         );
     }
     let mut receiver_convention = None;
+    let mut receiver_ty = None;
     let mut receiver_ref = None;
     if extra.method {
-        let is_receiver = func
-            .params
-            .first()
-            .map(|ty| match ty.kind() {
-                TyKind::Ref(reference) => &reference.referent,
-                _ => ty,
-            })
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::SelfType))
-            && func.names.first().is_some_and(|name| name == RECEIVER)
+        let is_receiver = func.names.first().is_some_and(|name| name == RECEIVER)
             && func.required.first() == Some(&true)
             && func.keyword_only != Some(0);
         if !is_receiver {
             return input_err_noloc!(
-                "method `{}`'s first input is its receiver, `self: kgen.param<Self>`",
+                "method `{}`'s first input is its receiver, `self`",
                 signature.symbol
             );
         }
-        if let TyKind::Ref(reference) = func.params.remove(0).kind() {
-            receiver_ref = Some(reference.clone());
+        let mut receiver = func.params.remove(0);
+        if let TyKind::Ref(reference) = receiver.kind() {
+            let referent = reference.referent.clone();
+            receiver_ref = Some(RefTy {
+                referent: Ty::new(TyKind::SelfType),
+                ..reference.clone()
+            });
+            receiver = referent;
         }
+        receiver_ty = Some(receiver).filter(|ty| !matches!(ty.kind(), TyKind::SelfType));
         func.names.remove(0);
         func.required.remove(0);
         defaults.remove(0);
@@ -448,6 +460,7 @@ pub fn export_declaration(
         raises: func.raises,
         error_ty: func.error,
         ref_params: Vec::new(),
+        receiver_ty,
         receiver_ref,
         availability,
         enclosing: match &extra.enclosing {

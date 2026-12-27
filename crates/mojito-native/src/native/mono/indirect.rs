@@ -10,9 +10,13 @@
 //! first where upstream never makes it indirect (R3327).
 
 use mojito_ast::ast::ArgConvention;
+use mojito_dialect::call_bindings::signature_passes_receiver;
+use mojito_dialect::kgen::pog::DeclExtra;
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::mangling::contract_target;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::slots::signature_returns_out_self;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -49,12 +53,15 @@ pub(in crate::native) struct KeptIndirect {
 /// names the instance's concrete parameter types.
 pub(in crate::native) fn kept_indirect_call(
     ctx: &Context,
-    contract: &[ParamDecl],
+    contract: &GeneratorType,
     resolved: Option<&str>,
     callee: TypeHandle,
 ) -> KeptIndirect {
     KeptIndirect {
-        clears_contract: contract.iter().all(ParamDecl::is_origin),
+        clears_contract: contract
+            .decls
+            .iter()
+            .all(|decl| matches!(decl, DeclExtra::Origin { .. })),
         resolved: resolved
             .filter(|target| target.starts_with("__trait_dispatch."))
             .and_then(|_| contract_target(ctx, callee)),
@@ -91,17 +98,19 @@ impl Specializer<'_> {
         // A body with no generator is declared under no binders, or in this
         // body: a callable parameter reaches a body nested elsewhere, which
         // inherits nothing from this instance.
-        let scope = region.or_else(|| {
-            self.nested_within(&target, owner)
-                .then(|| self.enclosing.clone())
-        });
+        let scope = match region {
+            Some(region) => Some(region),
+            None => self
+                .nested_within(ctx, &target, owner)?
+                .then(|| self.enclosing.clone()),
+        };
         // A closure over folded value parameters already names its lifted
         // body's instance.
         if !self.functions.contains_key(target.as_str()) {
             return Ok(KnownCallee::Named(target));
         }
         let receiver = self
-            .value_receiver(&target)
+            .value_receiver(ctx, &target)?
             .map(receiver)
             .transpose()?
             .flatten();
@@ -139,10 +148,14 @@ impl Specializer<'_> {
         target: &str,
         ty: TypeHandle,
     ) -> Result<bool, MonoError> {
-        let declaration = self.template_declaration(target);
-        let consumes = declaration.is_some_and(|declaration| {
-            mojito_dialect::call_bindings::passes_receiver(declaration)
-                && declaration.receiver_convention == Some(ArgConvention::Deinit)
+        let target = self.instance_template(target);
+        let callee = self.struct_catalog.callee(ctx, target)?;
+        let consumes = callee.is_some_and(|callee| {
+            signature_passes_receiver(target, &callee.operands)
+                && callee
+                    .operands
+                    .receiver
+                    .is_some_and(|receiver| receiver.convention == Some(ArgConvention::Deinit))
         });
         Ok(consumes && referent(ctx, ty).is_none() && !self.register_passable(ctx, ty)?)
     }
@@ -152,13 +165,17 @@ impl Specializer<'_> {
     /// first argument, and an initializer read as a value returns the
     /// struct its `out self` initializes. A `def` nested in an initializer
     /// is spelled under it but declares no receiver.
-    fn value_receiver(&self, target: &str) -> Option<DirectReceiver> {
-        let declaration = self.declarations.get(target)?;
-        if mojito_dialect::call_bindings::passes_receiver(declaration) {
-            Some(DirectReceiver::FirstArgument)
-        } else {
-            mojito_dialect::slots::returns_out_self(target, declaration)
-                .then_some(DirectReceiver::Out)
-        }
+    fn value_receiver(
+        &self,
+        ctx: &Context,
+        target: &str,
+    ) -> Result<Option<DirectReceiver>, MonoError> {
+        Ok(self.struct_catalog.callee(ctx, target)?.and_then(|callee| {
+            if signature_passes_receiver(target, &callee.operands) {
+                Some(DirectReceiver::FirstArgument)
+            } else {
+                signature_returns_out_self(target, &callee.operands).then_some(DirectReceiver::Out)
+            }
+        }))
     }
 }

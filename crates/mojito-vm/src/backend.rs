@@ -11,7 +11,6 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::pliron::context::Context;
@@ -66,8 +65,8 @@ impl Backend {
     }
 
     /// Load the `kgen.func` ops of `module` in `ctx`, a compile-time
-    /// application's fragment as the elaborator built it, each declared by one
-    /// of `functions`, for [`Self::evaluate`] to run.
+    /// application's fragment as the elaborator built it, for
+    /// [`Self::evaluate`] to run.
     ///
     /// # Errors
     ///
@@ -76,10 +75,9 @@ impl Backend {
         &self,
         ctx: &Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
-        functions: Vec<FunctionDeclaration>,
     ) -> Result<ConcreteProgram, RuntimeError> {
         match self {
-            Self::Vm(vm) => vm.load_fragment(ctx, module, functions),
+            Self::Vm(vm) => vm.load_fragment(ctx, module),
         }
     }
 

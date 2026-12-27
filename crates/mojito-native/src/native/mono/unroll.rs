@@ -10,6 +10,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::hlcf::ops::ComptimeForSequence;
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::param::value::spelled_value;
 
 impl Specializer<'_> {
@@ -26,20 +27,17 @@ impl Specializer<'_> {
         call: bool,
         iteration: &Bindings,
     ) -> Result<Option<bool>, MonoError> {
-        let Some(generic) = self
-            .region_binders_up_to(target, template)
-            .filter(|binders| {
-                !binders.is_empty()
-                    && binders
-                        .iter()
-                        .all(|binder| iteration.values.contains_key(binder))
-            })
-            .and_then(|_| self.declarations.get(target.as_str()))
-            .map(|declaration| declaration.argument_binders().next().is_some())
-        else {
+        let binders = self.region_binders_up_to(ctx, target, template)?;
+        let bound = binders.is_some_and(|binders| {
+            !binders.is_empty()
+                && binders
+                    .iter()
+                    .all(|binder| iteration.values.contains_key(binder))
+        });
+        if !bound {
             return Ok(None);
-        };
-        if generic {
+        }
+        if self.is_generic_function(ctx, target)? {
             let (bindings, arguments) = self.nested_bindings(ctx, target, iteration, false)?;
             *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments));
             return Ok(Some(false));
@@ -59,19 +57,30 @@ impl Specializer<'_> {
     /// body nested in a region body that was inlined into `template` is a
     /// generator over both regions' binders, as one nested in `template`'s
     /// own region is over that region's.
-    fn region_binders_up_to(&self, target: &str, template: &str) -> Option<Vec<ParamRef>> {
+    fn region_binders_up_to(
+        &self,
+        ctx: &Context,
+        target: &str,
+        template: &str,
+    ) -> Result<Option<Vec<ParamRef>>, MonoError> {
+        // A clone without unused arguments declares its generator's nested
+        // bodies.
+        let template = mojito_symbol::symbol::removed_argument_generator(template);
         let mut binders = Vec::new();
-        let mut link = self.declarations.get(target)?;
-        loop {
-            binders.extend(link.region_binders.iter().map(ParamDecl::binder));
-            let enclosing = link.enclosing.as_deref()?;
-            // A clone without unused arguments declares its generator's
-            // nested bodies.
-            if enclosing == mojito_symbol::symbol::removed_argument_generator(template) {
-                return Some(binders);
+        let mut name = target;
+        while let Some(callee) = self.struct_catalog.callee(ctx, name)? {
+            let region = generator(ctx, callee.region_binders)?;
+            let region = DeclaredParams::new(ctx, &region);
+            binders.extend(region.params().iter().map(DeclaredParam::reference));
+            let Some(enclosing) = callee.enclosing.as_deref() else {
+                return Ok(None);
+            };
+            if enclosing == template {
+                return Ok(Some(binders));
             }
-            link = self.declarations.get(enclosing)?;
+            name = enclosing;
         }
+        Ok(None)
     }
 
     /// The iterators the loop binds under the bindings, in order, as

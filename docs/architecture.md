@@ -94,7 +94,10 @@ and makes each instance by cloning the struct's own op
 `StructGeneratorOp`. It evaluates a compile-time value as the attribute the op
 holds, and keys an application's result by its argument attributes
 (`Specializer::evaluated`, R3728), as upstream's `concretizeParameterExpr` does.
-What it declares holds a `Ty` or a `CtValue` still, until R3729. The
+It reads a declaration as the op that makes it (`KgenModule::callee`, R3729), a
+function's parameters off its `!kgen.generator` (`DeclaredParams`), and closes
+an instance's signature on that type (`Specializer::instance_signature`), as
+upstream rewrites a generator's own type. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
@@ -611,8 +614,9 @@ selection, never a body). The specializer is built over the generator module
 and the program's declarations and holds no body. What it asks of a callee
 before the elaborator clones it is the generator's header
 (`dialect::header::GeneratorHeader`): the parameters and arguments
-`remove-unused-params` removed, its run-time parameter count, and the receiver
-type its entry block gives. Upstream reads the same off a generator's op, whose
+`remove-unused-params` removed, and its run-time parameter count. A method's
+receiver is the first input of its declared type: the type its `self` spells, or
+`Self`. Upstream reads the same off a generator's op, whose
 region its bytecode reader loads only once the generator is materialized, so a
 lookup alone materializes no package body as a generator here either. A direct
 call of a generator that removed arguments names a clone without them, made on
@@ -5947,7 +5951,7 @@ binder the application leaves deferred staying its own reference in each struct
 slot that reads it: `declared_associated_type` under the instance's `Bindings`
 (`struct_instance`, which binds packs, defaults, and erased arguments),
 `associated_type` through `ParamBindings`. The elaborator reads the declaration
-row itself (`StructCatalog::declaration`, `mono/catalog.rs`). Elaborated ops
+row off the struct's op (`StructCatalog::op`, `mono/catalog.rs`). Elaborated ops
 carry no associated types.
 
 A loop or comprehension whose iterable has an `__iter__` step, borrowed or
@@ -9631,7 +9635,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   demands it (`Specializer::record_struct_member`), so `DBox[1]` and `DBox[2]`
   share one `DBox.__deinit__$mono`, as upstream's struct nests its member
   generators. The table names each other special method and trait requirement
-  the struct's type reaches, too (`Declarations::reached_from_type`), each a
+  the struct's type reaches, too (`KgenModule::reached_from_type`), each a
   full instance: the generator a call names without its unused arguments is no
   entry (`Specializer::enqueue`), keyed by the template's method spelling,
   overload qualifier included, and the backends select among a member's entries
@@ -9640,7 +9644,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `WBox.write_to$mono`. It also names every other instance of a member the
   struct's type reaches, as upstream's conformance witness tables do: a special
   method or a requirement of a trait the struct declares
-  (`declarations::Declarations::reached_from_type`, `Specializer::table_key`,
+  (`KgenModule::reached_from_type`, `Specializer::table_key`,
   R1006). Those stay live through the calls that name them. A `SIMD` instance
   type has such a concrete declaration too
   (`SIMD$mono$VDType$int32$VSIMDLength$4$`), as upstream's `SIMD[dt, n]` is a

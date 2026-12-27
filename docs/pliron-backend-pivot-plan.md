@@ -1274,8 +1274,8 @@ package's checked syntax.
 | W6.22 | R3559 (landed 2026-12-27) | An instance is keyed by its parameters as Rust values. Landed as a key of parameter attributes, which names the instance too, and the elaborator asks the source module's `TypeDeclInfo` how a value is passed, copied, dropped, and translated. Its other uses of a Rust value are three slices of their own, W6.22a to W6.22c. | `InstanceKey` holds `PayloadTyArg`s, `mono/{method_call,instances}.rs` name no `Ty`, and `call_contract::owned_register` has no copy. What was measured is below. | W6.13, W6.21 |
 | W6.22a | R3727 (landed 2026-12-27) | A struct instance is discovered and torn down as a `Ty`. Landed as worklists of type handles, and as an instance made the way upstream's elaborator makes a `StructInstanceOp`: the struct's own `lit.struct_decl` cloned and closed (`StructDeclOp::instantiate`), where a Rust declaration was built and then imported. A fragment's module clones those ops, and the VM reads its structs from them. The one export left is the layout index's (R3561). What was measured is below. | Discovery and teardown name no `Ty`, and no destroyed field's type names a parameter of its struct. | W6.22 |
 | W6.22b | R3728 (landed 2026-12-27) | The elaborator evaluates a compile-time value as a `CtValue`. Landed as one evaluation, `Specializer::evaluated`, upstream's `concretizeParameterExpr`: a constant, a condition, a message, a loop's header, an attribute, and an application's argument are each its answer. `Applications` and `evaluations` key a result by its argument attributes, `Backend::evaluate` takes and returns the dialects' values, and a parameter rebind is judged where the evaluation meets it. Beyond the entry: the elaborator no longer reads a call's compile-time arguments, which the instantiated ones decide, so `GetWitness`, `witness_arguments`, and the binding of explicit arguments are gone. What was measured is below. | `mono/` names `Const`, `CtValue`, and `ParamExpr` only in `bridge.rs`, but for the layout index (R3561). | W6.22a |
-| W6.22c | R3729 | The elaborator reads a declaration as the check's. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
-| W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
+| W6.22c | R3729 (landed 2026-12-27) | The elaborator reads a declaration as the check's. Landed as one lookup, `KgenModule::callee`, for the program's functions and the package's: a function's parameters are walked off its `!kgen.generator` (`DeclaredParams`), an instance's signature is that type closed (`Specializer::instance_signature`), and a `where` clause is read from its constraints. The type a method's `self` spells is the first input of its declared type, so the header holds none, and `load_fragment` reads its declarations off the module. `mono/bridge.rs` is gone. What was measured is below. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
+| W6.23 | R3560 (landed 2026-12-27, with R3729) | The elaborator exports the types of the ops it clones. The slices before it had ported every site, and R3729 removed the last reader. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
 | W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
 | W6.25 | R3562 | The VM loads each type and constant through a Rust copy. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
 | W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24 |
@@ -1987,6 +1987,26 @@ package's checked syntax.
     the native backend prints what the VM does for the 19 that were asked.
   - `mojito run` takes 240 ms for `hello_world` and 1.77 s for
     `writable_trait_library` in a release build, warm, as before.
+- What R3729 (W6.22c) found, on 2026-12-27:
+  - A method that spells the type of its `self` (`self: Held[U]`) signed `Self`,
+    and only its entry block held the type, so a header had to carry it from one
+    context to another. It signs the type now, as upstream's does. Its instance
+    signs `Self`: one that kept its template's open receiver has a parameter
+    nothing decides.
+  - The package's clone of a generator without its unused arguments is declared
+    in the program only when its body joins the program. A question asked before
+    that, such as its `where` clause or the binders in its scope, is asked of the
+    generator, which answers the same. Asked of the clone, it failed 12 of the
+    sampled fixtures.
+  - The entry after this one, R3560, had nothing left. `mojito-native` exports a
+    type for a native layout alone (R3561).
+  - `mono/tests.rs` still builds its cases as `Ty` and `CtValue`, through three
+    helpers. R3565 takes them.
+  - `mojito run` prints the same as before for 278 fixtures, and the native
+    backend prints what the VM does for the 28 that were asked.
+  - `mojito run` takes as long as before. At `opt-level` 1, `hello_world` takes
+    0.50 s of processor time and `writable_trait_library` 3.55 s, both before and
+    after; no release build was timed.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

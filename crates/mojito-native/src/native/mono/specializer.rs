@@ -8,6 +8,12 @@ use super::seam::LifecycleDemand;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::declaration::SlotParameter;
+use mojito_dialect::binder_scopes;
+use mojito_dialect::call_bindings::signature_passes_receiver;
+use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::{
     declared_struct, is_function, is_numeric_literal, known, vector,
@@ -15,21 +21,29 @@ use mojito_dialect::kgen::param::domain::{
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::value::{constant_of, spelled_value};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
-use mojito_dialect::kgen::pog::ConstraintPayload;
+use mojito_dialect::kgen::pog::{
+    ArgDefaultKey, ArgDefaultPayload, ConstraintPayload, DeclExtra, PogDefault,
+};
 use mojito_dialect::kgen::types::{GeneratorType, SimdType};
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, nested_types};
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::structs::StructDeclOp;
-use mojito_dialect::lit::type_decl_info::is_string_literal;
+use mojito_dialect::lit::type_decl_info::{is_string_literal, literal_elements};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mangling::{instance_symbol, member_table_name};
+use mojito_dialect::mojito::slot::peeled;
+use mojito_dialect::parameter_rules::{
+    CallOperands, signature_removed_argument_operands, signature_removed_call_operands,
+};
+use mojito_dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
+use mojito_dialect::pliron::builtin::types::FunctionType;
 use mojito_dialect::pop::memory::holds_reference;
 use mojito_dialect::type_facts::{erases_an_argument, signature_type};
 use mojito_dialect::types::isa;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{TrivialLifecycle, TyKind, trivial_predicate_spelling};
+use mojito_types::types::{TrivialLifecycle, trivial_predicate_spelling};
 use mojito_vm::runtime::RuntimeError;
 use std::collections::BTreeMap;
 
@@ -38,38 +52,17 @@ impl<'a> Specializer<'a> {
     /// it does not define being `package`'s: the worklist, instance keys and
     /// names, and call binding the elaborator over `kgen.generator` ops
     /// (`native::elaborate`) runs on.
-    ///
-    /// # Errors
-    ///
-    /// A generator whose header does not read.
     pub(in crate::native) fn new(
         ctx: &Context,
         generators: &GeneratorModule<'a>,
         package: Option<&'a PackageBodies>,
         target: Option<&'a NativeTarget>,
-    ) -> Result<Self, MonoError> {
+    ) -> Self {
         let source = generators.declarations();
-        let headers = generators.headers(ctx).map_err(|error| MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: format!("a generator does not read: {}", error.disp(ctx)),
-        })?;
-        Ok(Self {
-            source,
+        Self {
             target,
-            functions: headers::Headers::new(headers, package),
-            declarations: Catalog::new(
-                source
-                    .functions
-                    .iter()
-                    .map(|d| (d.lowered_name.as_str(), d)),
-                source.imported.as_ref(),
-            ),
-            structs: Catalog::new(
-                source.structs.iter().map(|d| (d.name.as_str(), d)),
-                source.imported.as_ref(),
-            ),
-            struct_catalog: Rc::new(StructCatalog::new(source, generators.symbols())),
+            functions: headers::Headers::new(generators.headers(ctx), package),
+            struct_catalog: Rc::new(StructCatalog::new(generators.symbols())),
             queue: VecDeque::new(),
             instances: Vec::new(),
             instance_index: HashMap::new(),
@@ -95,8 +88,6 @@ impl<'a> Specializer<'a> {
             fuel: mojito_vm::crossing::CTFE_FUEL,
             vm: Backend::compile_time(target.cloned()),
             discovered_types: HashSet::new(),
-            output_function_decls: Vec::new(),
-            output_decl_positions: HashMap::new(),
             output_structs: Vec::new(),
             output_struct_positions: HashMap::new(),
             pending_struct_members: HashMap::new(),
@@ -110,7 +101,7 @@ impl<'a> Specializer<'a> {
             blocked: None,
             discoveries: HashMap::new(),
             unroll_spent: 0,
-        })
+        }
     }
 
     /// Enqueue the instance of the entry `entry` and answer its name. An
@@ -120,14 +111,13 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         entry: &str,
     ) -> Result<String, MonoError> {
-        let decl = self.declarations.get(entry);
         if !self.functions.contains_key(entry) {
             return Err(self.error(
                 None,
                 format!("entry function `{entry}` (not found in the program)"),
             ));
         }
-        if decl.is_some_and(|decl| decl.argument_binders().next().is_some()) {
+        if self.is_generic_function(ctx, entry)? {
             return Err(self.error(
                 Some(entry),
                 format!("generic entry `{entry}` has unresolved parameters"),
@@ -143,19 +133,21 @@ impl<'a> Specializer<'a> {
     /// 0 otherwise; `None` for a call of no method.
     pub(in crate::native) fn direct_receiver(
         &self,
+        ctx: &Context,
         callee: &str,
         out_typed: bool,
-    ) -> Option<DirectReceiver> {
+    ) -> Result<Option<DirectReceiver>, MonoError> {
         if mojito_symbol::symbol::is_initializer_symbol(callee)
-            && !self.is_nested(callee)
             && out_typed
+            && !self.is_nested(ctx, callee)?
         {
-            return Some(DirectReceiver::Out);
+            return Ok(Some(DirectReceiver::Out));
         }
-        self.declarations
-            .get(callee)
-            .is_some_and(mojito_dialect::call_bindings::passes_receiver)
-            .then_some(DirectReceiver::FirstArgument)
+        Ok(self
+            .struct_catalog
+            .callee(ctx, callee)?
+            .filter(|declared| signature_passes_receiver(callee, &declared.operands))
+            .map(|_| DirectReceiver::FirstArgument))
     }
 
     /// The next instance on the worklist still pending, in demand order.
@@ -172,7 +164,6 @@ impl<'a> Specializer<'a> {
         Bindings {
             structs: Rc::clone(&self.struct_catalog),
             applications: Some(Rc::clone(&self.applications)),
-            exports: Rc::clone(&self.exports),
             ..Bindings::default()
         }
     }
@@ -182,11 +173,7 @@ impl<'a> Specializer<'a> {
     /// A template that also removed an argument removed them from the
     /// generator a direct call names, so they are those of a `reduced`
     /// demand alone; any other keeps every parameter.
-    pub(super) fn removed_params(
-        &self,
-        template: &str,
-        reduced: bool,
-    ) -> Rc<[mojito_types::param_expr::ParamId]> {
+    pub(super) fn removed_params(&self, template: &str, reduced: bool) -> Rc<[ParamId]> {
         self.functions
             .get(template)
             .filter(|header| reduced || header.removed_args.is_empty())
@@ -208,14 +195,21 @@ impl<'a> Specializer<'a> {
 
     /// Whether `target`'s reduced generator removed its method receiver
     /// (`GeneratorHeader::removed_args`), so a call of it passes none.
-    pub(in crate::native) fn removes_receiver(&self, target: &str) -> bool {
-        self.declarations
+    pub(in crate::native) fn removes_receiver(
+        &self,
+        ctx: &Context,
+        target: &str,
+    ) -> Result<bool, MonoError> {
+        let removed = self
+            .functions
             .get(target)
-            .is_some_and(|declaration| declaration.has_receiver)
+            .is_some_and(|header| header.removed_args.contains(&0));
+        let receives = |callee: &Callee| callee.operands.receiver.is_some();
+        Ok(removed
             && self
-                .functions
-                .get(target)
-                .is_some_and(|header| header.removed_args.contains(&0))
+                .struct_catalog
+                .callee(ctx, target)?
+                .is_some_and(receives))
     }
 
     /// Drop from a direct call of `target`'s reduced generator the
@@ -226,101 +220,106 @@ impl<'a> Specializer<'a> {
     /// is never evaluated, leaves nothing. A method call's arguments follow
     /// its receiver, so a removed slot past the receiver binds the
     /// declaration's position one lower, and the call's collector
-    /// position follows the collector's operand ([`mojito_dialect::parameter_rules::CallOperands::remove`]).
+    /// position follows the collector's operand ([`CallOperands::remove`]).
     /// It gives the operands the call no longer passes.
     pub(in crate::native) fn drop_removed_arguments<T>(
         &self,
+        ctx: &Context,
         target: &str,
-        mut operands: mojito_dialect::parameter_rules::CallOperands<'_, T>,
-    ) -> Vec<T> {
-        let (Some(declaration), Some(header)) =
-            (self.declarations.get(target), self.functions.get(target))
-        else {
-            return Vec::new();
+        mut operands: CallOperands<'_, T>,
+    ) -> Result<Vec<T>, MonoError> {
+        let callee = self.struct_catalog.callee(ctx, target)?;
+        let Some((callee, header)) = callee.zip(self.functions.get(target)) else {
+            return Ok(Vec::new());
         };
-        let positional = mojito_dialect::parameter_rules::removed_argument_operands(
-            declaration,
+        let positional = signature_removed_argument_operands(
+            &callee.operands,
             &header.removed_args,
             operands.args.len(),
         );
-        operands.remove(&positional)
+        Ok(operands.remove(&positional))
     }
 
     /// Drop from a direct `call` of `target`'s reduced generator the
     /// operands that bind the parameters it removed, as
     /// [`Self::drop_removed_arguments`] does, a receiver the call passes as
-    /// its operand 0 ([`mojito_dialect::call_bindings::passes_receiver`]) included.
+    /// its operand 0 ([`signature_passes_receiver`]) included.
     pub(in crate::native) fn drop_removed_call_arguments<T>(
         &self,
+        ctx: &Context,
         target: &str,
-        mut operands: mojito_dialect::parameter_rules::CallOperands<'_, T>,
-    ) -> Vec<T> {
-        let (Some(declaration), Some(header)) =
-            (self.declarations.get(target), self.functions.get(target))
-        else {
-            return Vec::new();
+        mut operands: CallOperands<'_, T>,
+    ) -> Result<Vec<T>, MonoError> {
+        let callee = self.struct_catalog.callee(ctx, target)?;
+        let Some((callee, header)) = callee.zip(self.functions.get(target)) else {
+            return Ok(Vec::new());
         };
-        let positional = mojito_dialect::parameter_rules::removed_call_operands(
-            declaration,
+        let positional = signature_removed_call_operands(
+            (target, &callee.operands),
             &header.removed_args,
             operands.args.len(),
         );
-        operands.remove(&positional)
+        Ok(operands.remove(&positional))
     }
 
     /// [`Self::removed_params`] of `template` as binders, each with the
     /// spelling its declaration gives it: its own, an enclosing body's, or
     /// its struct's.
-    fn removed_binders(&self, template: &str, reduced: bool) -> Vec<ParamRef> {
+    fn removed_binders(
+        &self,
+        ctx: &Context,
+        template: &str,
+        reduced: bool,
+    ) -> Result<Vec<ParamRef>, MonoError> {
         let removed = self.removed_params(template, reduced);
         if removed.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let scope = self.binder_scope(template);
-        removed
+        let scope = self.binder_scope(ctx, template)?;
+        let scope = DeclaredParams::new(ctx, &scope);
+        let declared = |params: &DeclaredParams<'_>, id: &ParamId| {
+            let ids = std::slice::from_ref(id);
+            let mut params = params.arguments_params();
+            params
+                .find(|param| param.is_among(ids))
+                .map(DeclaredParam::reference)
+        };
+        Ok(removed
             .iter()
             .map(|id| {
-                scope
-                    .iter()
-                    .chain(
-                        self.structs.get(&id.owner).into_iter().flat_map(
-                            mojito_checked::declaration::StructDeclaration::argument_binders,
-                        ),
-                    )
-                    .find(|decl| decl.id() == id)
-                    .map_or_else(
-                        || ParamRef {
-                            id: id.clone(),
-                            name: id.owner.clone(),
-                        },
-                        ParamDecl::binder,
-                    )
+                declared(&scope, id)
+                    .or_else(|| {
+                        let owner = self.struct_catalog.params(ctx, &id.owner)?;
+                        declared(&DeclaredParams::new(ctx, &owner), id)
+                    })
+                    .unwrap_or_else(|| ParamRef {
+                        id: id.clone(),
+                        name: id.owner.clone(),
+                    })
             })
-            .collect()
+            .collect())
     }
 
-    /// The instance arguments of `target`'s parameters `decls` under
-    /// `bindings`: [`bound_solution`] of each past the `owner_covered` decls that
-    /// restate the owner's parameters, without those the body removed.
+    /// The instance arguments of `target`'s parameters `params` under
+    /// `bindings`: [`bound_solution`] of each, without those the body removed.
     pub(super) fn own_arguments(
         &self,
         ctx: &Context,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         bindings: &Bindings,
         target: &str,
-        owner_covered: usize,
     ) -> Result<Vec<PayloadTyArg>, MonoError> {
         let removed = self.removed_params(target, bindings.reduced);
-        decls
+        params
+            .params()
             .iter()
-            .skip(owner_covered)
-            .filter(|decl| !removed.contains(decl.id()))
-            .map(|decl| bound_solution(ctx, decl, bindings, target))
+            .filter(|param| !param.is_among(&removed))
+            .map(|param| bound_solution(ctx, param, bindings, target))
             .collect()
     }
 
-    /// The values of `target`'s own origin `mut=` binders its generator
-    /// keeps, in declared order: upstream's generator is keyed on every
+    /// The values of the origin `mut=` binders among `params`, `target`'s whole
+    /// list, that are its own and its generator keeps, in declared order: upstream's generator is keyed on every
     /// parameter it keeps, so a body reading `mut` has one instance per
     /// mutability, though no instance argument carries the binder. A kept
     /// binder the call's arguments leave undecided (an argument over an
@@ -330,7 +329,7 @@ impl<'a> Specializer<'a> {
     pub(super) fn mutability_arguments(
         &self,
         ctx: &Context,
-        declaration: &FunctionDeclaration,
+        params: &DeclaredParams<'_>,
         bindings: &mut Bindings,
         target: &str,
     ) -> Result<Vec<PayloadTyArg>, MonoError> {
@@ -338,19 +337,18 @@ impl<'a> Specializer<'a> {
             .functions
             .get(target)
             .map_or_else(Rc::default, |header| header.removed_params);
-        let decls = &declaration.param_decls;
-        declaration
-            .mutability_binders()
-            .filter(|decl| {
-                !removed.contains(decl.id())
-                    && mojito_symbol::symbol::owns_binder(target, &decl.id().owner)
+        params
+            .mutability_params()
+            .filter(|param| {
+                !param.is_among(&removed)
+                    && mojito_symbol::symbol::owns_binder(target, param.id().0)
             })
-            .map(|decl| {
-                let binder = decl.binder();
+            .map(|param| {
+                let binder = param.reference();
                 if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                     bindings.removed.push(binder);
                 }
-                owner_solution(ctx, decl, decls, bindings, target)
+                owner_solution(ctx, param, bindings, target)
             })
             .collect()
     }
@@ -391,10 +389,14 @@ impl<'a> Specializer<'a> {
         {
             None
         } else {
-            self.table_owner(ctx, template, &bindings)
+            self.table_owner(ctx, template, &bindings)?
         };
-        if let Some(declaration) = self.declarations.get(template)
-            && let Availability::Disproven(message) = self.availability(ctx, declaration, &bindings)
+        // A clone is declared where its body joins the program, and what its
+        // `where` clause asks is its generator's.
+        let generator = mojito_symbol::symbol::removed_argument_generator(template);
+        if let Some(callee) = self.struct_catalog.callee(ctx, generator)?
+            && let Availability::Disproven(message) =
+                self.availability(ctx, callee.signature, &bindings)
         {
             let instance = bindings.self_instance.as_ref().map_or_else(
                 || "this instance".to_string(),
@@ -424,15 +426,11 @@ impl<'a> Specializer<'a> {
                     .any(|id| *id.owner == **owner_template) =>
             {
                 let removed = self.removed_params(template, bindings.reduced);
-                let decls = self
-                    .structs
-                    .get(owner_template.as_str())
-                    .map_or_default(|owner| owner.param_decls.as_slice());
-                arguments = ParamDecl::instance_binders(decls)
-                    .filter(|decl| !removed.contains(decl.id()))
-                    .map(|decl| owner_solution(ctx, decl, decls, &bindings, template))
-                    .chain(arguments.into_iter().map(Ok))
-                    .collect::<Result<_, _>>()?;
+                arguments = self
+                    .owner_arguments(ctx, owner_template, &removed, &bindings, template)?
+                    .into_iter()
+                    .chain(arguments)
+                    .collect();
                 None
             }
             Some((_, instance))
@@ -451,14 +449,11 @@ impl<'a> Specializer<'a> {
             // `(2.5).__neg__`'s and `(1.5).__neg__`'s, and a pointer's to
             // each pointee.
             Some((owner_template, _)) => {
-                let decls = self
-                    .structs
-                    .get(owner_template.as_str())
-                    .map_or_default(|owner| owner.param_decls.as_slice());
-                arguments = ParamDecl::instance_binders(decls)
-                    .map(|decl| owner_solution(ctx, decl, decls, &bindings, template))
-                    .chain(arguments.into_iter().map(Ok))
-                    .collect::<Result<_, _>>()?;
+                arguments = self
+                    .owner_arguments(ctx, owner_template, &[], &bindings, template)?
+                    .into_iter()
+                    .chain(arguments)
+                    .collect();
                 None
             }
             None => None,
@@ -512,7 +507,7 @@ impl<'a> Specializer<'a> {
             || self
                 .removed_params(template, key.reduced)
                 .iter()
-                .any(|id| key.owner.is_none() || !self.structs.contains_key(&id.owner));
+                .any(|id| key.owner.is_none() || self.struct_catalog.op(&id.owner).is_none());
         // The generator a direct call names with the unused arguments
         // removed is a clone of its own, as upstream's `_REMOVED_ARG`.
         let reduced_template;
@@ -590,6 +585,27 @@ impl<'a> Specializer<'a> {
         Ok(name)
     }
 
+    /// The arguments `bindings` give the parameters an instance of the struct
+    /// `owner` holds ([`DeclaredParams::instance_params`]), which lead the
+    /// arguments of its member `target`, but those in `removed`.
+    fn owner_arguments(
+        &self,
+        ctx: &Context,
+        owner: &str,
+        removed: &[ParamId],
+        bindings: &Bindings,
+        target: &str,
+    ) -> Result<Vec<PayloadTyArg>, MonoError> {
+        let Some(generic) = self.struct_catalog.params(ctx, owner) else {
+            return Ok(Vec::new());
+        };
+        DeclaredParams::new(ctx, &generic)
+            .instance_params()
+            .filter(|param| !param.is_among(removed))
+            .map(|param| owner_solution(ctx, param, bindings, target))
+            .collect()
+    }
+
     /// The concrete struct whose member table records an instance of
     /// `template` under `bindings`, with the key it records it under: its
     /// owner instance, the `SIMD` instance its bound dtype and length or
@@ -601,8 +617,10 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         bindings: &Bindings,
-    ) -> Option<(String, String)> {
-        let key = self.table_key(template)?;
+    ) -> Result<Option<(String, String)>, MonoError> {
+        let Some(key) = self.table_key(ctx, template)? else {
+            return Ok(None);
+        };
         let instance = bindings
             .self_instance
             .as_ref()
@@ -610,12 +628,14 @@ impl<'a> Specializer<'a> {
         let name = if let Some(name) = instance {
             name
         } else {
-            let (owner, _) = mojito_symbol::symbol::split_method_symbol(template)?;
+            let Some((owner, _)) = mojito_symbol::symbol::split_method_symbol(template) else {
+                return Ok(None);
+            };
             self.slot_instance_ty(ctx, owner, bindings)
                 .and_then(|ty| member_table_name(ctx, ty))
                 .unwrap_or_else(|| owner.to_string())
         };
-        Some((name, key))
+        Ok(Some((name, key)))
     }
 
     /// The closed `SIMD` or string literal type a member of `owner`
@@ -632,13 +652,13 @@ impl<'a> Specializer<'a> {
         if owner != LangItem::Simd.linked() && owner != LangItem::StringLiteral.linked() {
             return None;
         }
-        let declaration = self.structs.get(owner)?;
-        let arguments = declaration
-            .argument_binders()
-            .map(|decl| {
+        let generic = self.struct_catalog.params(ctx, owner)?;
+        let arguments = DeclaredParams::new(ctx, &generic)
+            .arguments_params()
+            .map(|param| {
                 bindings
                     .values
-                    .get(&decl.binder())
+                    .get(&param.reference())
                     .copied()
                     .map(PayloadTyArg::Val)
             })
@@ -651,35 +671,49 @@ impl<'a> Specializer<'a> {
     /// `template` under, when a backend reaches it from the struct's type:
     /// a lifecycle member under its bare name (`__deinit__`); another
     /// special method or a requirement of a trait the struct declares
-    /// (`Declarations::reached_from_type`) under the template's method
+    /// ([`KgenModule::reached_from_type`]) under the template's method
     /// spelling, overload qualifier included (`__eq__$ov$Self`), as
     /// upstream's struct nests these members and its conformances' witness
     /// tables name them. `None` for any other function, and for a
     /// constructor, which is the instance its construction names.
-    fn table_key(&mut self, template: &str) -> Option<String> {
+    fn table_key(&mut self, ctx: &Context, template: &str) -> Result<Option<String>, MonoError> {
         if let Some(key) = self.table_keys.get(template) {
-            return key.clone();
+            return Ok(key.clone());
         }
-        let key =
-            mojito_symbol::symbol::split_method_symbol(template).and_then(|(owner, method)| {
-                let base = method.split('$').next().unwrap_or(method);
-                if base == "__init__" {
-                    return None;
-                }
-                if mojito_dialect::struct_reads::LIFECYCLE_MEMBERS.contains(&base) {
-                    return Some(base.to_string());
-                }
-                // Only the `Writable` witness is reached from the type; a
-                // `write_to` over any other writer is an ordinary overload.
-                if matches!(base, "write_to" | "write_repr_to") && !self.writes_protocol(template) {
-                    return None;
-                }
-                self.source
-                    .reached_from_type(owner, method)
-                    .then(|| method.to_string())
-            });
+        let key = match mojito_symbol::symbol::split_method_symbol(template) {
+            Some((owner, method)) => self.member_key(ctx, template, (owner, method))?,
+            None => None,
+        };
         self.table_keys.insert(template.to_string(), key.clone());
-        key
+        Ok(key)
+    }
+
+    /// The key of the method `method` of the struct `owner`, whose symbol is
+    /// `template` ([`Self::table_key`]).
+    fn member_key(
+        &self,
+        ctx: &Context,
+        template: &str,
+        (owner, method): (&str, &str),
+    ) -> Result<Option<String>, MonoError> {
+        let base = method.split('$').next().unwrap_or(method);
+        if base == "__init__" {
+            return Ok(None);
+        }
+        if mojito_dialect::struct_reads::LIFECYCLE_MEMBERS.contains(&base) {
+            return Ok(Some(base.to_string()));
+        }
+        // Only the `Writable` witness is reached from the type; a `write_to`
+        // over any other writer is an ordinary overload.
+        if matches!(base, "write_to" | "write_repr_to") && !self.writes_protocol(ctx, template)? {
+            return Ok(None);
+        }
+        let reached = self
+            .struct_catalog
+            .module()
+            .reached_from_type(ctx, owner, method)
+            .map_err(|error| unread(ctx, &error))?;
+        Ok(reached.then(|| method.to_string()))
     }
 
     /// Record `instance` under the key `member` names in its struct's
@@ -853,53 +887,37 @@ impl<'a> Specializer<'a> {
     /// The bindings the body of the instance `key`, demanded under
     /// `bindings`, substitutes under: the parameters its generator removed
     /// stay bound, and layout and application queries are answered.
-    pub(super) fn body_bindings(&self, key: &InstanceKey, bindings: &Bindings) -> Bindings {
+    pub(super) fn body_bindings(
+        &self,
+        ctx: &Context,
+        key: &InstanceKey,
+        bindings: &Bindings,
+    ) -> Result<Bindings, MonoError> {
         let mut removed = bindings.removed.clone();
         removed.extend(
-            self.removed_binders(&key.template, key.reduced)
+            self.removed_binders(ctx, &key.template, key.reduced)?
                 .into_iter()
                 .filter(|binder| {
-                    key.owner.is_none() || !self.structs.contains_key(&binder.id.owner)
+                    key.owner.is_none() || self.struct_catalog.op(&binder.id.owner).is_none()
                 }),
         );
-        Bindings {
+        Ok(Bindings {
             layout: self.layout_oracle(),
             applications: Some(Rc::clone(&self.applications)),
             removed,
             ..bindings.clone()
-        }
-    }
-
-    /// The declaration of the instance `name` of `template`, from the
-    /// template's `declaration` under `bindings`: substituted, named for
-    /// the instance, with no parameter, availability, or enclosing body
-    /// left, and each constructed default naming its instance.
-    pub(in crate::native) fn function_instance_declaration(
-        &mut self,
-        ctx: &Context,
-        template: &str,
-        mut declaration: FunctionDeclaration,
-        bindings: &Bindings,
-        name: &str,
-    ) -> Result<FunctionDeclaration, MonoError> {
-        substitute_declaration(ctx, &mut declaration, bindings)?;
-        name.clone_into(&mut declaration.lowered_name);
-        declaration.param_decls.clear();
-        declaration.availability.clear();
-        declaration.enclosing = None;
-        self.instantiate_constructed_defaults(ctx, template, &mut declaration)?;
-        Ok(declaration)
+        })
     }
 
     /// Erase (`_REMOVED_ARG`) each argument of one call of `target`, whose
-    /// parameters `decls` declares, that binds a parameter `target`
+    /// parameters are `params`, that binds a parameter `target`
     /// removed and has no value under `bindings`: an instantiated one, or
     /// one of its static `receiver`'s.
     pub(super) fn erase_valueless_call_arguments(
         &self,
         ctx: &Context,
         target: &str,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         instantiated_args: &mut [PayloadTyArg],
         receiver: Option<&mut TypeHandle>,
         bindings: &Bindings,
@@ -918,33 +936,30 @@ impl<'a> Specializer<'a> {
         let reads_erased = |argument: &PayloadTyArg| {
             matches!(argument, PayloadTyArg::Val(_)) && names_removed(ctx, argument, bindings)
         };
-        let erase = |decls: &[ParamDecl], arguments: &mut [PayloadTyArg]| {
-            for (decl, argument) in decls.iter().zip(arguments) {
-                let erasable = removed.contains(decl.id())
-                    || (decl.is_origin_mutability_binder(decls) && reads_erased(argument));
+        let erase = |params: &DeclaredParams<'_>, arguments: &mut [PayloadTyArg]| {
+            for (param, argument) in params.params().iter().zip(arguments) {
+                let erasable =
+                    param.is_among(&removed) || (param.is_mutability && reads_erased(argument));
                 if erasable && close_argument(ctx, argument, &probe).is_err() {
                     *argument = removed_argument(ctx);
                 }
             }
         };
-        if instantiated_args.len() == decls.len() {
-            erase(decls, instantiated_args);
+        if instantiated_args.len() == params.params().len() {
+            erase(params, instantiated_args);
         }
         if let Some(receiver) = receiver
             && let Some(applied) = declared_struct(ctx, *receiver)
-            && let Some(owner) = self.structs.get(applied.symbol.as_str())
+            && let Some(generic) = self.struct_catalog.params(ctx, &applied.symbol)
             && close_type(ctx, *receiver, &probe).is_err()
         {
             let mut arguments = applied.args.clone();
-            let view = owner.argument_view();
-            erase(
-                if arguments.len() == owner.param_decls.len() {
-                    &owner.param_decls
-                } else {
-                    &view
-                },
-                &mut arguments,
-            );
+            let owner = DeclaredParams::new(ctx, &generic);
+            if arguments.len() == owner.params().len() {
+                erase(&owner, &mut arguments);
+            } else {
+                erase(&owner.argument_view(), &mut arguments);
+            }
             *receiver = StructType::get(ctx, applied.symbol.clone(), arguments).into();
         }
     }
@@ -1057,7 +1072,7 @@ impl<'a> Specializer<'a> {
     /// elaborator builds, is verified as the fragment the VM runs, and the
     /// frozen result is cached by the instance's name. The leading
     /// arguments bind the function's compile-time parameters but its
-    /// origins, in declared order ([`FunctionDeclaration::application_view`]),
+    /// origins, in declared order ([`DeclaredParams::instance_view`]),
     /// an origin's `mut=` binder among them. The
     /// arguments past the function's compile-time parameters are the values
     /// of its runtime ones (`h(n)`, a `def` the check applied by name), which
@@ -1075,35 +1090,37 @@ impl<'a> Specializer<'a> {
         args: &[ParamKey],
         bindings: &Bindings,
     ) -> Result<PayloadValue, MonoError> {
-        let declaration = self.declarations.get(function).ok_or_else(|| {
+        let catalog = Rc::clone(&self.struct_catalog);
+        let callee = catalog.callee(ctx, function)?.ok_or_else(|| {
             self.error(
                 Some(template),
                 format!("compile-time application of `{function}`, which has no declaration"),
             )
         })?;
-        let result_ty = declaration.ret_ty.clone();
+        let generic = generator(ctx, callee.signature)?;
+        let declared = DeclaredParams::new(ctx, &generic);
+        let operands = &callee.operands;
         // A nested `def`'s generator is applied to the binders in scope where
         // it is declared before its own arguments, as the pin applies
         // `outer.mk`'s generator to `outer`'s parameters.
-        let scope = declaration
-            .enclosing
-            .is_some()
-            .then(|| self.nested_application_scope(function));
-        let (enclosing, args) = args.split_at(scope.as_ref().map_or(0, Vec::len).min(args.len()));
+        let scope = match callee.enclosing {
+            Some(_) => Some(self.nested_application_scope(ctx, function)?),
+            None => None,
+        };
+        let scoped = scope.as_ref().map_or(0, |scope| scope.inputs.len());
+        let (enclosing, args) = args.split_at(scoped.min(args.len()));
         // A method's receiver is its first runtime argument; an
         // `__init__`'s `out self` is its result.
-        let receives = declaration.has_receiver;
-        let arity = |decls: &[ParamDecl]| {
-            decls.len() + usize::from(receives) + declaration.param_types.len()
-        };
+        let runtime = usize::from(operands.receiver.is_some()) + operands.parameters.len();
+        let arity = |params: &DeclaredParams<'_>| params.params().len() + runtime;
         // A positional collector takes a run of any length, flat, as the
         // check applies it (`total(n, 1)`).
-        let collects = declaration.variadic.is_some();
-        let takes = |decls: &[ParamDecl], count: usize| {
+        let collects = operands.collector.is_some();
+        let takes = |params: &DeclaredParams<'_>, count: usize| {
             if collects {
-                count >= arity(decls)
+                count >= arity(params)
             } else {
-                count == arity(decls)
+                count == arity(params)
             }
         };
         // A static method of a generic struct is applied to the instance it
@@ -1112,19 +1129,20 @@ impl<'a> Specializer<'a> {
         // instance still carries them (`StringSpan[ImmStaticOrigin]`): it
         // is the owner when the application leads with that instance past
         // the method's own arity.
+        let view = declared.instance_view();
         let owner = mojito_symbol::symbol::split_method_symbol(function)
             .filter(|_| scope.is_none())
-            .and_then(|(name, _)| self.structs.get(name).map(|owner| (name, owner)))
-            .filter(|(name, owner)| {
-                owner.argument_binders().next().is_some()
-                    || (takes(
-                        &declaration.application_view(),
-                        args.len().saturating_sub(1),
-                    ) && args
-                        .first()
-                        .is_some_and(|arg| names_instance_of(ctx, *arg, name)))
+            .filter(|(name, _)| {
+                catalog.takes_arguments(ctx, name)
+                    || (takes(&view, args.len().saturating_sub(1))
+                        && args
+                            .first()
+                            .is_some_and(|arg| names_instance_of(ctx, *arg, name)))
             })
-            .map(|(_, owner)| owner);
+            .and_then(|(name, _)| catalog.params(ctx, name));
+        let owner = owner
+            .as_deref()
+            .map(|generic| DeclaredParams::new(ctx, generic));
         let (instance, args) = match (owner, args.split_first()) {
             (Some(owner), Some((instance, args))) => (Some((owner, *instance)), args),
             _ => (None, args),
@@ -1134,12 +1152,12 @@ impl<'a> Specializer<'a> {
         // generic struct's `__init__` restates its struct's parameters
         // first, which the instance binds and names, as a construction's
         // receiver does: no argument carries them.
-        let view = declaration.application_view();
-        let own_decls = &view[instance.map_or(0, |(owner, _)| {
-            owner_covered_prefix(&owner.instance_view(), &view)
-        })..];
-        let parameters = arity(own_decls);
-        if !takes(own_decls, args.len()) {
+        let restated = instance
+            .as_ref()
+            .map_or(0, |(owner, _)| owner.instance_view().restated_by(&view));
+        let own = view.past(restated);
+        let parameters = arity(&own);
+        if !takes(&own, args.len()) {
             return Err(self.error(
                 Some(template),
                 format!(
@@ -1149,7 +1167,7 @@ impl<'a> Specializer<'a> {
                 ),
             ));
         }
-        let (args, called) = args.split_at(own_decls.len());
+        let (args, called) = args.split_at(own.params().len());
         // A function the check applied by its own name takes the values of
         // its arguments as a call does (`SIMDLength(w)`).
         let mut called_values = Vec::with_capacity(called.len());
@@ -1163,14 +1181,10 @@ impl<'a> Specializer<'a> {
         // The collector's run is the one list a call passes it, at its
         // slot.
         if collects {
-            let declared = parameters - own_decls.len();
-            let start = (0..=declared)
-                .find(|&slot| {
-                    declaration.slot_parameter(slot)
-                        == mojito_checked::declaration::SlotParameter::Variadic
-                })
-                .unwrap_or(declared);
-            let run = called.len() - declared;
+            let start = (0..=runtime)
+                .find(|&slot| matches!(operands.slot(slot), Some((SlotParameter::Variadic, _))))
+                .unwrap_or(runtime);
+            let run = called.len() - runtime;
             let collected = called
                 .drain(start..start + run)
                 .filter_map(|value| value.get(ctx).node.as_constant().cloned())
@@ -1200,9 +1214,9 @@ impl<'a> Specializer<'a> {
         let removed = self.removed_params(function, false);
         // A removed binder's argument may not resolve: its error is dropped.
         let mut parameter_arguments = Vec::with_capacity(args.len());
-        for (decl, arg) in own_decls.iter().zip(args) {
-            let argument = self.bound_argument(ctx, template, (decl, *arg), bindings);
-            parameter_arguments.push(if removed.contains(decl.id()) {
+        for (param, arg) in own.params().iter().zip(args) {
+            let argument = self.bound_argument(ctx, template, (param, *arg), bindings);
+            parameter_arguments.push(if param.is_among(&removed) {
                 argument.ok().flatten()
             } else {
                 argument?
@@ -1227,20 +1241,19 @@ impl<'a> Specializer<'a> {
                 let what = "an instance that is no struct";
                 self.unresolved_argument(ctx, template, function, (what, instance))
             })?;
-            bind_application(ctx, owner, &applied.args, &mut instance_bindings)
+            bind_application(ctx, &owner, &applied.args, &mut instance_bindings)
                 .map_err(|error| self.error(Some(template), error))?;
             let owner = nominal_template(&applied.symbol).to_string();
             instance_bindings.self_instance = Some((owner, ty));
         }
-        for ((decl, arg), argument) in own_decls.iter().zip(args).zip(parameter_arguments) {
+        for ((param, arg), argument) in own.params().iter().zip(args).zip(parameter_arguments) {
             // An origin's `mut=` binder is bound here, and keyed with the
             // instance's mutability tail ([`Self::mutability_arguments`]).
-            let mutability = decl.is_origin_mutability_binder(&declaration.param_decls);
-            let keyed = !removed.contains(decl.id()) && !mutability;
-            let binder = decl.binder();
+            let keyed = !param.is_among(&removed) && !param.is_mutability;
+            let binder = param.reference();
             let Some(argument) = argument else {
-                if keyed && !decl.is_origin() {
-                    let what = if matches!(decl, ParamDecl::Type { .. }) {
+                if keyed && !param.is_origin() {
+                    let what = if matches!(param.decl, DeclExtra::Type { .. }) {
                         "an unresolved type"
                     } else {
                         "an unresolved value"
@@ -1271,7 +1284,7 @@ impl<'a> Specializer<'a> {
         }
         arguments.extend(self.mutability_arguments(
             ctx,
-            declaration,
+            &declared,
             &mut instance_bindings,
             function,
         )?);
@@ -1317,7 +1330,6 @@ impl<'a> Specializer<'a> {
                     .iter()
                     .map(|&member| self.instances[member].1.clone())
                     .collect(),
-                functions: self.fragment_functions(&closure),
                 structs: self.output_structs.clone(),
             };
             return Err(self.block_on(&name, seam::Blocker::Fragment(Box::new(request))));
@@ -1356,8 +1368,11 @@ impl<'a> Specializer<'a> {
         self.fuel = remaining;
         // The result is the function's declared one: a literal it returns
         // (`return y` of `comptime y: Int = 5`) is materialized at that type.
-        let value = imported(ctx, &result_ty)
-            .ok()
+        let returned = || Some(CalleeResults::of(ctx, callee.signature)?.returned);
+        let value = operands
+            .result
+            .map(|result| result.ty)
+            .or_else(returned)
             .and_then(|ty| constant_as(ctx, &value, ty).ok())
             .and_then(|value| value.get(ctx).node.as_constant().cloned())
             .unwrap_or(value);
@@ -1418,24 +1433,24 @@ impl<'a> Specializer<'a> {
             .map(|elements| RuntimePackType::get(ctx, elements).into()))
     }
 
-    /// What an application's argument `arg` binds the parameter `decl` to
+    /// What an application's argument `arg` binds the parameter `param` to
     /// under `bindings` ([`Self::type_argument`], [`Self::argument_value`]).
     /// `None` when it stays open, and for an origin.
     fn bound_argument(
         &mut self,
         ctx: &Context,
         template: &str,
-        (decl, arg): (&ParamDecl, ParamKey),
+        (param, arg): (&DeclaredParam<'_>, ParamKey),
         bindings: &Bindings,
     ) -> Result<Option<PayloadTyArg>, MonoError> {
-        Ok(match decl {
-            ParamDecl::Type { variadic, .. } => self
-                .type_argument(ctx, template, (*variadic, arg), bindings)?
+        Ok(match param.decl {
+            DeclExtra::Type { .. } => self
+                .type_argument(ctx, template, (param.is_type_pack(), arg), bindings)?
                 .map(PayloadTyArg::Ty),
-            ParamDecl::Value { .. } => self
+            DeclExtra::Value { .. } => self
                 .argument_value(ctx, template, arg, bindings)?
                 .map(PayloadTyArg::Val),
-            ParamDecl::Origin { .. } => None,
+            DeclExtra::Origin { .. } => None,
         })
     }
 
@@ -1459,14 +1474,14 @@ impl<'a> Specializer<'a> {
 
     /// The binders a compile-time application of the nested body
     /// `function` binds before its own parameters
-    /// ([`mojito_dialect::binder_scopes::nested_application_scope`]).
-    fn nested_application_scope(&self, function: &str) -> Vec<ParamDecl> {
-        mojito_dialect::binder_scopes::nested_application_scope(
-            function,
-            |name| self.declarations.get(name),
-            |name| self.structs.get(name),
-            |name| self.source.trait_declaration(name),
-        )
+    /// ([`binder_scopes::nested_application_params`]).
+    fn nested_application_scope(
+        &self,
+        ctx: &Context,
+        function: &str,
+    ) -> Result<GeneratorType, MonoError> {
+        binder_scopes::nested_application_params(ctx, function, self.struct_catalog.module())
+            .map_err(|error| unread(ctx, &error))
     }
 
     /// The bindings of the binders `scope` of the nested body `function` to
@@ -1477,11 +1492,13 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         function: &str,
-        scope: &[ParamDecl],
+        scope: &GeneratorType,
         args: &[ParamKey],
         bindings: &Bindings,
     ) -> Result<Bindings, MonoError> {
         let mut bound = self.base_bindings();
+        let scope = DeclaredParams::new(ctx, scope);
+        let scope = scope.params();
         if scope.len() != args.len() {
             return Err(self.error(
                 Some(template),
@@ -1492,18 +1509,16 @@ impl<'a> Specializer<'a> {
                 ),
             ));
         }
-        for (decl, arg) in scope.iter().zip(args) {
-            let what = match decl {
-                ParamDecl::Type { .. } => "an unresolved type",
-                ParamDecl::Value { .. } => "an unresolved value",
-                ParamDecl::Origin { .. } => continue,
+        for (param, arg) in scope.iter().zip(args) {
+            let what = match param.decl {
+                DeclExtra::Type { .. } => "an unresolved type",
+                DeclExtra::Value { .. } => "an unresolved value",
+                DeclExtra::Origin { .. } => continue,
             };
-            match self.bound_argument(ctx, template, (decl, *arg), bindings)? {
-                Some(PayloadTyArg::Ty(ty)) => {
-                    bind_enclosing_type(ctx, decl, &decl.binder(), ty, &mut bound);
-                }
+            match self.bound_argument(ctx, template, (param, *arg), bindings)? {
+                Some(PayloadTyArg::Ty(ty)) => bind_enclosing_type(ctx, param, ty, &mut bound),
                 Some(PayloadTyArg::Val(value)) => {
-                    bound.values.insert(decl.binder(), value);
+                    bound.values.insert(param.reference(), value);
                 }
                 _ => {
                     return Err(self.unresolved_argument(ctx, template, function, (what, *arg)));
@@ -1575,19 +1590,6 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// The function declaration of each member of the fragment at `closure`.
-    fn fragment_functions(&self, closure: &[usize]) -> Vec<FunctionDeclaration> {
-        let names: HashSet<&str> = closure
-            .iter()
-            .map(|&member| self.instances[member].1.as_str())
-            .collect();
-        self.output_function_decls
-            .iter()
-            .filter(|declaration| names.contains(declaration.lowered_name.as_str()))
-            .cloned()
-            .collect()
-    }
-
     /// What answers a layout application in the instance being built: the
     /// target and every struct declaration known so far —
     /// the instances discovered before it and the source's non-generic
@@ -1598,6 +1600,7 @@ impl<'a> Specializer<'a> {
             target,
             structs: Rc::clone(&self.layout_structs),
             catalog: Rc::clone(&self.struct_catalog),
+            exports: Rc::clone(&self.exports),
         }))
     }
 
@@ -1720,123 +1723,145 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    /// A parameter defaulting to a recorded constructor over a generic struct
-    /// instance (`dir: Optional[String] = None`, `x: Optional[Int] = 5`):
-    /// the omitted-argument path runs the constructor's instance for the
-    /// concrete parameter type, so enqueue it and respell the default's target
-    /// to that instance. The instance is keyed on the parameter's type, so the
-    /// wrapped literal plays no part in selecting it. A lowered default
-    /// function (`s: String = String("a")`) is the call's to run: every call
-    /// leaving the slot out names its instance, so the declaration enqueues
-    /// none.
-    fn instantiate_constructed_defaults(
+    /// The type of the instance of `template` under `bindings`, from the
+    /// `!kgen.generator` `declared` of a declaration, a method's when `method`:
+    /// closed ([`close_signature`]), each constructed default naming its
+    /// instance.
+    pub(super) fn instance_signature(
+        &mut self,
+        ctx: &Context,
+        template: &str,
+        (declared, method): (TypeHandle, bool),
+        bindings: &Bindings,
+    ) -> Result<TypeHandle, MonoError> {
+        let mut closed = close_signature(ctx, (declared, method), bindings)?;
+        let inputs = dyn_cast::<FunctionType>(ctx, closed.values)
+            .map_or_else(Vec::new, |values| values.arg_types());
+        for (pog, input) in closed.args.pogs.iter_mut().zip(inputs) {
+            if let PogDefault::Argument(default) = pog.default {
+                let ty = peeled(ctx, input);
+                pog.default = self.instantiated_default(ctx, template, default, ty)?;
+            }
+        }
+        Ok(instance_generator(ctx, closed))
+    }
+
+    /// The default `default` of a parameter of the closed type `ty` in an
+    /// instance of `owner`.
+    ///
+    /// One a recorded constructor over a generic struct instance makes
+    /// (`dir: Optional[String] = None`, `x: Optional[Int] = 5`) names the
+    /// constructor's instance, demanded, which the omitted-argument path runs.
+    /// The instance is keyed on the parameter's type, so the wrapped literal
+    /// plays no part in selecting it. A lowered default function
+    /// (`s: String = String("a")`) is the call's to run: every call leaving the
+    /// slot out names its instance, so the declaration demands none.
+    fn instantiated_default(
         &mut self,
         ctx: &Context,
         owner: &str,
-        declaration: &mut FunctionDeclaration,
-    ) -> Result<(), MonoError> {
-        let value_types = declaration.value_types();
-        for (index, default) in declaration.defaults.iter_mut().enumerate() {
-            let Some(CheckedConst::Construct { target, arg, .. }) = default else {
-                continue;
-            };
-            if matches!(**arg, CheckedConst::Construct { .. }) {
-                continue;
-            }
-            if !self.functions.contains_key(target.as_str()) {
-                continue;
-            }
-            let Some(param_ty) = value_types.get(index) else {
-                continue;
-            };
-            let Some((struct_name, arguments)) = param_ty.kind().as_non_simd_struct() else {
-                continue;
-            };
-            if is_symbolic(ctx, param_ty) {
-                continue;
-            }
-            // A non-generic constructor needs no instance, but this default may
-            // be the only thing that reaches it, so it is enqueued like any
-            // other concrete callee. A struct keyed on its origins' `mut=`
-            // alone binds no constructor parameter from the default's
-            // type, whose slot no binder decides.
-            if arguments.is_empty()
-                || self
-                    .struct_catalog
-                    .declaration(nominal_template(struct_name))
-                    .is_none_or(|declaration| declaration.argument_binders().next().is_none())
-            {
-                if self.reads_parameters(target) {
-                    continue;
-                }
-                *target =
-                    SymbolRef::new(self.enqueue(ctx, target, self.base_bindings(), Vec::new())?);
-                continue;
-            }
-            let (bindings, arguments) = self.infer_receiver_call(
-                ctx,
-                owner,
-                target,
-                imported(ctx, param_ty)?,
-                ReceiverCall::default(),
-            )?;
-            // An instance that erased a struct parameter its constructor
-            // reads names no construction for the default: each call leaving
-            // the slot out builds the struct its own application spells,
-            // as upstream's callee names no default.
-            let removed = self.removed_params(target, false);
-            if bindings
-                .removed
-                .iter()
-                .any(|binder| !removed.contains(&binder.id))
-            {
-                *default = None;
-                continue;
-            }
-            let instance = self.enqueue(ctx, target, bindings, arguments)?;
-            *target = SymbolRef::new(instance);
+        default: ArgDefaultKey,
+        ty: TypeHandle,
+    ) -> Result<PogDefault, MonoError> {
+        let kept = PogDefault::Argument(default);
+        let ArgDefaultPayload::Construct {
+            target,
+            arg,
+            parameter,
+            arguments,
+        } = default.get(ctx)
+        else {
+            return Ok(kept);
+        };
+        if matches!(arg.get(ctx), ArgDefaultPayload::Construct { .. })
+            || !self.functions.contains_key(target)
+        {
+            return Ok(kept);
         }
-        Ok(())
+        let Some(applied) = declared_struct(ctx, ty).filter(|_| !is_elaborated_parametric(ctx, ty))
+        else {
+            return Ok(kept);
+        };
+        // A non-generic constructor needs no instance, but this default may
+        // be the only thing that reaches it, so it is enqueued like any
+        // other concrete callee. A struct keyed on its origins' `mut=`
+        // alone binds no constructor parameter from the default's
+        // type, whose slot no binder decides.
+        let template = nominal_template(&applied.symbol);
+        let instance =
+            if applied.args.is_empty() || !self.struct_catalog.takes_arguments(ctx, template) {
+                if self.reads_parameters(ctx, target)? {
+                    return Ok(kept);
+                }
+                self.enqueue(ctx, target, self.base_bindings(), Vec::new())?
+            } else {
+                let (bindings, arguments) =
+                    self.infer_receiver_call(ctx, owner, target, ty, ReceiverCall::default())?;
+                // An instance that erased a struct parameter its constructor
+                // reads names no construction for the default: each call leaving
+                // the slot out builds the struct its own application spells,
+                // as upstream's callee names no default.
+                let removed = self.removed_params(target, false);
+                if bindings
+                    .removed
+                    .iter()
+                    .any(|binder| !removed.contains(&binder.id))
+                {
+                    return Ok(PogDefault::Elided);
+                }
+                self.enqueue(ctx, target, bindings, arguments)?
+            };
+        let named = ArgDefaultPayload::Construct {
+            target: instance,
+            arg: *arg,
+            parameter: parameter.clone(),
+            arguments: arguments.clone(),
+        };
+        Ok(PogDefault::Argument(ArgDefaultKey::new(ctx, named)))
     }
 
-    /// The binders a body of `template` may name: its trait's `_Self` when
-    /// it is a trait member or nested in one, then those of each
-    /// declaration it is nested in, outermost first, then its own.
-    pub(super) fn binder_scope(&self, template: &str) -> Vec<ParamDecl> {
-        self.trait_owner_binders(template)
-            .unwrap_or_default()
-            .iter()
-            .chain(mojito_dialect::binder_scopes::binder_scope(
-                template,
-                |name| self.declarations.get(name),
-                |name| self.structs.get(name),
-            ))
-            .cloned()
-            .collect()
+    /// The binders a body of `template` may name
+    /// ([`binder_scopes::binder_scope`]). A clone without unused arguments
+    /// names its generator's.
+    pub(super) fn binder_scope(
+        &self,
+        ctx: &Context,
+        template: &str,
+    ) -> Result<GeneratorType, MonoError> {
+        let generator = mojito_symbol::symbol::removed_argument_generator(template);
+        binder_scopes::binder_scope(ctx, generator, self.struct_catalog.module())
+            .map_err(|error| unread(ctx, &error))
     }
 
     /// Whether a compile-time parameter is in scope in `target`'s body, its
     /// own, one it is nested under ([`Self::binder_scope`]), or its struct's,
     /// so its values' types may name one and no unbound instance of it is
     /// concrete.
-    fn reads_parameters(&self, target: &str) -> bool {
-        !self.binder_scope(target).is_empty()
+    fn reads_parameters(&self, ctx: &Context, target: &str) -> Result<bool, MonoError> {
+        Ok(!self.binder_scope(ctx, target)?.inputs.is_empty()
             || mojito_symbol::symbol::split_method_symbol(target)
-                .and_then(|(owner, _)| self.structs.get(owner))
-                .is_some_and(|owner| owner.argument_binders().next().is_some())
+                .is_some_and(|(owner, _)| self.struct_catalog.takes_arguments(ctx, owner)))
+    }
+
+    /// Whether the function `name` declares a parameter a call gives an
+    /// argument.
+    pub(super) fn is_generic_function(&self, ctx: &Context, name: &str) -> Result<bool, MonoError> {
+        let Some(callee) = self.struct_catalog.callee(ctx, name)? else {
+            return Ok(false);
+        };
+        Ok(takes_arguments(ctx, &*generator(ctx, callee.signature)?))
     }
 
     /// The compile-time parameters of the trait whose member `template`
-    /// is, or is nested in: upstream's `_Self`, which encloses the member
-    /// as a struct's binders enclose its methods, so each of its instances
-    /// is keyed on it. `None` for any other function.
-    pub(super) fn trait_owner_binders(&self, template: &str) -> Option<&[ParamDecl]> {
-        mojito_dialect::binder_scopes::trait_owner_binders(
-            template,
-            |name| self.declarations.get(name),
-            |name| self.structs.get(name),
-            |name| self.source.trait_declaration(name),
-        )
+    /// is, or is nested in ([`binder_scopes::trait_params`]): each of its
+    /// instances is keyed on them. `None` for any other function.
+    pub(super) fn trait_params(
+        &self,
+        ctx: &Context,
+        template: &str,
+    ) -> Result<Option<GeneratorType>, MonoError> {
+        binder_scopes::trait_params(ctx, template, self.struct_catalog.module())
+            .map_err(|error| unread(ctx, &error))
     }
 
     /// The body the function constant of `target` at the bracket `arguments`,
@@ -1855,8 +1880,8 @@ impl<'a> Specializer<'a> {
         let generic = ty.is_some_and(|ty| isa::<GeneratorType>(ctx, ty) && is_function(ctx, ty));
         if generic
             && receiver.is_none()
-            && self.is_nested(target)
-            && self.nested_application_scope(target).len() == arguments.len()
+            && self.is_nested(ctx, target)?
+            && self.nested_application_scope(ctx, target)?.inputs.len() == arguments.len()
         {
             let mut generator = SymbolRef::new(target);
             let mut arguments = arguments.to_vec();
@@ -1883,7 +1908,7 @@ impl<'a> Specializer<'a> {
         if arguments.is_empty() {
             return self.name_nested_body(ctx, owner, target);
         }
-        if self.nested_in(owner, target).is_some() {
+        if self.nested_in(ctx, owner, target)? {
             *target = SymbolRef::new(self.nested_value_instance(ctx, owner, target, arguments)?);
             arguments.clear();
         }
@@ -1899,14 +1924,11 @@ impl<'a> Specializer<'a> {
         owner: &str,
         target: &mut SymbolRef,
     ) -> Result<(), MonoError> {
-        let Some(concrete) = self
-            .nested_in(owner, target)
-            .map(|declaration| declaration.argument_binders().next().is_none())
-        else {
+        if !self.nested_in(ctx, owner, target)? {
             return Ok(());
-        };
+        }
         let (bindings, arguments) = self.nested_bindings(ctx, target, &self.enclosing, false)?;
-        if concrete {
+        if !self.is_generic_function(ctx, target)? {
             *target = SymbolRef::new(self.enqueue(ctx, target, bindings, arguments)?);
         } else if !arguments.is_empty() || bindings.self_instance.is_some() {
             *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments));
@@ -1914,14 +1936,25 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    /// The declaration of `target` when it is a body nested in `owner`. A
-    /// clone without unused arguments declares its generator's nested
-    /// bodies.
-    fn nested_in(&self, owner: &str, target: &str) -> Option<&FunctionDeclaration> {
+    /// Whether `target` is a body nested in `owner`. A clone without unused
+    /// arguments declares its generator's nested bodies.
+    fn nested_in(&self, ctx: &Context, owner: &str, target: &str) -> Result<bool, MonoError> {
         let generator = mojito_symbol::symbol::removed_argument_generator(owner);
-        self.declarations
-            .get(target)
-            .filter(|declaration| declaration.enclosing.as_deref() == Some(generator))
+        Ok(self.enclosing_declaration(ctx, target)? == Some(generator))
+    }
+
+    /// The declaration the body `target` is nested in, a clone without unused
+    /// arguments where its generator is.
+    fn enclosing_declaration(
+        &self,
+        ctx: &Context,
+        target: &str,
+    ) -> Result<Option<&str>, MonoError> {
+        let generator = mojito_symbol::symbol::removed_argument_generator(target);
+        self.struct_catalog
+            .module()
+            .enclosing(ctx, generator)
+            .map_err(|error| unread(ctx, &error))
     }
 
     /// The instance the closure of the generic nested body `target`
@@ -1936,22 +1969,21 @@ impl<'a> Specializer<'a> {
         target: &str,
         arguments: &[PayloadTyArg],
     ) -> Result<String, MonoError> {
-        let decls = self
-            .declarations
-            .get(target)
-            .map(|declaration| declaration.argument_view().into_owned())
-            .ok_or_else(|| {
-                self.error(
-                    Some(owner),
-                    format!("closure of `{target}` lacks declaration facts"),
-                )
-            })?;
+        let catalog = Rc::clone(&self.struct_catalog);
+        let callee = catalog.callee(ctx, target)?.ok_or_else(|| {
+            self.error(
+                Some(owner),
+                format!("closure of `{target}` lacks declaration facts"),
+            )
+        })?;
+        let generic = generator(ctx, callee.signature)?;
+        let own = DeclaredParams::new(ctx, &generic).argument_view();
         let arguments = self.enclosing_arguments(ctx, arguments)?;
         let (mut bindings, mut instance_arguments) =
             self.nested_bindings(ctx, target, &self.enclosing, false)?;
-        self.bind_instantiated_arguments(ctx, owner, target, &decls, &arguments, &mut bindings)?;
-        apply_defaults(ctx, &decls, &[], &mut bindings)?;
-        instance_arguments.extend(ordered_arguments(ctx, &decls, &bindings, target)?);
+        self.bind_instantiated_arguments(ctx, owner, target, &own, &arguments, &mut bindings)?;
+        apply_defaults(ctx, &own, &[], &mut bindings)?;
+        instance_arguments.extend(ordered_arguments(ctx, &own, &bindings, target)?);
         self.enqueue(ctx, target, bindings, instance_arguments)
     }
 
@@ -1986,36 +2018,30 @@ impl<'a> Specializer<'a> {
         arguments: &[PayloadTyArg],
         receiver: Option<TypeHandle>,
     ) -> Result<String, MonoError> {
-        let (decls, declared, nested) = self
-            .declarations
-            .get(target)
-            .map(|declaration| {
-                (
-                    declaration.argument_view().into_owned(),
-                    declaration.param_decls.clone(),
-                    declaration.enclosing.is_some(),
-                )
-            })
-            .ok_or_else(|| {
-                self.error(
-                    Some(owner),
-                    format!("function value `{target}` lacks declaration facts"),
-                )
-            })?;
+        let catalog = Rc::clone(&self.struct_catalog);
+        let callee = catalog.callee(ctx, target)?.ok_or_else(|| {
+            self.error(
+                Some(owner),
+                format!("function value `{target}` lacks declaration facts"),
+            )
+        })?;
+        let generic = generator(ctx, callee.signature)?;
+        let declared = DeclaredParams::new(ctx, &generic);
+        let view = declared.argument_view();
         let arguments = self.enclosing_arguments(ctx, arguments)?;
-        let (mut bindings, mut instance_arguments, own) = if nested {
-            let scope = self.nested_application_scope(target);
-            if arguments.len() < scope.len() {
+        let (mut bindings, mut instance_arguments, own) = if callee.enclosing.is_some() {
+            let scope = self.nested_application_scope(ctx, target)?;
+            let scoped = scope.inputs.len();
+            if arguments.len() < scoped {
                 return Err(self.error(
                     Some(owner),
                     format!(
-                        "function value `{target}` binds {} of its {} enclosing binders",
+                        "function value `{target}` binds {} of its {scoped} enclosing binders",
                         arguments.len(),
-                        scope.len(),
                     ),
                 ));
             }
-            let (enclosing, own) = arguments.split_at(scope.len());
+            let (enclosing, own) = arguments.split_at(scoped);
             let bound = self.bound_enclosing_arguments(ctx, owner, target, &scope, enclosing)?;
             let (bindings, instance_arguments) =
                 self.nested_bindings(ctx, target, &bound, false)?;
@@ -2030,15 +2056,16 @@ impl<'a> Specializer<'a> {
         // The symbol binds the whole declared list, origin binders and
         // their `mut=` binders in place, as upstream's does; an origin
         // erases, and a `mut=` binder keys the instance as a call's does.
-        let whole = own.len() == declared.len() && declared.len() != decls.len();
-        let bound_decls = if whole { &declared } else { &decls };
-        self.bind_instantiated_arguments(ctx, owner, target, bound_decls, own, &mut bindings)?;
-        apply_defaults(ctx, &decls, &[], &mut bindings)?;
-        instance_arguments.extend(ordered_arguments(ctx, &decls, &bindings, target)?);
-        if whole && let Some(declaration) = self.declarations.get(target) {
+        let count = declared.params().len();
+        let whole = own.len() == count && count != view.params().len();
+        let bound = if whole { &declared } else { &view };
+        self.bind_instantiated_arguments(ctx, owner, target, bound, own, &mut bindings)?;
+        apply_defaults(ctx, &view, &[], &mut bindings)?;
+        instance_arguments.extend(ordered_arguments(ctx, &view, &bindings, target)?);
+        if whole {
             instance_arguments.extend(self.mutability_arguments(
                 ctx,
-                declaration,
+                &declared,
                 &mut bindings,
                 target,
             )?);
@@ -2058,18 +2085,18 @@ impl<'a> Specializer<'a> {
         target: &mut SymbolRef,
         arguments: &mut Vec<PayloadTyArg>,
     ) -> Result<(), MonoError> {
-        let scope = self.nested_application_scope(target);
-        if arguments.len() < scope.len() {
+        let scope = self.nested_application_scope(ctx, target)?;
+        let scoped = scope.inputs.len();
+        if arguments.len() < scoped {
             return Err(self.error(
                 Some(owner),
                 format!(
-                    "call of `{target}` binds {} of its {} enclosing binders",
+                    "call of `{target}` binds {} of its {scoped} enclosing binders",
                     arguments.len(),
-                    scope.len(),
                 ),
             ));
         }
-        let own = arguments.split_off(scope.len());
+        let own = arguments.split_off(scoped);
         let enclosing = self.enclosing_arguments(ctx, &std::mem::replace(arguments, own))?;
         let bound = self.bound_enclosing_arguments(ctx, owner, target, &scope, &enclosing)?;
         let (bindings, instance_arguments) = self.nested_bindings(ctx, target, &bound, false)?;
@@ -2085,32 +2112,32 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         target: &str,
-        scope: &[ParamDecl],
+        scope: &GeneratorType,
         arguments: &[PayloadTyArg],
     ) -> Result<Bindings, MonoError> {
         let mut bound = self.base_bindings();
-        for (decl, argument) in scope.iter().zip(arguments) {
-            let binder = decl.binder();
-            match (decl, argument) {
-                (ParamDecl::Type { .. }, PayloadTyArg::Ty(ty)) => {
-                    bind_enclosing_type(ctx, decl, &binder, *ty, &mut bound);
+        let scope = DeclaredParams::new(ctx, scope);
+        for (param, argument) in scope.params().iter().zip(arguments) {
+            match (param.decl, argument) {
+                (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                    bind_enclosing_type(ctx, param, *ty, &mut bound);
                 }
                 // A deferred slot binds nothing, so a read of the binder
                 // fails as unresolved.
-                (ParamDecl::Value { .. }, argument) if leaves_open(ctx, argument, decl) => {}
-                (ParamDecl::Value { .. }, argument)
+                (DeclExtra::Value { .. }, argument) if param.leaves_open(ctx, argument) => {}
+                (DeclExtra::Value { .. }, argument)
                     if let Some(value) = argument_binding(ctx, argument) =>
                 {
-                    bound.values.insert(binder, value);
+                    bound.values.insert(param.reference(), value);
                 }
-                (ParamDecl::Origin { .. }, _) => {}
+                (DeclExtra::Origin { .. }, _) => {}
                 _ => {
                     return Err(self.error(
                         Some(owner),
                         format!(
                             "function value `{target}` binds its enclosing binder `{}` to \
                              `{}`",
-                            binder.name,
+                            param.pog.name,
                             source(ctx, argument)
                         ),
                     ));
@@ -2120,8 +2147,6 @@ impl<'a> Specializer<'a> {
         Ok(bound)
     }
 
-    /// Whether `target` is a closure's body as its storage's method
-    /// without parameters of its own.
     /// The bindings and instance arguments of the nested body `target` under
     /// `bindings`, those of the instance (or the unrolled region copy) it is
     /// declared in: keyed by the solution of each binder of the scope it is
@@ -2143,28 +2168,34 @@ impl<'a> Specializer<'a> {
             ..bindings.clone()
         };
         if bindings.self_instance.is_none() {
-            bindings.self_instance = self.nested_owner_instance(ctx, target, &bindings);
+            bindings.self_instance = self.nested_owner_instance(ctx, target, &bindings)?;
         }
-        let mut scope = self.binder_scope(target);
-        let own = self
-            .declarations
-            .get(target)
-            .map_or(0, |declaration| declaration.argument_view().len());
-        scope.truncate(scope.len().saturating_sub(own));
+        let scope = self.binder_scope(ctx, target)?;
+        let scope = DeclaredParams::new(ctx, &scope);
+        let own = match self.struct_catalog.callee(ctx, target)? {
+            Some(callee) => {
+                let generic = generator(ctx, callee.signature)?;
+                DeclaredParams::new(ctx, &generic)
+                    .arguments_params()
+                    .count()
+            }
+            None => 0,
+        };
+        let inherited = scope.params().len().saturating_sub(own);
         let removed = self.removed_params(target, reduced);
-        let mut arguments = scope
+        let mut arguments = scope.params()[..inherited]
             .iter()
-            .filter(|decl| !removed.contains(decl.id()))
-            .map(|decl| {
-                let binder = decl.binder();
-                let argument = match decl {
-                    ParamDecl::Type { .. } => {
+            .filter(|param| !param.is_among(&removed))
+            .map(|param| {
+                let binder = param.reference();
+                let argument = match param.decl {
+                    DeclExtra::Type { .. } => {
                         bindings.types.get(&binder).copied().map(PayloadTyArg::Ty)
                     }
-                    ParamDecl::Value { .. } => {
+                    DeclExtra::Value { .. } => {
                         bindings.values.get(&binder).copied().map(PayloadTyArg::Val)
                     }
-                    ParamDecl::Origin { .. } => None,
+                    DeclExtra::Origin { .. } => None,
                 };
                 argument.ok_or_else(|| {
                     self.error(
@@ -2174,27 +2205,25 @@ impl<'a> Specializer<'a> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut enclosing: Vec<&FunctionDeclaration> = std::iter::successors(
-            self.declarations
-                .get(target)
-                .and_then(|declaration| declaration.enclosing.as_deref()),
-            |name| {
-                self.declarations
-                    .get(name)
-                    .and_then(|declaration| declaration.enclosing.as_deref())
-            },
-        )
-        .filter_map(|name| self.declarations.get(name))
-        .collect();
-        enclosing.reverse();
         // An enclosing origin's `mut=` binder the body reads keys it too,
         // though the generator scope lists no slot for it.
-        for decl in enclosing
-            .iter()
-            .flat_map(|declaration| declaration.mutability_binders())
-            .filter(|decl| !removed.contains(decl.id()))
-        {
-            arguments.push(bound_solution(ctx, decl, &bindings, target)?);
+        let mut enclosing = Vec::new();
+        let mut name = target;
+        while let Some(outer) = self.enclosing_declaration(ctx, name)? {
+            enclosing.push(outer);
+            name = outer;
+        }
+        for name in enclosing.into_iter().rev() {
+            let Some(callee) = self.struct_catalog.callee(ctx, name)? else {
+                continue;
+            };
+            let generic = generator(ctx, callee.signature)?;
+            for param in DeclaredParams::new(ctx, &generic)
+                .mutability_params()
+                .filter(|param| !param.is_among(&removed))
+            {
+                arguments.push(bound_solution(ctx, param, &bindings, target)?);
+            }
         }
         Ok((bindings, arguments))
     }
@@ -2227,14 +2256,21 @@ impl<'a> Specializer<'a> {
 
     /// Whether the declaration `target` is nested, at any depth, in the
     /// declaration `scope`.
-    pub(super) fn nested_within(&self, target: &str, scope: &str) -> bool {
-        std::iter::successors(Some(target), |name| {
-            self.declarations
-                .get(name)
-                .and_then(|declaration| declaration.enclosing.as_deref())
-        })
-        .skip(1)
-        .any(|enclosing| enclosing == mojito_symbol::symbol::removed_argument_generator(scope))
+    pub(super) fn nested_within(
+        &self,
+        ctx: &Context,
+        target: &str,
+        scope: &str,
+    ) -> Result<bool, MonoError> {
+        let scope = mojito_symbol::symbol::removed_argument_generator(scope);
+        let mut name = target;
+        while let Some(enclosing) = self.enclosing_declaration(ctx, name)? {
+            if enclosing == scope {
+                return Ok(true);
+            }
+            name = enclosing;
+        }
+        Ok(false)
     }
 
     /// The instance of the generic struct whose method the outermost
@@ -2245,21 +2281,25 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         target: &str,
         bindings: &Bindings,
-    ) -> Option<(String, TypeHandle)> {
-        let mut root = target;
-        while let Some(enclosing) = self
-            .declarations
-            .get(root)
-            .and_then(|declaration| declaration.enclosing.as_deref())
-        {
-            root = enclosing;
+    ) -> Result<Option<(String, TypeHandle)>, MonoError> {
+        let root = self
+            .struct_catalog
+            .module()
+            .outermost(ctx, target)
+            .map_err(|error| unread(ctx, &error))?;
+        let Some((owner, _)) = mojito_symbol::symbol::split_method_symbol(root) else {
+            return Ok(None);
+        };
+        let Some(generic) = self.struct_catalog.params(ctx, owner) else {
+            return Ok(None);
+        };
+        let params = DeclaredParams::new(ctx, &generic);
+        if params.instance_params().next().is_none() {
+            return Ok(None);
         }
-        let (owner, _) = mojito_symbol::symbol::split_method_symbol(root)?;
-        let decls = &self.structs.get(owner)?.param_decls;
-        ParamDecl::instance_binders(decls).next()?;
-        owner_instance_ty(ctx, owner, decls, bindings)
+        Ok(owner_instance_ty(ctx, owner, &params, bindings)
             .ok()
-            .map(|ty| (owner.to_string(), ty))
+            .map(|ty| (owner.to_string(), ty)))
     }
 
     /// Whether a prefix operator on `ty` calls its declared `dunder`. A
@@ -2275,26 +2315,30 @@ impl<'a> Specializer<'a> {
         declared_operator_receiver(ctx, ty)
             && (!is_numeric_literal(ctx, ty)
                 || dyn_cast::<StructType>(ctx, ty).is_some_and(|applied| {
-                    self.declarations
+                    self.functions
                         .contains_key(&format!("{}.{dunder}", applied.symbol))
                 }))
     }
 
     /// Whether the instance `name` is of a method taking a receiver.
-    fn takes_receiver(&self, name: &str) -> bool {
-        self.instance_names
-            .get(name)
-            .and_then(|&index| self.declarations.get(&self.instances[index].0.template))
-            .is_some_and(|declaration| declaration.has_receiver)
+    fn takes_receiver(&self, ctx: &Context, name: &str) -> Result<bool, MonoError> {
+        let Some(&index) = self.instance_names.get(name) else {
+            return Ok(false);
+        };
+        let template = &self.instances[index].0.template;
+        let callee = self.struct_catalog.callee(ctx, template)?;
+        Ok(callee.is_some_and(|callee| callee.operands.receiver.is_some()))
     }
 
     /// Whether the declaration `target` is a body nested in another,
     /// whose value names its generator applied to the enclosing instance
     /// ([`Self::function_value_instance`]).
-    pub(in crate::native) fn is_nested(&self, target: &str) -> bool {
-        self.declarations
-            .get(target)
-            .is_some_and(|declaration| declaration.enclosing.is_some())
+    pub(in crate::native) fn is_nested(
+        &self,
+        ctx: &Context,
+        target: &str,
+    ) -> Result<bool, MonoError> {
+        Ok(self.enclosing_declaration(ctx, target)?.is_some())
     }
 
     /// Enqueue the instance of the function value `target` names, a
@@ -2306,7 +2350,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         target: &str,
     ) -> Result<Option<String>, MonoError> {
-        if !self.functions.contains_key(target) || self.reads_parameters(target) {
+        if !self.functions.contains_key(target) || self.reads_parameters(ctx, target)? {
             return Ok(None);
         }
         self.enqueue(ctx, target, self.base_bindings(), Vec::new())
@@ -2340,7 +2384,7 @@ impl<'a> Specializer<'a> {
         value: &mut PayloadValue,
     ) -> Result<(), MonoError> {
         value.visit_func_symbols_mut(&mut |target, arguments| {
-            if !arguments.is_empty() || self.is_nested(target) {
+            if !arguments.is_empty() || self.is_nested(ctx, target)? {
                 *target = self.function_value_instance(ctx, owner, target, arguments, None)?;
                 arguments.clear();
             } else if let Some(instance) = self.enqueue_function_value(ctx, target)? {
@@ -2415,12 +2459,7 @@ impl<'a> Specializer<'a> {
         if declared
             .iter()
             .any(|(_, ty)| is_elaborated_parametric(ctx, *ty))
-            && self.demand_stack.iter().any(|demanded| {
-                !mojito_symbol::symbol::is_initializer_symbol(demanded)
-                    && !self.takes_receiver(demanded)
-                    && mojito_symbol::symbol::split_method_symbol(demanded)
-                        .is_some_and(|(instance, _)| instance == name || instance == template_name)
-            })
+            && self.runs_static_of(ctx, &[&name, template_name])?
         {
             self.discovered_types.remove(&ty);
             return Ok(());
@@ -2486,6 +2525,21 @@ impl<'a> Specializer<'a> {
         self.declare_output_struct(ctx, template, &name, &fields, &bindings)
     }
 
+    /// Whether a static method of a struct of `names` is being run at compile
+    /// time.
+    fn runs_static_of(&self, ctx: &Context, names: &[&str]) -> Result<bool, MonoError> {
+        for demanded in &self.demand_stack {
+            if !mojito_symbol::symbol::is_initializer_symbol(demanded)
+                && mojito_symbol::symbol::split_method_symbol(demanded)
+                    .is_some_and(|(instance, _)| names.contains(&instance))
+                && !self.takes_receiver(ctx, demanded)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Declare the instance the closed `SIMD` type or the literal type of
     /// known text `ty` names ([`member_table_name`]), unless it is declared:
     /// upstream's `SIMD[dt, n]` and `StringLiteral[value]` are struct
@@ -2509,18 +2563,17 @@ impl<'a> Specializer<'a> {
         else {
             return Ok(());
         };
-        let (Some(declaration), Some(template)) =
-            (self.structs.get(&symbol), self.struct_catalog.op(&symbol))
-        else {
+        let Some(template) = self.struct_catalog.op(&symbol) else {
             return Ok(());
         };
         let mut bindings = self.base_bindings();
-        bind_application(ctx, declaration, &arguments, &mut bindings).map_err(|e| {
-            self.error(
-                Some(owner),
-                format!("monomorphizing struct `{symbol}`: {e}"),
-            )
-        })?;
+        self.bind_struct(ctx, &symbol, &arguments, &mut bindings)
+            .map_err(|e| {
+                self.error(
+                    Some(owner),
+                    format!("monomorphizing struct `{symbol}`: {e}"),
+                )
+            })?;
         // A `SIMD`'s storage is upstream's `!pop.simd<width, dtype>`, which
         // `Self._mlir_type` denotes.
         let storage = vector(ctx, ty)
@@ -2641,10 +2694,17 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    /// The declaration of the template the instance `instance` is of, or of
-    /// `instance` itself where it is a template's own name.
-    pub(super) fn template_declaration(&self, instance: &str) -> Option<&'a FunctionDeclaration> {
-        self.declarations.get(self.instance_template(instance))
+    /// The generator the instance `instance` is of, or `instance` itself where
+    /// it is a generator's own name, as a call reads it: a clone without its
+    /// unused arguments is its generator's.
+    pub(in crate::native) fn template_callee(
+        &self,
+        ctx: &Context,
+        instance: &str,
+    ) -> Result<Option<&Callee>, MonoError> {
+        let template = self.instance_template(instance);
+        let generator = mojito_symbol::symbol::removed_argument_generator(template);
+        self.struct_catalog.callee(ctx, generator)
     }
 
     /// The template the instance `instance` is of, or `instance` itself
@@ -2717,10 +2777,9 @@ impl<'a> Specializer<'a> {
         {
             return Ok(None);
         }
-        let instances =
-            self.enqueue_struct_overloads(ctx, template, &bindings, member, &|_, _| true)?;
+        let instances = self.enqueue_struct_members(ctx, template, &bindings, member)?;
         Ok(match instances.as_slice() {
-            [(_, instance)] => Some(instance.clone()),
+            [instance] => Some(instance.clone()),
             _ => None,
         })
     }
@@ -2736,22 +2795,21 @@ impl<'a> Specializer<'a> {
         method: &str,
     ) -> bool {
         let template_name = nominal_template(&applied.symbol);
-        let Some(template) = self.structs.get(template_name) else {
+        let Some(generic) = self.struct_catalog.params(ctx, template_name) else {
             return false;
         };
-        let erased: Vec<&mojito_types::param_expr::ParamId> =
-            ParamDecl::aligned_pairs(&template.param_decls, &applied.args)
-                .filter(|(decl, argument)| {
-                    !decl.is_origin()
-                        && (bindings
-                            .removed
-                            .iter()
-                            .any(|binder| binder.id == *decl.id())
-                            || matches!(argument, PayloadTyArg::Ty(argument)
-                                if erases_an_argument(ctx, *argument)))
-                })
-                .map(|(decl, _)| decl.id())
-                .collect();
+        let erased: Vec<ParamId> = DeclaredParams::new(ctx, &generic)
+            .aligned(&applied.args)
+            .into_iter()
+            .filter(|(param, argument)| {
+                let removes = |binder: &ParamRef| param.is_among(std::slice::from_ref(&binder.id));
+                !param.is_origin()
+                    && (bindings.removed.iter().any(removes)
+                        || matches!(argument, PayloadTyArg::Ty(argument)
+                            if erases_an_argument(ctx, *argument)))
+            })
+            .map(|(param, _)| param.param_id())
+            .collect();
         !erased.is_empty()
             && self
                 .functions
@@ -2776,18 +2834,19 @@ impl<'a> Specializer<'a> {
         };
         let (name, arguments) = (applied.symbol.as_str(), &applied.args);
         let template_name = nominal_template(name);
-        let Some(template) = self.structs.get(template_name) else {
+        let Some(generic) = self.struct_catalog.params(ctx, template_name) else {
             return Ok(None);
         };
+        let params = DeclaredParams::new(ctx, &generic);
+        let view = params.argument_view();
         // An instance applied element by element binds its lone pack to
         // every argument, of which the empty tuple has none.
-        let elementwise =
-            name != template_name && ParamDecl::sole_type_pack(&template.argument_view()).is_some();
-        if arguments.len() < template.argument_view().len() && !elementwise {
+        let elementwise = name != template_name && view.sole_type_pack(ctx).is_some();
+        if arguments.len() < view.params().len() && !elementwise {
             return Ok(None);
         }
         let mut bindings = self.base_bindings();
-        bind_application(ctx, template, arguments, &mut bindings).map_err(|e| {
+        bind_application(ctx, &params, arguments, &mut bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing struct `{template_name}`: {e}"),
@@ -2799,61 +2858,61 @@ impl<'a> Specializer<'a> {
         Ok(Some(bindings))
     }
 
+    /// Bind the parameters of the struct `name` to `arguments`
+    /// ([`bind_application`]); a struct declaring none binds nothing.
+    pub(super) fn bind_struct(
+        &self,
+        ctx: &Context,
+        name: &str,
+        arguments: &[PayloadTyArg],
+        bindings: &mut Bindings,
+    ) -> Result<(), String> {
+        self.struct_catalog
+            .params(ctx, name)
+            .map_or(Ok(()), |generic| {
+                bind_application(
+                    ctx,
+                    &DeclaredParams::new(ctx, &generic),
+                    arguments,
+                    bindings,
+                )
+            })
+    }
+
     /// Enqueue the members `{template_name}.{method}` the struct instance
-    /// `bindings` binds has: each overload its arguments determine and its
-    /// `where` clause does not disprove.
+    /// `bindings` binds has, each overload its arguments determine and its
+    /// `where` clause does not disprove, and give the instance of each.
     fn enqueue_struct_members(
         &mut self,
         ctx: &Context,
         template_name: &str,
         bindings: &Bindings,
         method: &str,
-    ) -> Result<(), MonoError> {
-        self.enqueue_struct_overloads(ctx, template_name, bindings, method, &|_, _| true)
-            .map(drop)
-    }
-
-    /// Enqueue the overloads `{template_name}.{method}` of the struct
-    /// instance `bindings` binds that `select` accepts, as
-    /// [`Self::enqueue_struct_members`] does, and return each overload
-    /// with the instance it names.
-    fn enqueue_struct_overloads(
-        &mut self,
-        ctx: &Context,
-        template_name: &str,
-        bindings: &Bindings,
-        method: &str,
-        select: &dyn Fn(&str, &FunctionDeclaration) -> bool,
-    ) -> Result<Vec<(String, String)>, MonoError> {
+    ) -> Result<Vec<String>, MonoError> {
         let mut enqueued = Vec::new();
-        let Some(template) = self.structs.get(template_name) else {
+        let catalog = Rc::clone(&self.struct_catalog);
+        let Some(owner) = catalog.params(ctx, template_name) else {
             return Ok(enqueued);
         };
-        let base = format!("{template_name}.{method}");
-        for candidate in self.functions.family(&base) {
-            let Some(function_decl) = self.declarations.get(candidate.as_str()) else {
+        let owner = DeclaredParams::new(ctx, &owner).argument_view();
+        for candidate in self.functions.family(&format!("{template_name}.{method}")) {
+            let Some(callee) = catalog.callee(ctx, &candidate)? else {
                 continue;
             };
-            if !select(&candidate, function_decl) {
-                continue;
-            }
             // An unspecialized variadic overload cannot be instantiated
             // without a call-site arity; those sites enqueue it.
-            if arity_keyed_variadic(function_decl) {
+            if arity_keyed_variadic(ctx, &callee.operands) {
                 continue;
             }
+            let generic = generator(ctx, callee.signature)?;
+            let own = DeclaredParams::new(ctx, &generic).argument_view();
             let covered = if bindings.self_instance.is_some() {
-                owner_covered_prefix(&template.argument_view(), &function_decl.argument_view())
+                owner.restated_by(&own)
             } else {
                 0
             };
-            let Ok(method_arguments) = self.own_arguments(
-                ctx,
-                &function_decl.argument_view(),
-                bindings,
-                &candidate,
-                covered,
-            ) else {
+            let Ok(arguments) = self.own_arguments(ctx, &own.past(covered), bindings, &candidate)
+            else {
                 continue;
             };
             // A member whose `where` clause the instance disproves
@@ -2861,13 +2920,12 @@ impl<'a> Specializer<'a> {
             // undecided waits for the call site that reaches it;
             // lowering composes the copy/move/deinit names itself,
             // so those join the instance unless disproven.
-            match self.availability(ctx, function_decl, bindings) {
+            match self.availability(ctx, callee.signature, bindings) {
                 Availability::Proven => {}
                 Availability::Undecided if method != "__init__" => {}
                 Availability::Disproven(_) | Availability::Undecided => continue,
             }
-            let instance = self.enqueue(ctx, &candidate, bindings.clone(), method_arguments)?;
-            enqueued.push((candidate, instance));
+            enqueued.push(self.enqueue(ctx, &candidate, bindings.clone(), arguments)?);
         }
         Ok(enqueued)
     }
@@ -2893,11 +2951,12 @@ pub(super) fn comparison_of_dunder(method: &str) -> Option<mojito_ast::ast::Infi
         .find(|op| op.dunder() == Some(method))
 }
 
-/// Whether `declaration` collects a variadic parameter whose element count a
+/// Whether `signature` collects a variadic parameter whose element count a
 /// call site keys (`var *values: T`), rather than a runtime pack or a tuple.
-fn arity_keyed_variadic(declaration: &FunctionDeclaration) -> bool {
-    matches!(&declaration.variadic, Some(element)
-        if !matches!(element.kind(), TyKind::RuntimePack(_) | TyKind::Tuple(_)))
+fn arity_keyed_variadic(ctx: &Context, signature: &CalleeSignature) -> bool {
+    signature
+        .collector
+        .is_some_and(|collector| literal_elements(ctx, collector.ty).is_none())
 }
 
 /// The pass statistics of a finished elaboration: every instance minted under
@@ -2950,23 +3009,22 @@ pub(super) fn declared_operator_receiver(ctx: &Context, ty: TypeHandle) -> bool 
     isa::<StructType>(ctx, ty) && !holds_reference(ctx, ty)
 }
 
-/// Bind the enclosing binder `binder`, declared as the type binder `decl`,
-/// to `ty`: a type pack's list binder whole ([`super::unify::bind_pack`]),
+/// Bind the enclosing type parameter `param` to `ty`: a type pack's list binder whole ([`super::unify::bind_pack`]),
 /// as a callee's own pack binds, so a pack read in the nested body
 /// (`len(Ts)`) folds.
 fn bind_enclosing_type(
     ctx: &Context,
-    decl: &ParamDecl,
-    binder: &ParamRef,
+    param: &DeclaredParam<'_>,
     ty: TypeHandle,
     bindings: &mut Bindings,
 ) {
-    if matches!(decl, ParamDecl::Type { variadic: true, .. })
+    let binder = param.reference();
+    if param.is_type_pack()
         && let Some(elements) = pack_elements(ctx, ty)
     {
-        bind_pack(ctx, binder, &elements, bindings);
+        bind_pack(ctx, &binder, &elements, bindings);
     } else {
-        bindings.types.insert(binder.clone(), ty);
+        bindings.types.insert(binder, ty);
     }
 }
 

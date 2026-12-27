@@ -4,9 +4,12 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::declared_params::{holds_place, is_removed};
+use mojito_dialect::call_contract::CalleeResults;
+use mojito_dialect::kgen::declared_params::{DeclaredParams, holds_place, is_removed};
+use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::{elements, known_types};
+use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody, PointerType};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::application::application;
@@ -15,7 +18,10 @@ use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::pop::memory::holds_reference;
+use mojito_dialect::slots::signature_returns_out_self;
+use mojito_dialect::type_facts::is_abstract_self;
 use mojito_dialect::types::isa;
+use mojito_symbol::symbol::split_method_symbol;
 
 /// A call's receiver as [`Specializer::infer_call`] reads it: the facts a call
 /// holds, never its caller's body, so a call over registers and a `kgen.call`
@@ -63,12 +69,9 @@ impl Specializer<'_> {
         scope: Option<&Bindings>,
         static_receiver: Option<TypeHandle>,
     ) -> Result<(String, Bindings, Vec<PayloadTyArg>), MonoError> {
-        let declaration = self.declarations.get(target).ok_or_else(|| {
-            self.error(
-                Some(owner),
-                format!("callee `{target}` lacks declaration facts"),
-            )
-        })?;
+        let callee = self.declared_callee(ctx, owner, target)?;
+        let generic = generator(ctx, callee.signature)?;
+        let params = DeclaredParams::new(ctx, &generic);
         // A direct call names the generator with its template's unused
         // arguments removed; the caller drops their arguments
         // ([`Self::drop_removed_arguments`]).
@@ -81,7 +84,7 @@ impl Specializer<'_> {
         // binders beside its own: a call in `scope` binds them first, so its
         // record's arguments read them.
         let inherited_arguments = match scope {
-            Some(scope) if declaration.enclosing.is_some() => {
+            Some(scope) if callee.enclosing.is_some() => {
                 let (inherited, arguments) =
                     self.nested_bindings(ctx, target, scope, bindings.reduced)?;
                 inherit_bindings(&mut bindings, inherited);
@@ -89,6 +92,16 @@ impl Specializer<'_> {
             }
             _ => Vec::new(),
         };
+        // A trait member's receiver binds its trait's `_Self`, not an owner
+        // instance: the receiver's struct is a conformer, never the member's
+        // owner, so its arguments key the instance in the parameter's place.
+        let trait_generator = match callee.enclosing {
+            Some(_) => None,
+            None => self.trait_params(ctx, target)?,
+        };
+        let trait_params = trait_generator
+            .as_ref()
+            .map(|generator| DeclaredParams::new(ctx, generator));
         // A static call's spelled owner (`W[S].make`) binds the struct's
         // parameters, which no record restates for a static.
         if let Some(spelled) = static_receiver {
@@ -96,14 +109,13 @@ impl Specializer<'_> {
             // A trait member's clone without its receiver binds `Self`
             // from the receiver its call spells, as the receiver did.
             if receiver.is_none()
-                && declaration.enclosing.is_none()
-                && let Some(trait_self) = self
-                    .trait_owner_binders(target)
-                    .and_then(|binders| binders.first())
+                && let Some(trait_self) = trait_params
+                    .as_ref()
+                    .and_then(|params| params.params().first())
             {
                 bind_type(
                     ctx,
-                    &trait_self.binder(),
+                    &trait_self.reference(),
                     peeled(ctx, spelled),
                     &mut bindings,
                 )
@@ -111,26 +123,18 @@ impl Specializer<'_> {
             }
         }
         let receiver_pattern_for_instance =
-            receiver.and_then(|_| self.receiver_pattern(owner, target).ok());
+            receiver.and_then(|_| self.receiver_pattern(ctx, owner, target).ok());
         // An `out self` passed as a result slot is the slot's element.
         let actual_receiver = receiver.map(|receiver| {
             dyn_cast::<PointerType>(ctx, receiver.ty)
                 .filter(|_| receiver.result_slot)
                 .map_or_else(|| peeled(ctx, receiver.ty), |slot| slot.element)
         });
-        // A trait member's receiver binds its trait's `_Self`, not an owner
-        // instance: the receiver's struct is a conformer, never the member's
-        // owner, so its arguments key the instance in the binder's place.
-        let trait_binders = declaration
-            .enclosing
-            .is_none()
-            .then(|| self.trait_owner_binders(target))
-            .flatten();
         // A construction's solved arguments restate its struct's, as its
         // declaration does; a method call's are the method's own. Either
         // holds a value for every declared parameter, origins included.
         let declared_start =
-            actual_receiver.map_or(0, |actual| self.owner_declared_prefix(ctx, target, actual));
+            actual_receiver.map_or(0, |actual| self.owner_declared_prefix(ctx, &params, actual));
         let instantiated_start = if receiver.is_some_and(|receiver| receiver.result_slot) {
             0
         } else {
@@ -140,7 +144,7 @@ impl Specializer<'_> {
             ctx,
             owner,
             target,
-            &declaration.param_decls[instantiated_start..],
+            &params.clone().past(instantiated_start),
             instantiated,
             &mut bindings,
         )?;
@@ -148,51 +152,47 @@ impl Specializer<'_> {
         // (a constructor's restated prefix is already bound); a trait
         // member's receiver names no owner instance.
         let receiver_covered = match actual_receiver {
-            Some(actual) => self.bind_call_receiver(ctx, owner, target, actual, &mut bindings)?,
+            Some(actual) => {
+                self.bind_call_receiver(ctx, owner, (target, &params), actual, &mut bindings)?
+            }
             None => 0,
         };
-        let mut owner_covered = if trait_binders.is_some() {
+        let mut owner_covered = if trait_params.is_some() {
             bindings.self_instance = None;
             0
         } else {
             receiver_covered
         };
         let removed = self.removed_params(target, bindings.reduced);
-        apply_defaults(ctx, &declaration.argument_view(), &removed, &mut bindings)?;
+        let own = params.argument_view();
+        apply_defaults(ctx, &own, &removed, &mut bindings)?;
         if bindings.self_instance.is_none()
-            && let Some(receiver_pattern) = receiver_pattern_for_instance.as_ref()
-            && !peel_refs(receiver_pattern).is_string_literal()
-            && let Some(covered) =
-                self.name_receiver(ctx, receiver_pattern, declaration, &mut bindings)?
+            && let Some(receiver_pattern) = receiver_pattern_for_instance
+            && !is_string_literal(ctx, peeled(ctx, receiver_pattern))
+            && let Some(covered) = self.name_receiver(ctx, receiver_pattern, &own, &mut bindings)?
         {
             owner_covered = covered;
         }
         let mut arguments = inherited_arguments;
         arguments.extend(
-            trait_binders
-                .unwrap_or_default()
+            trait_params
                 .iter()
-                .filter(|decl| !removed.contains(decl.id()))
-                .map(|decl| bound_solution(ctx, decl, &bindings, target))
+                .flat_map(DeclaredParams::params)
+                .filter(|param| !param.is_among(&removed))
+                .map(|param| bound_solution(ctx, param, &bindings, target))
                 .collect::<Result<Vec<_>, _>>()?,
         );
         arguments.extend(match actual_receiver {
-            Some(actual) if bindings.self_instance.is_none() && trait_binders.is_none() => {
+            Some(actual) if bindings.self_instance.is_none() && trait_params.is_none() => {
                 self.uninstanced_owner_arguments(ctx, actual, &bindings, target)?
             }
             _ => Vec::new(),
         });
         // The owner-restating prefix (`__init__` prepends the struct's
-        // `param_decls`) is already carried by the instance's `owner`
+        // parameters) is already carried by the instance's `owner`
         // identity; keep only the method's own parameters.
-        arguments.extend(self.own_arguments(
-            ctx,
-            &declaration.argument_view(),
-            &bindings,
-            target,
-            owner_covered,
-        )?);
-        arguments.extend(self.mutability_arguments(ctx, declaration, &mut bindings, target)?);
+        arguments.extend(self.own_arguments(ctx, &own.past(owner_covered), &bindings, target)?);
+        arguments.extend(self.mutability_arguments(ctx, &params, &mut bindings, target)?);
         Ok((target.to_string(), bindings, arguments))
     }
 
@@ -212,14 +212,14 @@ impl Specializer<'_> {
         };
         let arguments = &applied.args;
         let template = nominal_template(&applied.symbol);
-        let Some(struct_decl) = self.structs.get(template) else {
+        let Some(generic) = self.struct_catalog.params(ctx, template) else {
             return Ok(());
         };
-        let decls = &struct_decl.param_decls;
-        if ParamDecl::instance_binders(decls).next().is_none() {
+        let params = DeclaredParams::new(ctx, &generic);
+        if params.instance_params().next().is_none() {
             return Ok(());
         }
-        bind_application(ctx, struct_decl, arguments, bindings).map_err(|e| {
+        bind_application(ctx, &params, arguments, bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing receiver for `{target}`: {e}"),
@@ -230,16 +230,19 @@ impl Specializer<'_> {
             // An erased argument (`S[_REMOVED_ARG]`, spelled where the body
             // removed the parameter it named) binds nothing and names the
             // erased instance.
-            let erased: Vec<&ParamDecl> = ParamDecl::aligned_pairs(decls, arguments)
+            let erased: Vec<ParamId> = params
+                .aligned(arguments)
+                .into_iter()
                 .filter(|(_, argument)| is_removed(ctx, argument))
-                .map(|(decl, _)| decl)
+                .map(|(param, _)| param.param_id())
                 .collect();
-            let solutions = ParamDecl::instance_binders(decls)
-                .map(|decl| {
-                    if erased.iter().any(|erased| erased.id() == decl.id()) {
+            let solutions = params
+                .instance_params()
+                .map(|param| {
+                    if param.is_among(&erased) {
                         Ok(removed_argument(ctx))
                     } else {
-                        owner_solution(ctx, decl, decls, bindings, template)
+                        owner_solution(ctx, param, bindings, template)
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -263,45 +266,43 @@ impl Specializer<'_> {
         receiver: TypeHandle,
         demand: ReceiverCall<'_>,
     ) -> Result<(Bindings, Vec<PayloadTyArg>), MonoError> {
-        let declaration = self.declarations.get(target).ok_or_else(|| {
-            self.error(
-                Some(owner),
-                format!("callee `{target}` lacks declaration facts"),
-            )
-        })?;
+        let callee = self.declared_callee(ctx, owner, target)?;
+        let generic = generator(ctx, callee.signature)?;
+        let params = DeclaredParams::new(ctx, &generic);
+        let own = params.argument_view();
         let receiver = peeled(ctx, receiver);
         let mut bindings = self.base_bindings();
         bindings.reduced = demand.reduced;
         bindings.reduced = self.reduces(target, &bindings);
         for (binder, value) in demand.explicit {
-            if declaration
-                .argument_binders()
-                .any(|decl| decl.binder() == *binder)
+            if own
+                .params()
+                .iter()
+                .any(|param| param.reference() == *binder)
             {
                 bindings.values.insert(binder.clone(), *value);
             }
         }
-        let declared_start = self.owner_declared_prefix(ctx, target, receiver);
+        let declared_start = self.owner_declared_prefix(ctx, &params, receiver);
         self.bind_instantiated_arguments(
             ctx,
             owner,
             target,
-            &declaration.param_decls[declared_start..],
+            &params.clone().past(declared_start),
             demand.instantiated,
             &mut bindings,
         )?;
         let mut owner_covered =
-            self.bind_call_receiver(ctx, owner, target, receiver, &mut bindings)?;
+            self.bind_call_receiver(ctx, owner, (target, &params), receiver, &mut bindings)?;
         apply_defaults(
             ctx,
-            &declaration.argument_view(),
+            &own,
             &self.removed_params(target, bindings.reduced),
             &mut bindings,
         )?;
-        let receiver_pattern = self.receiver_pattern(owner, target)?;
+        let receiver_pattern = self.receiver_pattern(ctx, owner, target)?;
         if bindings.self_instance.is_none()
-            && let Some(covered) =
-                self.name_receiver(ctx, &receiver_pattern, declaration, &mut bindings)?
+            && let Some(covered) = self.name_receiver(ctx, receiver_pattern, &own, &mut bindings)?
         {
             owner_covered = covered;
         }
@@ -310,14 +311,8 @@ impl Specializer<'_> {
         } else {
             Vec::new()
         };
-        arguments.extend(self.own_arguments(
-            ctx,
-            &declaration.argument_view(),
-            &bindings,
-            target,
-            owner_covered,
-        )?);
-        arguments.extend(self.mutability_arguments(ctx, declaration, &mut bindings, target)?);
+        arguments.extend(self.own_arguments(ctx, &own.past(owner_covered), &bindings, target)?);
+        arguments.extend(self.mutability_arguments(ctx, &params, &mut bindings, target)?);
         Ok((bindings, arguments))
     }
 
@@ -331,65 +326,64 @@ impl Specializer<'_> {
         ctx: &Context,
         owner: &str,
         target: &str,
-        decls: &[ParamDecl],
+        params: &DeclaredParams<'_>,
         instantiated: &[PayloadTyArg],
         bindings: &mut Bindings,
     ) -> Result<(), MonoError> {
         let failed =
             |error: String| self.error(Some(owner), format!("monomorphizing `{target}`: {error}"));
-        for (decl, argument) in ParamDecl::aligned_pairs(decls, instantiated) {
-            match (decl, argument) {
+        for (param, argument) in params.aligned(instantiated) {
+            match (param.decl, argument) {
                 // A pack the caller forwarded whole (`show(*args)`) was
                 // recorded as the caller's own pack, which substitution has
                 // bound to its elements.
-                (ParamDecl::Type { variadic: true, .. }, PayloadTyArg::Ty(pack))
-                    if let Some(elements) = pack_elements(ctx, *pack)
+                (_, PayloadTyArg::Ty(pack))
+                    if param.is_type_pack()
+                        && let Some(elements) = pack_elements(ctx, *pack)
                         && !is_elaborated_parametric(ctx, *pack) =>
                 {
-                    bind_pack(ctx, &decl.binder(), &elements, bindings);
+                    bind_pack(ctx, &param.reference(), &elements, bindings);
                 }
-                (ParamDecl::Type { .. }, PayloadTyArg::Ty(ty))
+                (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty))
                     if !is_elaborated_parametric(ctx, *ty) =>
                 {
-                    bind_type(ctx, &decl.binder(), *ty, bindings).map_err(failed)?;
+                    bind_type(ctx, &param.reference(), *ty, bindings).map_err(failed)?;
                 }
-                // A pack's visible binder is its zero-sized `ParameterList`
+                // A pack's visible parameter is its zero-sized `ParameterList`
                 // or `TypeList`, whatever its list.
-                (ParamDecl::Value { variadic: true, .. }, _)
-                    if let Some(value) = decl.pack_value() =>
-                {
-                    bindings.bind_constant(ctx, decl.binder(), &value);
+                (DeclExtra::Value { .. }, _) if param.pack_list(ctx).is_some() => {
+                    bind_pack_value(ctx, param, bindings);
                 }
                 // A value pack's list is the list of values the checker
                 // recorded, or the caller's own pack forwarded whole
                 // (`total[*mask]()`), closed under the caller's bindings.
-                (ParamDecl::Value { .. }, PayloadTyArg::Val(list))
-                    if decl.is_pack_list() && is_value_list(ctx, *list) =>
+                (DeclExtra::Value { .. }, PayloadTyArg::Val(list))
+                    if param.is_pack_list() && is_value_list(ctx, *list) =>
                 {
                     if let Some(list) = self.closed_list(ctx, *list) {
-                        bindings.values.insert(decl.binder(), list);
+                        bindings.values.insert(param.reference(), list);
                     }
                 }
                 // A value the checker solved from an argument's type (`dt`
                 // from a `Scalar[dt]` parameter) binds here, as does an
                 // expression the caller's bindings close (an applied local
                 // constant); a deferred `mut=` no origin decides erases.
-                (
-                    ParamDecl::Value {
-                        variadic: false, ..
-                    },
-                    PayloadTyArg::Val(value),
-                ) if !leaves_open(ctx, argument, decl) && !is_removed(ctx, argument) => {
+                (DeclExtra::Value { .. }, PayloadTyArg::Val(value))
+                    if !param.is_variadic()
+                        && !param.leaves_open(ctx, argument)
+                        && !is_removed(ctx, argument) =>
+                {
                     let Some(closed) = self.closed_value(ctx, *value) else {
                         continue;
                     };
-                    let closed = declared_value(ctx, decl, closed);
-                    bind_value(ctx, &decl.binder(), closed, bindings).map_err(failed)?;
+                    let closed = declared_value(ctx, param, closed);
+                    bind_value(ctx, &param.reference(), closed, bindings).map_err(failed)?;
                 }
                 // A type pack's solution is the element list the checker
                 // recorded, bound whole.
-                (ParamDecl::Type { variadic: true, .. }, PayloadTyArg::Val(list))
-                    if let Some(types) = known_types(ctx, *list, None) =>
+                (_, PayloadTyArg::Val(list))
+                    if param.is_type_pack()
+                        && let Some(types) = known_types(ctx, *list, None) =>
                 {
                     // The checker spells each element as the template
                     // application; the instance names its own symbol.
@@ -402,7 +396,7 @@ impl Specializer<'_> {
                         })
                         .collect::<Option<Vec<_>>>();
                     if let Some(elements) = elements {
-                        bind_pack(ctx, &decl.binder(), &elements, bindings);
+                        bind_pack(ctx, &param.reference(), &elements, bindings);
                     }
                 }
                 _ => {}
@@ -462,27 +456,28 @@ impl Specializer<'_> {
             .filter(|_| {
                 declared_struct(ctx, receiver).is_none() || is_string_literal(ctx, receiver)
             })
-            .and_then(|applied| self.structs.get(&applied.symbol));
-        match owner {
-            Some(struct_decl) => {
-                self.own_arguments(ctx, &struct_decl.argument_view(), bindings, target, 0)
-            }
-            None => Ok(Vec::new()),
-        }
+            .and_then(|applied| self.struct_catalog.params(ctx, &applied.symbol));
+        owner.map_or_else(
+            || Ok(Vec::new()),
+            |generic| {
+                let params = DeclaredParams::new(ctx, &generic).argument_view();
+                self.own_arguments(ctx, &params, bindings, target)
+            },
+        )
     }
 
     /// Name the instance of the owner struct the receiver type `pattern`
-    /// applies under `bindings`: how many of the leading argument binders of
-    /// `declaration` restate the struct's. `None` when `pattern` applies no
-    /// struct to arguments.
+    /// applies under `bindings`: how many of the leading parameters `own`, those
+    /// a call of the member gives an argument, restate the struct's. `None`
+    /// when `pattern` applies no struct to arguments.
     fn name_receiver(
         &self,
         ctx: &Context,
-        pattern: &Ty,
-        declaration: &FunctionDeclaration,
+        pattern: TypeHandle,
+        own: &DeclaredParams<'_>,
         bindings: &mut Bindings,
     ) -> Result<Option<usize>, MonoError> {
-        let pattern = peeled(ctx, imported(ctx, pattern)?);
+        let pattern = peeled(ctx, pattern);
         let Some(applied) = declared_struct(ctx, pattern).filter(|held| !held.args.is_empty())
         else {
             return Ok(None);
@@ -490,8 +485,10 @@ impl Specializer<'_> {
         let template = nominal_template(&applied.symbol);
         let concrete = close_type(ctx, pattern, bindings)?;
         bindings.self_instance = Some((template.to_string(), concrete));
-        Ok(self.structs.get(template).map(|struct_decl| {
-            owner_covered_prefix(&struct_decl.argument_view(), &declaration.argument_view())
+        Ok(self.struct_catalog.params(ctx, template).map(|generic| {
+            DeclaredParams::new(ctx, &generic)
+                .argument_view()
+                .restated_by(own)
         }))
     }
 }
@@ -531,7 +528,8 @@ fn inherit_bindings(bindings: &mut Bindings, inherited: Bindings) {
 }
 
 impl Specializer<'_> {
-    /// Bind a call's receiver type into `bindings`: the owning struct's
+    /// Bind the receiver type of a call of `target`, which declares `params`,
+    /// into `bindings`: the owning struct's
     /// parameters from its arguments, where the record left them unbound,
     /// the owner's concrete identity when the receiver is instance-named,
     /// and a trait member's `Self`. Returns how many of the leading
@@ -540,17 +538,17 @@ impl Specializer<'_> {
         &self,
         ctx: &Context,
         owner: &str,
-        target: &str,
+        (target, params): (&str, &DeclaredParams<'_>),
         actual_receiver: TypeHandle,
         bindings: &mut Bindings,
     ) -> Result<usize, MonoError> {
-        let declaration = &self.declarations[target];
         let mut owner_covered = 0;
         if let Some(applied) = dyn_cast::<StructType>(ctx, actual_receiver)
             && let template = nominal_template(&applied.symbol)
-            && let Some(struct_decl) = self.structs.get(template)
+            && let Some(generic) = self.struct_catalog.params(ctx, template)
         {
-            bind_application(ctx, struct_decl, &applied.args, bindings).map_err(|e| {
+            let declared = DeclaredParams::new(ctx, &generic);
+            bind_application(ctx, &declared, &applied.args, bindings).map_err(|e| {
                 self.error(
                     Some(owner),
                     format!("monomorphizing receiver for `{target}`: {e}"),
@@ -563,50 +561,101 @@ impl Specializer<'_> {
             // its kept binders, `mut` among them, key the member.
             if template != applied.symbol || holds_reference(ctx, actual_receiver) {
                 bindings.self_instance = Some((template.to_string(), actual_receiver));
-                owner_covered = owner_covered_prefix(
-                    &struct_decl.argument_view(),
-                    &declaration.argument_view(),
-                );
+                owner_covered = declared
+                    .argument_view()
+                    .restated_by(&params.argument_view());
             }
         }
-        let pattern = imported(ctx, &self.receiver_pattern(owner, target)?)?;
+        let pattern = self.receiver_pattern(ctx, owner, target)?;
         bind_trait_self(ctx, pattern, actual_receiver, bindings)
             .map_err(|e| self.error(Some(owner), format!("monomorphizing `{target}`: {e}")))?;
         Ok(owner_covered)
     }
 
-    /// How many leading declared parameters of `target` restate the
-    /// parameters of the struct a `receiver` of its names: a constructor's
+    /// How many of the leading parameters `params` a callee declares restate
+    /// the parameters of the struct a `receiver` of its names: a constructor's
     /// declaration restates its struct's list, a method's declares none of
     /// it.
-    fn owner_declared_prefix(&self, ctx: &Context, target: &str, receiver: TypeHandle) -> usize {
-        dyn_cast::<StructType>(ctx, receiver)
-            .and_then(|applied| self.structs.get(nominal_template(&applied.symbol)))
-            .map_or(0, |struct_decl| {
-                owner_covered_prefix(
-                    &struct_decl.param_decls,
-                    &self.declarations[target].param_decls,
-                )
-            })
+    fn owner_declared_prefix(
+        &self,
+        ctx: &Context,
+        params: &DeclaredParams<'_>,
+        receiver: TypeHandle,
+    ) -> usize {
+        let owner = dyn_cast::<StructType>(ctx, receiver).and_then(|applied| {
+            self.struct_catalog
+                .params(ctx, nominal_template(&applied.symbol))
+        });
+        owner.map_or(0, |generic| {
+            DeclaredParams::new(ctx, &generic).restated_by(params)
+        })
     }
 
-    /// The declared type of `target`'s receiver parameter, which its
-    /// generator's entry block types; an initializer's `out self`, its result's.
-    fn receiver_pattern(&self, owner: &str, target: &str) -> Result<Ty, MonoError> {
-        let declaration = self.declarations.get(target);
-        declaration
-            .filter(|declaration| mojito_dialect::slots::returns_out_self(target, declaration))
-            .map(|declaration| declaration.ret_ty.clone())
-            .or_else(|| {
-                let header = self.functions.get(target)?;
-                Signature::of(declaration).param_ty_with(0, |_| header.receiver)
-            })
-            .ok_or_else(|| {
-                self.error(
-                    Some(owner),
-                    format!("method `{target}` lacks a receiver type"),
-                )
-            })
+    /// The declared type of `target`'s receiver, an initializer's `out self`
+    /// its result's.
+    fn receiver_pattern(
+        &self,
+        ctx: &Context,
+        owner: &str,
+        target: &str,
+    ) -> Result<TypeHandle, MonoError> {
+        let missing = || {
+            self.error(
+                Some(owner),
+                format!("method `{target}` lacks a receiver type"),
+            )
+        };
+        let callee = self.struct_catalog.callee(ctx, target)?;
+        let Callee {
+            signature,
+            operands,
+            ..
+        } = callee.ok_or_else(missing)?;
+        if signature_returns_out_self(target, operands) {
+            let returned = || Some(CalleeResults::of(ctx, *signature)?.returned);
+            let result = operands.result.map(|result| result.ty);
+            return result.or_else(returned).ok_or_else(missing);
+        }
+        let (_, input) = operands.slot(0).ok_or_else(missing)?;
+        if is_abstract_self(ctx, input.ty) {
+            self.owner_self_type(ctx, target)?.ok_or_else(missing)
+        } else {
+            Ok(input.ty)
+        }
+    }
+
+    /// What `Self` is in the member `name`: its struct applied to the struct's
+    /// own parameters, or the parameter `_Self` of its trait.
+    fn owner_self_type(&self, ctx: &Context, name: &str) -> Result<Option<TypeHandle>, MonoError> {
+        let Some((owner, _)) = split_method_symbol(name) else {
+            return Ok(None);
+        };
+        if let Some(structure) = self.struct_catalog.op(owner) {
+            return Ok(structure.self_type(ctx));
+        }
+        let Some(generator) = self.trait_params(ctx, name)? else {
+            return Ok(None);
+        };
+        let own = DeclaredParams::new(ctx, &generator).own_arguments(ctx);
+        Ok(match own.as_slice() {
+            [PayloadTyArg::Ty(own)] => Some(*own),
+            _ => None,
+        })
+    }
+
+    /// The callee `target` of a call in `owner`.
+    fn declared_callee(
+        &self,
+        ctx: &Context,
+        owner: &str,
+        target: &str,
+    ) -> Result<&Callee, MonoError> {
+        self.struct_catalog.callee(ctx, target)?.ok_or_else(|| {
+            self.error(
+                Some(owner),
+                format!("callee `{target}` lacks declaration facts"),
+            )
+        })
     }
 }
 

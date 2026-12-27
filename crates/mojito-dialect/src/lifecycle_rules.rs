@@ -20,14 +20,14 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HSet;
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_symbol::symbol::specialization_template;
 use mojito_types::types::binds_pack_elementwise;
 
+use crate::call_contract::CalleeResults;
 use crate::kgen::declared_params::{
     DeclaredParam, DeclaredParams, computed_spread, declared_pack_arguments, lone_pack_arguments,
 };
-use crate::kgen::module::KgenModule;
+use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::same_type;
 use crate::kgen::pog::DeclExtra;
@@ -38,7 +38,7 @@ use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::mojito::InferType;
 use crate::place::UseMode;
 use crate::pop::types::ArrayType;
-use crate::slots::returns_out_self;
+use crate::slots::signature_returns_out_self;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// Whether a copy or move naming no constructor is the value itself, as
@@ -89,7 +89,7 @@ pub fn constructor_call_arguments(
     let Some(callee) = module.callee(ctx, symbol)? else {
         return Ok(None);
     };
-    Ok(constructs_from_one_value(symbol, &callee.declaration)
+    Ok(constructs_from_one_value(ctx, symbol, callee)
         .then(|| restated_arguments(ctx, callee.signature, ty))
         .flatten())
 }
@@ -135,15 +135,16 @@ pub enum LifecycleSite {
     Move,
 }
 
-/// Whether the constructor `symbol`, declared by `declaration`, takes the
+/// Whether the constructor `symbol`, the function `callee`, takes the
 /// value it copies or moves as its one parameter after `out self`,
 /// raising nothing, so a copy or move naming it is its call.
-pub fn constructs_from_one_value(symbol: &str, declaration: &FunctionDeclaration) -> bool {
-    returns_out_self(symbol, declaration)
-        && !declaration.raises
-        && declaration.variadic.is_none()
-        && declaration.kw_variadic.is_none()
-        && declaration.param_names.len() == 1
+pub fn constructs_from_one_value(ctx: &Context, symbol: &str, callee: &Callee) -> bool {
+    let operands = &callee.operands;
+    signature_returns_out_self(symbol, operands)
+        && operands.collector.is_none()
+        && operands.keyword_collector.is_none()
+        && operands.parameters.len() == 1
+        && CalleeResults::of(ctx, callee.signature).is_some_and(|results| !results.raises)
 }
 
 /// The lifecycle member a load of a slot in `mode` runs: `__copyinit__` for a

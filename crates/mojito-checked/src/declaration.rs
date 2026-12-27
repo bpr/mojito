@@ -103,7 +103,7 @@ pub struct StructDeclaration {
     /// member functions: in a template, the lifecycle members it declares
     /// (its destructor, copy, and move constructors); in a concrete struct,
     /// every full instance of a lifecycle member, other special method, or
-    /// trait requirement (`Declarations::reached_from_type`) the
+    /// trait requirement (`KgenModule::reached_from_type`) the
     /// elaborator made for it, as upstream's witness tables name a
     /// conformance's members. The generator a call names without its unused
     /// arguments (`_REMOVED_ARG`) is no entry: no backend reaches it from
@@ -700,6 +700,11 @@ pub struct FunctionDeclaration {
     /// ([`Self::conventions_mask`]), so no other encoding may rely on it.
     #[serde(skip)]
     pub ref_params: Vec<bool>,
+    /// The type a method's `self` is declared with (`self: Span[U, _]`), as
+    /// upstream types argument 0, inside the `!lit.ref` of a `ref self`.
+    /// `None` when it is the method's struct applied to its own parameters,
+    /// or its trait's `Self`.
+    pub receiver_ty: Option<Ty>,
     /// The `!lit.ref<Self, o>` type of a `ref` receiver, as upstream types
     /// argument 0: the binder or origin its clause names, at the clause's
     /// mutability. `None` for every other receiver.
@@ -760,6 +765,7 @@ impl FunctionDeclaration {
             raises: false,
             error_ty: None,
             ref_params: vec![false; count],
+            receiver_ty: None,
             receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,

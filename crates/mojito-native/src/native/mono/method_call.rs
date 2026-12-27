@@ -9,6 +9,7 @@
 use super::specializer::{comparison_of_dunder, declared_operator_receiver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::call_contract::CalleeResults;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::lit::type_decl_info::builtin_copy_is_value_read;
 use mojito_dialect::lit::types::StructType;
@@ -28,8 +29,9 @@ pub(in crate::native) struct MethodCallSite<'c> {
     /// How many run-time arguments follow the receiver.
     pub(in crate::native) arguments: usize,
     /// The compile-time parameters it was selected under, the
-    /// requirement's for a witness call.
-    pub(in crate::native) param_decls: &'c [ParamDecl],
+    /// requirement's for a witness call, as a `!kgen.generator`; `None` for
+    /// a call declaring none.
+    pub(in crate::native) param_decls: Option<TypeHandle>,
 }
 
 /// The method a method call binds to, its instance demanded
@@ -119,15 +121,16 @@ impl Specializer<'_> {
         // `List.*` and gets its instance identity from `infer_call`'s
         // receiver binding.
         let target = match dispatch {
-            Some(dispatch) => self
-                .witness(owner, receiver_name, dispatch)
-                .or_else(|missing| {
-                    if mojito_symbol::symbol::is_callable_contract_dispatch(dispatch) {
-                        self.callable_witness(owner, receiver_name)
-                    } else {
-                        Err(missing)
-                    }
-                })?,
+            Some(dispatch) => {
+                self.witness(ctx, owner, receiver_name, dispatch)
+                    .or_else(|missing| {
+                        if mojito_symbol::symbol::is_callable_contract_dispatch(dispatch) {
+                            self.callable_witness(ctx, owner, receiver_name)
+                        } else {
+                            Err(missing)
+                        }
+                    })?
+            }
             None => mojito_symbol::symbol::resolve_method_symbol(
                 &self.functions,
                 nominal_template(receiver_name),
@@ -140,9 +143,10 @@ impl Specializer<'_> {
             return Ok(None);
         }
         let returns_reference = self
-            .declarations
-            .get(target.as_str())
-            .is_some_and(|declaration| declaration.returns_reference);
+            .struct_catalog
+            .callee(ctx, &target)?
+            .and_then(|callee| CalleeResults::of(ctx, callee.signature))
+            .is_some_and(|results| results.returns_reference);
         let (target, bindings, arguments) = self.infer_call(
             ctx,
             owner,

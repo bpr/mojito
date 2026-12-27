@@ -1,5 +1,4 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
-use super::bridge::{imported_param, substitute_ty};
 use super::*;
 use mojito::CompiledProgram;
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
@@ -8,9 +7,13 @@ use mojito_dialect::export::{binary_operator, body_removals, export_declarations
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
+use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
 use mojito_dialect::kgen::param::boolean::cond;
+use mojito_dialect::kgen::param::import_param;
 use mojito_dialect::kgen::param::struct_value::apply;
+use mojito_dialect::kgen::param::value::import_value;
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::ops::TryOp;
 use mojito_dialect::lit::types::{MetaType, TraitType};
@@ -25,13 +28,16 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{StackAllocationOp, StoreOp};
 use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
 use mojito_dialect::transforms::lower_lit_types::module_functions;
-use mojito_dialect::types::{ExportContext, export_type, import_ty_args};
+use mojito_dialect::types::{ExportContext, export_type, import_ty_args, import_type};
 use mojito_dialect::value::Const;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, ConstraintOperand, OriginKind, TyKind};
+use mojito_types::types::{
+    AddressSpaceSlot, ConstraintOperand, GenericConstraint, OriginKind, ParamDecl, TyArg, TyKind,
+    peel_refs,
+};
 use std::path::Path;
 
 /// A module of function ops and what it declares: a program's generators,
@@ -75,7 +81,7 @@ impl Program {
         generators: &GeneratorModule<'a>,
         package: Option<&'a PackageBodies>,
     ) -> Specializer<'a> {
-        Specializer::new(&self.ctx, generators, package, None).expect("each header reads")
+        Specializer::new(&self.ctx, generators, package, None)
     }
 
     fn read(ctx: Context, module: ModuleOp) -> Self {
@@ -346,7 +352,33 @@ fn registered() -> Context {
 
 /// The type `ty` as `ctx` holds it.
 fn held(ctx: &Context, ty: &Ty) -> TypeHandle {
-    imported(ctx, ty).expect("the type imports")
+    import_type(ctx, ty).expect("the type imports")
+}
+
+/// The attribute a value binder takes of `value`.
+fn held_value(ctx: &Context, value: &CtValue) -> ParamKey {
+    let value = import_value(ctx, value).expect("the value imports");
+    elaborated_constant(ctx, value).expect("a closed value")
+}
+
+/// The type `ty` closed under `bindings`.
+fn closed_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoError> {
+    let closed = close_type(ctx, held(ctx, ty), bindings)?;
+    Ok(export_type(ctx, &ExportContext::default(), closed).expect("the type exports"))
+}
+
+/// The bindings of the struct `name` applied to `arguments`.
+fn struct_bindings(
+    ctx: &Context,
+    specializer: &Specializer<'_>,
+    name: &str,
+    arguments: &[TyArg],
+) -> Bindings {
+    let mut bindings = specializer.base_bindings();
+    specializer
+        .bind_struct(ctx, name, &held_args(ctx, arguments), &mut bindings)
+        .expect("the arguments bind");
+    bindings
 }
 
 /// The arguments `arguments` as `ctx` holds them.
@@ -557,14 +589,14 @@ fn same_spelled_binders_of_two_declarations_bind_apart() {
     )
     .unwrap();
     assert_eq!(
-        substitute_ty(&ctx, &parameter("outer"), &bindings).unwrap(),
+        closed_ty(&ctx, &parameter("outer"), &bindings).unwrap(),
         Ty::int()
     );
     assert_eq!(
-        substitute_ty(&ctx, &parameter("contract"), &bindings).unwrap(),
+        closed_ty(&ctx, &parameter("contract"), &bindings).unwrap(),
         Ty::bool().kind().clone()
     );
-    assert!(substitute_ty(&ctx, &parameter("unbound"), &bindings).is_err());
+    assert!(closed_ty(&ctx, &parameter("unbound"), &bindings).is_err());
 }
 
 #[test]
@@ -605,12 +637,14 @@ fn a_binder_keeps_its_first_binding() {
         let argument = ParamContext::detached()
             .constant(value.clone())
             .expect("a constant");
-        let argument = imported_param(&ctx, &argument).expect("the argument imports");
+        let argument = import_param(&ctx, &argument)
+            .expect("the argument imports")
+            .0;
         bind_value(&ctx, &test_binder("n"), argument, &mut bindings).unwrap();
     }
     assert_eq!(
         bindings.values.get(&test_binder("n")).copied(),
-        bridge::value_binding(&ctx, &CtValue::Int(2))
+        Some(held_value(&ctx, &CtValue::Int(2)))
     );
 }
 
@@ -825,21 +859,21 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
 
 #[test]
 fn substitution_resolves_nested_type_and_value_arguments() {
-    let mut bindings = Bindings {
-        structs: Rc::new(StructCatalog::generic(&["Buffer"])),
-        ..Bindings::default()
-    };
-    let ctx = registered();
+    let program = Program::generators(&compiled(
+        "@fieldwise_init\nstruct Buffer[T: AnyType, n: Int]:\n    var size: Int\n\n    @no_inline\n    def get(self) -> Int:\n        return self.size\n\ndef main():\n    print(Buffer[Int, 1](3).get())\n",
+    ));
+    let generators = program.generator_module();
+    let mut bindings = program.specializer(&generators, None).base_bindings();
+    let ctx = &program.ctx;
     bindings
         .types
-        .insert(test_binder("T"), held(&ctx, &Ty::uint()));
-    bindings.bind_constant(
-        &ctx,
+        .insert(test_binder("T"), held(ctx, &Ty::uint()));
+    bindings.values.insert(
         mojito_types::param_expr::ParamRef {
             id: mojito_types::param_expr::ParamId::new("Holder", 1),
             name: "n".into(),
         },
-        &CtValue::Int(4),
+        held_value(ctx, &CtValue::Int(4)),
     );
     let ty = Ty::new(TyKind::Struct(
         SymbolRef::new("Buffer"),
@@ -863,7 +897,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
             )),
         ],
     ));
-    let substituted = substitute_ty(&ctx, &ty, &bindings).unwrap();
+    let substituted = closed_ty(ctx, &ty, &bindings).unwrap();
     let TyKind::Struct(name, args) = substituted.kind() else {
         panic!()
     };
@@ -876,17 +910,20 @@ fn substitution_resolves_nested_type_and_value_arguments() {
 
 #[test]
 fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
-    let mut bindings = Bindings {
-        structs: Rc::new(StructCatalog::generic(&["Grid"])),
-        ..Bindings::default()
-    };
+    let program = Program::generators(&compiled(
+        "@fieldwise_init\nstruct Grid[n: Int, m: Int]:\n    var size: Int\n\n    @no_inline\n    def get(self) -> Int:\n        return self.size\n\ndef main():\n    print(Grid[1, 2](3).get())\n",
+    ));
+    let generators = program.generator_module();
+    let mut bindings = program.specializer(&generators, None).base_bindings();
+    let ctx = &program.ctx;
     let binder = |owner: &str| mojito_types::param_expr::ParamRef {
         id: mojito_types::param_expr::ParamId::new(owner, 0),
         name: "n".into(),
     };
-    let ctx = registered();
-    bindings.bind_constant(&ctx, binder("Grid"), &CtValue::Int(4));
-    bindings.bind_constant(&ctx, binder("Grid.resize"), &CtValue::Int(9));
+    for (owner, value) in [("Grid", 4), ("Grid.resize", 9)] {
+        let value = held_value(ctx, &CtValue::Int(value));
+        bindings.values.insert(binder(owner), value);
+    }
     let reference = |owner: &str| {
         TyArg::expr(ParamContext::detached().decl_ref(
             mojito_types::param_expr::ParamId::new(owner, 0),
@@ -898,7 +935,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         SymbolRef::new("Grid"),
         vec![reference("Grid.resize"), reference("Grid")],
     ));
-    let substituted = substitute_ty(&ctx, &ty, &bindings).unwrap();
+    let substituted = closed_ty(ctx, &ty, &bindings).unwrap();
     let TyKind::Struct(_, args) = substituted.kind() else {
         panic!()
     };
@@ -1150,20 +1187,6 @@ fn nullary_slot_init() -> String {
     format!("Slot.__init__{}", mojito_symbol::symbol::OV_SEP)
 }
 
-/// The bindings of `Slot[argument]` over the compiled `CONDITIONAL_MEMBERS`.
-fn slot_bindings(ctx: &Context, specializer: &Specializer<'_>, argument: Ty) -> Bindings {
-    let template = &specializer.structs["Slot"];
-    let mut bindings = specializer.base_bindings();
-    bind_ty_args(
-        ctx,
-        &template.param_decls,
-        &held_args(ctx, &[TyArg::Ty(argument)]),
-        &mut bindings,
-    )
-    .unwrap();
-    bindings
-}
-
 #[test]
 fn discovered_member_its_instance_disproves_is_left_out() {
     let specialized = specialized_main(CONDITIONAL_MEMBERS);
@@ -1263,14 +1286,17 @@ fn demanded_member_its_instance_disproves_is_an_error() {
     let program = Program::generators(&compiled(CONDITIONAL_MEMBERS));
     let generators = program.generator_module();
     let mut specializer = program.specializer(&generators, None);
-    let available = slot_bindings(&program.ctx, &specializer, Ty::int());
+    let available = struct_bindings(&program.ctx, &specializer, "Slot", &[TyArg::Ty(Ty::int())]);
     specializer
         .enqueue(&program.ctx, &nullary_slot_init(), available, Vec::new())
         .expect("`Int` is `Defaultable`");
-    let unavailable = slot_bindings(
+    let unavailable = struct_bindings(
         &program.ctx,
         &specializer,
-        TyKind::Struct(SymbolRef::new("NoDefault"), Vec::new()).into(),
+        "Slot",
+        &[TyArg::Ty(
+            TyKind::Struct(SymbolRef::new("NoDefault"), Vec::new()).into(),
+        )],
     );
     let error = specializer
         .enqueue(&program.ctx, &nullary_slot_init(), unavailable, Vec::new())
@@ -1320,24 +1346,19 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let generators = program.generator_module();
     let specializer = program.specializer(&generators, None);
     let cell = |argument: &str, n: i64| {
-        let template = &specializer.structs["Cell"];
-        let mut bindings = specializer.base_bindings();
         let arguments = [
             TyArg::Ty(TyKind::Struct(SymbolRef::new(argument), Vec::new()).into()),
             TyArg::value(CtValue::Int(n)),
         ];
-        bind_ty_args(
-            &program.ctx,
-            &template.param_decls,
-            &held_args(&program.ctx, &arguments),
-            &mut bindings,
-        )
-        .unwrap();
-        bindings
+        struct_bindings(&program.ctx, &specializer, "Cell", &arguments)
+    };
+    let callee = |member: &str| {
+        let callee = specializer.struct_catalog.callee(&program.ctx, member);
+        callee.expect("it reads").expect("it is declared")
     };
     let proven = |member: &str, bindings: &Bindings| match specializer.availability(
         &program.ctx,
-        &specializer.declarations[member],
+        callee(member).signature,
         bindings,
     ) {
         Availability::Proven => true,
@@ -1359,18 +1380,14 @@ fn trivial_value_and_pack_clauses_are_decided() {
 
     let pack = test_binder("Ts");
     let mut bindings = specializer.base_bindings();
-    bindings.bind_constant(
-        &program.ctx,
-        pack.clone(),
-        &CtValue::Tuple(
-            [
-                Ty::int(),
-                TyKind::Struct(SymbolRef::new("Tracked"), Vec::new()).into(),
-            ]
-            .map(CtValue::Type)
-            .to_vec(),
-        ),
-    );
+    let elements = [
+        Ty::int(),
+        TyKind::Struct(SymbolRef::new("Tracked"), Vec::new()).into(),
+    ];
+    let elements = CtValue::Tuple(elements.map(CtValue::Type).to_vec());
+    bindings
+        .values
+        .insert(pack.clone(), held_value(&program.ctx, &elements));
     // A type parameter bound to a minted instance is the type its template
     // spelling names.
     let boxed = |name: &str, element: Ty| -> Ty {
@@ -1379,10 +1396,15 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let element = test_binder("T");
     let minted = held(&program.ctx, &boxed("Box$mono$TInt", Ty::int()));
     bindings.types.insert(element.clone(), minted);
-    let mut declaration = specializer.declarations["Cell.bits"].clone();
-    let mut decide = |clause: GenericConstraint| {
-        declaration.availability = vec![clause];
-        match specializer.availability(&program.ctx, &declaration, &bindings) {
+    let decide = |clause: GenericConstraint| {
+        let declaration = FunctionDeclaration {
+            availability: vec![clause],
+            ..callee("Cell.bits").declaration.clone()
+        };
+        let (signature, _) =
+            import_declaration(&program.ctx, &declaration).expect("the clause imports");
+        let signature = signature.func_type_generator;
+        match specializer.availability(&program.ctx, signature, &bindings) {
             Availability::Proven => true,
             Availability::Disproven(_) => false,
             Availability::Undecided => panic!("a pack clause stays undecided"),
@@ -1481,10 +1503,12 @@ fn a_struct_conformance_is_decided_from_its_declaration_when_asked() {
     // `Iterable` is the bundled `std.iter` module's trait.
     let iterable = "__module$std$iter$Iterable";
     assert!(
-        specializer.structs["List"]
-            .conformances
-            .iter()
-            .all(|row| row.trait_name != iterable)
+        specializer
+            .struct_catalog
+            .op("List")
+            .expect("the package declares `List`")
+            .conformance(&program.ctx, iterable)
+            .is_none()
     );
     assert_eq!(conforms(&list, iterable), Some(true));
     assert_eq!(
@@ -1878,18 +1902,15 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
 
 #[test]
 fn a_struct_pack_binds_element_by_element_or_whole() {
-    let pack = ParamDecl::Type {
-        id: mojito_types::param_expr::ParamId::new("$test:Row", 0),
-        name: "*Ts".to_string(),
-        bounds: Vec::new(),
-        trait_param: None,
-        callable_bound: None,
-        default: None,
-        infer_only: false,
-        keyword_only: false,
-        variadic: true,
-        constraints: Vec::new(),
-    };
+    let program = Program::generators(&compiled(
+        "@fieldwise_init\nstruct Row[*Ts: AnyType]:\n    var size: Int\n\n    @no_inline\n    def get(self) -> Int:\n        return self.size\n\ndef main():\n    print(Row[Int](3).get())\n",
+    ));
+    let generators = program.generator_module();
+    let specializer = program.specializer(&generators, None);
+    let ctx = &program.ctx;
+    let generic = specializer.struct_catalog.params(ctx, "Row");
+    let generic = generic.expect("`Row` declares its pack");
+    let pack = DeclaredParams::new(ctx, &generic).params()[0].reference();
     let elements = vec![Ty::int(), Ty::bool(), Ty::float64()];
     let expected = CtValue::Tuple(
         elements
@@ -1900,23 +1921,15 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
     let elementwise: Vec<TyArg> = elements.iter().cloned().map(TyArg::Ty).collect();
     let whole = vec![TyArg::value(expected.clone())];
     let forwarded = vec![TyArg::Ty(TyKind::RuntimePack(elements.clone()).into())];
-    let ctx = registered();
     for arguments in [elementwise, whole, forwarded] {
-        let mut bindings = Bindings::default();
-        bind_ty_args(
-            &ctx,
-            std::slice::from_ref(&pack),
-            &held_args(&ctx, &arguments),
-            &mut bindings,
-        )
-        .unwrap();
+        let bindings = struct_bindings(ctx, &specializer, "Row", &arguments);
         assert_eq!(
-            bindings.values.get(&pack.binder()).copied(),
-            bridge::value_binding(&ctx, &expected)
+            bindings.values.get(&pack).copied(),
+            Some(held_value(ctx, &expected))
         );
         assert_eq!(
-            bindings.types.get(&pack.binder()),
-            Some(&held(&ctx, &Ty::new(TyKind::RuntimePack(elements.clone()))))
+            bindings.types.get(&pack),
+            Some(&held(ctx, &Ty::new(TyKind::RuntimePack(elements.clone()))))
         );
     }
 }
@@ -2222,10 +2235,7 @@ fn a_direct_call_takes_the_clone_made_of_a_generator_that_removed_an_argument() 
     let generators = Program::parsed(include_str!("tests/removed_argument.mlir"));
     let clone = mojito_symbol::symbol::removed_argument_symbol("first");
     assert!(!generators.defines(&clone), "the pass made no clone");
-    let headers = generators
-        .generator_module()
-        .headers(&generators.ctx)
-        .expect("each header reads");
+    let headers = generators.generator_module().headers(&generators.ctx);
     let header = &headers["first"];
     assert_eq!((header.n_params, &*header.removed_args), (2, &[1][..]));
 
@@ -2362,8 +2372,7 @@ fn a_type_s_fields_have_its_own_origins() {
     } = Program::generators(&compiled(source));
     let generators =
         GeneratorModule::of_module(&ctx, module, &declarations, None).expect("the module reads");
-    let mut specializer =
-        Specializer::new(&ctx, &generators, None, None).expect("each header reads");
+    let mut specializer = Specializer::new(&ctx, &generators, None, None);
     let pointer = |origin: u32, pointee: Ty| {
         Ty::pointer(
             pointee,

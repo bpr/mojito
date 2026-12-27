@@ -1359,35 +1359,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3729 The elaborator reads a declaration as the check's**
-
-  Slice W6.22c of `docs/pliron-backend-pivot-plan.md`.
-  - `StructCatalog` and the function `Catalog` (`mono/catalog.rs`) answer the
-    check's declarations. They answer a `StructDeclOp` or a generator instead.
-  - `unify.rs`, `infer.rs`, and `specializer.rs` walk `ParamDecl` lists. They
-    walk `DeclaredParams`.
-  - `function_instance_declaration`, `instantiate_constructed_defaults`, and
-    `fragment_functions` close a Rust declaration. They close the generator's
-    own type, and `Specializer::output_function_decls` goes.
-  - `GeneratorHeader::receiver` (`crates/mojito-dialect/src/header.rs`) is a
-    `Ty` because a package's header is read in the package's own context. Its
-    handle has to be cloned into the program's.
-  - `load_fragment` takes the module alone, not its functions' declarations too.
-  - Delete `mono/bridge.rs` and `Bindings::exports`.
-  - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
-    asks for a native layout (R3561 (W6.24)).
-  - Depends on R3728 (W6.22b, the values a declaration's defaults close to).
-  - Model: Opus, Planned.
-
-- [ ] **R3560 The elaborator exports the types of the ops it clones**
-
-  Slice W6.23 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `elaborate.rs` (30 exports), `elaborate/method_calls.rs` (7), and
-    the other files of `elaborate/`.
-  - Done when `mojito-native` calls no `export_*`, but for a native layout.
-  - Depends on R3729 (W6.22c).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3726 Two unit tests of the parameter folds fail: a generator type is
   open to the dialects and closed to the check**
 
@@ -1502,6 +1473,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   - Delete `export_type`, `ExportContext`, and the other `export_*` of
     `types.rs`, `kgen/`, `lit/`, and `export.rs`.
   - A reader found on deletion moves here, not to a new entry.
+  - `crates/mojito-native/src/native/mono/tests.rs` builds its cases as `Ty` and
+    `CtValue` and compares an exported type. Build them as handles.
   - `verify-parameters` words its refusal of an operator that is not canonical
     by exporting the operator (`kgen::param::canonical_operator`). Spell it from
     its own node with `mojito_dialect::display`, as `spelled_type`,

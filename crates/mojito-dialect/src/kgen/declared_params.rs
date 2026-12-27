@@ -9,25 +9,27 @@
 //! `mojito_types::types::ParamDecl` has the check's copies, and a change to
 //! one goes in both.
 
+use std::borrow::Cow;
+
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::ParamId;
+use mojito_types::param_expr::{ParamId, ParamRef};
 use mojito_types::types::{Ty, binds_pack_elementwise};
 
 use super::param::boolean::read_binder;
 use super::param::domain::{closed_type, is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, is_symbolic};
+use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic};
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
 };
 use super::parameter_replacer::is_pack_value;
 use super::pog::{
-    DeclExtra, OptionalBinder, OptionalNumber, PogDefault, PogMetadata, VariadicKind,
+    DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PogDefault, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::lit::origin::{OriginKey, OriginPayload};
@@ -36,6 +38,7 @@ use crate::mojito::RuntimePackType;
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
 /// The parameters one generator declares, in order.
+#[derive(Clone)]
 pub struct DeclaredParams<'g>(Vec<DeclaredParam<'g>>);
 
 impl<'g> DeclaredParams<'g> {
@@ -77,13 +80,28 @@ impl<'g> DeclaredParams<'g> {
         &self.0
     }
 
-    /// Whether the list declares one type pack and nothing else, as `Tuple`
-    /// and `Variant` do.
+    /// The parameters past the first `count`, which another list restates.
+    #[must_use]
+    pub fn past(mut self, count: usize) -> Self {
+        self.0.drain(..count.min(self.0.len()));
+        self
+    }
+
+    /// Whether the list declares one type pack and nothing else
+    /// ([`Self::sole_type_pack`]).
     pub fn is_sole_type_pack(&self, ctx: &Context) -> bool {
+        self.sole_type_pack(ctx).is_some()
+    }
+
+    /// The type pack's list when the list declares it and nothing else, as
+    /// `Tuple` and `Variant` do.
+    pub fn sole_type_pack(&self, ctx: &Context) -> Option<&DeclaredParam<'g>> {
         match self.params() {
-            [list] => list.is_type_pack(),
-            [list, visible] => list.is_type_pack() && visible.is_visible_type_pack(ctx),
-            _ => false,
+            [list] if list.is_type_pack() => Some(list),
+            [list, visible] if list.is_type_pack() && visible.is_visible_type_pack(ctx) => {
+                Some(list)
+            }
+            _ => None,
         }
     }
 
@@ -264,10 +282,100 @@ impl<'g> DeclaredParams<'g> {
         }
     }
 
+    /// The list of the parameters a call binds by position
+    /// ([`DeclaredParam::is_argument`]) alone.
+    #[must_use]
+    pub fn argument_view(&self) -> Self {
+        Self(self.arguments_params().copied().collect())
+    }
+
+    /// The list of the parameters an instance holds by position besides its
+    /// origins ([`Self::instance_params`]) alone.
+    #[must_use]
+    pub fn instance_view(&self) -> Self {
+        Self(self.instance_params().copied().collect())
+    }
+
+    /// How many leading parameters of `member`, a method's list, restate this
+    /// struct's: an `__init__` declares its struct's list before its own. All
+    /// of them or none.
+    pub fn restated_by(&self, member: &DeclaredParams<'_>) -> usize {
+        let restated = !self.0.is_empty()
+            && member.0.len() >= self.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&member.0)
+                .all(|(own, restated)| own.id() == restated.id());
+        if restated { self.0.len() } else { 0 }
+    }
+
     /// The type and value parameters an application's [`Self::view`] gives a
     /// value, position by position ([`DeclaredParam::is_argument`]).
     pub fn arguments_params(&self) -> impl Iterator<Item = &DeclaredParam<'g>> {
         self.0.iter().filter(|param| param.is_argument())
+    }
+
+    /// The parameters an instance holds by position besides its origins: every
+    /// one but an origin, in declared order, an origin's `mut=` parameter
+    /// included, as upstream's distinct `Q[True, o]` and `Q[False, o]`
+    /// instances key it.
+    pub fn instance_params(&self) -> impl Iterator<Item = &DeclaredParam<'g>> {
+        self.0.iter().filter(|param| !param.is_origin())
+    }
+
+    /// The parameters an origin names as its mutability, in declared order.
+    pub fn mutability_params(&self) -> impl Iterator<Item = &DeclaredParam<'g>> {
+        self.0.iter().filter(|param| param.is_mutability)
+    }
+
+    /// The position of the origin whose mutability the `mut=` parameter
+    /// `mutability` is: the first naming it that is no raw `_mlir_origin`
+    /// binder, which only holds what its sibling origin decides.
+    pub fn governed_origin_position(
+        &self,
+        ctx: &Context,
+        mutability: &DeclaredParam<'_>,
+    ) -> Option<usize> {
+        self.0.iter().position(|param| {
+            param.is_origin()
+                && dyn_cast::<OriginType>(ctx, param.input).is_some_and(|ty| {
+                    matches!(ty.0, OriginMutSlot::Expr(read)
+                        if read_binder(ctx, read).is_some_and(|binder| mutability.is(binder)))
+                })
+                && self.raw_origin_source(param).is_none()
+        })
+    }
+
+    /// The pack's visible parameter whose implicit list (`vs.values`) is the
+    /// parameter `list`; `None` for any other parameter.
+    pub fn list_pack(&self, ctx: &Context, list: &DeclaredParam<'_>) -> Option<&DeclaredParam<'g>> {
+        self.0
+            .iter()
+            .find(|param| param.pack_list(ctx).is_some_and(|binder| list.is(&binder)))
+    }
+
+    /// The arguments `arguments`, one for each parameter, give the
+    /// [`Self::arguments_params`]; as they stand when they are no whole list.
+    pub fn whole_view(&self, arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
+        if arguments.len() != self.0.len() {
+            return arguments.to_vec();
+        }
+        self.aligned(arguments)
+            .into_iter()
+            .filter(|(param, _)| param.is_argument())
+            .map(|(_, argument)| argument.clone())
+            .collect()
+    }
+
+    /// The parameters themselves as arguments, upstream's `Self`
+    /// ([`Self::are_own`]): each by its [`DeclaredParam::own_argument`], and a
+    /// raw origin binder at the origin its sibling holds.
+    pub fn own_arguments(&self, ctx: &Context) -> Vec<PayloadTyArg> {
+        let mut arguments: Vec<PayloadTyArg> =
+            self.0.iter().map(|param| param.own_argument(ctx)).collect();
+        self.place_raw_origins(&mut arguments);
+        arguments
     }
 
     /// Whether `arguments` are the parameters themselves, upstream's `Self`:
@@ -373,6 +481,7 @@ impl Application<'_> {
 
 /// One declared parameter: its type, its place in the list, and what the
 /// declaration keeps beside them.
+#[derive(Clone, Copy)]
 pub struct DeclaredParam<'g> {
     pub input: TypeHandle,
     pub decl: &'g DeclExtra,
@@ -431,6 +540,16 @@ impl DeclaredParam<'_> {
                     StructType::get(ctx, name, vec![PayloadTyArg::Val(mutability), own]).into()
                 })
             }
+        }
+    }
+
+    /// The reference a use of the parameter carries: its identity, with its
+    /// spelling. A type pack's list (`Ts.values`) is spelled as its spread,
+    /// `*Ts`, which every type a body names it by is.
+    pub fn reference(&self) -> ParamRef {
+        ParamRef {
+            id: self.param_id(),
+            name: self.spelling().into(),
         }
     }
 
@@ -532,6 +651,24 @@ impl DeclaredParam<'_> {
         }
     }
 
+    /// Whether the parameter is a pack's implicit list (`vs.values`,
+    /// `Ts.values`), whose dotted name no source parameter can spell.
+    pub fn is_pack_list(&self) -> bool {
+        self.pog.name.contains('.')
+    }
+
+    /// The value a pack's visible parameter always has: the field-less
+    /// `ParameterList` or `TypeList` whose type carries the list. `None` for
+    /// any other parameter.
+    pub fn pack_value(&self, ctx: &Context) -> Option<PayloadValue> {
+        self.pack_list(ctx)?;
+        let list = dyn_cast::<StructType>(ctx, self.input)?;
+        Some(PayloadValue::Struct {
+            name: list.symbol.clone(),
+            fields: Vec::new(),
+        })
+    }
+
     /// The value a type pack's visible parameter holds, its `TypeList`.
     pub fn visible_pack(&self, ctx: &Context) -> PayloadTyArg {
         let list = PayloadValue::Struct {
@@ -539,6 +676,48 @@ impl DeclaredParam<'_> {
             fields: Vec::new(),
         };
         PayloadTyArg::Val(constant(ctx, self.input, list))
+    }
+
+    /// The argument that is the parameter itself ([`Self::is_own`]): a type
+    /// parameter as the type it stands for, an origin as its number, a pack's
+    /// visible parameter as its value, and any other value as its own read.
+    pub fn own_argument(&self, ctx: &Context) -> PayloadTyArg {
+        match self.decl {
+            DeclExtra::Type {
+                trait_param,
+                callable_bound,
+                ..
+            } => {
+                let (owner, slot) = self.id();
+                let own = ParamTypeBody::Binder {
+                    binder: PayloadBinder {
+                        owner: owner.to_string(),
+                        slot,
+                        name: self.spelling().into_owned(),
+                    },
+                    bounds: dyn_cast::<TraitType>(ctx, self.input)
+                        .map_or_default(|bounds| bounds.0.clone()),
+                    callable_bound: match callable_bound {
+                        OptionalType::Some(bound) => Some(*bound),
+                        OptionalType::Absent => None,
+                    },
+                    trait_param: match trait_param {
+                        OptionalBinder::Some(binder) => Some(binder.clone()),
+                        OptionalBinder::Absent => None,
+                    },
+                };
+                PayloadTyArg::Ty(ParamType::get(ctx, own).into())
+            }
+            DeclExtra::Origin { origin, .. } => PayloadTyArg::Origin {
+                origin: Uniqued::new(ctx, OriginPayload::Binder(*origin)),
+                kind: self.origin_kind(ctx),
+            },
+            DeclExtra::Value { .. } => PayloadTyArg::Val(
+                self.pack_value(ctx)
+                    .and_then(|value| elaborated_constant(ctx, value))
+                    .unwrap_or_else(|| self.own_read(ctx)),
+            ),
+        }
     }
 
     /// The parameter's own read, which its slot holds while no argument
@@ -619,6 +798,17 @@ impl DeclaredParam<'_> {
             }
             _ => false,
         }
+    }
+
+    /// The name a use of the parameter spells ([`Self::reference`]).
+    fn spelling(&self) -> Cow<'_, str> {
+        self.pog
+            .name
+            .strip_suffix(".values")
+            .filter(|_| self.is_type_pack())
+            .map_or(Cow::Borrowed(&self.pog.name), |pack| {
+                Cow::Owned(format!("*{pack}"))
+            })
     }
 }
 

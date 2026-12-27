@@ -35,27 +35,6 @@ pub(super) fn fields_equivalent(
             .all(|((a_name, a), (b_name, b))| a_name == b_name && types_equivalent(ctx, *a, *b))
 }
 
-/// How many leading method `param_decls` restate the owner struct's own
-/// parameters: `__init__` declarations prepend them, and the owner-bound
-/// instance identity already carries their solutions.
-pub(super) fn owner_covered_prefix(
-    struct_params: &[ParamDecl],
-    method_params: &[ParamDecl],
-) -> usize {
-    if struct_params.is_empty() || method_params.len() < struct_params.len() {
-        return 0;
-    }
-    if struct_params
-        .iter()
-        .zip(method_params)
-        .all(|(s, m)| s.id() == m.id())
-    {
-        struct_params.len()
-    } else {
-        0
-    }
-}
-
 /// Structural type equality that ignores `ref` and struct origin components
 /// (which erase from the runtime ABI and vary per call site), while still
 /// requiring mutability agreement. A `Pointer` is the struct upstream

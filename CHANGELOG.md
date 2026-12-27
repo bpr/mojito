@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The elaborator reads a function's, a struct's, and a trait's declaration from
+  the op that declares it (R3729), as upstream's elaborator does, and closes an
+  instance's signature on the generator's own type. Each was a Rust declaration
+  of the check, closed and imported again. The elaborator now exports a type only
+  to ask for its native layout (R3560). No program's output changes.
+
 - The elaborator evaluates a compile-time value as the dialects' own attribute
   (R3728), and keys the result of an application by its argument attributes, as
   upstream's elaborator does. A condition, a message, a loop's header, and a

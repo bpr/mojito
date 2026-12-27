@@ -1,178 +1,59 @@
-//! The declarations the elaborator looks up by name: the program's own,
-//! indexed when the elaboration starts, then the attached package's,
-//! resolved the first time a name reaches them, as upstream's elaborator
-//! resolves an imported declaration on first lookup.
+//! The module the elaboration reads its declarations in: the program's own,
+//! then the package it links, whose record is an op of the program's context,
+//! as upstream's elaborator looks a name up in one symbol table.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::declarations::ImportedDeclarations;
-use mojito_dialect::kgen::module::KgenModule;
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use mojito_dialect::kgen::module::{Callee, KgenModule};
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
-use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::cell::Ref;
 
-/// One kind of declaration, by name: the program's own first, then the
-/// package's.
-pub(super) struct Catalog<'a, T> {
-    own: BTreeMap<&'a str, &'a T>,
-    imported: Option<&'a ImportedDeclarations>,
-}
-
-/// A declaration kind a package can hold.
-pub(super) trait Declared: Sized {
-    fn imported<'a>(imported: &'a ImportedDeclarations, name: &str) -> Option<&'a Self>;
-}
-
-impl Declared for FunctionDeclaration {
-    fn imported<'a>(imported: &'a ImportedDeclarations, name: &str) -> Option<&'a Self> {
-        imported.function(name)
-    }
-}
-
-impl Declared for StructDeclaration {
-    fn imported<'a>(imported: &'a ImportedDeclarations, name: &str) -> Option<&'a Self> {
-        imported.structure(name)
-    }
-}
-
-impl<'a, T: Declared> Catalog<'a, T> {
-    pub(super) fn new(
-        own: impl IntoIterator<Item = (&'a str, &'a T)>,
-        imported: Option<&'a ImportedDeclarations>,
-    ) -> Self {
-        Self {
-            own: own.into_iter().collect(),
-            imported,
-        }
-    }
-
-    /// The declaration `name`, the package's decoded on first use.
-    pub(super) fn get(&self, name: &str) -> Option<&'a T> {
-        self.own
-            .get(name)
-            .copied()
-            .or_else(|| T::imported(self.imported?, name))
-    }
-
-    pub(super) fn contains_key(&self, name: &str) -> bool {
-        self.get(name).is_some()
-    }
-}
-
-impl<'a> Catalog<'a, FunctionDeclaration> {
-    /// Every function name starting with `prefix`, own first, each in name
-    /// order, decoding nothing: a range of each by-name table.
-    pub(super) fn prefixed<'s>(&'s self, prefix: &'s str) -> impl Iterator<Item = &'a str> + 's {
-        let own = self
-            .own
-            .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
-            .map(|(name, _)| *name)
-            .take_while(move |name| name.starts_with(prefix));
-        let imported = self.imported.into_iter().flat_map(move |imported| {
-            imported
-                .package()
-                .functions_prefixed(prefix)
-                .map(|(name, _)| name)
-        });
-        own.chain(imported.filter(|name| !self.own.contains_key(name)))
-    }
-}
-
-impl<T: Declared> std::ops::Index<&str> for Catalog<'_, T> {
-    type Output = T;
-
-    fn index(&self, name: &str) -> &T {
-        self.get(name)
-            .unwrap_or_else(|| panic!("`{name}` has a declaration"))
-    }
-}
-
-/// The struct declarations substitution reads by name: the program's own,
-/// indexed up front, then the attached package's, decoded the first time
-/// a name reaches them.
+/// The declarations an elaboration looks up by name, with what they say of a
+/// type.
 #[derive(Default)]
 pub(super) struct StructCatalog {
-    own: HashMap<String, StructDeclaration>,
-    imported: Option<ImportedDeclarations>,
-    /// What the module holding each declaration's op, the package's behind it,
-    /// says of a type.
     info: TypeDeclInfo,
 }
 
 impl StructCatalog {
-    pub(super) fn new(declarations: &Declarations, symbols: &Rc<KgenModule>) -> Self {
+    pub(super) fn new(symbols: &Rc<KgenModule>) -> Self {
         Self {
             info: TypeDeclInfo::new(Rc::clone(symbols)),
-            own: declarations
-                .structs
-                .iter()
-                .map(|declaration| (declaration.name.clone(), declaration.clone()))
-                .collect(),
-            imported: declarations.imported.clone(),
         }
     }
 
-    /// A catalog of the generic templates `names` alone, each declaring
-    /// one type parameter and nothing else.
-    #[cfg(test)]
-    pub(super) fn generic(names: &[&str]) -> Self {
-        Self {
-            own: names
-                .iter()
-                .map(|name| {
-                    (
-                        (*name).to_string(),
-                        StructDeclaration {
-                            name: (*name).to_string(),
-                            module: String::new(),
-                            fields: Vec::new(),
-                            param_decls: vec![ParamDecl::Type {
-                                id: mojito_types::param_expr::ParamId::new(name, 0),
-                                name: "T".to_string(),
-                                bounds: Vec::new(),
-                                trait_param: None,
-                                callable_bound: None,
-                                default: None,
-                                infer_only: false,
-                                keyword_only: false,
-                                variadic: false,
-                                constraints: Vec::new(),
-                            }],
-                            explicit_destructors: HashMap::new(),
-                            provided_defaults: Vec::new(),
-                            explicit_destroy: None,
-                            conformances: Vec::new(),
-                            declared: Vec::new(),
-                            register_passable: false,
-                            transparent_wrapper: false,
-                            associated_types: Vec::new(),
-                            parameterized_associated_types: Vec::new(),
-                            associated_values: Vec::new(),
-                            parameterized_associated_values: Vec::new(),
-                            members: Vec::new(),
-                            witness_tables: Vec::new(),
-                        },
-                    )
-                })
-                .collect(),
-            imported: None,
-            info: TypeDeclInfo::default(),
-        }
-    }
-
-    /// The declaration of the struct `name`, a package's decoded on first
-    /// use.
-    pub(super) fn declaration(&self, name: &str) -> Option<&StructDeclaration> {
-        self.own
-            .get(name)
-            .or_else(|| self.imported.as_ref()?.structure(name))
+    /// The module that declares each name.
+    pub(super) fn module(&self) -> &KgenModule {
+        self.info.module()
     }
 
     /// The op declaring the struct `name`.
     pub(super) fn op(&self, name: &str) -> Option<StructDeclOp> {
-        self.info.module().lookup_struct(name)
+        self.module().lookup_struct(name)
+    }
+
+    /// The generator whose inputs are the parameters of the struct `name`.
+    pub(super) fn params<'c>(
+        &self,
+        ctx: &'c Context,
+        name: &str,
+    ) -> Option<Ref<'c, GeneratorType>> {
+        dyn_cast::<GeneratorType>(ctx, self.op(name)?.params(ctx)?)
+    }
+
+    /// The function `name`; `None` for one nothing declares.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::callee`].
+    pub(super) fn callee(&self, ctx: &Context, name: &str) -> Result<Option<&Callee>, MonoError> {
+        self.module()
+            .callee(ctx, name)
+            .map_err(|error| unread(ctx, &error))
     }
 
     /// What the source declarations say of a type.
@@ -181,19 +62,23 @@ impl StructCatalog {
     }
 
     /// Join to `index` each non-generic struct `ty` reaches, through its
-    /// own structure and its structs' fields, that `index` lacks.
-    pub(super) fn fill_layout(&self, index: &RefCell<StructFieldIndex>, ty: &Ty) {
+    /// own structure and its structs' fields, that `index` lacks, each field
+    /// exported with its expressions into `exports`.
+    pub(super) fn fill_layout(
+        &self,
+        ctx: &Context,
+        exports: &ExportContext,
+        index: &RefCell<StructFieldIndex>,
+        ty: &Ty,
+    ) {
         let reached = mojito_ir::reached_struct_fields(ty, |name| {
             index.borrow().get(name).map(<[Ty]>::to_vec).or_else(|| {
-                self.declaration(name)
-                    .filter(|declaration| declaration.argument_binders().next().is_none())
-                    .map(|declaration| {
-                        declaration
-                            .fields
-                            .iter()
-                            .map(|(_, ty)| ty.clone())
-                            .collect()
-                    })
+                self.op(name)
+                    .filter(|_| !self.takes_arguments(ctx, name))?
+                    .fields(ctx)
+                    .into_iter()
+                    .map(|(_, ty)| export_type(ctx, exports, ty).ok())
+                    .collect()
             })
         });
         let mut index = index.borrow_mut();
@@ -220,9 +105,7 @@ impl StructCatalog {
         index: &RefCell<StructFieldIndex>,
         (name, fields): (&str, &[TypeHandle]),
     ) -> mojito_dialect::pliron::result::Result<()> {
-        let shadowed = self
-            .declaration(name)
-            .is_some_and(|source| source.argument_binders().next().is_none());
+        let shadowed = self.op(name).is_some() && !self.takes_arguments(ctx, name);
         if !shadowed {
             let fields = fields
                 .iter()
@@ -248,14 +131,15 @@ impl StructCatalog {
         arguments: &[PayloadTyArg],
         close: impl Fn(&PayloadTyArg, Option<OriginKey>) -> Option<PayloadTyArg>,
     ) -> Vec<PayloadTyArg> {
-        let decls = self
-            .declaration(name)
-            .map_or(&[][..], |declaration| &declaration.param_decls);
-        if decls.len() != arguments.len() {
+        let Some(generator) = self.params(ctx, name) else {
+            return arguments.to_vec();
+        };
+        let params = DeclaredParams::new(ctx, &generator);
+        if params.params().len() != arguments.len() {
             return arguments.to_vec();
         }
-        let governed = |decl: &ParamDecl| match &arguments
-            [ParamDecl::governing_origin_position(decls, decl.id())?]
+        let governed = |param: &DeclaredParam<'_>| match &arguments
+            [params.governed_origin_position(ctx, param)?]
         {
             PayloadTyArg::Origin { origin, .. } => Some(*origin),
             _ => None,
@@ -266,14 +150,13 @@ impl StructCatalog {
                 Some(PayloadValue::Bool(_) | PayloadValue::RemovedArg)
             )
         };
-        decls
+        params
+            .params()
             .iter()
             .zip(arguments)
-            .map(|(decl, argument)| match argument {
-                PayloadTyArg::Val(key)
-                    if !known(key) && decl.is_origin_mutability_binder(decls) =>
-                {
-                    close(argument, governed(decl)).unwrap_or_else(|| removed_argument(ctx))
+            .map(|(param, argument)| match argument {
+                PayloadTyArg::Val(key) if !known(key) && param.is_mutability => {
+                    close(argument, governed(param)).unwrap_or_else(|| removed_argument(ctx))
                 }
                 _ => argument.clone(),
             })
@@ -282,11 +165,28 @@ impl StructCatalog {
 
     /// Whether the struct `name` is a generic template, which substitution
     /// renames a concrete application of to its instance symbol.
-    pub(super) fn is_generic(&self, name: &str) -> bool {
-        self.declaration(name).is_some_and(|declaration| {
-            ParamDecl::instance_binders(&declaration.param_decls)
+    pub(super) fn is_generic(&self, ctx: &Context, name: &str) -> bool {
+        self.params(ctx, name).is_some_and(|generator| {
+            DeclaredParams::new(ctx, &generator)
+                .instance_params()
                 .next()
                 .is_some()
         })
     }
+
+    /// Whether the struct `name` declares a parameter an application gives an
+    /// argument: one that is no origin and no origin's mutability.
+    pub(super) fn takes_arguments(&self, ctx: &Context, name: &str) -> bool {
+        self.params(ctx, name)
+            .is_some_and(|generator| takes_arguments(ctx, &generator))
+    }
+}
+
+/// Whether `generator` declares a parameter a call gives an argument
+/// ([`DeclaredParams::arguments_params`]).
+pub(super) fn takes_arguments(ctx: &Context, generator: &GeneratorType) -> bool {
+    DeclaredParams::new(ctx, generator)
+        .arguments_params()
+        .next()
+        .is_some()
 }

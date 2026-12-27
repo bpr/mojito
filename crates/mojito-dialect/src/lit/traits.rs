@@ -412,6 +412,7 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
         raises: false,
         error_ty: None,
         ref_params: Vec::new(),
+        receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,

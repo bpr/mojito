@@ -16,6 +16,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
 use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::generator::{bind_params, is_closed_application};
 use mojito_dialect::kgen::param::list::{length, type_list};
@@ -191,23 +192,21 @@ pub(super) fn unsupported(error: &ParamError) -> MonoError {
 
 /// A closed struct type's source declaration, with its own parameters bound
 /// at the type's arguments.
-pub(super) struct StructInstance<'b> {
+pub(super) struct StructInstance {
     /// The source declaration's name, which a generic instance's symbol
     /// extends.
     pub(super) template: String,
-    pub(super) declaration: &'b StructDeclaration,
-    /// The declaration's op.
-    op: Option<StructDeclOp>,
+    op: StructDeclOp,
     /// The bindings a member type over the struct's own parameters
     /// substitutes under.
     pub(super) bindings: Bindings,
 }
 
-impl StructInstance<'_> {
+impl StructInstance {
     /// Each field's name and type at the instance.
     pub(super) fn fields(&self, ctx: &Context) -> Result<Vec<(String, TypeHandle)>, MonoError> {
         self.op
-            .map_or_default(|op| op.fields(ctx))
+            .fields(ctx)
             .into_iter()
             .map(|(name, ty)| Ok((name, close_type(ctx, ty, &self.bindings)?)))
             .collect()
@@ -226,9 +225,8 @@ impl StructInstance<'_> {
         (arguments, name): (&[PayloadTyArg], &str),
         args: &[PayloadTyArg],
     ) -> Option<Result<TypeHandle, MonoError>> {
-        use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
         use mojito_dialect::mojito::PayloadAssociatedParameter as Parameter;
-        let op = self.op?;
+        let op = self.op;
         let (params, template) = op.associated_member(ctx, name, args.len())?;
         let mut origins = op
             .generator(ctx)
@@ -279,11 +277,11 @@ impl StructInstance<'_> {
 /// `SIMD` application, whose associated and `comptime` members are still
 /// the compiler's own rules (R1575); reflection and field projection read
 /// [`declared_struct_instance`] instead.
-pub(super) fn struct_instance<'b>(
+pub(super) fn struct_instance(
     ctx: &Context,
     ty: TypeHandle,
-    bindings: &'b Bindings,
-) -> Result<Option<StructInstance<'b>>, MonoError> {
+    bindings: &Bindings,
+) -> Result<Option<StructInstance>, MonoError> {
     if dyn_cast::<StructType>(ctx, ty).is_some_and(|held| held.symbol == LangItem::Simd.linked()) {
         return Ok(None);
     }
@@ -293,40 +291,41 @@ pub(super) fn struct_instance<'b>(
 /// The source struct `ty` instantiates, `SIMD` included: a scalar's fields
 /// are `SIMD`'s declared `_mlir_value`, as upstream's reflection reads
 /// them. `None` where `ty` is no struct the source declares.
-pub(super) fn declared_struct_instance<'b>(
+pub(super) fn declared_struct_instance(
     ctx: &Context,
     ty: TypeHandle,
-    bindings: &'b Bindings,
-) -> Result<Option<StructInstance<'b>>, MonoError> {
+    bindings: &Bindings,
+) -> Result<Option<StructInstance>, MonoError> {
     let Some(applied) = dyn_cast::<StructType>(ctx, ty) else {
         return Ok(None);
     };
-    let Some((template, declaration)) =
-        [applied.symbol.as_str(), nominal_template(&applied.symbol)]
-            .into_iter()
-            .find_map(|name| Some((name, bindings.structs.declaration(name)?)))
+    let Some((template, op)) = [applied.symbol.as_str(), nominal_template(&applied.symbol)]
+        .into_iter()
+        .find_map(|name| Some((name, bindings.structs.op(name)?)))
     else {
         return Ok(None);
     };
+    let Some(generator) = bindings.structs.params(ctx, template) else {
+        return Ok(None);
+    };
+    let params = DeclaredParams::new(ctx, &generator);
     let mut instance = Bindings {
         structs: Rc::clone(&bindings.structs),
         self_instance: Some((template.to_string(), ty)),
         applications: bindings.applications.clone(),
-        exports: Rc::clone(&bindings.exports),
         ..Bindings::default()
     };
-    bind_application(ctx, declaration, &applied.args, &mut instance).map_err(|construct| {
+    bind_application(ctx, &params, &applied.args, &mut instance).map_err(|construct| {
         MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,
             construct,
         }
     })?;
-    apply_defaults(ctx, &declaration.argument_view(), &[], &mut instance)?;
+    apply_defaults(ctx, &params.argument_view(), &[], &mut instance)?;
     Ok(Some(StructInstance {
         template: template.to_string(),
-        declaration,
-        op: bindings.structs.op(template),
+        op,
         bindings: instance,
     }))
 }
@@ -361,12 +360,8 @@ pub(super) fn member_body(
             spelled()
         ))
     };
-    let own = |instance: &StructInstance<'_>| {
-        instance
-            .op
-            .and_then(|op| op.associated_value(ctx, name))
-            .ok_or_else(absent)
-    };
+    let own =
+        |instance: &StructInstance| instance.op.associated_value(ctx, name).ok_or_else(absent);
     if args.is_empty() {
         let value = own(&instance)?;
         return Ok(Some((value, instance.bindings)));
@@ -381,17 +376,7 @@ pub(super) fn member_body(
             args.len()
         )))
     };
-    let member = instance
-        .op
-        .and_then(|op| op.parameterized_value(ctx, name))
-        .zip(
-            instance
-                .declaration
-                .parameterized_associated_values
-                .iter()
-                .find(|member| member.name == name),
-        );
-    let Some((member, declared)) = member else {
+    let Some(member) = instance.op.parameterized_value(ctx, name) else {
         // Any other member applied is a generator value (`comptime get =
         // K.k`), bound to `args` as upstream's `#kgen.bind_params` binds it.
         let generator = evaluate(ctx, own(&instance)?, &instance.bindings).map_err(unsupported)?;
@@ -413,7 +398,12 @@ pub(super) fn member_body(
         let bound = bind_params(ctx, generator, &slots, None)?;
         return Ok(Some((bound, instance.bindings)));
     };
-    arity(declared.params.len())?;
+    let generator = dyn_cast::<GeneratorType>(ctx, member.params);
+    let declared = generator
+        .as_ref()
+        .map(|generator| DeclaredParams::new(ctx, generator))
+        .ok_or_else(absent)?;
+    arity(declared.params().len())?;
     let mut arguments = Vec::with_capacity(args.len());
     for arg in args {
         let Some(argument) = member_argument(ctx, *arg, bindings)? else {
@@ -422,7 +412,7 @@ pub(super) fn member_body(
         arguments.push(argument);
     }
     let mut member_bindings = instance.bindings;
-    bind_ty_args(ctx, &declared.params, &arguments, &mut member_bindings)
+    bind_ty_args(ctx, &declared, &arguments, &mut member_bindings)
         .map_err(ParamError::Unsupported)?;
     Ok(Some((member.body, member_bindings)))
 }
@@ -502,8 +492,7 @@ impl InstanceContext<'_> {
         let unsupported = |error: MonoError| ParamError::Unsupported(error.construct);
         let type_name = |ty: TypeHandle, form: &_| {
             reflected_type_name(ctx, ty, form, &|name| {
-                let declaration = self.bindings.structs.declaration(name)?;
-                Some(declaration.module.clone())
+                self.bindings.structs.op(name)?.module_path(ctx)
             })
         };
         // A type name spells any closed type, a struct's with its arguments
@@ -623,10 +612,7 @@ impl InstanceContext<'_> {
         if is_elaborated_parametric(ctx, ty) {
             return Ok(None);
         }
-        let Some(ty) = self.bindings.exported(ctx, ty) else {
-            return Ok(None);
-        };
-        oracle.answer(ctx, query, &ty, target).map(Some)
+        oracle.answer(ctx, query, ty, target)
     }
 
     /// Judge the `kgen.rebind` `key`, whose operand the evaluation replaced, as

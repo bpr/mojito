@@ -3511,19 +3511,6 @@ pub fn is_range_type(ty: &TyKind) -> bool {
     nominal_type_arguments(ty, RANGE_TYPE_NAME).is_some_and(|arguments| arguments.is_empty())
 }
 
-/// Whether a `write_to`/`write_repr_to` parameter is the `Writable` protocol's writer.
-///
-/// The writer is `mut writer: Some[Writer]` or a `Writer`-bounded type
-/// parameter. A method with any other parameter is an ordinary overload, and
-/// the value displays through the reflective default instead.
-pub fn is_writer_parameter(ty: &Ty) -> bool {
-    matches!(
-        ty.kind(),
-        TyKind::Param { bounds, .. }
-            if bounds.iter().any(|bound| bound == mojito_ast::lang_items::LangItem::Writer.linked())
-    )
-}
-
 pub fn contains_infer(ty: &Ty) -> bool {
     mentions_open(ty, &|ty| matches!(ty.kind(), TyKind::Infer))
 }

@@ -375,6 +375,7 @@ fn nested_declaration(
                     .map(|(_, parameter)| ArgConvention::is_reference(parameter.convention)),
             )
             .collect(),
+        receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
         enclosing: (!method).then(|| scope.name.to_string()),

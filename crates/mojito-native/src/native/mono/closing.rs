@@ -31,11 +31,13 @@ use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, is_pack_value,
 };
-use mojito_dialect::kgen::pog::DeclExtra;
+use mojito_dialect::kgen::pog::{
+    ArgDefaultKey, ArgDefaultPayload, DeclExtra, OptionalType, PogDefault, PogList,
+};
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NoneType, ParamType, ParamTypeBody, PointerType,
 };
-use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
+use mojito_dialect::kgen::utils::{function, is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, static_mutability};
 use mojito_dialect::lit::types::{
@@ -44,6 +46,8 @@ use mojito_dialect::lit::types::{
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::mojito::InferType;
 use mojito_dialect::mojito::slot::peeled;
+use mojito_dialect::pliron::builtin::type_interfaces::FunctionTypeInterface;
+use mojito_dialect::pliron::builtin::types::FunctionType;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::pop::types::ArrayType;
 use mojito_dialect::type_facts::erases_an_argument;
@@ -98,6 +102,62 @@ pub(super) fn close_argument_answering(
     })
 }
 
+/// The function type of an instance, from the `!kgen.generator` `declared` of
+/// its template's declaration, a method's when `method`: each type it holds,
+/// and each a default's constructor names, at the instance.
+///
+/// An instance's receiver is `Self`, whatever its template declares: only the
+/// mutability and address space of its `!lit.ref` close.
+pub(super) fn close_signature(
+    ctx: &Context,
+    (declared, method): (TypeHandle, bool),
+    bindings: &Bindings,
+) -> Result<FuncType, MonoError> {
+    let values = |func: &FuncType| {
+        dyn_cast::<FunctionType>(ctx, func.values)
+            .map(|values| (values.arg_types(), values.res_types()))
+    };
+    let (mut func, (inputs, results)) = function(ctx, declared)
+        .and_then(|func| values(&func).map(|values| (func, values)))
+        .ok_or_else(|| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("`{}` signs no function", source(ctx, declared)),
+        })?;
+    let inputs = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(at, input)| {
+            if method && at == 0 {
+                close_receiver(ctx, input, bindings)
+            } else {
+                close_type(ctx, input, bindings)
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let results = results
+        .into_iter()
+        .map(|result| close_type(ctx, result, bindings))
+        .collect::<Result<_, _>>()?;
+    func.values = FunctionType::get(ctx, inputs, results).into();
+    for pog in &mut func.args.pogs {
+        if let PogDefault::Argument(default) = &mut pog.default {
+            *default = close_default(ctx, *default, bindings)?;
+        }
+    }
+    Ok(func)
+}
+
+/// The type of an instance signed `func`: a `!kgen.generator` of no parameter.
+pub(super) fn instance_generator(ctx: &Context, func: FuncType) -> TypeHandle {
+    let params = PogList {
+        pogs: Vec::new(),
+        body_constraints: Vec::new(),
+    };
+    let body = FuncType::get(ctx, func.values, func.metadata, func.args).into();
+    GeneratorType::get(ctx, Vec::new(), body, params, Vec::new()).into()
+}
+
 /// The type `ty` of a struct's field at the instance.
 ///
 /// A pointer field whose pointee names a parameter the instance removed, or
@@ -141,6 +201,64 @@ pub(super) fn removed_parameter_read(binder: &ParamRef) -> String {
          struct argument (`_REMOVED_ARG`)",
         binder.name
     )
+}
+
+/// The type of an instance's receiver, from the type `ty` its template
+/// declares: `Self`, or a `!lit.ref` of it.
+fn close_receiver(
+    ctx: &Context,
+    ty: TypeHandle,
+    bindings: &Bindings,
+) -> Result<TypeHandle, MonoError> {
+    let own = ParamType::get(ctx, ParamTypeBody::SelfType).into();
+    let Some(held) = dyn_cast::<RefType>(ctx, ty) else {
+        return Ok(own);
+    };
+    let none = NoneType::get(ctx).into();
+    let reference = RefType::get(ctx, none, held.origin.clone(), held.address_space.clone());
+    let closed = close_type(ctx, reference.into(), bindings)?;
+    Ok(dyn_cast::<RefType>(ctx, closed).map_or(own, |closed| {
+        RefType::get(
+            ctx,
+            own,
+            closed.origin.clone(),
+            closed.address_space.clone(),
+        )
+        .into()
+    }))
+}
+
+/// The argument default `default`, the type a constructor builds and the
+/// arguments it was selected at closed at the instance.
+fn close_default(
+    ctx: &Context,
+    default: ArgDefaultKey,
+    bindings: &Bindings,
+) -> Result<ArgDefaultKey, MonoError> {
+    let ArgDefaultPayload::Construct {
+        target,
+        arg,
+        parameter,
+        arguments,
+    } = default.get(ctx)
+    else {
+        return Ok(default);
+    };
+    let parameter = match parameter {
+        OptionalType::Some(ty) => OptionalType::Some(close_type(ctx, *ty, bindings)?),
+        OptionalType::Absent => OptionalType::Absent,
+    };
+    let arguments = arguments
+        .iter()
+        .map(|argument| close_argument(ctx, argument, bindings))
+        .collect::<Result<_, _>>()?;
+    let closed = ArgDefaultPayload::Construct {
+        target: target.clone(),
+        arg: *arg,
+        parameter,
+        arguments,
+    };
+    Ok(ArgDefaultKey::new(ctx, closed))
 }
 
 /// Whether `part` names a parameter the instance removed.
@@ -359,11 +477,13 @@ impl<'b> InstanceTypes<'b> {
         if held.args.is_empty() {
             // `Tuple` applied to no element is the empty tuple's instance,
             // not the template.
-            return Ok(if elementwise && self.bindings.structs.is_generic(name) {
-                application(ctx, &instance_symbol(ctx, name, &[]), Vec::new())
-            } else {
-                ty
-            });
+            return Ok(
+                if elementwise && self.bindings.structs.is_generic(ctx, name) {
+                    application(ctx, &instance_symbol(ctx, name, &[]), Vec::new())
+                } else {
+                    ty
+                },
+            );
         }
         let mut args = Vec::with_capacity(held.args.len());
         for argument in self.erased_arguments(ctx, held) {
@@ -384,7 +504,8 @@ impl<'b> InstanceTypes<'b> {
                 *ty = default_literal(ctx, *ty);
             }
         }
-        let instantiates = nominal_template(name) == name && self.bindings.structs.is_generic(name);
+        let instantiates =
+            nominal_template(name) == name && self.bindings.structs.is_generic(ctx, name);
         let keys = instantiates
             .then(|| instance_keys(ctx, &args))
             .flatten()

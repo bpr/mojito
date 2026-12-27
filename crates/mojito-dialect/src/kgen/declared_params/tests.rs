@@ -8,6 +8,7 @@ use mojito_types::types::{FuncTy, OriginMutability, ParamDecl, TransferSet, Ty, 
 
 use super::*;
 use crate::kgen::func::import_generator;
+use crate::kgen::param::value::import_value;
 use crate::types::{ExportContext, export_type, import_ty_args, import_type};
 
 fn context() -> Context {
@@ -209,4 +210,86 @@ fn an_instance_binds_its_parameters() {
     let open = TyArg::expr(params.decl_ref(id(3), "n", MetaTy::int()));
     let [ty, origin, _] = arguments;
     assert_eq!(bound(known(), &[ty, origin, open]), None);
+}
+
+/// A type pack beside its visible parameter, and a value pack after a type
+/// parameter.
+fn pack_lists() -> [Vec<ParamDecl>; 2] {
+    let mut types = Vec::new();
+    let any = TyArg::pack_trait(vec!["AnyType".to_string()]);
+    ParamDecl::push_type_pack(&mut types, type_param(0, "Ts", true), &any);
+    let mut values = vec![type_param(0, "T", false)];
+    let mut visible = value_param(1, "vs", Ty::int());
+    if let ParamDecl::Value { variadic, .. } = &mut visible {
+        *variadic = true;
+    }
+    ParamDecl::push_value_pack(&mut values, visible);
+    [types, values]
+}
+
+/// Each view of a list, a parameter's reference, a pack's value, and `Self`'s
+/// arguments are the check's.
+#[test]
+fn a_list_answers_what_the_check_does() {
+    let ctx = context();
+    let [types, values] = pack_lists();
+    for decls in [origin_list(), types, values] {
+        let generator = generator(&ctx, &decls);
+        let declared = DeclaredParams::new(&ctx, &generator);
+        let spelled = |binder: ParamRef| (binder.id, binder.name);
+        let named = |params: &DeclaredParams<'_>| -> Vec<_> {
+            let params = params.params().iter();
+            params.map(|param| spelled(param.reference())).collect()
+        };
+        let binders = |decls: &[ParamDecl]| -> Vec<_> {
+            decls.iter().map(|decl| spelled(decl.binder())).collect()
+        };
+        let view = ParamDecl::argument_view(&decls);
+        assert_eq!(named(&declared), binders(&decls));
+        assert_eq!(named(&declared.argument_view()), binders(&view));
+        let instance = ParamDecl::instance_view(&decls);
+        assert_eq!(named(&declared.instance_view()), binders(&instance));
+        assert_eq!(named(&declared.clone().past(1)), binders(&decls[1..]));
+        let mutability: Vec<_> = declared
+            .mutability_params()
+            .map(DeclaredParam::reference)
+            .collect();
+        let expected: Vec<_> = ParamDecl::mutability_binders(&decls)
+            .map(ParamDecl::binder)
+            .collect();
+        assert_eq!(mutability, expected);
+        let sole = declared.sole_type_pack(&ctx).map(DeclaredParam::reference);
+        let expected = ParamDecl::sole_type_pack(&decls).map(ParamDecl::binder);
+        assert_eq!(sole, expected);
+        assert_eq!(declared.restated_by(&declared), decls.len());
+        assert_eq!(declared.restated_by(&declared.clone().past(1)), 0);
+        let own = import_ty_args(&ctx, &ParamDecl::self_arguments(&decls)).expect("imports");
+        assert_eq!(declared.own_arguments(&ctx), own);
+        let viewed = ParamDecl::argument_view_arguments(&decls, &ParamDecl::self_arguments(&decls));
+        let viewed = import_ty_args(&ctx, &viewed).expect("imports");
+        assert_eq!(declared.whole_view(&own), viewed);
+        for (param, decl) in declared.params().iter().zip(&decls) {
+            let name = decl.name();
+            assert_eq!(param.is_pack_list(), decl.is_pack_list(), "{name}");
+            let value = decl
+                .pack_value()
+                .map(|value| import_value(&ctx, &value).expect("imports"));
+            assert_eq!(param.pack_value(&ctx), value, "{name}");
+            let pack = declared
+                .list_pack(&ctx, param)
+                .map(DeclaredParam::reference);
+            assert_eq!(
+                pack,
+                decl.list_pack(&decls).map(ParamDecl::binder),
+                "{name}"
+            );
+            if param.is_mutability {
+                assert_eq!(
+                    declared.governed_origin_position(&ctx, param),
+                    ParamDecl::governing_origin_position(&decls, decl.id()),
+                    "{name}"
+                );
+            }
+        }
+    }
 }

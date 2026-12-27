@@ -15,27 +15,18 @@ use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
-use pliron::result::Result;
-use pliron::r#type::Typed;
 
-use mojito_checked::declarations::entry_parameter_ty;
 use mojito_types::param_expr::ParamId;
-use mojito_types::types::Ty;
 
 use crate::export::{body_removals, ordered_regions};
 use crate::kgen::ops::GeneratorOp;
 use crate::lit::ops::{ELSE_REGION, TryOp};
-use crate::types::{ExportContext, export_type};
 
-/// A generator's removals and entry, without its region.
+/// A generator's removals and parameter count, without its region.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratorHeader {
     /// How many run-time parameters its entry block takes.
     pub n_params: usize,
-    /// The type its entry block gives parameter 0, a method's receiver:
-    /// the value a by-address parameter points to
-    /// ([`entry_parameter_ty`]).
-    pub receiver: Option<Ty>,
     /// The compile-time parameters `remove-unused-params` removed.
     pub removed_params: Rc<[ParamId]>,
     /// The arguments `remove-unused-params` removed, by slot.
@@ -45,28 +36,14 @@ pub struct GeneratorHeader {
 impl GeneratorHeader {
     /// The header of the function op `op`; `None` when it is no
     /// `kgen.generator`, a declaration without a body.
-    ///
-    /// # Errors
-    ///
-    /// A receiver whose type does not export.
-    pub fn of(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Result<Option<Self>> {
-        let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
-            return Ok(None);
-        };
-        let entry = generator.body(ctx);
-        let arguments: Vec<_> = entry.deref(ctx).arguments().collect();
-        let receiver = arguments
-            .first()
-            .map(|argument| export_type(ctx, params, argument.get_type(ctx)))
-            .transpose()?
-            .map(|ty| entry_parameter_ty(&ty).clone());
+    pub fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        let generator = Operation::get_op::<GeneratorOp>(op, ctx)?;
         let (removed_args, removed_params) = body_removals(ctx, op);
-        Ok(Some(Self {
-            n_params: arguments.len(),
-            receiver,
+        Some(Self {
+            n_params: generator.body(ctx).deref(ctx).arguments().count(),
             removed_params: removed_params.into(),
             removed_args: removed_args.into(),
-        }))
+        })
     }
 }
 

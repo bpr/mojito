@@ -13,6 +13,22 @@ struct P:
         return self.x
 
 
+# A method that declares the type of its `self` signs it. Any other method
+# signs `Self`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Held.touch"
+# CHECK-SAME: kgen.func <builtin.function <(lit.struct <"Held" [Ty(kgen.param <Binder<<"Held.touch", 0, "U">
+# CHECK-SAME: <[<"self", PosOrKw, NotVararg, Absent>] {}>
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Held.stay"
+# CHECK-SAME: kgen.func <builtin.function <(kgen.param <SelfType>)
+struct Held[T: AnyType]:
+    @__allow_legacy_custom_self_type
+    def touch[U: AnyType](self: Held[U]):
+        pass
+
+    def stay(self):
+        pass
+
+
 # A parameter's type and its converted default are the generator's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "f"
 # CHECK-SAME: Dtype(uint){{.*}} -> (kgen.none )>, <[Unspelled]

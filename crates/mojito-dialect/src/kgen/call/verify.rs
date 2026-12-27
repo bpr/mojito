@@ -67,7 +67,7 @@ use crate::lit::origin::OriginPayload;
 use crate::lit::signature::PayloadRefArg;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
-use crate::lit::types::RefType;
+use crate::lit::types::{self as lit, RefType};
 use crate::mangling::contract_target;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
@@ -97,7 +97,7 @@ pub(super) fn verify_call(
     let Some(call) = Call::of(ctx, &op, &callee.symbol) else {
         return Ok(());
     };
-    let signed = SignedCallee::of(ctx, callee.signature)?;
+    let signed = SignedCallee::of(ctx, &callee.symbol, callee.signature)?;
     call.verify_application(&signed.generator, &callee.arguments)?;
     call.verify_named_arguments(&signed.generator, &callee.arguments, &gap.param_args)?;
     let (_, operands, spread) =
@@ -195,7 +195,7 @@ pub(super) fn verify_call_param(
     }
     let method = requirement_method(&callee.witness_name);
     call.verify_adapter(method, gap.refresult, &gap.result_adapter)?;
-    let signed = SignedCallee::of(ctx, callee.signature)?;
+    let signed = SignedCallee::of(ctx, &callee.witness_name, callee.signature)?;
     let declared = SignedTypes::of(&signed.operands, &signed.results)
         .map(|ty| replace_abstract_self(ctx, ty, type_value));
     call.verify_declared(
@@ -265,7 +265,7 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
 /// arguments only of a callee that declares parameters. An instance keeps
 /// its template's signature and binds none, so none is no finding.
 pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr) -> Result<()> {
-    let signed = SignedCallee::of(ctx, callee.signature)?;
+    let signed = SignedCallee::of(ctx, &callee.symbol, callee.signature)?;
     let refuse = |finding: String| {
         verify_err!(
             op.loc(ctx),
@@ -787,10 +787,10 @@ struct SignedCallee<'a> {
 }
 
 impl<'a> SignedCallee<'a> {
-    /// The callee typed by `signature`, which takes a receiver when its first
-    /// input is `self: Self`.
-    fn of(ctx: &'a Context, signature: TypeHandle) -> Result<Self> {
-        let method = takes_receiver(ctx, signature)?;
+    /// The callee `symbol` typed by `signature`, which takes a receiver when
+    /// its first input is one ([`takes_receiver`]).
+    fn of(ctx: &'a Context, symbol: &str, signature: TypeHandle) -> Result<Self> {
+        let method = takes_receiver(ctx, symbol, signature)?;
         let read = dyn_cast::<GeneratorType>(ctx, signature)
             .zip(CalleeSignature::of_declaration(ctx, signature, method))
             .zip(CalleeResults::of(ctx, signature));
@@ -1229,10 +1229,11 @@ impl CallUses<'_> {
     }
 }
 
-/// Whether the first input of the function `signature` signs is a
-/// receiver: named `self`, and typed `Self` or, a `ref self`'s, a
-/// reference to it.
-fn takes_receiver(ctx: &Context, signature: TypeHandle) -> Result<bool> {
+/// Whether the first input of the function `symbol`, which `signature`
+/// signs, is a receiver: named `self`, and typed `Self` or an application of
+/// the struct whose member `symbol` is, or, a `ref self`'s, a reference to
+/// either.
+fn takes_receiver(ctx: &Context, symbol: &str, signature: TypeHandle) -> Result<bool> {
     let func = signature_func(ctx, signature)?;
     let named = func
         .args
@@ -1242,7 +1243,13 @@ fn takes_receiver(ctx: &Context, signature: TypeHandle) -> Result<bool> {
     let input = dyn_cast::<FunctionType>(ctx, func.values)
         .filter(|_| named)
         .and_then(|values| values.arg_types().first().copied());
-    Ok(input.is_some_and(|input| is_abstract_self(ctx, referent(ctx, input).unwrap_or(input))))
+    Ok(input.is_some_and(|input| {
+        let input = referent(ctx, input).unwrap_or(input);
+        is_abstract_self(ctx, input)
+            || dyn_cast::<lit::StructType>(ctx, input)
+                .zip(split_method_symbol(symbol))
+                .is_some_and(|(applied, (owner, _))| applied.symbol == owner)
+    }))
 }
 
 /// The generator of nothing whose parameters the method call of `gap`

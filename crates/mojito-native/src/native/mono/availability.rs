@@ -1,6 +1,6 @@
 //! Whether a conditional member belongs to an instance.
 //!
-//! A member's `where` clauses reach the elaborator on its declaration, and
+//! A member's `where` clauses reach the elaborator on its generator, and
 //! each struct's declaration op carries its declared conformances and its
 //! synthesized lifecycle tables. The elaborator decides a clause under an
 //! instance's bindings from those and the trait declarations' parents when
@@ -23,13 +23,15 @@ use mojito_dialect::kgen::param::{
     PayloadLifecycle, PayloadNode, PayloadPackPredicate, PayloadPackQuery,
 };
 use mojito_dialect::kgen::pog::{
-    ConstraintKey, ConstraintPayload, PayloadOperand, import_constraint,
+    ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
 };
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::ComptimeListType;
-use mojito_types::conformance::{StructTraitRule, struct_trait_rule};
+use mojito_types::conformance::{StructTraitRule, refines, struct_trait_rule};
 use mojito_types::types::trivial_predicate_spelling;
+use std::borrow::Cow;
 
 /// The verdict of a member's availability clauses under an instance's
 /// bindings.
@@ -48,17 +50,34 @@ pub(super) enum Availability {
 pub(super) type Visiting = RefCell<HashSet<(String, String)>>;
 
 impl Specializer<'_> {
+    /// Whether the member whose `!kgen.generator` is `signature` belongs to the
+    /// instance `bindings` stand for: whether each `where` clause of its own
+    /// holds.
     pub(super) fn availability(
         &self,
         ctx: &Context,
-        declaration: &FunctionDeclaration,
+        signature: TypeHandle,
         bindings: &Bindings,
     ) -> Availability {
         let mut verdict = Availability::Proven;
-        for clause in &declaration.availability {
-            match self.declared_holds(ctx, clause, bindings) {
+        let Some(generator) = dyn_cast::<GeneratorType>(ctx, signature) else {
+            return verdict;
+        };
+        let clauses = generator
+            .params
+            .body_constraints
+            .iter()
+            .filter(|clause| clause.decl == ConstraintOwner::Function)
+            .map(|clause| clause.constraint);
+        for clause in clauses {
+            match self.constraint_holds(ctx, clause, bindings, &Visiting::default()) {
                 Some(true) => {}
-                Some(false) => return Availability::Disproven(clause_message(clause)),
+                Some(false) => {
+                    return Availability::Disproven(match clause.get(ctx) {
+                        ConstraintPayload::WithMessage { message, .. } => Some(message.clone()),
+                        _ => None,
+                    });
+                }
                 None => verdict = Availability::Undecided,
             }
         }
@@ -76,17 +95,6 @@ impl Specializer<'_> {
         some(conditions.iter().map(|condition| {
             self.constraint_holds(ctx, *condition, bindings, &Visiting::default())
         }))
-    }
-
-    /// Whether the declared clause `constraint` holds under `bindings`.
-    pub(super) fn declared_holds(
-        &self,
-        ctx: &Context,
-        constraint: &GenericConstraint,
-        bindings: &Bindings,
-    ) -> Option<bool> {
-        let constraint = import_constraint(ctx, constraint).ok()?;
-        self.constraint_holds(ctx, constraint, bindings, &Visiting::default())
     }
 
     /// Whether the concrete type `ty` conforms to `trait_name`: a struct by
@@ -308,22 +316,27 @@ impl Specializer<'_> {
         trait_name: &str,
         visiting: &Visiting,
     ) -> Option<bool> {
-        let declarations = self.source;
-        let by_program = declarations.declares_trait(trait_name);
-        let declares = |declared: &str| {
-            declared == trait_name || declarations.trait_refines(declared, trait_name)
+        let module = self.struct_catalog.module();
+        let by_program = module.lookup_trait(trait_name).ok()?.is_some();
+        let parents = |name: &str| {
+            let declaration = module.lookup_trait(name).ok()??;
+            declaration.parents(ctx).map(Cow::Owned)
         };
+        let declares =
+            |declared: &str| declared == trait_name || refines(&parents, declared, trait_name);
         // A `SIMD` answers a trait its declaration lists, or one such a trait
         // refines, as the struct it is, and any other by its shape.
         let by_declaration = |applied: &StructType| {
             vector(ctx, ty).is_none()
                 || by_program
-                    && self.structs.get(&applied.symbol).is_some_and(|template| {
-                        template
-                            .declared
-                            .iter()
-                            .any(|row| declares(&row.trait_name))
-                    })
+                    && module
+                        .lookup_struct(&applied.symbol)
+                        .is_some_and(|template| {
+                            template
+                                .declared_conformances(ctx)
+                                .iter()
+                                .any(|(declared, _)| declares(declared))
+                        })
         };
         let Some(applied) =
             dyn_cast::<StructType>(ctx, ty).filter(|applied| by_declaration(applied))
@@ -349,12 +362,11 @@ impl Specializer<'_> {
             return (!conforms || !undecided).then_some(conforms);
         };
         let name = nominal_template(&applied.symbol);
-        let template = self.structs.get(name)?;
+        let op = module.lookup_struct(name)?;
         let rule = struct_trait_rule(trait_name, by_program);
         if rule == StructTraitRule::Always {
             return Some(true);
         }
-        let op = self.struct_catalog.op(name)?;
         let conditions: Vec<ConstraintKey> = if rule == StructTraitRule::Lifecycle {
             op.conformance(ctx, trait_name)?
         } else {
@@ -365,7 +377,8 @@ impl Specializer<'_> {
                 .collect()
         };
         let mut bindings = self.base_bindings();
-        bind_application(ctx, template, &applied.args, &mut bindings).ok()?;
+        self.bind_struct(ctx, name, &applied.args, &mut bindings)
+            .ok()?;
         // A conformance that depends on itself proves nothing.
         let key = (applied.symbol.clone(), trait_name.to_string());
         if !visiting.borrow_mut().insert(key.clone()) {
@@ -540,11 +553,4 @@ fn compared(ctx: &Context, op: InfixOp, left: &PayloadTyArg, right: &PayloadTyAr
     };
     let (left, right) = (ParamAttr(*left), ParamAttr(*right));
     scalar::compare(op, left.value(ctx)?, right.value(ctx)?).ok()
-}
-
-fn clause_message(clause: &GenericConstraint) -> Option<String> {
-    match clause {
-        GenericConstraint::WithMessage(_, message) => Some(message.clone()),
-        _ => None,
-    }
 }

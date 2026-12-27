@@ -108,12 +108,7 @@ impl Instantiation<'_, '_, '_, '_> {
         let outcome = match self.compile_fragment(module, &request, &members) {
             Ok(()) => self
                 .specializer
-                .load_fragment(
-                    self.ctx,
-                    module,
-                    (&request.template, &request.application),
-                    request.functions,
-                )
+                .load_fragment(self.ctx, module, (&request.template, &request.application))
                 .map(|fragment| {
                     self.specializer.record_fragment(request.key, fragment);
                     None

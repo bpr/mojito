@@ -30,10 +30,9 @@
 //! upstream folds to `false` once it has elaborated (`Elaborator.cpp:3040`).
 //!
 //! The shared specializer reads no body: a callee's removed parameters and
-//! arguments, and its receiver's type when its call holds none (the shared
-//! `receiver_pattern`), are its generator's header
-//! ([`mojito_dialect::header`]), read off the op, or off the package's
-//! generator the program will clone.
+//! arguments are its generator's header ([`mojito_dialect::header`]), read off
+//! the op, or off the package's generator the program will clone, and its
+//! declaration is its op's ([`mojito_dialect::kgen::module::KgenModule`]).
 //!
 //! An instance binding parameters is cloned like any other, then each
 //! parameter use on the cloned ops is closed under its bindings by the
@@ -216,7 +215,6 @@ use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
 use mojito_dialect::kgen::constant::{
     ATTR_KEY_INLINE_COUNT, Constant, ParamConstantOp, SourceLocOp,
 };
-use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::memory::{ATTR_KEY_INDEX, GepIndex, StructGepOp, set_gep_index};
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
@@ -229,6 +227,7 @@ use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{DeferredType, NoneType, StringType, VariantType};
 use mojito_dialect::kgen::utils::{function, signature_types};
 use mojito_dialect::kgen::variant::VariantCreateOp;
+use mojito_dialect::lifecycle_rules::constructs_from_one_value;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::location::{SourcePoint, locate_unlocated};
 use mojito_dialect::lowering_detail::{Placement, PlacementFor};
@@ -243,7 +242,7 @@ use mojito_dialect::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use mojito_dialect::mojito::variant::{constructor, set_constructor};
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_DECLARATION, ATTR_KEY_MOJITO_FN_DECL, BodyAttr,
-    PayloadErrorSlot,
+    FnDeclAttr, OptionalName, PayloadErrorSlot,
 };
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::basic_block::BasicBlock;
@@ -274,6 +273,7 @@ use mojito_dialect::pop::call::{ATTR_KEY_HAS_SIDE_EFFECTS, ATTR_KEY_INTRIN, Call
 use mojito_dialect::pop::memory::GlobalConstantOp;
 use mojito_dialect::pop::scalar::{ATTR_KEY_FASTMATH, set_fastmath};
 use mojito_dialect::pop::simd::{ATTR_KEY_MASK, ShuffleOp, import_mask, known_lanes};
+use mojito_dialect::slots::signature_returns_out_self;
 use mojito_dialect::transforms::callees::Callees;
 use mojito_dialect::transforms::kgen_verifier::KgenVerifier;
 use mojito_dialect::transforms::lifecycle_calls::{
@@ -284,7 +284,7 @@ use mojito_dialect::transforms::list_displays::{ListDisplay, construct_display};
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{ExportContext, dyn_cast, import_type, isa};
+use mojito_dialect::types::{dyn_cast, isa};
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::types::{LaneMask, laneless_simd_message};
@@ -623,12 +623,11 @@ fn elaborate_generators(
     entries: &[String],
     options: ElaboratorOptions<'_>,
 ) -> Result<Elaborated, MonoError> {
-    let mut specializer = Specializer::new(ctx, generators, package, options.target)?;
+    let mut specializer = Specializer::new(ctx, generators, package, options.target);
     let mut entry_map = HashMap::new();
     for entry in entries {
         entry_map.insert(entry.clone(), specializer.demand_entry(ctx, entry)?);
     }
-    let params = specializer.exports();
     let mut shared = Shared {
         generators,
         package,
@@ -638,7 +637,7 @@ fn elaborate_generators(
         optimize_interpreter: options.optimize_interpreter,
     };
     while let Some((key, bindings)) = specializer.next_pending() {
-        build(ctx, &mut specializer, &mut shared, &params, &key, &bindings)?;
+        build(ctx, &mut specializer, &mut shared, &key, &bindings)?;
     }
     let Shared {
         generators,
@@ -685,18 +684,16 @@ fn build(
     ctx: &mut Context,
     specializer: &mut Specializer<'_>,
     shared: &mut Shared<'_, '_>,
-    params: &ExportContext,
     key: &InstanceKey,
     bindings: &Bindings,
 ) -> Result<(), MonoError> {
-    let bindings = specializer.begin(key, bindings);
+    let bindings = specializer.begin(ctx, key, bindings)?;
     let name = specializer.instance_name(key).to_string();
     let template = key.template().to_string();
     let mut instance = Instantiation {
         ctx,
         specializer: &mut *specializer,
         shared: &mut *shared,
-        params,
         name,
         template,
         refusals: Vec::new(),
@@ -829,7 +826,6 @@ struct Instantiation<'e, 'a, 's, 'g> {
     ctx: &'e mut Context,
     specializer: &'e mut Specializer<'a>,
     shared: &'e mut Shared<'s, 'g>,
-    params: &'e ExportContext,
     name: String,
     template: String,
     refusals: Vec<Refusal>,
@@ -891,22 +887,15 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         if let Some(bodies) = self.shared.package {
             package_body_failure(bodies, &self.template).map_or(Ok(()), Err)?;
         }
-        let mut declaration = self.specializer.declaration(&self.template).cloned();
         let generators = &mut *self.shared.generators;
         let mut generator = match self.shared.package {
             Some(bodies) => generators.materialize(self.ctx, bodies, &self.template),
             None => Ok(generators.function(&self.template)),
         };
-        if let Some(full) = &declaration
-            && matches!(generator, Ok(Some(_)))
-            && self.specializer.reduces(&self.template, bindings)
-        {
+        if matches!(generator, Ok(Some(_))) && self.specializer.reduces(&self.template, bindings) {
             generator = generators
-                .without_removed_arguments(self.ctx, &self.template, full)
-                .map(|(op, reduced)| {
-                    declaration = Some(reduced);
-                    Some(op)
-                });
+                .without_removed_arguments(self.ctx, &self.template)
+                .map(Some);
         }
         let generator = match generator {
             Ok(Some(op)) if Operation::get_op::<GeneratorOp>(op, self.ctx).is_some() => op,
@@ -928,14 +917,14 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             .attributes
             .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
             .cloned();
-        let declaration = match declaration {
-            Some(declaration) => {
-                let (template, name) = (self.template.clone(), self.name.clone());
+        let declared = match declaration(self.ctx, generator) {
+            Some(declared) => {
+                let template = self.template.clone();
                 let closed = self.answered(|ctx, specializer| {
-                    specializer.close_declaration(ctx, &template, &declaration, bindings, &name)
+                    specializer.close_signature(ctx, &template, declared, bindings)
                 })?;
                 match closed {
-                    Ok(declaration) => Some(declaration),
+                    Ok(declared) => Some(declared),
                     Err((construct, detail)) => {
                         self.refuse(construct, format!("the declaration: {detail}"));
                         return Ok(None);
@@ -947,14 +936,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let error_slot = body
             .as_ref()
             .map_or(PayloadErrorSlot::Absent, |body| body.error_slot);
-        let instance =
-            match self.instance_op(generator, declaration.as_ref(), error_slot, bindings)? {
-                Ok(instance) => instance,
-                Err((construct, detail)) => {
-                    self.refuse(construct, detail);
-                    return Ok(None);
-                }
-            };
+        let instance = match self.instance_op(generator, declared, error_slot, bindings)? {
+            Ok(instance) => instance,
+            Err((construct, detail)) => {
+                self.refuse(construct, detail);
+                return Ok(None);
+            }
+        };
         self.fold_destroy_witnesses(instance);
         self.fold_initializers(instance, bindings)?;
         self.walk(instance, bindings)?;
@@ -972,7 +960,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
         if self.refusals.is_empty() {
             self.erase_unread_generic_callees(instance);
-            self.declare(instance, declaration)?;
+            self.declare(instance)?;
             self.lower_lifecycle(instance)?;
         }
         if self.refusals.is_empty() {
@@ -983,18 +971,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         }
     }
 
-    /// Record the instance's closed `declaration`, declare each struct instance
-    /// the types of `instance`'s values and its signature reach, and demand the
+    /// Declare each struct instance the types of `instance`'s values and its signature reach, and demand the
     /// lifecycle members its sites run without naming them, its structs
     /// discovered before its sites are named: a drop tears its value down, a
     /// destroy its element, a copy or move relocates its result, and a
     /// `kgen.variant_create` naming no constructor copies its payload in. A
     /// value of a `SIMD` whose dtype has no lane fails the instance.
-    fn declare(
-        &mut self,
-        instance: Ptr<Operation>,
-        declaration: Option<mojito_checked::declaration::FunctionDeclaration>,
-    ) -> Result<(), MonoError> {
+    fn declare(&mut self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let mut handles = Vec::new();
         for op in std::iter::once(instance).chain(nested_ops(self.ctx, instance)) {
             let operation = op.deref(self.ctx);
@@ -1028,7 +1011,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 construct: laneless_simd_message(dtype),
             });
         }
-        self.specializer.declare_instance(&self.name, declaration);
         let (template, name) = (self.template.clone(), self.name.clone());
         let mut reached = declared_signature(self.ctx, instance);
         reached.extend(&types);
@@ -1182,15 +1164,10 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 }
                 continue;
             };
-            let callable =
-                self.specializer
-                    .member_declaration(&member)
-                    .is_some_and(|declaration| {
-                        mojito_dialect::lifecycle_rules::constructs_from_one_value(
-                            &member,
-                            declaration,
-                        )
-                    });
+            let callable = self
+                .specializer
+                .template_callee(self.ctx, &member)?
+                .is_some_and(|callee| constructs_from_one_value(self.ctx, &member, callee));
             if !callable {
                 self.refuse(
                     Construct::NotAGeneratorOp,
@@ -1358,18 +1335,20 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             .filter_map(|op| Operation::get_op::<CallOp>(op, self.ctx))
             .collect();
         for call in calls {
-            let copies = call.callee(self.ctx).is_some_and(|callee| {
-                self.specializer
-                    .member_declaration(&callee.symbol)
-                    .is_some_and(|declaration| {
-                        mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
-                            .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
-                            && mojito_dialect::slots::returns_out_self(
-                                &declaration.lowered_name,
-                                declaration,
-                            )
-                    })
-            });
+            let copies = match call.callee(self.ctx) {
+                Some(FuncSymbolAttr { symbol, .. }) => {
+                    let template = self.specializer.instance_template(&symbol);
+                    mojito_symbol::symbol::split_method_symbol(template)
+                        .is_some_and(|(_, member)| member.starts_with("__copyinit__"))
+                        && self
+                            .specializer
+                            .template_callee(self.ctx, template)?
+                            .is_some_and(|callee| {
+                                signature_returns_out_self(template, &callee.operands)
+                            })
+                }
+                None => false,
+            };
             let [operand] = call.arguments(self.ctx)[..] else {
                 continue;
             };
@@ -1815,7 +1794,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     fn construct_display(
         &mut self,
         constant: ParamConstantOp,
-        display: ListDisplay<'_>,
+        display: ListDisplay,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
         self.prime_registers(constant.get_operation());
@@ -1936,14 +1915,14 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     }
 
     /// The detached `kgen.func` of the instance, whose body is
-    /// `generator`'s cloned, declared by `declaration` when its template
-    /// has one, with the error slot `error_slot`, each type of its
+    /// `generator`'s cloned, declared at the closed type `declared` when its
+    /// template has a declaration, with the error slot `error_slot`, each type of its
     /// generator's `functionType` closed under `bindings`; the refusal of
     /// one that does not close.
     fn instance_op(
         &mut self,
         generator: Ptr<Operation>,
-        declaration: Option<&mojito_checked::declaration::FunctionDeclaration>,
+        declared: Option<TypeHandle>,
         error_slot: PayloadErrorSlot,
         bindings: &Bindings,
     ) -> Result<Result<Ptr<Operation>, (Construct, String)>, MonoError> {
@@ -1976,7 +1955,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             Err(refusal) => return Ok(Err(refusal)),
         };
         Ok(self
-            .instance_func(generator, declaration, error_slot, inputs, results)
+            .instance_func(generator, declared, error_slot, inputs, results)
             .map_err(|detail| (Construct::GeneratorImport, detail)))
     }
 
@@ -1985,7 +1964,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     fn instance_func(
         &mut self,
         generator: Ptr<Operation>,
-        declaration: Option<&mojito_checked::declaration::FunctionDeclaration>,
+        declared: Option<TypeHandle>,
         error_slot: PayloadErrorSlot,
         inputs: Vec<TypeHandle>,
         results: Vec<TypeHandle>,
@@ -1997,30 +1976,19 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let generator_op = Operation::get_op::<GeneratorOp>(generator, ctx)
             .ok_or_else(|| format!("`{}` is no generator", self.template))?;
         let symbol = self.shared.generators.instance_symbol(&self.name);
-        let values = match declaration {
-            Some(declaration) => {
-                let result = import_type(
-                    ctx,
-                    &mojito_checked::declarations::Signature::of(Some(declaration)).ret_ty(),
-                )
-                .map_err(|error| detail(error, ctx))?;
-                FunctionType::get(ctx, inputs, vec![result]).into()
-            }
-            None => FunctionType::get(ctx, inputs, results).into(),
-        };
-        let (signature, declared, extra) = match declaration {
-            Some(declaration) => {
-                let (signature, extra) =
-                    import_declaration(ctx, declaration).map_err(|error| detail(error, ctx))?;
-                let declared = signature.func_type_generator;
-                (signature, Some(declared), Some(extra))
-            }
-            None => (
-                Signature::of(ctx, generator).map_err(|error| detail(error, ctx))?,
-                None,
-                None,
-            ),
-        };
+        // The instance returns what it is declared to.
+        let results = declared
+            .and_then(|declared| function(ctx, declared))
+            .and_then(|func| {
+                dyn_cast::<FunctionType>(ctx, func.values).map(|values| values.res_types())
+            })
+            .unwrap_or(results);
+        let values = FunctionType::get(ctx, inputs, results).into();
+        let signature = Signature::of(ctx, generator).map_err(|error| detail(error, ctx))?;
+        let extra = fn_decl(ctx, generator).map(|extra| FnDeclAttr {
+            enclosing: OptionalName::Absent,
+            ..extra
+        });
         let concrete = Signature {
             symbol: self.name.clone(),
             func_type_generator: concrete_signature(
@@ -2092,17 +2060,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             .as_ref()
             .and_then(|operands| operands.result_slot)
             .or_else(|| call.value_result(ctx));
-        let receiver = match self
-            .specializer
-            .direct_receiver(&callee.symbol, out.is_some())
-        {
-            Some(DirectReceiver::Out) => out.map(|value| (value, true)),
-            Some(DirectReceiver::FirstArgument) => operands
-                .as_ref()
-                .and_then(|operands| operands.arguments.first().copied())
-                .map(|value| (value, Some(value) == out)),
-            None => None,
-        };
+        let receiver =
+            match self
+                .specializer
+                .direct_receiver(self.ctx, &callee.symbol, out.is_some())?
+            {
+                Some(DirectReceiver::Out) => out.map(|value| (value, true)),
+                Some(DirectReceiver::FirstArgument) => operands
+                    .as_ref()
+                    .and_then(|operands| operands.arguments.first().copied())
+                    .map(|value| (value, Some(value) == out)),
+                None => None,
+            };
         let facts = self.call_facts(receiver, &callee, &gap);
         // A binding reads the call's facts as the instance closes them.
         let template = self.template.clone();
@@ -2149,7 +2118,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 reduced,
             }) => {
                 if reduced {
-                    self.drop_removed_call_operands(call, &target);
+                    self.drop_removed_call_operands(call, &target)?;
                 }
                 let gap = call.gap(self.ctx).unwrap_or(gap);
                 call.set_callee(
@@ -2175,21 +2144,23 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// template `target`, pass no operand for them, at the shared positions
     /// ([`Specializer::drop_removed_call_arguments`]), as upstream's
     /// `RemoveUnusedParams` rewrote it. What computed them stays.
-    fn drop_removed_call_operands(&self, call: CallOp, target: &str) {
+    fn drop_removed_call_operands(&self, call: CallOp, target: &str) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
         let Some(callee) = call.callee(ctx) else {
-            return;
+            return Ok(());
         };
         let mut positions: Vec<usize> = (0..call.arguments(ctx).len()).collect();
         let mut dropped = self.specializer.drop_removed_call_arguments(
+            ctx,
             target,
             mojito_dialect::parameter_rules::CallOperands {
                 args: &mut positions,
                 spread: &mut None,
             },
-        );
+        )?;
         dropped.sort_unstable();
         call.drop_arguments(ctx, &dropped, callee.signature);
+        Ok(())
     }
 
     /// What the shared call binding reads of a call.
@@ -2480,7 +2451,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     self.ctx,
                     self.specializer,
                     self.shared,
-                    self.params,
                     &member.key,
                     &member.bindings,
                 );
@@ -2509,6 +2479,22 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             detail,
         });
     }
+}
+
+/// What the function op `op` keeps of its declaration beyond its type.
+fn fn_decl(ctx: &Context, op: Ptr<Operation>) -> Option<FnDeclAttr> {
+    let attributes = &op.deref(ctx).attributes;
+    attributes
+        .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL)
+        .cloned()
+}
+
+/// The `!kgen.generator` the declaration of the generator op `op` is, and
+/// whether it is a method's; `None` for a body nothing declares.
+fn declaration(ctx: &Context, op: Ptr<Operation>) -> Option<(TypeHandle, bool)> {
+    let extra = fn_decl(ctx, op)?;
+    let signature = Signature::of(ctx, op).ok()?;
+    Some((signature.func_type_generator, extra.method))
 }
 
 /// The types of the signature the instance `instance` declares

@@ -31,28 +31,26 @@
 //!
 //! [`Specializer::bind_known_callee`]: crate::native::mono::Specializer::bind_known_callee
 
+use mojito_dialect::call_contract::no_binders;
 use mojito_dialect::fold::defined_by;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOperands, FuncSymbolAttr, RaiseEdgeInterface,
 };
 use mojito_dialect::kgen::constant::ParamConstantOp;
-use mojito_dialect::kgen::func::{export_generator, import_generator};
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::{GeneratorType, NoneType, PointerType};
+use mojito_dialect::kgen::types::{GeneratorType, PointerType};
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_dialect::mojito::call::{CallAttr, CallIndirectAttr, name_of, optional_name};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::pliron::context::{Context, Ptr};
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::Operation;
-use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use mojito_dialect::types::{dyn_cast, isa};
-use mojito_types::types::ParamDecl;
 
 use super::method_calls::Postlude;
 use super::{Construct, Instantiation, member_symbol, nested_ops};
@@ -121,16 +119,6 @@ impl Instantiation<'_, '_, '_, '_> {
                 erase_allocation(self.ctx, allocation);
             }
         }
-    }
-
-    /// The compile-time parameters the callee's function type declares,
-    /// the `!kgen.generator` `param_decls`.
-    fn contract(&self, param_decls: TypeHandle) -> Result<Vec<ParamDecl>, String> {
-        let ctx = &*self.ctx;
-        let generator = dyn_cast::<GeneratorType>(ctx, param_decls).ok_or_else(|| {
-            "a `kgen.call_indirect`'s `param_decls` is a `!kgen.generator`".to_string()
-        })?;
-        export_generator(ctx, self.params, &generator).map_err(|error| error.disp(ctx).to_string())
     }
 
     /// Make `call`, through a value naming the body `callable`, the
@@ -207,7 +195,7 @@ impl Instantiation<'_, '_, '_, '_> {
             },
         );
         if let Some(template) = reduced {
-            self.drop_removed_call_operands(made, &template);
+            self.drop_removed_call_operands(made, &template)?;
         }
         if let Some(ty) = first
             && self
@@ -255,15 +243,18 @@ impl Instantiation<'_, '_, '_, '_> {
         gap: CallIndirectAttr,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
-        let contract = match self.contract(gap.param_decls) {
-            Ok(contract) => contract,
-            Err(detail) => {
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
         let ctx = &*self.ctx;
         let callee_type = callee.get_type(ctx);
+        let resolved = name_of(&gap.resolved);
+        let kept = dyn_cast::<GeneratorType>(ctx, gap.param_decls)
+            .map(|contract| kept_indirect_call(ctx, &contract, resolved.as_deref(), callee_type));
+        let Some(kept) = kept else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "a `kgen.call_indirect`'s `param_decls` is a `!kgen.generator`".to_string(),
+            );
+            return Ok(());
+        };
         if isa::<GeneratorType>(ctx, callee_type) || self.copies_callable(callee) {
             self.refuse(
                 Construct::CallIndirect,
@@ -273,8 +264,6 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        let resolved = name_of(&gap.resolved);
-        let kept = kept_indirect_call(ctx, &contract, resolved.as_deref(), callee_type);
         if !kept.clears_contract {
             self.refuse(
                 Construct::CallIndirect,
@@ -284,15 +273,7 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         }
-        let none = NoneType::get(self.ctx).into();
-        let param_decls = match import_generator(self.ctx, &[], none) {
-            Ok(param_decls) => param_decls,
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
+        let param_decls = no_binders(self.ctx);
         call.set_gap(
             self.ctx,
             CallIndirectAttr {

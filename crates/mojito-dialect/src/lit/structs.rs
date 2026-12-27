@@ -68,7 +68,7 @@ use mojito_checked::declaration::{
 use mojito_types::origin::OriginParamId;
 use mojito_types::types::ParamDecl;
 
-use super::types::TraitType;
+use super::types::{StructType, TraitType};
 use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
@@ -398,8 +398,29 @@ impl StructDeclOp {
 
     /// The `!kgen.generator` whose input list is the struct's parameters.
     pub fn generator(&self, ctx: &Context) -> Option<GeneratorType> {
-        let handle = type_attr(ctx, self.get_operation(), &ATTR_KEY_PARAMS)?;
-        Some(dyn_cast::<GeneratorType>(ctx, handle)?.clone())
+        Some(dyn_cast::<GeneratorType>(ctx, self.params(ctx)?)?.clone())
+    }
+
+    /// [`Self::generator`]'s handle.
+    pub fn params(&self, ctx: &Context) -> Option<TypeHandle> {
+        type_attr(ctx, self.get_operation(), &ATTR_KEY_PARAMS)
+    }
+
+    /// The struct applied to its own parameters, upstream's `Self`.
+    pub fn self_type(&self, ctx: &Context) -> Option<TypeHandle> {
+        let generator = self.generator(ctx)?;
+        let arguments = DeclaredParams::new(ctx, &generator).own_arguments(ctx);
+        Some(StructType::get(ctx, self.symbol(ctx)?, arguments).into())
+    }
+
+    /// The name of the module that declares the struct, which reflection
+    /// spells its type by.
+    pub fn module_path(&self, ctx: &Context) -> Option<String> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)
+            .map(|extra| extra.module.clone())
     }
 
     /// Whether the struct's `convention` is `register_passable`.

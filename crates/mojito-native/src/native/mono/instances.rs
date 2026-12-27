@@ -3,9 +3,11 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_string};
 use mojito_dialect::kgen::pog::DeclExtra;
+use mojito_dialect::lit::type_decl_info::parameter_bounds;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::pop::memory::holds_reference;
@@ -68,15 +70,15 @@ impl Specializer<'_> {
     /// recording none fails as upstream's materialization does.
     pub(super) fn witness(
         &self,
+        ctx: &Context,
         owner: &str,
         receiver_name: &str,
         dispatch: &str,
     ) -> Result<String, MonoError> {
         let template = nominal_template(receiver_name);
-        self.structs
-            .get(template)
-            .and_then(|declaration| declaration.witness(dispatch))
-            .map(str::to_string)
+        self.struct_catalog
+            .op(template)
+            .and_then(|declaration| declaration.witness(ctx, dispatch))
             .ok_or_else(|| {
                 self.error(
                     Some(owner),
@@ -92,14 +94,14 @@ impl Specializer<'_> {
     /// instance. A struct declaring none fails as [`Self::witness`] does.
     pub(super) fn callable_witness(
         &self,
+        ctx: &Context,
         owner: &str,
         receiver_name: &str,
     ) -> Result<String, MonoError> {
         let template = nominal_template(receiver_name);
-        self.structs
-            .get(template)
-            .and_then(|declaration| declaration.callable_witness())
-            .map(str::to_string)
+        self.struct_catalog
+            .op(template)
+            .and_then(|declaration| declaration.callable_witness(ctx))
             .ok_or_else(|| {
                 self.error(
                     Some(owner),
@@ -140,13 +142,19 @@ impl Specializer<'_> {
         }
     }
 
-    /// Whether a display method takes the `Writable` protocol's writer; any
+    /// Whether a display method takes the `Writable` protocol's writer
+    /// (`mut writer: Some[Writer]`, or a `Writer`-bounded type parameter); any
     /// other `write_to` is an ordinary overload and never serves display.
-    pub(super) fn writes_protocol(&self, target: &str) -> bool {
-        self.declarations.get(target).is_none_or(|declaration| {
-            declaration
-                .value_ty(0)
-                .is_some_and(mojito_types::types::is_writer_parameter)
-        })
+    pub(super) fn writes_protocol(&self, ctx: &Context, target: &str) -> Result<bool, MonoError> {
+        let Some(callee) = self.struct_catalog.callee(ctx, target)? else {
+            return Ok(true);
+        };
+        let writer = callee.operands.parameters.first();
+        let bounds = writer.and_then(|writer| parameter_bounds(ctx, writer.ty));
+        Ok(bounds.is_some_and(|bounds| {
+            bounds
+                .iter()
+                .any(|bound| bound == LangItem::Writer.linked())
+        }))
     }
 }

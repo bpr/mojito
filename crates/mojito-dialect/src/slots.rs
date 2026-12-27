@@ -7,6 +7,8 @@ use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Signature;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 
+use crate::call_contract::CalleeSignature;
+
 /// The name prefix of a call-result slot, upstream's synthesized
 /// `__call_result_tmp__`.
 ///
@@ -107,6 +109,13 @@ pub fn out_self_slot_of(
 #[must_use]
 pub fn returns_out_self(name: &str, declaration: &FunctionDeclaration) -> bool {
     mojito_symbol::symbol::is_initializer_symbol(name) && !declaration.has_receiver
+}
+
+/// [`returns_out_self`] of the function `name`, whose signature is
+/// `signature`.
+#[must_use]
+pub fn signature_returns_out_self(name: &str, signature: &CalleeSignature) -> bool {
+    mojito_symbol::symbol::is_initializer_symbol(name) && signature.receiver.is_none()
 }
 
 /// The variable slot holding `declaration`'s owning (`var`) positional

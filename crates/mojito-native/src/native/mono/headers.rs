@@ -57,7 +57,7 @@ impl<'a> Headers<'a> {
         if let Some(header) = self.imported.borrow().get(name) {
             return Some(header.clone());
         }
-        let header = self.package?.header(name).ok()??;
+        let header = self.package?.header(name)?;
         self.imported
             .borrow_mut()
             .insert(name.to_string(), header.clone());
@@ -70,17 +70,14 @@ impl<'a> Headers<'a> {
 
     /// Every function whose name starts with `prefix`, by its name and
     /// runtime parameter count, the program's own first, decoding no
-    /// package body.
-    pub(super) fn prefixed(&self, prefix: String) -> impl Iterator<Item = CallableCandidate<'_>> {
+    /// package body and reaching none.
+    pub(super) fn declared(&self, prefix: String) -> impl Iterator<Item = CallableCandidate<'_>> {
         let package = self
             .package
             .map(|package| package.functions_prefixed(&prefix))
             .into_iter()
             .flatten()
             .filter(|(name, _)| !self.resident.contains_key(*name))
-            .inspect(|(name, _)| {
-                self.note(name);
-            })
             .map(|(name, n_params)| CallableCandidate { name, n_params });
         self.resident
             .range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
@@ -128,6 +125,11 @@ impl CallableLookup for Headers<'_> {
     }
 
     fn overloads(&self, base: &str) -> impl Iterator<Item = CallableCandidate<'_>> {
-        self.prefixed(format!("{base}{OV_SEP}"))
+        self.declared(format!("{base}{OV_SEP}"))
+            .inspect(|candidate| {
+                if !self.resident.contains_key(candidate.name) {
+                    self.note(candidate.name);
+                }
+            })
     }
 }

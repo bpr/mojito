@@ -567,6 +567,7 @@ impl LiftedThunk {
             raises: false,
             error_ty: None,
             ref_params: Vec::new(),
+            receiver_ty: None,
             receiver_ref: None,
             availability: Vec::new(),
             enclosing: None,
@@ -648,6 +649,7 @@ pub fn fieldwise_declaration(
             .iter()
             .map(|field| field.referent().is_some())
             .collect(),
+        receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
@@ -701,6 +703,7 @@ pub fn synthesized_declaration(
         raises: false,
         error_ty: None,
         ref_params: vec![false; sources],
+        receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
@@ -917,6 +920,7 @@ fn declare_function(
             .iter()
             .map(|p| ArgConvention::is_reference(p.convention))
             .collect(),
+        receiver_ty: None,
         receiver_ref: None,
         availability: Vec::new(),
         enclosing: None,
@@ -1081,6 +1085,10 @@ fn declare_member<P: DeclaredParam>(
             .iter()
             .map(|param| ArgConvention::is_reference(param.convention()))
             .collect(),
+        receiver_ty: signature
+            .receiver
+            .clone()
+            .filter(|receiver| has_receiver && *receiver != owner.self_type(&owner_binders)),
         receiver_ref: has_receiver.then(|| ref_argument(0)).flatten(),
         availability: effect.availability.clone(),
         enclosing: None,

@@ -107,7 +107,6 @@ use crate::pop::scalar::{
 };
 use crate::rewriter::nested_ops;
 use crate::transforms::remove_unused_params::clone_without_removed_arguments;
-use crate::types::ExportContext;
 use crate::value::{Const, RefinedBound, Reg};
 
 /// The symbol of a program's module.
@@ -297,21 +296,16 @@ impl<'a> GeneratorModule<'a> {
     }
 
     /// The header of each generator the module holds, by name.
-    ///
-    /// # Errors
-    ///
-    /// A header that does not read ([`GeneratorHeader::of`]).
-    pub fn headers(&self, ctx: &Context) -> Result<BTreeMap<String, GeneratorHeader>> {
-        let params = ExportContext::default();
-        let mut headers = BTreeMap::new();
-        for name in self.symbols.functions().symbols() {
-            if let Some(op) = self.function(&name)
-                && let Some(header) = GeneratorHeader::of(ctx, &params, op)?
-            {
-                headers.insert(name, header);
-            }
-        }
-        Ok(headers)
+    pub fn headers(&self, ctx: &Context) -> BTreeMap<String, GeneratorHeader> {
+        self.symbols
+            .functions()
+            .symbols()
+            .into_iter()
+            .filter_map(|name| {
+                let header = GeneratorHeader::of(ctx, self.function(&name)?)?;
+                Some((name, header))
+            })
+            .collect()
     }
 
     /// The symbol of the function op standing for `name`, an instance the
@@ -393,40 +387,41 @@ impl<'a> GeneratorModule<'a> {
     }
 
     /// The generator `name` without the arguments its run of
-    /// `remove-unused-params` removed, and its declaration: the clone the
-    /// module already holds, else one made of the generator at the module's
-    /// end, as upstream's `RemoveUnusedParams` adds the `_REMOVED_ARG` clone
-    /// of a generator beside it. `declaration` declares the generator, which
-    /// the module holds.
+    /// `remove-unused-params` removed: the clone the module already holds, else
+    /// one made of the generator at the module's end, as upstream's
+    /// `RemoveUnusedParams` adds the `_REMOVED_ARG` clone of a generator
+    /// beside it.
     ///
     /// # Errors
     ///
-    /// When the module holds no `name`, its body reads an argument it
+    /// When the module holds no declared `name`, its body reads an argument it
     /// removed, or the clone's declaration does not import.
     pub fn without_removed_arguments(
         &mut self,
         ctx: &mut Context,
         name: &str,
-        declaration: &FunctionDeclaration,
-    ) -> Result<(Ptr<Operation>, FunctionDeclaration)> {
+    ) -> Result<Ptr<Operation>> {
+        let clone = removed_argument_symbol(name);
+        if let Some(made) = self.function(&clone) {
+            return Ok(made);
+        }
         let Some(op) = self.function(name) else {
             return input_err_noloc!("the module holds no generator `{name}`");
         };
-        let clone = removed_argument_symbol(name);
+        let Some(declaration) = self.symbols.declaration(ctx, name)? else {
+            return input_err_noloc!("`{name}` has no declaration");
+        };
         let declaration = FunctionDeclaration {
             lowered_name: clone.clone(),
             ..declaration_without_arguments(declaration, &body_removals(ctx, op).0)
         };
-        if let Some(made) = self.function(&clone) {
-            return Ok((made, declaration));
-        }
         let made = clone_without_removed_arguments(ctx, self.module, op, &declaration)?;
         let symbol = self.legalizer.legalise(&clone);
         if let Some(generator) = Operation::get_op::<GeneratorOp>(made, ctx) {
             generator.set_symbol_name(ctx, symbol);
         }
         self.symbols.insert(ctx, made)?;
-        Ok((made, declaration))
+        Ok(made)
     }
 
     /// Place the function op `op` for the lowering when the module places

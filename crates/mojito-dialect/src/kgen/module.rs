@@ -30,11 +30,14 @@ use mojito_checked::declarations::{
 };
 use mojito_checked::package::PackageDeclarations;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, is_trait_dispatch_symbol};
+use mojito_types::conformance::LIFECYCLE_TRAITS;
 use mojito_types::types::struct_template;
 
 use super::decl::import_declaration;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::param::domain::declared_struct;
+use super::pog::{PassingKind, PogMetadata, VariadicKind};
+use super::utils::function;
 use crate::call_contract::CalleeSignature;
 use crate::export::{Packages, export_function_declaration};
 use crate::lit::structs::{StructDeclOp, import_struct};
@@ -42,7 +45,7 @@ use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
 use crate::lit::type_decl_info::parameter_bounds;
 use crate::lit::types::StructType;
 use crate::mojito::slot::{peeled, referent};
-use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
+use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr, OptionalName};
 use crate::transforms::lower_lit_types::module_functions;
 use crate::types::{ExportContext, dyn_cast};
 
@@ -179,7 +182,24 @@ pub struct Callee {
     /// The `!kgen.generator` whose input list is the indices of the
     /// `comptime for` regions it is declared in (`FnDeclAttr`).
     pub region_binders: TypeHandle,
+    /// The declaration it is nested in.
+    pub enclosing: Option<String>,
     pub declaration: FunctionDeclaration,
+}
+
+impl Callee {
+    /// The names of its arguments, a collector's and an implicit one's left
+    /// out.
+    pub fn argument_names(&self, ctx: &Context) -> Vec<String> {
+        let named = |pog: &PogMetadata| {
+            pog.variadic == VariadicKind::NotVararg && pog.passing != PassingKind::Implicit
+        };
+        let func = function(ctx, self.signature);
+        func.map_or_else(Vec::new, |func| {
+            let pogs = func.args.pogs.into_iter().filter(named);
+            pogs.map(|pog| pog.name).collect()
+        })
+    }
 }
 
 /// The function ops of one module, by the symbol each carries.
@@ -405,6 +425,82 @@ impl KgenModule {
     /// As [`Self::callee`].
     pub fn function_type(&self, ctx: &Context, name: &str) -> Result<Option<TypeHandle>> {
         Ok(self.callee(ctx, name)?.map(|callee| callee.signature))
+    }
+
+    /// The declaration the function `name` is nested in.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::callee`].
+    pub fn enclosing(&self, ctx: &Context, name: &str) -> Result<Option<&str>> {
+        Ok(self
+            .callee(ctx, name)?
+            .and_then(|callee| callee.enclosing.as_deref()))
+    }
+
+    /// The outermost declaration the function `name` is nested in, or `name`
+    /// itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::callee`].
+    pub fn outermost<'n>(&'n self, ctx: &Context, name: &'n str) -> Result<&'n str> {
+        let mut root = name;
+        while let Some(enclosing) = self.enclosing(ctx, root)? {
+            root = enclosing;
+        }
+        Ok(root)
+    }
+
+    /// Whether the struct `owner`'s method `method` (its symbol's part after
+    /// the receiver separator) is reached from `owner`'s type, so its member
+    /// table names its instances.
+    ///
+    /// It is a special method (lifecycle, operator, or protocol), or a
+    /// requirement of a trait `owner` declares, directly or through a parent,
+    /// as upstream nests these members under the struct's symbol and its
+    /// conformances' witness tables. A conformance to a trait no declaration
+    /// answers for reaches every method. A method of no struct is reached from
+    /// no type.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lookup_trait`].
+    pub fn reached_from_type(&self, ctx: &Context, owner: &str, method: &str) -> Result<bool> {
+        let Some(declaration) = self.lookup_struct(owner) else {
+            return Ok(false);
+        };
+        let source = method.split('$').next().unwrap_or(method);
+        if source.len() > 4 && source.starts_with("__") && source.ends_with("__") {
+            return Ok(true);
+        }
+        let mut visited = HashSet::new();
+        let mut pending: VecDeque<String> = declaration
+            .declared_conformances(ctx)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        while let Some(name) = pending.pop_front() {
+            if visited.contains(&name) {
+                continue;
+            }
+            match self.lookup_trait(&name)? {
+                None if LIFECYCLE_TRAITS.contains(&name.as_str()) => {}
+                None => return Ok(true),
+                Some(declaration) => {
+                    if declaration
+                        .requirements(ctx)
+                        .iter()
+                        .any(|requirement| requirement.source_name(ctx).as_deref() == Some(source))
+                    {
+                        return Ok(true);
+                    }
+                    pending.extend(declaration.parents(ctx).unwrap_or_default());
+                }
+            }
+            visited.insert(name);
+        }
+        Ok(false)
     }
 
     /// The signature of the body `name`, read from its declaration.
@@ -808,18 +904,23 @@ impl DeclaredFunction {
             .deref(ctx)
             .attributes
             .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL)
-            .map(|extra| extra.region_binders);
-        let read = signature.zip(declaration).zip(extra).and_then(
-            |((signature, declaration), region_binders)| {
-                let method = declaration.has_receiver;
-                Some(Callee {
-                    signature,
-                    operands: CalleeSignature::of_declaration(ctx, signature, method)?,
-                    region_binders,
-                    declaration,
-                })
-            },
-        );
+            .map(|extra| (*extra).clone());
+        let read =
+            signature
+                .zip(declaration)
+                .zip(extra)
+                .and_then(|((signature, declaration), extra)| {
+                    Some(Callee {
+                        signature,
+                        operands: CalleeSignature::of_declaration(ctx, signature, extra.method)?,
+                        region_binders: extra.region_binders,
+                        enclosing: match extra.enclosing {
+                            OptionalName::Some(name) => Some(name),
+                            OptionalName::Absent => None,
+                        },
+                        declaration,
+                    })
+                });
         Ok(self.callee.get_or_init(|| read).as_ref())
     }
 }

@@ -19,7 +19,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_ast::call::LayoutSlot;
+use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::{FunctionDeclaration, SlotParameter};
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
@@ -27,7 +27,7 @@ use mojito_symbol::symbol::{
 };
 use mojito_types::param_expr::ParamId;
 
-use crate::call_bindings::passes_receiver;
+use crate::call_bindings::{passes_receiver, signature_passes_receiver};
 use crate::call_contract::CalleeSignature;
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use crate::kgen::func::PayloadConvention;
@@ -211,14 +211,7 @@ pub fn method_struct(
     name: &str,
     module: &KgenModule,
 ) -> Result<Option<(String, GeneratorType)>> {
-    let mut root = name;
-    while let Some(enclosing) = module
-        .declaration(ctx, root)?
-        .and_then(|declaration| declaration.enclosing.as_deref())
-    {
-        root = enclosing;
-    }
-    let Some((owner, _)) = split_method_symbol(root) else {
+    let Some((owner, _)) = split_method_symbol(module.outermost(ctx, name)?) else {
         return Ok(None);
     };
     let params = match module.lookup_struct(owner) {
@@ -360,6 +353,7 @@ pub fn declaration_without_arguments(
             SlotParameter::Receiver => {
                 declaration.has_receiver = false;
                 declaration.receiver_convention = None;
+                declaration.receiver_ty = None;
                 declaration.receiver_ref = None;
             }
             SlotParameter::Variadic => {
@@ -423,19 +417,19 @@ pub fn removed_argument_operands(
     removed: &[VarId],
     positional: usize,
 ) -> BTreeSet<usize> {
-    let layout = declaration.call_layout();
-    removed
-        .iter()
-        .filter_map(|&slot| {
-            let slot = match declaration.slot_parameter(slot as usize) {
-                SlotParameter::Position(position) => LayoutSlot::Regular(position),
-                SlotParameter::Variadic => LayoutSlot::Variadic,
-                SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
-                SlotParameter::Receiver | SlotParameter::Result => return None,
-            };
-            layout.position(slot).filter(|&at| at < positional)
-        })
-        .collect()
+    let bound = |slot| Some(declaration.slot_parameter(slot));
+    removed_operands(&declaration.call_layout(), bound, removed, positional)
+}
+
+/// [`removed_argument_operands`] of the function whose signature is
+/// `signature`.
+pub fn signature_removed_argument_operands(
+    signature: &CalleeSignature,
+    removed: &[VarId],
+    positional: usize,
+) -> BTreeSet<usize> {
+    let bound = |slot| signature.slot(slot).map(|(parameter, _)| parameter);
+    removed_operands(&signature.layout, bound, removed, positional)
 }
 
 /// The operand indexes of a `kgen.call` of `declaration`'s function, passing
@@ -450,14 +444,61 @@ pub fn removed_call_operands(
     removed: &[VarId],
     operands: usize,
 ) -> BTreeSet<usize> {
-    if !passes_receiver(declaration) {
-        return removed_argument_operands(declaration, removed, operands);
+    let bound = |positional| removed_argument_operands(declaration, removed, positional);
+    past_receiver(passes_receiver(declaration), bound, removed, operands)
+}
+
+/// [`removed_call_operands`] of a call of the function `symbol`, whose
+/// signature is `signature`.
+pub fn signature_removed_call_operands(
+    (symbol, signature): (&str, &CalleeSignature),
+    removed: &[VarId],
+    operands: usize,
+) -> BTreeSet<usize> {
+    let bound = |positional| signature_removed_argument_operands(signature, removed, positional);
+    let receives = signature_passes_receiver(symbol, signature);
+    past_receiver(receives, bound, removed, operands)
+}
+
+/// The operand each of the `removed` slots, whose parameters `bound` gives,
+/// binds in a call of `layout` passing `positional` operands.
+fn removed_operands(
+    layout: &CallLayout,
+    bound: impl Fn(usize) -> Option<SlotParameter>,
+    removed: &[VarId],
+    positional: usize,
+) -> BTreeSet<usize> {
+    removed
+        .iter()
+        .filter_map(|&slot| {
+            let slot = match bound(slot as usize)? {
+                SlotParameter::Position(position) => LayoutSlot::Regular(position),
+                SlotParameter::Variadic => LayoutSlot::Variadic,
+                SlotParameter::KwVariadic => LayoutSlot::KwVariadic,
+                SlotParameter::Receiver | SlotParameter::Result => return None,
+            };
+            layout.position(slot).filter(|&at| at < positional)
+        })
+        .collect()
+}
+
+/// The operands of a call passing `operands`, its receiver first when it
+/// `receives` one, that bind the `removed` slots: `bound` gives those past the
+/// receiver.
+fn past_receiver(
+    receives: bool,
+    bound: impl Fn(usize) -> BTreeSet<usize>,
+    removed: &[VarId],
+    operands: usize,
+) -> BTreeSet<usize> {
+    if !receives {
+        return bound(operands);
     }
     let receiver = (operands > 0 && removed.contains(&0)).then_some(0);
     receiver
         .into_iter()
         .chain(
-            removed_argument_operands(declaration, removed, operands.saturating_sub(1))
+            bound(operands.saturating_sub(1))
                 .into_iter()
                 .map(|position| position + 1),
         )

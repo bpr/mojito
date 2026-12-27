@@ -43,13 +43,13 @@ use crate::variadic_list::{
 };
 
 /// The display a constant is built as.
-pub struct ListDisplay<'d> {
+pub struct ListDisplay {
     /// The type of its elements.
     pub element: TypeHandle,
     pub elements: Vec<Constant>,
     /// The `__list_literal__` initializer called on them, and the
     /// compile-time arguments it is called at, each by its parameter's name.
-    pub initializer: &'d str,
+    pub initializer: String,
     pub arguments: Vec<(&'static str, PayloadTyArg)>,
     /// Whether the initializer's collector owns its elements (`var *xs`).
     pub owned: bool,
@@ -68,7 +68,7 @@ pub fn construct_display(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     constant: ParamConstantOp,
-    display: ListDisplay<'_>,
+    display: ListDisplay,
     symbols: &KgenModule,
 ) -> Result<Vec<Ptr<Operation>>> {
     let site = constant.get_operation();
@@ -113,10 +113,10 @@ pub fn construct_display(
         spread: OptionalNumber::Some(0),
         param_args: Vec::new(),
     };
-    let arguments = writer.applied(ctx, initializer, |ctx, params| {
+    let arguments = writer.applied(ctx, &initializer, |ctx, params| {
         params.apply_named(ctx, &arguments)
     })?;
-    let callee = writer.callee(ctx, initializer, arguments)?;
+    let callee = writer.callee(ctx, &initializer, arguments)?;
     let call = CallOp::new(
         ctx,
         callee,

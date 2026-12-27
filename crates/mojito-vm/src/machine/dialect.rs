@@ -17,12 +17,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::call_bindings::entry_parameter_bindings_of;
 use mojito_dialect::call_contract::CalleeSignature;
 use mojito_dialect::export::{
-    ScalarForm, binary_operator, export_type_declarations, ordered_ops, scalar_form, value_register,
+    ScalarForm, binary_operator, export_declarations, export_type_declarations, ordered_ops,
+    scalar_form, value_register,
 };
 use mojito_dialect::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeYieldOp, ContinueOp,
@@ -132,10 +132,10 @@ impl super::VmBackend {
 
     /// Load the `kgen.func` ops of `module` in `ctx`, the members of a
     /// compile-time application's fragment as the elaborator built them,
-    /// each declared by one of `functions` and laid out by the struct and trait
-    /// declarations the module holds, as upstream's interpreter compiles a
-    /// concrete function before it runs it (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the
-    /// pin's parameter-context placeholder.
+    /// laid out by the struct and trait declarations the module holds, as
+    /// upstream's interpreter compiles a concrete function before it runs it
+    /// (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the pin's
+    /// parameter-context placeholder.
     ///
     /// # Errors
     ///
@@ -144,13 +144,11 @@ impl super::VmBackend {
         &self,
         ctx: &Context,
         module: ModuleOp,
-        functions: Vec<FunctionDeclaration>,
     ) -> Result<ConcreteProgram, RuntimeError> {
         let target = self.native_target()?;
         let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
-        let types = export_type_declarations(ctx, &ExportContext::default(), module)
+        let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)
             .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
-        let declarations = Declarations { functions, ..types };
         let structs = mojito_ir::struct_field_index(&declarations);
         let program = LoadedProgram::load_module(
             ctx,

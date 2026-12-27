@@ -6,142 +6,146 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::instantiation::{default_literal, materialize_nested_literals};
-use mojito_dialect::kgen::declared_params::{is_removed, reads, type_arguments};
+use mojito_dialect::kgen::declared_params::{
+    DeclaredParam, DeclaredParams, is_removed, type_arguments,
+};
+use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::conversion::bool_at;
+use mojito_dialect::kgen::param::domain::int_literal_slot;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::value::int_literal;
-use mojito_dialect::kgen::param::{PayloadNode, import_meta};
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
+use mojito_dialect::kgen::pog::{
+    CallableDefaultKey, CallableDefaultPayload, DeclExtra, PogDefault,
+};
+use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::mangling::instance_symbol;
 use mojito_dialect::mojito::InferType;
-use mojito_types::types::CallableDefault;
+use std::cell::Ref;
 
+/// The arguments `bindings` give each of `params`, parameters of `target`.
 pub(super) fn ordered_arguments(
     ctx: &Context,
-    decls: &[ParamDecl],
+    params: &DeclaredParams<'_>,
     bindings: &Bindings,
     target: &str,
 ) -> Result<Vec<PayloadTyArg>, MonoError> {
-    decls
+    params
+        .params()
         .iter()
-        .map(|decl| bound_solution(ctx, decl, bindings, target))
+        .map(|param| bound_solution(ctx, param, bindings, target))
         .collect()
 }
 
-/// The argument an elaborated instance of a struct declaring `decls` holds
-/// for its binder `decl` ([`ParamDecl::instance_binders`]) under
-/// `bindings`: an origin's `mut=` binder no binding decides is erased
+/// The argument an elaborated instance of a struct holds for its parameter
+/// `param` ([`DeclaredParams::instance_params`]) under `bindings`: an origin's
+/// `mut=` parameter no binding decides is erased
 /// ([`PayloadValue::RemovedArg`]), as upstream's generator spells a parameter
 /// it does not bind, and any other is its [`bound_solution`].
 pub(super) fn owner_solution(
     ctx: &Context,
-    decl: &ParamDecl,
-    decls: &[ParamDecl],
+    param: &DeclaredParam<'_>,
     bindings: &Bindings,
     target: &str,
 ) -> Result<PayloadTyArg, MonoError> {
-    if decl.is_origin_mutability_binder(decls) && !bindings.values.contains_key(&decl.binder()) {
+    if param.is_mutability && !bindings.values.contains_key(&param.reference()) {
         return Ok(removed_argument(ctx));
     }
-    bound_solution(ctx, decl, bindings, target)
+    bound_solution(ctx, param, bindings, target)
 }
 
-/// The argument `bindings` give the parameter `decl` of `target`.
+/// The argument `bindings` give the parameter `param` of `target`.
 pub(super) fn bound_solution(
     ctx: &Context,
-    decl: &ParamDecl,
+    param: &DeclaredParam<'_>,
     bindings: &Bindings,
     target: &str,
 ) -> Result<PayloadTyArg, MonoError> {
-    match decl {
-        ParamDecl::Type { .. } => bindings
+    match param.decl {
+        DeclExtra::Type { .. } => bindings
             .types
-            .get(&decl.binder())
+            .get(&param.reference())
             .copied()
             .map(PayloadTyArg::Ty),
-        // A pack's visible binder is always its zero-sized list struct.
-        ParamDecl::Value { .. } => bindings
+        // A pack's visible parameter is always its zero-sized list struct.
+        DeclExtra::Value { .. } => bindings
             .values
-            .get(&decl.binder())
-            .map(|value| declared_value(ctx, decl, *value))
-            .or_else(|| value_binding(ctx, &decl.pack_value()?))
+            .get(&param.reference())
+            .map(|value| declared_value(ctx, param, *value))
+            .or_else(|| elaborated_constant(ctx, param.pack_value(ctx)?))
             .map(PayloadTyArg::Val),
-        ParamDecl::Origin { .. } => None,
+        DeclExtra::Origin { .. } => None,
     }
-    .ok_or_else(|| unresolved(decl, target))
+    .ok_or_else(|| unresolved(param, target))
 }
 
 /// The instance type of the struct `template` under `bindings`, named as
-/// [`substitute_ty`] names an application of it: a bound pack spells its
+/// [`close_type`] names an application of it: a bound pack spells its
 /// elements one by one for a struct that binds its pack elementwise
-/// (`Tuple`), and as one list for any other. `decls` is the struct's whole
-/// declared list, whose [`ParamDecl::instance_binders`] the instance holds.
+/// (`Tuple`), and as one list for any other. `params` is the struct's whole
+/// declared list, whose [`DeclaredParams::instance_params`] the instance holds.
 pub(super) fn owner_instance_ty(
     ctx: &Context,
     template: &str,
-    decls: &[ParamDecl],
+    params: &DeclaredParams<'_>,
     bindings: &Bindings,
 ) -> Result<TypeHandle, MonoError> {
     let elementwise = mojito_types::types::binds_pack_elementwise(template);
     let mut arguments = Vec::new();
-    for decl in ParamDecl::instance_binders(decls) {
-        let argument = owner_solution(ctx, decl, decls, bindings, template)?;
-        match (decl, argument) {
-            (ParamDecl::Type { variadic: true, .. }, PayloadTyArg::Ty(pack))
-                if let Some(elements) = pack_elements(ctx, pack) =>
+    for param in params.instance_params() {
+        match owner_solution(ctx, param, bindings, template)? {
+            PayloadTyArg::Ty(pack)
+                if param.is_type_pack()
+                    && let Some(elements) = pack_elements(ctx, pack) =>
             {
                 if elementwise {
                     arguments.extend(elements.into_iter().map(PayloadTyArg::Ty));
                 } else {
                     let list = elaborated_argument(ctx, type_list(ctx, &elements))
-                        .ok_or_else(|| unresolved(decl, template))?;
+                        .ok_or_else(|| unresolved(param, template))?;
                     arguments.push(PayloadTyArg::Val(list));
                 }
             }
             // An elementwise struct spells its pack's elements alone.
-            (_, argument) if elementwise && is_pack_value(ctx, &argument) => {}
-            (_, argument) => arguments.push(argument),
+            argument if elementwise && is_pack_value(ctx, &argument) => {}
+            argument => arguments.push(argument),
         }
     }
     let name = instance_symbol(ctx, template, &arguments);
     Ok(application(ctx, &name, arguments))
 }
 
-/// Bind each parameter of `decls` that `bindings` leave unbound to its
-/// default, a pack's visible binder to its pack's value. An erased parameter,
-/// and one in `removed` that the callee's generator removed, takes none:
-/// upstream's call passes `_REMOVED_ARG`, so nothing evaluates its default
-/// (`_constraint: NoneType = _c[dtype]()`).
+/// Bind each parameter of `params` that `bindings` leave unbound to its
+/// default, a pack's visible parameter to its pack's value. An erased
+/// parameter, and one in `removed` that the callee's generator removed, takes
+/// none: upstream's call passes `_REMOVED_ARG`, so nothing evaluates its
+/// default (`_constraint: NoneType = _c[dtype]()`).
 pub(super) fn apply_defaults(
     ctx: &Context,
-    decls: &[ParamDecl],
-    removed: &[mojito_types::param_expr::ParamId],
+    params: &DeclaredParams<'_>,
+    removed: &[ParamId],
     bindings: &mut Bindings,
 ) -> Result<(), MonoError> {
-    for decl in decls {
-        if bindings.removed.contains(&decl.binder()) || removed.contains(decl.id()) {
+    for param in params.params() {
+        let binder = param.reference();
+        if bindings.removed.contains(&binder) || removed.contains(&binder.id) {
             continue;
         }
-        match decl {
-            ParamDecl::Type {
-                default: Some(default),
-                ..
-            } if !bindings.types.contains_key(&decl.binder()) => {
-                let default = close_type(ctx, imported(ctx, default)?, bindings)?;
-                bindings.types.insert(decl.binder(), default);
+        match &param.pog.default {
+            PogDefault::Type(default) if !bindings.types.contains_key(&binder) => {
+                let default = close_type(ctx, *default, bindings)?;
+                bindings.types.insert(binder, default);
             }
-            ParamDecl::Value {
-                default: Some(default),
-                ty,
-                ..
-            } if !bindings.values.contains_key(&decl.binder()) => {
+            PogDefault::Value(default) if !bindings.values.contains_key(&binder) => {
                 // A literal default binds at its declared type, as a supplied
                 // argument's constant register reads.
-                let closed = closed_argument(ctx, imported_param(ctx, default)?, bindings)?;
+                let closed = closed_argument(ctx, *default, bindings)?;
                 let narrowed = match ParamAttr(closed).value(ctx) {
-                    Some(PayloadValue::IntLiteral(digits)) if !ty.is_int_literal() => {
+                    Some(PayloadValue::IntLiteral(digits))
+                        if int_literal_slot(ctx, param.input).is_none() =>
+                    {
                         int_literal(digits)
                             .ok()
                             .and_then(|literal| literal.to_i64())
@@ -151,72 +155,85 @@ pub(super) fn apply_defaults(
                 let bound = narrowed
                     .and_then(|value| elaborated_constant(ctx, PayloadValue::Int(value)))
                     .unwrap_or(closed);
-                bindings.values.insert(decl.binder(), bound);
+                bindings.values.insert(binder, bound);
             }
-            ParamDecl::Value {
-                callable_default: Some(default),
-                ..
-            } if !bindings.values.contains_key(&decl.binder()) => {
-                if let Some(callable) = resolve_callable_default(ctx, default, bindings)? {
-                    bindings.values.insert(decl.binder(), callable);
+            PogDefault::Callable(default) if !bindings.values.contains_key(&binder) => {
+                if let Some(callable) = resolve_callable_default(ctx, *default, bindings)? {
+                    bindings.values.insert(binder, callable);
                 }
             }
             _ => {}
         }
     }
-    bind_pack_values(ctx, decls, bindings);
+    bind_pack_values(ctx, params, bindings);
     Ok(())
 }
 
-/// Bind each pack's visible binder among `decls` whose list `bindings`
-/// bind to its zero-sized `ParameterList` or `TypeList`, which that binder
+/// Bind each pack's visible parameter among `params` whose list `bindings`
+/// bind to its zero-sized `ParameterList` or `TypeList`, which that parameter
 /// always holds, whatever its list.
-pub(super) fn bind_pack_values(ctx: &Context, decls: &[ParamDecl], bindings: &mut Bindings) {
-    for decl in decls {
-        if let Some(list) = decl.pack_list_ref()
+pub(super) fn bind_pack_values(
+    ctx: &Context,
+    params: &DeclaredParams<'_>,
+    bindings: &mut Bindings,
+) {
+    for param in params.params() {
+        if let Some(list) = param.pack_list(ctx)
+            && let Ok(list) = list.reference()
             && bindings.values.contains_key(&list)
-            && !bindings.values.contains_key(&decl.binder())
-            && let Some(value) = decl.pack_value()
+            && !bindings.values.contains_key(&param.reference())
         {
-            bindings.bind_constant(ctx, decl.binder(), &value);
+            bind_pack_value(ctx, param, bindings);
         }
     }
 }
 
-/// Bind the parameters of the struct `declaration` to the arguments an
-/// application of it holds, each origin's `mut=` binder among them
+/// Bind the pack's visible parameter `param` to the value it always has. Any
+/// other parameter is left.
+pub(super) fn bind_pack_value(ctx: &Context, param: &DeclaredParam<'_>, bindings: &mut Bindings) {
+    if let Some(value) = param
+        .pack_value(ctx)
+        .and_then(|value| elaborated_constant(ctx, value))
+    {
+        bindings.values.insert(param.reference(), value);
+    }
+}
+
+/// Bind the parameters `params` of a struct to the arguments an application
+/// of it holds, each origin's `mut=` parameter among them
 /// ([`bind_mutability_args`], [`bind_ty_args`]).
 pub(super) fn bind_application(
     ctx: &Context,
-    declaration: &StructDeclaration,
+    params: &DeclaredParams<'_>,
     arguments: &[PayloadTyArg],
     bindings: &mut Bindings,
 ) -> Result<(), String> {
-    bind_mutability_args(ctx, &declaration.param_decls, arguments, bindings);
+    bind_mutability_args(ctx, params, arguments, bindings);
     bind_ty_args(
         ctx,
-        &declaration.argument_view(),
-        &declaration.view_arguments(arguments),
+        &params.argument_view(),
+        &params.view(arguments),
         bindings,
     )
 }
 
+/// Bind the parameters `params` to the arguments `args`, position by position.
 pub(super) fn bind_ty_args(
     ctx: &Context,
-    decls: &[ParamDecl],
+    params: &DeclaredParams<'_>,
     args: &[PayloadTyArg],
     bindings: &mut Bindings,
 ) -> Result<(), String> {
-    let wrong_kind = |decl: &ParamDecl| {
+    let wrong_kind = |param: &DeclaredParam<'_>| {
         format!(
             "argument for `{}` has the wrong parameter kind",
-            decl.name()
+            param.pog.name
         )
     };
-    let sole = ParamDecl::sole_type_pack(decls);
+    let sole = params.sole_type_pack(ctx);
     // A struct keyed on its lone pack applied element by element
     // (`Row[Int, Bool]`) binds the pack to every element.
-    if let Some(decl) = sole
+    if let Some(param) = sole
         && !args.iter().any(|argument| is_pack_value(ctx, argument))
         && !matches!(args, [PayloadTyArg::Val(_)])
         && !matches!(args, [PayloadTyArg::Ty(pack)] if pack_elements(ctx, *pack).is_some())
@@ -226,30 +243,30 @@ pub(super) fn bind_ty_args(
             .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
             .cloned()
             .collect();
-        let elements = type_arguments(&spelled).ok_or_else(|| wrong_kind(decl))?;
-        bind_pack(ctx, &decl.binder(), &elements, bindings);
-        if let Some(visible) = decls.iter().find(|visible| visible.is_type_pack())
-            && let Some(value) = visible.pack_value()
-        {
-            bindings.bind_constant(ctx, visible.binder(), &value);
+        let elements = type_arguments(&spelled).ok_or_else(|| wrong_kind(param))?;
+        bind_pack(ctx, &param.reference(), &elements, bindings);
+        if let [_, visible] = params.params() {
+            bind_pack_value(ctx, visible, bindings);
         }
         return Ok(());
     }
-    // A sole pack bound whole beside no visible binder's argument.
-    if let (Some(decl), [_, _], [argument]) = (sole, decls, args) {
-        let visible = value_binding(ctx, &ParamDecl::type_list_value())
+    // A sole pack bound whole beside no visible parameter's argument.
+    if let (Some(param), [_, visible], [argument]) = (sole, params.params(), args) {
+        let visible = visible
+            .pack_value(ctx)
+            .and_then(|value| elaborated_constant(ctx, value))
             .map(PayloadTyArg::Val)
-            .ok_or_else(|| wrong_kind(decl))?;
-        return bind_ty_args(ctx, decls, &[argument.clone(), visible], bindings);
+            .ok_or_else(|| wrong_kind(param))?;
+        return bind_ty_args(ctx, params, &[argument.clone(), visible], bindings);
     }
-    for (decl, arg) in ParamDecl::aligned_pairs(decls, args) {
-        match (decl, arg) {
+    for (param, arg) in params.aligned(args) {
+        match (param.decl, arg) {
             // An erased argument binds nothing: its parameter is one the
             // instance's identity does not hold.
-            (_, arg) if is_removed(ctx, arg) => bindings.removed.push(decl.binder()),
+            (_, arg) if is_removed(ctx, arg) => bindings.removed.push(param.reference()),
             // A pack bound whole: its element tuple, or the runtime pack a
             // forwarding application spells.
-            (ParamDecl::Type { variadic: true, .. }, PayloadTyArg::Val(list)) => {
+            (_, PayloadTyArg::Val(list)) if param.is_type_pack() => {
                 let Some(types) = known_types(ctx, *list, None) else {
                     let held = elements(ctx, *list, None).ok().flatten();
                     let other = held.and_then(|elements| {
@@ -258,35 +275,48 @@ pub(super) fn bind_ty_args(
                             .find(|element| type_value(ctx, *element).is_none())
                     });
                     return Err(other.map_or_else(
-                        || wrong_kind(decl),
+                        || wrong_kind(param),
                         |other| {
                             format!(
                                 "element `{}` of the pack `{}` is not a type",
                                 source(ctx, other),
-                                decl.name()
+                                param.pog.name
                             )
                         },
                     ));
                 };
-                bind_pack(ctx, &decl.binder(), &types, bindings);
+                bind_pack(ctx, &param.reference(), &types, bindings);
             }
-            (ParamDecl::Type { variadic: true, .. }, PayloadTyArg::Ty(pack))
-                if let Some(elements) = pack_elements(ctx, *pack) =>
+            (_, PayloadTyArg::Ty(pack))
+                if param.is_type_pack()
+                    && let Some(elements) = pack_elements(ctx, *pack) =>
             {
-                bind_pack(ctx, &decl.binder(), &elements, bindings);
+                bind_pack(ctx, &param.reference(), &elements, bindings);
             }
-            (ParamDecl::Type { .. }, PayloadTyArg::Ty(ty)) => {
-                bind_type(ctx, &decl.binder(), *ty, bindings)?;
+            (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                bind_type(ctx, &param.reference(), *ty, bindings)?;
             }
-            (ParamDecl::Value { .. }, PayloadTyArg::Val(value)) => {
-                let value = declared_value(ctx, decl, *value);
-                bind_value(ctx, &decl.binder(), value, bindings)?;
+            (DeclExtra::Value { .. }, PayloadTyArg::Val(value)) => {
+                let value = declared_value(ctx, param, *value);
+                bind_value(ctx, &param.reference(), value, bindings)?;
             }
             (_, PayloadTyArg::Origin { .. }) => {}
-            _ => return Err(wrong_kind(decl)),
+            _ => return Err(wrong_kind(param)),
         }
     }
     Ok(())
+}
+
+/// The `!kgen.generator` `handle` is, whose inputs [`DeclaredParams`] reads.
+pub(super) fn generator(
+    ctx: &Context,
+    handle: TypeHandle,
+) -> Result<Ref<'_, GeneratorType>, MonoError> {
+    dyn_cast::<GeneratorType>(ctx, handle).ok_or_else(|| MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: format!("`{}` declares no parameter list", source(ctx, handle)),
+    })
 }
 
 /// Bind the type pack `binder` to `elements`: as the runtime pack every
@@ -341,14 +371,15 @@ pub(super) fn bind_type(
     Ok(())
 }
 
-/// `value` at the type the value binder `decl` declares: a `Bool` bound to a
-/// raw `!kgen.scalar<bool>` binder (a `ref` argument's `x_is_mut`) is its
+/// `value` at the type the value parameter `param` declares: a `Bool` bound to
+/// a raw `!kgen.scalar<bool>` parameter (a `ref` argument's `x_is_mut`) is its
 /// storage ([`bool_at`]), so every call keys the instance alike.
-pub(super) fn declared_value(ctx: &Context, decl: &ParamDecl, value: ParamKey) -> ParamKey {
-    import_meta(ctx, &decl.binder_meta())
-        .ok()
-        .and_then(|declared| bool_at(ctx, value, declared).ok())
-        .unwrap_or(value)
+pub(super) fn declared_value(
+    ctx: &Context,
+    param: &DeclaredParam<'_>,
+    value: ParamKey,
+) -> ParamKey {
+    bool_at(ctx, value, param.value_type(ctx)).unwrap_or(value)
 }
 
 /// Bind the value binder `binder` to `value`, unless `bindings` already bind
@@ -392,39 +423,32 @@ pub(super) fn removed_argument(ctx: &Context) -> PayloadTyArg {
     PayloadTyArg::Val(placeholder.0)
 }
 
-/// Whether the argument `argument` leaves the binder `decl` open: it is the
-/// binder's own reference, which no argument decides yet.
-pub(super) fn leaves_open(ctx: &Context, argument: &PayloadTyArg, decl: &ParamDecl) -> bool {
-    let id = decl.id();
-    reads(ctx, argument, (&id.owner, id.slot as u64))
-}
-
-/// Bind each origin `mut=` binder of `decls`, a struct's whole declared
+/// Bind each origin's `mut=` parameter of `params`, a struct's whole declared
 /// list, to the value its instance's `arguments` hold for it, where they
 /// decide one: a member's types read it beside the origin, as the
 /// instance's other value arguments ([`bind_ty_args`]).
 fn bind_mutability_args(
     ctx: &Context,
-    decls: &[ParamDecl],
+    params: &DeclaredParams<'_>,
     arguments: &[PayloadTyArg],
     bindings: &mut Bindings,
 ) {
-    if arguments.len() != decls.len() {
+    if arguments.len() != params.params().len() {
         return;
     }
-    for (decl, argument) in decls.iter().zip(arguments) {
+    for (param, argument) in params.params().iter().zip(arguments) {
         let PayloadTyArg::Val(value) = argument else {
             continue;
         };
-        if !decl.is_origin_mutability_binder(decls) {
+        if !param.is_mutability {
             continue;
         }
-        // An erased slot leaves the binder unbound, as an erased
+        // An erased slot leaves the parameter unbound, as an erased
         // instance's `_REMOVED_ARG` leaves any parameter; so does an
         // undecided one, which [`owner_solution`] erases from the
         // instance.
-        let binder = decl.binder();
-        if is_removed(ctx, argument) || leaves_open(ctx, argument, decl) {
+        let binder = param.reference();
+        if is_removed(ctx, argument) || param.leaves_open(ctx, argument) {
             if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                 bindings.removed.push(binder);
             }
@@ -445,14 +469,14 @@ fn type_value(ctx: &Context, element: ParamKey) -> Option<TypeHandle> {
     }
 }
 
-/// The failure of an instance whose parameter `decl` no binding resolves.
-fn unresolved(decl: &ParamDecl, target: &str) -> MonoError {
+/// The failure of an instance whose parameter `param` no binding resolves.
+fn unresolved(param: &DeclaredParam<'_>, target: &str) -> MonoError {
     MonoError {
         kind: MonoErrorKind::Unsupported,
         function: Some(target.to_string()),
         construct: format!(
             "monomorphization cannot resolve parameter `{}`",
-            decl.name()
+            param.pog.name
         ),
     }
 }
@@ -462,21 +486,32 @@ fn unresolved(decl: &ParamDecl, target: &str) -> MonoError {
 /// compile-time condition selects. `None` leaves the slot unresolved.
 fn resolve_callable_default(
     ctx: &Context,
-    default: &CallableDefault,
+    default: CallableDefaultKey,
     bindings: &Bindings,
 ) -> Result<Option<ParamKey>, MonoError> {
-    match default {
-        // A specialization's arguments may read an earlier binder
+    match default.get(ctx) {
+        // A specialization's arguments may read an earlier parameter
         // (`twice[k]`), which closes under the instance's bindings.
-        CallableDefault::Symbol(symbol) => function_binding(ctx, symbol, bindings),
-        CallableDefault::Parameter(parameter) => Ok(bindings.values.get(parameter).copied()),
-        CallableDefault::If {
+        CallableDefaultPayload::Symbol { symbol, arguments } => {
+            let arguments = arguments
+                .iter()
+                .map(|argument| close_argument(ctx, argument, bindings))
+                .collect::<Result<_, _>>()?;
+            let symbol = symbol.clone();
+            let named = PayloadValue::FuncSymbol { symbol, arguments };
+            Ok(elaborated_constant(ctx, named))
+        }
+        CallableDefaultPayload::Parameter(parameter) => Ok(parameter
+            .reference()
+            .ok()
+            .and_then(|parameter| bindings.values.get(&parameter).copied())),
+        CallableDefaultPayload::If {
             condition,
             then_value,
             else_value,
-        } => match evaluator::evaluate(ctx, imported_param(ctx, condition)?, bindings)? {
-            PayloadValue::Bool(true) => resolve_callable_default(ctx, then_value, bindings),
-            PayloadValue::Bool(false) => resolve_callable_default(ctx, else_value, bindings),
+        } => match evaluator::evaluate(ctx, *condition, bindings)? {
+            PayloadValue::Bool(true) => resolve_callable_default(ctx, *then_value, bindings),
+            PayloadValue::Bool(false) => resolve_callable_default(ctx, *else_value, bindings),
             _ => Ok(None),
         },
     }

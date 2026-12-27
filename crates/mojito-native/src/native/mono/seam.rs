@@ -45,6 +45,7 @@ use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
+use mojito_symbol::symbol::is_list_literal_constructor;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, TrivialLifecycle,
@@ -98,9 +99,6 @@ pub(in crate::native) struct FragmentRequest {
     pub(in crate::native) template: String,
     /// Each member instance, in closure order.
     pub(in crate::native) members: Vec<String>,
-    /// The function declaration of each member, which the fragment binds its
-    /// calls by.
-    pub(in crate::native) functions: Vec<FunctionDeclaration>,
     /// Every struct instance declared so far, unlinked, which the fragment
     /// lays its values out by.
     pub(in crate::native) structs: Vec<StructDeclOp>,
@@ -168,7 +166,7 @@ impl InstanceKey {
     }
 }
 
-impl<'a> Specializer<'a> {
+impl Specializer<'_> {
     /// Save the scratch state of the instance being built, whose closing
     /// blocked, while the elaborator builds another.
     pub(in crate::native) fn suspend(&mut self) -> Suspended {
@@ -200,8 +198,7 @@ impl<'a> Specializer<'a> {
         self.recorded_fragment = Some(key);
     }
 
-    /// The fragment of `module`'s `kgen.func` ops in `ctx`, the `functions`
-    /// declared, as the engine loads it for the application of `name`, which a
+    /// The fragment of `module`'s `kgen.func` ops in `ctx`, as the engine loads it for the application of `name`, which a
     /// use of an instance of `template` applies.
     ///
     /// # Errors
@@ -212,16 +209,13 @@ impl<'a> Specializer<'a> {
         ctx: &mojito_dialect::pliron::context::Context,
         module: mojito_dialect::pliron::builtin::ops::ModuleOp,
         (template, name): (&str, &str),
-        functions: Vec<FunctionDeclaration>,
     ) -> Result<ConcreteProgram, MonoError> {
-        self.vm
-            .load_fragment(ctx, module, functions)
-            .map_err(|error| {
-                self.error(
-                    Some(template),
-                    format!("compile-time application `{name}` does not load: {error}"),
-                )
-            })
+        self.vm.load_fragment(ctx, module).map_err(|error| {
+            self.error(
+                Some(template),
+                format!("compile-time application `{name}` does not load: {error}"),
+            )
+        })
     }
 
     /// The standard output and standard error the compile-time
@@ -250,14 +244,23 @@ impl<'a> Specializer<'a> {
     /// Begin the instance `key`: it is active, the calls bound in it bind
     /// under `bindings`, and the instances they demand are its references.
     /// Answers the bindings its body substitutes under.
-    pub(in crate::native) fn begin(&mut self, key: &InstanceKey, bindings: &Bindings) -> Bindings {
+    ///
+    /// # Errors
+    ///
+    /// A declaration the template is nested in that does not read.
+    pub(in crate::native) fn begin(
+        &mut self,
+        ctx: &Context,
+        key: &InstanceKey,
+        bindings: &Bindings,
+    ) -> Result<Bindings, MonoError> {
+        let body = self.body_bindings(ctx, key, bindings)?;
         let index = self.instance_index[key];
         self.states[index] = InstanceState::Active;
         self.reference_frames.push(Vec::new());
-        let body = self.body_bindings(key, bindings);
         self.enclosing.clone_from(&body);
         self.callable_targets.clear();
-        body
+        Ok(body)
     }
 
     /// Settle the instance `key` begun by [`Self::begin`]: completed when
@@ -276,24 +279,6 @@ impl<'a> Specializer<'a> {
     /// program's own or its package's.
     pub(in crate::native) fn has_body(&self, name: &str) -> bool {
         self.functions.contains_key(name)
-    }
-
-    /// The source declaration of `name`, the program's or its package's.
-    pub(in crate::native) fn declaration(&self, name: &str) -> Option<&FunctionDeclaration> {
-        self.declarations.get(name)
-    }
-
-    /// Record `declaration`, the declaration of the instance `name`.
-    pub(in crate::native) fn declare_instance(
-        &mut self,
-        name: &str,
-        declaration: Option<FunctionDeclaration>,
-    ) {
-        if let Some(declaration) = declaration {
-            self.output_decl_positions
-                .insert(name.to_string(), self.output_function_decls.len());
-            self.output_function_decls.push(declaration);
-        }
     }
 
     /// Declare each struct instance `types`, the types the signature of the
@@ -472,14 +457,6 @@ impl<'a> Specializer<'a> {
         destroy_lowering(&judge, element, destructor)
     }
 
-    /// The declaration of the template the instance `instance` is of.
-    pub(in crate::native) fn member_declaration(
-        &self,
-        instance: &str,
-    ) -> Option<&FunctionDeclaration> {
-        self.template_declaration(instance)
-    }
-
     /// The base bindings an instance's own declaration substitutes under,
     /// with the specializer's layout and application answers.
     pub(in crate::native) fn instance_bindings(&self, bindings: &Bindings) -> Bindings {
@@ -596,12 +573,13 @@ impl<'a> Specializer<'a> {
     ) -> Result<DirectBinding, MonoError> {
         let applied = self.closing(|this| {
             let instantiated = &facts.instantiated;
-            let mut instantiated = this.declarations.get(callee).map_or_else(
-                || instantiated.clone(),
-                |declaration| {
-                    ParamDecl::argument_view_arguments(&declaration.param_decls, instantiated)
-                },
-            );
+            let mut instantiated = match this.struct_catalog.callee(ctx, callee)? {
+                Some(declared) => {
+                    let generic = generator(ctx, declared.signature)?;
+                    DeclaredParams::new(ctx, &generic).whole_view(instantiated)
+                }
+                None => instantiated.clone(),
+            };
             let mut generator = SymbolRef::new(callee);
             this.apply_nested_generator(ctx, owner, &mut generator, &mut instantiated)?;
             Ok((generator.to_string(), instantiated))
@@ -729,11 +707,6 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// What each type and parameter of the program was exported as.
-    pub(in crate::native) fn exports(&self) -> Rc<ExportContext> {
-        Rc::clone(&self.exports)
-    }
-
     /// Whether `name` is an instance's name.
     pub(in crate::native) fn names_instance(&self, name: &str) -> bool {
         self.instance_names.contains_key(name)
@@ -821,24 +794,22 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The declaration of the instance `name` of `template` from the
-    /// template's `declaration` under `bindings`.
+    /// The type of the instance of `template` under `bindings`, a parameterless
+    /// `!kgen.generator`, from that of a declaration, `declared`, a method's
+    /// when it says so ([`Self::instance_signature`]).
     ///
     /// # Errors
     ///
     /// The substitution's failure.
-    pub(in crate::native) fn close_declaration(
+    pub(in crate::native) fn close_signature(
         &mut self,
         ctx: &Context,
         template: &str,
-        declaration: &FunctionDeclaration,
+        declared: (TypeHandle, bool),
         bindings: &Bindings,
-        name: &str,
-    ) -> Result<Closed<FunctionDeclaration>, MonoError> {
+    ) -> Result<Closed<TypeHandle>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.closing(|this| {
-            this.function_instance_declaration(ctx, template, declaration.clone(), &bindings, name)
-        })
+        self.closing(|this| this.instance_signature(ctx, template, declared, &bindings))
     }
 
     /// The value of the attribute `key` of an op in `template` at the
@@ -972,7 +943,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         k: &Constant,
         ty: TypeHandle,
-    ) -> Result<Option<ListDisplay<'a>>, MonoError> {
+    ) -> Result<Option<ListDisplay>, MonoError> {
         let (Some(value @ PayloadValue::Tuple(names)), Some((element, length))) =
             (k.closed(ctx), array_instance_parts(ctx, ty))
         else {
@@ -985,25 +956,24 @@ impl<'a> Specializer<'a> {
             return Ok(None);
         }
         let array = LangItem::Array.linked();
-        let constructors = format!("{array}.__init__");
-        let display = self
-            .declarations
-            .prefixed(&constructors)
-            .filter(|symbol| {
-                mojito_symbol::symbol::lifecycle_constructor(symbol) == Some((array, "__init__"))
-            })
-            .filter_map(|symbol| Some((symbol, self.declarations.get(symbol)?)))
-            .find(|(_, declaration)| {
-                mojito_symbol::symbol::is_list_literal_constructor(
-                    &declaration.param_names,
-                    declaration.variadic.is_some(),
-                )
-            })
+        let mut initializer = None;
+        for candidate in self.functions.declared(format!("{array}.__init__")) {
+            let symbol = candidate.name;
+            if mojito_symbol::symbol::lifecycle_constructor(symbol) == Some((array, "__init__"))
+                && let Some(callee) = self.struct_catalog.callee(ctx, symbol)?
+                && let Some(collector) = &callee.operands.collector
+                && is_list_literal_constructor(&callee.argument_names(ctx), true)
+            {
+                initializer = Some((symbol.to_string(), collector.convention));
+                break;
+            }
+        }
+        let display = initializer
             .filter(|_| {
                 matches!(ParamAttr(length).value(ctx), Some(PayloadValue::Int(length))
                     if usize::try_from(*length).ok() == Some(names.len()))
             })
-            .and_then(|(initializer, declaration)| {
+            .and_then(|(initializer, convention)| {
                 Some(ListDisplay {
                     element,
                     elements: names
@@ -1016,8 +986,7 @@ impl<'a> Specializer<'a> {
                         (ARRAY_LENGTH_PARAM, PayloadTyArg::Val(length)),
                         (ARRAY_LITERAL_SIZE_PARAM, PayloadTyArg::Val(length)),
                     ],
-                    owned: declaration.variadic_convention
-                        == Some(mojito_ast::ast::ArgConvention::Var),
+                    owned: convention == Some(mojito_ast::ast::ArgConvention::Var),
                 })
             });
         display.map(Some).ok_or_else(|| MonoError {
@@ -1263,9 +1232,9 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
         let erasing = self
-            .declarations
-            .get(callee)
-            .map(|declaration| (callee, declaration.param_decls.as_slice()));
+            .struct_catalog
+            .callee(ctx, callee)?
+            .map(|declared| (callee, declared.signature));
         self.close_facts(ctx, template, facts, erasing, bindings)
     }
 
@@ -1304,7 +1273,7 @@ impl<'a> Specializer<'a> {
         facts: &CallFacts,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
-        let erasing = site.resolved.map(|target| (target, site.param_decls));
+        let erasing = site.resolved.zip(site.param_decls);
         self.close_facts(ctx, template, facts, erasing, bindings)
     }
 
@@ -1443,25 +1412,26 @@ impl<'a> Specializer<'a> {
 impl Specializer<'_> {
     /// The facts of a call closed under the instance `bindings` stand for
     /// ([`Self::close_call_facts`]): each valueless argument binding a
-    /// parameter the function `erasing` names, of the parameters it lists,
-    /// removed erased, each type substituted, and each solved argument
+    /// parameter the function `erasing` names, of the parameters the
+    /// `!kgen.generator` beside it declares, removed erased, each type substituted, and each solved argument
     /// closed, its conformance queries answered.
     fn close_facts(
         &mut self,
         ctx: &Context,
         template: &str,
         facts: &CallFacts,
-        erasing: Option<(&str, &[ParamDecl])>,
+        erasing: Option<(&str, TypeHandle)>,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         let mut instantiated = facts.instantiated.clone();
         let mut spelled = facts.spelled;
-        if let Some((target, decls)) = erasing {
+        if let Some((target, declared)) = erasing {
+            let generic = generator(ctx, declared)?;
             self.erase_valueless_call_arguments(
                 ctx,
                 target,
-                decls,
+                &DeclaredParams::new(ctx, &generic),
                 &mut instantiated,
                 spelled.as_mut(),
                 &bindings,
