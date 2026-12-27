@@ -1336,21 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
-
-  Slice W6.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `struct_reads` (24 matches), `destructor_rules`, `pack_spreads`,
-    `consumes`, and `construction`.
-  - `pack_deaths` reads a place's own types (R3544), but `destructor_calls.rs`
-    exports each element to ask whether its drop runs code.
-  - `struct_reads` looks a struct up in `Declarations` at 5 places. It takes
-    `TypeDeclInfo`, as `destructor_rules` does.
-  - `consumes`' `ConsumeJudge` holds closures over a `Ty`. They take a handle.
-  - Done when no function of the five takes or returns a `Ty`, and
-    `destructor_calls.rs` exports no element.
-  - Depends on R3546 (W6.9).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3548 The rules that bind a call's operands take a `Ty`**
 
   Slice W6.11 of `docs/pliron-backend-pivot-plan.md`.
@@ -1454,11 +1439,11 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 
   Slice W6.16a of `docs/pliron-backend-pivot-plan.md`.
   - `FoldAdaptor::{ty, operand, constants}` (`fold.rs`) export a type for each
-    fold that asks, 60 times in 15 files.
+    fold that asks, 49 times in 13 files.
   - `fold::rules::Operand` holds a type handle instead, as an upstream fold
     reads its op's `getType()`.
-  - Sites: `pop/simd.rs` (10), `pop/scalar.rs` (7), `kgen/aggregate.rs` (6),
-    `spliced_lifecycles.rs` (6), and the other 11 files.
+  - Sites: `pop/simd.rs` (10), `pop/scalar.rs` (7), `kgen/aggregate.rs` (5),
+    and the other 10 files.
   - Done when `FoldAdaptor::ty` returns a type handle.
   - Depends on R3546 (W6.9), R3548 (W6.11).
   - Model: Opus, Not Planned.
@@ -1472,9 +1457,11 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     about a struct. They ask `TypeDeclInfo`.
   - `destructors/splice.rs` imports each part's type to build its place, since
     a `value_set::Part` holds a `Ty` (R3544).
-  - It exports through `TrivialTypes::export` and `FoldAdaptor::ty`, 25 times in
-    10 files: `constructor_calls.rs` (6), `destructor_calls.rs` (4),
-    `register_loans.rs` (3), and `destructors/stores.rs` (3) first.
+  - `destructor_rules::droppable_store` is already `move_lattice`'s
+    `field_needs_drop` over a type handle (R3547). `value_set` still asks the
+    copy over a `Ty`.
+  - It exports through `TrivialTypes::export` and `FoldAdaptor::ty`, 13 times in
+    6 files: `constructor_calls.rs` (3) and `register_loans.rs` (3) first.
   - Done when nothing under `transforms/check_lifetimes/` exports, and the
     cases of `tests/dialect_passes/check-lifetimes/` are unchanged.
   - Depends on R3547 (W6.10), R3548 (W6.11).
@@ -1487,13 +1474,12 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     `check_lifetimes/`, `symbol_uses.rs` (9 exports) and `witness_folds.rs`
     (5) first, and `attr_type_walker.rs` (15).
   - Most export through `TrivialTypes::export`: `lower_lit_types.rs` (9),
-    `spliced_lifecycles.rs` (7), `lower_arg_conventions.rs` (6), and
-    `inlining_utils.rs` (5) first. `inline_cost.rs` wraps it in an `export` of
+    `inlining_utils.rs` (5), and `mem_2_reg.rs` (4) first. `inline_cost.rs` wraps it in an `export` of
     its own.
   - Three sites export a constant and fold nothing (R3543): `symbol_uses.rs`,
     `inline_cost.rs`'s price of a body and its counted assertion, and the
     readers of `attr_type_walker.rs`'s `AttrPart::Constant`.
-  - 40 files export, so the plan sizes the work first.
+  - 32 files export, so the plan sizes the work first.
   - Done when nothing under `transforms/` calls `export_type`,
     `export_const`, `export_constant`, or `TrivialTypes::export`.
   - Depends on R3550 (W6.13), R3551 (W6.14), R3703 (W6.16a).

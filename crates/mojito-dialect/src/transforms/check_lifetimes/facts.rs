@@ -22,11 +22,11 @@ use pliron::value::Value;
 use mojito_checked::declarations::{Declarations, Signature};
 pub(super) use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_types::types::TyKind;
 
 use super::interior::InteriorFacts;
 use super::region_walk::{known_terminator, region_op};
 use super::register_ends::RegisterEnds;
+use crate::destructor_rules::droppable_store;
 use crate::export::{ordered_ops, slot_values};
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOperands, CallParamOp, RaiseEdgeInterface};
@@ -46,7 +46,7 @@ use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, PayloadProject, PlaceAttr, RefMakeOp, RefProjectOp, SlotsAttr,
     carried_place,
 };
-use crate::move_lattice::{Key, field_needs_drop};
+use crate::move_lattice::Key;
 use crate::place::OwnedStep;
 use crate::pop::array::ArrayCreateOp;
 use crate::rewriter::{named_values, operands, region_blocks};
@@ -890,11 +890,7 @@ impl<'a> Body<'a> {
                     if independent || whole {
                         facts.effect = Some(Effect::Def(root, path.clone()));
                     }
-                    if independent
-                        && refills
-                        && through(place).is_none()
-                        && self.droppable(place)?
-                    {
+                    if independent && refills && through(place).is_none() && self.droppable(place) {
                         facts.refill = Some(read(root, path.clone(), span.clone()));
                     }
                     if !whole {
@@ -990,12 +986,8 @@ impl<'a> Body<'a> {
     }
 
     /// Whether `place` holds a value whose destruction does work.
-    fn droppable(&self, place: &PlaceAttr) -> Result<bool> {
-        let OptionalType::Some(ty) = place.ty else {
-            return Ok(false);
-        };
-        let ty = self.reader.types.export(self.ctx, ty)?;
-        Ok(!matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(&ty))
+    fn droppable(&self, place: &PlaceAttr) -> bool {
+        matches!(place.ty, OptionalType::Some(ty) if droppable_store(self.ctx, ty))
     }
 }
 

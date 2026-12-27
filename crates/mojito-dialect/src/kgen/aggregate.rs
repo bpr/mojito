@@ -104,6 +104,14 @@ pub fn literal_struct(ctx: &Context, ty: TypeHandle) -> Option<LiteralStruct> {
         })
 }
 
+/// The values a literal struct of type `ty` holds: a `!kgen.struct`'s
+/// elements, or a reference to each referent of a reference pack
+/// (`mojito_types::types::literal_struct_elements`).
+pub fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    literal_elements(ctx, ty)
+        .or_else(|| dyn_cast::<RefPackType>(ctx, ty).map(|pack| pack.references(ctx)))
+}
+
 /// `kgen.struct.create`: a struct of its result type from one value per
 /// element, in order. It is `Pure`.
 #[pliron_op(
@@ -604,14 +612,6 @@ fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
     export_type(ctx, &ExportContext::default(), *element).is_ok_and(|element| {
         pack_spread(std::slice::from_ref(&element)).is_some() || list_spread(&element).is_some()
     })
-}
-
-/// The values a literal struct of type `ty` holds: a `!kgen.struct`'s
-/// elements, or a reference to each referent of a reference pack
-/// (`mojito_types::types::literal_struct_elements`).
-fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
-    literal_elements(ctx, ty)
-        .or_else(|| dyn_cast::<RefPackType>(ctx, ty).map(|pack| pack.references(ctx)))
 }
 
 /// Whether `ty` is upstream's `index`, or the `Int` struct.

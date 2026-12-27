@@ -238,8 +238,10 @@ pub fn call_witness(
     symbols: &KgenModule,
 ) -> Result<()> {
     let op = call.get_operation();
-    let (Some(gap), Some(signature)) = (call.gap(ctx), symbols.witness_signature(ctx, witness)?)
-    else {
+    let (Some(gap), Some(signature)) = (
+        call.gap(ctx),
+        symbols.witness_signature(ctx, &witness.trait_name, &witness.requirement)?,
+    ) else {
         return input_err_noloc!(
             "`{}` declares no `{}` for a call through it",
             witness.trait_name,

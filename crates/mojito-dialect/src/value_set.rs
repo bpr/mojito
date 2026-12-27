@@ -416,7 +416,8 @@ impl StoredParts {
         }
     }
 
-    /// A store of a value needing destruction ([`holds_droppable`]) into
+    /// A store of a value needing destruction
+    /// ([`droppable_store`](crate::destructor_rules::droppable_store)) into
     /// the owned part at `path` of `root`, whose type is `root_ty`; a root
     /// of no known type stays whole.
     pub fn stored(&mut self, root: VarId, root_ty: Option<&Ty>, path: Vec<OwnedStep>) {
@@ -637,12 +638,6 @@ impl Extend<u32> for DenseSet {
             self.insert(member);
         }
     }
-}
-
-/// Whether the value of a place typed `ty` needs destroying as a part of
-/// its root: no reference, and a type whose destruction does work.
-pub fn holds_droppable(ty: &Ty) -> bool {
-    !matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(ty)
 }
 
 /// Whether this body drops the value in variable `v`.

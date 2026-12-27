@@ -152,7 +152,7 @@ impl LifetimeCheck {
         let body = facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Check)?;
         let receiver = {
             let slots = facts::Slots::of(ctx, function)?;
-            destructors::stores::receiver(ctx, &facts::Body::new(ctx, &slots, &reader))?
+            destructors::stores::receiver(ctx, &facts::Body::new(ctx, &slots, &reader))
         };
         let moved = moves::check_lifetimes(ctx, &body, receiver);
         // A hole an exit finds may be one a later use names better.
@@ -285,7 +285,7 @@ impl LifetimeCheck {
                 facts::MoveFacts::of(ctx, function, signature, &reader, facts::Reading::Replay)?;
             let stores =
                 destructors::stores::plan(ctx, function, &body, values.as_ref(), &loans, &moves)?;
-            let receiver = destructors::stores::receiver(ctx, &body)?;
+            let receiver = destructors::stores::receiver(ctx, &body);
             let trap = |block| destructors::ends_in_never_call(ctx, &body, block);
             let exits = moves::reached(ctx, &moves, receiver, &trap).unwrap_or_default();
             (stores, exits, initializer)
@@ -468,7 +468,7 @@ impl LifetimeCheck {
         let loans = loans::LoanFacts::of(ctx, function, reader, callees)?;
         let facts = register_loans::DropFacts::of(ctx, function, &body, &ends, &values, &loans)?;
         let trap = |block| destructors::ends_in_never_call(ctx, &body, block);
-        let receiver = destructors::stores::receiver(ctx, &body)?;
+        let receiver = destructors::stores::receiver(ctx, &body);
         let exits = match moves::reached(ctx, moves, receiver, &trap) {
             Ok(exits) => exits,
             Err(error) => return Ok(Some(error)),

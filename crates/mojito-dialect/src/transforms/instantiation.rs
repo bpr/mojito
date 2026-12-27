@@ -172,7 +172,7 @@ fn bind(
         repick_pointer_conversion(ctx, conversion);
     }
     let mut next = registers;
-    if !construct_initializers(ctx, op, &params, types, &mut next)? {
+    if !construct_initializers(ctx, op, types, &mut next)? {
         return Ok(None);
     }
     fold_destroy_witnesses(ctx, op, &params, &mut next)?;

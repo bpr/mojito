@@ -27,11 +27,15 @@ use serde::ser;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
+use pliron::result;
+use pliron::r#type::TypeHandle;
+
 use crate::parameter_rules::{
     Removals, UnreadParameters, is_lifecycle_constructor_call, method_owner_params, method_struct,
     supplied_parameter_arguments,
 };
 use crate::struct_reads::{LayoutReads, StructReads};
+use crate::types::{ExportContext, export_ty_args, import_type};
 use crate::value::CallParamArg;
 
 /// One census of a function's compile-time parameters in progress.
@@ -54,13 +58,13 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     /// it has no candidate parameters ([the module docs](self)). A nested
     /// or lifted body a value names reads what `nested` answers it kept,
     /// and a member call what `callees` answers its member kept, as
-    /// `structs`, built with the same `callees`, answers a lifecycle
-    /// member's reads.
+    /// `structs`, built with the same `callees` and beside what exporting
+    /// its answers interns into, answers a lifecycle member's reads.
     pub fn new(
         name: &'d str,
         declaration: &'d FunctionDeclaration,
         declarations: &'d Declarations,
-        structs: &'d StructReads<'d, 'a>,
+        structs: (&'d StructReads<'d, 'a>, &'d ExportContext),
         nested: &'d Removals<'a>,
         callees: &'d Removals<'a>,
     ) -> Option<Self> {
@@ -140,11 +144,13 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
 
     /// Read what the lifecycle `member` running on a value of `ty` reads
     /// of its arguments ([`StructReads::member_reads`]).
-    pub fn member(&mut self, ty: &Ty, member: &'static str) {
+    ///
+    /// # Errors
+    ///
+    /// A read argument that does not export.
+    pub fn member(&mut self, ty: TypeHandle, member: &'static str) -> result::Result<()> {
         self.walker.layout = false;
-        if let Some(reads) = self.walker.member_reads(ty, member) {
-            self.walker.visit(&reads);
-        }
+        self.walker.member_reads(ty, member)
     }
 
     /// Read a call of the member `callee` on a value of type `receiver`,
@@ -169,13 +175,17 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     /// copy or move it lowers when it is a copy or move constructor the
     /// struct's member table records, with its own `parts`: whether it is
     /// one. `own_recorded` is as [`Self::member_call`]'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::member`].
     pub fn constructor_call<T: Serialize + ?Sized>(
         &mut self,
         callee: &str,
         constructed: Option<&Ty>,
         parts: &T,
         own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> bool {
+    ) -> result::Result<bool> {
         self.walker.layout = false;
         let declarations = self.declarations;
         self.walker
@@ -186,13 +196,17 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
     /// as the drop it lowers when it is the destructor the struct's member
     /// table records, with its own `parts`: whether it is one.
     /// `own_recorded` is as [`Self::member_call`]'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::member`].
     pub fn destructor_call<T: Serialize + ?Sized>(
         &mut self,
         callee: &str,
         dying: Option<&Ty>,
         parts: &T,
         own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> bool {
+    ) -> result::Result<bool> {
         self.walker.layout = false;
         let declarations = self.declarations;
         self.walker
@@ -201,10 +215,14 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
 
     /// Read the `__deinit__` of each of `structs`, those the values the body
     /// tears down reach ([`destroyed_by`](crate::lifecycle_rules::destroyed_by)).
-    pub fn destroyed(&mut self, structs: &[Ty]) {
-        for ty in structs {
-            self.member(ty, "__deinit__");
-        }
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::member`].
+    pub fn destroyed(&mut self, structs: &[TypeHandle]) -> result::Result<()> {
+        structs
+            .iter()
+            .try_for_each(|ty| self.member(*ty, "__deinit__"))
     }
 
     /// The parameters the census may answer unread.
@@ -260,7 +278,12 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
             .collect();
         unread.sort();
         let mut member_callees = walker.member_callees;
-        member_callees.extend(walker.structs.into_iter().flat_map(StructReads::consulted));
+        member_callees.extend(
+            walker
+                .structs
+                .iter()
+                .flat_map(|(structs, _)| structs.consulted()),
+        );
         UnreadParameters {
             params: unread,
             member_callees,
@@ -441,8 +464,9 @@ struct Walker<'o, 'a, 'n> {
     /// its fields were walked and, under `layout`, what its layout reads of
     /// its arguments.
     variants: Vec<Option<StructFrame>>,
-    /// The struct reads a `layout` walk consults.
-    structs: Option<&'n StructReads<'n, 'a>>,
+    /// The struct reads a `layout` walk consults, beside what exporting a
+    /// member's reads interns into.
+    structs: Option<(&'n StructReads<'n, 'a>, &'n ExportContext)>,
     /// Whether a struct type reads only the arguments its lowered layout
     /// reads, as upstream's walk over `LowerLIT`'s structural types does.
     layout: bool,
@@ -608,11 +632,22 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         self.layout = layout;
     }
 
-    /// [`StructReads::member_reads`] of `ty`, where the method's `Self`
+    /// Read [`StructReads::member_reads`] of `ty`, where the method's `Self`
     /// (its struct spelled with no arguments) runs the member over the
     /// struct at its own parameters.
-    fn member_reads(&self, ty: &Ty, member: &'static str) -> Option<Vec<TyArg>> {
-        self.structs.map(|structs| structs.member_reads(ty, member))
+    fn member_reads(&mut self, ty: TypeHandle, member: &'static str) -> result::Result<()> {
+        if let Some((structs, params)) = self.structs {
+            let reads = structs.member_reads(ty, member);
+            self.visit(&export_ty_args(structs.context(), params, &reads)?);
+        }
+        Ok(())
+    }
+
+    /// [`Self::member_reads`] of the type `ty` imports as.
+    fn member_reads_of(&mut self, ty: &Ty, member: &'static str) -> result::Result<()> {
+        self.structs.map_or(Ok(()), |(structs, _)| {
+            self.member_reads(import_type(structs.context(), ty)?, member)
+        })
     }
 
     /// Read a call of `callee` as the copy or move it lowers when it is the
@@ -628,9 +663,9 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         constructed: Option<&Ty>,
         parts: &T,
         own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> bool {
+    ) -> result::Result<bool> {
         if !is_lifecycle_constructor_call(declarations, callee, constructed) {
-            return false;
+            return Ok(false);
         }
         if !self.member_call(declarations, callee, constructed, parts, own_recorded) {
             let member = if mojito_symbol::symbol::lifecycle_constructor(callee)
@@ -640,12 +675,12 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
             } else {
                 "__copyinit__"
             };
-            if let Some(reads) = constructed.and_then(|ty| self.member_reads(ty, member)) {
-                self.visit(&reads);
+            if let Some(ty) = constructed {
+                self.member_reads_of(ty, member)?;
             }
             self.visit(parts);
         }
-        true
+        Ok(true)
     }
 
     /// Read a call of `callee` as the drop it lowers when it is the
@@ -661,19 +696,17 @@ impl<'o, 'a, 'n> Walker<'o, 'a, 'n> {
         dying: Option<&Ty>,
         parts: &T,
         own_recorded: impl FnOnce(&[&ParamDecl]) -> bool,
-    ) -> bool {
+    ) -> result::Result<bool> {
         let Some(dying) =
             dying.filter(|dying| declarations.struct_member(dying, "__deinit__") == Some(callee))
         else {
-            return false;
+            return Ok(false);
         };
         if !self.member_call(declarations, callee, Some(dying), parts, own_recorded) {
-            if let Some(reads) = self.member_reads(dying, "__deinit__") {
-                self.visit(&reads);
-            }
+            self.member_reads_of(dying, "__deinit__")?;
             self.visit(parts);
         }
-        true
+        Ok(true)
     }
 
     /// Read a call of the member `callee` on a value of type `receiver` as
@@ -1118,7 +1151,7 @@ impl ser::Serializer for &mut Walker<'_, '_, '_> {
             ArgumentReads::Layout(name) => self
                 .structs
                 .zip(length)
-                .map_or(LayoutReads::All, |(structs, length)| {
+                .map_or(LayoutReads::All, |((structs, _), length)| {
                     structs.argument_reads(&name, length)
                 }),
         });

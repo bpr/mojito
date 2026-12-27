@@ -1258,7 +1258,7 @@ package's checked syntax.
 | W6.8b | R3717 (landed 2026-12-26) | An inlined call's parameters are replaced by exporting each type. Landed as the trait `Replacement` over handles, `Instantiation` over a `ParameterEvaluator`, `kgen::declared_params::DeclaredParams`, which pairs a generator's parameters with an application's arguments, `StructDeclOp::associated_type`, and `StorageBinders::replacement`. Contrary to the entry: `SelectedShapes` has no handle form, since the evaluator folds a type's shape as it replaces one; and `bind_origin_params` is no later step, since an origin is bound with the other parameters at once, which changes what the splice of some calls prints. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function of `instantiation` takes a `Ty`; those of `callable_contract` are W6.11's. What was measured is below. | W6.8 |
 | W6.8c | R3718 (landed 2026-12-26) | A query in a parameter is answered over a `ParamExpr`. Landed as `kgen::parameter_evaluation_context`: the trait `ParameterEvaluationContext`, upstream's, which the `ParameterEvaluator` asks once a parameter's or a type's parts are replaced, with `KgenModule` as the symbol table's context, `CallEvaluation`, and `QueryEvaluationContext`. `ParameterEvaluator::evaluated_param` and `parameter_evaluator::folded` are the forms of `evaluate` and `fold`. `ClosedProjections` is the module's answer for a type. Both copies replace only the taken arm of a `cond`. Contrary to the entry: a chain of propositions needs no rule of its own, since Mojito builds `and` and `or` as a `cond`; and the check's `answer_queries` had to change to agree. | Each query agrees with the check's over the corpus. What was measured is below. | W6.8 |
 | W6.9 | R3546 (landed 2026-12-26) | The rules that classify a type take a `Ty`, so each pass exports to ask one. Landed over type handles: `type_facts` with `accessible_as` and `atomic_holds`, upstream's `LITUtils`; the new `kgen::utils` (`is_parametric`, `has_free_parameters`, `mentions`), its `KGENUtils`; and `lifecycle_rules`, `storage_parts`, `aggregate_parts`, and `effects::lane_type`. A struct is asked of `TypeDeclInfo` or `KgenModule`, and `lifecycle_rules::StructTable` lets the elaborator answer for the instances it declares. Beyond the entry: the splice, the rebinds, and the verifiers that ask these rules moved with them. | No function of the five takes or returns a `Ty`. What was measured is below. | W6.6, W6.7, W6.8a |
-| W6.10 | R3547 | The rules over a struct's fields and deaths take a `Ty`. | No function of the six takes or returns a `Ty`. | W6.9 |
+| W6.10 | R3547 (landed 2026-12-26) | The rules over a struct's fields and deaths take a `Ty`. Landed over type handles: `struct_reads`, `destructor_rules`, `pack_spreads`, `consumes`, and `construction`, with `TrivialTypes::struct_member`. Contrary to the entry: `struct_reads` takes the `KgenModule` a `TypeDeclInfo` holds, since it asks only for a declaration, and `destructor_rules` asked `Declarations` too. | No function of the five takes or returns a `Ty`, and `destructor_calls.rs` exports no element. What was measured is below. | W6.9 |
 | W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
 | W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
 | W6.13 | R3550 | The rules for the parameters a callee reads take a `Ty`. | No function of the two takes or returns a `Ty`. | W6.10, W6.12 |
@@ -1662,7 +1662,7 @@ package's checked syntax.
     callee's own `!kgen.generator`, by identity, where the old one read both
     declarations.
   - The elaborator still exports to answer: its instances are keyed by `Ty`
-    (R3559), and it copies by `Declarations`. `construction` still takes a `Ty`
+    (R3559), and it copies by `Declarations`. `construction` still took a `Ty`
     (R3547), and `rebind`'s translated type is the specializer's (R3558).
   - A part `sroa` splits an aggregate into now names the aggregate's own origin,
     as the address of the field already did: `Declarations` typed the `_data` of
@@ -1673,6 +1673,23 @@ package's checked syntax.
     back, all 483 are byte-identical.
   - Six fixtures take the same time in a release build, warm, within 2%:
     `hello_world` 258 ms, `writable_trait_library` 1.83 s.
+- What R3547 (W6.10) found, on 2026-12-26:
+  - A place's droppability was one question asked in three places, `stores.rs`,
+    `values.rs`, and `facts.rs`. All three now ask
+    `destructor_rules::droppable_store`.
+  - No instance's body reads a spread pack from a collector, so `pack_spreads`
+    no longer has that case. A created pack that is still a parameter is still
+    refused.
+  - An initializer's fold needs its call and its construction alone, so
+    `fold_site`, which exported every operand's type, is gone.
+  - The elaborator closes an initializer's type as a `Ty` and imports it to ask
+    `construction`, and its judge of a destroy exports to ask `Declarations`,
+    since its instances are keyed by `Ty` (R3559). `parameter_reads` exports what
+    `struct_reads` answers (R3550).
+  - The elaborated module (`mojito emit-dialect`), or the refusal, is
+    byte-identical for all 3,808 fixtures outside `parse_error`.
+  - Four fixtures take 1.01 of the time in a release build, warm:
+    `hello_world` 262 ms, `writable_trait_library` 1.87 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

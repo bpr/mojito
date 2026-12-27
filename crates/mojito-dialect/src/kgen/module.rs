@@ -40,7 +40,6 @@ use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
 use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
 use crate::transforms::lower_lit_types::module_functions;
 use crate::types::ExportContext;
-use crate::value::GetWitness;
 
 pliron::dict_key!(
     /// The key of a module's [`LinkDependenciesAttr`]. Upstream hangs it on
@@ -439,9 +438,9 @@ impl KgenModule {
         }
     }
 
-    /// The signature of the requirement `witness` names, as upstream's
-    /// `#kgen.get_witness` names an entry of its trait's table; `None` when
-    /// the trait declares no such requirement.
+    /// The signature of `requirement`, as upstream's `#kgen.get_witness`
+    /// names an entry of the table of `trait_name`; `None` when the trait
+    /// declares no such requirement.
     ///
     /// # Errors
     ///
@@ -450,13 +449,10 @@ impl KgenModule {
     pub fn witness_signature(
         &self,
         ctx: &Context,
-        witness: &GetWitness,
+        trait_name: &str,
+        requirement: &str,
     ) -> Result<Option<TypeHandle>> {
-        self.bound_requirement(
-            ctx,
-            std::slice::from_ref(&witness.trait_name),
-            &witness.requirement,
-        )
+        self.bound_requirement(ctx, &[trait_name.to_string()], requirement)
     }
 
     /// The signature of the requirement a method or subscript call of the

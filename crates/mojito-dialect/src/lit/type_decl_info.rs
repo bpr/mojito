@@ -7,7 +7,7 @@
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the emitter, the
 //! elaborator, and the backends ask over a `Ty`, and a change to one goes in
-//! both. R3547 to R3554 move what still asks those.
+//! both. R3548 to R3554 move what still asks those.
 
 use std::cell::RefCell;
 
@@ -640,7 +640,7 @@ fn is_value_generator(ctx: &Context, ty: TypeHandle) -> bool {
 
 /// Whether `ty` is a generic function's type, of which no runtime value is: one
 /// that declares more than origins.
-fn is_parametric_function(ctx: &Context, ty: TypeHandle) -> bool {
+pub fn is_parametric_function(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<GeneratorType>(ctx, ty).is_some_and(|generator| {
         isa::<FuncType>(ctx, generator.body)
             && !generator

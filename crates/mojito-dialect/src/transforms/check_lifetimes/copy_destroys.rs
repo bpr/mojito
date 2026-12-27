@@ -36,13 +36,11 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
-use mojito_types::types::Ty;
 
 use super::destructors::stores::slot_type;
 use super::facts::{Body, VarId, place_step, through};
@@ -53,8 +51,10 @@ use crate::destructor_rules::{copy_elidable, is_call_result_slot, is_copy_initia
 use crate::export::ordered_ops;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
+use crate::kgen::param::order::same_type;
 use crate::kgen::pog::OptionalNumber;
 use crate::lit::ops::TryOp;
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use crate::location::set_result_origin;
 use crate::mojito::OptionalName;
@@ -88,7 +88,7 @@ pub(super) fn plan(
     loans: &LoanFacts,
 ) -> Result<CopyDestroys> {
     let slots = body.slots;
-    let declarations = body.reader.types.declarations();
+    let types = body.reader.types.type_decl_info();
     let mut mentions: HashMap<VarId, usize> = HashMap::new();
     let mut forwarded = HashSet::new();
     for op in ordered_ops(ctx, function) {
@@ -111,22 +111,25 @@ pub(super) fn plan(
         .into_iter()
         .map(|value| value.map_or_else(|| body.shape(), Ok))
         .collect::<Result<_>>()?;
-    let mut slot_tys = Vec::with_capacity(values.len());
-    for slot in 0..values.len() {
-        slot_tys.push(slot_type(ctx, body, slot as VarId)?);
-    }
+    let slot_tys: Vec<Option<TypeHandle>> = (0..values.len())
+        .map(|slot| slot_type(ctx, body, slot as VarId))
+        .collect();
+    let elidable = slot_tys
+        .iter()
+        .map(|ty| ty.map_or(Ok(true), |ty| copy_elidable(ctx, ty, types)))
+        .collect::<Result<_>>()?;
     let reading = Reading {
         ctx,
         body,
         loans,
-        declarations,
+        types,
     };
     let mut units = reading.block(slots.entry)?;
     let elision = Elision {
         ctx,
         names: &slots.names,
-        declarations,
         slot_tys,
+        elidable,
         mentions,
         forwarded,
     };
@@ -296,7 +299,7 @@ enum Form {
     ReadRef {
         dest: Value,
         reference: Value,
-        ty: Option<Ty>,
+        ty: TypeHandle,
     },
     DefVar {
         slot: VarId,
@@ -363,7 +366,7 @@ struct Reading<'a> {
     ctx: &'a Context,
     body: &'a Body<'a>,
     loans: &'a LoanFacts,
-    declarations: &'a Declarations,
+    types: &'a TypeDeclInfo,
 }
 
 impl Reading<'_> {
@@ -470,7 +473,7 @@ impl Reading<'_> {
                 ([], false) => Form::ReadRef {
                     dest: result(),
                     reference: operand(),
-                    ty: Some(self.value_ty(result())?),
+                    ty: result().get_type(ctx),
                 },
                 _ => Form::Other,
             });
@@ -512,11 +515,10 @@ impl Reading<'_> {
 
     /// The copy construction `dest` of `operand`.
     fn construction(&self, dest: Value, operand: Value) -> Result<Form> {
-        let ty = self.value_ty(dest)?;
         Ok(Form::Construction {
             dest,
             operand,
-            elidable: copy_elidable(Some(&ty), self.declarations),
+            elidable: copy_elidable(self.ctx, dest.get_type(self.ctx), self.types)?,
         })
     }
 
@@ -568,14 +570,6 @@ impl Reading<'_> {
         }
         Ok((consumed, retained))
     }
-
-    /// The [`Ty`] of `value`.
-    fn value_ty(&self, value: Value) -> Result<Ty> {
-        self.body
-            .reader
-            .types
-            .export(self.ctx, value.get_type(self.ctx))
-    }
 }
 
 /// What the rewrite reads of the whole body, read before any edit.
@@ -583,9 +577,10 @@ struct Elision<'a> {
     ctx: &'a Context,
     /// Each slot's name.
     names: &'a [String],
-    declarations: &'a Declarations,
     /// Each slot's type.
-    slot_tys: Vec<Option<Ty>>,
+    slot_tys: Vec<Option<TypeHandle>>,
+    /// Whether a copy of each slot may become its move ([`copy_elidable`]).
+    elidable: Vec<bool>,
     /// Mentions of each slot outside its whole deaths.
     mentions: HashMap<VarId, usize>,
     /// The values an op hands its callee by storage
@@ -601,11 +596,11 @@ impl Elision<'_> {
 
     /// Whether a copy of the slot `slot` may become its move.
     fn slot_elidable(&self, slot: VarId) -> bool {
-        copy_elidable(self.slot_ty(slot), self.declarations)
+        self.elidable.get(slot as usize).is_none_or(|holds| *holds)
     }
 
-    fn slot_ty(&self, slot: VarId) -> Option<&Ty> {
-        self.slot_tys.get(slot as usize).and_then(Option::as_ref)
+    fn slot_ty(&self, slot: VarId) -> Option<TypeHandle> {
+        self.slot_tys.get(slot as usize).copied().flatten()
     }
 
     /// Whether the slot `slot` is a call-result slot.
@@ -757,8 +752,10 @@ impl Rewrite<'_> {
         if dest != operand
             || *reference != handle
             || self.elision.uses(handle) != 1
-            || self.elision.slot_ty(root).is_none()
-            || self.elision.slot_ty(root) != ty.as_ref()
+            || self
+                .elision
+                .slot_ty(root)
+                .is_none_or(|held| !same_type(self.elision.ctx, held, *ty))
         {
             return false;
         }

@@ -25,6 +25,8 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
+use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
+use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
 use mojito_dialect::pliron::r#type::TypeHandle;
@@ -457,16 +459,35 @@ impl<'a> Specializer<'a> {
     }
 
     /// What a destroy of an `element` naming `destructor`, or none, lowers
-    /// to in an instance, by the judge of an instance's consuming loads
-    /// ([`mojito_dialect::consumes::destroy_lowering`]).
+    /// to in an instance ([`mojito_dialect::consumes::destroy_lowering`]),
+    /// every destructor one names available in the instance.
+    ///
+    /// # Errors
+    ///
+    /// An element that does not export.
     pub(in crate::native) fn destroy_lowering(
         &self,
-        element: &Ty,
+        (ctx, params): HeldTypes<'_>,
+        element: TypeHandle,
         destructor: Option<&str>,
-    ) -> mojito_dialect::consumes::DestroyLowering {
-        self.with_instance_consume_judge(|judge| {
-            mojito_dialect::consumes::destroy_lowering(judge, element, destructor)
-        })
+    ) -> mojito_dialect::pliron::result::Result<DestroyLowering> {
+        let judge = ConsumeJudge {
+            register_passable: &|ty| {
+                Ok(self
+                    .source
+                    .register_passable(&export_type(ctx, params, ty)?))
+            },
+            // A struct element names its `__deinit__` by now when it has
+            // one.
+            runs_no_code: &|ty| {
+                Ok(declared_struct(ctx, ty).is_some()
+                    || self
+                        .source
+                        .drop_runs_no_code(&export_type(ctx, params, ty)?))
+            },
+            instance: true,
+        };
+        destroy_lowering(&judge, element, destructor)
     }
 
     /// Whether a register of `ty` owns a value whose death a drop ends
@@ -1031,29 +1052,38 @@ impl<'a> Specializer<'a> {
 
     /// What the call of the initializer `witness` in `template`'s instance,
     /// passing `operands` operands, constructs once `bindings` close its
-    /// type ([`mojito_dialect::construction::initializer_construction`]): a
-    /// scalar's zero, a call of the member its conformance records, or a
-    /// value copy. `None` inside while the call stays open.
+    /// type ([`mojito_dialect::construction::initializer_construction`]), by
+    /// the structs `symbols` name: a scalar's zero, a call of the member its
+    /// conformance records, or a value copy. `None` inside while the call
+    /// stays open.
     ///
     /// # Errors
     ///
-    /// A closed type that cannot be default-constructed.
+    /// A closed type that cannot be default-constructed, or that does not
+    /// import.
     pub(in crate::native) fn initializer_construction(
         &mut self,
         template: &str,
+        (ctx, symbols): (&Context, &KgenModule),
         (witness, operands): (&GetWitness, usize),
         bindings: &Bindings,
-    ) -> Result<Closed<Option<InitializerConstruction<'a>>>, MonoError> {
+    ) -> Result<Closed<Option<InitializerConstruction>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
-        self.substituting(template, &bindings, |this| {
+        self.substituting(template, &bindings, |_| {
             let Ok(ty) = substitute_ty(&witness.ty, &bindings) else {
                 return Ok(None);
             };
+            let ty = import_type(ctx, &ty).map_err(|error| MonoError {
+                kind: MonoErrorKind::Unsupported,
+                function: None,
+                construct: format!("constructing `{ty}`: {}", error.disp(ctx)),
+            })?;
             Ok(initializer_construction(
-                &ty,
+                ctx,
+                ty,
                 &witness.requirement,
                 operands,
-                this.source,
+                symbols,
             )?)
         })
     }

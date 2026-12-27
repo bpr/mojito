@@ -121,13 +121,10 @@ impl ProgramGraph {
         }
         let mut edges = Vec::with_capacity(functions.len());
         for (name, function) in &functions {
-            let callees = followed_callees(
-                ctx,
-                params,
-                (name, *function),
-                (types.module(), types.declarations()),
-                |callee| Ok(rows.get(callee).is_some_and(|row| followed.contains(row))),
-            )?;
+            let callees =
+                followed_callees(ctx, params, (name, *function), types.module(), |callee| {
+                    Ok(rows.get(callee).is_some_and(|row| followed.contains(row)))
+                })?;
             edges.push(callees.iter().map(|callee| rows[callee]).collect());
         }
         let walk = bottom_up(&edges, &followed);

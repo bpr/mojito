@@ -36,7 +36,7 @@ impl Instantiation<'_, '_, '_, '_> {
         let constants = |_: &Context, _: Value| None;
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
         let mut rewriter = PatternRewriter::numbered_from(adaptor, self.next_register);
-        match expand_pack_spreads(self.ctx, &mut rewriter, instance, self.params) {
+        match expand_pack_spreads(self.ctx, &mut rewriter, instance) {
             Ok(expanded) => {
                 self.next_register = rewriter.next_register();
                 expanded

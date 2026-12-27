@@ -10,19 +10,24 @@
 //! ([`destroy_witness`]). `lower-lit`, `inline-parametric`, and the elaborator
 //! lower by these rules.
 
-use mojito_checked::declaration::TraitDeclaration;
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
+use pliron::context::Context;
+use pliron::input_err_noloc;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 
-use crate::value::GetWitness;
+use mojito_checked::declaration::TraitDeclaration;
+
+use crate::kgen::call::GetWitnessAttr;
+use crate::kgen::module::KgenModule;
+use crate::lit::types::{OriginMutSlot, RefType};
+use crate::pop::memory::address_space;
 
 /// What a destroy's element and destructor are judged by.
 pub struct ConsumeJudge<'p> {
     /// Whether a value of the type is passed in registers.
-    pub register_passable: &'p dyn Fn(&Ty) -> bool,
+    pub register_passable: &'p dyn Fn(TypeHandle) -> Result<bool>,
     /// Whether destroying a value of the type runs no code.
-    pub runs_no_code: &'p dyn Fn(&Ty) -> bool,
+    pub runs_no_code: &'p dyn Fn(TypeHandle) -> Result<bool>,
     /// Whether the body is an instance, whose destroy naming no destructor
     /// destroys a concrete element by its type rather than waiting to be
     /// named.
@@ -55,52 +60,64 @@ pub enum DestroyLowering {
 
 /// What a destroy of `element` naming `destructor`, or none, lowers to
 /// under `judge`.
+///
+/// # Errors
+///
+/// As `judge`'s answers.
 pub fn destroy_lowering(
     judge: &ConsumeJudge<'_>,
-    element: &Ty,
+    element: TypeHandle,
     destructor: Option<&str>,
-) -> DestroyLowering {
-    let register_passable = (judge.register_passable)(element);
-    match destructor {
+) -> Result<DestroyLowering> {
+    let register_passable = (judge.register_passable)(element)?;
+    Ok(match destructor {
         Some(_) if register_passable => DestroyLowering::CallReading,
         Some(_) => DestroyLowering::CallThroughReference,
-        None if (judge.runs_no_code)(element) => DestroyLowering::Nothing,
+        None if (judge.runs_no_code)(element)? => DestroyLowering::Nothing,
         None if judge.instance && register_passable => DestroyLowering::ReadAndDrop,
         None if judge.instance => DestroyLowering::Stays,
         None => DestroyLowering::WitnessCall,
-    }
+    })
 }
 
 /// `Deinitable.__deinit__`'s witness at `element`, the one a destroy
-/// calls.
-pub fn destroy_witness(element: Ty) -> GetWitness {
-    GetWitness {
-        ty: element,
-        trait_name: DEINITABLE.to_string(),
-        requirement: SymbolRef::new(TraitDeclaration::deinitializer().dispatch.as_str()),
-    }
+/// calls, whose signature the trait `module` names declares.
+///
+/// # Errors
+///
+/// As [`KgenModule::witness_signature`], or a `Deinitable` declaring no such
+/// requirement.
+pub fn destroy_witness(
+    ctx: &Context,
+    module: &KgenModule,
+    element: TypeHandle,
+) -> Result<GetWitnessAttr> {
+    let requirement = &TraitDeclaration::deinitializer().dispatch;
+    let Some(signature) = module.witness_signature(ctx, DEINITABLE, requirement)? else {
+        return input_err_noloc!(
+            "a destroy calls `{requirement}` through `{DEINITABLE}`, which declares no such \
+             requirement"
+        );
+    };
+    Ok(GetWitnessAttr {
+        type_value: element,
+        trait_symbol: DEINITABLE.to_string(),
+        witness_name: requirement.clone(),
+        signature,
+    })
 }
 
 /// The untracked mutable `!lit.ref` to the `element` an address of type
 /// `pointer` addresses, which a consuming load reads through; `None`
 /// when `pointer` is no address.
-pub fn untracked_reference_ty(pointer: &Ty, element: &Ty) -> Option<Ty> {
-    let (_, address_space) = pointer.kind().address_parts()?;
-    Some(
-        TyKind::Ref(RefTy {
-            referent: element.clone(),
-            origin: Origin::Untracked { mutable: true },
-            mutability: Mutability::Mutable,
-            address_space,
-        })
-        .into(),
-    )
-}
-
-/// Whether `witness` names `Deinitable.__deinit__`, the destroy destructor
-/// insertion writes.
-pub fn is_destroy_witness(witness: &GetWitness) -> bool {
-    is_destroy_requirement(witness.requirement.as_str())
+pub fn untracked_reference_ty(
+    ctx: &Context,
+    pointer: TypeHandle,
+    element: TypeHandle,
+) -> Option<TypeHandle> {
+    let space = address_space(ctx, pointer)?;
+    let mutable = OriginMutSlot::Known(true);
+    Some(RefType::untracked_in(ctx, element, mutable, space))
 }
 
 /// Whether a witness's `requirement` is `Deinitable.__deinit__`'s, the one a

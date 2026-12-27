@@ -1275,7 +1275,25 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         by_parts: &mut Vec<(CallParamOp, Ty)>,
     ) {
         let ty = &ty;
-        let lowering = self.specializer.destroy_lowering(ty, destructor.as_deref());
+        let Some(element) = call.callee(self.ctx).map(|witness| witness.type_value) else {
+            self.refuse(
+                Construct::NotAGeneratorOp,
+                "a destroy witness call without its witness".to_string(),
+            );
+            return;
+        };
+        let held = (&*self.ctx, self.params);
+        let lowering = self
+            .specializer
+            .destroy_lowering(held, element, destructor.as_deref());
+        let lowering = match lowering {
+            Ok(lowering) => lowering,
+            Err(error) => {
+                let detail = error.disp(self.ctx).to_string();
+                self.refuse(Construct::NotAGeneratorOp, detail);
+                return;
+            }
+        };
         let destroy = match (lowering, &destructor) {
             (
                 DestroyLowering::CallReading | DestroyLowering::CallThroughReference,

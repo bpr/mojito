@@ -60,7 +60,9 @@ unused parameters, over declarations, types, and constants alone
 `symbol_table`, `call_order`), sit in `mojito-dialect` beside the ops, as
 upstream's sit in its dialect libraries (`LITUtils`, `KGENUtils`, the ops'
 folders). The rules that classify a type (`type_facts`, `lifecycle_rules`,
-`storage_parts`, `aggregate_parts`, `kgen::utils`) are asked of a Pliron type
+`storage_parts`, `aggregate_parts`, `kgen::utils`) and those over a struct's
+fields and deaths (`struct_reads`, `destructor_rules`, `pack_spreads`,
+`consumes`, `construction`) are asked of a Pliron type
 handle, and of a struct through `TypeDeclInfo` or the module's `KgenModule`. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call

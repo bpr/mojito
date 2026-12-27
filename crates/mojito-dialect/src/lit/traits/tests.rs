@@ -4,15 +4,11 @@
 
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::Ty;
-
 use super::*;
 use crate::kgen::call::tests::first;
 use crate::kgen::module::KgenModule;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::value::GetWitness;
 
 /// Each declaration crosses back into the op it was read from: a parent,
 /// overloads sharing a name, a default value, an optional parameter whose
@@ -75,12 +71,9 @@ fn a_witness_finds_its_requirement_through_the_parents() {
 
     let symbols = KgenModule::of(&ctx, module).unwrap();
     let signature = |trait_name: &str, requirement: &str| {
-        let witness = GetWitness {
-            ty: Ty::bool(),
-            trait_name: trait_name.to_string(),
-            requirement: SymbolRef::new(requirement),
-        };
-        symbols.witness_signature(&ctx, &witness).unwrap()
+        symbols
+            .witness_signature(&ctx, trait_name, requirement)
+            .unwrap()
     };
     for trait_name in ["T", "V"] {
         assert_eq!(

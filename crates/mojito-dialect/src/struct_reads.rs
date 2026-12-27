@@ -19,14 +19,30 @@
 //! parametric alignment or register-passability today; one that did would
 //! read what it names as well.
 
-use mojito_ast::lang_items::LangItem;
-use mojito_checked::declarations::{Declarations, has_no_destructor};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, names_binder};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::utils::table::{HMap, HSet};
+
+use mojito_ast::lang_items::LangItem;
+use mojito_types::param_expr::ParamId;
+
+use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use crate::kgen::module::KgenModule;
+use crate::kgen::param::PayloadBinder;
+use crate::kgen::param::domain::declared_struct;
+use crate::kgen::parameter_evaluator::parameter_references;
+use crate::kgen::types::{GeneratorType, NeverType, ParamType, ParamTypeBody, PointerType};
+use crate::kgen::utils::{elements, positional_elements};
+use crate::lit::structs::StructDeclOp;
+use crate::lit::type_decl_info::has_no_destructor;
+use crate::lit::types::RefType;
+use crate::mojito::{ComptimeListType, VariadicPackType};
 use crate::parameter_rules::Removals;
+use crate::pop::memory::holds_reference;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The parameters of a struct, by position, that a question about it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,36 +81,47 @@ pub fn table_member(method: &str) -> Option<&'static str> {
 /// The layout reads ([`StructReads::layout`]) and the member reads of one
 /// walk's struct types, each struct answered once.
 pub struct StructReads<'d, 'a> {
-    declarations: &'d Declarations,
+    ctx: &'d Context,
+    module: &'d KgenModule,
     removals: Option<&'d Removals<'a>>,
     layouts: RefCell<HashMap<String, LayoutReads>>,
     members: RefCell<HashMap<(String, &'static str), MemberNeeds>>,
-    symbols: RefCell<HashMap<(Ty, &'static str), BTreeSet<String>>>,
+    symbols: RefCell<HMap<(TypeHandle, &'static str), BTreeSet<String>>>,
     consulted: RefCell<BTreeSet<String>>,
 }
 
 impl<'d, 'a> StructReads<'d, 'a> {
-    /// The reads of `declarations`' structs, a declared lifecycle member
-    /// reading every argument of its struct.
-    pub fn new(declarations: &'d Declarations) -> Self {
+    /// The reads of the structs `module`'s symbols name, a declared
+    /// lifecycle member reading every argument of its struct.
+    pub fn new(ctx: &'d Context, module: &'d KgenModule) -> Self {
         Self {
-            declarations,
+            ctx,
+            module,
             removals: None,
             layouts: RefCell::new(HashMap::new()),
             members: RefCell::new(HashMap::new()),
-            symbols: RefCell::new(HashMap::new()),
+            symbols: RefCell::default(),
             consulted: RefCell::new(BTreeSet::new()),
         }
     }
 
-    /// The reads of `declarations`' structs, a declared lifecycle member
-    /// whose removals `removals` answers reading only the arguments at the
-    /// struct parameters it kept.
-    pub fn with_members(declarations: &'d Declarations, removals: &'d Removals<'a>) -> Self {
+    /// The reads of the structs `module`'s symbols name, a declared
+    /// lifecycle member whose removals `removals` answers reading only the
+    /// arguments at the struct parameters it kept.
+    pub fn with_members(
+        ctx: &'d Context,
+        module: &'d KgenModule,
+        removals: &'d Removals<'a>,
+    ) -> Self {
         Self {
             removals: Some(removals),
-            ..Self::new(declarations)
+            ..Self::new(ctx, module)
         }
+    }
+
+    /// The context the types asked of are in.
+    pub const fn context(&self) -> &'d Context {
+        self.ctx
     }
 
     /// The declared lifecycle members whose removals a member read relied
@@ -111,8 +138,8 @@ impl<'d, 'a> StructReads<'d, 'a> {
     /// Each answer is kept, and one walk expands each type it reaches
     /// once, so a nested instance (`List[List[…]]`), which names its
     /// element in its fields and its arguments both, costs its depth.
-    pub fn member_symbols(&self, ty: &Ty, member: &'static str) -> BTreeSet<String> {
-        let key = (ty.clone(), member);
+    pub fn member_symbols(&self, ty: TypeHandle, member: &'static str) -> BTreeSet<String> {
+        let key = (ty, member);
         if let Some(symbols) = self.symbols.borrow().get(&key) {
             return symbols.clone();
         }
@@ -134,35 +161,46 @@ impl<'d, 'a> StructReads<'d, 'a> {
     }
 
     /// [`Self::layout`] of `name` by position among the `count` arguments
-    /// an instance spells. The layout counts the struct's argument binders
-    /// ([`ParamDecl::argument_binders`]); an instance may also spell each
-    /// origin and each origin's `mut=` binder ([`ParamDecl::aligned_pairs`]),
-    /// which no layout reads, as `LowerLIT` erases origins. A count that
-    /// more than one spelling has, and they disagree, reads every argument.
+    /// an instance spells.
+    ///
+    /// The layout counts the struct's type and value parameters
+    /// ([`DeclaredParam::is_argument`]). An instance may also spell each
+    /// origin and each origin's `mut=` parameter
+    /// ([`DeclaredParams::aligned`]), which no layout reads, as `LowerLIT`
+    /// erases origins. A count that more than one spelling has, and they
+    /// disagree, reads every argument.
     pub fn argument_reads(&self, name: &str, count: usize) -> LayoutReads {
         let reads = self.layout(name);
-        let (LayoutReads::Positions(_), Some(structure)) =
-            (&reads, self.declarations.structure(name))
+        let (LayoutReads::Positions(_), Some((_, generator))) = (&reads, self.structure(name))
         else {
             return reads;
         };
-        let decls = &structure.param_decls;
-        if ParamDecl::argument_binders(decls).count() == count {
+        let declared = DeclaredParams::new(self.ctx, &generator);
+        if declared.arguments_params().count() == count {
             return reads;
         }
-        let spellings: [&dyn Fn(&ParamDecl) -> bool; 3] =
-            [&|_| true, &|decl| !decl.is_origin(), &|decl| {
-                !decl.is_origin_mutability_binder(decls)
-            }];
+        let mut position = 0..;
+        let read: Vec<(&DeclaredParam<'_>, bool)> = declared
+            .params()
+            .iter()
+            .map(|param| {
+                let read = param.is_argument()
+                    && position
+                        .next()
+                        .is_some_and(|position| reads.reads(position));
+                (param, read)
+            })
+            .collect();
+        let spellings: [fn(&DeclaredParam<'_>) -> bool; 3] = [
+            |_| true,
+            |param| !param.is_origin(),
+            |param| !param.is_mutability,
+        ];
         let mut candidates = spellings.iter().filter_map(|spelled| {
-            let positions: Vec<_> = decls
+            let positions: Vec<bool> = read
                 .iter()
-                .enumerate()
-                .filter(|(_, decl)| spelled(decl))
-                .map(|(index, _)| {
-                    ParamDecl::argument_position(decls, index)
-                        .is_some_and(|position| reads.reads(position))
-                })
+                .filter(|(param, _)| spelled(param))
+                .map(|(_, read)| *read)
                 .collect();
             (positions.len() == count).then(|| {
                 positions
@@ -184,11 +222,18 @@ impl<'d, 'a> StructReads<'d, 'a> {
     /// values it runs the member on, and anything this cannot see into.
     /// Empty when the member runs no code that reads a parameter, as for a
     /// struct with no declared member over fields with none.
-    pub fn member_reads(&self, ty: &Ty, member: &'static str) -> Vec<TyArg> {
+    pub fn member_reads(&self, ty: TypeHandle, member: &'static str) -> Vec<PayloadTyArg> {
         self.member_parts(ty, member, &mut Vec::new())
             .into_iter()
             .map(|(part, _)| part)
             .collect()
+    }
+
+    /// The declaration of the struct `name`, beside the parameters it
+    /// declares.
+    fn structure(&self, name: &str) -> Option<(StructDeclOp, GeneratorType)> {
+        let declaration = self.module.lookup_struct(name)?;
+        Some((declaration, declaration.generator(self.ctx)?))
     }
 
     fn layout_in(&self, name: &str, visiting: &mut Vec<String>) -> LayoutReads {
@@ -203,31 +248,29 @@ impl<'d, 'a> StructReads<'d, 'a> {
             LangItem::FloatLiteral.linked(),
         ]
         .contains(&name);
-        let Some(structure) = self
-            .declarations
-            .structure(name)
-            .filter(|_| !reads_every_argument)
+        let Some((structure, generator)) = self.structure(name).filter(|_| !reads_every_argument)
         else {
             return LayoutReads::All;
         };
-        if structure.param_decls.iter().any(is_variadic) || visiting.iter().any(|seen| seen == name)
-        {
+        let declared = DeclaredParams::new(self.ctx, &generator);
+        if holds_pack(&declared) || visiting.iter().any(|seen| seen == name) {
             return LayoutReads::All;
         }
         visiting.push(name.to_string());
         // A pointer field's pointee lowers to `none`.
-        let parts: Vec<TyArg> = structure
-            .fields
-            .iter()
-            .filter(|(_, field)| !field.is_pointer())
+        let parts: Vec<NamedParams> = structure
+            .fields(self.ctx)
+            .into_iter()
+            .filter(|(_, field)| !holds_reference(self.ctx, *field))
             .flat_map(|(_, field)| self.layout_parts(field, visiting))
+            .map(|part| NamedParams::of(self.ctx, &part))
             .collect();
         visiting.pop();
         let reads = LayoutReads::Positions(
-            structure
-                .argument_binders()
+            declared
+                .arguments_params()
                 .enumerate()
-                .filter(|(_, decl)| parts.iter().any(|part| names(part, decl)))
+                .filter(|(_, param)| parts.iter().any(|part| part.names(param)))
                 .map(|(position, _)| position)
                 .collect(),
         );
@@ -237,44 +280,41 @@ impl<'d, 'a> StructReads<'d, 'a> {
         reads
     }
 
-    /// The arguments an instance of the struct `name` gives its argument
-    /// binders, whose positions the reads count.
-    fn view_arguments<'t>(
-        &self,
-        name: &str,
-        arguments: &'t [TyArg],
-    ) -> std::borrow::Cow<'t, [TyArg]> {
-        self.declarations
-            .structure(name)
-            .map_or(std::borrow::Cow::Borrowed(arguments), |structure| {
-                structure.view_arguments(arguments)
-            })
+    /// The arguments an application of the struct `name` gives its type and
+    /// value parameters, whose positions the reads count.
+    fn view_arguments(&self, name: &str, arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
+        self.structure(name).map_or_else(
+            || arguments.to_vec(),
+            |(_, generator)| DeclaredParams::new(self.ctx, &generator).view(arguments),
+        )
     }
 
     /// The parts of the field type `ty` its layout reads in full.
-    fn layout_parts(&self, ty: &Ty, visiting: &mut Vec<String>) -> Vec<TyArg> {
-        match ty.kind() {
-            struct_ty
-                if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
-                    && !arguments.is_empty() =>
-            {
-                let reads = self.layout_in(name, visiting);
-                self.view_arguments(name, arguments)
-                    .iter()
-                    .enumerate()
-                    .filter(|(position, _)| reads.reads(*position))
-                    .flat_map(|(_, argument)| match argument {
-                        TyArg::Ty(ty) => self.layout_parts(ty, visiting),
-                        other => vec![other.clone()],
-                    })
-                    .collect()
-            }
-            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => items
-                .iter()
-                .flat_map(|item| self.layout_parts(item, visiting))
-                .collect(),
-            _ => vec![TyArg::Ty(ty.clone())],
+    fn layout_parts(&self, ty: TypeHandle, visiting: &mut Vec<String>) -> Vec<PayloadTyArg> {
+        if let Some(applied) =
+            declared_struct(self.ctx, ty).filter(|applied| !applied.args.is_empty())
+        {
+            let reads = self.layout_in(&applied.symbol, visiting);
+            return self
+                .view_arguments(&applied.symbol, &applied.args)
+                .into_iter()
+                .enumerate()
+                .filter(|(position, _)| reads.reads(*position))
+                .flat_map(|(_, argument)| match argument {
+                    PayloadTyArg::Ty(ty) => self.layout_parts(ty, visiting),
+                    other => vec![other],
+                })
+                .collect();
         }
+        positional_elements(self.ctx, ty).map_or_else(
+            || vec![PayloadTyArg::Ty(ty)],
+            |items| {
+                items
+                    .into_iter()
+                    .flat_map(|item| self.layout_parts(item, visiting))
+                    .collect()
+            },
+        )
     }
 
     /// Add to `symbols` the members [`Self::member_symbols`] finds below
@@ -286,55 +326,45 @@ impl<'d, 'a> StructReads<'d, 'a> {
     /// member.
     fn member_symbols_in(
         &self,
-        ty: &Ty,
+        ty: TypeHandle,
         member: &'static str,
         walk: &mut SymbolWalk,
         symbols: &mut BTreeSet<String>,
     ) -> bool {
-        if walk.expanded.contains(ty) {
+        if walk.expanded.contains(&ty) {
             return true;
         }
-        let complete = match ty.kind() {
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-                let Some(structure) = self.declarations.structure(name) else {
-                    return true;
-                };
-                if let Some(symbol) = structure.member(member) {
-                    symbols.insert(symbol.to_string());
-                    return true;
-                }
-                if walk.visiting.iter().any(|seen| seen == name) {
-                    return false;
-                }
-                walk.visiting.push(name.to_string());
-                let fields = structure.fields.iter().fold(true, |complete, (_, field)| {
-                    self.member_symbols_in(field, member, walk, symbols) & complete
-                });
-                walk.visiting.pop();
-                arguments
-                    .iter()
-                    .filter_map(|argument| match argument {
-                        TyArg::Ty(argument) => Some(argument),
-                        _ => None,
-                    })
-                    .fold(fields, |complete, argument| {
-                        self.member_symbols_in(argument, member, walk, symbols) & complete
-                    })
+        let mut reach = |types: Vec<TypeHandle>, walk: &mut SymbolWalk| {
+            types.into_iter().fold(true, |complete, ty| {
+                self.member_symbols_in(ty, member, walk, symbols) & complete
+            })
+        };
+        let complete = if let Some(applied) = declared_struct(self.ctx, ty) {
+            let name = &applied.symbol;
+            let Some(structure) = self.module.lookup_struct(name) else {
+                return true;
+            };
+            if let Some(symbol) = structure.member(self.ctx, member) {
+                symbols.insert(symbol);
+                return true;
             }
-            TyKind::Tuple(items) | TyKind::RuntimePack(items) | TyKind::Variant(items) => {
-                items.iter().fold(true, |complete, item| {
-                    self.member_symbols_in(item, member, walk, symbols) & complete
-                })
+            if walk.visiting.contains(name) {
+                return false;
             }
-            TyKind::ComptimeList(item)
-            | TyKind::VariadicPack(item)
-            | TyKind::PopArray { element: item, .. } => {
-                self.member_symbols_in(item, member, walk, symbols)
-            }
-            _ => true,
+            walk.visiting.push(name.clone());
+            let fields = structure.fields(self.ctx);
+            let fields = reach(fields.into_iter().map(|(_, field)| field).collect(), walk);
+            walk.visiting.pop();
+            let arguments = applied.args.iter().filter_map(|argument| match argument {
+                PayloadTyArg::Ty(argument) => Some(*argument),
+                _ => None,
+            });
+            reach(arguments.collect(), walk) & fields
+        } else {
+            reach(elements(self.ctx, ty).unwrap_or_default(), walk)
         };
         if complete {
-            walk.expanded.insert(ty.clone());
+            walk.expanded.insert(ty);
         }
         complete
     }
@@ -350,17 +380,18 @@ impl<'d, 'a> StructReads<'d, 'a> {
         member: &'static str,
         visiting: &mut Vec<String>,
     ) -> MemberNeeds {
-        let structure = self.declarations.structure(name)?;
-        if structure.param_decls.iter().any(is_variadic) {
+        let (structure, generator) = self.structure(name)?;
+        let declared = DeclaredParams::new(self.ctx, &generator);
+        if holds_pack(&declared) {
             return None;
         }
-        if let Some(symbol) = structure.member(member) {
-            let removed = self.removals.and_then(|removals| removals(symbol))?;
-            self.consulted.borrow_mut().insert(symbol.to_string());
+        if let Some(symbol) = structure.member(self.ctx, member) {
+            let removed = self.removals.and_then(|removals| removals(&symbol))?;
+            self.consulted.borrow_mut().insert(symbol);
             return Some(
-                structure
-                    .argument_binders()
-                    .map(|decl| (!removed.contains(decl.id())).then_some(Need::Whole))
+                declared
+                    .arguments_params()
+                    .map(|param| (!is_among(param, removed)).then_some(Need::Whole))
                     .collect(),
             );
         }
@@ -372,23 +403,28 @@ impl<'d, 'a> StructReads<'d, 'a> {
             return None;
         }
         visiting.push(name.to_string());
-        let parts: Vec<(TyArg, Need)> = structure
-            .fields
-            .iter()
+        let parts: Vec<(PayloadTyArg, Need, NamedParams)> = structure
+            .fields(self.ctx)
+            .into_iter()
             .flat_map(|(_, field)| self.member_parts(field, member, visiting))
+            .map(|(part, need)| {
+                let named = NamedParams::of(self.ctx, &part);
+                (part, need, named)
+            })
             .collect();
         visiting.pop();
         let needs = Some(
-            structure
-                .argument_binders()
-                .map(|decl| {
+            declared
+                .arguments_params()
+                .map(|param| {
                     parts
                         .iter()
-                        .filter(|(part, _)| names(part, decl))
-                        .map(|(part, need)| match (part, need) {
-                            (TyArg::Ty(ty), Need::Member)
-                                if matches!(ty.kind(), TyKind::Param { binder, .. }
-                                    if binder.id == *decl.id()) =>
+                        .filter(|(_, _, named)| named.names(param))
+                        .map(|(part, need, _)| match part {
+                            PayloadTyArg::Ty(ty)
+                                if *need == Need::Member
+                                    && type_binder(self.ctx, *ty)
+                                        .is_some_and(|binder| param.is(&binder)) =>
                             {
                                 Need::Member
                             }
@@ -406,57 +442,55 @@ impl<'d, 'a> StructReads<'d, 'a> {
     /// member runs on a value of it (a type parameter) or takes it whole.
     fn member_parts(
         &self,
-        ty: &Ty,
+        ty: TypeHandle,
         member: &'static str,
         visiting: &mut Vec<String>,
-    ) -> Vec<(TyArg, Need)> {
-        match ty.kind() {
-            TyKind::Param { .. } => vec![(TyArg::Ty(ty.clone()), Need::Member)],
-            struct_ty
-                if let Some((_, arguments)) = struct_ty.as_non_simd_struct()
-                    && arguments.is_empty() =>
-            {
-                Vec::new()
+    ) -> Vec<(PayloadTyArg, Need)> {
+        let ctx = self.ctx;
+        if type_binder(ctx, ty).is_some() {
+            return vec![(PayloadTyArg::Ty(ty), Need::Member)];
+        }
+        if let Some(applied) = declared_struct(ctx, ty) {
+            if applied.args.is_empty() {
+                return Vec::new();
             }
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-                match self.member_needs(name, member, visiting) {
-                    None => arguments
-                        .iter()
-                        .map(|argument| (argument.clone(), Need::Whole))
-                        .collect(),
-                    Some(needs) => self
-                        .view_arguments(name, arguments)
-                        .iter()
-                        .enumerate()
-                        .flat_map(|(position, argument)| {
-                            match (
-                                needs.get(position).copied().unwrap_or(Some(Need::Whole)),
-                                argument,
-                            ) {
-                                (None, _) => Vec::new(),
-                                (Some(Need::Member), TyArg::Ty(ty)) => {
-                                    self.member_parts(ty, member, visiting)
-                                }
-                                (Some(_), argument) => vec![(argument.clone(), Need::Whole)],
-                            }
-                        })
-                        .collect(),
-                }
-            }
-            TyKind::Tuple(items)
-            | TyKind::RuntimePack(items)
-            | TyKind::Variant(items)
-            | TyKind::Overload(items) => items
-                .iter()
+            let Some(needs) = self.member_needs(&applied.symbol, member, visiting) else {
+                let whole = |argument: &PayloadTyArg| (argument.clone(), Need::Whole);
+                return applied.args.iter().map(whole).collect();
+            };
+            return self
+                .view_arguments(&applied.symbol, &applied.args)
+                .into_iter()
+                .enumerate()
+                .flat_map(|(position, argument)| {
+                    let need = needs.get(position).copied().unwrap_or(Some(Need::Whole));
+                    match (need, argument) {
+                        (None, _) => Vec::new(),
+                        (Some(Need::Member), PayloadTyArg::Ty(ty)) => {
+                            self.member_parts(ty, member, visiting)
+                        }
+                        (Some(_), argument) => vec![(argument, Need::Whole)],
+                    }
+                })
+                .collect();
+        }
+        let items = positional_elements(ctx, ty)
+            .or_else(|| Some(vec![dyn_cast::<ComptimeListType>(ctx, ty)?.0]))
+            .or_else(|| Some(vec![dyn_cast::<VariadicPackType>(ctx, ty)?.0]));
+        if let Some(items) = items {
+            return items
+                .into_iter()
                 .flat_map(|item| self.member_parts(item, member, visiting))
-                .collect(),
-            TyKind::ComptimeList(item) | TyKind::VariadicPack(item) => {
-                self.member_parts(item, member, visiting)
-            }
-            TyKind::Ref(_) | TyKind::KgenPointer { .. } | TyKind::Never => Vec::new(),
-            pointer if pointer.is_pointer() => Vec::new(),
-            _ if has_no_destructor(ty) => Vec::new(),
-            _ => vec![(TyArg::Ty(ty.clone()), Need::Whole)],
+                .collect();
+        }
+        let runs_nothing = isa::<RefType>(ctx, ty)
+            || isa::<PointerType>(ctx, ty)
+            || isa::<NeverType>(ctx, ty)
+            || has_no_destructor(ctx, ty);
+        if runs_nothing {
+            Vec::new()
+        } else {
+            vec![(PayloadTyArg::Ty(ty), Need::Whole)]
         }
     }
 }
@@ -474,11 +508,28 @@ enum Need {
     Whole,
 }
 
-const fn is_variadic(decl: &ParamDecl) -> bool {
-    matches!(
-        decl,
-        ParamDecl::Type { variadic: true, .. } | ParamDecl::Value { variadic: true, .. }
-    )
+/// The parameters a part of a field's type names.
+enum NamedParams {
+    /// What it names could not be read, so it may name any.
+    Unread,
+    Read(Vec<PayloadBinder>),
+}
+
+impl NamedParams {
+    /// Those `part` names; an origin, which erases, names none.
+    fn of(ctx: &Context, part: &PayloadTyArg) -> Self {
+        if matches!(part, PayloadTyArg::Origin { .. }) {
+            return Self::Read(Vec::new());
+        }
+        parameter_references(ctx, part).map_or(Self::Unread, Self::Read)
+    }
+
+    fn names(&self, param: &DeclaredParam<'_>) -> bool {
+        match self {
+            Self::Unread => true,
+            Self::Read(binders) => binders.iter().any(|binder| param.is(binder)),
+        }
+    }
 }
 
 /// One [`StructReads::member_symbols`] walk's state.
@@ -487,30 +538,42 @@ struct SymbolWalk {
     /// The structs whose fields the walk is inside.
     visiting: Vec<String>,
     /// The types the walk expanded in full.
-    expanded: HashSet<Ty>,
+    expanded: HSet<TypeHandle>,
 }
 
-/// Whether the struct argument `part` names the binder `decl` declares.
-fn names(part: &TyArg, decl: &ParamDecl) -> bool {
-    let binder = decl.binder();
-    match part {
-        TyArg::Ty(ty) => names_binder(ty, &binder),
-        TyArg::Val(_) => names_binder(
-            &TyKind::Struct(SymbolRef::new(String::new()), vec![part.clone()]).into(),
-            &binder,
-        ),
-        TyArg::Origin(..) => false,
+/// Whether one of the parameters `declared` is a pack.
+fn holds_pack(declared: &DeclaredParams<'_>) -> bool {
+    let mut params = declared.params().iter();
+    params.any(|param| param.is_variadic() && !param.is_origin())
+}
+
+/// Whether `param` is one of the parameters `ids`.
+fn is_among(param: &DeclaredParam<'_>, ids: &[ParamId]) -> bool {
+    let (owner, slot) = param.id();
+    ids.iter()
+        .any(|id| *id.owner == *owner && u64::try_from(id.slot) == Ok(slot))
+}
+
+/// The type parameter `ty` is.
+fn type_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
+    match &dyn_cast::<ParamType>(ctx, ty)?.0 {
+        ParamTypeBody::Binder { binder, .. } => Some(binder.clone()),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
+    use mojito_checked::declaration::StructDeclaration;
+    use mojito_checked::declarations::Declarations;
     use mojito_types::origin::{Mutability, Origin};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{SimdDtype, SimdWidth};
+    use mojito_types::types::{ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind};
+
+    use crate::import::fragment_module;
+    use crate::types::{import_ty_args, import_type};
 
     fn value_decl(owner: &str, name: &str) -> ParamDecl {
         ParamDecl::Value {
@@ -564,39 +627,6 @@ mod tests {
             parameterized_associated_values: Vec::new(),
             witness_tables: Vec::new(),
             members: Vec::new(),
-        }
-    }
-
-    fn destructor(name: &str) -> FunctionDeclaration {
-        FunctionDeclaration {
-            lowered_name: format!("{name}.__deinit__"),
-            param_names: Vec::new(),
-            param_types: Vec::new(),
-            defaults: Vec::new(),
-            required: Vec::new(),
-            variadic: None,
-            variadic_convention: None,
-            variadic_index: None,
-            kw_variadic: None,
-            kw_variadic_convention: None,
-            positional_only: None,
-            keyword_only: None,
-            param_decls: Vec::new(),
-            has_receiver: true,
-            receiver_convention: None,
-            param_conventions: Vec::new(),
-            ret_ty: Ty::none(),
-            returns_reference: false,
-            result_convention: mojito_checked::checked::ResultConvention::Direct,
-            raises: false,
-            error_ty: None,
-            ref_params: Vec::new(),
-            receiver_ref: None,
-            availability: Vec::new(),
-            enclosing: None,
-            region_binders: Vec::new(),
-            inline: mojito_checked::declaration::InlineLevel::default(),
-            provenance: mojito_checked::declaration::FunctionProvenance::default(),
         }
     }
 
@@ -678,10 +708,35 @@ mod tests {
                     nbox
                 },
             ],
-            functions: vec![destructor("NBox")],
-            traits: Vec::new(),
-            imported: None,
-            collectors: mojito_checked::declarations::CollectorParams::default(),
+            ..Declarations::default()
+        }
+    }
+
+    /// The structs `declarations` declares, in a context of their own.
+    struct Held {
+        ctx: Context,
+        module: KgenModule,
+    }
+
+    impl Held {
+        fn of(declarations: &Declarations) -> Self {
+            let mut ctx = Context::new();
+            crate::register(&mut ctx).expect("registers");
+            let module = fragment_module(&mut ctx, declarations).expect("declares");
+            let module = KgenModule::of(&ctx, module).expect("reads");
+            Self { ctx, module }
+        }
+
+        fn reads(&self) -> StructReads<'_, '_> {
+            StructReads::new(&self.ctx, &self.module)
+        }
+
+        fn ty(&self, ty: &Ty) -> TypeHandle {
+            import_type(&self.ctx, ty).expect("imports")
+        }
+
+        fn arguments(&self, arguments: &[TyArg]) -> Vec<PayloadTyArg> {
+            import_ty_args(&self.ctx, arguments).expect("imports")
         }
     }
 
@@ -694,8 +749,8 @@ mod tests {
     /// through a pointer field's pointee.
     #[test]
     fn struct_layout_reads_follow_lowered_fields() {
-        let declarations = declarations();
-        let reads = |name| StructReads::new(&declarations).layout(name);
+        let held = Held::of(&declarations());
+        let reads = |name| held.reads().layout(name);
         assert_eq!(reads("Box"), positions(&[]));
         assert_eq!(reads("Arr"), positions(&[0]));
         assert_eq!(reads("Holder"), positions(&[0]));
@@ -757,7 +812,8 @@ mod tests {
         view.param_decls.extend([element, origin, width]);
         let mut declarations = declarations();
         declarations.structs.push(view);
-        let reads = StructReads::new(&declarations);
+        let held = Held::of(&declarations);
+        let reads = held.reads();
         assert_eq!(reads.layout("View"), positions(&[0, 1]));
         assert_eq!(reads.argument_reads("View", 2), positions(&[0, 1]));
         assert_eq!(reads.argument_reads("View", 4), positions(&[1, 3]));
@@ -771,47 +827,40 @@ mod tests {
     /// runs no code.
     #[test]
     fn destruction_reads_declared_destructors_kept_parameters() {
-        let declarations = declarations();
-        let structs = StructReads::new(&declarations);
+        let held = Held::of(&declarations());
+        let structs = held.reads();
         let n = value("f", "n");
         let nbox = applied("NBox", n.clone());
-        let holder = applied("Holder", TyArg::Ty(nbox.clone()));
-        assert_eq!(structs.member_reads(&nbox, "__deinit__"), vec![n.clone()]);
-        assert_eq!(structs.member_reads(&holder, "__deinit__"), vec![n.clone()]);
+        let holder = held.ty(&applied("Holder", TyArg::Ty(nbox.clone())));
+        let boxed = held.ty(&applied("Holder", TyArg::Ty(applied("Box", n.clone()))));
+        let generic = held.ty(&applied("Holder", TyArg::Ty(param("f", "T"))));
+        let nbox = held.ty(&nbox);
+        let whole = held.arguments(&[n]);
+        assert_eq!(structs.member_reads(nbox, "__deinit__"), whole);
+        assert_eq!(structs.member_reads(holder, "__deinit__"), whole);
         assert!(structs.consulted().is_empty());
-        let boxed = applied("Holder", TyArg::Ty(applied("Box", n.clone())));
+        assert_eq!(structs.member_reads(boxed, "__deinit__"), []);
         assert_eq!(
-            structs.member_reads(&boxed, "__deinit__"),
-            [] as [mojito_types::types::TyArg; 0]
-        );
-        let generic = applied("Holder", TyArg::Ty(param("f", "T")));
-        assert_eq!(
-            structs.member_reads(&generic, "__deinit__"),
-            vec![TyArg::Ty(param("f", "T"))]
+            structs.member_reads(generic, "__deinit__"),
+            held.arguments(&[TyArg::Ty(param("f", "T"))])
         );
         assert_eq!(
-            structs.member_symbols(&holder, "__deinit__"),
+            structs.member_symbols(holder, "__deinit__"),
             BTreeSet::from(["NBox.__deinit__".to_string()])
         );
 
         let removed = [ParamId::new("NBox", 0)];
         let removing = |symbol: &str| (symbol == "NBox.__deinit__").then_some(&removed[..]);
-        let structs = StructReads::with_members(&declarations, &removing);
-        assert_eq!(
-            structs.member_reads(&nbox, "__deinit__"),
-            [] as [mojito_types::types::TyArg; 0]
-        );
-        assert_eq!(
-            structs.member_reads(&holder, "__deinit__"),
-            [] as [mojito_types::types::TyArg; 0]
-        );
+        let structs = StructReads::with_members(&held.ctx, &held.module, &removing);
+        assert_eq!(structs.member_reads(nbox, "__deinit__"), []);
+        assert_eq!(structs.member_reads(holder, "__deinit__"), []);
         assert_eq!(
             structs.consulted(),
             BTreeSet::from(["NBox.__deinit__".to_string()])
         );
 
         let keeping = |_: &str| Some(&[][..]);
-        let structs = StructReads::with_members(&declarations, &keeping);
-        assert_eq!(structs.member_reads(&nbox, "__deinit__"), vec![n]);
+        let structs = StructReads::with_members(&held.ctx, &held.module, &keeping);
+        assert_eq!(structs.member_reads(nbox, "__deinit__"), whole);
     }
 }

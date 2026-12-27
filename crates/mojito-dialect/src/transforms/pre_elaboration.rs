@@ -161,7 +161,6 @@ pub fn package_successors(
         }))
     };
     let params = ExportContext::default();
-    let symbols = (symbols, declarations);
     followed_callees(ctx, &params, (caller, function), symbols, followed).unwrap_or_default()
 }
 

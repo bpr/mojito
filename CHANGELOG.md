@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rules over a struct's fields and deaths are asked of the dialects' own type
+  handles and read each struct from the module's `KgenModule` (R3547):
+  `struct_reads`, `destructor_rules`, `pack_spreads`, `consumes`, and
+  `construction`, where each asker exported the type to a `Ty` and most asked
+  `Declarations`. Drop elaboration names a value's constructors and destructor
+  without exporting its type. No program's output changes.
+
 - The rules that classify a type are asked of the dialects' own type handles, as
   upstream's `LITUtils` and `KGENUtils` are, where each asker exported the type to
   a `Ty` first (R3546): `type_facts`, `lifecycle_rules`, `storage_parts`,

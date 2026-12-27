@@ -3069,24 +3069,6 @@ impl<'a> Specializer<'a> {
             .unwrap_or(instance)
     }
 
-    /// Run `f` with the judge an instance's destroys lower by
-    /// ([`mojito_dialect::consumes::destroy_lowering`]), every destructor one names
-    /// available in the instance.
-    pub(super) fn with_instance_consume_judge<R>(
-        &self,
-        f: impl FnOnce(&mojito_dialect::consumes::ConsumeJudge<'_>) -> R,
-    ) -> R {
-        f(&mojito_dialect::consumes::ConsumeJudge {
-            register_passable: &|ty| self.source.register_passable(ty),
-            // A struct element names its `__deinit__` by now when it has
-            // one.
-            runs_no_code: &|ty| {
-                ty.kind().as_non_simd_struct().is_some() || self.source.drop_runs_no_code(ty)
-            },
-            instance: true,
-        })
-    }
-
     /// Whether copying a value of the instance type `ty` runs no code: as
     /// the source declarations answer
     /// ([`mojito_checked::declarations::Declarations::copy_runs_no_code`]), or, for a

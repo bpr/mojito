@@ -21,11 +21,8 @@ use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::printable::Printable;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
-
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, pointer_struct_pointees};
 
 use crate::export::ordered_ops;
 use crate::kgen::aggregate::{
@@ -35,13 +32,14 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
+use crate::kgen::types::{PointerType, StructType};
 use crate::mojito::IndexType;
 use crate::mojito::call::CallMethodOp;
-use crate::pack_spreads::{SpreadExpansion, SpreadRead, concat_operand_elements, spread_expansion};
+use crate::pack_spreads::{SpreadExpansion, concat_operand_elements, spread_expansion};
 use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::PatternRewriter;
-use crate::types::{ExportContext, export_type, import_type};
+use crate::types::dyn_cast;
 
 /// Why an instance's packs were not expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +47,7 @@ pub enum Unexpanded {
     /// The construct the instance fails for: a spread pack its bindings
     /// leave open.
     Unsupported(&'static str),
-    /// A type that does not export or import: what it is.
+    /// A pack element whose position no `index` holds: which.
     Refused(String),
 }
 
@@ -62,47 +60,29 @@ pub enum Unexpanded {
 ///
 /// # Errors
 ///
-/// A spread pack still open, or a type that does not export or import.
+/// A spread pack still open, or an element whose position no `index` holds.
 pub fn expand_pack_spreads(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     function: Ptr<Operation>,
-    params: &ExportContext,
 ) -> Result<Vec<CallLlvmIntrinsicOp>, Unexpanded> {
     for op in ordered_ops(ctx, function) {
         if Operation::is_op::<StructConcatOp>(op, ctx) {
-            expand_struct_concat(ctx, rewriter, op, params)?;
+            expand_struct_concat(ctx, rewriter, op)?;
         }
     }
     for op in ordered_ops(ctx, function) {
         if let Some(load) = Operation::get_op::<StructLoadIndirectOp>(op, ctx) {
-            expand_struct_load_indirect(ctx, rewriter, load, params)?;
+            expand_struct_load_indirect(ctx, rewriter, load)?;
         }
     }
     let mut expanded = Vec::new();
     for op in ordered_ops(ctx, function) {
-        if let Some(call) = expand_pack_operand(ctx, rewriter, op, params)? {
+        if let Some(call) = expand_pack_operand(ctx, rewriter, op)? {
             expanded.push(call);
         }
     }
     Ok(expanded)
-}
-
-/// The type `handle` exports to, or its refusal.
-fn exported(ctx: &Context, params: &ExportContext, handle: TypeHandle) -> Result<Ty, Unexpanded> {
-    export_type(ctx, params, handle).map_err(|error| {
-        Unexpanded::Refused(format!(
-            "a pack's type does not export: {}",
-            error.disp(ctx)
-        ))
-    })
-}
-
-/// The type `ty` imports to, or its refusal.
-fn imported(ctx: &Context, ty: &Ty) -> Result<TypeHandle, Unexpanded> {
-    import_type(ctx, ty).map_err(|error| {
-        Unexpanded::Refused(format!("`{ty}` does not import: {}", error.disp(ctx)))
-    })
 }
 
 /// The `kgen.struct_extract` of element `index` of `container`, typed
@@ -148,22 +128,19 @@ fn expand_struct_concat(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     op: Ptr<Operation>,
-    params: &ExportContext,
 ) -> Result<(), Unexpanded> {
     let operands: Vec<Value> = op.deref(ctx).operands().collect();
-    let types = operands
+    let types: Vec<TypeHandle> = operands
         .iter()
-        .map(|operand| exported(ctx, params, operand.get_type(ctx)))
-        .collect::<Result<Vec<_>, _>>()?;
-    let typed: Vec<Option<&Ty>> = types.iter().map(Some).collect();
-    let Some(elements) = concat_operand_elements(&typed) else {
+        .map(|operand| operand.get_type(ctx))
+        .collect();
+    let Some(elements) = concat_operand_elements(ctx, &types) else {
         return Ok(());
     };
     let result = op.deref(ctx).get_result(0);
     let mut fields = Vec::new();
     for (operand, elements) in operands.into_iter().zip(elements) {
-        for (index, element) in elements.iter().enumerate() {
-            let element = imported(ctx, element)?;
+        for (index, element) in elements.into_iter().enumerate() {
             fields.push(extract_before(
                 ctx,
                 rewriter,
@@ -184,23 +161,16 @@ fn expand_struct_load_indirect(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     load: StructLoadIndirectOp,
-    params: &ExportContext,
 ) -> Result<(), Unexpanded> {
     let op = load.get_operation();
     let pack = load.get_operand(ctx);
-    let Some(pointees) = pointer_struct_pointees(&exported(ctx, params, pack.get_type(ctx))?)
-    else {
+    let Some(pointers) = pointer_elements(ctx, pack.get_type(ctx)) else {
         return Ok(());
     };
     let result = load.get_result(ctx);
-    let mut values = Vec::with_capacity(pointees.len());
-    for (index, pointee) in pointees.into_iter().enumerate() {
-        let pointer = imported(
-            ctx,
-            &Ty::kgen_pointer(pointee.clone(), AddressSpaceSlot::GENERIC),
-        )?;
+    let mut values = Vec::with_capacity(pointers.len());
+    for (index, (pointer, element)) in pointers.into_iter().enumerate() {
         let pointer = extract_before(ctx, rewriter, op, (pack, index, pointer), result)?;
-        let element = imported(ctx, &pointee)?;
         let made = LoadOp::new(ctx, pointer, element).get_operation();
         values.push(rewriter.define_like(ctx, op, made, result));
         made.insert_before(ctx, op);
@@ -217,22 +187,18 @@ fn expand_pack_operand(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
     op: Ptr<Operation>,
-    params: &ExportContext,
 ) -> Result<Option<CallLlvmIntrinsicOp>, Unexpanded> {
     let intrinsic = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx);
     let Some(pack) = spread_pack(ctx, op, intrinsic) else {
         return Ok(None);
     };
-    let ty = exported(ctx, params, pack.get_type(ctx))?;
     let create = pack
         .defining_op()
         .filter(|definer| definer.deref(ctx).get_parent_block() == op.deref(ctx).get_parent_block())
         .and_then(|definer| Operation::get_op::<StructCreateOp>(definer, ctx));
-    let read = create.map(|_| SpreadRead::Create {
-        tuple: matches!(ty.kind(), TyKind::Tuple(_)),
-    });
-    let expansion =
-        spread_expansion(Some(&ty), intrinsic.is_some(), read).map_err(Unexpanded::Unsupported)?;
+    let ty = pack.get_type(ctx);
+    let expansion = spread_expansion(ctx, ty, intrinsic.is_some(), create.is_some())
+        .map_err(Unexpanded::Unsupported)?;
     let (Some(call), elements) = (intrinsic, expansion) else {
         return Ok(None);
     };
@@ -240,8 +206,7 @@ fn expand_pack_operand(
         SpreadExpansion::Whole => return Ok(None),
         SpreadExpansion::Extract(elements) => {
             let mut values = Vec::with_capacity(elements.len());
-            for (index, element) in elements.iter().enumerate() {
-                let element = imported(ctx, element)?;
+            for (index, element) in elements.into_iter().enumerate() {
                 values.push(extract_before(
                     ctx,
                     rewriter,
@@ -255,14 +220,19 @@ fn expand_pack_operand(
         SpreadExpansion::Fields => create.map_or_else(Vec::new, |create| {
             create.get_operation().deref(ctx).operands().collect()
         }),
-        SpreadExpansion::Collector(_) => {
-            return Err(Unexpanded::Refused(
-                "a spread reads a collector, which no instance's body holds".to_string(),
-            ));
-        }
     };
     call.expand_pack_operand(ctx, &values);
     Ok(Some(call))
+}
+
+/// The type of each element of the `!kgen.struct` of pointers `ty`, beside
+/// its pointee; `None` for any other type.
+fn pointer_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<(TypeHandle, TypeHandle)>> {
+    dyn_cast::<StructType>(ctx, ty)?
+        .0
+        .iter()
+        .map(|held| Some((*held, dyn_cast::<PointerType>(ctx, *held)?.element)))
+        .collect()
 }
 
 /// The pack the call `op` spreads, `intrinsic` when it is an LLVM

@@ -44,13 +44,13 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_types::types::is_symbolic;
-
 use crate::consumes::DestroyLowering;
 use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::memory::GepIndex;
+use crate::kgen::param::domain::spelled_type;
+use crate::kgen::utils::is_parametric;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lifecycle_rules::{LifecycleSite, constructor_call_arguments, forwards_trivially};
 use crate::mojito::call::{
@@ -88,7 +88,7 @@ pub fn name_spliced_lifecycles(
     let constants = |_: &Context, _: Value| None;
     let mut rewriter =
         PatternRewriter::numbered_from(FoldAdaptor::new(types, callees, &constants), *next);
-    name_constructors(ctx, &rewriter, function, types)?;
+    name_constructors(ctx, function, types)?;
     lower_drops(ctx, &mut rewriter, function, types)?;
     lower_destroys(ctx, &mut rewriter, function, types)?;
     lower_copies_and_moves(ctx, &mut rewriter, function, types, Naming::ByType)?;
@@ -145,16 +145,14 @@ pub(crate) fn pass_result_slots(
 /// variant's of an alternative only an instance resolves, names none.
 pub(crate) fn name_constructors(
     ctx: &Context,
-    rewriter: &PatternRewriter<'_>,
     function: Ptr<Operation>,
     types: &TrivialTypes,
 ) -> Result<()> {
     for create in sites::<VariantCreateOp>(ctx, function) {
         let op = create.get_operation();
         let named = matches!(create.index(ctx), Some(GepIndex::Known(_)))
-            .then(|| rewriter.adaptor.ty(ctx, op.deref(ctx).get_operand(0)))
-            .flatten()
-            .and_then(|ty| types.struct_member(ctx, &ty, "__moveinit__"));
+            .then(|| op.deref(ctx).get_operand(0).get_type(ctx))
+            .and_then(|ty| types.struct_member(ctx, ty, "__moveinit__"));
         match named {
             Some(symbol) => {
                 let moved_by = lifecycle_member(ctx, types.module(), &symbol, Vec::new())?;
@@ -172,8 +170,7 @@ pub(crate) fn name_constructors(
         }
         let copied = call
             .value_result(ctx)
-            .and_then(|value| rewriter.adaptor.ty(ctx, value))
-            .and_then(|ty| types.struct_member(ctx, &ty, "__copyinit__"));
+            .and_then(|value| types.struct_member(ctx, value.get_type(ctx), "__copyinit__"));
         gap.result_adapter =
             PayloadResultAdapter::CopyIteratorReference(optional_name(copied.as_deref()));
         call.get_operation()
@@ -202,12 +199,8 @@ fn lower_drops(
     types: &TrivialTypes,
 ) -> Result<()> {
     for drop in sites::<DropRegOp>(ctx, function) {
-        let value = drop.get_operation().deref(ctx).get_operand(0);
-        let named = rewriter
-            .adaptor
-            .ty(ctx, value)
-            .and_then(|ty| types.struct_member(ctx, &ty, "__deinit__"));
-        let Some(destructor) = named else {
+        let dying = drop.get_operation().deref(ctx).get_operand(0).get_type(ctx);
+        let Some(destructor) = types.struct_member(ctx, dying, "__deinit__") else {
             continue;
         };
         let callee = lifecycle_member(ctx, types.module(), &destructor, Vec::new())?;
@@ -238,14 +231,13 @@ fn lower_destroys(
         let Some(witness) = call.callee(ctx) else {
             continue;
         };
-        let element = types.export(ctx, witness.type_value)?;
-        if is_symbolic(&element) {
+        let element = witness.type_value;
+        if is_parametric(ctx, element) {
             continue;
         }
-        let destructor = types.struct_member(ctx, &element, "__deinit__");
+        let destructor = types.struct_member(ctx, element, "__deinit__");
         let destructor = destructor.as_deref();
-        let lowering =
-            witnessed_destroy_lowering(ctx, types, (witness.type_value, &element), destructor)?;
+        let lowering = witnessed_destroy_lowering(ctx, types, element, destructor)?;
         let reading = match lowering {
             DestroyLowering::CallReading => Some(true),
             DestroyLowering::CallThroughReference => Some(false),
@@ -254,7 +246,8 @@ fn lower_destroys(
             lowering @ (DestroyLowering::ReadAndDrop | DestroyLowering::Stays) => {
                 return input_err!(
                     op.deref(ctx).loc(),
-                    "a destroy of `{element}` outside an instance lowers as {lowering:?}"
+                    "a destroy of `{}` outside an instance lowers as {lowering:?}",
+                    spelled_type(ctx, element)
                 );
             }
         };
@@ -307,10 +300,7 @@ fn lower_copies_and_moves(
         };
         let (value, result) = operand_and_result(ctx, op);
         let constructor = match naming {
-            Naming::ByType => rewriter
-                .adaptor
-                .ty(ctx, result)
-                .and_then(|ty| types.struct_member(ctx, &ty, name)),
+            Naming::ByType => types.struct_member(ctx, result.get_type(ctx), name),
             Naming::Carried => constructor(ctx, op).map(|member| member.symbol),
         };
         let Some(constructor) = constructor else {

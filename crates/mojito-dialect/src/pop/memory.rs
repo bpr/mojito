@@ -746,6 +746,12 @@ pub fn pointer_struct(ctx: &Context, ty: TypeHandle) -> Option<PointerStruct> {
         .flatten()
 }
 
+/// Whether `ty` is a `Pointer` application whose arguments decode to the
+/// reference it holds ([`PointerStruct::reference`]).
+pub fn holds_reference(ctx: &Context, ty: TypeHandle) -> bool {
+    pointer_struct(ctx, ty).is_some_and(|pointer| pointer.reference(ctx).is_some())
+}
+
 /// `value` as upstream's `index`-typed integer attribute, 64 bits wide.
 pub(crate) fn index_attr(ctx: &Context, value: u64) -> IntegerAttr {
     IntegerAttr::new(

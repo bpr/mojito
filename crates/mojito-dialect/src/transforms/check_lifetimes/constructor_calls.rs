@@ -91,7 +91,7 @@ pub(super) fn lower(
 ) -> Result<()> {
     let slots = Slots::of(ctx, function)?;
     if slots.symbol != MODULE_INITIALIZER {
-        name(ctx, function, types, &slots, rewriter)?;
+        name(ctx, function, types, &slots)?;
     }
     let sites = plan(ctx, types, &slots)?;
     apply(ctx, function, &slots, rewriter, sites)
@@ -130,16 +130,12 @@ fn name(
     function: Ptr<Operation>,
     types: &TrivialTypes,
     slots: &Slots,
-    rewriter: &PatternRewriter<'_>,
 ) -> Result<()> {
     for op in ordered_ops(ctx, function) {
         if let Some((slot, _, mut attr)) = slot_use(ctx, slots, op) {
             let member = use_constructor_member(attr.mode.export());
             let named = match member {
-                Some(member) => {
-                    let ty = types.export(ctx, slot_storage(ctx, slot)?)?;
-                    types.struct_member(ctx, &ty, member)
-                }
+                Some(member) => types.struct_member(ctx, slot_storage(ctx, slot)?, member),
                 None => None,
             };
             attr.constructor = optional_name(named.as_deref());
@@ -154,11 +150,7 @@ fn name(
             continue;
         };
         let result = op.deref(ctx).get_result(0);
-        let named = rewriter
-            .adaptor
-            .ty(ctx, result)
-            .and_then(|ty| types.struct_member(ctx, &ty, member));
-        match named {
+        match types.struct_member(ctx, result.get_type(ctx), member) {
             Some(symbol) => {
                 let member = lifecycle_member(ctx, types.module(), &symbol, Vec::new())?;
                 set_constructor(ctx, op, Some(member));
@@ -166,7 +158,7 @@ fn name(
             None => clear_constructor(ctx, op),
         }
     }
-    name_constructors(ctx, rewriter, function, types)
+    name_constructors(ctx, function, types)
 }
 
 /// A copy or move lowered to its constructor's call ([`apply`]), with the

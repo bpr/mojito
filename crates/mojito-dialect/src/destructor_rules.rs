@@ -8,12 +8,24 @@
 //! decides by these rules, and so does their copy of upstream's
 //! `optimizeCopyDestroys`, `check_lifetimes::copy_destroys`.
 
-use mojito_checked::declarations::Declarations;
-use mojito_common::slot::VarId;
-use mojito_types::types::{Ty, TyKind};
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 
-use crate::move_lattice::{Key, Node, Own, field_needs_drop};
+use mojito_ast::lang_items::LangItem;
+use mojito_common::slot::VarId;
+
+use crate::kgen::module::KgenModule;
+use crate::kgen::param::domain::{declared_struct, is_numeric_literal, is_struct, vector};
+use crate::kgen::types::{ParamType, ParamTypeBody, StructType, VariantType};
+use crate::kgen::utils::function;
+use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function};
+use crate::lit::types as lit;
+use crate::mojito::{ComptimeListType, RuntimePackType};
+use crate::move_lattice::{Key, Node, Own};
+use crate::pop::memory::holds_reference;
 use crate::slots::CALL_RESULT_SLOT;
+use crate::types::{dyn_cast, isa};
 
 /// How many definitions deep an in-place initializer's operands are
 /// traced before they are taken to borrow the destination.
@@ -42,15 +54,12 @@ pub fn entry_states(n_vars: usize, params: usize, receiver: Option<(VarId, Node)
 }
 
 /// The declared fields of an initializer's `out self` of type `ty`, when
-/// it is a struct `declarations` declares.
+/// it is a struct `module`'s symbols name.
 #[must_use]
-pub fn receiver_fields(ty: Option<&Ty>, declarations: &Declarations) -> Option<Vec<(String, Ty)>> {
-    let TyKind::Struct(name, _) = ty?.kind() else {
-        return None;
-    };
-    declarations
-        .structure(name)
-        .map(|declaration| declaration.fields.clone())
+pub fn receiver_fields(ctx: &Context, ty: TypeHandle, module: &KgenModule) -> Option<Vec<String>> {
+    let applied = dyn_cast::<lit::StructType>(ctx, ty)?;
+    let fields = module.lookup_struct(&applied.symbol)?.fields(ctx);
+    Some(fields.into_iter().map(|(field, _)| field).collect())
 }
 
 /// The state an initializer's `out self` with the declared `fields` enters
@@ -61,17 +70,32 @@ pub fn receiver_fields(ty: Option<&Ty>, declarations: &Declarations) -> Option<V
 /// declaration is unknown is wholly uninitialized, so none of its stores
 /// destroys anything.
 #[must_use]
-pub fn receiver_entry(fields: Option<&[(String, Ty)]>) -> Node {
-    fields.map_or_else(Node::moved, |fields| {
-        Node::with_uninitialized_fields(fields.iter().map(|(field, _)| field.clone()))
-    })
+pub fn receiver_entry(fields: Option<Vec<String>>) -> Node {
+    fields.map_or_else(Node::moved, Node::with_uninitialized_fields)
 }
 
-/// Whether a stored value of type `ty` is one whose replacement must be
-/// destroyed: not a reference, and doing work when it dies.
+/// Whether the destruction of a stored value of type `ty` does work, so its
+/// replacement must destroy it.
+///
+/// That is a declared struct but a pointer and a numeric literal, an unnamed
+/// aggregate of values, a type parameter or an associated type, and a
+/// function value, whose captures it holds.
+/// [`field_needs_drop`](crate::move_lattice::field_needs_drop) is the rule over
+/// a `Ty`, and a change to one goes in both.
 #[must_use]
-pub fn droppable_store(ty: Option<&Ty>) -> bool {
-    ty.is_some_and(|ty| !matches!(ty.kind(), TyKind::Ref(_)) && field_needs_drop(ty))
+pub fn droppable_store(ctx: &Context, ty: TypeHandle) -> bool {
+    let named = declared_struct(ctx, ty).is_some()
+        && !holds_reference(ctx, ty)
+        && !is_numeric_literal(ctx, ty);
+    let parameter = dyn_cast::<ParamType>(ctx, ty)
+        .is_some_and(|parameter| !matches!(parameter.0, ParamTypeBody::Expr(_)));
+    named
+        || parameter
+        || isa::<StructType>(ctx, ty)
+        || isa::<RuntimePackType>(ctx, ty)
+        || isa::<VariantType>(ctx, ty)
+        || isa::<ComptimeListType>(ctx, ty)
+        || (function(ctx, ty).is_some() && !is_parametric_function(ctx, ty))
 }
 
 /// Whether a store into the place at `path` of the slot whose state is
@@ -119,9 +143,12 @@ pub fn overwrites_through_reference(node: &Node, reference_root: bool, droppable
 /// fold with the source's destruction, which then runs as its own
 /// (`a < b < c` destroys `b` and its copy). A copy whose source's
 /// destruction runs no code either may go, as nothing observes it.
-#[must_use]
-pub fn copy_elidable(ty: Option<&Ty>, declarations: &Declarations) -> bool {
-    !ty.is_some_and(|ty| declarations.copy_runs_no_code(ty) && !declarations.drop_runs_no_code(ty))
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::copy_runs_no_code`].
+pub fn copy_elidable(ctx: &Context, ty: TypeHandle, types: &TypeDeclInfo) -> Result<bool> {
+    Ok(!types.copy_runs_no_code(ctx, ty)? || types.drop_runs_no_code(ctx, ty)?)
 }
 
 /// Whether the function `symbol` names is a struct's copy initializer,
@@ -144,6 +171,6 @@ pub fn is_call_result_slot(name: &str) -> bool {
 /// Whether a value of type `ty` owns its bits, so it borrows no storage:
 /// an integer, a boolean, or a SIMD vector.
 #[must_use]
-pub fn owns_its_bits(ty: &Ty) -> bool {
-    ty.is_int() || ty.is_uint() || ty.is_bool() || ty.is_simd()
+pub fn owns_its_bits(ctx: &Context, ty: TypeHandle) -> bool {
+    vector(ctx, ty).is_some() || is_struct(ctx, ty, LangItem::Bool)
 }

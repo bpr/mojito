@@ -47,7 +47,7 @@ use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
 use mojito_checked::declarations::Declarations;
 use mojito_common::timing;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::{Ty, TyKind, kgen_simd_ty};
+use mojito_types::types::{Ty, kgen_simd_ty};
 
 use crate::consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
@@ -57,7 +57,7 @@ use crate::fold::FoldAdaptor;
 use crate::fold::defined_by;
 use crate::import::import_pop_binary;
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
-use crate::kgen::call::{CallOp, CallParamOp, GetWitnessAttr};
+use crate::kgen::call::{CallOp, CallParamOp};
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::func::import_generator;
 use crate::kgen::module::KgenModule;
@@ -67,6 +67,7 @@ use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::NoneType;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
+use crate::lit::types::RefType;
 use crate::lit::var::RefLoadOp;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::mojito::call::{CallParamAttr, OptionalConvention, PayloadResultAdapter, import_spread};
@@ -84,7 +85,7 @@ use crate::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::import_type;
+use crate::types::{import_type, isa};
 
 /// The op phase over each body of `module`, whose declarations are
 /// `declarations`. Returns the symbol of each function it changed, in the
@@ -164,8 +165,8 @@ fn replace_site(
     Operation::erase(site, ctx);
 }
 
-/// The untracked mutable `!lit.ref` to `element` that `pointer` addresses,
-/// made before `site` and named after a fresh register with the span of
+/// The untracked mutable `!lit.ref` to `element` that `pointer` addresses
+/// ([`untracked_reference_ty`]), made before `site` and named after a fresh register with the span of
 /// `result`, `site`'s; a `!lit.ref` operand is its own reference. `None`
 /// when `pointer` is no address.
 fn untracked_reference(
@@ -173,20 +174,17 @@ fn untracked_reference(
     rewriter: &mut PatternRewriter<'_>,
     (site, result): (Ptr<Operation>, Value),
     pointer: Value,
-    (element, types): (&Ty, &TrivialTypes),
-) -> Result<Option<Value>> {
-    let pointer_ty = types.export(ctx, pointer.get_type(ctx))?;
-    if matches!(pointer_ty.kind(), TyKind::Ref(_)) {
-        return Ok(Some(pointer));
+    element: TypeHandle,
+) -> Option<Value> {
+    let ty = pointer.get_type(ctx);
+    if isa::<RefType>(ctx, ty) {
+        return Some(pointer);
     }
-    let Some(reference) = untracked_reference_ty(&pointer_ty, element) else {
-        return Ok(None);
-    };
-    let reference = import_type(ctx, &reference)?;
+    let reference = untracked_reference_ty(ctx, ty, element)?;
     let convert = PointerConvertOp::new(ctx, pointer, reference).get_operation();
     rewriter.define_fresh(ctx, site, convert, result);
     convert.insert_before(ctx, site);
-    Ok(Some(convert.deref(ctx).get_result(0)))
+    Some(convert.deref(ctx).get_result(0))
 }
 
 /// Whether `op` is a lifetime-only marker the op phase erases.
@@ -253,23 +251,21 @@ fn lower_named_drops(
     Ok(called)
 }
 
-/// What a destroy outside an instance of the element `ty`, exported as
-/// `element`, naming `destructor` or none lowers to ([`destroy_lowering`]).
+/// What a destroy outside an instance of `element`, naming `destructor` or
+/// none, lowers to ([`destroy_lowering`]).
 pub(crate) fn witnessed_destroy_lowering(
     ctx: &Context,
     types: &TrivialTypes,
-    (ty, element): (TypeHandle, &Ty),
+    element: TypeHandle,
     destructor: Option<&str>,
 ) -> Result<DestroyLowering> {
     let info = types.type_decl_info();
-    let register_passable = info.register_passable(ctx, ty)?;
-    let runs_no_code = info.drop_runs_no_code(ctx, ty)?;
     let judge = ConsumeJudge {
-        register_passable: &|_| register_passable,
-        runs_no_code: &|_| runs_no_code,
+        register_passable: &|ty| info.register_passable(ctx, ty),
+        runs_no_code: &|ty| info.drop_runs_no_code(ctx, ty),
         instance: false,
     };
-    Ok(destroy_lowering(&judge, element, destructor))
+    destroy_lowering(&judge, element, destructor)
 }
 
 /// Lower each consuming load through a pointer of `function` at index 0
@@ -305,7 +301,7 @@ pub(crate) fn lower_consumes(
         } else {
             continue;
         };
-        let Some(element_type) = element else {
+        let Some(element) = element else {
             continue;
         };
         let [pointer, index] = operands(ctx, site)[..] else {
@@ -314,11 +310,10 @@ pub(crate) fn lower_consumes(
         if !is_zero_index(ctx, index) {
             continue;
         }
-        let element = types.export(ctx, element_type)?;
         let result = site.deref(ctx).get_result(0);
         let Some(member) = destroy else {
             let Some(reference) =
-                untracked_reference(ctx, rewriter, (site, result), pointer, (&element, types))?
+                untracked_reference(ctx, rewriter, (site, result), pointer, element)
             else {
                 continue;
             };
@@ -329,19 +324,19 @@ pub(crate) fn lower_consumes(
             continue;
         };
         let symbol = member.as_ref().map(|member| member.symbol.as_str());
-        let lowering = witnessed_destroy_lowering(ctx, types, (element_type, &element), symbol)?;
+        let lowering = witnessed_destroy_lowering(ctx, types, element, symbol)?;
         let made = match (lowering, member) {
             (
                 DestroyLowering::CallReading | DestroyLowering::CallThroughReference,
                 Some(member),
             ) => {
                 let Some(reference) =
-                    untracked_reference(ctx, rewriter, (site, result), pointer, (&element, types))?
+                    untracked_reference(ctx, rewriter, (site, result), pointer, element)
                 else {
                     continue;
                 };
                 let receiver = if lowering == DestroyLowering::CallReading {
-                    let load = read(ctx, reference, element_type);
+                    let load = read(ctx, reference, element);
                     rewriter.define_fresh(ctx, site, load, result);
                     load.insert_before(ctx, site);
                     load.deref(ctx).get_result(0)
@@ -367,11 +362,11 @@ pub(crate) fn lower_consumes(
             }
             (DestroyLowering::WitnessCall, _) => {
                 let Some(reference) =
-                    untracked_reference(ctx, rewriter, (site, result), pointer, (&element, types))?
+                    untracked_reference(ctx, rewriter, (site, result), pointer, element)
                 else {
                     continue;
                 };
-                destroy_witness_call(ctx, types.module(), reference, &element, result)?
+                destroy_witness_call(ctx, types.module(), reference, element, result)?
             }
             _ => continue,
         };
@@ -528,23 +523,10 @@ fn destroy_witness_call(
     ctx: &mut Context,
     symbols: &KgenModule,
     reference: Value,
-    element: &Ty,
+    element: TypeHandle,
     result: Value,
 ) -> Result<Ptr<Operation>> {
-    let witness = destroy_witness(element.clone());
-    let Some(signature) = symbols.witness_signature(ctx, &witness)? else {
-        return pliron::input_err_noloc!(
-            "a destroy calls `{}` through `{}`, which declares no such requirement",
-            witness.requirement,
-            witness.trait_name
-        );
-    };
-    let callee = GetWitnessAttr {
-        type_value: import_type(ctx, element)?,
-        trait_symbol: witness.trait_name,
-        witness_name: witness.requirement.to_string(),
-        signature,
-    };
+    let callee = destroy_witness(ctx, symbols, element)?;
     let gap = CallParamAttr {
         receiver: true,
         refresult: false,

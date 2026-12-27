@@ -16,7 +16,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
-use mojito_checked::declarations::Declarations;
 
 use crate::attr_type_walker::attribute_parts;
 use crate::export::binary_operator;
@@ -53,7 +52,7 @@ pub fn followed_callees(
     ctx: &Context,
     params: &ExportContext,
     (name, function): (&str, Ptr<Operation>),
-    (symbols, declarations): (&KgenModule, &Declarations),
+    symbols: &KgenModule,
     followed: impl Fn(&str) -> Result<bool>,
 ) -> Result<Vec<String>> {
     let ops = nested_ops(ctx, function);
@@ -81,7 +80,7 @@ pub fn followed_callees(
     for ty in types {
         lifted.ty(&export_type(ctx, params, ty)?);
     }
-    callees.extend(LifecycleRuns::of(ctx, ops).callees(ctx, params, (symbols, declarations))?);
+    callees.extend(LifecycleRuns::of(ctx, ops).callees(ctx, symbols));
     callees.extend(lifted.finish());
     let mut seen = HashSet::new();
     let mut edges = Vec::new();
@@ -222,19 +221,10 @@ impl LifecycleRuns {
     }
 
     /// The declared members a drop, copy, or move op runs: those named, and
-    /// those `declarations`, `module`'s, record for each unnamed one's type, a
-    /// struct without one running its fields'.
-    ///
-    /// # Errors
-    ///
-    /// A type that does not export.
-    pub fn callees(
-        self,
-        ctx: &Context,
-        params: &ExportContext,
-        (module, declarations): (&KgenModule, &Declarations),
-    ) -> Result<BTreeSet<String>> {
-        let structs = StructReads::new(declarations);
+    /// those `module`'s structs record for each unnamed one's type, a struct
+    /// without one running its fields'.
+    pub fn callees(self, ctx: &Context, module: &KgenModule) -> BTreeSet<String> {
+        let structs = StructReads::new(ctx, module);
         let destroyed = destroyed_by(ctx, self.destroyed, module);
         let mut callees: BTreeSet<String> = self.named.into_iter().collect();
         for (member, types) in [
@@ -243,10 +233,10 @@ impl LifecycleRuns {
             ("__moveinit__", self.moved),
         ] {
             for ty in types {
-                callees.extend(structs.member_symbols(&export_type(ctx, params, ty)?, member));
+                callees.extend(structs.member_symbols(ty, member));
             }
         }
-        Ok(callees)
+        callees
     }
 }
 

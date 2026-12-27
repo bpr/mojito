@@ -26,10 +26,8 @@ use pliron::linked_list::LinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
-
-use mojito_types::types::Ty;
 
 use super::super::facts::{Body, MoveFacts, VarId, place_step, through};
 use super::super::loans::LoanFacts;
@@ -76,7 +74,7 @@ pub(in super::super) fn plan(
     let mut overwrites = HashSet::new();
     if !candidates.is_empty() {
         let slots = body.slots;
-        let receiver = receiver(ctx, body)?;
+        let receiver = receiver(ctx, body);
         let entry = entry_states(slots.names.len(), slots.params, receiver);
         let observed = observe_move_states(ctx, moves, entry, &mut |state, op| {
             if candidates
@@ -207,7 +205,7 @@ impl Stores<'_> {
                 continue;
             }
             let (root, path) = body.place_keys(reference)?;
-            let droppable = droppable_store(self.export(&place.ty)?.as_ref());
+            let droppable = matches!(place.ty, OptionalType::Some(ty) if droppable_store(ctx, ty));
             let static_part =
                 handle.is_none() && droppable && static_step(ctx, reference).unwrap_or(false);
             let through_reference = droppable
@@ -233,14 +231,6 @@ impl Stores<'_> {
             }
         }
         Ok(candidates)
-    }
-
-    /// The type `ty` names, when it names one.
-    fn export(&self, ty: &OptionalType) -> Result<Option<Ty>> {
-        match ty {
-            OptionalType::Some(ty) => self.body.reader.types.export(self.ctx, *ty).map(Some),
-            OptionalType::Absent => Ok(None),
-        }
     }
 
     /// The initializer of the value the write `store` stores into its
@@ -317,13 +307,7 @@ impl Stores<'_> {
     /// operands borrow none.
     fn independent(&self, value: Value, storage: &dyn Fn(VarId) -> bool, depth: usize) -> bool {
         let ctx = self.ctx;
-        if self
-            .body
-            .reader
-            .types
-            .export(ctx, value.get_type(ctx))
-            .is_ok_and(|ty| owns_its_bits(&ty))
-        {
+        if owns_its_bits(ctx, value.get_type(ctx)) {
             return true;
         }
         let Some(definition) = value.defining_op() else {
@@ -367,21 +351,11 @@ impl Stores<'_> {
 
 /// The `out self` slot of the initializer `body` reads, with its state
 /// entering the body: every field uninitialized.
-///
-/// # Errors
-///
-/// A receiver whose type does not export.
-pub(in super::super) fn receiver(ctx: &Context, body: &Body<'_>) -> Result<Option<(VarId, Node)>> {
-    let slots = body.slots;
-    let declarations = body.reader.types.declarations();
-    slots
-        .receiver(declarations)
-        .map(|slot| {
-            let ty = slot_type(ctx, body, slot)?;
-            let fields = receiver_fields(ty.as_ref(), declarations);
-            Ok((slot, receiver_entry(fields.as_deref())))
-        })
-        .transpose()
+pub(in super::super) fn receiver(ctx: &Context, body: &Body<'_>) -> Option<(VarId, Node)> {
+    let types = body.reader.types;
+    let slot = body.slots.receiver(types.declarations())?;
+    let fields = slot_type(ctx, body, slot).and_then(|ty| receiver_fields(ctx, ty, types.module()));
+    Some((slot, receiver_entry(fields)))
 }
 
 /// The type the slot `slot` of `body` holds.
@@ -389,17 +363,14 @@ pub(in super::super) fn slot_type(
     ctx: &Context,
     body: &Body<'_>,
     slot: VarId,
-) -> Result<Option<Ty>> {
+) -> Option<TypeHandle> {
     let value = body
         .slots
         .values
         .iter()
         .find(|(_, var)| **var == slot)
         .map(|(value, _)| *value);
-    value
-        .and_then(|value| referent(ctx, value.get_type(ctx)))
-        .map(|ty| body.reader.types.export(ctx, ty))
-        .transpose()
+    value.and_then(|value| referent(ctx, value.get_type(ctx)))
 }
 
 /// Whether the place a write `reference` reaches is a part the layout lays out

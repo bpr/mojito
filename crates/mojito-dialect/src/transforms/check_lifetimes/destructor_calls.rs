@@ -39,8 +39,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::types::Ty;
-
 use super::MODULE_INITIALIZER;
 use super::facts::{Slots, VarId};
 use crate::export::{chain_place, ordered_ops, value_register};
@@ -48,6 +46,7 @@ use crate::import::place_reference;
 use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ownership::MarkDestroyedOp;
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::lit::var::{Access, LoadConsumeOp, RefStoreOp, VarDeclOp};
 use crate::location::{locate_unlocated, location_span, value_location, without_origin};
 use crate::mojito::OptionalName;
@@ -56,7 +55,7 @@ use crate::mojito::lifecycle::{
 };
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, PayloadUseMode, PayloadVar, PlaceAttr, RefMakeOp, SlotsAttr, VarAttr,
-    VarStoreAttr, VarUseAttr, referent, slot_type,
+    VarStoreAttr, VarUseAttr, referent,
 };
 use crate::pack_deaths::{PackDeath, pack_deaths};
 use crate::place::{Place, UseMode, consumed_place_handle};
@@ -116,7 +115,7 @@ fn name_destructor(
     ctx: &Context,
     types: &TrivialTypes,
     op: Ptr<Operation>,
-    ty: Option<&Ty>,
+    ty: Option<TypeHandle>,
 ) -> Result<Option<FuncSymbolAttr>> {
     let Some(symbol) = ty.and_then(|ty| types.struct_member(ctx, ty, "__deinit__")) else {
         clear_destructor(ctx, op);
@@ -229,7 +228,7 @@ fn spill_register_deaths(
         let value = drop.get_operand(ctx);
         let ty = value.get_type(ctx);
         if !types.type_decl_info().register_passable(ctx, ty)? {
-            spilled.push((op, value, types.export(ctx, ty)?));
+            spilled.push((op, value, ty));
         }
     }
     if spilled.is_empty() {
@@ -248,7 +247,8 @@ fn spill_register_deaths(
             name: format!("$drop_r{register}"),
             ref_binding: false,
         });
-        let declared = VarDeclOp::new(ctx, var, slot_type(ctx, &ty)?).get_operation();
+        let slot = RefType::untracked(ctx, ty, OriginMutSlot::Known(true));
+        let declared = VarDeclOp::new(ctx, var, slot).get_operation();
         match last {
             Some(previous) => declared.insert_after(ctx, previous),
             None => declared.insert_at_front(slots.entry, ctx),
@@ -307,24 +307,19 @@ fn call_destructors(
     for op in ordered_ops(ctx, function) {
         if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
             let place = dying_place(ctx, &slots, destroy)?;
-            let ty = place.ty.map(|ty| types.export(ctx, ty)).transpose()?;
-            let Some(member) = name_destructor(ctx, types, op, ty.as_ref())? else {
+            let Some(member) = name_destructor(ctx, types, op, place.ty)? else {
                 continue;
             };
             let made = receiver(ctx, types, &slots, destroy, &place)?;
             let span = spans.get(&place.root).cloned().unwrap_or(Location::Unknown);
             lower_destroy_death(ctx, rewriter, destroy, member, (made, span))?;
         } else if let Some(drop) = Operation::get_op::<DropRegOp>(op, ctx) {
-            let ty = types.export(ctx, drop.get_operand(ctx).get_type(ctx))?;
-            if let Some(member) = name_destructor(ctx, types, op, Some(&ty))? {
+            let ty = drop.get_operand(ctx).get_type(ctx);
+            if let Some(member) = name_destructor(ctx, types, op, Some(ty))? {
                 lower_drop(ctx, rewriter, drop, member)?;
             }
         } else if let Some(teardown) = Operation::get_op::<PointerDestroyOp>(op, ctx) {
-            let element = teardown
-                .element(ctx)
-                .map(|element| types.export(ctx, element))
-                .transpose()?;
-            name_destructor(ctx, types, op, element.as_ref())?;
+            name_destructor(ctx, types, op, teardown.element(ctx))?;
         }
     }
     Ok(())

@@ -6,22 +6,35 @@
 //! scalar's zero, a call of the member the struct's conformance records, or a
 //! copy of the source's value.
 
-use mojito_checked::declaration::TraitDeclaration;
-use mojito_checked::declarations::Declarations;
-use mojito_types::types::{Ty, TyKind, builtin_copy_is_value_read, is_symbolic};
 use std::fmt;
 
-use crate::value::Const;
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
+use mojito_checked::declaration::TraitDeclaration;
+use mojito_types::types::struct_template;
+
+use crate::kgen::module::KgenModule;
+use crate::kgen::param::domain::{is_struct, known, spelled_type, vector};
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::types::{NoneType, ParamType};
+use crate::kgen::utils::{function, is_parametric};
+use crate::lit::structs::StructDeclOp;
+use crate::lit::types::{RefType, StructType};
+use crate::pop::memory::holds_reference;
+use crate::types::{dyn_cast, isa};
 
 /// The construction an initializer's witness call is at a closed type.
-#[derive(Clone, Debug, PartialEq)]
-pub enum InitializerConstruction<'d> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InitializerConstruction {
     /// A scalar's zero value.
-    Zero(Const),
+    Zero(PayloadValue),
     /// A call of the member `initializer` of the struct `ty` on the call's
     /// operands, `ty`'s arguments passed
     /// ([`crate::lifecycle_rules::initializer_arguments`]).
-    Call { initializer: &'d str, ty: Ty },
+    Call { initializer: String, ty: TypeHandle },
     /// A copy of the one operand's value, read through a reference that
     /// passes it by address.
     Copy,
@@ -30,8 +43,9 @@ pub enum InitializerConstruction<'d> {
 /// A construction its bound type cannot build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TypeConstructionError {
-    /// A default construction of a type that has no default.
-    NotAStruct(Ty),
+    /// A default construction of a type that has no default, as the source
+    /// spells it.
+    NotAStruct(String),
 }
 
 impl fmt::Display for TypeConstructionError {
@@ -49,68 +63,84 @@ impl std::error::Error for TypeConstructionError {}
 ///
 /// A nullary initializer's is `ty`'s default construction: a scalar's zero
 /// value, or a call of the member the struct's conformance records for the
-/// requirement ([`Declarations::witness`]). `Copyable`'s copies its source
+/// requirement ([`StructDeclOp::witness`]). `Copyable`'s copies its source
 /// ([`copy_construction`]), a built-in's by the value read. A type still
-/// symbolic, a struct recording no witness, and a copy at a type with no
+/// parametric, a struct recording no witness, and a copy at a type with no
 /// copy initializer here keep the call.
 ///
 /// # Errors
 ///
 /// When the closed type cannot be default-constructed.
-pub fn initializer_construction<'d>(
-    ty: &Ty,
+pub fn initializer_construction(
+    ctx: &Context,
+    ty: TypeHandle,
     requirement: &str,
     operands: usize,
-    declarations: &'d Declarations,
-) -> Result<Option<InitializerConstruction<'d>>, TypeConstructionError> {
+    module: &KgenModule,
+) -> Result<Option<InitializerConstruction>, TypeConstructionError> {
+    let applies_struct = isa::<StructType>(ctx, ty);
     if requirement == TraitDeclaration::copy_initializer().dispatch {
-        return Ok(match ty.kind() {
-            _ if operands != 1 => None,
-            kind if builtin_copy_is_value_read(kind) => Some(InitializerConstruction::Copy),
-            TyKind::Struct(..) => Some(copy_construction(ty, declarations)),
-            _ => None,
+        return Ok(if operands != 1 {
+            None
+        } else if holds_reference(ctx, ty) {
+            Some(InitializerConstruction::Copy)
+        } else if applies_struct {
+            Some(copy_construction(ctx, ty, module))
+        } else {
+            let opaque =
+                isa::<ParamType>(ctx, ty) || isa::<RefType>(ctx, ty) || function(ctx, ty).is_some();
+            (!opaque).then_some(InitializerConstruction::Copy)
         });
     }
-    if is_symbolic(ty) {
+    if is_parametric(ctx, ty) {
         return Ok(None);
     }
-    let zero = match ty.kind() {
-        kind if kind.is_int() || kind.is_uint() => Some(Const::Int(0)),
-        kind if kind.is_bool() => Some(Const::Bool(false)),
-        kind if kind.is_float64() => Some(Const::Float(0.0)),
-        TyKind::None => Some(Const::None),
-        _ => None,
-    };
-    if let Some(zero) = zero {
+    if let Some(zero) = zero(ctx, ty) {
         return Ok(Some(InitializerConstruction::Zero(zero)));
     }
-    match ty.kind() {
-        TyKind::Struct(..) => Ok(declarations
-            .witness(ty, requirement)
-            .map(|initializer| initializer_call(ty, initializer))),
-        _ => Err(TypeConstructionError::NotAStruct(ty.clone())),
+    if !applies_struct {
+        return Err(TypeConstructionError::NotAStruct(spelled_type(ctx, ty)));
     }
+    Ok(declaration(ctx, ty, module)
+        .and_then(|declaration| declaration.witness(ctx, requirement))
+        .map(|initializer| InitializerConstruction::Call { initializer, ty }))
 }
 
 /// The copy construction (`S(copy=x)`) of the struct `ty`.
 ///
-/// It is a call of the copy initializer the struct's member table records
-/// ([`Declarations::copy_initializer`]), or the value's copy for a struct
-/// whose copy is its trivial fieldwise copy, which records none.
-pub fn copy_construction<'d>(
-    ty: &Ty,
-    declarations: &'d Declarations,
-) -> InitializerConstruction<'d> {
-    declarations
-        .copy_initializer(ty)
+/// It is a call of the `__copyinit__` the struct's member table records, or
+/// the value's copy for a struct whose copy is its trivial fieldwise copy,
+/// which records none.
+pub fn copy_construction(
+    ctx: &Context,
+    ty: TypeHandle,
+    module: &KgenModule,
+) -> InitializerConstruction {
+    declaration(ctx, ty, module)
+        .and_then(|declaration| declaration.member(ctx, "__copyinit__"))
         .map_or(InitializerConstruction::Copy, |initializer| {
-            initializer_call(ty, initializer)
+            InitializerConstruction::Call { initializer, ty }
         })
 }
 
-fn initializer_call<'d>(ty: &Ty, initializer: &'d str) -> InitializerConstruction<'d> {
-    InitializerConstruction::Call {
-        initializer,
-        ty: ty.clone(),
+/// The declaration `module` has of the struct `ty` applies, an instance's
+/// its template's.
+fn declaration(ctx: &Context, ty: TypeHandle, module: &KgenModule) -> Option<StructDeclOp> {
+    let applied = dyn_cast::<StructType>(ctx, ty)?;
+    module.lookup_struct(struct_template(&applied.symbol))
+}
+
+/// The zero of `ty`, when it is a scalar default-constructed as a constant.
+fn zero(ctx: &Context, ty: TypeHandle) -> Option<PayloadValue> {
+    if is_struct(ctx, ty, LangItem::Bool) {
+        return Some(PayloadValue::Bool(false));
+    }
+    if isa::<NoneType>(ctx, ty) {
+        return Some(PayloadValue::None);
+    }
+    match known(ctx, &vector(ctx, ty)?)? {
+        (Dtype::Int | Dtype::UInt, 1) => Some(PayloadValue::Int(0)),
+        (Dtype::Float64, 1) => Some(PayloadValue::Float(0.0f64.to_bits())),
+        _ => None,
     }
 }

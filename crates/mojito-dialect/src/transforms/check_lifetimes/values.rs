@@ -26,13 +26,12 @@ use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, through};
 use super::register_ends::{RegisterEnds, region_arguments};
+use crate::destructor_rules::droppable_store;
 use crate::export::ordered_ops;
 use crate::kgen::pog::OptionalType;
 use crate::lit::var::{Access, RefStoreOp};
 use crate::mojito::slot::{PlaceAttr, RefMakeOp, VarDeclareOp, referent};
-use crate::value_set::{
-    DenseSet, Part, RootRules, StoredParts, ValueDeath, ValueRef, ValueSet, holds_droppable,
-};
+use crate::value_set::{DenseSet, Part, RootRules, StoredParts, ValueDeath, ValueRef, ValueSet};
 
 /// The layout of one generator's slots and owned values ([`ValueSet`]),
 /// with the values and ops drop elaboration reads it by.
@@ -170,9 +169,7 @@ impl DropValues {
                 OptionalType::Absent => Ok(None),
             }
         };
-        let droppable = |place: &PlaceAttr| -> Result<bool> {
-            Ok(export(&place.ty)?.is_some_and(|ty| holds_droppable(&ty)))
-        };
+        let droppable = |place: &PlaceAttr| matches!(place.ty, OptionalType::Some(ty) if droppable_store(ctx, ty));
         let split = |parts: &mut StoredParts, reference: Value, place: &PlaceAttr| -> Result<()> {
             let (root, path) = body.owned_path(reference)?;
             if let Some(path) = path
@@ -218,7 +215,7 @@ impl DropValues {
                 let reference = op.deref(ctx).get_operand(1);
                 match &Access::carried(ctx, op)[..] {
                     [Access::Store(_)] => seen = seen.max(body.slot(reference)? + 1),
-                    [Access::Place(place)] if through(place).is_none() && droppable(place)? => {
+                    [Access::Place(place)] if through(place).is_none() && droppable(place) => {
                         split(&mut parts, reference, place)?;
                     }
                     _ => {}
@@ -230,7 +227,7 @@ impl DropValues {
                     && through(&place) == Some(root)
                     && (root as usize) < slots.params
                     && signature.is_ref(root as usize)
-                    && droppable(&place)?
+                    && droppable(&place)
                 {
                     handles.insert(make.get_result(ctx), root);
                     places.entry(root).or_insert(op);

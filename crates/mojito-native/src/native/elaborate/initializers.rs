@@ -23,11 +23,10 @@ use mojito_dialect::export::ordered_ops;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::pliron::context::Ptr;
+use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_dialect::transforms::initializers::{
-    called_witness, construct, fold_site, initializer_witness,
-};
+use mojito_dialect::transforms::initializers::{construct, initializer_witness};
 use mojito_dialect::value::GetWitness;
 
 use super::{Construct, Instantiation, PendingInitializer};
@@ -103,32 +102,32 @@ impl Instantiation<'_, '_, '_, '_> {
         call: CallParamOp,
         bindings: &Bindings,
     ) -> Result<Option<Ptr<Operation>>, MonoError> {
-        let site = match fold_site(self.ctx, self.params, call) {
-            Ok(site) => site,
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
+        let witness = match self.witness(call) {
+            Ok(witness) => witness,
+            Err(detail) => {
                 self.refuse(Construct::NotAGeneratorOp, detail);
                 return Ok(None);
             }
         };
-        let (template, operands) = (self.template.clone(), site.args.len());
-        let construction = match self.answered(|specializer| {
-            specializer.initializer_construction(&template, (&site.witness, operands), bindings)
+        let template = self.template.clone();
+        let operands = call.get_operation().deref(self.ctx).get_num_operands();
+        let symbols = Rc::clone(self.shared.generators.symbols());
+        let construction = match self.answered_over(|specializer, (ctx, _)| {
+            let site = (&witness, operands);
+            specializer.initializer_construction(&template, (ctx, &symbols), site, bindings)
         })? {
             Ok(Some(construction)) => construction,
             Ok(None) => return Ok(None),
             Err((construct, detail)) => {
                 self.refuse(
                     construct,
-                    format!("constructing `{}`: {detail}", site.witness.ty),
+                    format!("constructing `{}`: {detail}", witness.ty),
                 );
                 return Ok(None);
             }
         };
-        let symbols = Rc::clone(self.shared.generators.symbols());
-        let made = self.rewriting(|ctx, rewriter| {
-            construct(ctx, rewriter, (call, &site), construction, &symbols)
-        });
+        let made =
+            self.rewriting(|ctx, rewriter| construct(ctx, rewriter, call, construction, &symbols));
         match made {
             Ok(made) => Ok(Some(made)),
             Err(error) => {
@@ -140,9 +139,11 @@ impl Instantiation<'_, '_, '_, '_> {
     }
 
     /// The witness the initializer witness `call` calls; the detail of one
-    /// that does not export.
+    /// carries none, or one that does not export.
     fn witness(&self, call: CallParamOp) -> Result<GetWitness, String> {
-        called_witness(self.ctx, self.params, call)
+        call.callee(self.ctx)
+            .ok_or_else(|| "an initializer witness call without its witness".to_string())?
+            .export(self.ctx, self.params)
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 }

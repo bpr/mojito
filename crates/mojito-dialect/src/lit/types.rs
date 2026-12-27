@@ -101,6 +101,16 @@ impl RefType {
     /// as `mutability`, whose origin is the untracked one: mutable unless
     /// `mutability` is closed and immutable.
     pub fn untracked(ctx: &Context, referent: TypeHandle, mutability: OriginMutSlot) -> TypeHandle {
+        Self::untracked_in(ctx, referent, mutability, PayloadAddressSpace::Known(0))
+    }
+
+    /// [`Self::untracked`] in `address_space`.
+    pub fn untracked_in(
+        ctx: &Context,
+        referent: TypeHandle,
+        mutability: OriginMutSlot,
+        address_space: PayloadAddressSpace,
+    ) -> TypeHandle {
         let origin = OriginMutSlot::Known(mutability != OriginMutSlot::Known(false));
         let origin = TypedOrigin {
             origin: Uniqued::new(
@@ -109,7 +119,7 @@ impl RefType {
             ),
             ty: OriginType::get(ctx, mutability).into(),
         };
-        Self::get(ctx, referent, origin, PayloadAddressSpace::Known(0)).into()
+        Self::get(ctx, referent, origin, address_space).into()
     }
 }
 

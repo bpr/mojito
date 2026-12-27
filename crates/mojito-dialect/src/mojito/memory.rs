@@ -234,6 +234,6 @@ fn parameter_ty(
 }
 
 /// How many `!lit.ref`s deep `ty` is.
-fn reference_depth(ctx: &Context, ty: TypeHandle) -> usize {
+pub(crate) fn reference_depth(ctx: &Context, ty: TypeHandle) -> usize {
     std::iter::successors(referent(ctx, ty), |ty| referent(ctx, *ty)).count()
 }

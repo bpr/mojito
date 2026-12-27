@@ -43,7 +43,6 @@ use pliron::value::{DefiningEntity, Value};
 
 use crate::attr_type_walker::{AttrPart, attribute_parts};
 use crate::call_bindings::passes_receiver;
-use crate::consumes::is_destroy_witness;
 use crate::export::{ScalarForm, defined_values, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::StructCreateOp;
@@ -80,8 +79,9 @@ use crate::transforms::callee_reads::{
     LifecycleRuns, call_target, direct_callee, function_value, op_values,
 };
 use crate::transforms::forward_view::{Body, View};
+use crate::transforms::lifecycle_calls::destroy_witness;
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{dyn_cast, export_type, import_type};
+use crate::types::{dyn_cast, export_type};
 use crate::value::CallParamArg;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::receiver_value_ty;
@@ -189,7 +189,6 @@ impl<'b> ReducedBody<'b> {
     pub fn named_bodies(&self, signature: Option<&FunctionDeclaration>) -> Result<NamedBodies> {
         let ctx = self.body.ctx;
         let params = self.body.types.params();
-        let declarations = self.body.types.declarations();
         let nested = |name: &str| -> Result<bool> {
             let declaration = self.body.types.module().declaration(ctx, name)?;
             Ok(declaration.is_some_and(|declaration| declaration.enclosing.is_some()))
@@ -197,11 +196,7 @@ impl<'b> ReducedBody<'b> {
         let ops = &self.viewed.ops;
         let module = self.body.types.module();
         let mut named = NamedBodies {
-            targets: LifecycleRuns::of(ctx, ops.iter().copied()).callees(
-                ctx,
-                params,
-                (module, declarations),
-            )?,
+            targets: LifecycleRuns::of(ctx, ops.iter().copied()).callees(ctx, module),
             ..NamedBodies::default()
         };
         let mut lifted = LiftedBodies::new();
@@ -376,12 +371,12 @@ impl<'b> ReducedBody<'b> {
     ) -> Result<UnreadParameters> {
         let ctx = self.body.ctx;
         let declarations = self.body.types.declarations();
-        let structs = StructReads::with_members(declarations, callees);
+        let structs = StructReads::with_members(ctx, self.body.types.module(), callees);
         let Some(reads) = ParameterReads::new(
             self.body.symbol,
             &self.declaration,
             declarations,
-            &structs,
+            (&structs, self.body.types.params()),
             nested,
             callees,
         ) else {
@@ -420,17 +415,7 @@ impl<'b> ReducedBody<'b> {
             error_slots,
             ..
         } = census;
-        let destroyed = destroyed
-            .iter()
-            .map(|ty| import_type(ctx, ty))
-            .collect::<Result<Vec<_>>>()?;
-        let types = self.body.types;
-        let structs = destroyed_by(ctx, destroyed, types.module())
-            .structs
-            .into_iter()
-            .map(|ty| types.export(ctx, ty))
-            .collect::<Result<Vec<_>>>()?;
-        reads.destroyed(&structs);
+        reads.destroyed(&destroyed_by(ctx, destroyed, self.body.types.module()).structs)?;
         let slot_reads = census_slot_reads(ctx, &viewed.view, &allocations, &error_slots)?;
         Ok(reads.finish(&slot_reads))
     }
@@ -691,7 +676,7 @@ struct Census<'c, 'd, 'a, 'v, 't> {
     values: &'v mut ValueTypes<'t>,
     /// The type of each value a drop or a destroy witness tears down
     /// whole.
-    destroyed: Vec<Ty>,
+    destroyed: Vec<TypeHandle>,
     /// Each allocation named after a candidate in `slot_binders`, by its
     /// name.
     allocations: Vec<(String, Value)>,
@@ -771,16 +756,12 @@ impl Census<'_, '_, '_, '_, '_> {
                 self.allocations.push((name.clone(), address));
             }
         } else if Operation::is_op::<DropRegOp>(op, ctx) {
-            let dying = self.values.value_ty(op.deref(ctx).get_operand(0))?;
+            let dying = op.deref(ctx).get_operand(0).get_type(ctx);
             self.destroyed.push(dying);
         }
+        let destroys = destroy_witness(ctx, op).and_then(|call| call.callee(ctx));
         self.destroyed
-            .extend(parts.iter().filter_map(|part| match part {
-                AttrPart::Witness(witness) if is_destroy_witness(witness) => {
-                    Some(witness.ty.clone())
-                }
-                _ => None,
-            }));
+            .extend(destroys.map(|witness| witness.type_value));
         if self.reads_layout_alone(op)? {
             return Ok(());
         }
@@ -797,9 +778,8 @@ impl Census<'_, '_, '_, '_, '_> {
             } else {
                 "__moveinit__"
             };
-            let value = self.values.value_ty(op.deref(ctx).get_result(0))?;
-            self.reads.member(&value, member);
-            return Ok(());
+            let value = op.deref(ctx).get_result(0).get_type(ctx);
+            return self.reads.member(value, member);
         }
         match self.viewed.calls.get(&op) {
             Some(call) if self.call(op, call)? => Ok(()),
@@ -834,10 +814,10 @@ impl Census<'_, '_, '_, '_, '_> {
             .transpose()?;
         if self
             .reads
-            .constructor_call(callee, constructed.as_ref(), &parts, own_recorded)
+            .constructor_call(callee, constructed.as_ref(), &parts, own_recorded)?
             || self
                 .reads
-                .destructor_call(callee, receiver, &parts, own_recorded)
+                .destructor_call(callee, receiver, &parts, own_recorded)?
         {
             return Ok(true);
         }
