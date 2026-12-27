@@ -424,7 +424,7 @@ fn holds_type(ctx: &Context, reader: Ptr<Operation>, value: Value, given: Value)
 /// where the value is defined; returns how many moved or went.
 ///
 /// Upstream's `LowerLIT` replaces such a value by its one field
-/// (`Declarations::flattened_singleton`), so a read of the field is the
+/// (`TypeDeclInfo::flattened_singleton`), so a read of the field is the
 /// value itself: two are one value, and one in a region is no op of that
 /// region. Only a read of a register-passable trivial field is one, and not
 /// a read of a constant, which folds, nor of a raising call's result, which
@@ -511,8 +511,10 @@ fn wrapper_read(ctx: &Context, op: Ptr<Operation>, types: &TrivialTypes) -> Resu
     if unset || defined_by::<ParamConstantOp>(ctx, base).is_some() {
         return Ok(None);
     }
-    let wrapper = types.export(ctx, base.get_type(ctx))?;
-    Ok((types.declarations().flattened_singleton(&wrapper)
-        && types.copy_is_identity(ctx, field)?)
-    .then_some(base))
+    let info = types.type_decl_info();
+    Ok(
+        (info.flattened_singleton(ctx, base.get_type(ctx))?
+            && info.copy_is_identity(ctx, field)?)
+        .then_some(base),
+    )
 }

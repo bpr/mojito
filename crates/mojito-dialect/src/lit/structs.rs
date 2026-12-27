@@ -72,7 +72,7 @@ use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder, export_param, import_param};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
-use crate::kgen::pog::{export_constraint, import_constraint};
+use crate::kgen::pog::{ConstraintKey, export_constraint, import_constraint};
 use crate::kgen::types::{GeneratorType, NoneType, TypeType};
 use crate::mojito::{
     ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, Conditions, ConditionsAttr,
@@ -260,6 +260,59 @@ impl StructDeclOp {
             member.template
         };
         evaluator.rebound_type(ctx, template).ok()
+    }
+
+    /// Each field's name and type, in declaration order.
+    pub fn fields(&self, ctx: &Context) -> Vec<(String, TypeHandle)> {
+        self.body(ctx)
+            .deref(ctx)
+            .iter(ctx)
+            .filter_map(|op| Operation::get_op::<StructFieldOp>(op, ctx))
+            .filter_map(|field| field.field(ctx))
+            .collect()
+    }
+
+    /// Each trait the struct declares it conforms to beside the conditions it
+    /// does so under, any of which suffices.
+    pub fn declared_conformances(&self, ctx: &Context) -> Vec<(String, Vec<ConstraintKey>)> {
+        let traits = type_attr(ctx, self.get_operation(), &ATTR_KEY_CANONICAL_TRAIT)
+            .and_then(|handle| dyn_cast::<TraitType>(ctx, handle))
+            .map_or_default(|traits| traits.0.clone());
+        let operation = self.get_operation().deref(ctx);
+        let conditions = operation
+            .attributes
+            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)
+            .map_or_default(|extra| extra.declared.clone());
+        traits
+            .into_iter()
+            .zip(conditions)
+            .map(|(name, row)| (name, row.conditions))
+            .collect()
+    }
+
+    /// The conditions under which the struct conforms to `trait_name`, any of
+    /// which suffices, where the declaration pass synthesized an answer.
+    pub fn conformance(&self, ctx: &Context, trait_name: &str) -> Option<Vec<ConstraintKey>> {
+        self.conformances(ctx)
+            .into_iter()
+            .filter(|table| table.trait_name(ctx).as_deref() == Some(trait_name))
+            .find_map(|table| table.conditions(ctx))
+            .map(|ConditionsAttr(conditions)| conditions)
+    }
+
+    /// Whether the struct carries `@__transparent_wrapper`, which `LowerLIT`
+    /// replaces by its one field.
+    pub fn is_transparent_wrapper(&self, ctx: &Context) -> bool {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<UnitAttr>(&ATTR_KEY_TRANSPARENT_WRAPPER)
+            .is_some()
+    }
+
+    /// The message of a struct whose values must be destroyed explicitly.
+    pub fn linear_type_error_msg(&self, ctx: &Context) -> Option<String> {
+        string(ctx, self.get_operation(), &ATTR_KEY_LINEAR_TYPE_ERROR_MSG)
     }
 
     /// The `!kgen.generator` whose input list is the struct's parameters.
@@ -999,7 +1052,7 @@ fn struct_extra(ctx: &Context, declaration: &StructDeclaration) -> Result<Struct
 fn import_conditions(
     ctx: &Context,
     conditions: &[mojito_types::types::GenericConstraint],
-) -> Result<Vec<crate::kgen::pog::ConstraintKey>> {
+) -> Result<Vec<ConstraintKey>> {
     conditions
         .iter()
         .map(|condition| import_constraint(ctx, condition))
@@ -1009,7 +1062,7 @@ fn import_conditions(
 fn export_conditions(
     ctx: &Context,
     params: &ExportContext,
-    conditions: &[crate::kgen::pog::ConstraintKey],
+    conditions: &[ConstraintKey],
 ) -> Result<Vec<mojito_types::types::GenericConstraint>> {
     conditions
         .iter()

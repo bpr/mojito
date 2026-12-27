@@ -138,17 +138,12 @@ fn name_destructor(
 /// elements' deaths and its slot's end, each at the death's location
 /// ([`pack_deaths`]).
 fn refine_packs(ctx: &mut Context, function: Ptr<Operation>, types: &TrivialTypes) -> Result<()> {
-    let declarations = types.declarations();
     let slots = Slots::of(ctx, function)?;
     let owned_pack = types
         .module()
         .declaration(ctx, &slots.symbol)?
         .and_then(owned_pack_slot);
-    let runs_no_code = |ty: TypeHandle| {
-        types
-            .export(ctx, ty)
-            .map(|ty| declarations.drop_runs_no_code(&ty))
-    };
+    let runs_no_code = |ty: TypeHandle| types.type_decl_info().drop_runs_no_code(ctx, ty);
     let mut refined = Vec::new();
     for op in ordered_ops(ctx, function) {
         let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) else {
@@ -225,7 +220,6 @@ fn spill_register_deaths(
     function: Ptr<Operation>,
     types: &TrivialTypes,
 ) -> Result<()> {
-    let declarations = types.declarations();
     let slots = Slots::of(ctx, function)?;
     let mut spilled = Vec::new();
     for op in ordered_ops(ctx, function) {
@@ -233,9 +227,9 @@ fn spill_register_deaths(
             continue;
         };
         let value = drop.get_operand(ctx);
-        let ty = types.export(ctx, value.get_type(ctx))?;
-        if !declarations.register_passable(&ty) {
-            spilled.push((op, value, ty));
+        let ty = value.get_type(ctx);
+        if !types.type_decl_info().register_passable(ctx, ty)? {
+            spilled.push((op, value, types.export(ctx, ty)?));
         }
     }
     if spilled.is_empty() {
@@ -357,8 +351,7 @@ fn receiver(
         ty: OptionalType::Some(handle),
         through: OptionalNumber::Absent,
     });
-    let ty = types.export(ctx, handle)?;
-    if types.declarations().register_passable(&ty) {
+    if types.type_decl_info().register_passable(ctx, handle)? {
         let access = if place.proj.is_empty() && place.through.is_none() {
             Access::Use(VarUseAttr {
                 mode: PayloadUseMode::import(UseMode::Forward),

@@ -13,11 +13,12 @@
 //! vector in one and none in an argument no field reads. A type here names
 //! its struct, whose fields are its declaration's.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::operation::{Operation, verify_operation};
@@ -26,15 +27,17 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::{input_err, verify_err};
 
-use mojito_checked::declarations::field_types_in;
-use mojito_types::types::{SimdWidth, Ty, TyKind, kgen_simd_slots};
-
-use crate::kgen::module::struct_decls;
 use crate::kgen::ops::FuncOp;
-use crate::lifecycle_rules::StructDeclarations;
-use crate::lit::structs::DeclaredStruct;
+use crate::kgen::param::domain::{known_dtype, known_width, vector};
+use crate::kgen::param::spelled_param;
+use crate::kgen::types::{FuncType, SimdDtypeSlot, SimdType, StructType, VariantType};
+use crate::lit::type_decl_info::TypeDeclInfo;
+use crate::lit::types::RefPackType;
+use crate::mojito::RuntimePackType;
+use crate::pop::memory::address_element;
+use crate::pop::types::ArrayType;
 use crate::rewriter::{nested_ops, region_blocks};
-use crate::types::{ExportContext, export_type};
+use crate::types::dyn_cast;
 
 /// The name the pass is registered under.
 pub const PASS_NAME: &str = "kgen-verifier";
@@ -71,9 +74,7 @@ impl Pass for KgenVerifierPass {
 
 /// The verification of each `kgen.func` a module declaring its structs holds.
 pub struct KgenVerifier {
-    params: ExportContext,
-    /// The structs a value's type names, each instance under its own name.
-    structs: HashMap<String, DeclaredStruct>,
+    info: TypeDeclInfo,
     /// The vector each type met so far holds of a length LLVM lowers none
     /// of, as it is spelled, if it holds one.
     refused: HashMap<TypeHandle, Option<String>>,
@@ -85,14 +86,10 @@ impl KgenVerifier {
     ///
     /// # Errors
     ///
-    /// A `lit.struct_decl` without its symbol.
+    /// As [`TypeDeclInfo::of`].
     pub fn new(ctx: &Context, module: ModuleOp) -> Result<Self> {
         Ok(Self {
-            structs: struct_decls(ctx, module)?
-                .into_iter()
-                .map(|(name, structure)| (name, DeclaredStruct::new(structure)))
-                .collect(),
-            params: ExportContext::default(),
+            info: TypeDeclInfo::of(ctx, module)?,
             refused: HashMap::new(),
         })
     }
@@ -102,8 +99,7 @@ impl KgenVerifier {
     /// # Errors
     ///
     /// The first vector length refused, in op order, and otherwise the first
-    /// finding of an op's verifier; or a type or a struct declaration that does
-    /// not export.
+    /// finding of an op's verifier.
     pub fn function(&mut self, ctx: &Context, func: Ptr<Operation>) -> Result<()> {
         for op in std::iter::once(func).chain(nested_ops(ctx, func)) {
             self.vector_lengths(ctx, op)?;
@@ -130,7 +126,7 @@ impl KgenVerifier {
         }
         for ty in types {
             if !self.refused.contains_key(&ty) {
-                let refused = self.refused(ctx, ty)?;
+                let refused = refused_vector(ctx, ty, &self.info, &mut HashSet::new());
                 self.refused.insert(ty, refused);
             }
             if let Some(Some(vector)) = self.refused.get(&ty) {
@@ -142,21 +138,6 @@ impl KgenVerifier {
         }
         Ok(())
     }
-
-    /// The vector of a refused length `ty` holds ([`refused_vector`]).
-    fn refused(&self, ctx: &Context, ty: TypeHandle) -> Result<Option<String>> {
-        let unread = RefCell::new(None);
-        let structure = |name: &str| {
-            let structure = self.structs.get(name)?;
-            structure
-                .declaration(ctx, &self.params)
-                .map_err(|error| unread.replace(Some(error)))
-                .ok()
-        };
-        let exported = export_type(ctx, &self.params, ty)?;
-        let refused = refused_vector(&exported, &structure, &mut HashSet::new());
-        unread.into_inner().map_or(Ok(refused), Err)
-    }
 }
 
 /// The longest vector LLVM lowers: `SelectionDAG`'s operand limit.
@@ -166,53 +147,52 @@ const MAX_SIMD_LENGTH: i64 = 1 << 15;
 /// lowers none of, as upstream spells it. `walked` holds each struct type
 /// met, since a struct may point to itself.
 fn refused_vector(
-    ty: &Ty,
-    structs: &StructDeclarations<'_>,
-    walked: &mut HashSet<Ty>,
+    ctx: &Context,
+    ty: TypeHandle,
+    info: &TypeDeclInfo,
+    walked: &mut HashSet<TypeHandle>,
 ) -> Option<String> {
-    let kind = ty.kind();
-    if let Some((dtype, width)) = kind.as_simd().or_else(|| kgen_simd_slots(kind)) {
-        let lane = dtype.known().map_or_else(
-            || dtype.to_string(),
-            |dtype| dtype.kgen_mnemonic().to_string(),
-        );
-        return refused_length(&width).map(|width| format!("!kgen.simd<{width}, {lane}>"));
+    let storage = dyn_cast::<SimdType>(ctx, ty).map(|storage| storage.clone());
+    if let Some(vector) = storage.or_else(|| vector(ctx, ty)) {
+        return refused_length(ctx, &vector).map(|width| {
+            let lane = match &vector.dtype {
+                SimdDtypeSlot::Address => "address".to_string(),
+                SimdDtypeSlot::Known(dtype) => dtype.0.kgen_mnemonic().to_string(),
+                SimdDtypeSlot::Expr(dtype) => known_dtype(ctx, &vector).map_or_else(
+                    || spelled_param(ctx, *dtype),
+                    |dtype| dtype.kgen_mnemonic().to_string(),
+                ),
+            };
+            format!("!kgen.simd<{width}, {lane}>")
+        });
     }
-    if let Some((element, _)) = kind.address_parts() {
-        return refused_vector(element, structs, walked);
+    if let Some(element) = address_element(ctx, ty) {
+        return refused_vector(ctx, element, info, walked);
     }
-    match kind {
-        TyKind::KgenAddressSimd { width } => {
-            refused_length(width).map(|width| format!("!kgen.simd<{width}, address>"))
-        }
-        TyKind::PopArray { element, .. } => refused_vector(element, structs, walked),
-        TyKind::Tuple(elements)
-        | TyKind::RuntimePack(elements)
-        | TyKind::Variant(elements)
-        | TyKind::LitRefPack { elements, .. } => elements
-            .iter()
-            .find_map(|element| refused_vector(element, structs, walked)),
-        TyKind::Func(func) => func
-            .params
-            .iter()
-            .chain(&func.variadic)
-            .chain(&func.kw_variadic)
-            .chain([&func.ret])
-            .chain(&func.error)
-            .find_map(|ty| refused_vector(ty, structs, walked)),
-        _ => {
-            let fields = field_types_in(ty, structs)?;
-            walked.insert(ty.clone()).then_some(())?;
-            fields
-                .iter()
-                .find_map(|(_, field)| refused_vector(field, structs, walked))
-        }
-    }
+    let held = if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
+        vec![array.element]
+    } else if let Some(elements) = dyn_cast::<StructType>(ctx, ty) {
+        elements.0.clone()
+    } else if let Some(elements) = dyn_cast::<RuntimePackType>(ctx, ty) {
+        elements.0.clone()
+    } else if let Some(alternatives) = dyn_cast::<VariantType>(ctx, ty) {
+        alternatives.0.clone()
+    } else if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
+        pack.elements.clone()
+    } else if let Some(func) = dyn_cast::<FuncType>(ctx, ty) {
+        let values = dyn_cast::<FunctionType>(ctx, func.values)?;
+        [values.arg_types(), values.res_types()].concat()
+    } else {
+        let fields = info.field_types(ctx, ty)?;
+        walked.insert(ty).then_some(())?;
+        fields.into_iter().map(|(_, field)| field).collect()
+    };
+    held.into_iter()
+        .find_map(|ty| refused_vector(ctx, ty, info, walked))
 }
 
-/// The length `width` when it is known and LLVM lowers no vector of it.
-fn refused_length(width: &SimdWidth) -> Option<i64> {
-    width
-        .known()
+/// The length of `vector` when it is known and LLVM lowers no vector of it.
+fn refused_length(ctx: &Context, vector: &SimdType) -> Option<i64> {
+    known_width(ctx, vector)
         .filter(|width| !(1..=MAX_SIMD_LENGTH).contains(width) || width.count_ones() != 1)
 }

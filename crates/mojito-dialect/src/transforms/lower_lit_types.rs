@@ -1126,11 +1126,12 @@ impl Walk<'_, '_> {
         ty: &Ty,
         member: Option<FuncSymbolAttr>,
     ) -> Result<()> {
-        if member.is_none() && self.declarations.drop_runs_no_code(ty) {
+        let storage_type = import_type(ctx, ty)?;
+        let info = self.types.type_decl_info();
+        if member.is_none() && info.drop_runs_no_code(ctx, storage_type)? {
             return Ok(());
         }
-        let storage_type = import_type(ctx, ty)?;
-        if self.declarations.register_passable(ty) {
+        if info.register_passable(ctx, storage_type)? {
             let load = LoadOp::new(ctx, address, storage_type).get_operation();
             let value = self.rewriter.define_unspanned(ctx, op, load);
             load.insert_before(ctx, op);

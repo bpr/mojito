@@ -33,6 +33,7 @@ use crate::kgen::module::Callee;
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StructType as LiteralStructType;
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::StructType;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::transforms::callees::Callees;
@@ -118,6 +119,11 @@ impl<'a> FoldAdaptor<'a> {
     /// Which of the module's types are register-passable trivial.
     pub const fn types(&self) -> &'a TrivialTypes {
         self.types
+    }
+
+    /// What the module's declarations say of a type.
+    pub const fn type_decl_info(&self) -> &'a TypeDeclInfo {
+        self.types.type_decl_info()
     }
 
     /// The module's struct declarations.

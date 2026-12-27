@@ -28,6 +28,7 @@ use crate::kgen::pog::OptionalNumber;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
+use crate::lit::type_decl_info::has_no_destructor;
 use crate::mojito::PayloadErrorSlot;
 use crate::mojito::call::{CallMethodOp, name_of};
 use crate::mojito::lifecycle::{ValueCopyOp, ValueMoveOp};
@@ -44,7 +45,6 @@ use crate::rewriter::{error_slots, nested_ops, remove_operands, remove_results};
 use crate::transforms::callees::Callees;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::has_no_destructor;
 /// Erase from `function`, the function op `symbol` so declared, each op
 /// nothing reads that only computes its results, each allocation only
 /// stored to, and each `hlcf.if` or `hlcf.loop` result nothing reads, until
@@ -447,7 +447,7 @@ impl Body<'_> {
             return Ok(false);
         }
         for operand in op.deref(ctx).operands() {
-            if !has_no_destructor(&self.types.export(ctx, operand.get_type(ctx))?) {
+            if !has_no_destructor(ctx, operand.get_type(ctx)) {
                 return Ok(false);
             }
         }

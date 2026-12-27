@@ -1,0 +1,653 @@
+//! What the declarations say of a type handle is what `Declarations` says of
+//! its `Ty`.
+
+use std::collections::HashMap;
+
+use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_checked::checked::StructConformance;
+use mojito_checked::declaration::{
+    ExplicitDestroyObligation, StructDeclaration, StructMember, TraitDeclaration,
+};
+use mojito_checked::declarations::Declarations;
+use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
+use mojito_types::origin::{Mutability, Origin, OriginParamId};
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{
+    AddressSpaceSlot, ArraySize, ConstraintOperand, DependentType, GenericConstraint,
+    OriginMutability, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+};
+
+use super::*;
+use crate::import::fragment_module;
+use crate::types::import_type;
+
+fn id(owner: &str, slot: usize) -> ParamId {
+    ParamId::new(owner, slot)
+}
+
+fn type_param(owner: &str, slot: usize, name: &str, variadic: bool) -> ParamDecl {
+    ParamDecl::Type {
+        id: id(owner, slot),
+        name: name.to_string(),
+        bounds: Vec::new(),
+        trait_param: None,
+        callable_bound: None,
+        default: None,
+        infer_only: false,
+        keyword_only: false,
+        variadic,
+        constraints: Vec::new(),
+    }
+}
+
+fn value_param(owner: &str, slot: usize, name: &str, ty: Ty) -> ParamDecl {
+    ParamDecl::Value {
+        id: id(owner, slot),
+        name: name.to_string(),
+        ty,
+        default: None,
+        callable_default: None,
+        infer_only: false,
+        keyword_only: false,
+        variadic: false,
+        constraints: Vec::new(),
+    }
+}
+
+/// The type parameter `name` of `owner` under `bounds`.
+fn bounded(owner: &str, slot: usize, name: &str, bounds: &[&str]) -> Ty {
+    TyKind::Param {
+        binder: ParamRef {
+            id: id(owner, slot),
+            name: name.into(),
+        },
+        bounds: bounds.iter().map(ToString::to_string).collect(),
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into()
+}
+
+fn applied(name: &str, arguments: Vec<TyArg>) -> Ty {
+    TyKind::Struct(SymbolRef::new(name), arguments).into()
+}
+
+fn over(name: &str, types: &[&Ty]) -> Ty {
+    applied(
+        name,
+        types.iter().map(|ty| TyArg::Ty((*ty).clone())).collect(),
+    )
+}
+
+fn row(trait_name: &str, conditions: Vec<GenericConstraint>) -> StructConformance {
+    StructConformance {
+        trait_name: trait_name.to_string(),
+        conditions,
+    }
+}
+
+fn holds() -> Vec<GenericConstraint> {
+    vec![GenericConstraint::Bool(true)]
+}
+
+fn structure(name: &str, param_decls: Vec<ParamDecl>, fields: &[(&str, Ty)]) -> StructDeclaration {
+    StructDeclaration {
+        name: name.to_string(),
+        module: String::new(),
+        fields: fields
+            .iter()
+            .map(|(name, ty)| (name.to_string(), ty.clone()))
+            .collect(),
+        param_decls,
+        explicit_destructors: HashMap::new(),
+        provided_defaults: Vec::new(),
+        explicit_destroy: None,
+        conformances: Vec::new(),
+        declared: Vec::new(),
+        register_passable: false,
+        transparent_wrapper: false,
+        associated_types: Vec::new(),
+        parameterized_associated_types: Vec::new(),
+        associated_values: Vec::new(),
+        parameterized_associated_values: Vec::new(),
+        members: Vec::new(),
+        witness_tables: Vec::new(),
+    }
+}
+
+fn member(name: &str) -> StructMember {
+    StructMember {
+        member: name.to_string(),
+        symbol: format!("Owner.{name}"),
+    }
+}
+
+fn message() -> Option<ExplicitDestroyObligation> {
+    Some(ExplicitDestroyObligation {
+        message: "destroy it".to_string(),
+        declared: true,
+        fields: HashMap::new(),
+    })
+}
+
+fn refining(name: &str, parents: &[&str]) -> TraitDeclaration {
+    TraitDeclaration {
+        name: name.to_string(),
+        param_decls: vec![TraitDeclaration::self_binder(name)],
+        refines: parents.iter().map(ToString::to_string).collect(),
+        requirements: Vec::new(),
+    }
+}
+
+/// `declarations` in a module, and what each says of a type.
+struct Asked {
+    ctx: Context,
+    info: TypeDeclInfo,
+    declarations: Declarations,
+}
+
+impl Asked {
+    fn of(structs: Vec<StructDeclaration>, mut traits: Vec<TraitDeclaration>) -> Self {
+        traits.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut ctx = Context::new();
+        crate::register(&mut ctx).expect("registers");
+        let declarations = Declarations {
+            structs,
+            traits,
+            ..Declarations::default()
+        };
+        let module = fragment_module(&mut ctx, &declarations).expect("declares");
+        let info = TypeDeclInfo::of(&ctx, module).expect("reads");
+        Self {
+            ctx,
+            info,
+            declarations,
+        }
+    }
+
+    /// The field types of `ty`, which `Declarations` gives too.
+    fn fields(&self, ty: &Ty) -> Option<Vec<Ty>> {
+        let handle = import_type(&self.ctx, ty).expect("imports");
+        let params = ExportContext::default();
+        let fields: Option<Vec<(String, Ty)>> =
+            self.info.field_types(&self.ctx, handle).map(|fields| {
+                fields
+                    .into_iter()
+                    .map(|(name, field)| {
+                        (
+                            name,
+                            export_type(&self.ctx, &params, field).expect("exports"),
+                        )
+                    })
+                    .collect()
+            });
+        let checked = self
+            .declarations
+            .field_types(ty)
+            .map(|fields| fields.to_vec());
+        assert_eq!(fields, checked, "the fields of `{ty}`");
+        fields.map(|fields| fields.into_iter().map(|(_, field)| field).collect())
+    }
+
+    /// Each rule's answer for `ty`, which `Declarations` gives too: copied by
+    /// identity, register-passable, dropped by no code, copied by no code, and
+    /// its field alone.
+    fn answers(&self, ty: &Ty) -> [bool; 5] {
+        let (ctx, info, checked) = (&self.ctx, &self.info, &self.declarations);
+        let handle = import_type(ctx, ty).expect("imports");
+        let answers = [
+            info.copy_is_identity(ctx, handle),
+            info.register_passable(ctx, handle),
+            info.drop_runs_no_code(ctx, handle),
+            info.copy_runs_no_code(ctx, handle),
+            info.flattened_singleton(ctx, handle),
+        ]
+        .map(|answer| answer.expect("answers"));
+        let expected = [
+            checked.copy_is_identity(ty),
+            checked.register_passable(ty),
+            checked.drop_runs_no_code(ty),
+            checked.copy_runs_no_code(ty),
+            checked.flattened_singleton(ty),
+        ];
+        assert_eq!(answers, expected, "`{ty}`");
+        assert_eq!(
+            info.struct_gep_fields(ctx, handle)
+                .map(|fields| fields.len()),
+            checked.struct_gep_fields(ty).map(|fields| fields.len()),
+            "the layout of `{ty}`"
+        );
+        answers
+    }
+
+    fn drops_by_no_code(&self, ty: &Ty) -> bool {
+        self.answers(ty)[2]
+    }
+}
+
+/// `Tuple[*Ts]`, whose one field stores the elements, its pack the list and the
+/// visible `TypeList` the check declares.
+fn tuple() -> StructDeclaration {
+    let name = LangItem::Tuple.linked();
+    let elements = TyKind::Tuple(vec![bounded(name, 0, "*Ts", &[])]).into();
+    let mut params = Vec::new();
+    let any = TyArg::Ty(TyKind::AnyTrait(vec!["AnyType".to_string()]).into());
+    ParamDecl::push_type_pack(&mut params, type_param(name, 0, "*Ts", true), &any);
+    structure(name, params, &[("storage", elements)])
+}
+
+/// A pack binds to the types an application spells one by one, and to the pack
+/// it spreads. A list computed from the struct's own pack leaves the fields
+/// open, and is not that pack.
+#[test]
+fn a_pack_s_field_holds_the_application_s_types() {
+    let asked = Asked::of(vec![tuple()], Vec::new());
+    let name = LangItem::Tuple.linked();
+    let stored = |elements: Vec<Ty>| Some(vec![TyKind::Tuple(elements).into()]);
+    let pair = over(name, &[&Ty::int(), &Ty::bool()]);
+    assert_eq!(asked.fields(&pair), stored(vec![Ty::int(), Ty::bool()]));
+    let nested = over(name, &[&pair]);
+    assert_eq!(asked.fields(&nested), stored(vec![pair]));
+    assert_eq!(asked.fields(&over(name, &[])), stored(Vec::new()));
+    let forwarded = bounded("f", 0, "*Us", &["Copyable"]);
+    let forwarding = over(name, &[&forwarded]);
+    assert_eq!(asked.fields(&forwarding), stored(vec![forwarded]));
+    let own = bounded(name, 0, "*Ts", &[]);
+    assert_eq!(asked.fields(&over(name, &[&own])), stored(vec![own]));
+    let context = ParamContext::detached();
+    let own = context.decl_ref(id(name, 0), "Ts", MetaTy::type_pack_of(&[], None));
+    let reversed = context.list_reverse(&own).expect("a list");
+    assert_eq!(
+        asked.fields(&applied(
+            name,
+            vec![TyArg::Ty(DependentType::resolve(reversed))]
+        )),
+        None
+    );
+}
+
+/// A field is read at the arguments, one naming the struct's own parameter
+/// included, and a removed argument a field reads leaves the fields open.
+#[test]
+fn a_field_is_read_at_the_struct_s_arguments() {
+    let context = ParamContext::detached();
+    let length = context.decl_ref(id("Counter", 1), "length", MetaTy::Value(Ty::int()));
+    let counted = |length: TyArg| applied("Held", vec![length]);
+    let counter = structure(
+        "Counter",
+        vec![
+            type_param("Counter", 0, "T", false),
+            value_param("Counter", 1, "length", Ty::int()),
+        ],
+        &[
+            ("value", bounded("Counter", 0, "T", &[])),
+            ("held", counted(TyArg::expr(length.clone()))),
+        ],
+    );
+    let asked = Asked::of(vec![counter], Vec::new());
+    let counter = |length: TyArg| applied("Counter", vec![TyArg::Ty(Ty::int()), length]);
+    let three = TyArg::value(CtValue::Int(3));
+    assert_eq!(
+        asked.fields(&counter(three.clone())),
+        Some(vec![Ty::int(), counted(three)])
+    );
+    let one = context.constant(CtValue::Int(1)).expect("a constant");
+    let next = context
+        .infix(InfixOp::Add, &length, &one)
+        .expect("an expression");
+    let next = TyArg::expr(next);
+    assert_eq!(
+        asked.fields(&counter(next.clone())),
+        Some(vec![Ty::int(), counted(next)])
+    );
+    let own = bounded("Counter", 0, "T", &[]);
+    let itself = applied(
+        "Counter",
+        vec![TyArg::Ty(own.clone()), TyArg::expr(length.clone())],
+    );
+    assert_eq!(
+        asked.fields(&itself),
+        Some(vec![own, counted(TyArg::expr(length))])
+    );
+    assert_eq!(
+        asked.fields(&counter(TyArg::value(CtValue::RemovedArg))),
+        None
+    );
+    assert_eq!(asked.fields(&over("Undeclared", &[])), None);
+}
+
+/// `Span[mut, T, origin]`, whose field is a pointer of its origin, at the
+/// mutability the application gives.
+#[test]
+fn an_origin_and_its_mutability_are_the_application_s() {
+    let mutability = ParamRef {
+        id: id("Span", 0),
+        name: "mut".into(),
+    };
+    let read = Mutability::param(mutability.clone());
+    let data = |element: Ty, origin: Origin, mutability: &Mutability| {
+        Ty::pointer(element, origin, mutability, AddressSpaceSlot::Known(0))
+    };
+    let own = Origin::Param(OriginParamId(4));
+    let span = structure(
+        "Span",
+        vec![
+            value_param("Span", 0, "mut", Ty::bool()),
+            type_param("Span", 1, "T", false),
+            ParamDecl::Origin {
+                id: id("Span", 2),
+                name: "origin".to_string(),
+                origin: OriginParamId(4),
+                mutability: OriginMutability::Binder(mutability),
+                infer_only: false,
+                keyword_only: false,
+                lit: false,
+                mlir_origin: None,
+            },
+        ],
+        &[("data", data(bounded("Span", 1, "T", &[]), own, &read))],
+    );
+    let asked = Asked::of(vec![span], Vec::new());
+    let caller = Origin::Param(OriginParamId(9));
+    let ty = applied(
+        "Span",
+        vec![
+            TyArg::value(CtValue::Bool(true)),
+            TyArg::Ty(Ty::int()),
+            TyArg::origin(caller.clone()),
+        ],
+    );
+    let handle = import_type(&asked.ctx, &ty).expect("imports");
+    let fields = asked.info.field_types(&asked.ctx, handle).expect("closed");
+    let field = export_type(&asked.ctx, &ExportContext::default(), fields[0].1);
+    assert_eq!(
+        field.expect("exports"),
+        data(Ty::int(), caller, &Mutability::Mutable)
+    );
+}
+
+/// A closed `SIMD` is its declared instance, and an open one its template.
+#[test]
+fn a_vector_is_its_instance_or_its_template() {
+    let name = LangItem::Simd.linked();
+    let instance = mojito_symbol::symbol::member_table_name(&Ty::int())
+        .expect("an instance")
+        .into_owned();
+    let field = Ty::index();
+    let mut template = structure(
+        name,
+        vec![
+            value_param(name, 0, "dtype", over(LangItem::DType.linked(), &[])),
+            value_param(name, 1, "length", mojito_types::types::simd_length_ty()),
+        ],
+        &[(MLIR_VALUE_FIELD, field.clone()), ("rest", field.clone())],
+    );
+    template.transparent_wrapper = false;
+    let mut declared = structure(&instance, Vec::new(), &[(MLIR_VALUE_FIELD, field)]);
+    declared.transparent_wrapper = true;
+    let asked = Asked::of(vec![template, declared], Vec::new());
+    let open = mojito_types::types::simd_ty_from_slots(
+        SimdDtype::Known(Dtype::Int),
+        SimdWidth::Expr(ParamContext::detached().decl_ref(
+            id("f", 0),
+            "n",
+            MetaTy::Value(mojito_types::types::simd_length_ty()),
+        )),
+    )
+    .expect("a vector");
+    assert!(asked.answers(&Ty::int())[4]);
+    assert!(!asked.answers(&open)[4]);
+    assert_eq!(asked.fields(&Ty::int()).map(|fields| fields.len()), Some(1));
+    assert_eq!(asked.fields(&open).map(|fields| fields.len()), Some(2));
+    let handle = import_type(&asked.ctx, &Ty::int()).expect("imports");
+    assert_eq!(
+        asked
+            .info
+            .field_position(&asked.ctx, handle, MLIR_VALUE_FIELD),
+        Some(0)
+    );
+    assert_eq!(asked.info.field_position(&asked.ctx, handle, "rest"), None);
+}
+
+/// Each type the compiler knows is judged as `Declarations` judges it.
+#[test]
+fn a_type_that_names_no_struct_is_judged_by_its_shape() {
+    let traits = vec![
+        refining("Near", &[LangItem::TrivialRegisterPassable.linked()]),
+        refining("Far", &["Near"]),
+        refining("Passed", &[LangItem::RegisterPassable.linked()]),
+        refining("Other", &["AnyType"]),
+        refining("Looped", &["Looped"]),
+    ];
+    let asked = Asked::of(vec![structure("Owned", Vec::new(), &[])], traits);
+    let owned = over("Owned", &[]);
+    let pointer = || Ty::kgen_pointer(owned.clone(), AddressSpaceSlot::Known(0));
+    let array = |element: &Ty| -> Ty {
+        TyKind::PopArray {
+            size: ArraySize::Known(2),
+            element: element.clone(),
+        }
+        .into()
+    };
+    let associated = TyKind::Assoc {
+        base: bounded("f", 0, "T", &[]),
+        name: "Element".to_string(),
+        args: Vec::new(),
+    };
+    let known = [
+        Ty::index(),
+        Ty::none(),
+        Ty::int(),
+        Ty::bool(),
+        Ty::string_literal_of("text"),
+        TyKind::Never.into(),
+        TyKind::KgenString.into(),
+        TyKind::KgenDtype.into(),
+        TyKind::KgenDeferred.into(),
+        TyKind::KgenTarget.into(),
+        TyKind::PopIntLiteral.into(),
+        TyKind::I1.into(),
+        TyKind::Ui8.into(),
+        TyKind::SelfType.into(),
+        associated.into(),
+        array(&Ty::int()),
+        array(&owned),
+        pointer(),
+        Ty::pointer(
+            owned.clone(),
+            Origin::Static,
+            &Mutability::Immutable,
+            AddressSpaceSlot::Known(0),
+        ),
+    ];
+    for ty in &known {
+        asked.answers(ty);
+        for held in [
+            TyKind::Tuple(vec![ty.clone(), Ty::int()]),
+            TyKind::RuntimePack(vec![ty.clone(), Ty::int()]),
+            TyKind::Variant(vec![Ty::int(), ty.clone()]),
+        ] {
+            asked.answers(&held.into());
+        }
+    }
+    let bound = |bounds: &[&str]| asked.answers(&bounded("f", 0, "T", bounds));
+    assert_eq!(bound(&["Far"]), [true, true, true, true, false]);
+    assert_eq!(
+        bound(&["Other", "Passed"]),
+        [false, true, false, false, false]
+    );
+    assert_eq!(bound(&["Looped"]), [false; 5]);
+    assert_eq!(bound(&[]), [false; 5]);
+}
+
+/// A row is judged at the arguments: a condition on a parameter's type, on each
+/// type of a pack, and on a value, and what decides neither way leaves it open.
+#[test]
+fn a_row_is_judged_at_the_struct_s_arguments() {
+    let passed = LangItem::RegisterPassable.linked();
+    let of = |slot: usize, name: &str| {
+        ConstraintOperand::Param(ParamRef {
+            id: id("Box", slot),
+            name: name.into(),
+        })
+    };
+    let conforms = |operand: ConstraintOperand| GenericConstraint::Conforms {
+        operand,
+        trait_name: passed.to_string(),
+    };
+    let flag = |value: bool| ConstraintOperand::Value(CtValue::Bool(value));
+    let count = |value: i64| ConstraintOperand::Value(CtValue::Int(value));
+    let boxed = |condition: GenericConstraint| {
+        let mut declared = structure(
+            "Box",
+            vec![
+                type_param("Box", 0, "T", false),
+                value_param("Box", 1, "owned", Ty::bool()),
+                type_param("Box", 2, "*Ts", true),
+            ],
+            &[],
+        );
+        declared.declared = vec![row(passed, vec![condition])];
+        Asked::of(
+            vec![declared, structure("Owned", Vec::new(), &[])],
+            vec![refining(passed, &[])],
+        )
+    };
+    let owned = over("Owned", &[]);
+    let at = |ty: &Ty, is_owned: bool, pack: &[&Ty]| {
+        let mut arguments = vec![TyArg::Ty(ty.clone()), TyArg::value(CtValue::Bool(is_owned))];
+        arguments.extend(pack.iter().map(|ty| TyArg::Ty((*ty).clone())));
+        applied("Box", arguments)
+    };
+    let and = |left, right| GenericConstraint::And(Box::new(left), Box::new(right));
+    let or = |left, right| GenericConstraint::Or(Box::new(left), Box::new(right));
+    let not = |inner| GenericConstraint::Not(Box::new(inner));
+    let elements = || ConstraintOperand::Values(Box::new(of(2, "*Ts")));
+    let open = || GenericConstraint::Lt(of(1, "owned"), flag(true));
+    let int = Ty::int();
+    let cases = [
+        (conforms(of(0, "T")), [true, false, true]),
+        (not(conforms(of(0, "T"))), [false, true, false]),
+        (
+            GenericConstraint::Eq(of(1, "owned"), flag(true)),
+            [false, true, true],
+        ),
+        (
+            GenericConstraint::Ne(of(1, "owned"), flag(true)),
+            [true, false, false],
+        ),
+        (GenericConstraint::Eq(count(2), count(2)), [true; 3]),
+        (conforms(elements()), [true, true, false]),
+        (conforms(ConstraintOperand::Type(owned.clone())), [false; 3]),
+        (open(), [false; 3]),
+        (not(open()), [false; 3]),
+        (or(open(), conforms(of(0, "T"))), [true, false, true]),
+        (not(and(open(), conforms(of(0, "T")))), [false, true, false]),
+        (
+            GenericConstraint::WithMessage(Box::new(conforms(of(0, "T"))), "no".to_string()),
+            [true, false, true],
+        ),
+        (GenericConstraint::Bool(false), [false; 3]),
+    ];
+    for (condition, expected) in cases {
+        let asked = boxed(condition.clone());
+        let types = [
+            at(&int, false, &[&int]),
+            at(&owned, true, &[&int, &int]),
+            at(&int, true, &[&int, &owned]),
+        ];
+        let answers = types.map(|ty| asked.answers(&ty)[1]);
+        assert_eq!(answers, expected, "{condition:?}");
+    }
+}
+
+/// A struct declaring `TrivialRegisterPassable` is copied by identity unless it
+/// owns a lifecycle member, a field is not, or the declaration has a condition.
+#[test]
+fn a_trivial_struct_is_copied_by_identity() {
+    let trivial = LangItem::TrivialRegisterPassable.linked();
+    let declaring = |name: &str, fields: &[(&str, Ty)]| {
+        let mut declared = structure(name, vec![type_param(name, 0, "T", false)], fields);
+        declared.declared = vec![row("Near", holds())];
+        declared
+    };
+    let mut plain = declaring("Plain", &[("held", bounded("Plain", 0, "T", &[]))]);
+    plain.transparent_wrapper = true;
+    let mut dropped = declaring("Dropped", &[]);
+    dropped.members = vec![member("__deinit__")];
+    let mut conditional = declaring("Conditional", &[]);
+    conditional.declared = vec![row(
+        trivial,
+        vec![GenericConstraint::Bool(true), GenericConstraint::Bool(true)],
+    )];
+    let asked = Asked::of(
+        vec![
+            plain,
+            dropped,
+            conditional,
+            structure("Owned", Vec::new(), &[]),
+        ],
+        vec![refining("Near", &[trivial]), refining(trivial, &[])],
+    );
+    let int = Ty::int();
+    assert!(asked.answers(&over("Plain", &[&int]))[0]);
+    assert!(asked.answers(&over("Plain", &[&int]))[4]);
+    assert!(!asked.answers(&over("Plain", &[&over("Owned", &[])]))[0]);
+    assert!(!asked.answers(&over("Plain", &[]))[0]);
+    assert!(!asked.answers(&over("Dropped", &[&int]))[0]);
+    assert!(!asked.answers(&over("Conditional", &[&int]))[0]);
+}
+
+/// A copy or a drop runs no code where the struct's row says so at the
+/// arguments. A drop whose row is open is judged by the fields, unless the
+/// struct must be destroyed explicitly or has a destructor of its own.
+#[test]
+fn a_struct_s_drop_is_its_row_s_or_its_fields() {
+    let drop_row = |conditions| row("IsTriviallyDeinitable", conditions);
+    let fieldwise = GenericConstraint::Trivial(
+        TrivialLifecycle::Deinitable,
+        ConstraintOperand::Param(ParamRef {
+            id: id("S", 0),
+            name: "T".into(),
+        }),
+    );
+    let asked = |conditions: Option<Vec<GenericConstraint>>, linear: bool, destroyed: bool| {
+        let mut declared = structure(
+            "S",
+            vec![type_param("S", 0, "T", false)],
+            &[("held", bounded("S", 0, "T", &[]))],
+        );
+        declared.conformances = conditions.map(drop_row).into_iter().collect();
+        declared.explicit_destroy = linear.then(message).flatten();
+        declared.members = destroyed
+            .then(|| member("__deinit__"))
+            .into_iter()
+            .collect();
+        let mut owned = structure("Owned", Vec::new(), &[]);
+        owned.members = vec![member("__deinit__")];
+        let mut looped = structure("Looped", Vec::new(), &[]);
+        looped.fields = vec![("next".to_string(), over("Looped", &[]))];
+        Asked::of(vec![declared, owned, looped], Vec::new())
+    };
+    let (int, owned) = (Ty::int(), over("Owned", &[]));
+    let of_int = over("S", &[&int]);
+    let of_owned = over("S", &[&owned]);
+    for (conditions, linear, destroyed, expected) in [
+        (Some(holds()), false, true, [true, true]),
+        (Some(holds()), true, true, [true, true]),
+        (Some(Vec::new()), false, false, [false, false]),
+        (Some(vec![fieldwise.clone()]), false, true, [true, false]),
+        (Some(vec![fieldwise]), true, true, [false, false]),
+        (None, false, true, [false, false]),
+        (None, false, false, [true, false]),
+        (None, true, false, [false, false]),
+    ] {
+        let asked = asked(conditions, linear, destroyed);
+        assert_eq!(
+            [&of_int, &of_owned].map(|ty| asked.drops_by_no_code(ty)),
+            expected
+        );
+        assert!(!asked.drops_by_no_code(&over("Looped", &[])));
+    }
+}

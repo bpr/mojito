@@ -299,6 +299,45 @@ pub fn folded(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
     Replacing::new(ctx, &Folding).param(key)
 }
 
+/// The list of the pack `pack` spreads (`*Us`), typed by the pack's bound, as
+/// `MetaTy::type_pack_of` types it: what a parameter pack the spread is passed
+/// to is bound to. `None` for any other type.
+pub fn spread_list(ctx: &Context, pack: TypeHandle) -> Option<ParamKey> {
+    let held = dyn_cast::<ParamType>(ctx, pack)?;
+    let ParamTypeBody::Binder {
+        binder,
+        bounds,
+        trait_param,
+        ..
+    } = &held.0
+    else {
+        return None;
+    };
+    let name = binder.name.strip_prefix('*')?.to_string();
+    let reference = |ty, binder| {
+        let node = PayloadNode::DeclRef(binder);
+        Uniqued::new(ctx, ParamPayload { ty, node })
+    };
+    let traits = if bounds.is_empty() {
+        vec![ANY_TYPE.to_string()]
+    } else {
+        bounds.clone()
+    };
+    let element = TraitType::get(ctx, traits).into();
+    let element = trait_param.as_ref().map_or(element, |bound| {
+        let bound = reference(MetaType::get(ctx, element).into(), bound.clone());
+        ParamType::get(ctx, ParamTypeBody::Expr(bound)).into()
+    });
+    let list = PayloadBinder {
+        name,
+        ..binder.clone()
+    };
+    Some(reference(ParamListType::get(ctx, element).into(), list))
+}
+
+/// The trait bounding a pack that declares no bound.
+const ANY_TYPE: &str = "AnyType";
+
 /// A replacer that replaces nothing and keeps each parameter it is asked of.
 #[derive(Default)]
 struct References(RefCell<Vec<PayloadBinder>>);
@@ -440,8 +479,7 @@ fn raised_by(by: u32) -> Option<IndexDepthAdjuster> {
 }
 
 /// The spread of the pack whose list `list` names, which a forwarded pack
-/// (`f[*Us]()`) binds: the inverse of `MetaTy::type_pack_of`, which types that
-/// list by the pack's bound.
+/// (`f[*Us]()`) binds: the inverse of [`spread_list`].
 fn spread(ctx: &Context, list: ParamKey) -> Option<ParamTypeBody> {
     let payload = list.get(ctx);
     let PayloadNode::DeclRef(pack) = &payload.node else {

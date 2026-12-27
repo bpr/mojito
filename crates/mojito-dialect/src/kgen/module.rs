@@ -5,6 +5,8 @@
 //! A linked name resolves through the packages a context has loaded, and a
 //! symbol of the module or of its package through [`KgenModule`].
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -21,6 +23,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::{input_err, input_err_noloc};
 
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
 use mojito_checked::declarations::{
     Declarations, ImportedDeclarations, Signature as DeclaredSignature, receiver_value_ty,
@@ -326,6 +329,26 @@ impl KgenModule {
             }
             found => Ok(found.copied()),
         }
+    }
+
+    /// Whether the declared trait `candidate` is the lang trait `item` or
+    /// refines it, directly or through its parents.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lookup_trait`].
+    pub fn is_or_refines(&self, ctx: &Context, candidate: &str, item: LangItem) -> Result<bool> {
+        let unread = Cell::new(None);
+        let parents = |name: &str| match self.lookup_trait(name) {
+            Ok(found) => found?.parents(ctx).map(Cow::Owned),
+            Err(error) => {
+                unread.set(Some(error));
+                None
+            }
+        };
+        let refines = candidate == item.linked()
+            || mojito_types::conformance::refines(&parents, candidate, item.linked());
+        unread.into_inner().map_or(Ok(refines), Err)
     }
 
     /// The op of the function `name`: the module's own, else its package's.

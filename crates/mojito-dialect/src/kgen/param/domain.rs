@@ -379,7 +379,8 @@ pub fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
         .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
 }
 
-fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
+/// The lane count of a vector, when it is known.
+pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
     match &vector.width {
         SimdWidthSlot::Known(width) => Some(*width),
         SimdWidthSlot::Expr(key) => key.get(ctx).node.as_constant().and_then(length_value),

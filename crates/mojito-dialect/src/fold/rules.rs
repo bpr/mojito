@@ -12,6 +12,7 @@
 //! lane nothing folds and the run-time operation stays.
 
 use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
@@ -25,14 +26,15 @@ use mojito_types::types::{
 };
 
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
 
 use crate::kgen::param::order;
 use crate::kgen::param::scalar::{
     fold_infix, fold_invert, fold_neg, host_scalar, lane_vector, vector,
 };
 use crate::kgen::param::value::{PayloadValue, PayloadValueField};
-use crate::types::import_type;
+use crate::lit::type_decl_info::TypeDeclInfo;
+use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::types::{dyn_cast, import_type};
 
 /// An operand as a fold reads it: its type, and the value of the constant
 /// attribute it holds.
@@ -242,27 +244,24 @@ pub fn simd_cast(ctx: &Context, value: &Operand, dtype: Dtype, dest: &Ty) -> Opt
     held_value(ctx, vector(dtype, &[CtLane::of_lane(lane)]), dest)
 }
 
-/// The constant a copy of a constant is, when the copy is its operand
+/// The constant a copy of a constant is, where the copy is its operand
 /// ([`copy_forwards`]).
-pub fn copy(
-    ctx: &Context,
-    value: &Operand,
-    dest: &Ty,
-    declarations: &Declarations,
-) -> Option<PayloadValue> {
-    copy_forwards(&value.ty, dest, declarations)
-        .then(|| held_value(ctx, value.value(ctx)?.clone(), dest))
-        .flatten()
+pub fn copy(ctx: &Context, value: &Operand, dest: &Ty) -> Option<PayloadValue> {
+    held_value(ctx, value.value(ctx)?.clone(), dest)
 }
 
 /// Whether a copy or an unnamed move of a `value` into a `dest` is its
 /// operand.
 ///
 /// It is when both are typed alike by a type whose copy is the identity
-/// ([`Declarations::copy_is_identity`]), which upstream's parser loads
+/// ([`TypeDeclInfo::copy_is_identity`]), which upstream's parser loads
 /// into an SSA value.
-pub fn copy_forwards(value: &Ty, dest: &Ty, declarations: &Declarations) -> bool {
-    dest == value && declarations.copy_is_identity(value)
+pub fn copy_forwards(
+    ctx: &Context,
+    (value, dest): (TypeHandle, TypeHandle),
+    info: &TypeDeclInfo,
+) -> bool {
+    order::same_type(ctx, dest, value) && info.copy_is_identity(ctx, value).unwrap_or(false)
 }
 
 /// Whether an address of type `value` converted to `dest` is its operand.
@@ -291,8 +290,8 @@ pub fn reduction_forwards(value: &Ty, dest: &Ty) -> bool {
         )
 }
 
-/// The constant a struct created of constant `fields` is: upstream's
-/// `StructCreateOp::fold`.
+/// The constant a struct of the type `ty`, exported as `dest`, created of
+/// constant `fields` is: upstream's `StructCreateOp::fold`.
 ///
 /// - A numeric literal's value is its type's attribute, so its construction
 ///   (`return {}` in a builtin literal dunder, once inlined) is that
@@ -303,8 +302,8 @@ pub fn reduction_forwards(value: &Ty, dest: &Ty) -> bool {
 pub fn struct_create(
     ctx: &Context,
     fields: &[Operand],
-    dest: &Ty,
-    declarations: &Declarations,
+    (ty, dest): (TypeHandle, &Ty),
+    info: &TypeDeclInfo,
 ) -> Option<PayloadValue> {
     if fields.is_empty() {
         let value = dest
@@ -323,10 +322,10 @@ pub fn struct_create(
         };
     }
     let (name, _) = dest.kind().as_non_simd_struct()?;
-    if dest.is_bool() || !bits_value(dest, declarations) {
+    if dest.is_bool() || !bits_value(ctx, ty, info) {
         return None;
     }
-    let names = declarations.field_types(dest)?;
+    let names = info.field_types(ctx, ty)?;
     if names.len() != fields.len() {
         return None;
     }
@@ -344,8 +343,8 @@ pub fn struct_create(
     held_value(ctx, PayloadValue::Struct { name, fields }, dest)
 }
 
-/// The constant the field `field` of a constant `base` is: upstream's
-/// `StructExtractOp::fold`.
+/// The constant the field `field` of a constant `base`, of the type `ty`
+/// exported as `dest`, is: upstream's `StructExtractOp::fold`.
 ///
 /// A `SIMD`'s storage is its value at the storage type, a `Bool`'s its one
 /// `bool` lane, and any other struct's field is a constant when copying and
@@ -354,8 +353,8 @@ pub fn field_get(
     ctx: &Context,
     base: &Operand,
     field: &str,
-    dest: &Ty,
-    declarations: &Declarations,
+    (ty, dest): (TypeHandle, &Ty),
+    info: &TypeDeclInfo,
 ) -> Option<PayloadValue> {
     let storage = field == MLIR_VALUE_FIELD;
     let value = if storage && base.ty.is_simd() {
@@ -365,7 +364,7 @@ pub fn field_get(
             return None;
         };
         vector(Dtype::Bool, &[CtLane::Bool(*value)])
-    } else if bits_value(dest, declarations) {
+    } else if bits_value(ctx, ty, info) {
         base.value(ctx)?.field(field)?.clone()
     } else {
         return None;
@@ -373,17 +372,18 @@ pub fn field_get(
     held_value(ctx, value, dest)
 }
 
-/// The constant the element at the closed `index` of a constant `array` is,
+/// The constant the element at the closed `index` of a constant `array`, of
+/// the type `ty` exported as `dest`, is,
 /// when copying and destroying it run no code: upstream's
 /// `ArrayGetOp::fold`.
 pub fn array_get(
     ctx: &Context,
     array: &Operand,
     index: i64,
-    dest: &Ty,
-    declarations: &Declarations,
+    (ty, dest): (TypeHandle, &Ty),
+    info: &TypeDeclInfo,
 ) -> Option<PayloadValue> {
-    if !bits_value(dest, declarations) {
+    if !bits_value(ctx, ty, info) {
         return None;
     }
     let PayloadValue::PopArray { elements, .. } = array.value(ctx)? else {
@@ -393,22 +393,21 @@ pub fn array_get(
     held_value(ctx, element.clone(), dest)
 }
 
-/// The constant an array created of constant `elements` is, when copying
+/// The constant an array of the type `ty`, exported as `dest`, created of
+/// constant `elements` is, when copying
 /// and destroying one run no code: upstream's `ArrayCreateOp::fold`.
 pub fn array_create(
     ctx: &Context,
     elements: &[Operand],
-    dest: &Ty,
-    declarations: &Declarations,
+    (ty, dest): (TypeHandle, &Ty),
+    info: &TypeDeclInfo,
 ) -> Option<PayloadValue> {
-    let TyKind::PopArray { element, .. } = dest.kind() else {
-        return None;
-    };
-    if !bits_value(element, declarations) {
+    let element = dyn_cast::<ArrayType>(ctx, ty)?.element;
+    if !bits_value(ctx, element, info) {
         return None;
     }
     let value = PayloadValue::PopArray {
-        element: import_type(ctx, element).ok()?,
+        element,
         elements: elements
             .iter()
             .map(|operand| operand.value(ctx).cloned())
@@ -423,19 +422,16 @@ pub fn array_create(
 /// It is a struct or tuple whose fields are
 /// all recursively empty, or an array of none or of such elements. A type
 /// whose fields are not known yet is not.
-pub fn recursively_empty(ty: &Ty, declarations: &Declarations) -> bool {
-    match ty.kind() {
-        TyKind::PopArray {
-            size: ArraySize::Known(size),
-            element,
-        } => *size == 0 || recursively_empty(element, declarations),
-        TyKind::PopArray { .. } => false,
-        _ => declarations.struct_gep_fields(ty).is_some_and(|fields| {
-            fields
-                .iter()
-                .all(|field| recursively_empty(field, declarations))
-        }),
+pub fn recursively_empty(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> bool {
+    if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
+        return matches!(array.size, ArraySizeSlot::Known(size)
+            if size == 0 || recursively_empty(ctx, array.element, info));
     }
+    info.struct_gep_fields(ctx, ty).is_some_and(|fields| {
+        fields
+            .into_iter()
+            .all(|field| recursively_empty(ctx, field, info))
+    })
 }
 
 /// Whether a call through a value of the function type `callee` binds its
@@ -517,8 +513,9 @@ fn holds(ctx: &Context, ty: &Ty, value: &PayloadValue) -> bool {
 
 /// Whether a value of `ty` is its bits, which a constant may stand for:
 /// copying and destroying it run no code.
-fn bits_value(ty: &Ty, declarations: &Declarations) -> bool {
-    declarations.copy_runs_no_code(ty) && declarations.drop_runs_no_code(ty)
+fn bits_value(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> bool {
+    info.copy_runs_no_code(ctx, ty).unwrap_or(false)
+        && info.drop_runs_no_code(ctx, ty).unwrap_or(false)
 }
 
 /// Whether `value` is an exact numeric literal, an `IntLiteral` or

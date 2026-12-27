@@ -9,6 +9,10 @@
 //! below both, as upstream's passes read the `lit.struct` and `kgen`
 //! declarations of the module they run on.
 //!
+//! The dialects' `lit::type_decl_info::TypeDeclInfo` has the copies of the
+//! rules over a struct type that the passes ask of a type handle, and a change
+//! to one goes in both. R3546 to R3554 move what still asks the ones here.
+//!
 //! An importer lowers only its own declarations; the declarations a package
 //! compiled come from the package, so a call into it, a type it declares,
 //! and a conformance it states read exactly what the package's own bodies
@@ -246,7 +250,7 @@ impl Declarations {
         mojito_types::conformance::refines(
             &|name| {
                 self.trait_declaration(name)
-                    .map(|declaration| declaration.refines.as_slice())
+                    .map(|declaration| Cow::Borrowed(declaration.refines.as_slice()))
             },
             candidate,
             required,
@@ -631,11 +635,12 @@ impl Declarations {
     /// destroys the elements), a pack or `Variant` storage of such types,
     /// as `_DefaultVariantStorage`'s `__unsafe_is_trivially_deinitable`
     /// answers, a `!pop.array`, which never destroys its elements, a struct
-    /// with no explicit-destroy obligation whose `IsTriviallyDeinitable` row
+    /// whose `IsTriviallyDeinitable` row
     /// holds at its arguments, as upstream's `CheckLifetimes` binds a
     /// destructor's `__unsafe_is_trivially_deinitable` witness to the
     /// instance's parameters and calls none where it is `True`
-    /// (`VariadicList[T, False]`), or a struct with no declared destructor
+    /// (`VariadicList[T, False]`), or, where they leave the row open, a struct
+    /// with neither an explicit-destroy obligation nor a declared destructor
     /// whose every field answers so, judged at the struct's
     /// arguments ([`Self::field_types`]) or, when they leave one open, as
     /// declared. A destructor the struct's `IsTriviallyDeinitable`
@@ -728,9 +733,6 @@ impl Declarations {
                     .conformances
                     .iter()
                     .find(|row| row.trait_name == "IsTriviallyDeinitable");
-                if declaration.explicit_destroy.is_some() {
-                    return false;
-                }
                 if let Some(holds) = row.and_then(|row| {
                     row_holds_at(
                         &row.conditions,
@@ -740,6 +742,9 @@ impl Declarations {
                     )
                 }) {
                     return holds;
+                }
+                if declaration.explicit_destroy.is_some() {
+                    return false;
                 }
                 let fieldwise = row.is_some_and(|row| {
                     !matches!(row.conditions.as_slice(), [] | [GenericConstraint::Bool(_)])

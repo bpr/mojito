@@ -1,0 +1,881 @@
+//! What a module's declarations say of a type.
+//!
+//! This is upstream's `TypeDeclInfo` (`Mojo/lib/LowerLIT/CheckLifetimes.cpp`):
+//! the module's symbol table, asked of a type, whose struct's declaration is
+//! read at the type's arguments through a
+//! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
+//!
+//! `mojito_checked::declarations::Declarations` has the copies the emitter, the
+//! elaborator, and the backends ask over a `Ty`, and a change to one goes in
+//! both. R3546 to R3554 move what still asks those.
+
+use std::cell::RefCell;
+
+use pliron::builtin::ops::ModuleOp;
+use pliron::builtin::types::{IntegerType, Signedness};
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+use pliron::utils::table::HMap;
+
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::{TrivialLifecycle, trivial_predicate_name, trivial_predicate_spelling};
+
+use super::signature::PayloadEnvironment;
+use super::structs::StructDeclOp;
+use super::types::{RefPackType, RefType, StructType};
+use crate::kgen::declared_params::{DeclaredParams, type_arguments};
+use crate::kgen::module::KgenModule;
+use crate::kgen::param::domain::{
+    LiteralKind, is_numeric_literal, is_struct, known, literal_slot, vector,
+};
+use crate::kgen::param::order::same_value;
+use crate::kgen::param::scalar::integer_value;
+use crate::kgen::param::type_value::type_shape;
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::{ParamKey, PayloadBinder};
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
+use crate::kgen::pog::{ConstraintKey, ConstraintPayload, DeclExtra, PayloadOperand};
+use crate::kgen::types as kgen;
+use crate::kgen::types::{
+    DTypeType, DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType,
+    ParamTypeBody, PointerType, SimdType, StringType, TargetType, TypeType, VariantType,
+};
+use crate::mojito::{IndexType, RuntimePackType};
+use crate::pop::memory::pointer_struct;
+use crate::pop::types::{ArrayType, FloatLiteralType, IntLiteralType};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
+
+/// The symbol table of a module, and what its rules have answered of a type.
+///
+/// The default declares nothing.
+#[derive(Default)]
+pub struct TypeDeclInfo {
+    module: KgenModule,
+    answers: RefCell<HMap<(Rule, TypeHandle), bool>>,
+}
+
+impl TypeDeclInfo {
+    /// The declarations of `module` and of the package it links.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::of`].
+    pub fn of(ctx: &Context, module: ModuleOp) -> Result<Self> {
+        KgenModule::of(ctx, module).map(Self::new)
+    }
+
+    pub fn new(module: KgenModule) -> Self {
+        Self {
+            module,
+            answers: RefCell::default(),
+        }
+    }
+
+    /// The declarations the module's symbols name.
+    pub const fn module(&self) -> &KgenModule {
+        &self.module
+    }
+
+    /// The declaration a value of the struct type `ty` instantiates, beside
+    /// the arguments it is read at.
+    ///
+    /// Upstream's `SIMD[dt, n]` is its instance, which the elaborator declares
+    /// for every closed `SIMD` a body holds, read at no arguments. Any other
+    /// application, and a `SIMD` with no declared instance, reads the template
+    /// it names at its own arguments.
+    pub fn struct_instance(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> Option<(StructDeclOp, Vec<PayloadTyArg>)> {
+        let applied = dyn_cast::<StructType>(ctx, ty)?;
+        instance_symbol(ctx, ty)
+            .and_then(|instance| self.module.lookup_struct(&instance))
+            .map(|declaration| (declaration, Vec::new()))
+            .or_else(|| {
+                let declaration = self.module.lookup_struct(&applied.symbol)?;
+                Some((declaration, applied.args.clone()))
+            })
+    }
+
+    /// The declaration position of the field `field` of a value of the struct
+    /// type `ty` ([`Self::struct_instance`]).
+    pub fn field_position(&self, ctx: &Context, ty: TypeHandle, field: &str) -> Option<usize> {
+        let (declaration, _) = self.struct_instance(ctx, ty)?;
+        declaration
+            .fields(ctx)
+            .iter()
+            .position(|(candidate, _)| candidate == field)
+    }
+
+    /// The fields of a value of the declared struct type `ty` at its arguments
+    /// ([`Self::struct_instance`], [`DeclaredParams::application`]).
+    ///
+    /// `None` for any other type, or one whose fields its arguments do not
+    /// close. An application to the struct's own parameters has the fields as
+    /// declared.
+    pub fn field_types(&self, ctx: &Context, ty: TypeHandle) -> Option<Vec<(String, TypeHandle)>> {
+        let (declaration, arguments) = self.struct_instance(ctx, ty)?;
+        let fields = declaration.fields(ctx);
+        let generator = declaration.generator(ctx)?;
+        if generator.decls.is_empty() {
+            return Some(fields);
+        }
+        let name = declaration.symbol(ctx)?;
+        let application = DeclaredParams::new(ctx, &generator).application(ctx, &name, &arguments);
+        fields
+            .into_iter()
+            .map(|(name, field)| Some((name, application.rebound_type(ctx, field)?)))
+            .collect()
+    }
+
+    /// The element types a `kgen.struct.gep` of a pointer to a value of `ty`
+    /// indexes, in layout order: a declared struct's fields
+    /// ([`Self::field_types`]), a literal struct's elements, or a `SIMD`'s one
+    /// `!kgen.simd` field. `None` for any other type.
+    pub fn struct_gep_fields(&self, ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+        if let Some(SimdType { width, dtype }) = vector(ctx, ty) {
+            return Some(vec![SimdType::get(ctx, width, dtype).into()]);
+        }
+        literal_elements(ctx, ty).or_else(|| {
+            let fields = self.field_types(ctx, ty)?;
+            Some(fields.into_iter().map(|(_, field)| field).collect())
+        })
+    }
+
+    /// Whether a copy of a value of `ty` is the value itself, as upstream's
+    /// parser loads a register-passable trivial value into an SSA value.
+    ///
+    /// It is for a compiler-known type upstream declares
+    /// `TrivialRegisterPassable` and for a struct that declares it
+    /// unconditionally, directly or through a refining trait. The trait forbids
+    /// a custom copy constructor or destructor and requires every field to
+    /// conform, so such a struct also owns no `__copyinit__` or `__deinit__` and
+    /// holds only fields this answers for, each judged at the struct's
+    /// arguments. A field the arguments leave open answers no, and so does a
+    /// conditional conformance until the elaborator decides it. A type parameter
+    /// answers yes where a bound is or refines `TrivialRegisterPassable`, and a
+    /// `thin` function value does, being a bare code pointer.
+    ///
+    /// # Errors
+    ///
+    /// A trait of the linked package with no op ([`KgenModule::lookup_trait`]).
+    pub fn copy_is_identity(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::CopyIsIdentity, ty), || {
+            if is_trivially_register_passable_leaf(ctx, ty) {
+                return Ok(true);
+            }
+            if let Some(func) = dyn_cast::<FuncType>(ctx, ty) {
+                return Ok(func.metadata.origins.environment == PayloadEnvironment::Thin);
+            }
+            if let Some(bounds) = parameter_bounds(ctx, ty) {
+                return self.any_refines(ctx, &bounds, &[LangItem::TrivialRegisterPassable]);
+            }
+            let Some((declaration, _)) = self.nominal(ctx, ty) else {
+                return Ok(false);
+            };
+            if !self.declares_trivial_register_passable(ctx, declaration)? {
+                return Ok(false);
+            }
+            self.field_types(ctx, ty).map_or(Ok(false), |fields| {
+                all(fields, |(_, field)| self.copy_is_identity(ctx, field))
+            })
+        })
+    }
+
+    /// Whether `ty` is an instance of a struct carrying
+    /// `@__transparent_wrapper`, which upstream's `LowerLIT` replaces by its one
+    /// field.
+    pub fn transparent_wrapper(&self, ctx: &Context, ty: TypeHandle) -> bool {
+        self.struct_instance(ctx, ty)
+            .is_some_and(|(declaration, _)| declaration.is_transparent_wrapper(ctx))
+    }
+
+    /// Whether a value of `ty` is its one field once upstream's `LowerLIT` has
+    /// run (`SingletonTypeHelper`): a register-passable
+    /// [`Self::transparent_wrapper`] of one field (`Int`, `Bool`, `Pointer`),
+    /// whose creation and field read are no operation there. Any other struct of
+    /// one field stays a `!kgen.struct`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn flattened_singleton(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::FlattenedSingleton, ty), || {
+            let one_field = self.transparent_wrapper(ctx, ty)
+                && self
+                    .struct_gep_fields(ctx, ty)
+                    .is_some_and(|fields| fields.len() == 1);
+            Ok(one_field && self.register_passable(ctx, ty)?)
+        })
+    }
+
+    /// Whether a value of `ty` is register-passable, as upstream's
+    /// `getRegisterPassability` answers anything but `MemoryOnly`.
+    ///
+    /// It is for a type whose copy is the value itself, a `StringLiteral` or
+    /// `None`, an MLIR type or a function value, which upstream holds as a raw
+    /// MLIR value, a tuple or pack of register-passable elements, a type
+    /// parameter bounded by `RegisterPassable` or a refinement of it, and a
+    /// struct declaring one of those traits where its conditions hold at the
+    /// struct's arguments (`Optional[Int]`). Anything else is memory-only: a
+    /// conditional conformance its arguments leave open and a type parameter
+    /// with no such bound included, as `MemoryOnly` is upstream's default.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn register_passable(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::RegisterPassable, ty), || {
+            if self.copy_is_identity(ctx, ty)?
+                || is_string_literal(ctx, ty)
+                || isa::<StringType>(ctx, ty)
+                || isa::<DeferredType>(ctx, ty)
+                || isa::<TargetType>(ctx, ty)
+                || isa::<GeneratorType>(ctx, ty)
+                || isa::<IntLiteralType>(ctx, ty)
+                || isa::<FloatLiteralType>(ctx, ty)
+                || isa::<FuncType>(ctx, ty)
+            {
+                return Ok(true);
+            }
+            if let Some(elements) = literal_elements(ctx, ty) {
+                return all(elements, |element| self.register_passable(ctx, element));
+            }
+            if let Some(element) = dyn_cast::<ArrayType>(ctx, ty).map(|array| array.element) {
+                return self.register_passable(ctx, element);
+            }
+            if let Some(bounds) = parameter_bounds(ctx, ty) {
+                return self.any_refines(ctx, &bounds, &REGISTER_PASSABLE);
+            }
+            let Some((declaration, arguments)) = self.nominal(ctx, ty) else {
+                return Ok(false);
+            };
+            for (trait_name, conditions) in declaration.declared_conformances(ctx) {
+                if self.any_refines(ctx, &[trait_name], &REGISTER_PASSABLE)?
+                    && (is_unconditional(ctx, &conditions)
+                        || self.passability_row(ctx, (declaration, &arguments), &conditions)?
+                            == Some(true))
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Whether dropping a value of `ty` runs no code, as upstream's
+    /// `IsTriviallyDeinitable` answers.
+    ///
+    /// It runs none for a compiler-known scalar ([`has_no_destructor`]), a
+    /// pointer or reference, a parametric function type no runtime value has, a
+    /// function value that captures nothing, a `Tuple`'s private storage
+    /// (upstream's trivially destructible `!kgen.struct`: the declared
+    /// `Tuple.__deinit__` destroys the elements), a pack or `Variant` storage of
+    /// such types, and a `!pop.array`, which never destroys its elements.
+    ///
+    /// A struct answers by its `IsTriviallyDeinitable` row where its arguments
+    /// decide it, as upstream's `CheckLifetimes` binds a destructor's
+    /// `__unsafe_is_trivially_deinitable` witness to the instance's parameters
+    /// and calls none where it is `True` (`VariadicList[T, False]`). Where they
+    /// leave the row open, one that must be destroyed explicitly answers no, and
+    /// so does one with a destructor of its own. A destructor the row conditions
+    /// on the fields is the synthesized one, which only destroys them, so it runs
+    /// no code where they run none, judged at the struct's arguments or, when
+    /// they leave one open, as declared.
+    ///
+    /// A type parameter answers yes where a bound is or refines
+    /// `TrivialRegisterPassable`, whose conformer has the synthesized trivial
+    /// `__deinit__`. Any other type parameter, an associated type, and anything
+    /// unknown answer no.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn drop_runs_no_code(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::DropRunsNoCode, ty), || {
+            self.drop_runs_no_code_within(ctx, ty, &mut Vec::new())
+        })
+    }
+
+    /// Whether copying a value of `ty` runs no initializer, as upstream's
+    /// `IsTriviallyCopyable` answers.
+    ///
+    /// It runs none for a value whose copy is the identity, a compiler-known
+    /// value with no destructor ([`has_no_destructor`]), a pointer or reference,
+    /// a function value that captures nothing, compiler-private tuple, pack, or
+    /// `Variant` storage of such types, a `!pop.array`, whose copy copies its
+    /// elements' bits, and a struct whose `IsTriviallyCopyable` row holds at its
+    /// arguments, which one declaring its own copy initializer never has.
+    /// Upstream copies such a value bit for bit, so its lifetime check sees no
+    /// copy initialization to turn into a move. Anything else, and a row the
+    /// arguments leave open, answers no.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn copy_runs_no_code(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::CopyRunsNoCode, ty), || {
+            if self.copy_is_identity(ctx, ty)?
+                || has_no_destructor(ctx, ty)
+                || captures_nothing(ctx, ty)
+                || isa::<ArrayType>(ctx, ty)
+            {
+                return Ok(true);
+            }
+            let elements = literal_elements(ctx, ty).or_else(|| alternatives(ctx, ty));
+            if let Some(elements) = elements {
+                return all(elements, |element| self.copy_runs_no_code(ctx, element));
+            }
+            let Some((declaration, arguments)) = self.nominal(ctx, ty) else {
+                return Ok(false);
+            };
+            let spelling = trivial_predicate_spelling(TrivialLifecycle::Copyable);
+            let Some(row) = declaration.conformance(ctx, spelling) else {
+                return Ok(false);
+            };
+            let holds = row_holds_at(ctx, (declaration, &arguments), &row, &|_, _| Ok(None))?;
+            Ok(holds == Some(true))
+        })
+    }
+
+    /// The answer the rule and type `asked` have, `decide`d once.
+    fn answer(
+        &self,
+        asked: (Rule, TypeHandle),
+        decide: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if let Some(answer) = self.answers.borrow().get(&asked) {
+            return Ok(*answer);
+        }
+        let answer = decide()?;
+        self.answers.borrow_mut().insert(asked, answer);
+        Ok(answer)
+    }
+
+    /// The declaration the struct type `ty` names, beside its arguments; `None`
+    /// for a `SIMD`, whose copies and lanes are the compiler's own rules, and
+    /// for any other type.
+    fn nominal(&self, ctx: &Context, ty: TypeHandle) -> Option<(StructDeclOp, Vec<PayloadTyArg>)> {
+        let applied = dyn_cast::<StructType>(ctx, ty)?;
+        if vector(ctx, ty).is_some() {
+            return None;
+        }
+        let declaration = self.module.lookup_struct(&applied.symbol)?;
+        Some((declaration, applied.args.clone()))
+    }
+
+    /// Whether one of `traits` is or refines one of `required`.
+    fn any_refines(&self, ctx: &Context, traits: &[String], required: &[LangItem]) -> Result<bool> {
+        for candidate in traits {
+            for item in required {
+                if self.module.is_or_refines(ctx, candidate, *item)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `declaration` declares `TrivialRegisterPassable` under no
+    /// condition, directly or through a refining trait, and so owns no
+    /// `__copyinit__` or `__deinit__`, which the trait forbids.
+    fn declares_trivial_register_passable(
+        &self,
+        ctx: &Context,
+        declaration: StructDeclOp,
+    ) -> Result<bool> {
+        if ["__copyinit__", "__deinit__"]
+            .iter()
+            .any(|member| declaration.member(ctx, member).is_some())
+        {
+            return Ok(false);
+        }
+        let traits: Vec<String> = declaration
+            .declared_conformances(ctx)
+            .into_iter()
+            .filter(|(_, conditions)| is_unconditional(ctx, conditions))
+            .map(|(trait_name, _)| trait_name)
+            .collect();
+        self.any_refines(ctx, &traits, &[LangItem::TrivialRegisterPassable])
+    }
+
+    /// [`row_holds_at`] of a register-passability row, which a conformance
+    /// [`Self::passability_conformance`] decides answers.
+    fn passability_row(
+        &self,
+        ctx: &Context,
+        applied: (StructDeclOp, &[PayloadTyArg]),
+        conditions: &[ConstraintKey],
+    ) -> Result<Option<bool>> {
+        row_holds_at(ctx, applied, conditions, &|ty, trait_name| {
+            self.passability_conformance(ctx, ty, trait_name)
+        })
+    }
+
+    /// Whether `ty` conforms to `trait_name` where the trait is one
+    /// register-passability decides: `RegisterPassable`,
+    /// `TrivialRegisterPassable`, and an `IsTrivially*` predicate; `None` for any
+    /// other trait.
+    fn passability_conformance(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        trait_name: &str,
+    ) -> Result<Option<bool>> {
+        match LangItem::of_linked(trait_name) {
+            Some(LangItem::RegisterPassable) => self.register_passable(ctx, ty).map(Some),
+            Some(LangItem::TrivialRegisterPassable) => self.copy_is_identity(ctx, ty).map(Some),
+            _ => trivial_predicate_name(trait_name)
+                .map_or(Ok(None), |kind| self.trivial_lifecycle(ctx, ty, kind)),
+        }
+    }
+
+    /// Whether `ty`'s `kind` lifecycle operation is trivial, as upstream's
+    /// `IsTrivially*[T]` answers: yes for a `TrivialRegisterPassable` type, and
+    /// for a struct whose row for the predicate holds at its arguments; `None`
+    /// where the arguments, or a type parameter, leave it open.
+    fn trivial_lifecycle(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        kind: TrivialLifecycle,
+    ) -> Result<Option<bool>> {
+        if self.copy_is_identity(ctx, ty)? {
+            return Ok(Some(true));
+        }
+        let Some((declaration, arguments)) = self.nominal(ctx, ty) else {
+            return Ok(None);
+        };
+        declaration
+            .conformance(ctx, trivial_predicate_spelling(kind))
+            .map_or(Ok(Some(false)), |row| {
+                self.passability_row(ctx, (declaration, &arguments), &row)
+            })
+    }
+
+    /// [`Self::drop_runs_no_code`], `visiting` the structs under way: a
+    /// recursive struct answers no.
+    fn drop_runs_no_code_within(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        visiting: &mut Vec<String>,
+    ) -> Result<bool> {
+        if has_no_destructor(ctx, ty)
+            || captures_nothing(ctx, ty)
+            || isa::<kgen::StructType>(ctx, ty)
+            || isa::<ArrayType>(ctx, ty)
+            || is_parametric_function(ctx, ty)
+        {
+            return Ok(true);
+        }
+        let elements = dyn_cast::<RuntimePackType>(ctx, ty).map(|pack| pack.0.clone());
+        if let Some(elements) = elements.or_else(|| alternatives(ctx, ty)) {
+            return all(elements, |element| {
+                self.drop_runs_no_code_within(ctx, element, visiting)
+            });
+        }
+        if let Some(bounds) = parameter_bounds(ctx, ty) {
+            return self.any_refines(ctx, &bounds, &[LangItem::TrivialRegisterPassable]);
+        }
+        let Some((declaration, arguments)) = self.nominal(ctx, ty) else {
+            return Ok(false);
+        };
+        let Some(name) = declaration
+            .symbol(ctx)
+            .filter(|name| !visiting.contains(name))
+        else {
+            return Ok(false);
+        };
+        let row = declaration.conformance(
+            ctx,
+            trivial_predicate_spelling(TrivialLifecycle::Deinitable),
+        );
+        if let Some(row) = &row
+            && let Some(holds) =
+                row_holds_at(ctx, (declaration, &arguments), row, &|_, _| Ok(None))?
+        {
+            return Ok(holds);
+        }
+        if declaration.linear_type_error_msg(ctx).is_some() {
+            return Ok(false);
+        }
+        let fieldwise = row.is_some_and(|row| match row.as_slice() {
+            [] => false,
+            [condition] => !matches!(condition.get(ctx), ConstraintPayload::Bool(_)),
+            _ => true,
+        });
+        if declaration.member(ctx, "__deinit__").is_some() && !fieldwise {
+            return Ok(false);
+        }
+        visiting.push(name);
+        let fields = self
+            .field_types(ctx, ty)
+            .unwrap_or_else(|| declaration.fields(ctx));
+        let trivial = all(fields, |(_, field)| {
+            self.drop_runs_no_code_within(ctx, field, visiting)
+        });
+        visiting.pop();
+        trivial
+    }
+}
+
+/// Whether `ty` is a compiler-known scalar or KGEN value, whose drop runs no
+/// code: a `!kgen.string` is a borrowed descriptor of static text, and a
+/// `!kgen.generator` of a value holds nothing.
+pub fn has_no_destructor(ctx: &Context, ty: TypeHandle) -> bool {
+    vector(ctx, ty).is_some()
+        || is_struct(ctx, ty, LangItem::Bool)
+        || literal_slot(ctx, ty).is_some()
+        || is_scalar_storage(ctx, ty)
+        || isa::<NoneType>(ctx, ty)
+        || isa::<NeverType>(ctx, ty)
+        || isa::<StringType>(ctx, ty)
+        || is_value_generator(ctx, ty)
+}
+
+/// A rule of [`TypeDeclInfo`] whose answers it keeps.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Rule {
+    CopyIsIdentity,
+    FlattenedSingleton,
+    RegisterPassable,
+    DropRunsNoCode,
+    CopyRunsNoCode,
+}
+
+/// The traits a register-passable struct declares one of.
+const REGISTER_PASSABLE: [LangItem; 2] = [
+    LangItem::RegisterPassable,
+    LangItem::TrivialRegisterPassable,
+];
+
+/// Whether `holds` answers yes for each of `items`, asked until one does not.
+fn all<T>(
+    items: impl IntoIterator<Item = T>,
+    mut holds: impl FnMut(T) -> Result<bool>,
+) -> Result<bool> {
+    for item in items {
+        if !holds(item)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The elements of a `!kgen.struct` or of a runtime pack.
+fn literal_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    let elements = dyn_cast::<kgen::StructType>(ctx, ty).map(|held| held.0.clone());
+    elements.or_else(|| Some(dyn_cast::<RuntimePackType>(ctx, ty)?.0.clone()))
+}
+
+/// The alternatives of a `!kgen.variant`.
+fn alternatives(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
+    Some(dyn_cast::<VariantType>(ctx, ty)?.0.clone())
+}
+
+/// The traits bounding `ty`, when it is a type parameter.
+fn parameter_bounds(ctx: &Context, ty: TypeHandle) -> Option<Vec<String>> {
+    match &dyn_cast::<ParamType>(ctx, ty)?.0 {
+        ParamTypeBody::Binder { bounds, .. } => Some(bounds.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `ty` is a scalar of a type the machine has, or a `!kgen.simd`.
+fn is_scalar_storage(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<IndexType>(ctx, ty)
+        || isa::<DTypeType>(ctx, ty)
+        || isa::<SimdType>(ctx, ty)
+        || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|integer| {
+            matches!(
+                (integer.width(), integer.signedness()),
+                (1, Signedness::Signless) | (8, Signedness::Unsigned)
+            )
+        })
+}
+
+/// Whether `ty` is an address: a pointer, a reference, or a pack of them.
+fn is_address(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<PointerType>(ctx, ty)
+        || isa::<RefType>(ctx, ty)
+        || isa::<RefPackType>(ctx, ty)
+        || pointer_struct(ctx, ty).is_some()
+}
+
+/// Whether `ty` is a compiler-known type upstream declares
+/// `TrivialRegisterPassable`, whose copy is a bit copy. A `StringLiteral` is a
+/// declared struct, judged by its declared conformance.
+fn is_trivially_register_passable_leaf(ctx: &Context, ty: TypeHandle) -> bool {
+    is_scalar_storage(ctx, ty)
+        || isa::<NoneType>(ctx, ty)
+        || is_address(ctx, ty)
+        || vector(ctx, ty).is_some()
+        || is_numeric_literal(ctx, ty)
+}
+
+/// Whether `ty` is a `StringLiteral` of a string, known or not.
+fn is_string_literal(ctx: &Context, ty: TypeHandle) -> bool {
+    matches!(literal_slot(ctx, ty), Some((LiteralKind::String, _)))
+}
+
+/// Whether `ty` is an address, or a function value that captures nothing.
+fn captures_nothing(ctx: &Context, ty: TypeHandle) -> bool {
+    is_address(ctx, ty)
+        || dyn_cast::<FuncType>(ctx, ty).is_some_and(|func| {
+            !matches!(
+                func.metadata.origins.environment,
+                PayloadEnvironment::Capturing(_)
+            )
+        })
+}
+
+/// Whether `ty` is a generator whose body is no function.
+fn is_value_generator(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<GeneratorType>(ctx, ty)
+        .is_some_and(|generator| !isa::<FuncType>(ctx, generator.body))
+}
+
+/// Whether `ty` is a generic function's type, of which no runtime value is: one
+/// that declares more than origins.
+fn is_parametric_function(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<GeneratorType>(ctx, ty).is_some_and(|generator| {
+        isa::<FuncType>(ctx, generator.body)
+            && !generator
+                .decls
+                .iter()
+                .all(|decl| matches!(decl, DeclExtra::Origin { .. }))
+    })
+}
+
+/// The symbol of the instance `ty` has a declaration of its own under: a closed
+/// `SIMD`'s, or that of a `StringLiteral` of known text.
+fn instance_symbol(ctx: &Context, ty: TypeHandle) -> Option<String> {
+    let closed = vector(ctx, ty).is_some_and(|vector| known(ctx, &vector).is_some())
+        || matches!(literal_slot(ctx, ty), Some((LiteralKind::String, text))
+            if text.get(ctx).node.as_constant().is_some());
+    let ty = closed
+        .then(|| export_type(ctx, &ExportContext::default(), ty).ok())
+        .flatten()?;
+    mojito_symbol::symbol::member_table_name(&ty).map(std::borrow::Cow::into_owned)
+}
+
+/// Whether the one condition of `conditions` always holds.
+fn is_unconditional(ctx: &Context, conditions: &[ConstraintKey]) -> bool {
+    matches!(conditions, [condition] if *condition.get(ctx) == ConstraintPayload::Bool(true))
+}
+
+/// Whether a type conforms to a trait, where the asker decides it.
+type Conforms<'a> = dyn Fn(TypeHandle, &str) -> Result<Option<bool>> + 'a;
+
+/// Whether a conformance row's `conditions` hold where its struct's
+/// `declaration` is applied to `arguments`.
+///
+/// Any condition holding proves it, and none means no instance conforms. A
+/// conformance of a type is what `conforms` answers for it. `None` where a
+/// condition asks what these arguments leave open or what only the elaborator
+/// decides (a conformance `conforms` leaves open, a field's facet).
+fn row_holds_at(
+    ctx: &Context,
+    (declaration, arguments): (StructDeclOp, &[PayloadTyArg]),
+    conditions: &[ConstraintKey],
+    conforms: &Conforms<'_>,
+) -> Result<Option<bool>> {
+    let judge = Judge::new(ctx, (declaration, arguments), conforms);
+    let mut verdict = Some(false);
+    for condition in conditions {
+        match judge.holds(*condition)? {
+            Some(true) => return Ok(Some(true)),
+            Some(false) => {}
+            None => verdict = None,
+        }
+    }
+    Ok(verdict)
+}
+
+/// The verdict of a conformance row's conditions at one struct application: what
+/// it binds the struct's parameters to, and the conformances `conforms` decides.
+struct Judge<'a> {
+    ctx: &'a Context,
+    evaluator: ParameterEvaluator<'a>,
+    bound: HMap<(String, u64), Bound>,
+    conforms: &'a Conforms<'a>,
+}
+
+/// What one application gives a parameter of its struct.
+enum Bound {
+    Type(TypeHandle),
+    Value(ParamKey),
+    /// The types of a pack, spelled one by one from its position on.
+    Pack(Vec<TypeHandle>),
+}
+
+impl<'a> Judge<'a> {
+    fn new(
+        ctx: &'a Context,
+        (declaration, arguments): (StructDeclOp, &[PayloadTyArg]),
+        conforms: &'a Conforms<'a>,
+    ) -> Self {
+        let mut judge = Self {
+            ctx,
+            evaluator: ParameterEvaluator::new(),
+            bound: HMap::default(),
+            conforms,
+        };
+        let Some(generator) = declaration.generator(ctx) else {
+            return judge;
+        };
+        let declared = DeclaredParams::new(ctx, &generator);
+        let arguments = declared.view(arguments);
+        for (position, param) in declared.arguments_params().enumerate() {
+            let bound = if param.is_type_pack() {
+                arguments
+                    .get(position..)
+                    .and_then(type_arguments)
+                    .map(Bound::Pack)
+            } else if param.is_variadic() {
+                None
+            } else {
+                match (param.decl, arguments.get(position)) {
+                    (DeclExtra::Type { .. }, Some(PayloadTyArg::Ty(ty))) => Some(Bound::Type(*ty)),
+                    (DeclExtra::Value { .. }, Some(PayloadTyArg::Val(key)))
+                        if !matches!(
+                            key.get(ctx).node.as_constant(),
+                            Some(PayloadValue::RemovedArg)
+                        ) =>
+                    {
+                        Some(Bound::Value(*key))
+                    }
+                    _ => None,
+                }
+            };
+            let Some(bound) = bound else { continue };
+            if let Some(argument) = arguments.get(position)
+                && !matches!(bound, Bound::Pack(_))
+            {
+                param.bind_open(ctx, argument, &mut judge.evaluator);
+            }
+            let (owner, slot) = param.id();
+            judge.bound.insert((owner.to_string(), slot), bound);
+        }
+        judge
+    }
+
+    /// [`row_holds_at`] of one condition.
+    fn holds(&self, condition: ConstraintKey) -> Result<Option<bool>> {
+        Ok(match condition.get(self.ctx) {
+            ConstraintPayload::Conforms {
+                operand,
+                trait_name,
+            } => match operand {
+                PayloadOperand::Param(_) | PayloadOperand::Type(_) => {
+                    let Some(ty) = self.operand_type(operand) else {
+                        return Ok(None);
+                    };
+                    (self.conforms)(ty, trait_name)?
+                }
+                PayloadOperand::Values(list) => {
+                    let [PayloadOperand::Param(pack)] = list.as_slice() else {
+                        return Ok(None);
+                    };
+                    let Some(Bound::Pack(elements)) = self.bound(pack) else {
+                        return Ok(None);
+                    };
+                    for element in elements {
+                        let holds = (self.conforms)(*element, trait_name)?;
+                        if holds != Some(true) {
+                            return Ok(holds);
+                        }
+                    }
+                    Some(true)
+                }
+                PayloadOperand::Value(_)
+                | PayloadOperand::PackLength(_)
+                | PayloadOperand::Expr(_) => None,
+            },
+            ConstraintPayload::Trivial { lifecycle, operand } => {
+                let Some(ty) = self.operand_type(operand) else {
+                    return Ok(None);
+                };
+                (self.conforms)(ty, trivial_predicate_spelling(lifecycle.lifecycle()))?
+            }
+            ConstraintPayload::WithMessage { condition, .. } => self.holds(*condition)?,
+            ConstraintPayload::Bool(value) => Some(*value),
+            ConstraintPayload::Not(inner) => self.holds(*inner)?.map(|value| !value),
+            ConstraintPayload::And(left, right) => {
+                match (self.holds(*left)?, self.holds(*right)?) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                }
+            }
+            ConstraintPayload::Or(left, right) => match (self.holds(*left)?, self.holds(*right)?) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+            ConstraintPayload::Eq(left, right) => self.equal(left, right),
+            ConstraintPayload::Ne(left, right) => self.equal(left, right).map(|equal| !equal),
+            ConstraintPayload::PackPredicate { .. }
+            | ConstraintPayload::PackContains { .. }
+            | ConstraintPayload::Lt(..)
+            | ConstraintPayload::Le(..)
+            | ConstraintPayload::Gt(..)
+            | ConstraintPayload::Ge(..) => None,
+        })
+    }
+
+    /// Whether two operands are one constant, integers compared by value; `None`
+    /// while either is open.
+    fn equal(&self, left: &PayloadOperand, right: &PayloadOperand) -> Option<bool> {
+        let (left, right) = (self.constant(left)?, self.constant(right)?);
+        Some(match (integer_value(&left), integer_value(&right)) {
+            (Some(left), Some(right)) => left == right,
+            _ => same_value(self.ctx, &left, &right),
+        })
+    }
+
+    /// The constant `operand` is at the application's arguments.
+    fn constant(&self, operand: &PayloadOperand) -> Option<PayloadValue> {
+        let ctx = self.ctx;
+        let key = match operand {
+            PayloadOperand::Value(value) => return Some(value.clone()),
+            PayloadOperand::Expr(key) => *key,
+            PayloadOperand::Param(binder) => match self.bound(binder)? {
+                Bound::Type(ty) => type_shape(ctx, *ty, TypeType::get(ctx).into()),
+                Bound::Value(key) => *key,
+                Bound::Pack(_) => return None,
+            },
+            PayloadOperand::Type(_) | PayloadOperand::PackLength(_) | PayloadOperand::Values(_) => {
+                return None;
+            }
+        };
+        let key = folded(ctx, self.evaluator.rebound_param(ctx, key).ok()?).ok()?;
+        key.get(ctx).node.as_constant().cloned()
+    }
+
+    /// The type `operand` names: a parameter's is the one it is bound to, and
+    /// any other as the row spells it.
+    fn operand_type(&self, operand: &PayloadOperand) -> Option<TypeHandle> {
+        match operand {
+            PayloadOperand::Type(ty) => Some(*ty),
+            PayloadOperand::Param(binder) => match self.bound(binder)? {
+                Bound::Type(ty) => Some(*ty),
+                Bound::Value(_) | Bound::Pack(_) => None,
+            },
+            PayloadOperand::Value(_)
+            | PayloadOperand::PackLength(_)
+            | PayloadOperand::Values(_)
+            | PayloadOperand::Expr(_) => None,
+        }
+    }
+
+    fn bound(&self, binder: &PayloadBinder) -> Option<&Bound> {
+        self.bound.get(&(binder.owner.clone(), binder.slot))
+    }
+}
+
+#[cfg(test)]
+mod tests;

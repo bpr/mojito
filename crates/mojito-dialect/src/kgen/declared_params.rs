@@ -12,16 +12,22 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::binds_pack_elementwise;
+
 use super::param::boolean::read_binder;
 use super::param::domain::is_function;
-use super::param::value::{PayloadValue, is_symbolic};
-use super::param::{ParamKey, PayloadBinder};
-use super::parameter_evaluator::ParameterEvaluator;
+use super::param::list::{known_types, type_list};
+use super::param::value::{PayloadValue, constant, is_symbolic};
+use super::param::{ParamKey, PayloadBinder, PayloadNode};
+use super::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
+use super::parameter_replacer::is_pack_value;
 use super::pog::{DeclExtra, PogDefault, PogMetadata, VariadicKind};
-use super::types::GeneratorType;
+use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
 use crate::lit::origin::OriginKey;
-use crate::lit::types::{OriginMutSlot, OriginType};
-use crate::types::{PayloadTyArg, dyn_cast};
+use crate::lit::types::{OriginMutSlot, OriginType, StructType};
+use crate::mojito::RuntimePackType;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The parameters one generator declares, in order.
 pub struct DeclaredParams<'g>(Vec<DeclaredParam<'g>>);
@@ -135,6 +141,82 @@ impl<'g> DeclaredParams<'g> {
         Some(evaluator)
     }
 
+    /// The bindings an application of the struct `name` to `arguments` makes for
+    /// the types its declaration holds.
+    ///
+    /// Each parameter an argument gives a value is bound, one of the
+    /// application's own scope included, and a type pack to its list, whichever
+    /// way the application spells it. A removed argument, an origin's `mut=`
+    /// parameter the application leaves open, a pack's visible parameter, and a
+    /// pack given a list whose types are not known bind nothing.
+    pub fn application<'c>(
+        &self,
+        ctx: &Context,
+        name: &str,
+        arguments: &[PayloadTyArg],
+    ) -> Application<'c> {
+        let mut evaluator = ParameterEvaluator::new();
+        for (id, origin) in self.origins(arguments) {
+            evaluator.set_origin_binding(id, origin);
+        }
+        if arguments.len() == self.0.len() {
+            for (param, argument) in self.0.iter().zip(arguments) {
+                if param.is_mutability
+                    && !param.leaves_open(ctx, argument)
+                    && !is_open(ctx, argument)
+                {
+                    param.bind(ctx, argument, &mut evaluator);
+                }
+            }
+        }
+        let params: Vec<_> = self.arguments_params().collect();
+        let arguments = declared_pack_arguments(ctx, name, &params, self.view(arguments));
+        let own = params.len() == arguments.len()
+            && params
+                .iter()
+                .zip(&arguments)
+                .all(|(param, argument)| param.is_own(ctx, argument));
+        if own {
+            return Application {
+                evaluator,
+                unbound: Vec::new(),
+            };
+        }
+        let mut unbound = Vec::new();
+        for (position, param) in params.iter().enumerate() {
+            let argument = arguments.get(position);
+            if !argument.is_some_and(|argument| param.bind_open(ctx, argument, &mut evaluator)) {
+                let (owner, slot) = param.id();
+                unbound.push((owner.to_string(), slot));
+            }
+        }
+        Application { evaluator, unbound }
+    }
+
+    /// The type and value parameters an application's [`Self::view`] gives a
+    /// value, position by position ([`DeclaredParam::is_argument`]).
+    pub fn arguments_params(&self) -> impl Iterator<Item = &DeclaredParam<'g>> {
+        self.0.iter().filter(|param| param.is_argument())
+    }
+
+    /// The arguments an application's `arguments` give the type and value
+    /// parameters: all but the origins and their `mut=` arguments.
+    pub fn view(&self, arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
+        if self.0.iter().any(|param| param.is_mutability) {
+            self.aligned(arguments)
+                .into_iter()
+                .filter(|(param, _)| param.is_argument())
+                .map(|(_, argument)| argument.clone())
+                .collect()
+        } else {
+            arguments
+                .iter()
+                .filter(|argument| !is_origin(argument))
+                .cloned()
+                .collect()
+        }
+    }
+
     /// Each origin parameter's number beside the origin `arguments` binds it
     /// to, wherever the origins sit among them.
     pub fn origins<'a>(
@@ -151,6 +233,33 @@ impl<'g> DeclaredParams<'g> {
                 PayloadTyArg::Origin { origin, .. } => Some(*origin),
                 _ => None,
             }))
+    }
+}
+
+/// What one application of a struct binds ([`DeclaredParams::application`]).
+pub struct Application<'c> {
+    evaluator: ParameterEvaluator<'c>,
+    /// The struct's parameters the application binds nothing to.
+    unbound: Vec<(String, u64)>,
+}
+
+impl Application<'_> {
+    /// The type `ty` of the declaration at the application's arguments; `None`
+    /// where they leave a parameter it names open.
+    pub fn rebound_type(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+        if !self.unbound.is_empty() {
+            let named = parameter_references(ctx, &PayloadTyArg::Ty(ty)).ok()?;
+            let open = named.iter().any(|binder| {
+                let id = (binder.owner.as_str(), binder.slot);
+                self.unbound
+                    .iter()
+                    .any(|(owner, slot)| id == (owner.as_str(), *slot))
+            });
+            if open {
+                return None;
+            }
+        }
+        self.evaluator.rebound_type(ctx, ty).ok()
     }
 }
 
@@ -229,6 +338,66 @@ impl DeclaredParam<'_> {
         }
         true
     }
+
+    /// Whether the parameter is a type pack's list (`*Ts`), and not its visible
+    /// parameter.
+    pub const fn is_type_pack(&self) -> bool {
+        self.is_variadic() && matches!(self.decl, DeclExtra::Type { .. })
+    }
+
+    /// Whether the parameter is a type pack's visible one, whose value is the
+    /// field-less `TypeList` its list is the type of.
+    fn is_visible_type_pack(&self, ctx: &Context) -> bool {
+        self.is_variadic()
+            && matches!(self.decl, DeclExtra::Value { .. })
+            && dyn_cast::<StructType>(ctx, self.input)
+                .is_some_and(|list| list.symbol == LangItem::TypeList.linked())
+    }
+
+    /// Bind the parameter to `argument`, one that is not closed included, and
+    /// answer whether it could be: a removed argument binds nothing, and neither
+    /// does a pack's visible parameter or a list whose types are not known.
+    pub fn bind_open(
+        &self,
+        ctx: &Context,
+        argument: &PayloadTyArg,
+        evaluator: &mut ParameterEvaluator<'_>,
+    ) -> bool {
+        let (owner, slot) = self.id();
+        match (self.decl, argument) {
+            (DeclExtra::Type { .. }, _) if self.is_variadic() => {
+                let Some(list) = pack_list(ctx, argument) else {
+                    return false;
+                };
+                evaluator.set_decl_binding(owner, slot, list);
+            }
+            _ if self.is_variadic() => return false,
+            (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                evaluator.set_type_binding(ctx, (owner, slot), *ty);
+            }
+            (DeclExtra::Value { .. }, PayloadTyArg::Val(key)) if !is_removed(ctx, *key) => {
+                evaluator.set_decl_binding(owner, slot, *key);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether `argument` is the parameter itself: a type parameter's own type,
+    /// a value parameter's own read, or a pack's visible parameter's value.
+    fn is_own(&self, ctx: &Context, argument: &PayloadTyArg) -> bool {
+        match (self.decl, argument) {
+            (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => dyn_cast::<ParamType>(ctx, *ty)
+                .is_some_and(|held| {
+                    matches!(&held.0, ParamTypeBody::Binder { binder, .. } if self.is(binder))
+                }),
+            (DeclExtra::Value { .. }, PayloadTyArg::Val(_)) => {
+                self.leaves_open(ctx, argument)
+                    || self.is_variadic() && is_pack_value(ctx, argument)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Whether `argument` is exactly the read of the parameter `owner` declares at
@@ -249,8 +418,113 @@ pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
     }
 }
 
+/// The types `arguments` are, when each is one.
+pub fn type_arguments(arguments: &[PayloadTyArg]) -> Option<Vec<TypeHandle>> {
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            PayloadTyArg::Ty(ty) => Some(*ty),
+            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+        })
+        .collect()
+}
+
 const fn is_origin(argument: &PayloadTyArg) -> bool {
     matches!(argument, PayloadTyArg::Origin { .. })
+}
+
+/// Whether the argument `key` is a removed argument's.
+fn is_removed(ctx: &Context, key: ParamKey) -> bool {
+    matches!(
+        key.get(ctx).node.as_constant(),
+        Some(PayloadValue::RemovedArg)
+    )
+}
+
+/// Whether `argument` is one the application leaves unsolved.
+fn is_open(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    matches!(argument, PayloadTyArg::Val(key) if matches!(key.get(ctx).node, PayloadNode::Unsolved))
+}
+
+/// The arguments `arguments` of an application of the struct `name`, one for
+/// each of `params`.
+///
+/// The types a struct that [`binds_pack_elementwise`] spells one by one
+/// (`Tuple[Int, Bool]`) are gathered into the list its pack binds, beside its
+/// visible parameter's `TypeList`. A spread stays the one argument it is, and
+/// any other list is returned as it came.
+fn declared_pack_arguments(
+    ctx: &Context,
+    name: &str,
+    params: &[&DeclaredParam<'_>],
+    arguments: Vec<PayloadTyArg>,
+) -> Vec<PayloadTyArg> {
+    if !binds_pack_elementwise(name)
+        || arguments
+            .iter()
+            .any(|argument| is_pack_value(ctx, argument))
+    {
+        return arguments;
+    }
+    let visible = params
+        .iter()
+        .position(|param| param.is_visible_type_pack(ctx));
+    let extra = usize::from(visible.is_some()) + 1;
+    let (Some(position), Some(count)) = (
+        params.iter().position(|param| param.is_type_pack()),
+        (arguments.len() + extra).checked_sub(params.len()),
+    ) else {
+        return arguments;
+    };
+    let Some(elements) = arguments.get(position..position + count) else {
+        return arguments;
+    };
+    let list = match elements {
+        [spread @ PayloadTyArg::Ty(ty)] if is_spread(ctx, *ty) => spread.clone(),
+        elements => {
+            let Some(types) = type_arguments(elements) else {
+                return arguments;
+            };
+            PayloadTyArg::Val(type_list(ctx, &types))
+        }
+    };
+    let mut declared = arguments[..position].to_vec();
+    declared.push(list);
+    declared.extend_from_slice(&arguments[position + count..]);
+    if let Some(visible) = visible.filter(|visible| *visible <= declared.len()) {
+        let list = PayloadValue::Struct {
+            name: LangItem::TypeList.linked().to_string(),
+            fields: Vec::new(),
+        };
+        let input = params[visible].input;
+        declared.insert(visible, PayloadTyArg::Val(constant(ctx, input, list)));
+    }
+    declared
+}
+
+/// The list `argument` gives a type pack: its types' where each is known and
+/// none spreads another pack, or the list of the one pack it spreads. `None` for
+/// a list computed from packs still open.
+fn pack_list(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
+    let types = match argument {
+        PayloadTyArg::Val(key) => known_types(ctx, *key, None)?,
+        PayloadTyArg::Ty(ty) => match dyn_cast::<RuntimePackType>(ctx, *ty) {
+            Some(pack) => pack.0.clone(),
+            None => return spread_list(ctx, *ty),
+        },
+        PayloadTyArg::Origin { .. } => return None,
+    };
+    (!types.iter().any(|ty| spread_list(ctx, *ty).is_some())).then(|| type_list(ctx, &types))
+}
+
+/// Whether the type `ty` stands for the types of an open list: a pack's, or
+/// those of one computed from packs.
+fn is_spread(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<ParamType>(ctx, ty).is_some_and(|held| match &held.0 {
+        ParamTypeBody::Binder { binder, .. } => binder.name.starts_with('*'),
+        ParamTypeBody::Expr(key) => isa::<ParamListType>(ctx, key.get(ctx).ty),
+        _ => false,
+    })
 }
 
 #[cfg(test)]

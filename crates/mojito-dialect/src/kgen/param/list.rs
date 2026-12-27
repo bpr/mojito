@@ -455,6 +455,26 @@ pub fn elements(
     }
 }
 
+/// The types of the list `list`, when each is known.
+pub fn known_types(
+    ctx: &Context,
+    list: ParamKey,
+    context: Evaluation<'_>,
+) -> Option<Vec<TypeHandle>> {
+    let payload = list.get(ctx);
+    if let Some(value) = payload.node.as_constant() {
+        return held_types(value);
+    }
+    if !is_type_list(ctx, payload.ty) {
+        return None;
+    }
+    elements(ctx, list, context)
+        .ok()??
+        .into_iter()
+        .map(|element| is_type(ctx, element.get(ctx).ty).then(|| resolve(ctx, element)))
+        .collect()
+}
+
 /// The parameter list of the types `elements`: the constant once each is
 /// closed, and otherwise the tabulation selecting among them, an open list's
 /// one form.
@@ -702,22 +722,6 @@ fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
             .all(|member| family(*member).as_ref() == Some(&merged))
             .then(|| closed_type(ctx, &merged))
     })
-}
-
-/// The types of the list `list`, when each is known.
-fn known_types(ctx: &Context, list: ParamKey, context: Evaluation<'_>) -> Option<Vec<TypeHandle>> {
-    let payload = list.get(ctx);
-    if let Some(value) = payload.node.as_constant() {
-        return held_types(value);
-    }
-    if !is_type_list(ctx, payload.ty) {
-        return None;
-    }
-    elements(ctx, list, context)
-        .ok()??
-        .into_iter()
-        .map(|element| is_type(ctx, element.get(ctx).ty).then(|| resolve(ctx, element)))
-        .collect()
 }
 
 /// The `and` of `conforms_to(ty, trait_name)` over `types`, `True` for none.

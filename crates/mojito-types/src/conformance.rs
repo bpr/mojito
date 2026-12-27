@@ -5,6 +5,8 @@
 //! values, tuples, callables — conforms by its shape alone, so the checker
 //! and the elaborator ask the same predicate here.
 
+use std::borrow::Cow;
+
 use crate::types::TyKind;
 use crate::types::{Ty, default_literal, simd_shape, trivial_predicate_name};
 use mojito_ast::lang_items::LangItem;
@@ -120,12 +122,12 @@ pub fn compiler_trait_parents(name: &str) -> &'static [&'static str] {
 /// [`compiler_trait_parents`] a compiler-known one's. A refinement cycle
 /// proves nothing.
 pub fn refines<'a>(
-    parents: &dyn Fn(&str) -> Option<&'a [String]>,
+    parents: &dyn Fn(&str) -> Option<Cow<'a, [String]>>,
     candidate: &str,
     required: &str,
 ) -> bool {
     fn walk<'a>(
-        parents: &dyn Fn(&str) -> Option<&'a [String]>,
+        parents: &dyn Fn(&str) -> Option<Cow<'a, [String]>>,
         candidate: &str,
         required: &str,
         visiting: &mut std::collections::HashSet<String>,

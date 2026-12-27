@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The passes ask the module's own declarations how a type is copied, dropped,
+  and passed, and what fields it has, as upstream's `TypeDeclInfo` does (R3704):
+  `lit::type_decl_info::TypeDeclInfo`, over type handles and `KgenModule`, where
+  each type was exported to a `Ty` and asked of `Declarations`. The emitter, the
+  elaborator, and the backends still ask `Declarations`. A drop now reads a
+  struct's `IsTriviallyDeinitable` row before its explicit-destroy message, and a
+  `Tuple` over a pack computed from its own has no known fields, where it had the
+  pack's. No program's output changes.
+
 - Only the arm a conditional parameter takes is evaluated, as at the pin
   (R3718): `Flag[n < 2 and conforms_to(Ts[n], Copyable)]` was refused for an `n`
   past the pack, and a `comptime` binding whose untaken arm called a function

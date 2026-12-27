@@ -4916,7 +4916,11 @@ pub(super) fn refines_trait(
     required: &str,
 ) -> bool {
     mojito_types::conformance::refines(
-        &|name| traits.get(name).map(|info| info.refines.as_slice()),
+        &|name| {
+            traits
+                .get(name)
+                .map(|info| std::borrow::Cow::Borrowed(info.refines.as_slice()))
+        },
         candidate,
         required,
     )

@@ -118,7 +118,8 @@ impl FoldInterface for FieldGetOp {
         if container.constant.is_some() {
             let result = self.get_result(ctx);
             let dest = adaptor.ty(ctx, result)?;
-            return rules::field_get(ctx, &container, &field, &dest, adaptor.declarations())
+            let dest = (result.get_type(ctx), &dest);
+            return rules::field_get(ctx, &container, &field, dest, adaptor.type_decl_info())
                 .map(|k| FoldResult::constant(ctx, k, result));
         }
         let created = defined_by::<StructCreateOp>(ctx, base)?;
@@ -126,8 +127,8 @@ impl FoldInterface for FieldGetOp {
             return None;
         }
         let position = adaptor
-            .declarations()
-            .field_position(&container.ty, &field)?;
+            .type_decl_info()
+            .field_position(ctx, base.get_type(ctx), &field)?;
         let operand = created
             .get_operation()
             .deref(ctx)

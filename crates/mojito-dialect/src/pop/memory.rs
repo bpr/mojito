@@ -359,10 +359,8 @@ impl Canonicalize for StoreOp {
         let uninitialized = defined_by::<ParamConstantOp>(ctx, value)
             .and_then(|constant| constant.constant(ctx))
             .is_some_and(|constant| matches!(constant.value, ConstantAttr::UninitMem(_)));
-        let writes_nothing = uninitialized
-            || adaptor
-                .ty(ctx, value)
-                .is_some_and(|ty| recursively_empty(&ty, adaptor.declarations()));
+        let writes_nothing =
+            uninitialized || recursively_empty(ctx, value.get_type(ctx), adaptor.type_decl_info());
         if writes_nothing {
             Operation::erase(op, ctx);
         }

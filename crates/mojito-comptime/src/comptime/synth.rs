@@ -405,6 +405,7 @@ fn conformance_reaches(
             .get(name)
             .map(Vec::as_slice)
             .or_else(|| installed?.trait_parents(name))
+            .map(std::borrow::Cow::Borrowed)
     };
     conformance == required || mojito_types::conformance::refines(&parents, conformance, required)
 }

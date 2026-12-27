@@ -53,7 +53,8 @@ use crate::export::{ScalarForm, scalar_form};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::lit::structs::{StructDeclOp, StructFieldOp};
+use crate::kgen::param::order::same_type;
+use crate::lit::structs::StructDeclOp;
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
 use crate::mojito::lifecycle::ValueCopyOp;
@@ -178,13 +179,21 @@ impl FoldInterface for StructCreateOp {
         let fields: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
         let dest = adaptor.ty(ctx, self.get_result(ctx))?;
         if let Some(fields) = adaptor.constants(ctx, &fields)
-            && let Some(k) = rules::struct_create(ctx, &fields, &dest, adaptor.declarations())
+            && let Some(k) = rules::struct_create(
+                ctx,
+                &fields,
+                (self.result_type(ctx), &dest),
+                adaptor.type_decl_info(),
+            )
         {
             return Some(FoldResult::constant(ctx, k, self.get_result(ctx)));
         }
         self.host_comparison(ctx, adaptor, &fields, &dest)
             .map(FoldResult::RetypedOperand)
-            .or_else(|| copied_container(ctx, adaptor, &fields, &dest).map(FoldResult::Operand))
+            .or_else(|| {
+                copied_container(ctx, adaptor, &fields, self.result_type(ctx))
+                    .map(FoldResult::Operand)
+            })
     }
 }
 
@@ -573,9 +582,10 @@ pub fn verify_struct_creations(
         .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
     {
         if let Some(symbol) = structure.symbol(ctx) {
-            declared
-                .entry(symbol)
-                .or_insert_with(|| struct_fields(ctx, structure));
+            declared.entry(symbol).or_insert_with(|| {
+                let fields = structure.fields(ctx).into_iter();
+                fields.map(|(_, ty)| ty).collect()
+            });
         }
     }
     let mut creations = Vec::new();
@@ -609,17 +619,6 @@ fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<Ty>> {
 /// Whether `ty` is upstream's `index`, or the `Int` struct.
 fn is_index(ctx: &Context, ty: TypeHandle) -> Result<bool> {
     Ok(isa::<IndexType>(ctx, ty) || ty == import_type(ctx, &Ty::int())?)
-}
-
-/// The field types of `structure`, in order.
-fn struct_fields(ctx: &Context, structure: StructDeclOp) -> Vec<TypeHandle> {
-    structure
-        .body(ctx)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|inner| Operation::get_op::<StructFieldOp>(inner, ctx))
-        .filter_map(|field| field.field(ctx).map(|(_, ty)| ty))
-        .collect()
 }
 
 /// Each `kgen.struct_create` of a nominal `!lit.struct` beneath `op`,
@@ -713,21 +712,21 @@ fn copied_container(
     ctx: &Context,
     adaptor: &FoldAdaptor<'_>,
     fields: &[Value],
-    dest: &Ty,
+    dest: TypeHandle,
 ) -> Option<Value> {
     let container = defined_by::<FieldGetOp>(ctx, *fields.first()?)?.get_operand(ctx);
-    let declarations = adaptor.declarations();
-    if adaptor.ty(ctx, container).as_ref() != Some(dest) {
+    let info = adaptor.type_decl_info();
+    if !same_type(ctx, container.get_type(ctx), dest) {
         return None;
     }
-    let identity = declarations.copy_is_identity(dest);
+    let identity = info.copy_is_identity(ctx, dest).ok()?;
     let in_order = fields.iter().enumerate().all(|(index, field)| {
         (identity || field.num_uses(ctx) == 1)
             && defined_by::<FieldGetOp>(ctx, *field).is_some_and(|read| {
                 read.get_operand(ctx) == container
                     && read
                         .field(ctx)
-                        .and_then(|name| declarations.field_position(dest, &name))
+                        .and_then(|name| info.field_position(ctx, dest, &name))
                         == Some(index)
             })
     });

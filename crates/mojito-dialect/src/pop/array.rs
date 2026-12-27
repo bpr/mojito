@@ -76,8 +76,13 @@ impl FoldInterface for ArrayCreateOp {
         let elements = adaptor.constants(ctx, &elements)?;
         let result = self.get_result(ctx);
         let dest = adaptor.ty(ctx, result)?;
-        rules::array_create(ctx, &elements, &dest, adaptor.declarations())
-            .map(|k| FoldResult::constant(ctx, k, result))
+        rules::array_create(
+            ctx,
+            &elements,
+            (result.get_type(ctx), &dest),
+            adaptor.type_decl_info(),
+        )
+        .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 
@@ -211,8 +216,14 @@ impl FoldInterface for ArrayGetOp {
         let index = self.index(ctx)?.index(ctx)?;
         let result = self.get_result(ctx);
         let dest = adaptor.ty(ctx, result)?;
-        rules::array_get(ctx, array.first()?, index, &dest, adaptor.declarations())
-            .map(|k| FoldResult::constant(ctx, k, result))
+        rules::array_get(
+            ctx,
+            array.first()?,
+            index,
+            (result.get_type(ctx), &dest),
+            adaptor.type_decl_info(),
+        )
+        .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 

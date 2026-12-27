@@ -8238,7 +8238,8 @@ pub fn struct_argument_substitution(decls: &[ParamDecl], arguments: &[TyArg]) ->
 /// argument names: a missing, erased (`CtValue::RemovedArg`), or unbindable
 /// argument, or a pack the substitution does not expand. A binder an
 /// argument names (`V[n // 2]` inside `V`'s own members) is the member's
-/// own, which the field keeps.
+/// own, which the field keeps, except a pack given a list computed from it
+/// (`Tuple[*Ts.reverse()]` inside `Tuple`'s own members), which is open.
 pub fn struct_field_types<'a>(
     decls: &[ParamDecl],
     arguments: &[TyArg],
@@ -8251,15 +8252,23 @@ pub fn struct_field_types<'a>(
     {
         return Some(std::borrow::Cow::Borrowed(fields));
     }
-    let unbound: Vec<&ParamRef> = binders
+    let packs = struct_pack_arguments(decls, arguments);
+    let spreads = struct_pack_spreads(decls, arguments);
+    let unbound: Vec<&ParamRef> = decls
         .iter()
-        .filter(|binder| {
-            !arguments.iter().any(|argument| match argument {
-                TyArg::Ty(ty) => names_binder(ty, binder),
-                TyArg::Val(_) => argument.names_binder(binder),
-                TyArg::Origin(..) => false,
-            })
+        .zip(&binders)
+        .filter(|(decl, binder)| {
+            let open_pack = matches!(decl, ParamDecl::Type { variadic: true, .. })
+                && !packs.contains_key(&binder.id)
+                && !spreads.contains_key(&binder.id);
+            open_pack
+                || !arguments.iter().any(|argument| match argument {
+                    TyArg::Ty(ty) => names_binder(ty, binder),
+                    TyArg::Val(_) => argument.names_binder(binder),
+                    TyArg::Origin(..) => false,
+                })
         })
+        .map(|(_, binder)| binder)
         .collect();
     let types: Vec<Ty> = fields.iter().map(|(_, field)| field.clone()).collect();
     struct_instance_types(decls, arguments, &types)?

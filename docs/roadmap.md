@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3724**.
+Next free ID: **R3725**.
 
 ## Ordered Work
 
@@ -1323,34 +1323,6 @@ has one type.
   several times stops the stage.
 - The first entry of each part corrects the part's other entries.
 
-- [ ] **R3704 A rule that classifies a struct type reads the struct from
-  `Declarations`**
-
-  Slice W6.8a of `docs/pliron-backend-pivot-plan.md`.
-  - The rules are in `crates/mojito-checked/src/declarations.rs`:
-    `copy_is_identity`, `register_passable`, `drop_runs_no_code`,
-    `copy_runs_no_code`, `flattened_singleton`, `transparent_wrapper`,
-    `struct_gep_fields`, `struct_instance`, `field_position`,
-    `field_types_in`, and the private ones they call.
-  - Write them over a type handle and `KgenModule`. A field at a type's
-    arguments goes through `kgen::parameter_evaluator::ParameterEvaluator`.
-  - The emitter, the elaborator, and the backends keep the methods until their
-    own entries. A change to one copy goes in both until then.
-  - Sites under `transforms/`: `trivial_types.rs`, `inline_cost.rs` (5),
-    `check_lifetimes/destructor_calls.rs` (3), `canonicalize.rs`,
-    `inlining_utils.rs`, `lower_lit_ops.rs` (2), `lower_lit_types.rs` (2),
-    `spliced_lifecycles.rs` (2), and `kgen_verifier.rs`.
-  - Sites beside it: `fold/rules.rs` (5), `storage_parts.rs`,
-    `mojito/lifecycle/verify.rs`, and `aggregate_parts.rs` (3 each),
-    `call_bindings.rs`, `destructor_rules.rs`, `kgen/aggregate.rs`,
-    `mojito/slot/verify.rs`, and `register_loan_lattice.rs` (2 each), and one
-    each in `call_contract.rs`, `lifecycle_rules.rs`, `memory_rules.rs`,
-    `mojito/aggregate.rs`, `read_only_memory.rs`, and `value_set.rs`. A file
-    whose own entry is in `waist-w6b` may keep the call until then.
-  - Done when no file under `transforms/` asks `Declarations` about a type.
-  - Depends on R3541 (W6.4).
-  - Model: Opus, Planned.
-
 ### Dialect Types Below The Check: Rules And Verifiers
 
 Track: `waist-w6b`.
@@ -1376,8 +1348,10 @@ holds the stage's rules.
     asked about.
   - `lifecycle_rules::destroyed_by` takes `Declarations` until then. It takes
     `KgenModule` after.
+  - A rule asks `lit::type_decl_info::TypeDeclInfo` about a struct (R3704), not
+    `Declarations`.
   - Done when no function of the five takes or returns a `Ty`.
-  - Depends on R3704 (W6.8a), R3543 (W6.6), R3544 (W6.7).
+  - Depends on R3543 (W6.6), R3544 (W6.7).
   - Model: Opus, Not Planned.
 
 - [ ] **R3547 The rules over a struct's fields and deaths take a `Ty`**
@@ -1388,7 +1362,8 @@ holds the stage's rules.
   - `pack_deaths` reads a place's own types (R3544), but `destructor_calls.rs`
     exports each element to ask whether its drop runs code.
   - `struct_reads` looks a struct up in `Declarations` at 5 places. It takes
-    `KgenModule`.
+    `TypeDeclInfo`, as `destructor_rules` does.
+  - `consumes`' `ConsumeJudge` holds closures over a `Ty`. They take a handle.
   - Done when no function of the five takes or returns a `Ty`, and
     `destructor_calls.rs` exports no element.
   - Depends on R3546 (W6.9).
@@ -1407,6 +1382,8 @@ holds the stage's rules.
   - `callable_contract` substitutes a signature's parameters through a walk of
     its own, its values by name. That becomes the `ParameterEvaluator`'s, bound
     by identity.
+  - `call_bindings`, `call_contract`, and `memory_rules` ask `Declarations` about
+    a struct. They ask `TypeDeclInfo`.
   - Done when no other function of the four takes or returns a `Ty`.
   - Depends on R3541 (W6.4), R3546 (W6.9).
   - Model: Opus, Not Planned.
@@ -1460,6 +1437,7 @@ holds the stage's rules.
     define exports, which stay until R3565 (W6.28).
   - `verify_struct_creations` (`kgen/aggregate.rs`) looks a package's struct up
     itself. `KgenModule::lookup_struct` finds it.
+  - A verifier that classifies a struct asks `TypeDeclInfo`.
   - Done when no verifier under `kgen/` exports, and the cases of
     `tests/dialect_verifier/kgen/` are unchanged.
   - Depends on R3549 (W6.12).
@@ -1477,6 +1455,8 @@ holds the stage's rules.
     before the context has loaded the package. It takes `KgenModule`.
   - Delete `export_pair` (`types.rs`), which the two `hlcf` files and
     `pop/memory.rs` ask at four sites.
+  - `mojito/lifecycle/verify.rs` and `mojito/slot/verify.rs` also ask
+    `Declarations` about a struct's fields. They ask `TypeDeclInfo`.
   - Done when no verifier in the crate exports.
   - Depends on R3548 (W6.11).
   - Model: Opus, Not Planned.
@@ -1506,6 +1486,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   Slice W6.17 of `docs/pliron-backend-pivot-plan.md`.
   - Move the lattices it reads: `move_lattice`, `loan_lattice`,
     `register_loan_lattice`, and `value_set`.
+  - `value_set::level_fields` and `register_loan_lattice` ask `Declarations`
+    about a struct. They ask `TypeDeclInfo`.
   - `destructors/splice.rs` imports each part's type to build its place, since
     a `value_set::Part` holds a `Ty` (R3544).
   - It exports through `TrivialTypes::export` and `FoldAdaptor::ty`, 25 times in
@@ -1544,6 +1526,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - `mojito-dialect` depends on `mojito-symbol`, so the handle form lives in
     the dialects and spells through `mojito-symbol`. The spelling stays one
     policy (invariant 6).
+  - `TypeDeclInfo::struct_instance` exports a closed `SIMD` and a known
+    `StringLiteral` to name its instance. It asks the handle form.
   - Done when every symbol of the corpus's modules mangles alike both ways,
     and the elaborator calls only the handle form.
   - Depends on nothing.
@@ -12615,6 +12599,33 @@ Track: `divergences`.
   - Found while landing R3718 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+
+- [ ] **R3724 A drop of `Tuple[Int, Int]` stays a call until the elaborator**
+
+  Upstream's `CheckLifetimes` knows such a drop runs no code and emits none.
+  Mojito's keeps a call of `Tuple.__deinit__`, whose loop over the elements the
+  elaborator then expands to nothing.
+  - Cause: a struct's `IsTriviallyDeinitable` row is judged with no evaluation
+    context (`TypeDeclInfo::drop_runs_no_code`,
+    `crates/mojito-dialect/src/lit/type_decl_info.rs`), so a `conforms_to` or
+    `IsTriviallyDeinitable` in its condition stays open. Upstream folds the
+    `__unsafe_is_trivially_deinitable` witness through
+    `LITSymTabEvaluationContext` (`Mojo/lib/LowerLIT/CheckLifetimes.cpp`,
+    `isTrivialDestructorWitness`).
+  - Upstream then asks whether the `Deinitable` condition holds at the
+    arguments, not whether the struct has an explicit-destroy message. The
+    message answers no for a `Tagged[Int]` whose `Deinitable` is conditional.
+  - Lever: give the judge the module as its context, as
+    `kgen::parameter_evaluation_context` gives an evaluator. The copy in
+    `crates/mojito-checked/src/declarations.rs` changes with it.
+  - Probe: `var t = (a, b)` over two `Int`s, `return t[0] + t[1]`.
+    `mojito emit-mir` shows the call. The pin prints no module of this point, so
+    its side is read from its source.
+  - Done when `emit-mir` shows no `Tuple.__deinit__` call for the probe and
+    keeps the one for a tuple holding a `String`.
+  - Found while landing R3704 (2026-12-26).
+  - Depends on R3547 (W6.10).
+  - Model: Opus, Planned.
 
 ### Mojito-Specific Shortcuts To Move Toward Mojo's Shape
 

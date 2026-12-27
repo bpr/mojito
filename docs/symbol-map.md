@@ -929,7 +929,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `CheckedStruct::transparent_wrapper`, which the emitter carries to
   `StructDeclaration::transparent_wrapper`, and `inline_cost` prices
   such a struct's creation and field read as nothing
-  (`Declarations::transparent_wrapper`, `flattened_singleton` in
+  (`TypeDeclInfo::{transparent_wrapper, flattened_singleton}`, asked in
   `transforms/inline_cost.rs`).
 - `checker/traits.rs` owns trait/struct declaration checking, conformance
   (nominal and built-in), and type-capability queries. `Checker::conformance`
@@ -2598,7 +2598,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`print::tests::pass_case`), `transforms::on_each_function` nests one on each
   `kgen.generator` and `kgen.func`, `cse::CsePass` is MLIR's `CSE` on one of
   them, `trivial_types::TrivialTypes` is the analysis of which types' values it
-  may merge (`Declarations::copy_is_identity`),
+  may merge (`lit::type_decl_info::TypeDeclInfo::copy_is_identity`),
   `unused_arguments::identify_unused_arguments` is upstream's
   `identifyUnusedArguments` over a `kgen.generator` or `kgen.func`: the
   candidates `mojito_dialect::parameter_rules::argument_candidates` reads off
@@ -2931,8 +2931,18 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `call_requirement` find a trait's requirement (`TraitDeclOp::requirement`),
   its parents' included. `KgenModule::of_package` reads a loaded package alone.
   `TrivialTypes::{module, struct_member}` give a pass the one of its module,
-  and `GeneratorModule::symbols` the elaborator. The rules that classify a type
-  still read `Declarations` (R3704).
+  and `GeneratorModule::symbols` the elaborator.
+  `lit::type_decl_info::TypeDeclInfo` is upstream's `TypeDeclInfo`: a
+  `KgenModule` asked of a type handle. `struct_instance`, `field_types`,
+  `struct_gep_fields`, and `field_position` read a struct type's declaration at
+  its arguments, through `kgen::declared_params::DeclaredParams::application`,
+  and `copy_is_identity`, `register_passable`, `drop_runs_no_code`,
+  `copy_runs_no_code`, `flattened_singleton`, and `transparent_wrapper` classify
+  a type, each answer kept. `TrivialTypes::type_decl_info` gives a pass its
+  module's, `FoldAdaptor::type_decl_info` a fold, and `KgenVerifier` holds its
+  own. `Declarations` (`crates/mojito-checked/src/declarations.rs`) has the
+  copies over a `Ty` that the emitter, the elaborator, the backends, and the
+  files R3546 to R3554 name still ask, and a change to one goes in both.
   `mojito::call::{CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr,
   PayloadParamArg, import_param_args, export_param_args}` hold what a call
   keeps beyond upstream's slots. A body's memory ops are

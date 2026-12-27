@@ -1254,7 +1254,7 @@ package's checked syntax.
 | W6.6 | R3543 (landed 2026-12-26) | A constant an op holds is read back as a `CtValue`. Landed as `FoldResult::Constant` and `FoldAdaptor`'s constants over a `ParamAttr`, and `fold::rules`, `scalar_truth`, `type_facts::{integer_constant, llvm_index_finding}`, and the passes over its `PayloadValue`. A rule computes with the parameter folds of `kgen::param::scalar`. `Constant::{closed, folded, function, index}` answer what a pass asked of a `Const`. Contrary to the entry: `read_only_memory` reads only a type, so its caller moved and it did not; and `Const` stays for the emitter, the elaborator, and the VM. | No pass exports a constant to fold an op. What was measured is below. | W6.2, W6.5b |
 | W6.7 | R3544 (landed 2026-12-26) | A place is read out of its op as a Rust `Place`, its types and origins exported. Landed as `Place` over type handles, `Proj::{Variant, FieldAt}` over the index attribute their ops hold, and `InteriorOrigin` over `lit::origin::PayloadSeg`. `RefType::untracked`, `TypedOrigin::mutability`, and `PointerStruct::lent_mutability` answer what a place asked of a `Ty`, and `memory_rules::index_constant` reads a `Constant`. Contrary to the entry: `interior_lattice` and `pack_deaths` moved with it, since each holds only what a place does; and the emitter also exports, to read the type of a place it built, until W6.14. | The `place` module names no `Ty` and no `mojito_types::origin` type. What was measured is below. | W6.2 |
 | W6.8 | R3545 (landed 2026-12-26) | A parameter is replaced in a type by exporting the type. Landed as `kgen::parameter_replacer`, upstream's `ParameterReplacer`, `kgen::parameter_evaluator`, its `ParameterEvaluator` and `IndexDepthAdjuster`, and `kgen::param::generator::bind_params`, its `BindParamsAttr::get`, with the folds of a list that map its elements. Contrary to the entry: it held three slices, and what the passes do and the queries are W6.8b and W6.8c; and `bind_shape_origins` and `bind_value_origins` have no handle form, since the evaluator binds an origin as it binds any parameter. | Each replacement agrees in both forms over the corpus, and `kgen/param/list.rs` exports nothing. What was measured is below. | W6.5c, W6.6, W6.7 |
-| W6.8a | R3704 | A rule that classifies a struct type reads the struct from `Declarations`. | No file under `transforms/` asks `Declarations` about a type. | W6.4, W6.8 |
+| W6.8a | R3704 (landed 2026-12-26) | A rule that classifies a struct type reads the struct from `Declarations`. Landed as `lit::type_decl_info::TypeDeclInfo`, upstream's: a `KgenModule` asked of a type handle, its answers kept, over `kgen::declared_params::DeclaredParams::application`, which binds a struct's parameters to an application's arguments. Contrary to the entry: `ParameterEvaluator` alone does not bind a pack or an open argument, so `application` does; and the folds, `kgen/aggregate.rs`, `mojito/aggregate.rs`, `pop/array.rs`, `pop/memory.rs`, and `read_only_memory.rs` moved with the passes, since each holds its operand's handle. | No file under `transforms/` asks `Declarations` about a type. What was measured is below. | W6.4, W6.8 |
 | W6.8b | R3717 (landed 2026-12-26) | An inlined call's parameters are replaced by exporting each type. Landed as the trait `Replacement` over handles, `Instantiation` over a `ParameterEvaluator`, `kgen::declared_params::DeclaredParams`, which pairs a generator's parameters with an application's arguments, `StructDeclOp::associated_type`, and `StorageBinders::replacement`. Contrary to the entry: `SelectedShapes` has no handle form, since the evaluator folds a type's shape as it replaces one; and `bind_origin_params` is no later step, since an origin is bound with the other parameters at once, which changes what the splice of some calls prints. | `attr_type_replacer.rs` exports nothing and no `instantiate*` function of `instantiation` takes a `Ty`; those of `callable_contract` are W6.11's. What was measured is below. | W6.8 |
 | W6.8c | R3718 (landed 2026-12-26) | A query in a parameter is answered over a `ParamExpr`. Landed as `kgen::parameter_evaluation_context`: the trait `ParameterEvaluationContext`, upstream's, which the `ParameterEvaluator` asks once a parameter's or a type's parts are replaced, with `KgenModule` as the symbol table's context, `CallEvaluation`, and `QueryEvaluationContext`. `ParameterEvaluator::evaluated_param` and `parameter_evaluator::folded` are the forms of `evaluate` and `fold`. `ClosedProjections` is the module's answer for a type. Both copies replace only the taken arm of a `cond`. Contrary to the entry: a chain of propositions needs no rule of its own, since Mojito builds `and` and `or` as a `cond`; and the check's `answer_queries` had to change to agree. | Each query agrees with the check's over the corpus. What was measured is below. | W6.8 |
 | W6.9 | R3546 | The rules that classify a type take a `Ty`, so each pass exports to ask one. | No function of the five takes or returns a `Ty`. | W6.6, W6.7, W6.8a |
@@ -1624,6 +1624,29 @@ package's checked syntax.
     of the 460 that were compared.
   - Six fixtures take 1.005 of the time in a release build, warm, 0.42 to 3.3 s,
     and a compile that checks the bundled library first takes 9.3 s, from 9.1 s.
+- What R3704 (W6.8a) found, on 2026-12-26:
+  - Every question the passes and folds ask was replayed against `Declarations`
+    over 2,296 fixtures: 62,700 answers, each distinct in its process. All agree.
+    No fixture reaches `destructor_calls.rs`' question of a pack's death.
+  - The two tables the passes read disagreed about a struct's explicit-destroy
+    message, which `export_struct_type` drops. Both copies now read the
+    `IsTriviallyDeinitable` row first, which changes no answer of the corpus.
+  - Asked more than the passes ask, the two differ on 3 types (`Tagged[Int]`).
+    The op holds the message and the exported table did not. That is part of
+    R3724.
+  - The fields of a `Tuple` over a list computed from its own pack
+    (`Tuple[*Ts.reverse()]`, inside `Tuple`) were the unreversed pack's in both
+    copies, since an argument that names the pack read as binding it. Both now
+    answer that they are open. No pass asks.
+  - The judge of a conformance's conditions has no evaluation context, where
+    upstream's has the module's, so a drop of `Tuple[Int, Int]` stays a call
+    until the elaborator (R3724).
+  - A closed `SIMD` and a known `StringLiteral` name their instance through one
+    export, which R3556 (W6.19) replaces.
+  - `KgenVerifier` now reads the linked package's structs too.
+  - The run output of all fixtures is byte-identical, and so is the module text
+    of the 459 that were compared.
+  - Six fixtures take 0.998 of the time in a release build, warm, 0.31 to 1.1 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

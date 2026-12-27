@@ -8931,7 +8931,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   pin keeps `s += 7` in a `comptime if` arm beside the same statement outside
   it with two constants `7`, where a runtime `if` arm shares the one outside).
   Only a `const` whose register has one definition and holds a
-  `Declarations::copy_is_identity` value takes part; any other stays where it
+  `TypeDeclInfo::copy_is_identity` value takes part; any other stays where it
   is (`tests/dialect_passes/canonicalize/constants_uniqued_at_entry.mlir`). On
   a structured body it then applies upstream's `hlcf` canonicalization patterns
   (`HLCFOpsCanonicalizers.cpp`, in
@@ -8968,7 +8968,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   the `pop.select` (R2078), `IfYieldSelect` turns a result of an elif-free `if`
   whose arms both yield a value defined once outside the `if` into a
   `pop.select` after the `if`, which keeps its effects without that result (the
-  three patterns select only a result `Declarations::copy_is_identity` accepts,
+  three patterns select only a result `TypeDeclInfo::copy_is_identity` accepts,
   the type `pop.select` carries, and read the condition's `!kgen.scalar<bool>`
   storage through a `field.get _mlir_value` of a `Bool`, or
   `pop.cast_from_builtin` of an `i1`, as `_select_register_value` spells it; an
@@ -9005,7 +9005,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `mojito.value_copy`, and each `mojito.value_move` naming no constructor
   (R2057), that is the identity to its operand (R780, the op's fold returning
   an operand, as MLIR's does): when source and destination are typed alike by a
-  type `Declarations::copy_is_identity` accepts, the copy is removed and every
+  type `TypeDeclInfo::copy_is_identity` accepts, the copy is removed and every
   reader names the source, chains resolved to their root. That is a value held
   whole in one register on both backends (`types::copy_is_identity`: a scalar,
   pointer, `None`, or one SIMD lane), or a register-passable trivial one, which
@@ -10408,7 +10408,7 @@ generator body's types.
   its regions hold, as MLIR's recursive memory effects do, a `try` always; a
   read that misses shadows the entry it matched for the rest of its scope. Only
   a result of a register-passable trivial type
-  (`Declarations::copy_is_identity`: a scalar, pointer, SIMD vector of any
+  (`TypeDeclInfo::copy_is_identity`: a scalar, pointer, SIMD vector of any
   width, `StringLiteral`, or a struct declaring `TrivialRegisterPassable`), or
   a reference handle, is merged, as upstream's parser holds only such a value
   in an SSA value (R930). A register is a value no reader writes, so a merged

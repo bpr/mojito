@@ -5,9 +5,7 @@
 //! and keeps any other in memory, so its passes merge, fold, and forward any
 //! result they meet. A value of any type is an op's result here, so a pass
 //! here asks whether a result's type is one of those
-//! (`Declarations::copy_is_identity`).
-
-use std::cell::RefCell;
+//! ([`TypeDeclInfo::copy_is_identity`]).
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -16,13 +14,13 @@ use pliron::operation::Operation;
 use pliron::pass::{Analysis, AnalysisManager};
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
-use pliron::utils::table::HMap;
 
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
 use crate::kgen::module::{KgenModule, linked_package};
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::types::{ExportContext, export_type};
 
 /// The analysis of a `builtin.module`, whose struct declarations it reads.
@@ -34,9 +32,8 @@ use crate::types::{ExportContext, export_type};
 #[derive(Default)]
 pub struct TrivialTypes {
     declarations: Declarations,
-    module: KgenModule,
+    info: TypeDeclInfo,
     params: ExportContext,
-    answers: RefCell<HMap<TypeHandle, bool>>,
 }
 
 impl TrivialTypes {
@@ -49,7 +46,7 @@ impl TrivialTypes {
     pub fn of_module(ctx: &Context, module: ModuleOp, declarations: Declarations) -> Result<Self> {
         Ok(Self {
             declarations,
-            module: KgenModule::of(ctx, module)?,
+            info: TypeDeclInfo::of(ctx, module)?,
             ..Self::default()
         })
     }
@@ -61,7 +58,12 @@ impl TrivialTypes {
 
     /// The structs the module's symbols name.
     pub const fn module(&self) -> &KgenModule {
-        &self.module
+        self.info.module()
+    }
+
+    /// What the module's declarations say of a type.
+    pub const fn type_decl_info(&self) -> &TypeDeclInfo {
+        &self.info
     }
 
     /// What exporting the module's types and constants interns into.
@@ -78,19 +80,13 @@ impl TrivialTypes {
     /// struct without one or any other type.
     pub fn struct_member(&self, ctx: &Context, ty: &Ty, member: &str) -> Option<String> {
         let (name, _) = ty.kind().as_non_simd_struct()?;
-        self.module.lookup_struct(name)?.member(ctx, member)
+        self.module().lookup_struct(name)?.member(ctx, member)
     }
 
     /// Whether a copy of a value of `ty` is the value itself: a
-    /// register-passable trivial value ([`Declarations::copy_is_identity`]).
+    /// register-passable trivial value ([`TypeDeclInfo::copy_is_identity`]).
     pub fn copy_is_identity(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
-        if let Some(answer) = self.answers.borrow().get(&ty) {
-            return Ok(*answer);
-        }
-        let exported = self.export(ctx, ty)?;
-        let answer = self.declarations.copy_is_identity(&exported);
-        self.answers.borrow_mut().insert(ty, answer);
-        Ok(answer)
+        self.info.copy_is_identity(ctx, ty)
     }
 }
 

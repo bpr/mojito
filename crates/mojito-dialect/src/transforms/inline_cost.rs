@@ -174,7 +174,7 @@ pub struct SplicedCallee<'a> {
     pub returns_none: bool,
     /// The type of the register-passable initializer result the splice
     /// builds, if it builds one.
-    pub register_result: Option<&'a Ty>,
+    pub register_result: Option<TypeHandle>,
 }
 
 /// The record of a splice of `spliced` into a caller by
@@ -265,8 +265,10 @@ pub fn fresh_splice(
             records,
             result_storage.map(|(entry, _, _)| *entry),
         )?,
-        opaque_result: register_result
-            .is_some_and(|ty| !types.declarations().flattened_singleton(ty)),
+        opaque_result: match register_result {
+            Some(ty) => !types.type_decl_info().flattened_singleton(ctx, ty)?,
+            None => false,
+        },
         constants,
     };
     Ok(crate::inline_cost::fresh_splice(own, inner))
@@ -521,15 +523,11 @@ impl<'a> Pricing<'a> {
             NOT_COST
         } else if Operation::is_op::<StructCreateOp>(op, ctx) {
             let ty = self.export(result().get_type(ctx))?;
-            let flattened = self.types.declarations().flattened_singleton(&ty);
+            let flattened = self.flattened_singleton(result())?;
             struct_create_cost(&ty, flattened)
         } else if Operation::is_op::<FieldGetOp>(op, ctx) {
             let base = operand(0);
-            let flattened = self
-                .types
-                .declarations()
-                .flattened_singleton(&self.export(base.get_type(ctx))?);
-            usize::from(!flattened && !facts.located.contains(&base))
+            usize::from(!self.flattened_singleton(base)? && !facts.located.contains(&base))
         } else if Operation::is_op::<StructExtractOp>(op, ctx) {
             usize::from(!facts.located.contains(&operand(0)))
         } else if Operation::is_op::<SourceLocOp>(op, ctx)
@@ -649,7 +647,7 @@ impl<'a> Pricing<'a> {
             let ty = self.export(operand.get_type(self.ctx))?;
             cost += owned_temporary_cost(
                 Some(&ty),
-                self.elaborated && self.types.declarations().register_passable(&ty),
+                self.elaborated && self.register_passable(operand)?,
                 facts.in_place.contains(&operand),
             );
         }
@@ -837,10 +835,7 @@ impl<'a> Pricing<'a> {
                     None => call.value_result(ctx),
                 };
                 if let Some(value) = value
-                    && !self
-                        .types
-                        .declarations()
-                        .register_passable(&self.export(value.get_type(ctx))?)
+                    && !self.register_passable(value)?
                 {
                     facts.in_place.insert(value);
                 }
@@ -864,6 +859,19 @@ impl<'a> Pricing<'a> {
     }
 
     /// The [`Ty`] `ty` stands for.
+    /// Whether `value` is its one field once `LowerLIT` has run
+    /// ([`TypeDeclInfo::flattened_singleton`](crate::lit::type_decl_info::TypeDeclInfo::flattened_singleton)).
+    fn flattened_singleton(&self, value: Value) -> Result<bool> {
+        let info = self.types.type_decl_info();
+        info.flattened_singleton(self.ctx, value.get_type(self.ctx))
+    }
+
+    /// Whether `value` is passed in registers.
+    fn register_passable(&self, value: Value) -> Result<bool> {
+        let info = self.types.type_decl_info();
+        info.register_passable(self.ctx, value.get_type(self.ctx))
+    }
+
     fn export(&self, ty: TypeHandle) -> Result<Ty> {
         if let Some(exported) = self.exported.borrow().get(&ty) {
             return Ok(exported.clone());

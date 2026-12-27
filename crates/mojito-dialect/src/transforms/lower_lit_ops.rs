@@ -253,6 +253,25 @@ fn lower_named_drops(
     Ok(called)
 }
 
+/// What a destroy outside an instance of the element `ty`, exported as
+/// `element`, naming `destructor` or none lowers to ([`destroy_lowering`]).
+pub(crate) fn witnessed_destroy_lowering(
+    ctx: &Context,
+    types: &TrivialTypes,
+    (ty, element): (TypeHandle, &Ty),
+    destructor: Option<&str>,
+) -> Result<DestroyLowering> {
+    let info = types.type_decl_info();
+    let register_passable = info.register_passable(ctx, ty)?;
+    let runs_no_code = info.drop_runs_no_code(ctx, ty)?;
+    let judge = ConsumeJudge {
+        register_passable: &|_| register_passable,
+        runs_no_code: &|_| runs_no_code,
+        instance: false,
+    };
+    Ok(destroy_lowering(&judge, element, destructor))
+}
+
 /// Lower each consuming load through a pointer of `function` at index 0
 /// outside an instance, its memory `lowered` or not: how many went.
 ///
@@ -270,12 +289,6 @@ pub(crate) fn lower_consumes(
     types: &TrivialTypes,
     lowered: bool,
 ) -> Result<usize> {
-    let declarations = types.declarations();
-    let judge = ConsumeJudge {
-        register_passable: &|ty| declarations.register_passable(ty),
-        runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
-        instance: false,
-    };
     let read = |ctx: &mut Context, reference: Value, ty: TypeHandle| {
         if lowered {
             LoadOp::new(ctx, reference, ty).get_operation()
@@ -316,7 +329,7 @@ pub(crate) fn lower_consumes(
             continue;
         };
         let symbol = member.as_ref().map(|member| member.symbol.as_str());
-        let lowering = destroy_lowering(&judge, &element, symbol);
+        let lowering = witnessed_destroy_lowering(ctx, types, (element_type, &element), symbol)?;
         let made = match (lowering, member) {
             (
                 DestroyLowering::CallReading | DestroyLowering::CallThroughReference,

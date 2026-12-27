@@ -45,7 +45,7 @@ use pliron::value::Value;
 
 use mojito_types::types::{Ty, is_symbolic};
 
-use crate::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
+use crate::consumes::DestroyLowering;
 use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
@@ -64,6 +64,7 @@ use crate::transforms::lifecycle_calls::{
     lower_destroy, lower_drop, lower_move,
 };
 use crate::transforms::lower_arg_conventions::pass_result_slot;
+use crate::transforms::lower_lit_ops::witnessed_destroy_lowering;
 use crate::transforms::trivial_types::TrivialTypes;
 
 /// Name and lower every lifecycle site of the generator `function` a splice
@@ -229,12 +230,6 @@ fn lower_destroys(
     function: Ptr<Operation>,
     types: &TrivialTypes,
 ) -> Result<()> {
-    let declarations = types.declarations();
-    let judge = ConsumeJudge {
-        register_passable: &|ty| declarations.register_passable(ty),
-        runs_no_code: &|ty| declarations.drop_runs_no_code(ty),
-        instance: false,
-    };
     for op in ordered_ops(ctx, function) {
         let Some(call) = destroy_witness(ctx, op) else {
             continue;
@@ -248,7 +243,9 @@ fn lower_destroys(
         }
         let destructor = types.struct_member(ctx, &element, "__deinit__");
         let destructor = destructor.as_deref();
-        let reading = match destroy_lowering(&judge, &element, destructor) {
+        let lowering =
+            witnessed_destroy_lowering(ctx, types, (witness.type_value, &element), destructor)?;
+        let reading = match lowering {
             DestroyLowering::CallReading => Some(true),
             DestroyLowering::CallThroughReference => Some(false),
             DestroyLowering::Nothing => None,

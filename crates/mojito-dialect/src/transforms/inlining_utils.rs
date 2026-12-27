@@ -639,9 +639,14 @@ impl<'a> Splice<'a> {
                         })
                     })
                     .collect();
-                let register_result = self.value.as_ref().map(|(_, ty)| ty).filter(|ty| {
-                    self.returned == Returned::Out && types.declarations().register_passable(ty)
-                });
+                let register_result = match &self.value {
+                    Some((value, _)) if self.returned == Returned::Out => {
+                        let ty = value.get_type(ctx);
+                        let passable = types.type_decl_info().register_passable(ctx, ty)?;
+                        passable.then_some(ty)
+                    }
+                    _ => None,
+                };
                 let spliced = SplicedCallee {
                     template: self.template,
                     instance: self.callee,

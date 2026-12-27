@@ -1396,7 +1396,7 @@ fn spread_binder(ctx: &Context, ty: TypeHandle) -> bool {
 
 /// Whether `argument` is a pack's visible binder's value, the field-less
 /// `ParameterList` or `TypeList`.
-fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
+pub(super) fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
     let PayloadTyArg::Val(key) = argument else {
         return false;
     };
