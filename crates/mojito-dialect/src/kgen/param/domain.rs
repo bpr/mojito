@@ -195,6 +195,13 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
     Some(SimdType { width, dtype })
 }
 
+/// The slots of the vector a value of the type `ty` holds: a `!kgen.simd`
+/// storage's ([`storage`]) or a `SIMD`'s ([`vector`]), whose constants and
+/// lanes are the same.
+pub fn held_vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
+    storage(ctx, ty).or_else(|| vector(ctx, ty))
+}
+
 /// The struct application `ty` is, any but a `SIMD`'s, whose copies and lanes
 /// are the compiler's own rules.
 pub fn declared_struct(ctx: &Context, ty: TypeHandle) -> Option<Ref<'_, StructType>> {
@@ -228,8 +235,7 @@ pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
 pub fn laneless_dtype(ctx: &Context, ty: TypeHandle) -> Option<Dtype> {
     let found = Cell::new(None);
     mentions(ctx, ty, &|held| {
-        let laneless = storage(ctx, held)
-            .or_else(|| vector(ctx, held))
+        let laneless = held_vector(ctx, held)
             .and_then(|storage| known_dtype(ctx, &storage))
             .filter(|dtype| !dtype.has_lane());
         found.set(found.get().or(laneless));
@@ -379,6 +385,21 @@ pub fn is_scalar(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
     dyn_cast::<StructType>(ctx, ty)
         .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
+}
+
+/// Whether `ty` is a `Bool` or the `i1` its lane is.
+pub fn is_bool_or_i1(ctx: &Context, ty: TypeHandle) -> bool {
+    is_struct(ctx, ty, LangItem::Bool)
+        || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|integer| integer.width() == 1)
+}
+
+/// Whether a value of the type `ty` is held as a host scalar: one lane of
+/// `int`, `uint`, or `float64`, in its storage or not.
+pub fn is_host_scalar(ctx: &Context, ty: TypeHandle) -> bool {
+    matches!(
+        held_vector(ctx, ty).and_then(|vector| known(ctx, &vector)),
+        Some((Dtype::Int | Dtype::UInt | Dtype::Float64, 1))
+    )
 }
 
 /// Whether `ty` is the nominal `String`.

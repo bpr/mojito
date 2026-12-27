@@ -70,7 +70,7 @@ use crate::kgen::call::{
 use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::pog::OptionalType;
-use crate::kgen::types::NoneType;
+use crate::kgen::types::{NoneType, PointerType};
 use crate::memory_rules::{EntryRebinding, entry_rebinding};
 use crate::mojito::call::{CallAttr, spread_position};
 use crate::mojito::constant::SourceSitesAttr;
@@ -80,7 +80,7 @@ use crate::pop::memory::{
     address_element,
 };
 use crate::rewriter::{PatternRewriter, arguments, nested_ops, operands, remove_arguments};
-use crate::types::{import_type, isa};
+use crate::types::{PayloadAddressSpace, import_type, isa};
 
 /// The pass's name, upstream's flag spelling.
 pub const PASS_NAME: &str = "lower-arg-conventions";
@@ -462,11 +462,7 @@ fn pass_slot(
 ) -> Result<()> {
     let op = call.get_operation();
     let value_ty = value.get_type(ctx);
-    let Some(pointee) = rewriter.adaptor.ty(ctx, value) else {
-        call.set_callee(ctx, callee, gap);
-        return Ok(());
-    };
-    let pointer = import_type(ctx, &Ty::kgen_pointer(pointee, AddressSpaceSlot::GENERIC))?;
+    let pointer = PointerType::get(ctx, value_ty, PayloadAddressSpace::Known(0)).into();
     let none = import_type(ctx, &Ty::none())?;
     let allocation = StackAllocationOp::new(ctx, pointer).get_operation();
     let slot = rewriter.define_like(ctx, op, allocation, value);

@@ -29,8 +29,8 @@ use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::domain::{
-    LiteralKind, declared_struct, is_numeric_literal, is_struct, known, known_dtype, known_width,
-    literal_slot, storage, vector,
+    LiteralKind, declared_struct, held_vector, is_numeric_literal, is_struct, known, known_dtype,
+    known_width, literal_slot, storage, vector,
 };
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{same, same_lowered, same_type, same_value};
@@ -38,7 +38,7 @@ use crate::kgen::param::value::{PayloadLane, PayloadValue};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use crate::kgen::pog::{DeclExtra, VariadicKind};
+use crate::kgen::pog::{DeclExtra, PogDefault, VariadicKind};
 use crate::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody,
     PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType, VariantType,
@@ -395,8 +395,32 @@ pub fn nests_unbound_origin(ctx: &Context, argument: &PayloadTyArg) -> bool {
 /// through a pointer to the `Scalar`, a one-field struct `LowerLIT` flattens
 /// to that field.
 pub fn atomic_holds(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bool {
-    accessible_as(ctx, found, element)
-        || same_type(ctx, storage_type(ctx, found), storage_type(ctx, element))
+    accessible_as(ctx, found, element) || same_storage(ctx, found, element)
+}
+
+/// Whether values of the types `left` and `right` are held as one type.
+///
+/// Their storage is one type ([`simd_storage`], or the type itself), or they
+/// are function values whose signatures differ only in their arguments' names
+/// and defaults. Upstream's function value types are positional: two values
+/// declared `def(Int) thin -> Int` are one type at the pin, and a function
+/// converts to one whatever its arguments are named and whichever have a
+/// default. A call through a function value names its keywords' slots and
+/// fills its defaults before this is asked, so no later phase reads either.
+pub fn held_alike(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    let unnamed = |ty| {
+        let func = dyn_cast::<FuncType>(ctx, ty)?;
+        let mut args = func.args.clone();
+        for pog in &mut args.pogs {
+            pog.name.clear();
+            pog.default = PogDefault::Absent;
+        }
+        Some(FuncType::get(ctx, func.values, func.metadata.clone(), args).into())
+    };
+    same_storage(ctx, left, right)
+        || unnamed(left)
+            .zip(unnamed(right))
+            .is_some_and(|(left, right)| same_type(ctx, left, right))
 }
 
 /// Whether the erased struct instance `erased` (`_REMOVED_ARG`) and
@@ -667,10 +691,7 @@ pub fn llvm_index_finding(
             .index_is_immediate()
             .then(|| format!("{head}: immarg operand has non-immediate parameter"));
     };
-    let width = |ty: TypeHandle| {
-        let held = storage(ctx, ty).or_else(|| vector(ctx, ty))?;
-        usize::try_from(known_width(ctx, &held)?).ok()
-    };
+    let width = |ty: TypeHandle| usize::try_from(known_width(ctx, &held_vector(ctx, ty)?)?).ok();
     let widths = operands
         .iter()
         .enumerate()
@@ -1027,6 +1048,12 @@ fn storage_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     vector(ctx, ty).map_or(ty, |SimdType { width, dtype }| {
         SimdType::get(ctx, width, dtype).into()
     })
+}
+
+/// Whether LLVM translation sees one type for `left` and `right`
+/// ([`storage_type`]).
+fn same_storage(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    same_type(ctx, storage_type(ctx, left), storage_type(ctx, right))
 }
 
 /// Whether two address spaces are one.

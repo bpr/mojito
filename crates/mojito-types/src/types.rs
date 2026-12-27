@@ -2533,27 +2533,6 @@ pub fn storage_ty(ty: &Ty) -> Ty {
     simd_storage(ty).unwrap_or_else(|| ty.clone())
 }
 
-/// Whether values of `left` and `right` are held as one type.
-///
-/// Their [`storage_ty`]s are equal, or they are function values whose
-/// signatures differ only in their parameters' names and defaults.
-/// Upstream's function value types are positional: two values declared
-/// `def(Int) thin -> Int` are one type at the pin, and a function converts
-/// to one whatever its parameters are named and whichever have a default.
-/// A call through a function value names its keywords' slots and fills its
-/// defaults before this is asked, so no later phase reads either.
-pub fn held_alike(left: &Ty, right: &Ty) -> bool {
-    let unnamed = |ty: &Ty| {
-        ty.as_func().map(|func| FuncTy {
-            names: Vec::new(),
-            required: Vec::new(),
-            ..func.clone()
-        })
-    };
-    storage_ty(left) == storage_ty(right)
-        || unnamed(left).is_some_and(|func| unnamed(right) == Some(func))
-}
-
 /// The elements of a literal struct, which `struct.create` builds and
 /// `struct.extract` reads.
 ///
@@ -2603,21 +2582,6 @@ pub fn ref_pack_pointers(ty: &Ty) -> Option<Ty> {
         )
         .into(),
     )
-}
-
-/// The pointees of a closed `!kgen.struct` of `!kgen.pointer`s, the
-/// values `kgen.struct.load_indirect` loads. `None` for any other type.
-pub fn pointer_struct_pointees(ty: &Ty) -> Option<Vec<Ty>> {
-    let TyKind::Tuple(elements) = ty.kind() else {
-        return None;
-    };
-    elements
-        .iter()
-        .map(|element| match element.kind() {
-            TyKind::KgenPointer { element, .. } => Some(element.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// A bracketed `__mlir_type[...]` spelling as KGEN concatenates it.

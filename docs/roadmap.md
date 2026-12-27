@@ -1343,19 +1343,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3703 A fold reads its operands' types as `Ty`**
-
-  Slice W6.16a of `docs/pliron-backend-pivot-plan.md`.
-  - `FoldAdaptor::{ty, operand, constants}` (`fold.rs`) export a type for each
-    fold that asks, 49 times in 13 files.
-  - `fold::rules::Operand` holds a type handle instead, as an upstream fold
-    reads its op's `getType()`.
-  - Sites: `pop/simd.rs` (10), `pop/scalar.rs` (7), `kgen/aggregate.rs` (5),
-    and the other 10 files.
-  - Done when `FoldAdaptor::ty` returns a type handle.
-  - Depends on R3546 (W6.9), R3548 (W6.11).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3554 `check-lifetimes` exports each value's type to follow it**
 
   Slice W6.17 of `docs/pliron-backend-pivot-plan.md`.
@@ -1368,8 +1355,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - `destructor_rules::droppable_store` is already `move_lattice`'s
     `field_needs_drop` over a type handle (R3547). `value_set` still asks the
     copy over a `Ty`.
-  - It exports through `TrivialTypes::export` and `FoldAdaptor::ty`, 13 times in
-    6 files: `constructor_calls.rs` (3) and `register_loans.rs` (3) first.
+  - It exports through `TrivialTypes::export`: `constructor_calls.rs` (3) and
+    `register_loans.rs` (3) first.
   - Done when nothing under `transforms/check_lifetimes/` exports, and the
     cases of `tests/dialect_passes/check-lifetimes/` are unchanged.
   - Depends on R3547 (W6.10), R3548 (W6.11).
@@ -1383,6 +1370,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     (15 exports).
   - Most export through `TrivialTypes::export`: `lower_lit_types.rs` (9) and
     `mem_2_reg.rs` (4) first.
+  - `scalar_truth::truth_lowering` takes a `Ty`, for `lower_lit_ops.rs` alone.
+    It takes a handle and answers one, over `kgen::param::domain`.
   - `symbol_uses.rs` searches a type or a parameter as a handle (R3549). It
     exports a function's declaration, a constant, and an indirect call's
     parameters.
@@ -5944,9 +5933,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `is_trp(inc)`, prints `True True` on the pin. Mojito stops with "concrete
     instance symbol `is_trp$REMOVED$ARG$mono$Tdef$Int$$thin$$$$Int`
     collides with an existing declaration": two instance keys mangle alike.
-  - `types::held_alike` compares function types without their names so
-    that `pop.select` verifies and folds after inlining. It becomes
-    `storage_ty` equality again once names leave the type's identity.
+  - `type_facts::held_alike` compares function types without their names so
+    that `pop.select` verifies and folds after inlining. It becomes equality
+    of storage again once names leave the type's identity.
   - Probe: two arrays, `var a = [use]` and `var b = [use3]`, over functions
     whose one parameter has the same name but a default in `use` alone. The
     pin prints `1 2`; Mojito stops with the same collision, in

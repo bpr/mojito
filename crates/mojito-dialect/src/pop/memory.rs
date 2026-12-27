@@ -54,6 +54,7 @@ use crate::kgen::constant::{
 };
 use crate::kgen::param::boolean::{as_bool, reads_binder, truth};
 use crate::kgen::param::domain::is_struct;
+use crate::kgen::param::order::same_type;
 use crate::kgen::types::PointerType;
 use crate::lit::application::address_space_slot;
 use crate::lit::origin::{
@@ -286,7 +287,7 @@ impl SideEffects for LoadOp {
 /// `LoadOp::canonicalize`: a load right after a store through its pointer is
 /// the value stored, which the load reads back whatever its type owns.
 impl Canonicalize for LoadOp {
-    fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+    fn canonicalize(&self, ctx: &mut Context, _adaptor: &FoldAdaptor<'_>) -> Result<bool> {
         let op = self.get_operation();
         let before = op.deref(ctx).get_prev();
         let Some(store) = before.filter(|before| Operation::is_op::<StoreOp>(*before, ctx)) else {
@@ -300,9 +301,7 @@ impl Canonicalize for LoadOp {
         let forwards = stored == self.get_operand(ctx)
             && !is_atomic_access(ctx, op)
             && !is_atomic_access(ctx, store)
-            && adaptor
-                .ty(ctx, loaded)
-                .is_some_and(|ty| adaptor.ty(ctx, value) == Some(ty));
+            && same_type(ctx, loaded.get_type(ctx), value.get_type(ctx));
         if forwards {
             loaded.replace_all_uses_with(ctx, &value);
             Operation::erase(op, ctx);

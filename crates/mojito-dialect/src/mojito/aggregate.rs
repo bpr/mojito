@@ -27,12 +27,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::literal_struct_elements;
-
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
-use crate::kgen::aggregate::StructCreateOp;
+use crate::kgen::aggregate::{StructCreateOp, literal_struct};
 use crate::kgen::call::verify::verify_closure;
 use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, PointerType, StructType};
@@ -114,21 +112,20 @@ impl SideEffects for FieldGetOp {
 impl FoldInterface for FieldGetOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let (base, field) = (self.get_operand(ctx), self.field(ctx)?);
-        let container = adaptor.operand(ctx, base)?;
+        let container = adaptor.operand(ctx, base);
         if container.constant.is_some() {
             let result = self.get_result(ctx);
-            let dest = adaptor.ty(ctx, result)?;
-            let dest = (result.get_type(ctx), &dest);
+            let dest = result.get_type(ctx);
             return rules::field_get(ctx, &container, &field, dest, adaptor.type_decl_info())
                 .map(|k| FoldResult::constant(ctx, k, result));
         }
         let created = defined_by::<StructCreateOp>(ctx, base)?;
-        if literal_struct_elements(&container.ty).is_some() {
+        if literal_struct(ctx, container.ty).is_some() {
             return None;
         }
         let position = adaptor
             .type_decl_info()
-            .field_position(ctx, base.get_type(ctx), &field)?;
+            .field_position(ctx, container.ty, &field)?;
         let operand = created
             .get_operation()
             .deref(ctx)

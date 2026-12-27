@@ -54,7 +54,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
-use mojito_types::types::{Ty, held_alike, storage_ty};
+use mojito_types::types::{Ty, storage_ty};
 
 use crate::export::{ScalarForm, scalar_form};
 use crate::fold::rules::Side;
@@ -68,6 +68,7 @@ use crate::kgen::types::{
 };
 use crate::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use crate::pop::memory::pointer_struct;
+use crate::type_facts::held_alike;
 use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
 
 pliron::dict_key!(
@@ -199,28 +200,28 @@ pub(crate) fn fold_operator(
     let dest = op.deref(ctx).get_result(0);
     match (scalar_form(ctx, op)?, operands.as_slice()) {
         (ScalarForm::Binary(operator), &[lhs, rhs]) => {
-            let (left, right) = (adaptor.operand(ctx, lhs)?, adaptor.operand(ctx, rhs)?);
+            let (left, right) = (adaptor.operand(ctx, lhs), adaptor.operand(ctx, rhs));
             if lhs != rhs && left.constant.is_none() && right.constant.is_none() {
                 return None;
             }
             let result = dest;
-            let dest = adaptor.ty(ctx, result)?;
+            let dest = result.get_type(ctx);
             let itself = (lhs == rhs)
-                .then(|| rules::self_comparison(ctx, operator, &left.ty, &dest))
+                .then(|| rules::self_comparison(ctx, operator, left.ty, dest))
                 .flatten();
-            let folded = itself.or_else(|| rules::binary(ctx, operator, (&left, &right), &dest));
+            let folded = itself.or_else(|| rules::binary(ctx, operator, (&left, &right), dest));
             if let Some(k) = folded {
                 return Some(FoldResult::constant(ctx, k, result));
             }
-            let kept = match rules::binary_operand(operator, &left, &right, &dest)? {
+            let kept = match rules::binary_operand(ctx, operator, (&left, &right), dest)? {
                 Side::Left => lhs,
                 Side::Right => rhs,
             };
             adaptor.forward(ctx, kept)
         }
         (ScalarForm::Unary(operator), &[operand]) => {
-            let operand = adaptor.operand(ctx, operand)?;
-            rules::unary(ctx, operator, &operand, &adaptor.ty(ctx, dest)?)
+            let operand = adaptor.operand(ctx, operand);
+            rules::unary(ctx, operator, &operand, dest.get_type(ctx))
                 .map(|k| FoldResult::constant(ctx, k, dest))
         }
         _ => None,
@@ -479,12 +480,9 @@ impl FoldInterface for SelectOp {
         } else {
             on_false
         };
-        held_alike(
-            &adaptor.ty(ctx, op.get_result(0))?,
-            &adaptor.ty(ctx, picked)?,
-        )
-        .then(|| adaptor.forward(ctx, picked))
-        .flatten()
+        held_alike(ctx, op.get_result(0).get_type(ctx), picked.get_type(ctx))
+            .then(|| adaptor.forward(ctx, picked))
+            .flatten()
     }
 }
 

@@ -71,7 +71,9 @@ signature read from its own `!kgen.generator` or `!kgen.func`
 (`call_contract::{CalleeSignature, CalleeResults}`), and of a struct through
 `TypeDeclInfo` or the module's `KgenModule`. The verifiers of the ops and
 the symbol uses compare the handles themselves (R3552, R3553), as upstream's
-`verifyCallOp` does. The rules only the emitter reads (`call_shape`, `call_defaults`,
+`verifyCallOp` does, and a fold reads its operands' types off their values
+(`fold::rules::Operand`, R3703), as upstream's reads its op's `getType()`. The
+rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
 its callee's `!kgen.generator` or `!kgen.func`, and its loans by the origin

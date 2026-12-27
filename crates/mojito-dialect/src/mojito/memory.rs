@@ -31,6 +31,7 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::param::domain::spelled_type;
+use crate::kgen::param::order::same_type;
 use crate::kgen::types::FuncType;
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
@@ -144,24 +145,24 @@ pub(crate) fn fold_conversion(
     adaptor: &FoldAdaptor<'_>,
 ) -> Option<FoldResult> {
     let (value, result) = (op.deref(ctx).get_operand(0), op.deref(ctx).get_result(0));
-    let dest = adaptor.ty(ctx, result)?;
+    let dest = result.get_type(ctx);
     let converted = defined_by::<PointerConvertOp>(ctx, value)
         .map(|op| op.get_operand(ctx))
         .or_else(|| defined_by::<RefToPointerOp>(ctx, value).map(|op| op.get_operand(ctx)));
     if let Some(source) = converted
-        && adaptor.ty(ctx, source).as_ref() == Some(&dest)
+        && same_type(ctx, source.get_type(ctx), dest)
     {
         return adaptor.forward(ctx, source);
     }
-    let found = adaptor.ty(ctx, value)?;
-    if !rules::conversion_forwards(&found, &dest) {
+    let found = value.get_type(ctx);
+    if !rules::conversion_forwards(ctx, found, dest) {
         return None;
     }
-    let passed = dest != found
+    let passed = !same_type(ctx, dest, found)
         && result
             .uses(ctx)
             .iter()
-            .any(|using| passes_address(ctx, using, result.get_type(ctx), adaptor));
+            .any(|using| passes_address(ctx, using, dest, adaptor));
     (!passed).then(|| adaptor.forward(ctx, value)).flatten()
 }
 

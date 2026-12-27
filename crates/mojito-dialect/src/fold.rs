@@ -23,7 +23,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_checked::declarations::Declarations;
-use mojito_types::types::Ty;
 
 use crate::fold::rules::Operand;
 use crate::kgen::aggregate::StructCreateOp;
@@ -130,22 +129,17 @@ impl<'a> FoldAdaptor<'a> {
         self.types.declarations()
     }
 
-    /// The [`Ty`] `value` has; `None` for one no [`Ty`] stands for.
-    pub fn ty(&self, ctx: &Context, value: Value) -> Option<Ty> {
-        self.types.export(ctx, value.get_type(ctx)).ok()
-    }
-
     /// The value of the constant `value` holds, when it is one a fold reads.
     pub fn constant<'c>(&self, ctx: &'c Context, value: Value) -> Option<&'c PayloadValue> {
         (self.constants)(ctx, value)?.value(ctx)
     }
 
     /// `value` as a fold rule reads it.
-    pub fn operand<'c>(&self, ctx: &'c Context, value: Value) -> Option<Operand<'c>> {
-        Some(Operand {
-            ty: self.ty(ctx, value)?,
+    pub fn operand<'c>(&self, ctx: &'c Context, value: Value) -> Operand<'c> {
+        Operand {
+            ty: value.get_type(ctx),
             constant: self.constant(ctx, value),
-        })
+        }
     }
 
     /// Each of `values`, every one a constant.
@@ -153,11 +147,8 @@ impl<'a> FoldAdaptor<'a> {
         values
             .iter()
             .map(|value| {
-                let constant = self.constant(ctx, *value)?;
-                Some(Operand {
-                    ty: self.ty(ctx, *value)?,
-                    constant: Some(constant),
-                })
+                let operand = self.operand(ctx, *value);
+                operand.constant.is_some().then_some(operand)
             })
             .collect()
     }

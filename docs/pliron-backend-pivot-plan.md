@@ -1265,7 +1265,7 @@ package's checked syntax.
 | W6.14 | R3551 (landed 2026-12-26) | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. Landed over type handles: `call_shape`, `call_defaults`, `collector_rules`, and `origin_loans`, with `variadic_list`. `CallShape` is read out of the callee's `!kgen.generator` or `!kgen.func`, `DefaultBindings` closes a type through a `ParameterEvaluator`, and a loan's place comes from an `OriginKey`. Beyond the entry: the emitter's slots and values hold handles as its places do, so its export is gone, and `TypeDeclInfo` answers what it asked `Declarations` about a type. | No function of the four modules takes or returns a `Ty` or an `Origin`. What was measured is below. | W6.10, W6.12 |
 | W6.15 | R3552 (landed 2026-12-26) | The verifiers of the `kgen` ops check types rebuilt as `Ty`. Landed over type handles: `kgen/call/verify.rs`, and the verifiers in `kgen/aggregate.rs`, `kgen/comptime.rs`, and `kgen/call.rs`. A callee is read out of its `!kgen.generator` through `CalleeSignature` and `CalleeResults`, and a symbol use asks one `TypeDeclInfo`, where it built the module's whole declarations. Contrary to the entry: `kgen/func.rs` and `kgen/pog.rs` hold no verifier that exports, only exports. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. What was measured is below. | W6.12 |
 | W6.16 | R3553 (landed 2026-12-26) | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. Landed over type handles: `mojito/slot/verify.rs` and `mojito/lifecycle/verify.rs`, which ask the one `TypeDeclInfo` a module's symbol uses build, and the verifiers in `mojito/lifecycle.rs`, `mojito/constant.rs`, `pop/call.rs`, `pop/scalar.rs`, `pop/array.rs`, and `hlcf/interfaces.rs`. `deinit_receiver` reads a callee out of its `CalleeSignature`. Contrary to the entry: `hlcf/ops.rs` and `pop/memory.rs` no longer exported, `converts` (`kgen/parameter_evaluator.rs`) asked `export_pair` only whether one generator type converts to another, which is `kgen::param::generator::generator_converts`, and `lit.fn`'s verifier took a rule only the export held. | No verifier in the crate exports, but for the four askers named below. | W6.11 |
-| W6.16a | R3703 | A fold reads its operands' types as `Ty`. | `FoldAdaptor::ty` returns a type handle. | W6.9, W6.11 |
+| W6.16a | R3703 (landed 2026-12-26) | A fold reads its operands' types as `Ty`. Landed as `fold::rules::Operand` over a type handle, with `kgen::param::domain::{held_vector, is_host_scalar, is_bool_or_i1}`, `type_facts::held_alike`, and `kgen::aggregate::is_pointer_struct`. Contrary to the entry: `FoldAdaptor::ty` is gone rather than retyped, since a fold reads `Value::get_type` as upstream's reads its op's `getType()`; and `fold::rules::calls_directly` compares a callee's own signature with the function value's type, where it read the callee's exported declaration. | No `fold` or `canonicalize` of an op exports a type. What was measured is below. | W6.9, W6.11 |
 | W6.17 | R3554 | `check-lifetimes` exports each value's type to follow it. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. | W6.10, W6.11 |
 | W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type` or `TrivialTypes::export`. | W6.13, W6.14, W6.16a |
 | W6.19 | R3556 | A symbol is mangled from a `Ty` and a `CtValue`. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. | W6.8 |
@@ -1794,6 +1794,20 @@ package's checked syntax.
     `origin_ok`, and `extensions`, with each pass's verifier on, and every case of
     `tests/dialect_verifier/` but `lit/fn_raises`, whose report is reworded.
   - `writable_trait_library` takes 22.7 s in a debug build, warm, from 23.4 s.
+- What R3703 (W6.16a) found, on 2026-12-26:
+  - `FoldAdaptor::ty` had four readers under `transforms/`, which read the
+    value's handle too, so `check-lifetimes` and the other passes export through
+    `TrivialTypes::export` alone (R3554, R3555).
+  - `scalar_truth::truth_lowering`, a rule beside the folds, still takes a `Ty`:
+    `lower-lit`'s op phase exports for it (R3555).
+  - The check's `held_alike` and `pointer_struct_pointees` had no other reader, so
+    they are gone.
+  - The elaborated module (`mojito emit-dialect`), or the refusal, is
+    byte-identical for all 3,808 fixtures outside `parse_error`.
+  - Erasing the origins of both elements of every address conversion cost the
+    folds a third more time, so `conversion_forwards` compares the elements as
+    they stand first. `writable_trait_library` then takes 1.01 times as long in a
+    release build, warm: 1.79 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -35,10 +35,8 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::InfixOp;
-use mojito_types::types::{
-    Ty, TyKind, has_host_scalar_value, literal_struct_elements, pointer_struct_pointees,
-    storage_value_ty,
-};
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::Ty;
 
 use super::constant::{Constant, ConstantAttr, constant_of, replace_constant, set_constant};
 use super::declared_params::is_spread;
@@ -49,7 +47,7 @@ use crate::export::{ScalarForm, scalar_form};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::kgen::param::domain::spelled_type;
+use crate::kgen::param::domain::{is_host_scalar, is_struct, spelled_type};
 use crate::kgen::param::order::same_type;
 use crate::lit::type_decl_info::{TypeDeclInfo, literal_elements};
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
@@ -101,11 +99,19 @@ pub fn literal_struct(ctx: &Context, ty: TypeHandle) -> Option<LiteralStruct> {
 }
 
 /// The values a literal struct of type `ty` holds: a `!kgen.struct`'s
-/// elements, or a reference to each referent of a reference pack
-/// (`mojito_types::types::literal_struct_elements`).
+/// elements, or a reference to each referent of a reference pack.
 pub fn value_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
     literal_elements(ctx, ty)
         .or_else(|| dyn_cast::<RefPackType>(ctx, ty).map(|pack| pack.references(ctx)))
+}
+
+/// Whether `ty` is a `!kgen.struct` of `!kgen.pointer`s, whose copies share
+/// what it points to.
+pub fn is_pointer_struct(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<StructType>(ctx, ty).is_some_and(|literal| {
+        let mut elements = literal.0.iter();
+        elements.all(|element| isa::<PointerType>(ctx, *element))
+    })
 }
 
 /// `kgen.struct.create`: a struct of its result type from one value per
@@ -128,17 +134,11 @@ impl StructCreateOp {
     /// `Bool` created of its `pop.cmp ne` mask. A creation a field read takes
     /// apart stays, since that read is the mask itself (a `pop.select`'s
     /// condition).
-    fn host_comparison(
-        self,
-        ctx: &Context,
-        adaptor: &FoldAdaptor<'_>,
-        fields: &[Value],
-        dest: &Ty,
-    ) -> Option<Value> {
+    fn host_comparison(self, ctx: &Context, fields: &[Value], dest: TypeHandle) -> Option<Value> {
         let &[comparison] = fields else {
             return None;
         };
-        if !dest.is_bool() || comparison.num_uses(ctx) != 1 {
+        if !is_struct(ctx, dest, LangItem::Bool) || comparison.num_uses(ctx) != 1 {
             return None;
         }
         let op = comparison.defining_op()?;
@@ -148,14 +148,13 @@ impl StructCreateOp {
         else {
             return None;
         };
-        let compared = adaptor.ty(ctx, op.deref(ctx).get_operand(0))?;
+        let compared = op.deref(ctx).get_operand(0).get_type(ctx);
         let taken_apart = self
             .get_result(ctx)
             .uses(ctx)
             .iter()
             .any(|using| Operation::is_op::<FieldGetOp>(using.user_op(), ctx));
-        (has_host_scalar_value(storage_value_ty(&compared).kind()) && !taken_apart)
-            .then_some(comparison)
+        (is_host_scalar(ctx, compared) && !taken_apart).then_some(comparison)
     }
 }
 
@@ -181,23 +180,15 @@ impl SideEffects for StructCreateOp {
 impl FoldInterface for StructCreateOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let fields: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
-        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
+        let dest = self.result_type(ctx);
         if let Some(fields) = adaptor.constants(ctx, &fields)
-            && let Some(k) = rules::struct_create(
-                ctx,
-                &fields,
-                (self.result_type(ctx), &dest),
-                adaptor.type_decl_info(),
-            )
+            && let Some(k) = rules::struct_create(ctx, &fields, dest, adaptor.type_decl_info())
         {
             return Some(FoldResult::constant(ctx, k, self.get_result(ctx)));
         }
-        self.host_comparison(ctx, adaptor, &fields, &dest)
+        self.host_comparison(ctx, &fields, dest)
             .map(FoldResult::RetypedOperand)
-            .or_else(|| {
-                copied_container(ctx, adaptor, &fields, self.result_type(ctx))
-                    .map(FoldResult::Operand)
-            })
+            .or_else(|| copied_container(ctx, adaptor, &fields, dest).map(FoldResult::Operand))
     }
 }
 
@@ -323,15 +314,13 @@ impl FoldInterface for StructExtractOp {
         let mut container = self.get_operand(ctx);
         while let Some(copy) = defined_by::<ValueCopyOp>(ctx, container) {
             container = copy.get_operand(ctx);
-            let ty = adaptor.ty(ctx, container)?;
-            if !matches!(ty.kind(), TyKind::LitRefPack { .. })
-                && pointer_struct_pointees(&ty).is_none()
-            {
+            let ty = container.get_type(ctx);
+            if !isa::<RefPackType>(ctx, ty) && !is_pointer_struct(ctx, ty) {
                 return None;
             }
         }
         let created = defined_by::<StructCreateOp>(ctx, container)?;
-        literal_struct_elements(&adaptor.ty(ctx, container)?)?;
+        literal_struct(ctx, container.get_type(ctx))?;
         let created = created.get_operation().deref(ctx);
         let element = created.operands().nth(usize::try_from(index).ok()?)?;
         adaptor.forward(ctx, element)

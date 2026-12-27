@@ -505,19 +505,13 @@ impl Canonicalize for CallIndirectOp {
         let Some(symbol) = known_function(ctx, callee) else {
             return Ok(false);
         };
-        let (Some(function), Some(contract)) =
-            (adaptor.callee(ctx, &symbol)?, adaptor.ty(ctx, callee))
-        else {
+        let Some(function) = adaptor.callee(ctx, &symbol)? else {
             return Ok(false);
         };
-        // A direct call passes a `byref_result` input its result's storage,
-        // which an indirect one does not name.
-        let signature = function.signature;
-        if !calls_directly(&function.declaration, &contract, 0)
-            || passes_byref_result(ctx, signature)
-        {
+        if !calls_directly(ctx, function, callee.get_type(ctx)) {
             return Ok(false);
         }
+        let signature = function.signature;
         let callee = FuncSymbolAttr {
             symbol,
             arguments: Vec::new(),

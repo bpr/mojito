@@ -447,7 +447,7 @@ pub fn read_reference_result(
         return pliron::input_err_noloc!("a result adapter's call carries its callee and value");
     };
     let flag = call.raise_flag(ctx);
-    let reference = import_type(ctx, &immutable_reference(referent.clone()))?;
+    let reference = immutable_reference(ctx, import_type(ctx, referent)?);
     let value_ty = value.get_type(ctx);
     let operands: Vec<Value> = site.deref(ctx).operands().collect();
     let types = flag

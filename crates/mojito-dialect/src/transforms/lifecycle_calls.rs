@@ -38,7 +38,7 @@ use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -56,7 +56,7 @@ use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{NoneType, PointerType};
-use crate::lit::types::RefType;
+use crate::lit::types::{OriginMutSlot, RefType};
 use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp, ValueCopyOp, ValueMoveOp};
@@ -397,7 +397,7 @@ pub fn copy_source(ctx: &Context, op: ValueCopyOp) -> CopySource {
 ///
 /// # Errors
 ///
-/// When the reference's type does not import.
+/// A pointer source whose type is no `!kgen.pointer`.
 pub fn lower_copy(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -411,17 +411,12 @@ pub fn lower_copy(
         CopySource::Register => op.get_operand(ctx),
         CopySource::Reference(reference) => reference,
         CopySource::Pointer(pointer) => {
-            let element = rewriter
-                .adaptor
-                .ty(ctx, pointer)
-                .and_then(|ty| match ty.kind() {
-                    TyKind::KgenPointer { element, .. } => Some(element.clone()),
-                    _ => None,
-                });
+            let held = pointer.get_type(ctx);
+            let element = dyn_cast::<PointerType>(ctx, held).map(|held| held.element);
             let Some(element) = element else {
                 return pliron::input_err_noloc!("a copy's pointer source addresses no element");
             };
-            let reference = import_type(ctx, &immutable_reference(element))?;
+            let reference = immutable_reference(ctx, element);
             let convert = PointerConvertOp::new(ctx, pointer, reference).get_operation();
             rewriter.define_fresh(ctx, site, convert, result);
             convert.insert_before(ctx, site);
@@ -533,13 +528,8 @@ pub(crate) const fn plain_gap() -> CallAttr {
 
 /// An untracked immutable reference to `referent`, as a copy borrows its
 /// source.
-pub(crate) fn immutable_reference(referent: Ty) -> Ty {
-    Ty::from(TyKind::Ref(RefTy {
-        referent,
-        origin: Origin::Untracked { mutable: false },
-        mutability: Mutability::Immutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    }))
+pub(crate) fn immutable_reference(ctx: &Context, referent: TypeHandle) -> TypeHandle {
+    RefType::untracked(ctx, referent, OriginMutSlot::Known(false))
 }
 
 /// Spill the first argument of `call`, of type `ty`, to fresh storage and

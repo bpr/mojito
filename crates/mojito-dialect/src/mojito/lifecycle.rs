@@ -136,16 +136,14 @@ impl FoldInterface for ValueCopyOp {
             return None;
         }
         let operand = self.get_operand(ctx);
-        let (value, dest) = (
-            adaptor.operand(ctx, operand)?,
-            adaptor.ty(ctx, self.get_result(ctx))?,
-        );
-        let types = (operand.get_type(ctx), self.result_type(ctx));
-        let forwards = rules::copy_forwards(ctx, types, adaptor.type_decl_info());
-        if forwards && let Some(k) = rules::copy(ctx, &value, &dest) {
+        let (value, dest) = (adaptor.operand(ctx, operand), self.result_type(ctx));
+        let forwards = rules::copy_forwards(ctx, (value.ty, dest), adaptor.type_decl_info());
+        if forwards && let Some(k) = rules::copy(ctx, &value, dest) {
             return Some(FoldResult::constant(ctx, k, self.get_result(ctx)));
         }
-        let closure = || defined_by::<ClosureMakeOp>(ctx, operand).is_some() && value.ty == dest;
+        let closure = || {
+            defined_by::<ClosureMakeOp>(ctx, operand).is_some() && same_type(ctx, value.ty, dest)
+        };
         (forwards || closure())
             .then(|| adaptor.forward(ctx, operand))
             .flatten()

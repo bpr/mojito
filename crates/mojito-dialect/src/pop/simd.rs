@@ -36,7 +36,7 @@ use mojito_ast::ast::Dtype;
 use mojito_types::ct::CtValue;
 use mojito_types::mlir::storage_bits;
 use mojito_types::param_expr::ParamKind;
-use mojito_types::types::{ArraySize, LaneMask, SimdDtype, SimdWidth, Ty, TyKind, kgen_simd_slots};
+use mojito_types::types::{ArraySize, LaneMask, Ty, TyKind};
 
 use super::scalar::index_scalar;
 use super::types::ArrayType;
@@ -44,6 +44,8 @@ use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
+use crate::kgen::param::domain::{known, storage};
+use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::{PayloadValue, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
@@ -82,13 +84,13 @@ impl SplatOp {
 #[op_interface_impl]
 impl FoldInterface for SplatOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-        let scalar = adaptor.operand(ctx, self.get_operand(ctx))?;
+        let dest = self.result_type(ctx);
+        let scalar = adaptor.operand(ctx, self.get_operand(ctx));
         let constant =
-            known_slots(&dest).and_then(|slots| rules::simd_splat(ctx, slots, &scalar, &dest));
+            known_slots(ctx, dest).and_then(|slots| rules::simd_splat(ctx, slots, &scalar, dest));
         match constant {
             Some(k) => Some(FoldResult::constant(ctx, k, self.get_result(ctx))),
-            None if dest == scalar.ty => adaptor.forward(ctx, self.get_operand(ctx)),
+            None if same_type(ctx, dest, scalar.ty) => adaptor.forward(ctx, self.get_operand(ctx)),
             None => None,
         }
     }
@@ -144,15 +146,15 @@ impl CastOp {
 #[op_interface_impl]
 impl FoldInterface for CastOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-        let value = adaptor.operand(ctx, self.get_operand(ctx))?;
-        let constant = match known_slots(&dest) {
-            Some((dtype, 1)) => rules::simd_cast(ctx, &value, dtype, &dest),
+        let dest = self.result_type(ctx);
+        let value = adaptor.operand(ctx, self.get_operand(ctx));
+        let constant = match known_slots(ctx, dest) {
+            Some((dtype, 1)) => rules::simd_cast(ctx, &value, dtype, dest),
             _ => None,
         };
         match constant {
             Some(k) => Some(FoldResult::constant(ctx, k, self.get_result(ctx))),
-            None if dest == value.ty => adaptor.forward(ctx, self.get_operand(ctx)),
+            None if same_type(ctx, dest, value.ty) => adaptor.forward(ctx, self.get_operand(ctx)),
             None => None,
         }
     }
@@ -429,15 +431,12 @@ impl FoldInterface for ExtractElementOp {
             let operation = self.get_operation().deref(ctx);
             (operation.get_operand(0), operation.get_operand(1))
         };
-        let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-        if adaptor.ty(ctx, vector)? == dest {
+        let dest = self.result_type(ctx);
+        if same_type(ctx, vector.get_type(ctx), dest) {
             return adaptor.forward(ctx, vector);
         }
-        let (vector, position) = (
-            adaptor.operand(ctx, vector)?,
-            adaptor.operand(ctx, position)?,
-        );
-        rules::simd_extract(ctx, (&vector, &position), &dest)
+        let (vector, position) = (adaptor.operand(ctx, vector), adaptor.operand(ctx, position));
+        rules::simd_extract(ctx, (&vector, &position), dest)
             .map(|k| FoldResult::constant(ctx, k, self.get_result(ctx)))
     }
 }
@@ -589,8 +588,8 @@ macro_rules! reduce_op {
         impl FoldInterface for $op {
             fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
                 let vector = self.get_operand(ctx);
-                let dest = adaptor.ty(ctx, self.get_result(ctx))?;
-                rules::reduction_forwards(&adaptor.ty(ctx, vector)?, &dest)
+                let dest = self.result_type(ctx);
+                rules::reduction_forwards(ctx, vector.get_type(ctx), dest)
                     .then(|| adaptor.forward(ctx, vector))
                     .flatten()
             }
@@ -645,11 +644,8 @@ reduce_op!(
 );
 
 /// The dtype and width of the vector type `ty`, when both are known.
-fn known_slots(ty: &Ty) -> Option<(Dtype, i64)> {
-    match kgen_simd_slots(ty.kind())? {
-        (SimdDtype::Known(dtype), SimdWidth::Known(width)) => Some((dtype, width)),
-        _ => None,
-    }
+fn known_slots(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, i64)> {
+    known(ctx, &storage(ctx, ty)?)
 }
 
 /// The `!kgen.simd` `ty`, an op's `what`.

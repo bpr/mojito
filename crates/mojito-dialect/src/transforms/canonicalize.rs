@@ -36,7 +36,6 @@ use pliron::utils::table::{HMap, HSet};
 use pliron::value::{DefiningEntity, Use, Value};
 
 use mojito_common::timing;
-use mojito_types::types::pointer_struct_pointees;
 
 use super::fold_utils::OperationFolder;
 use super::run_folding;
@@ -45,6 +44,7 @@ use crate::effects::would_be_trivially_dead;
 use crate::export::value_register;
 use crate::fold::{Canonicalize, FoldAdaptor, FoldResult, defined_by, defining_constant, fold};
 use crate::hlcf::interfaces::{alike_along_edge, is_branch_input};
+use crate::kgen::aggregate::is_pointer_struct;
 use crate::kgen::call::{CallIndirectOp, RaiseEdgeInterface};
 use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::ParamConstantOp;
@@ -299,8 +299,7 @@ impl Driver<'_> {
             return Ok(would_be_trivially_dead(ctx, op));
         }
         let copied = op.deref(ctx).get_operand(0).get_type(ctx);
-        Ok(self.types.copy_is_identity(ctx, copied)?
-            || pointer_struct_pointees(&self.types.export(ctx, copied)?).is_some())
+        Ok(self.types.copy_is_identity(ctx, copied)? || is_pointer_struct(ctx, copied))
     }
 }
 

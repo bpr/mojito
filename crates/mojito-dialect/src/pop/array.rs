@@ -73,14 +73,9 @@ impl FoldInterface for ArrayCreateOp {
         let elements: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
         let elements = adaptor.constants(ctx, &elements)?;
         let result = self.get_result(ctx);
-        let dest = adaptor.ty(ctx, result)?;
-        rules::array_create(
-            ctx,
-            &elements,
-            (result.get_type(ctx), &dest),
-            adaptor.type_decl_info(),
-        )
-        .map(|k| FoldResult::constant(ctx, k, result))
+        let dest = result.get_type(ctx);
+        rules::array_create(ctx, &elements, dest, adaptor.type_decl_info())
+            .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 
@@ -210,18 +205,12 @@ impl SideEffects for ArrayGetOp {
 #[op_interface_impl]
 impl FoldInterface for ArrayGetOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        let array = adaptor.constants(ctx, &[self.get_operand(ctx)])?;
+        let array = adaptor.operand(ctx, self.get_operand(ctx));
         let index = self.index(ctx)?.index(ctx)?;
         let result = self.get_result(ctx);
-        let dest = adaptor.ty(ctx, result)?;
-        rules::array_get(
-            ctx,
-            array.first()?,
-            index,
-            (result.get_type(ctx), &dest),
-            adaptor.type_decl_info(),
-        )
-        .map(|k| FoldResult::constant(ctx, k, result))
+        let dest = result.get_type(ctx);
+        rules::array_get(ctx, &array, index, dest, adaptor.type_decl_info())
+            .map(|k| FoldResult::constant(ctx, k, result))
     }
 }
 

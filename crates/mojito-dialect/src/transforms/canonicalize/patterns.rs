@@ -16,7 +16,7 @@ use pliron::operation::Operation;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_types::types::TyKind;
+use mojito_ast::lang_items::LangItem;
 
 use crate::effects::op_effects;
 use crate::hlcf::canonicalizers::yielded_alone;
@@ -24,6 +24,7 @@ use crate::hlcf::interfaces::region_index_holding;
 use crate::hlcf::ops::YieldOp;
 use crate::kgen::call::RaiseEdgeInterface;
 use crate::kgen::constant::bool_scalar;
+use crate::kgen::param::domain::{is_bool_or_i1, is_struct};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::variant::VariantGetOp;
 use crate::mojito::aggregate::FieldGetOp;
@@ -94,7 +95,7 @@ fn empty_if_to_select(
     let [Some(on_true), Some(on_false)] = arms else {
         return false;
     };
-    if !selects(ctx, rewriter, op) {
+    if !selects(ctx, op) {
         return false;
     }
     for result in &results {
@@ -126,10 +127,7 @@ fn if_to_select(rewriter: &mut PatternRewriter<'_>, ctx: &mut Context, op: Ptr<O
     let [Some((then, on_true)), Some((orelse, on_false))] = arms else {
         return false;
     };
-    if then.or(orelse).is_none()
-        || !selects(ctx, rewriter, op)
-        || !selectable(ctx, rewriter, result)
-    {
+    if then.or(orelse).is_none() || !selects(ctx, op) || !selectable(ctx, rewriter, result) {
         return false;
     }
     for hoisted in [then, orelse].into_iter().flatten() {
@@ -173,7 +171,7 @@ fn if_yield_select(
             chosen.push(at);
         }
     }
-    if chosen.is_empty() || !selects(ctx, rewriter, op) {
+    if chosen.is_empty() || !selects(ctx, op) {
         return false;
     }
     let condition = condition_storage(ctx, rewriter, op);
@@ -221,11 +219,9 @@ fn speculated_arm(
 
 /// Whether the results of the `if` `op` can be `pop.select`s on its
 /// condition: a `Bool` or an `i1`, and no raise flag its arms answer.
-fn selects(ctx: &Context, rewriter: &PatternRewriter<'_>, op: Ptr<Operation>) -> bool {
+fn selects(ctx: &Context, op: Ptr<Operation>) -> bool {
     let cond = op.deref(ctx).get_operand(0);
-    let ty = rewriter.adaptor.ty(ctx, cond);
-    ty.is_some_and(|ty| ty.is_bool() || matches!(ty.kind(), TyKind::I1))
-        && !is_raise_flag(ctx, op, cond)
+    is_bool_or_i1(ctx, cond.get_type(ctx)) && !is_raise_flag(ctx, op, cond)
 }
 
 /// Whether `cond` is the flag of a raising op in the block of `op`, whose
@@ -264,10 +260,7 @@ fn condition_storage(
     op: Ptr<Operation>,
 ) -> Ptr<Operation> {
     let cond = op.deref(ctx).get_operand(0);
-    let is_bool = rewriter
-        .adaptor
-        .ty(ctx, cond)
-        .is_some_and(|ty| ty.is_bool());
+    let is_bool = is_struct(ctx, cond.get_type(ctx), LangItem::Bool);
     let storage = bool_scalar(ctx);
     let made = if is_bool {
         FieldGetOp::new(ctx, cond, "_mlir_value", storage).get_operation()

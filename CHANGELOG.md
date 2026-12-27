@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An op's fold reads its operands' types as the dialects' own type handles
+  (R3703), as an upstream fold reads its op's `getType()`, where the fold's
+  adaptor exported each to a Rust value first. A call through a known function
+  value is compared with that function's own signature. No program's output
+  changes.
+
 - The verifiers of the `lit`, `mojito`, `pop`, and `hlcf` ops compare the
   dialects' own type handles (R3553). A place, a field, and a lifecycle member are
   checked against the module's symbol table, where the module's declarations were
