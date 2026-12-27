@@ -24,6 +24,7 @@ use super::specializer::declared_operator_receiver;
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ComptimeSequence;
+use mojito_dialect::call_contract::owned_register;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
 use mojito_dialect::kgen::module::KgenModule;
@@ -33,6 +34,7 @@ use mojito_dialect::kgen::param::{PayloadNode, PayloadPackQuery};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
+use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
@@ -42,9 +44,7 @@ use mojito_dialect::types::{export_type, import_type};
 use mojito_dialect::value::GetWitness;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, TyKind,
-};
+use mojito_types::types::{ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM};
 
 /// The context whose types an instance's ops hold, and what exporting one
 /// reads.
@@ -178,8 +178,8 @@ impl ConstantDisplay<'_> {
 
 /// Whether an operator over a `ty` operand, a reference's referent
 /// included, is its operator method's call.
-pub(in crate::native) fn calls_operator_method(ty: &Ty) -> bool {
-    declared_operator_receiver(peel_refs(ty))
+pub(in crate::native) fn calls_operator_method(ctx: &Context, ty: TypeHandle) -> bool {
+    declared_operator_receiver(ctx, peeled(ctx, ty))
 }
 
 impl InstanceKey {
@@ -297,18 +297,6 @@ impl<'a> Specializer<'a> {
     /// program's own or its package's.
     pub(in crate::native) fn has_body(&self, name: &str) -> bool {
         self.functions.contains_key(name)
-    }
-
-    /// Whether reading `field` of a `receiver` into a `dest` reads a value
-    /// parameter of the receiver's struct, which the instance's constant
-    /// answers.
-    pub(in crate::native) fn reads_value_parameter(
-        &self,
-        receiver: &Ty,
-        field: &str,
-        dest: Option<&Ty>,
-    ) -> bool {
-        self.value_param_constant(receiver, field, dest).is_some()
     }
 
     /// The source declaration of `name`, the program's or its package's.
@@ -437,30 +425,57 @@ impl<'a> Specializer<'a> {
     /// The member's binding failure.
     pub(in crate::native) fn lifecycle_member(
         &mut self,
-        ctx: &Context,
+        (ctx, params): HeldTypes<'_>,
         owner: &str,
-        ty: &Ty,
+        ty: TypeHandle,
         member: &'static str,
     ) -> Result<Closed<Option<String>>, MonoError> {
-        self.closing(ctx, |this| this.lifecycle_instance(ctx, owner, ty, member))
+        let ty = export_type(ctx, params, ty).map_err(|error| unread(ctx, &error))?;
+        self.closing(ctx, |this| this.lifecycle_instance(ctx, owner, &ty, member))
     }
 
     /// Whether copying a value of `ty` runs no code in an instance, so a
     /// copy naming no constructor forwards its value.
-    pub(in crate::native) fn copy_runs_no_code(&self, ty: &Ty) -> bool {
-        self.instance_copy_runs_no_code(ty)
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::register_passable`].
+    pub(in crate::native) fn copy_runs_no_code(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> Result<bool, MonoError> {
+        self.instance_copy_runs_no_code(ctx, ty)
+            .map_err(|error| unread(ctx, &error))
     }
 
-    /// Whether the death of a value of `ty` runs no code, by the source
-    /// declarations.
-    pub(in crate::native) fn drop_runs_no_code(&self, ty: &Ty) -> bool {
-        self.source.drop_runs_no_code(ty)
+    /// Whether the end of a register of `ty` runs code, by the source
+    /// declarations ([`owned_register`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::register_passable`].
+    pub(in crate::native) fn owned_register(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> Result<bool, MonoError> {
+        owned_register(ctx, ty, self.struct_catalog.info()).map_err(|error| unread(ctx, &error))
     }
 
     /// Whether a value of `ty` passes in a register, by the source
     /// declarations.
-    pub(in crate::native) fn register_passable(&self, ty: &Ty) -> bool {
-        self.source.register_passable(ty)
+    ///
+    /// # Errors
+    ///
+    /// A trait of the linked package with no op.
+    pub(in crate::native) fn register_passable(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> Result<bool, MonoError> {
+        let passable = self.struct_catalog.info().register_passable(ctx, ty);
+        passable.map_err(|error| unread(ctx, &error))
     }
 
     /// What a destroy of an `element` naming `destructor`, or none, lowers
@@ -469,46 +484,24 @@ impl<'a> Specializer<'a> {
     ///
     /// # Errors
     ///
-    /// An element that does not export.
+    /// As [`Self::register_passable`].
     pub(in crate::native) fn destroy_lowering(
         &self,
-        (ctx, params): HeldTypes<'_>,
+        ctx: &Context,
         element: TypeHandle,
         destructor: Option<&str>,
     ) -> mojito_dialect::pliron::result::Result<DestroyLowering> {
+        let info = self.struct_catalog.info();
         let judge = ConsumeJudge {
-            register_passable: &|ty| {
-                Ok(self
-                    .source
-                    .register_passable(&export_type(ctx, params, ty)?))
-            },
+            register_passable: &|ty| info.register_passable(ctx, ty),
             // A struct element names its `__deinit__` by now when it has
             // one.
             runs_no_code: &|ty| {
-                Ok(declared_struct(ctx, ty).is_some()
-                    || self
-                        .source
-                        .drop_runs_no_code(&export_type(ctx, params, ty)?))
+                Ok(declared_struct(ctx, ty).is_some() || info.drop_runs_no_code(ctx, ty)?)
             },
             instance: true,
         };
         destroy_lowering(&judge, element, destructor)
-    }
-
-    /// Whether a register of `ty` owns a value whose death a drop ends, by the
-    /// source declarations: [`mojito_dialect::call_contract::owned_register`]
-    /// of a `Ty`.
-    pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {
-        let untracked = matches!(
-            ty.kind(),
-            TyKind::Ref(_)
-                | TyKind::ParamList(_)
-                | TyKind::AnyTrait(_)
-                | TyKind::AnyStruct(_)
-                | TyKind::Trait(_)
-                | TyKind::TypeType
-        ) || ty.is_runtime_function();
-        !untracked && !self.source.drop_runs_no_code(ty)
     }
 
     /// The declaration of the template the instance `instance` is of.
@@ -860,7 +853,7 @@ impl<'a> Specializer<'a> {
         let bindings = self.instance_bindings(bindings);
         self.closing(held.0, |this| {
             this.answer_conformance_subjects(held.0, template, value, &bindings)?;
-            this.judge_param_rebinds(held, template, value, &bindings)?;
+            this.judge_param_rebinds(held.0, template, value, &bindings)?;
             let value = this.applied(held.0, template, value, &bindings)?;
             this.param_constant(held.0, &value, &bindings, ty.as_ref())
         })
@@ -956,12 +949,12 @@ impl<'a> Specializer<'a> {
     /// types are concrete.
     pub(in crate::native) fn check_shuffle(
         &self,
+        ctx: &Context,
         template: &str,
-        dest: Option<&Ty>,
-        value: Option<&Ty>,
+        (dest, value): (TypeHandle, TypeHandle),
         lanes: &[usize],
     ) -> Result<(), MonoError> {
-        gather::verify_shuffle_lanes(dest, value, lanes)
+        gather::verify_shuffle_lanes(ctx, (dest, value), lanes)
             .map_err(|message| self.instantiation_failure(template, message))
     }
 
@@ -969,12 +962,13 @@ impl<'a> Specializer<'a> {
     /// at `index`, once the instance's types are concrete.
     pub(in crate::native) fn check_array_index(
         &self,
+        ctx: &Context,
         template: &str,
         op: &str,
-        array: Option<&Ty>,
+        array: TypeHandle,
         index: &mojito_dialect::value::Const,
     ) -> Result<(), MonoError> {
-        gather::verify_array_index(op, array, index)
+        gather::verify_array_index(ctx, op, array, index)
             .map_err(|message| self.instantiation_failure(template, message))
     }
 
@@ -1159,22 +1153,6 @@ impl<'a> Specializer<'a> {
             function: Some(template.to_string()),
             ..unconstructed_error(witness)
         }
-    }
-
-    /// Check the call of the closed LLVM intrinsic `intrinsic` in
-    /// `template`'s instance, with its result and operand types when they
-    /// export.
-    ///
-    /// # Errors
-    ///
-    /// An intrinsic outside the subset, or a signature it does not accept.
-    pub(in crate::native) fn decide_llvm_intrinsic(
-        &self,
-        template: &str,
-        intrinsic: &Const,
-        types: Option<(Ty, Vec<Ty>)>,
-    ) -> Result<(), MonoError> {
-        self.check_llvm_intrinsic(template, intrinsic, types)
     }
 
     /// Decide the `comptime assert` of `template` whose condition is
@@ -1732,14 +1710,17 @@ impl<'s, 'a> InstanceParts<'s, 'a> {
         self.error.map_or(Ok(answer), Err)
     }
 
-    /// The specializer's own type `ty` is.
-    fn exported(&self, ty: TypeHandle) -> Option<Ty> {
-        export_type(self.held.0, self.held.1, ty).ok()
+    /// What a rule answered, or no and its error kept.
+    fn answered(&mut self, answer: Result<bool, MonoError>) -> bool {
+        answer.unwrap_or_else(|error| {
+            self.error.get_or_insert(error);
+            false
+        })
     }
 
     /// The one `member` instance of `ty`, demanded.
     fn member(&mut self, ty: TypeHandle, member: &str) -> Option<SymbolRef> {
-        let ty = self.exported(ty)?;
+        let ty = export_type(self.held.0, self.held.1, ty).ok()?;
         self.specializer
             .lifecycle_instance(self.held.0, self.owner, &ty, member)
             .unwrap_or_else(|error| {
@@ -1773,15 +1754,17 @@ impl DropParts for InstanceParts<'_, '_> {
     }
 
     fn passes_in_register(&mut self, ty: TypeHandle) -> bool {
-        self.exported(ty)
-            .is_some_and(|ty| self.specializer.register_passable(&ty))
+        let passes = self.specializer.register_passable(self.held.0, ty);
+        self.answered(passes)
     }
 }
 
 impl CopyParts for InstanceParts<'_, '_> {
     fn copy_runs_no_code(&mut self, ty: TypeHandle) -> bool {
-        self.exported(ty)
-            .is_some_and(|ty| self.specializer.source.copy_runs_no_code(&ty))
+        let ctx = self.held.0;
+        let copies = self.specializer.struct_catalog.info();
+        let copies = copies.copy_runs_no_code(ctx, ty);
+        self.answered(copies.map_err(|error| unread(ctx, &error)))
     }
 
     fn copy_constructor(&mut self, ty: TypeHandle) -> Option<SymbolRef> {

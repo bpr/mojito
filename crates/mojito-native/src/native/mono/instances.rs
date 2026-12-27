@@ -1,46 +1,64 @@
-//! Witness lookup, the writer-protocol test, and the constants of
-//! value-parameter reads.
+//! Witness lookup, the writer-protocol test, and which reads are of a value
+//! parameter.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::kgen::param::domain::{declared_struct, is_string};
+use mojito_dialect::kgen::pog::DeclExtra;
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mojito::slot::peeled;
+use mojito_dialect::pop::memory::holds_reference;
+use mojito_dialect::types::isa;
 
 impl Specializer<'_> {
-    /// The constant a value-parameter member read (`Self.length`) at `read`
-    /// resolves to, when `field` names a value parameter (not a declared
-    /// field) of the receiver's template and the instance type carries its
-    /// solution.
-    pub(super) fn value_param_constant(
+    /// Whether reading `field` of a `receiver` as a `read` reads a value
+    /// parameter (`Self.length`) of the receiver's struct, which its argument
+    /// answers: `field` names no declared field, and the argument is a constant
+    /// a read of that type holds.
+    pub(in crate::native) fn reads_value_parameter(
         &self,
-        receiver: &Ty,
+        ctx: &Context,
+        receiver: TypeHandle,
         field: &str,
-        read: Option<&Ty>,
-    ) -> Option<Const> {
-        let (name, type_args) = peel_refs(receiver).kind().as_non_simd_struct()?;
-        let struct_decl = self.structs.get(nominal_template(name))?;
-        if struct_decl
-            .fields
+        read: Option<TypeHandle>,
+    ) -> bool {
+        let Some(applied) = declared_struct(ctx, peeled(ctx, receiver)) else {
+            return false;
+        };
+        let Some(declaration) = self.struct_catalog.op(nominal_template(&applied.symbol)) else {
+            return false;
+        };
+        let Some(generator) = declaration.generator(ctx) else {
+            return false;
+        };
+        let is_field = declaration
+            .fields(ctx)
             .iter()
-            .any(|(field_name, _)| field_name == field)
-        {
-            return None;
-        }
-        // An origin's `mut=` binder reads its slot as any value binder does.
-        let (_, argument) = ParamDecl::aligned_pairs(&struct_decl.param_decls, type_args)
-            .find(|(decl, _)| matches!(decl, ParamDecl::Value { name, .. } if name == field))?;
-        let value = argument.as_value()?;
-        match value {
-            CtValue::Int(v) => Some(Const::Int(*v)),
-            CtValue::UInt(v) => Some(Const::Value(CtValue::UInt(*v))),
-            CtValue::Index(v) => Some(Const::Value(CtValue::Index(*v))),
-            CtValue::Bool(v) => Some(Const::Bool(*v)),
-            CtValue::Dtype(v) => Some(Const::Dtype(*v)),
-            value @ (CtValue::Simd { .. } | CtValue::Struct { .. }) => {
-                Some(Const::Value(value.clone()))
-            }
-            CtValue::Str(_) if read.is_some_and(mojito_types::types::is_nominal_string) => {
-                Some(Const::Value(value.clone()))
-            }
-            _ => None,
+            .any(|(declared, _)| declared == field);
+        let declared = DeclaredParams::new(ctx, &generator);
+        // An origin's `mut=` parameter reads its argument as any value does.
+        let argument = declared
+            .aligned(&applied.args)
+            .into_iter()
+            .find(|(param, _)| {
+                matches!(param.decl, DeclExtra::Value { .. }) && param.pog.name == field
+            });
+        let Some((_, PayloadTyArg::Val(argument))) = argument.filter(|_| !is_field) else {
+            return false;
+        };
+        match argument.get(ctx).node.as_constant() {
+            Some(
+                PayloadValue::Int(_)
+                | PayloadValue::UInt(_)
+                | PayloadValue::Index(_)
+                | PayloadValue::Bool(_)
+                | PayloadValue::Dtype(_)
+                | PayloadValue::Simd { .. }
+                | PayloadValue::Struct { .. },
+            ) => true,
+            Some(PayloadValue::Str(_)) => read.is_some_and(|read| is_string(ctx, read)),
+            _ => false,
         }
     }
 
@@ -94,21 +112,31 @@ impl Specializer<'_> {
     /// requirement `dispatch` with a body: `SIMD`'s, for a `SIMD`
     /// receiver, once `std.simd` declares the witness. Any other requirement
     /// is the builtin's to answer.
-    pub(super) fn declares_witness(&self, receiver: &Ty, dispatch: &str) -> bool {
-        mojito_types::types::nominal_parts(receiver)
-            .and_then(|(name, _)| self.structs.get(name))
-            .and_then(|declaration| declaration.witness(dispatch))
-            .is_some_and(|target| self.functions.contains_key(target))
+    pub(super) fn declares_witness(
+        &self,
+        ctx: &Context,
+        receiver: TypeHandle,
+        dispatch: &str,
+    ) -> bool {
+        dyn_cast::<StructType>(ctx, receiver)
+            .and_then(|applied| self.struct_catalog.op(&applied.symbol))
+            .and_then(|declaration| declaration.witness(ctx, dispatch))
+            .is_some_and(|target| self.functions.contains_key(&target))
     }
 
     /// Whether an operator through a bound, naming the requirement
     /// `dispatch`, calls `receiver`'s witness dunder: a struct instance's
     /// always, and a `Pointer`'s, which declares its comparisons.
-    pub(super) fn witness_operator_receiver(&self, receiver: &Ty, dispatch: &str) -> bool {
-        if receiver.is_pointer() {
-            self.declares_witness(receiver, dispatch)
+    pub(super) fn witness_operator_receiver(
+        &self,
+        ctx: &Context,
+        receiver: TypeHandle,
+        dispatch: &str,
+    ) -> bool {
+        if holds_reference(ctx, receiver) {
+            self.declares_witness(ctx, receiver, dispatch)
         } else {
-            matches!(receiver.kind(), mojito_types::types::TyKind::Struct(..))
+            isa::<StructType>(ctx, receiver)
         }
     }
 

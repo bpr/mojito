@@ -14,6 +14,11 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The elaborator keys an instance by the dialects' own type handles and parameter
+  attributes (R3559), as upstream's elaborator does, and asks the module's own
+  declarations how a value is passed, copied, and dropped. Each was a Rust value
+  of the check. No program's output changes.
+
 - The elaborator substitutes an instance's parameters with the evaluator the
   passes use, over the dialects' own type handles and parameter attributes
   (R3558), as upstream's elaborator does. A reflection, a compile-time member,

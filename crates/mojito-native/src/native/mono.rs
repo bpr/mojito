@@ -21,7 +21,6 @@ use evaluator::{
     PropositionAnswer, Reach, StructInstance, closed_argument, declared_struct_instance,
 };
 use mojito_types::symbol_ref::SymbolRef;
-use naming::{instance_name, table_name};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -35,7 +34,9 @@ use catalog::{Catalog, StructCatalog};
 pub(in crate::native) use indirect::{KnownCallee, kept_indirect_call};
 pub(in crate::native) use infer::CallReceiver;
 use infer::ReceiverCall;
-pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver};
+pub(in crate::native) use method_call::{
+    MethodCallSite, compares_as_builtin, copies_builtin_receiver,
+};
 use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::{Declarations, Signature};
@@ -57,15 +58,12 @@ use mojito_dialect::types::{
 use mojito_dialect::value::Const;
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
-use mojito_symbol::symbol::InstanceArg;
 use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{
     CURRENT_TARGET_FUNCTION, LIST_LENGTH_FUNCTION, LayoutQuery, PackQuery, ParamBindings,
     ParamContext, ParamExpr, ParamKind, ParamRef,
 };
-use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, erase_origins, peel_refs,
-};
+use mojito_types::types::{ConstraintOperand, GenericConstraint, ParamDecl, Ty, TyArg, peel_refs};
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use seam::{
     Blocker, CallFacts, Closed, ConstantDisplay, DirectBinding, FragmentRequest, HeldTypes,
@@ -275,7 +273,9 @@ pub fn on_elaborator_stack<R: Send>(mut elaborate: impl FnMut() -> R + Send) -> 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(in crate::native) struct InstanceKey {
     template: String,
-    arguments: Vec<InstanceArg>,
+    /// Its parameter attributes, uniqued, so that two keys compare by their
+    /// handles, as upstream finds an instance by its `ParameterExprArrayAttr`.
+    arguments: Vec<PayloadTyArg>,
     /// The concrete owner instance of a generic struct's method (for example
     /// `List$mono$TInt` for `List.grow`). Methods carry their owner's identity
     /// here rather than in `arguments`, which hold only the method's own
@@ -301,8 +301,8 @@ pub(in crate::native) struct Bindings {
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
     self_instance: Option<(String, TypeHandle)>,
-    /// What each solution was exported as, for an instance's key and for a
-    /// demanded application, which hold a [`Ty`] and a [`ParamExpr`].
+    /// What each solution was exported as, for a demanded application, which
+    /// holds a [`Ty`] and a [`ParamExpr`].
     exports: Rc<ExportContext>,
     /// Each source struct's parameters, unparameterized associated types,
     /// and fields. Substitution renames a concrete application of a generic
@@ -366,24 +366,6 @@ impl Bindings {
     /// The attribute of the value binder `binder`.
     fn value(&self, ctx: &Context, binder: &ParamRef) -> Option<ParamExpr> {
         self.exported_value(ctx, *self.values.get(binder)?)
-    }
-
-    /// The argument `argument` as an instance's key holds it.
-    fn instance_argument(
-        &self,
-        ctx: &Context,
-        argument: &PayloadTyArg,
-    ) -> Result<InstanceArg, MonoError> {
-        match argument {
-            PayloadTyArg::Ty(ty) => self.exported(ctx, *ty).map(InstanceArg::Ty),
-            PayloadTyArg::Val(value) => self.exported_value(ctx, *value).map(InstanceArg::Value),
-            PayloadTyArg::Origin { .. } => None,
-        }
-        .ok_or_else(|| MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: format!("an instance keyed by `{}`", source(ctx, argument)),
-        })
     }
 
     fn exported(&self, ctx: &Context, ty: TypeHandle) -> Option<Ty> {
@@ -592,11 +574,16 @@ fn imported_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey, MonoError
 
 /// The arguments `arguments` as the dialects hold them.
 fn imported_args(ctx: &Context, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, MonoError> {
-    import_ty_args(ctx, arguments).map_err(|error| MonoError {
+    import_ty_args(ctx, arguments).map_err(|error| unread(ctx, &error))
+}
+
+/// The failure of a rule of the declarations that did not read one.
+fn unread(ctx: &Context, error: &mojito_dialect::pliron::result::Error) -> MonoError {
+    MonoError {
         kind: MonoErrorKind::Unsupported,
         function: None,
         construct: error.disp(ctx).to_string(),
-    })
+    }
 }
 
 /// The failure of `named`, which the dialects do not hold.
@@ -847,7 +834,6 @@ mod indirect;
 mod infer;
 mod instances;
 mod method_call;
-mod naming;
 mod rebind;
 mod seam;
 mod select;

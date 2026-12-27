@@ -1271,8 +1271,11 @@ package's checked syntax.
 | W6.19 | R3556 (landed 2026-12-27) | A symbol is mangled from a `Ty` and a `CtValue`. Landed as `mojito_dialect::mangling` over type handles, which the elaborator, the ops' verifiers, the emitter, and the LLVM lowering ask. The walk that spells a key stays one, `mojito_symbol::type_key`, over a trait (`KeyForm`) by which each form opens its own nodes. Beyond the entry: a key falls back to the display of what it names, so `mojito_dialect::display` prints a type, a parameter, and a value from their handles, and `spelled_type`, `spelled_param`, and `spelled_value` export nothing. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. What was measured is below. | W6.8 |
 | W6.20 | R3557 (landed 2026-12-27) | The elaborator matches and infers parameters over `Ty`. Landed over type handles and parameter attributes: an instance's solutions (`Bindings`) are those, a call's facts (`CallFacts`, `CallReceiver`) hold them, and `equiv`, `unify`, `infer`, and `indirect` bind and compare them. `ParamDecl::aligned_pairs` pairs a declared list with either form's arguments (`types::ApplicationArgument`). Its substitution still read a `Ty`, until W6.21. | The four files name no `TyKind`. What was measured is below. | W6.12, W6.19 |
 | W6.21 | R3558 (landed 2026-12-27) | The elaborator substitutes an instance's parameters over `Ty`. Landed as calls of the one `ParameterEvaluator`: `mono/evaluator.rs` is the instance's `ParameterEvaluationContext`, upstream's `IREvaluatorContext`, which answers a reflection and a compile-time member from the `lit.struct_decl` op; `mono/closing.rs` closes a type by it and erases what the bindings leave open; and `mono/{availability, symbolic}.rs` ask over handles. `mono/bridge.rs` holds the adapters a declaration or a key still needs (R3559). | `substitute.rs` is deleted and the other two name no `TyKind`. What was measured is below. | W6.8c, W6.20 |
-| W6.22 | R3559 | An instance is keyed by its parameters as Rust values. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.13, W6.21 |
-| W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22 |
+| W6.22 | R3559 (landed 2026-12-27) | An instance is keyed by its parameters as Rust values. Landed as a key of parameter attributes, which names the instance too, and the elaborator asks the source module's `TypeDeclInfo` how a value is passed, copied, dropped, and translated. Its other uses of a Rust value are three slices of their own, W6.22a to W6.22c. | `InstanceKey` holds `PayloadTyArg`s, `mono/{method_call,instances}.rs` name no `Ty`, and `call_contract::owned_register` has no copy. What was measured is below. | W6.13, W6.21 |
+| W6.22a | R3727 | A struct instance is discovered and torn down as a `Ty`. | Discovery and teardown name no `Ty`, and no destroyed field's type names a parameter of its struct. | W6.22 |
+| W6.22b | R3728 | The elaborator evaluates a compile-time value as a `CtValue`. | `mono/` names `Const`, `CtValue`, and `ParamExpr` only in `bridge.rs`. | W6.22a |
+| W6.22c | R3729 | The elaborator reads a declaration as the check's. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
+| W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
 | W6.24 | R3561 | A type's native layout is computed from a `Ty`. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
 | W6.25 | R3562 | The VM loads each type and constant through a Rust copy. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
 | W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24 |
@@ -1909,6 +1912,27 @@ package's checked syntax.
     `SIMDLength` is asked for earlier, and 4 no longer declare an `AddressSpace`
     nothing reads. `mojito run` prints the same for all of them.
   - `mojito run` takes 235 ms for `hello_world` and 1.73 s for
+    `writable_trait_library` in a release build, warm, as before.
+- What R3559 (W6.22) found, on 2026-12-27:
+  - The entry was several sessions' work under one title. The key and the
+    questions asked of a type are what landed. Discovery and teardown (R3727), compile-time
+    values (R3728), and declarations (R3729) are the rest.
+  - The handles' erasure of origins did not enter an application's arguments,
+    where the check's does. A parameter bound to an unevaluated application over
+    a `Span` was then two keys under one symbol, which `enqueue` refuses.
+    `type_facts::erase_param_origins` enters them now. With that, a trial beside
+    the old key divided 451,068 demands of 677 fixtures alike.
+  - The two addresses of one field in `pointee_places_at_pointer_origin.mojo`
+    are not the teardown's. They come of two spliced bodies (R3730).
+  - A generator's header still holds its receiver as a `Ty`: a package's is read
+    in the package's own context, and a handle belongs to one context (R3729).
+  - The table of an LLVM intrinsic's signatures stays one. It reads a
+    `SignatureType`, which a `Ty` and a type handle each make.
+  - `mojito run` prints the same as before for 598 fixtures, drawn from `ok`,
+    `ownership_ok`, and the error folders, and every one that spells a rebind or
+    an intrinsic is among them. The native backend prints what the VM does for
+    105.
+  - `mojito run` takes 240 ms for `hello_world` and 1.75 s for
     `writable_trait_library` in a release build, warm, as before.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);

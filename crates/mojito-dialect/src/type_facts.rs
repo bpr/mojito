@@ -21,7 +21,7 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+use mojito_types::llvm_intrinsic::{LlvmIntrinsic, SignatureForm, SignatureType};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::{is_nominal_instance, struct_template};
 
@@ -29,8 +29,8 @@ use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::domain::{
-    LiteralKind, declared_struct, held_vector, is_numeric_literal, is_struct, known, known_dtype,
-    known_width, literal_slot, storage, vector,
+    LiteralKind, declared_struct, held_vector, is_bool_or_i1, is_numeric_literal, is_struct, known,
+    known_dtype, known_width, literal_slot, spelled_type, storage, vector,
 };
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{same, same_lowered, same_type, same_value};
@@ -50,10 +50,12 @@ use crate::lit::origin::{
 };
 use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
-use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
+use crate::types::{
+    PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast, isa,
+};
 use crate::value::IntrinsicSubscript;
 
 /// The reference a value holds: what it addresses, and whether it may be
@@ -355,7 +357,8 @@ pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
 }
 
 /// The parameter `key` with the origins erased from the types it holds and
-/// from its type ([`erase_origins`]). An expression keeps its own.
+/// from its type ([`erase_origins`]). A function's application holds its
+/// arguments erased, and any other expression keeps its own.
 pub fn erase_param_origins(ctx: &Context, key: ParamKey) -> ParamKey {
     Replacing::new(ctx, &ErasedOrigins)
         .param(key)
@@ -595,6 +598,16 @@ pub fn owns_droppable_storage(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn simd_storage(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     let SimdType { width, dtype } = vector(ctx, ty)?;
     Some(SimdType::get(ctx, width, dtype).into())
+}
+
+/// The type `ty` of an LLVM intrinsic call's signature, as LLVM translation
+/// sees it ([`SignatureType`], whose `of` is the check's copy).
+pub fn signature_type(ctx: &Context, ty: TypeHandle) -> SignatureType {
+    let ty = signature_storage(ctx, ty);
+    SignatureType {
+        form: signature_form(ctx, ty),
+        spelled: spelled_type(ctx, ty),
+    }
 }
 
 /// Whether a value of type `ty` converts to a scalar as a cast: a numeric
@@ -959,6 +972,47 @@ impl ParameterReplacer for SelfAs {
     }
 }
 
+/// The type a value of `ty` has in an intrinsic call's signature: a vector's
+/// storage, an `Int`'s for an `index`, a `Bool`'s for an `i1`, and a literal
+/// struct of its elements' own.
+fn signature_storage(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    let scalar = |dtype| {
+        let dtype = SimdDtypeSlot::Known(PayloadDtype(dtype));
+        SimdType::get(ctx, SimdWidthSlot::Known(1), dtype).into()
+    };
+    if isa::<IndexType>(ctx, ty) {
+        scalar(Dtype::Int)
+    } else if is_bool_or_i1(ctx, ty) {
+        scalar(Dtype::Bool)
+    } else if let Some(held) = dyn_cast::<StructType>(ctx, ty) {
+        let elements = held.0.iter();
+        let elements = elements.map(|element| signature_storage(ctx, *element));
+        StructType::get(ctx, elements.collect()).into()
+    } else {
+        simd_storage(ctx, ty).unwrap_or(ty)
+    }
+}
+
+/// What a signature's rules read of `ty`, a [`signature_storage`].
+fn signature_form(ctx: &Context, ty: TypeHandle) -> SignatureForm {
+    if isa::<NoneType>(ctx, ty) {
+        SignatureForm::Nothing
+    } else if let Some(held) = dyn_cast::<StructType>(ctx, ty) {
+        let elements = held.0.iter();
+        SignatureForm::Struct(
+            elements
+                .map(|element| signature_form(ctx, *element))
+                .collect(),
+        )
+    } else {
+        storage(ctx, ty)
+            .and_then(|vector| known(ctx, &vector))
+            .map_or(SignatureForm::Other, |(dtype, width)| {
+                SignatureForm::Vector(dtype, width)
+            })
+    }
+}
+
 /// The replacement [`erase_origins`] is.
 struct ErasedOrigins;
 
@@ -1025,8 +1079,9 @@ impl ParameterReplacer for ErasedOrigins {
         Ok(keeps.then_some(ty))
     }
 
-    /// A type and a list of them hold theirs erased, and any other constant is
-    /// of its erased type. An expression keeps its own.
+    /// A type, a list of them, and a function's application hold theirs erased,
+    /// and any other constant is of its erased type. Any other expression keeps
+    /// its own.
     fn try_replace_param(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -1034,6 +1089,7 @@ impl ParameterReplacer for ErasedOrigins {
     ) -> Replaced<ParamKey> {
         match &key.get(walk.context()).node {
             PayloadNode::TypeShape(_)
+            | PayloadNode::Apply { .. }
             | PayloadNode::Constant(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
             PayloadNode::Constant(_) => walk.retyped(key).map(Some),
             _ => Ok(Some(key)),
@@ -1430,10 +1486,11 @@ mod tests {
     use super::*;
     use mojito_types::ct::CtValue;
     use mojito_types::origin::{Mutability, Origin, OriginParamId};
-    use mojito_types::param_expr::{ParamId, ParamRef};
+    use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{Ty, TyArg, TyKind};
 
+    use crate::kgen::param::import_param;
     use crate::types::import_ty_args;
 
     fn nests(argument: TyArg) -> bool {
@@ -1479,6 +1536,23 @@ mod tests {
     fn an_unbound_origin_within_a_packs_element_is_nested() {
         let element = CtValue::Type(span(immutable(), Origin::Unbound));
         assert!(nests(TyArg::value(CtValue::Tuple(vec![element]))));
+    }
+
+    /// `len(Span[Int, o](..))` keys one instance whatever `o` is.
+    #[test]
+    fn an_applications_arguments_erase_their_origins() {
+        let ctx = &Context::new();
+        let params = ParamContext::new();
+        let erased = |origin| {
+            let shape = params.type_shape(span(immutable(), origin));
+            let applied = params.apply("len", &[shape], MetaTy::value(Ty::int()));
+            let key = import_param(ctx, &applied).expect("imports").0;
+            (key, erase_param_origins(ctx, key))
+        };
+        let (left, left_erased) = erased(Origin::Static);
+        let (right, right_erased) = erased(Origin::Param(OriginParamId(2)));
+        assert_ne!(left, right);
+        assert_eq!(left_erased, right_erased);
     }
 
     /// The argument's own top level is the caller's to judge.

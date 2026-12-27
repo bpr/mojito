@@ -22,6 +22,7 @@ use mojito_dialect::export::{binary_operator, ordered_ops, prefix_operator};
 use mojito_dialect::fold::FoldAdaptor;
 use mojito_dialect::kgen::call::{CallOp, CallParamOp, RaiseEdgeInterface};
 use mojito_dialect::kgen::func::export_generator;
+use mojito_dialect::kgen::param::domain::is_numeric_literal;
 use mojito_dialect::kgen::pog::OptionalNumber;
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::mojito::call::{
@@ -40,14 +41,14 @@ use mojito_dialect::transforms::method_calls::{
     Placement, builtin_copy, concretize_callee, postlude_placement, read_reference_result,
 };
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{PayloadTyArg, dyn_cast, export_type};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use mojito_dialect::{PatternRewriter, named_register_bound};
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::types::ParamDecl;
 
 use super::{Construct, Instantiation, member_symbol};
 use crate::native::mono::{
     Bindings, CallFacts, CallReceiver, Closed, DirectBinding, DirectReceiver, MethodCallSite,
-    MonoError, copies_builtin_receiver,
+    MonoError, compares_as_builtin, copies_builtin_receiver,
 };
 
 /// What a call the walk bound needs minted once the instance's
@@ -91,32 +92,25 @@ impl Instantiation<'_, '_, '_, '_> {
             }
         };
         let detail = |call: &MethodCall| format!("`{name}` of `{}`", call.method);
-        let receiver_ty = match export_type(self.ctx, self.params, read.receiver.get_type(self.ctx))
-        {
-            Ok(ty) => ty,
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(true);
-            }
-        };
+        let receiver_ty = read.receiver.get_type(self.ctx);
         let raises = read.error_slot.is_some();
         let inflated = read.method == "__call__"
             && read
                 .resolved
                 .as_deref()
                 .is_some_and(mojito_symbol::symbol::is_callable_contract_dispatch)
-            && inflated_callee(self.ctx, read.receiver.get_type(self.ctx)).is_some();
+            && inflated_callee(self.ctx, receiver_ty).is_some();
         if inflated {
             self.bind_inflated_call(op, read, bindings)?;
             return Ok(true);
         }
         if let Some(by_reference) = copies_builtin_receiver(
+            self.ctx,
             &read.method,
             read.resolved.as_deref(),
             raises,
             read.arguments.len(),
-            &receiver_ty,
+            receiver_ty,
         ) {
             let made = builtin_copy(self.ctx, op, read.receiver, by_reference);
             if !by_reference {
@@ -124,17 +118,19 @@ impl Instantiation<'_, '_, '_, '_> {
             }
             return Ok(true);
         }
-        let shape = if self.specializer.compares_as_builtin(
+        let shape = if compares_as_builtin(
+            self.ctx,
             &read.method,
             read.resolved.as_deref(),
             read.arguments.len(),
-            &receiver_ty,
+            receiver_ty,
         ) {
             Some("a builtin receiver's comparison")
-        } else if self
-            .specializer
-            .answers_requirement_itself(read.resolved.as_deref(), &receiver_ty)
-        {
+        } else if self.specializer.answers_requirement_itself(
+            self.ctx,
+            read.resolved.as_deref(),
+            receiver_ty,
+        ) {
             Some("a builtin receiver answering its requirement itself")
         } else {
             None
@@ -290,16 +286,12 @@ impl Instantiation<'_, '_, '_, '_> {
         let ctx = &*self.ctx;
         let name = Operation::get_opid(op, ctx).to_string();
         let operands: Vec<Value> = op.deref(ctx).operands().collect();
-        let types: Vec<Option<Ty>> = operands
+        let types: Vec<TypeHandle> = operands
             .iter()
-            .map(|operand| export_type(ctx, self.params, operand.get_type(ctx)).ok())
+            .map(|operand| operand.get_type(ctx))
             .collect();
         let shape = |what: &str| (Construct::MethodCallShape, format!("`{name}`: {what}"));
-        if !types.is_empty()
-            && types
-                .iter()
-                .all(|ty| ty.as_ref().is_some_and(Ty::is_numeric_literal))
-        {
+        if !types.is_empty() && types.iter().all(|ty| is_numeric_literal(ctx, *ty)) {
             return Err(shape("an operator over numeric literals"));
         }
         let Some(infix) = binary_operator(ctx, op) else {
@@ -311,18 +303,19 @@ impl Instantiation<'_, '_, '_, '_> {
                         | mojito_ast::ast::PrefixOp::Pos
                 )
             });
-            if let (Some(prefix), Some(Some(operand))) = (prefix, types.first())
+            if let (Some(prefix), Some(operand)) = (prefix, types.first())
                 && self
                     .specializer
-                    .prefix_calls_dunder(operand, prefix.dunder())
+                    .prefix_calls_dunder(ctx, *operand, prefix.dunder())
             {
                 return Err(shape("a prefix operator calling its dunder"));
             }
             return Ok(None);
         };
-        let ([lhs, rhs], Some(Some(lhs_ty))) = (operands.as_slice(), types.first()) else {
+        let [lhs, rhs] = operands.as_slice() else {
             return Ok(None);
         };
+        let lhs_ty = lhs.get_type(ctx);
         let operator_call = Operation::get_op::<OperatorCallOp>(op, ctx);
         let mut resolved = operator_call
             .and_then(|call| call.gap(ctx))
@@ -330,13 +323,17 @@ impl Instantiation<'_, '_, '_, '_> {
         if resolved
             .as_deref()
             .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol))
-            .is_some_and(|dispatch| !self.specializer.keeps_operator_dispatch(lhs_ty, dispatch))
+            .is_some_and(|dispatch| {
+                !self
+                    .specializer
+                    .keeps_operator_dispatch(ctx, lhs_ty, dispatch)
+            })
         {
             resolved = None;
         }
         let method = infix.operator_method().filter(|_| {
             self.specializer
-                .operator_calls_method(lhs_ty, resolved.as_deref())
+                .operator_calls_method(ctx, lhs_ty, resolved.as_deref())
         });
         match method {
             Some(method) => Ok(Some(MethodCall {

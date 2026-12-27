@@ -11,9 +11,13 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal};
+use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::type_decl_info::is_string_literal;
 use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mangling::{instance_symbol, member_table_name};
 use mojito_dialect::pop::memory::holds_reference;
+use mojito_dialect::type_facts::signature_type;
+use mojito_dialect::types::isa;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
 use mojito_types::symbol_ref::SymbolRef;
@@ -288,7 +292,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The instance arguments of `target`'s parameters `decls` under
-    /// `bindings`: [`bound_argument`] of each past the `owner_covered` decls that
+    /// `bindings`: [`bound_solution`] of each past the `owner_covered` decls that
     /// restate the owner's parameters, without those the body removed.
     pub(super) fn own_arguments(
         &self,
@@ -297,13 +301,13 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
         target: &str,
         owner_covered: usize,
-    ) -> Result<Vec<InstanceArg>, MonoError> {
+    ) -> Result<Vec<PayloadTyArg>, MonoError> {
         let removed = self.removed_params(target, bindings.reduced);
         decls
             .iter()
             .skip(owner_covered)
             .filter(|decl| !removed.contains(decl.id()))
-            .map(|decl| bound_argument(ctx, decl, bindings, target))
+            .map(|decl| bound_solution(ctx, decl, bindings, target))
             .collect()
     }
 
@@ -314,14 +318,14 @@ impl<'a> Specializer<'a> {
     /// binder the call's arguments leave undecided (an argument over an
     /// erased struct instance's `mut`) is erased
     /// ([`CtValue::RemovedArg`]) and joins `bindings`' removed parameters,
-    /// as [`owner_argument`] erases a struct's.
+    /// as [`owner_solution`] erases a struct's.
     pub(super) fn mutability_arguments(
         &self,
         ctx: &Context,
         declaration: &FunctionDeclaration,
         bindings: &mut Bindings,
         target: &str,
-    ) -> Result<Vec<InstanceArg>, MonoError> {
+    ) -> Result<Vec<PayloadTyArg>, MonoError> {
         let removed = self
             .functions
             .get(target)
@@ -338,7 +342,7 @@ impl<'a> Specializer<'a> {
                 if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                     bindings.removed.push(binder);
                 }
-                owner_argument(ctx, decl, decls, bindings, target)
+                owner_solution(ctx, decl, decls, bindings, target)
             })
             .collect()
     }
@@ -351,7 +355,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         mut bindings: Bindings,
-        arguments: Vec<InstanceArg>,
+        arguments: Vec<PayloadTyArg>,
     ) -> Result<String, MonoError> {
         bindings.erase_origins(ctx);
         bindings.reduced = self.reduces(template, &bindings);
@@ -379,7 +383,7 @@ impl<'a> Specializer<'a> {
         {
             None
         } else {
-            self.table_owner(ctx, template, &bindings)?
+            self.table_owner(ctx, template, &bindings)
         };
         if let Some(declaration) = self.declarations.get(template)
             && let Availability::Disproven(message) = self.availability(ctx, declaration, &bindings)
@@ -418,7 +422,7 @@ impl<'a> Specializer<'a> {
                     .map_or_default(|owner| owner.param_decls.as_slice());
                 arguments = ParamDecl::instance_binders(decls)
                     .filter(|decl| !removed.contains(decl.id()))
-                    .map(|decl| owner_argument(ctx, decl, decls, &bindings, template))
+                    .map(|decl| owner_solution(ctx, decl, decls, &bindings, template))
                     .chain(arguments.into_iter().map(Ok))
                     .collect::<Result<_, _>>()?;
                 None
@@ -444,7 +448,7 @@ impl<'a> Specializer<'a> {
                     .get(owner_template.as_str())
                     .map_or_default(|owner| owner.param_decls.as_slice());
                 arguments = ParamDecl::instance_binders(decls)
-                    .map(|decl| owner_argument(ctx, decl, decls, &bindings, template))
+                    .map(|decl| owner_solution(ctx, decl, decls, &bindings, template))
                     .chain(arguments.into_iter().map(Ok))
                     .collect::<Result<_, _>>()?;
                 None
@@ -461,8 +465,11 @@ impl<'a> Specializer<'a> {
             arguments: arguments
                 .into_iter()
                 .map(|argument| match argument {
-                    InstanceArg::Ty(ty) => InstanceArg::Ty(erase_origins(&ty)),
-                    InstanceArg::Value(value) => InstanceArg::Value(value.erase_origins()),
+                    PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(type_facts::erase_origins(ctx, ty)),
+                    PayloadTyArg::Val(value) => {
+                        PayloadTyArg::Val(type_facts::erase_param_origins(ctx, value))
+                    }
+                    argument @ PayloadTyArg::Origin { .. } => argument,
                 })
                 .collect(),
             owner,
@@ -510,12 +517,12 @@ impl<'a> Specializer<'a> {
                     )
                 })?;
             if spelled {
-                instance_name(ctx, &base, &key.arguments)?
+                instance_symbol(ctx, &base, &key.arguments)
             } else {
                 base
             }
         } else if spelled {
-            instance_name(ctx, template_spelling, &key.arguments)?
+            instance_symbol(ctx, template_spelling, &key.arguments)
         } else {
             template_spelling.to_string()
         };
@@ -580,27 +587,21 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         bindings: &Bindings,
-    ) -> Result<Option<(String, String)>, MonoError> {
-        let Some(key) = self.table_key(template) else {
-            return Ok(None);
-        };
-        let name = if let Some(name) = bindings
+    ) -> Option<(String, String)> {
+        let key = self.table_key(template)?;
+        let instance = bindings
             .self_instance
             .as_ref()
-            .and_then(|(_, ty)| instance_struct(ctx, *ty))
-        {
+            .and_then(|(_, ty)| instance_struct(ctx, *ty));
+        let name = if let Some(name) = instance {
             name
         } else {
-            let Some((owner, _)) = mojito_symbol::symbol::split_method_symbol(template) else {
-                return Ok(None);
-            };
-            self.slot_instance_ty(ctx, owner, bindings)?
-                .map(|ty| table_name(ctx, &ty))
-                .transpose()?
-                .flatten()
+            let (owner, _) = mojito_symbol::symbol::split_method_symbol(template)?;
+            self.slot_instance_ty(ctx, owner, bindings)
+                .and_then(|ty| member_table_name(ctx, ty))
                 .unwrap_or_else(|| owner.to_string())
         };
-        Ok(Some((name, key)))
+        Some((name, key))
     }
 
     /// The closed `SIMD` or string literal type a member of `owner`
@@ -613,28 +614,23 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         owner: &str,
         bindings: &Bindings,
-    ) -> Result<Option<Ty>, MonoError> {
-        let simd = owner == LangItem::Simd.linked();
-        if !simd && owner != LangItem::StringLiteral.linked() {
-            return Ok(None);
+    ) -> Option<TypeHandle> {
+        if owner != LangItem::Simd.linked() && owner != LangItem::StringLiteral.linked() {
+            return None;
         }
-        let Some(declaration) = self.structs.get(owner) else {
-            return Ok(None);
-        };
-        let Some(arguments) = declaration
+        let declaration = self.structs.get(owner)?;
+        let arguments = declaration
             .argument_binders()
-            .map(|decl| bindings.value(ctx, &decl.binder()).map(TyArg::expr))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
-        let ty = Ty::new(TyKind::Struct(SymbolRef::new(owner), arguments));
-        let closed = if simd {
-            mojito_types::types::simd_shape(ty.kind()).is_some()
-        } else {
-            table_name(ctx, &ty)?.is_some()
-        };
-        Ok(closed.then_some(ty))
+            .map(|decl| {
+                bindings
+                    .values
+                    .get(&decl.binder())
+                    .copied()
+                    .map(PayloadTyArg::Val)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let ty = application(ctx, owner, arguments);
+        member_table_name(ctx, ty).map(|_| ty)
     }
 
     /// The key a struct's member table records an instance of the method
@@ -1434,12 +1430,12 @@ impl<'a> Specializer<'a> {
                         }
                         continue;
                     };
+                    let ty = imported(ctx, &ty)?;
                     if keyed {
-                        arguments.push(InstanceArg::Ty(ty.clone()));
+                        arguments.push(PayloadTyArg::Ty(ty));
                     }
                     // A type pack binds its element tuple too, which the
                     // thunk's reads over the pack (`len(Ts)`) fold under.
-                    let ty = imported(ctx, &ty)?;
                     if let Some(elements) = pack_elements(ctx, ty) {
                         bind_pack(ctx, &binder, &elements, &mut instance_bindings);
                     } else {
@@ -1454,9 +1450,7 @@ impl<'a> Specializer<'a> {
                         continue;
                     };
                     if keyed && !mutability {
-                        arguments.push(
-                            instance_bindings.instance_argument(ctx, &PayloadTyArg::Val(value))?,
-                        );
+                        arguments.push(PayloadTyArg::Val(value));
                     }
                     instance_bindings.values.insert(binder, value);
                 }
@@ -1992,14 +1986,18 @@ impl<'a> Specializer<'a> {
     }
 
     /// Check the call of the closed LLVM intrinsic `intrinsic` in an
-    /// instance of `template`, with its result and operand types when
-    /// known: an intrinsic outside the subset, or a signature it does not
-    /// accept, fails the instance.
-    pub(super) fn check_llvm_intrinsic(
+    /// instance of `template`, which takes `operands` and gives `result`.
+    ///
+    /// # Errors
+    ///
+    /// An intrinsic outside the subset, or a signature it does not accept.
+    pub(in crate::native) fn check_llvm_intrinsic(
         &self,
+        ctx: &Context,
         template: &str,
         intrinsic: &Const,
-        types: Option<(Ty, Vec<Ty>)>,
+        result: TypeHandle,
+        operands: &[TypeHandle],
     ) -> Result<(), MonoError> {
         let Some(called) = intrinsic.llvm_intrinsic() else {
             let name = match intrinsic {
@@ -2017,9 +2015,12 @@ impl<'a> Specializer<'a> {
                 )
             });
         };
-        if let Some((result, operands)) = types
-            && let Some(reason) = called.signature_error(&self.translated_type(&result), &operands)
-        {
+        let result = signature_type(ctx, self.translated_type(ctx, result));
+        let operands: Vec<_> = operands
+            .iter()
+            .map(|operand| signature_type(ctx, *operand))
+            .collect();
+        if let Some(reason) = called.translated_signature_error(&result, &operands) {
             return Err(MonoError {
                 kind: MonoErrorKind::Instantiation,
                 ..self.error(Some(template), reason)
@@ -2029,20 +2030,14 @@ impl<'a> Specializer<'a> {
     }
 
     /// The type LLVM translation sees for a value of `ty`
-    /// (`Declarations::translated_type`), asked of a struct instance's
-    /// template at the instance's arguments, since the instance is
-    /// declared only once its body is discovered.
-    pub(super) fn translated_type(&self, ty: &Ty) -> Ty {
-        let template = match ty.kind() {
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-                Ty::new(TyKind::Struct(
-                    SymbolRef::new(name.split("$mono").next().unwrap_or(name)),
-                    arguments.clone(),
-                ))
-            }
-            _ => ty.clone(),
-        };
-        self.source.translated_type(&template)
+    /// ([`TypeDeclInfo::translated_type`](mojito_dialect::lit::type_decl_info::TypeDeclInfo::translated_type)),
+    /// asked of a struct instance's template at the instance's arguments, since
+    /// the instance is declared only once its body is discovered.
+    pub(super) fn translated_type(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
+        let template = declared_struct(ctx, ty).map_or(ty, |applied| {
+            application(ctx, nominal_template(&applied.symbol), applied.args.clone())
+        });
+        self.struct_catalog.info().translated_type(ctx, template)
     }
 
     pub(super) fn param_constant(
@@ -2215,7 +2210,7 @@ impl<'a> Specializer<'a> {
                     SymbolRef::new(self.enqueue(ctx, target, self.base_bindings(), Vec::new())?);
                 continue;
             }
-            let (bindings, arguments, _) = self.infer_receiver_call(
+            let (bindings, arguments) = self.infer_receiver_call(
                 ctx,
                 owner,
                 target,
@@ -2351,7 +2346,7 @@ impl<'a> Specializer<'a> {
         if concrete {
             *target = SymbolRef::new(self.enqueue(ctx, target, bindings, arguments)?);
         } else if !arguments.is_empty() || bindings.self_instance.is_some() {
-            *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments)?);
+            *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments));
         }
         Ok(())
     }
@@ -2540,8 +2535,7 @@ impl<'a> Specializer<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let bound = self.bound_enclosing_arguments(ctx, owner, target, &scope, &enclosing)?;
         let (bindings, instance_arguments) = self.nested_bindings(ctx, target, &bound, false)?;
-        *target =
-            SymbolRef::new(self.nested_generator(ctx, target, bindings, &instance_arguments)?);
+        *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &instance_arguments));
         Ok(())
     }
 
@@ -2605,7 +2599,7 @@ impl<'a> Specializer<'a> {
         target: &str,
         bindings: &Bindings,
         reduced: bool,
-    ) -> Result<(Bindings, Vec<InstanceArg>), MonoError> {
+    ) -> Result<(Bindings, Vec<PayloadTyArg>), MonoError> {
         let mut bindings = Bindings {
             reduced,
             ..bindings.clone()
@@ -2626,8 +2620,12 @@ impl<'a> Specializer<'a> {
             .map(|decl| {
                 let binder = decl.binder();
                 let argument = match decl {
-                    ParamDecl::Type { .. } => bindings.ty(ctx, &binder).map(InstanceArg::Ty),
-                    ParamDecl::Value { .. } => bindings.value(ctx, &binder).map(InstanceArg::Value),
+                    ParamDecl::Type { .. } => {
+                        bindings.types.get(&binder).copied().map(PayloadTyArg::Ty)
+                    }
+                    ParamDecl::Value { .. } => {
+                        bindings.values.get(&binder).copied().map(PayloadTyArg::Val)
+                    }
                     ParamDecl::Origin { .. } => None,
                 };
                 argument.ok_or_else(|| {
@@ -2658,7 +2656,7 @@ impl<'a> Specializer<'a> {
             .flat_map(|declaration| declaration.mutability_binders())
             .filter(|decl| !removed.contains(decl.id()))
         {
-            arguments.push(bound_argument(ctx, decl, &bindings, target)?);
+            arguments.push(bound_solution(ctx, decl, &bindings, target)?);
         }
         Ok((bindings, arguments))
     }
@@ -2675,18 +2673,18 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         target: &str,
         bindings: Bindings,
-        arguments: &[InstanceArg],
-    ) -> Result<String, MonoError> {
+        arguments: &[PayloadTyArg],
+    ) -> String {
         let base = bindings
             .self_instance
             .as_ref()
             .and_then(|(_, ty)| instance_struct(ctx, *ty))
             .and_then(|name| mojito_symbol::symbol::retarget_method_symbol(target, &name))
             .unwrap_or_else(|| target.to_string());
-        let generator = instance_name(ctx, &base, arguments)?;
+        let generator = instance_symbol(ctx, &base, arguments);
         self.nested_generators
             .insert(generator.clone(), (target.to_string(), bindings));
-        Ok(generator)
+        generator
     }
 
     /// Whether the declaration `target` is nested, at any depth, in the
@@ -2730,11 +2728,17 @@ impl<'a> Specializer<'a> {
     /// numeric literal's calls it only where the bundled library declares
     /// it: `FloatLiteral` declares no `__pos__`, as upstream's does not, so
     /// `+2.5` keeps the compiler's operator.
-    pub(super) fn declares_prefix_dunder(&self, ty: &Ty, dunder: &str) -> bool {
-        declared_operator_receiver(ty)
-            && (!ty.is_numeric_literal()
-                || mojito_types::types::nominal_parts(ty).is_some_and(|(name, _)| {
-                    self.declarations.contains_key(&format!("{name}.{dunder}"))
+    pub(super) fn declares_prefix_dunder(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        dunder: &str,
+    ) -> bool {
+        declared_operator_receiver(ctx, ty)
+            && (!is_numeric_literal(ctx, ty)
+                || dyn_cast::<StructType>(ctx, ty).is_some_and(|applied| {
+                    self.declarations
+                        .contains_key(&format!("{}.{dunder}", applied.symbol))
                 }))
     }
 
@@ -2955,7 +2959,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// Declare the `SIMD` instance the closed `SIMD` type `ty` names
-    /// ([`table_name`]), unless it is
+    /// ([`member_table_name`]), unless it is
     /// declared: upstream's `SIMD[dt, n]` is a struct instance whose
     /// fields and witness tables a backend reads from a value's type. It is
     /// declared for every closed `SIMD` a discovered body holds, and for a
@@ -2967,7 +2971,7 @@ impl<'a> Specializer<'a> {
         owner: &str,
         ty: &Ty,
     ) -> Result<(), MonoError> {
-        let Some(name) = table_name(ctx, ty)? else {
+        let Some(name) = member_table_name(ctx, imported(ctx, ty)?) else {
             return Ok(());
         };
         if self.output_struct_positions.contains_key(name.as_str()) {
@@ -3007,7 +3011,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// Declare the `StringLiteral` instance the literal type `ty` of known
-    /// text names ([`table_name`]), unless it
+    /// text names ([`member_table_name`]), unless it
     /// is declared: upstream's `StringLiteral[value]` is a struct instance,
     /// field-less, whose witness tables a backend reads from a value's
     /// type, so each text's member instances join its own table.
@@ -3017,7 +3021,7 @@ impl<'a> Specializer<'a> {
         owner: &str,
         ty: &Ty,
     ) -> Result<(), MonoError> {
-        let Some(name) = table_name(ctx, ty)? else {
+        let Some(name) = member_table_name(ctx, imported(ctx, ty)?) else {
             return Ok(());
         };
         if self.output_struct_positions.contains_key(name.as_str()) {
@@ -3185,26 +3189,23 @@ impl<'a> Specializer<'a> {
             .unwrap_or(instance)
     }
 
-    /// Whether copying a value of the instance type `ty` runs no code: as
-    /// the source declarations answer
-    /// ([`mojito_checked::declarations::Declarations::copy_runs_no_code`]), or, for a
-    /// struct instance, as its laid-out declaration's `IsTriviallyCopyable`
-    /// row holds.
-    pub(super) fn instance_copy_runs_no_code(&self, ty: &Ty) -> bool {
-        self.source.copy_runs_no_code(ty)
-            || ty
-                .kind()
-                .as_non_simd_struct()
-                .and_then(|(name, _)| self.output_struct_positions.get(name.as_str()))
-                .is_some_and(|&position| {
-                    self.output_structs[position]
-                        .conformances
-                        .iter()
-                        .any(|row| {
-                            row.trait_name == "IsTriviallyCopyable"
-                                && row.conditions == [GenericConstraint::Bool(true)]
-                        })
+    /// Whether copying a value of the instance type `ty` runs no code: as the
+    /// source declarations answer, or, for a struct instance, as its laid-out
+    /// declaration's `IsTriviallyCopyable` row holds.
+    pub(super) fn instance_copy_runs_no_code(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> mojito_dialect::pliron::result::Result<bool> {
+        let declared = declared_struct(ctx, ty)
+            .and_then(|applied| self.output_struct(&applied.symbol))
+            .is_some_and(|declaration| {
+                declaration.conformances.iter().any(|row| {
+                    row.trait_name == "IsTriviallyCopyable"
+                        && row.conditions == [GenericConstraint::Bool(true)]
                 })
+            });
+        Ok(declared || self.struct_catalog.info().copy_runs_no_code(ctx, ty)?)
     }
 
     /// The declaration of the struct instance `name`, when one is declared.
@@ -3594,8 +3595,8 @@ fn names_instance_of(arg: &ParamExpr, owner: &str) -> bool {
 /// Whether a binary operator on a `ty` left operand calls its declared
 /// operator method. A pointer's arithmetic is still the checker's rule
 /// (R2501), lowered as the builtin operator over a normalized index.
-pub(super) fn declared_operator_receiver(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Struct(..)) && !ty.is_pointer()
+pub(super) fn declared_operator_receiver(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<StructType>(ctx, ty) && !holds_reference(ctx, ty)
 }
 
 /// The runtime pack of the type list `elements`, each substituted under

@@ -11,8 +11,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::domain::{known_width, storage};
+use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_types::types::LaneMask;
-use mojito_types::types::TyKind;
 
 impl Specializer<'_> {
     pub(super) fn instantiation_failure(&self, template: &str, message: String) -> MonoError {
@@ -34,15 +35,16 @@ pub(super) fn mask_lanes(constant: &CtValue) -> Result<Vec<usize>, String> {
 /// instance's index and the size of its `array`, which the template's check
 /// could not read.
 pub(super) fn verify_array_index(
+    ctx: &Context,
     op: &str,
-    array: Option<&Ty>,
+    array: TypeHandle,
     index: &mojito_dialect::value::Const,
 ) -> Result<(), String> {
-    let Some(TyKind::PopArray { size, .. }) = array.map(Ty::kind) else {
-        return Ok(());
-    };
-    match (index.index_attribute(), size.known()) {
-        (Some(index), Some(size)) if u64::try_from(index).map_or(true, |index| index >= size) => {
+    let size = dyn_cast::<ArrayType>(ctx, array).map(|array| array.size.clone());
+    match (index.index_attribute(), size) {
+        (Some(index), Some(ArraySizeSlot::Known(size)))
+            if u64::try_from(index).map_or(true, |index| index >= size) =>
+        {
             Err(format!(
                 "'pop.array.{op}' op array index out of bounds: {index}"
             ))
@@ -56,13 +58,13 @@ pub(super) fn verify_array_index(
 /// per mask element, and every element indexes the lanes of the two
 /// operands, each a `value`.
 pub(super) fn verify_shuffle_lanes(
-    dest: Option<&Ty>,
-    value: Option<&Ty>,
+    ctx: &Context,
+    (dest, value): (TypeHandle, TypeHandle),
     lanes: &[usize],
 ) -> Result<(), String> {
-    let width = |ty: Option<&Ty>| {
-        ty.and_then(|ty| mojito_types::types::kgen_simd_slots(ty.kind()))
-            .and_then(|(_, width)| width.known())
+    let width = |ty| {
+        storage(ctx, ty)
+            .and_then(|vector| known_width(ctx, &vector))
             .and_then(|width| usize::try_from(width).ok())
     };
     if width(dest).is_some_and(|result| result != lanes.len()) {

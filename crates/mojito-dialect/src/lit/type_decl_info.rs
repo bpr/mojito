@@ -9,6 +9,7 @@
 //! the backends ask over a `Ty`, and a change to one goes in both.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -20,13 +21,15 @@ use pliron::utils::table::HMap;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::types::{TrivialLifecycle, trivial_predicate_name, trivial_predicate_spelling};
 
+use super::application::application;
 use super::signature::PayloadEnvironment;
 use super::structs::StructDeclOp;
 use super::types::{RefPackType, RefType, StructType};
 use crate::kgen::declared_params::{DeclaredParams, type_arguments};
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::domain::{
-    LiteralKind, declared_struct, is_numeric_literal, is_struct, known, literal_slot, vector,
+    LiteralKind, declared_struct, is_function, is_numeric_literal, is_struct, known, literal_slot,
+    vector,
 };
 use crate::kgen::param::order::same_value;
 use crate::kgen::param::scalar::integer_value;
@@ -34,6 +37,7 @@ use crate::kgen::param::type_value::type_shape;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, DeclExtra, PayloadOperand};
 use crate::kgen::types as kgen;
 use crate::kgen::types::{
@@ -42,7 +46,7 @@ use crate::kgen::types::{
 };
 use crate::mangling::member_table_name;
 use crate::mojito::{IndexType, RuntimePackType};
-use crate::pop::memory::pointer_struct;
+use crate::pop::memory::{holds_reference, pointer_struct};
 use crate::pop::types::{ArrayType, FloatLiteralType, IntLiteralType};
 use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
 
@@ -51,7 +55,7 @@ use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
 /// The default declares nothing.
 #[derive(Default)]
 pub struct TypeDeclInfo {
-    module: KgenModule,
+    module: Rc<KgenModule>,
     answers: RefCell<HMap<(Rule, TypeHandle), bool>>,
 }
 
@@ -65,15 +69,15 @@ impl TypeDeclInfo {
         KgenModule::of(ctx, module).map(Self::new)
     }
 
-    pub fn new(module: KgenModule) -> Self {
+    pub fn new(module: impl Into<Rc<KgenModule>>) -> Self {
         Self {
-            module,
+            module: module.into(),
             answers: RefCell::default(),
         }
     }
 
     /// The declarations the module's symbols name.
-    pub const fn module(&self) -> &KgenModule {
+    pub fn module(&self) -> &KgenModule {
         &self.module
     }
 
@@ -215,6 +219,31 @@ impl TypeDeclInfo {
                     .is_some_and(|fields| fields.len() == 1);
             Ok(one_field && self.register_passable(ctx, ty)?)
         })
+    }
+
+    /// The type LLVM translation sees for a value of `ty`, as upstream's
+    /// `LowerKGENToLLVM` lowers it.
+    ///
+    /// A struct whose declaration is register-passable and holds one field is
+    /// that field at the struct's arguments, unwrapped again while the field is
+    /// such a struct: a `SIMD` is its `!kgen.simd` storage. A `Pointer`
+    /// application is the opaque `ptr addrspace(N)`, a `!kgen.pointer` to `None`
+    /// in its own address space. Any other type is itself, a literal
+    /// `!kgen.struct` of one element included. No origin's `mut=` value changes a
+    /// layout, so each is left open.
+    pub fn translated_type(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
+        let open = OpenMutabilities(&self.module);
+        let mut translated = Replacing::new(ctx, &open).ty(ty).unwrap_or(ty);
+        loop {
+            let pointer = pointer_struct(ctx, translated);
+            if let Some(space) = pointer.and_then(|pointer| pointer.space(ctx)) {
+                return PointerType::get(ctx, NoneType::get(ctx).into(), space).into();
+            }
+            match self.register_field(ctx, translated) {
+                Some(field) => translated = field,
+                None => return translated,
+            }
+        }
     }
 
     /// Whether a value of `ty` is register-passable, as upstream's
@@ -373,6 +402,22 @@ impl TypeDeclInfo {
             let in_memory = mojito_ir::owned_in_memory(&ty, register_passable, fields);
             unread.map(|()| in_memory)
         })
+    }
+
+    /// The one field, at its arguments, a value of the struct type `ty` is held
+    /// as below the waist, as upstream's `LowerKGENToLLVM` lowers a
+    /// register-passable `!kgen.struct` of one element to that element.
+    ///
+    /// The template's convention decides it, so each of its instances agrees.
+    fn register_field(&self, ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+        let (declaration, _) = self.struct_instance(ctx, ty)?;
+        if !declaration.is_register_passable(ctx) {
+            return None;
+        }
+        match self.field_types(ctx, ty)?.as_slice() {
+            [(_, field)] => Some(*field),
+            _ => None,
+        }
     }
 
     /// The answer the rule and type `asked` have, `decide`d once.
@@ -590,6 +635,17 @@ pub fn is_trivially_register_passable_leaf(ctx: &Context, ty: TypeHandle) -> boo
         || is_numeric_literal(ctx, ty)
 }
 
+/// Whether `Copyable.copy` on a value of `ty` has no callee, as a compiler's own
+/// value (a pointer, a tuple, a pack, a variant) copies by its read.
+///
+/// A struct, a `SIMD` and a literal included, a type parameter, a reference, and
+/// a function value resolve their `copy` through a declaration or a trait's
+/// dispatch.
+pub fn builtin_copy_is_value_read(ctx: &Context, ty: TypeHandle) -> bool {
+    let is_nominal = isa::<StructType>(ctx, ty) && !holds_reference(ctx, ty);
+    !(is_nominal || isa::<ParamType>(ctx, ty) || isa::<RefType>(ctx, ty) || is_function(ctx, ty))
+}
+
 /// Whether `ty` is a `StringLiteral` of a string, known or not.
 pub fn is_string_literal(ctx: &Context, ty: TypeHandle) -> bool {
     matches!(literal_slot(ctx, ty), Some((LiteralKind::String, _)))
@@ -604,6 +660,53 @@ enum Rule {
     DropRunsNoCode,
     CopyRunsNoCode,
     OwnedInMemory,
+}
+
+/// Leaves open the `mut=` argument of each origin of the struct applications in
+/// a type, but a pointer's, which the reference it holds decides.
+///
+/// It goes through a type's elements, referents, and type arguments, and into no
+/// parameter, function, or list.
+struct OpenMutabilities<'m>(&'m KgenModule);
+
+impl ParameterReplacer for OpenMutabilities<'_> {
+    fn try_replace_param(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(Some(key))
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let Some(applied) = dyn_cast::<StructType>(ctx, ty) else {
+            let is_walked = isa::<RefType>(ctx, ty)
+                || isa::<kgen::StructType>(ctx, ty)
+                || isa::<RuntimePackType>(ctx, ty)
+                || isa::<VariantType>(ctx, ty);
+            return Ok((!is_walked).then_some(ty));
+        };
+        let mut arguments = applied
+            .args
+            .iter()
+            .map(|argument| match argument {
+                PayloadTyArg::Ty(held) => walk.ty(*held).map(PayloadTyArg::Ty),
+                other => Ok(other.clone()),
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let generator = (!holds_reference(ctx, ty))
+            .then(|| self.0.lookup_struct(&applied.symbol)?.generator(ctx))
+            .flatten();
+        if let Some(generator) = generator {
+            open_mutabilities(ctx, &DeclaredParams::new(ctx, &generator), &mut arguments);
+        }
+        Ok(Some(application(ctx, &applied.symbol, arguments)))
+    }
 }
 
 /// The traits a register-passable struct declares one of.
@@ -623,6 +726,26 @@ fn all<T>(
         }
     }
     Ok(true)
+}
+
+/// Leave open each origin's `mut=` argument among `arguments`, an application
+/// spelled over every parameter `declared` holds or, elaborated, over all but
+/// its origins.
+fn open_mutabilities(ctx: &Context, declared: &DeclaredParams<'_>, arguments: &mut [PayloadTyArg]) {
+    let params = declared.params();
+    let spells_origins = arguments.len() == params.len();
+    let spelled: Vec<_> = params
+        .iter()
+        .filter(|param| spells_origins || !param.is_origin())
+        .collect();
+    if spelled.len() != arguments.len() {
+        return;
+    }
+    for (param, argument) in spelled.into_iter().zip(arguments) {
+        if param.is_mutability {
+            *argument = param.deferred(ctx);
+        }
+    }
 }
 
 /// The elements of a `!kgen.struct` or of a runtime pack.

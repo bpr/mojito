@@ -225,8 +225,9 @@ use mojito_dialect::kgen::ops::{
 use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::{ParamAttr, export_param};
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::kgen::types::{DeferredType, NoneType, VariantType};
 use mojito_dialect::kgen::variant::VariantCreateOp;
+use mojito_dialect::lit::types::RefType;
 use mojito_dialect::location::{SourcePoint, locate_unlocated};
 use mojito_dialect::lowering_detail::{Placement, PlacementFor};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
@@ -281,12 +282,12 @@ use mojito_dialect::transforms::list_displays::construct_display;
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{ExportContext, dyn_cast, export_type, import_type};
+use mojito_dialect::types::{ExportContext, dyn_cast, export_type, import_type, isa};
 use mojito_dialect::value::Const;
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
 use mojito_types::param_expr::{ParamContext, ParamExpr, ParamKind};
-use mojito_types::types::{LaneMask, Ty, TyKind, laneless_simd_dtype, laneless_simd_message};
+use mojito_types::types::{LaneMask, Ty, laneless_simd_dtype, laneless_simd_message};
 
 use crate::native::mono::{
     Bindings, Blocker, CallFacts, CallReceiver, Closed, ConstantDisplay, DirectBinding,
@@ -1094,12 +1095,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             let Some((ty, member)) = self.lifecycle_site(site) else {
                 continue;
             };
-            let instance = self.answered(|ctx, specializer| {
-                specializer.lifecycle_member(ctx, &template, &ty, member)
+            let instance = self.answered_over(|specializer, held| {
+                specializer.lifecycle_member(held, &template, ty, member)
             })?;
             match instance {
                 Ok(instance) => named.push((site, ty, instance)),
                 Err((construct, detail)) => {
+                    let ty = spelled_type(self.ctx, ty);
                     self.refuse(construct, format!("`{member}` of `{ty}`: {detail}"));
                 }
             }
@@ -1131,46 +1133,52 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let mut by_parts = Vec::new();
         for (site, ty, member) in destroys {
             if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
-                self.lower_destroy_site(&mut rewriter, call, (ty, member), &mut by_parts);
+                self.lower_destroy_site(&mut rewriter, call, (ty, member), &mut by_parts)?;
             }
         }
         self.destroy_by_parts(&mut rewriter, by_parts)?;
         // A copy of `Variant` storage naming no constructor whose copy runs
         // code copies its payload by the constructor each alternative names,
         // in source order ([`Self::copy_by_parts`]).
-        let (mut copies, named): (Vec<_>, Vec<_>) =
-            named.into_iter().partition(|(site, ty, member)| {
-                member.is_none()
-                    && matches!(ty.kind(), TyKind::Variant(_))
-                    && Operation::is_op::<ValueCopyOp>(*site, self.ctx)
-                    && !self.specializer.copy_runs_no_code(ty)
-            });
+        let (mut copies, mut kept) = (Vec::new(), Vec::new());
+        for (site, ty, member) in named {
+            let by_parts = member.is_none()
+                && isa::<VariantType>(self.ctx, ty)
+                && Operation::is_op::<ValueCopyOp>(site, self.ctx)
+                && !self.specializer.copy_runs_no_code(self.ctx, ty)?;
+            if by_parts {
+                copies.push(site);
+            } else {
+                kept.push((site, ty, member));
+            }
+        }
         if !copies.is_empty() {
             let order: HashMap<Ptr<Operation>, usize> = ordered_ops(self.ctx, instance)
                 .into_iter()
                 .enumerate()
                 .map(|(position, op)| (op, position))
                 .collect();
-            copies.sort_by_key(|(site, ..)| order.get(site).copied());
+            copies.sort_by_key(|site| order.get(site).copied());
         }
         let copies = copies
             .into_iter()
-            .filter_map(|(site, ..)| Operation::get_op::<ValueCopyOp>(site, self.ctx))
+            .filter_map(|site| Operation::get_op::<ValueCopyOp>(site, self.ctx))
             .collect();
         self.copy_by_parts(&mut rewriter, copies)?;
-        let (drops, uses): (Vec<_>, Vec<_>) = named
+        let (drops, uses): (Vec<_>, Vec<_>) = kept
             .into_iter()
             .partition(|(site, ..)| Operation::is_op::<DropRegOp>(*site, self.ctx));
         for (site, ty, member) in drops {
             if let Some(drop) = Operation::get_op::<DropRegOp>(site, self.ctx) {
-                self.lower_drop_site(&mut rewriter, drop, &ty, member.as_deref());
+                self.lower_drop_site(&mut rewriter, drop, ty, member.as_deref())?;
             }
         }
         let mut forwarded = Vec::new();
         for (site, ty, member) in uses {
             let Some(member) = member else {
                 let forwards = Operation::is_op::<ValueMoveOp>(site, self.ctx)
-                    || self.specializer.copy_runs_no_code(&ty) && same_operand_type(self.ctx, site);
+                    || self.specializer.copy_runs_no_code(self.ctx, ty)?
+                        && same_operand_type(self.ctx, site);
                 if forwards {
                     forwarded.push(site);
                 }
@@ -1212,7 +1220,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 }
             }
         }
-        self.address_copied_values(&mut rewriter, instance);
+        self.address_copied_values(&mut rewriter, instance)?;
         for site in forwarded {
             forward(self.ctx, site);
         }
@@ -1223,24 +1231,16 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// destroys, and the member that runs on it: a copy's or move's result
     /// type, a drop's operand type, a destroy's witness type, and the payload a
     /// `kgen.variant_create` moves in.
-    fn lifecycle_site(&mut self, site: Ptr<Operation>) -> Option<(Ty, &'static str)> {
+    fn lifecycle_site(&mut self, site: Ptr<Operation>) -> Option<(TypeHandle, &'static str)> {
         if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
             let element = call.callee(self.ctx).map(|witness| witness.type_value);
-            return match element.map(|element| export_type(self.ctx, self.params, element)) {
-                Some(Ok(ty)) => Some((ty, "__deinit__")),
-                Some(Err(error)) => {
-                    let detail = error.disp(self.ctx).to_string();
-                    self.refuse(Construct::NotAGeneratorOp, detail);
-                    None
-                }
-                None => {
-                    self.refuse(
-                        Construct::NotAGeneratorOp,
-                        "a destroy witness call without its witness".to_string(),
-                    );
-                    None
-                }
-            };
+            if element.is_none() {
+                self.refuse(
+                    Construct::NotAGeneratorOp,
+                    "a destroy witness call without its witness".to_string(),
+                );
+            }
+            return element.map(|ty| (ty, "__deinit__"));
         }
         let operation = site.deref(self.ctx);
         let (value, member) = if Operation::is_op::<DropRegOp>(site, self.ctx) {
@@ -1252,15 +1252,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         } else {
             (operation.get_result(0), "__copyinit__")
         };
-        drop(operation);
-        match export_type(self.ctx, self.params, value.get_type(self.ctx)) {
-            Ok(ty) => Some((ty, member)),
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                None
-            }
-        }
+        Some((value.get_type(self.ctx), member))
     }
 
     /// Lower the destroy `call` of an element of `ty` naming `destructor`, or
@@ -1273,27 +1265,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
         call: CallParamOp,
-        (ty, destructor): (Ty, Option<String>),
-        by_parts: &mut Vec<(CallParamOp, Ty)>,
-    ) {
-        let ty = &ty;
-        let Some(element) = call.callee(self.ctx).map(|witness| witness.type_value) else {
-            self.refuse(
-                Construct::NotAGeneratorOp,
-                "a destroy witness call without its witness".to_string(),
-            );
-            return;
-        };
-        let held = (&*self.ctx, self.params);
+        (ty, destructor): (TypeHandle, Option<String>),
+        by_parts: &mut Vec<CallParamOp>,
+    ) -> Result<(), MonoError> {
         let lowering = self
             .specializer
-            .destroy_lowering(held, element, destructor.as_deref());
+            .destroy_lowering(self.ctx, ty, destructor.as_deref());
         let lowering = match lowering {
             Ok(lowering) => lowering,
             Err(error) => {
                 let detail = error.disp(self.ctx).to_string();
                 self.refuse(Construct::NotAGeneratorOp, detail);
-                return;
+                return Ok(());
             }
         };
         let destroy = match (lowering, &destructor) {
@@ -1307,26 +1290,28 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             (DestroyLowering::Nothing, _) => Destroy::Nothing,
             (DestroyLowering::ReadAndDrop, _) => Destroy::ReadAndDrop,
             (DestroyLowering::Stays, None) => {
-                by_parts.push((call, ty.clone()));
-                return;
+                by_parts.push(call);
+                return Ok(());
             }
             (lowering, _) => {
+                let ty = spelled_type(self.ctx, ty);
                 self.refuse(
                     Construct::NotAGeneratorOp,
                     format!("an instance's destroy of `{ty}` lowered as {lowering:?}"),
                 );
-                return;
+                return Ok(());
             }
         };
         match lower_destroy(self.ctx, rewriter, call, destroy) {
             Ok(LoweredDestroy::Call(call)) => self.calls.extend(destructor.map(|d| (call, d))),
-            Ok(LoweredDestroy::Drop(drop)) => self.lower_drop_site(rewriter, drop, ty, None),
+            Ok(LoweredDestroy::Drop(drop)) => self.lower_drop_site(rewriter, drop, ty, None)?,
             Ok(LoweredDestroy::Nothing) => {}
             Err(error) => {
                 let detail = error.disp(self.ctx).to_string();
                 self.refuse(Construct::NotAGeneratorOp, detail);
             }
         }
+        Ok(())
     }
 
     /// Lower the `mojito.drop_reg` `drop` of a value of `ty`: the call of
@@ -1337,19 +1322,20 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
         drop: DropRegOp,
-        ty: &Ty,
+        ty: TypeHandle,
         destructor: Option<&str>,
-    ) {
+    ) -> Result<(), MonoError> {
         let Some(destructor) = destructor else {
-            if self.specializer.drop_runs_no_code(ty) || !self.specializer.owned_register(ty) {
-                Operation::erase(drop.get_operation(), self.ctx);
-            } else {
+            if self.specializer.owned_register(self.ctx, ty)? {
+                let ty = spelled_type(self.ctx, ty);
                 self.refuse(
                     Construct::DropByParts,
                     format!("`mojito.drop_reg` of `{ty}` names no destructor"),
                 );
+            } else {
+                Operation::erase(drop.get_operation(), self.ctx);
             }
-            return;
+            return Ok(());
         };
         let callee = member_symbol(self.ctx, destructor);
         match lower_drop(self.ctx, rewriter, drop, callee) {
@@ -1359,6 +1345,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 self.refuse(Construct::NotAGeneratorOp, detail);
             }
         }
+        Ok(())
     }
 
     /// Spill the value each copy constructor's call of `instance` takes in
@@ -1367,7 +1354,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
         instance: Ptr<Operation>,
-    ) {
+    ) -> Result<(), MonoError> {
         let calls: Vec<CallOp> = nested_ops(self.ctx, instance)
             .into_iter()
             .filter_map(|op| Operation::get_op::<CallOp>(op, self.ctx))
@@ -1391,14 +1378,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             if !copies {
                 continue;
             }
-            let Ok(ty) = export_type(self.ctx, self.params, operand.get_type(self.ctx)) else {
-                continue;
-            };
-            if matches!(ty.kind(), TyKind::Ref(_)) || self.specializer.register_passable(&ty) {
+            let ty = operand.get_type(self.ctx);
+            if isa::<RefType>(self.ctx, ty) || self.specializer.register_passable(self.ctx, ty)? {
                 continue;
             }
             spill_copied_value(self.ctx, rewriter, call);
         }
+        Ok(())
     }
 
     /// Mint the index constant of each destroy through `Deinitable`'s witness
@@ -1477,10 +1463,8 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let adaptor = FoldAdaptor::new(&types, &callees, &constants);
         let mut rewriter = PatternRewriter::numbered_from(adaptor, self.next_register);
         let specializer = &*self.specializer;
-        let params = self.params;
-        let judge = |ctx: &Context, input, result| {
-            specializer.rebind_types_agree((ctx, params), input, result)
-        };
+        let judge =
+            |ctx: &Context, input, result| specializer.rebind_types_agree(ctx, input, result);
         match discharge_rebinds(self.ctx, &mut rewriter, instance, &judge) {
             Ok(()) => {
                 self.next_register = rewriter.next_register();
@@ -1508,7 +1492,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// ([`Specializer::check_shuffle`], [`Specializer::check_array_index`]).
     fn check_lane_gathers(&self, instance: Ptr<Operation>) -> Result<(), MonoError> {
         let ctx = &*self.ctx;
-        let ty = |value: Value| export_type(ctx, self.params, value.get_type(ctx)).ok();
         for op in ordered_ops(ctx, instance) {
             let operation = op.deref(ctx);
             if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) {
@@ -1518,14 +1501,10 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 else {
                     continue;
                 };
-                let dest = ty(operation.get_result(0));
-                let value = ty(operation.get_operand(0));
-                self.specializer.check_shuffle(
-                    &self.template,
-                    dest.as_ref(),
-                    value.as_ref(),
-                    &lanes,
-                )?;
+                let dest = operation.get_result(0).get_type(ctx);
+                let value = operation.get_operand(0).get_type(ctx);
+                self.specializer
+                    .check_shuffle(ctx, &self.template, (dest, value), &lanes)?;
                 continue;
             }
             let (name, index, array) = if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) {
@@ -1539,8 +1518,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             else {
                 continue;
             };
+            let array = array.get_type(ctx);
             self.specializer
-                .check_array_index(&self.template, name, ty(array).as_ref(), &index)?;
+                .check_array_index(ctx, &self.template, name, array, &index)?;
         }
         Ok(())
     }
@@ -2434,7 +2414,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     }
 
     /// Check the LLVM intrinsic `call` names once its name is closed
-    /// ([`Specializer::decide_llvm_intrinsic`]); one that spreads a pack is
+    /// ([`Specializer::check_llvm_intrinsic`]); one that spreads a pack is
     /// checked once it takes the pack's elements
     /// ([`Self::expand_pack_spreads`]).
     fn check_intrinsic(&self, call: CallLlvmIntrinsicOp) -> Result<(), MonoError> {
@@ -2449,18 +2429,21 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             return Ok(());
         };
         let operation = call.get_operation().deref(self.ctx);
-        let ty = |handle| export_type(self.ctx, self.params, handle).ok();
-        let result = match operation.results().next() {
-            Some(result) => ty(result.get_type(self.ctx)),
-            None => Some(Ty::none()),
-        };
-        let operands = operation
+        let result = operation.results().next().map_or_else(
+            || NoneType::get(self.ctx).into(),
+            |result| result.get_type(self.ctx),
+        );
+        let operands: Vec<_> = operation
             .operands()
-            .map(|operand| ty(operand.get_type(self.ctx)))
-            .collect::<Option<Vec<_>>>();
-        let types = result.zip(operands);
-        self.specializer
-            .decide_llvm_intrinsic(&self.template, &intrinsic, types)
+            .map(|operand| operand.get_type(self.ctx))
+            .collect();
+        self.specializer.check_llvm_intrinsic(
+            self.ctx,
+            &self.template,
+            &intrinsic,
+            result,
+            &operands,
+        )
     }
 
     /// Close the property constant of `op` an instance answers as a value,
@@ -2546,17 +2529,13 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             return;
         };
         let dest = op.results().next().map(|result| result.get_type(ctx));
-        let types = (
-            export_type(ctx, self.params, base.get_type(ctx)),
-            dest.map(|dest| export_type(ctx, self.params, dest))
-                .transpose(),
-        );
+        let receiver = base.get_type(ctx);
         drop(op);
-        if let (Ok(receiver), Ok(dest)) = types
-            && self
-                .specializer
-                .reads_value_parameter(&receiver, &field, dest.as_ref())
+        if self
+            .specializer
+            .reads_value_parameter(ctx, receiver, &field, dest)
         {
+            let receiver = spelled_type(ctx, receiver);
             self.refuse(
                 Construct::ValueParameterRead,
                 format!("`mojito.field_get` of `{field}` on `{receiver}`"),
@@ -3001,7 +2980,7 @@ fn classify(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> Site {
         "mojito.value_copy" | "mojito.value_move" | "mojito.drop_reg" => Site::Lifecycle(op),
         "mojito.variant_copy" => refused(Construct::VariantCopy),
         _ if name.starts_with("pop.") || name.starts_with("index.") => {
-            if operates_on_struct(ctx, params, op) {
+            if operates_on_struct(ctx, op) {
                 Site::MethodCall(op)
             } else {
                 Site::Generic
@@ -3181,15 +3160,13 @@ fn same_operand_type(ctx: &Context, site: Ptr<Operation>) -> bool {
 
 /// Whether an operand of the `pop` or `index` op `op` is a struct that is
 /// no pointer, whose operator becomes its method's call.
-fn operates_on_struct(ctx: &Context, params: &ExportContext, op: Ptr<Operation>) -> bool {
+fn operates_on_struct(ctx: &Context, op: Ptr<Operation>) -> bool {
     let types: Vec<TypeHandle> = op
         .deref(ctx)
         .operands()
         .map(|operand| operand.get_type(ctx))
         .collect();
-    types
-        .into_iter()
-        .any(|ty| export_type(ctx, params, ty).is_ok_and(|ty| calls_operator_method(&ty)))
+    types.into_iter().any(|ty| calls_operator_method(ctx, ty))
 }
 
 /// The instructions and the blocks of the body each instance of

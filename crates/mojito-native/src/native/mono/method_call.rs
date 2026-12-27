@@ -9,8 +9,11 @@
 use super::specializer::{comparison_of_dunder, declared_operator_receiver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::domain::declared_struct;
+use mojito_dialect::lit::type_decl_info::builtin_copy_is_value_read;
 use mojito_dialect::lit::types::StructType;
-use mojito_dialect::mojito::slot::peeled;
+use mojito_dialect::mojito::slot::{peeled, referent};
+use mojito_dialect::types::isa;
 
 /// What a method call holds beyond a direct call's facts: a
 /// witness call's once it is its requirement's method call, and an
@@ -49,16 +52,33 @@ pub(in crate::native) struct ResolvedMethod {
 /// receiver's copy: `Some(true)` for the read of a receiver passed by address,
 /// `Some(false)` for the value's copy, `None` for a call it keeps.
 pub(in crate::native) fn copies_builtin_receiver(
+    ctx: &Context,
     method: &str,
     resolved: Option<&str>,
     raises: bool,
     arguments: usize,
-    receiver: &Ty,
+    receiver: TypeHandle,
 ) -> Option<bool> {
     let dispatched = resolved.is_none_or(|target| target.starts_with("__trait_dispatch."));
     (method == "copy" && !raises && arguments == 0 && dispatched)
-        .then(|| builtin_copy_receiver(receiver))
+        .then(|| builtin_copy_receiver(ctx, receiver))
         .flatten()
+}
+
+/// Whether the comparison requirement `method`, called through the dispatch
+/// symbol `resolved` on a `receiver` passing `arguments` past it, is the
+/// builtin's own comparison: its receiver is no struct instance.
+pub(in crate::native) fn compares_as_builtin(
+    ctx: &Context,
+    method: &str,
+    resolved: Option<&str>,
+    arguments: usize,
+    receiver: TypeHandle,
+) -> bool {
+    resolved.is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol)
+        && arguments == 1
+        && comparison_of_dunder(method).is_some()
+        && !isa::<StructType>(ctx, peeled(ctx, receiver))
 }
 
 impl Specializer<'_> {
@@ -153,78 +173,67 @@ impl Specializer<'_> {
         }))
     }
 
-    /// Whether the comparison requirement `method`, called through the dispatch
-    /// symbol `resolved` on a `receiver` passing `arguments` past it, is the
-    /// builtin's own comparison: a receiver that is no struct instance, `SIMD`,
-    /// or witness of the requirement.
-    pub(in crate::native) fn compares_as_builtin(
-        &self,
-        method: &str,
-        resolved: Option<&str>,
-        arguments: usize,
-        receiver: &Ty,
-    ) -> bool {
-        let receiver = peel_refs(receiver);
-        resolved
-            .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol))
-            .is_some_and(|dispatch| {
-                arguments == 1
-                    && comparison_of_dunder(method).is_some()
-                    && !(receiver.kind().is_non_simd_struct()
-                        || receiver.is_simd()
-                        || self.declares_witness(receiver, dispatch))
-            })
-    }
-
     /// Whether a builtin `receiver` answers the requirement the dispatch
     /// symbol `resolved` names itself, no witness declaring it.
     pub(in crate::native) fn answers_requirement_itself(
         &self,
+        ctx: &Context,
         resolved: Option<&str>,
-        receiver: &Ty,
+        receiver: TypeHandle,
     ) -> bool {
-        let receiver = peel_refs(receiver);
+        let receiver = peeled(ctx, receiver);
         resolved
             .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol))
             .is_some_and(|dispatch| {
-                !(receiver.kind().is_non_simd_struct() || self.declares_witness(receiver, dispatch))
+                declared_struct(ctx, receiver).is_none()
+                    && !self.declares_witness(ctx, receiver, dispatch)
             })
     }
 
     /// Whether an operator through a bound naming the requirement
     /// `dispatch` keeps it on a `lhs` left operand, which answers it by its
     /// witness dunder; any other builtin answers it itself.
-    pub(in crate::native) fn keeps_operator_dispatch(&self, lhs: &Ty, dispatch: &str) -> bool {
-        self.witness_operator_receiver(peel_refs(lhs), dispatch)
+    pub(in crate::native) fn keeps_operator_dispatch(
+        &self,
+        ctx: &Context,
+        lhs: TypeHandle,
+        dispatch: &str,
+    ) -> bool {
+        self.witness_operator_receiver(ctx, peeled(ctx, lhs), dispatch)
     }
 
     /// Whether a binary operator on a `lhs` left operand, resolved to
     /// `resolved`, calls its operator method.
     pub(in crate::native) fn operator_calls_method(
         &self,
-        lhs: &Ty,
+        ctx: &Context,
+        lhs: TypeHandle,
         resolved: Option<&str>,
     ) -> bool {
-        let lhs = peel_refs(lhs);
+        let lhs = peeled(ctx, lhs);
         resolved.map_or_else(
-            || declared_operator_receiver(lhs),
-            |dispatch| self.witness_operator_receiver(lhs, dispatch),
+            || declared_operator_receiver(ctx, lhs),
+            |dispatch| self.witness_operator_receiver(ctx, lhs, dispatch),
         )
     }
 
     /// Whether a prefix operator on `operand` calls its declared `dunder`.
-    pub(in crate::native) fn prefix_calls_dunder(&self, operand: &Ty, dunder: &str) -> bool {
-        self.declares_prefix_dunder(peel_refs(operand), dunder)
+    pub(in crate::native) fn prefix_calls_dunder(
+        &self,
+        ctx: &Context,
+        operand: TypeHandle,
+        dunder: &str,
+    ) -> bool {
+        self.declares_prefix_dunder(ctx, peeled(ctx, operand), dunder)
     }
 }
 
 /// How a dispatched `copy()` reaches a receiver operand of type `ty` whose
 /// copy is a value read: `Some(false)` for the value itself, `Some(true)`
 /// for a receiver passed by address, as upstream's `read self` operand
-/// `!lit.ref<Self>` ([`mojito_checked::declarations::addressed_receiver`]);
+/// `!lit.ref<Self>`;
 /// `None` for any other receiver.
-fn builtin_copy_receiver(ty: &Ty) -> Option<bool> {
-    let addressed = mojito_checked::declarations::addressed_receiver(ty);
-    let value = addressed.map_or(ty, |reference| &reference.referent);
-    mojito_types::types::builtin_copy_is_value_read(value.kind()).then_some(addressed.is_some())
+fn builtin_copy_receiver(ctx: &Context, ty: TypeHandle) -> Option<bool> {
+    let addressed = referent(ctx, ty);
+    builtin_copy_is_value_read(ctx, addressed.unwrap_or(ty)).then_some(addressed.is_some())
 }

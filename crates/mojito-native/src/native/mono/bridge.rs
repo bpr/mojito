@@ -1,8 +1,8 @@
-//! The evaluator over what the declarations and the instance keys hold.
+//! The evaluator over what the declarations hold.
 //!
-//! A checked declaration, an [`InstanceArg`], and a compile-time application
-//! the elaborator demands still hold a [`Ty`], a [`TyArg`], and a
-//! [`ParamExpr`] (R3559). Each function here imports one, asks
+//! A checked declaration and a compile-time application the elaborator demands
+//! still hold a [`Ty`], a [`TyArg`], and a
+//! [`ParamExpr`] (R3728, R3729). Each function here imports one, asks
 //! [`super::closing`] or [`super::evaluator`], and exports the answer. A
 //! caller that holds the dialects' own form asks those directly.
 
@@ -186,11 +186,7 @@ pub(super) fn exported_constant(
     value: &PayloadValue,
     bindings: &Bindings,
 ) -> Result<CtValue, MonoError> {
-    export_value(ctx, &bindings.exports, value).map_err(|error| MonoError {
-        kind: MonoErrorKind::Unsupported,
-        function: None,
-        construct: error.disp(ctx).to_string(),
-    })
+    export_value(ctx, &bindings.exports, value).map_err(|error| unread(ctx, &error))
 }
 
 /// The closed type `ty` as a [`Ty`].

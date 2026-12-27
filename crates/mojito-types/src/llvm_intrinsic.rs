@@ -14,9 +14,7 @@
 //! backend calls the intrinsic, mangled by [`LlvmIntrinsic::overloads`].
 
 use crate::mlir::Lane;
-use crate::types::{
-    SimdDtype, SimdWidth, Ty, TyKind, canonical_simd_ty, kgen_simd_slots, storage_ty,
-};
+use crate::types::{SimdDtype, SimdWidth, Ty, TyKind, canonical_simd_ty, storage_ty};
 use mojito_ast::ast::Dtype;
 
 /// One LLVM intrinsic in the table, named after its LLVM spelling.
@@ -343,6 +341,79 @@ impl IntMath {
     }
 }
 
+/// A type of an intrinsic call's signature, as LLVM translation sees it.
+///
+/// A vector is its `!kgen.simd` storage, as upstream's `LowerKGENToLLVM` lowers
+/// the `SIMD` struct to its field, the builtin `index` is the `Int` it casts
+/// from, and the builtin `i1` and a `Bool` are the `!kgen.scalar<bool>` a `Bool`
+/// holds, all `i1` in LLVM. A literal struct's elements translate each.
+///
+/// `mojito_dialect::type_facts::signature_type` is the dialects' copy of
+/// [`Self::of`], and a change to one goes in both.
+#[derive(Debug, Clone)]
+pub struct SignatureType {
+    pub form: SignatureForm,
+    /// The translated type, for a diagnostic.
+    pub spelled: String,
+}
+
+impl SignatureType {
+    /// `ty` as LLVM translation sees it.
+    pub fn of(ty: &Ty) -> Self {
+        fn translated(ty: &Ty) -> Ty {
+            match ty.kind() {
+                TyKind::Index => storage_ty(&Ty::int()),
+                TyKind::I1 => storage_ty(&canonical_simd_ty(Dtype::Bool, 1)),
+                _ if ty.is_bool() => storage_ty(&canonical_simd_ty(Dtype::Bool, 1)),
+                TyKind::Tuple(elements) => {
+                    TyKind::Tuple(elements.iter().map(translated).collect()).into()
+                }
+                _ => storage_ty(ty),
+            }
+        }
+        fn form(ty: &Ty) -> SignatureForm {
+            match ty.kind() {
+                TyKind::None => SignatureForm::Nothing,
+                TyKind::KgenSimd {
+                    dtype: SimdDtype::Known(dtype),
+                    width: SimdWidth::Known(width),
+                } => SignatureForm::Vector(*dtype, *width),
+                TyKind::Tuple(elements) => {
+                    SignatureForm::Struct(elements.iter().map(form).collect())
+                }
+                _ => SignatureForm::Other,
+            }
+        }
+        let ty = translated(ty);
+        Self {
+            form: form(&ty),
+            spelled: ty.to_string(),
+        }
+    }
+}
+
+/// What a signature's rules read of a [`SignatureType`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureForm {
+    /// `None`, no value.
+    Nothing,
+    /// A vector of a known dtype and lane count, a scalar's one.
+    Vector(Dtype, i64),
+    /// A literal struct, `!kgen.struct<…>`.
+    Struct(Vec<Self>),
+    Other,
+}
+
+impl SignatureForm {
+    /// The dtype and lane count of a vector.
+    pub const fn lanes(&self) -> Option<(Dtype, i64)> {
+        match self {
+            Self::Vector(dtype, width) => Some((*dtype, *width)),
+            _ => None,
+        }
+    }
+}
+
 /// A type an overloaded intrinsic's name is mangled by: its result's or
 /// an operand's (`llvm.ctpop.v4i32`, `llvm.vector.reduce.smax.v4i32`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,30 +721,19 @@ impl LlvmIntrinsic {
     /// register-passable struct is its field, as upstream's KGEN-to-LLVM
     /// lowering unwraps it, and the caller unwraps it before asking. A
     /// literal struct is a `TyKind::Tuple`, upstream's
-    /// `!kgen.struct<…>`, which is never unwrapped. A vector
-    /// translates as its `!kgen.simd` storage, as upstream's
-    /// `LowerKGENToLLVM` lowers the `SIMD` struct to its field, the builtin
-    /// `index` as the `Int` it casts from, and the builtin `i1` and a
-    /// `Bool` as the `!kgen.scalar<bool>` `Bool` holds, all `i1` in LLVM. A literal struct's elements translate each, as
-    /// `LowerKGENToLLVM` lowers a `!kgen.struct` element-wise.
+    /// `!kgen.struct<…>`, which is never unwrapped. Each type translates as
+    /// [`SignatureType::of`] says.
     pub fn signature_error(self, result: &Ty, operands: &[Ty]) -> Option<String> {
-        fn translated(ty: &Ty) -> Ty {
-            match ty.kind() {
-                TyKind::Index => storage_ty(&Ty::int()),
-                TyKind::I1 => storage_ty(&canonical_simd_ty(Dtype::Bool, 1)),
-                _ if ty.is_bool() => storage_ty(&canonical_simd_ty(Dtype::Bool, 1)),
-                TyKind::Tuple(elements) => {
-                    TyKind::Tuple(elements.iter().map(translated).collect()).into()
-                }
-                _ => storage_ty(ty),
-            }
-        }
-        let operands: Vec<Ty> = operands.iter().map(translated).collect();
-        self.translated_signature_error(&translated(result), &operands)
+        let operands: Vec<_> = operands.iter().map(SignatureType::of).collect();
+        self.translated_signature_error(&SignatureType::of(result), &operands)
     }
 
     /// [`Self::signature_error`] over the types LLVM translation sees.
-    fn translated_signature_error(self, result: &Ty, operands: &[Ty]) -> Option<String> {
+    pub fn translated_signature_error(
+        self,
+        result: &SignatureType,
+        operands: &[SignatureType],
+    ) -> Option<String> {
         if operands.len() != self.arity() {
             return Some(format!(
                 "'{}' takes {} operand(s), got {}",
@@ -682,30 +742,27 @@ impl LlvmIntrinsic {
                 operands.len()
             ));
         }
-        let lanes = |ty: &Ty| match kgen_simd_slots(ty.kind()) {
-            Some((SimdDtype::Known(dtype), SimdWidth::Known(width))) => Some((dtype, width)),
-            _ => None,
-        };
+        let lanes = |ty: &SignatureType| ty.form.lanes();
         let mismatch = || {
             Some(format!(
                 "the intrinsic signature of '{}' does not match: '{}' from ({})",
                 self.name(),
-                result,
+                result.spelled,
                 operands
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|operand| operand.spelled.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
             ))
         };
         match self {
             Self::Donothing | Self::Trap => {
-                return (!matches!(result.kind(), TyKind::None))
+                return (result.form != SignatureForm::Nothing)
                     .then(mismatch)
                     .flatten();
             }
             Self::Assume => {
-                return (!matches!(result.kind(), TyKind::None)
+                return (result.form != SignatureForm::Nothing
                     || operands
                         .iter()
                         .any(|operand| lanes(operand) != Some((Dtype::Bool, 1))))
@@ -723,7 +780,7 @@ impl LlvmIntrinsic {
                     _ => mismatch(),
                 };
             }
-            Self::VectorDeinterleave2 if !matches!(result.kind(), TyKind::Tuple(elements) if elements.len() == 2) =>
+            Self::VectorDeinterleave2 if !matches!(&result.form, SignatureForm::Struct(elements) if elements.len() == 2) =>
             {
                 return Some(
                     "intrinsic return type expected literal non-packed struct with 2 elements"
@@ -759,7 +816,7 @@ impl LlvmIntrinsic {
                 return (!scaled).then(mismatch).flatten();
             }
             Self::X86Ssse3PshufB128 | Self::Aarch64NeonTbl1 => {
-                let bytes = |ty: &Ty| {
+                let bytes = |ty: &SignatureType| {
                     lanes(ty)
                         .filter(|(dtype, _)| dtype.is_integral() && dtype.bit_width() == 8)
                         .map(|(_, width)| width)
@@ -798,7 +855,7 @@ impl LlvmIntrinsic {
                 } else {
                     "integer"
                 },
-                operands[0]
+                operands[0].spelled
             ));
         }
         if let Self::VectorReduce(_) = self {
@@ -808,12 +865,12 @@ impl LlvmIntrinsic {
         }
         let elementwise = operands.iter().enumerate().all(|(position, operand)| {
             if self.is_flag(position) {
-                operand.is_bool() || lanes(operand) == Some((Dtype::Bool, 1))
+                lanes(operand) == Some((Dtype::Bool, 1))
             } else {
-                operand == &operands[0]
+                lanes(operand) == Some((dtype, width))
             }
         });
-        if !elementwise || result != &operands[0] || lanes(result) != Some((dtype, width)) {
+        if !elementwise || lanes(result) != Some((dtype, width)) {
             return mismatch();
         }
         if self == Self::Bswap && (dtype.bit_width() < 16 || dtype.bit_width() % 16 != 0) {
@@ -831,18 +888,13 @@ impl LlvmIntrinsic {
     /// a splice its two operands' type, `vector.interleave2` twice its two
     /// operands' width, and `vector.deinterleave2` two vectors of half its
     /// operand's width.
-    fn shuffle_signature(self, result: &Ty, operands: &[Ty]) -> bool {
-        let vector = |ty: &Ty| match kgen_simd_slots(ty.kind()) {
-            Some((SimdDtype::Known(dtype), SimdWidth::Known(width))) if width >= 2 => {
-                Some((dtype, width))
-            }
-            _ => None,
-        };
+    fn shuffle_signature(self, result: &SignatureType, operands: &[SignatureType]) -> bool {
+        let vector = |form: &SignatureForm| form.lanes().filter(|(_, width)| *width >= 2);
         let index = self.index_operand();
         if let Some((position, bits)) = index
             && !matches!(
-                operands.get(position).map(|ty| kgen_simd_slots(ty.kind())),
-                Some(Some((SimdDtype::Known(dtype), SimdWidth::Known(1))))
+                operands.get(position).and_then(|ty| ty.form.lanes()),
+                Some((dtype, 1))
                     if dtype.is_integral() && dtype.bit_width() == bits
             )
         {
@@ -852,12 +904,12 @@ impl LlvmIntrinsic {
             .iter()
             .enumerate()
             .filter(|(position, _)| index.map(|(index, _)| index) != Some(*position))
-            .map(|(_, operand)| vector(operand))
+            .map(|(_, operand)| vector(&operand.form))
             .collect::<Option<Vec<_>>>()
         else {
             return false;
         };
-        if let TyKind::Tuple(halves) = result.kind() {
+        if let SignatureForm::Struct(halves) = &result.form {
             return self == Self::VectorDeinterleave2
                 && match (halves.as_slice(), vectors.as_slice()) {
                     ([even, odd], [(lanes, width)]) => {
@@ -868,7 +920,7 @@ impl LlvmIntrinsic {
                     _ => false,
                 };
         }
-        let Some((dtype, width)) = vector(result) else {
+        let Some((dtype, width)) = vector(&result.form) else {
             return false;
         };
         match (self, vectors.as_slice()) {

@@ -398,6 +398,15 @@ impl StructDeclOp {
         Some(dyn_cast::<GeneratorType>(ctx, handle)?.clone())
     }
 
+    /// Whether the struct's `convention` is `register_passable`.
+    pub fn is_register_passable(&self, ctx: &Context) -> bool {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION)
+            .is_some_and(|convention| convention.0 == TypeConvention::RegisterPassable)
+    }
+
     /// The type the struct's `lit.alias_decl` `name` declares.
     fn alias_type(self, ctx: &Context, name: &str) -> Option<TypeHandle> {
         self.aliases(ctx)

@@ -40,7 +40,7 @@ impl Specializer<'_> {
         };
         if generic {
             let (bindings, arguments) = self.nested_bindings(ctx, target, iteration, false)?;
-            *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments)?);
+            *target = SymbolRef::new(self.nested_generator(ctx, target, bindings, &arguments));
             return Ok(Some(false));
         }
         let reduced = call

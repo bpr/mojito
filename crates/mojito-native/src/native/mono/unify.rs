@@ -25,10 +25,10 @@ pub(super) fn ordered_arguments(
     decls: &[ParamDecl],
     bindings: &Bindings,
     target: &str,
-) -> Result<Vec<InstanceArg>, MonoError> {
+) -> Result<Vec<PayloadTyArg>, MonoError> {
     decls
         .iter()
-        .map(|decl| bound_argument(ctx, decl, bindings, target))
+        .map(|decl| bound_solution(ctx, decl, bindings, target))
         .collect()
 }
 
@@ -48,18 +48,6 @@ pub(super) fn owner_solution(
         return Ok(removed_argument(ctx));
     }
     bound_solution(ctx, decl, bindings, target)
-}
-
-/// [`owner_solution`] as an instance's key holds it.
-pub(super) fn owner_argument(
-    ctx: &Context,
-    decl: &ParamDecl,
-    decls: &[ParamDecl],
-    bindings: &Bindings,
-    target: &str,
-) -> Result<InstanceArg, MonoError> {
-    owner_solution(ctx, decl, decls, bindings, target)
-        .and_then(|solution| bindings.instance_argument(ctx, &solution))
 }
 
 /// The argument `bindings` give the parameter `decl` of `target`.
@@ -85,17 +73,6 @@ pub(super) fn bound_solution(
         ParamDecl::Origin { .. } => None,
     }
     .ok_or_else(|| unresolved(decl, target))
-}
-
-/// [`bound_solution`] as an instance's key holds it.
-pub(super) fn bound_argument(
-    ctx: &Context,
-    decl: &ParamDecl,
-    bindings: &Bindings,
-    target: &str,
-) -> Result<InstanceArg, MonoError> {
-    bound_solution(ctx, decl, bindings, target)
-        .and_then(|solution| bindings.instance_argument(ctx, &solution))
 }
 
 /// The instance type of the struct `template` under `bindings`, named as

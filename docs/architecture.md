@@ -85,8 +85,11 @@ R3557), as upstream's elaborator binds its attributes. It substitutes them
 with the one `ParameterReplacer` and `ParameterEvaluator`
 (`native::mono::{closing, evaluator}`, R3558), whose context reads a
 reflection, a member, and a conformance from the declaration ops, as
-upstream's `IREvaluatorContext` does. A declaration and an instance key hold a
-`Ty` still, until R3559. The
+upstream's `IREvaluatorContext` does. An instance is keyed by its parameter
+attributes (`native::mono::InstanceKey`, R3559), as a node of upstream's
+elaborator is by its `ParameterExprArrayAttr`. What the elaborator discovers,
+evaluates, and declares holds a `Ty` or a `CtValue` still, until R3727 to R3729.
+The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
@@ -9723,9 +9726,9 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   a struct type argument, a default, a call's bracket argument, and a
   checker-recorded solution all bind it so (a value pack's element list still
   holds values), and `instance_symbol` spells it `$A…`, apart from any value.
-  The binding (`Bindings::values`, a parameter attribute) and the key
-  (`InstanceArg::Value`, a `ParamExpr`) hold that application itself, and any
-  other value as its constant (`kgen::param::value::elaborated_constant`).
+  The binding (`Bindings::values`) and the key (`InstanceKey::arguments`), both
+  parameter attributes, hold that application itself, and any other value as its
+  constant (`kgen::param::value::elaborated_constant`).
   `bind_value` compares two residuals
   structurally; where one site keeps a checked expression's application and
   another has evaluated it, the residual binds, unless the application's known

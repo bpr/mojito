@@ -226,10 +226,11 @@ impl Instantiation<'_, '_, '_, '_> {
         if let Some(template) = reduced {
             self.drop_removed_call_operands(made, &template);
         }
-        if first.is_some_and(|ty| {
-            self.specializer
-                .spills_deinit_receiver(self.ctx, &instance, ty)
-        }) {
+        if let Some(ty) = first
+            && self
+                .specializer
+                .spills_deinit_receiver(self.ctx, &instance, ty)?
+        {
             self.postludes.push(Postlude::DeinitReceiver(made));
         }
         self.calls.push((made, instance));

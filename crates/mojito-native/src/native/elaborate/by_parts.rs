@@ -21,12 +21,12 @@
 
 use mojito_dialect::PatternRewriter;
 use mojito_dialect::kgen::call::{CallParamOp, RaiseEdgeInterface};
+use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::r#type::Typed;
 use mojito_dialect::transforms::storage_parts::{copy_storage, destroy_storage};
-use mojito_types::types::Ty;
 
 use super::{Construct, Instantiation};
 use crate::native::mono::MonoError;
@@ -38,23 +38,26 @@ impl Instantiation<'_, '_, '_, '_> {
     pub(super) fn destroy_by_parts(
         &mut self,
         rewriter: &mut PatternRewriter<'_>,
-        destroys: Vec<(CallParamOp, Ty)>,
+        destroys: Vec<CallParamOp>,
     ) -> Result<(), MonoError> {
         let template = self.template.clone();
-        for (call, element) in destroys {
+        for call in destroys {
+            let Some(storage) = call.callee(self.ctx).map(|witness| witness.type_value) else {
+                continue;
+            };
             if call
                 .value_result(self.ctx)
                 .is_some_and(|result| result.num_uses(self.ctx) > 0)
             {
                 self.refuse(
                     Construct::NotAGeneratorOp,
-                    format!("a destroy of `{element}` whose result is read"),
+                    format!(
+                        "a destroy of `{}` whose result is read",
+                        spelled_type(self.ctx, storage)
+                    ),
                 );
                 continue;
             }
-            let Some(storage) = call.callee(self.ctx).map(|witness| witness.type_value) else {
-                continue;
-            };
             let destruction = match self.answered_over(|specializer, held| {
                 specializer.storage_destruction(held, &template, storage)
             })? {
@@ -63,7 +66,8 @@ impl Instantiation<'_, '_, '_, '_> {
                     self.refuse(
                         Construct::NotAGeneratorOp,
                         format!(
-                            "destroying `{element}` by its parts reaches a part naming nothing"
+                            "destroying `{}` by its parts reaches a part naming nothing",
+                            spelled_type(self.ctx, storage)
                         ),
                     );
                     continue;

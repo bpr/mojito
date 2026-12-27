@@ -9,6 +9,7 @@ use mojito_checked::declarations::ImportedDeclarations;
 use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::structs::StructDeclOp;
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
@@ -95,14 +96,15 @@ impl<T: Declared> std::ops::Index<&str> for Catalog<'_, T> {
 pub(super) struct StructCatalog {
     own: HashMap<String, StructDeclaration>,
     imported: Option<ImportedDeclarations>,
-    /// The module holding each declaration's op, the package's behind it.
-    symbols: Option<Rc<KgenModule>>,
+    /// What the module holding each declaration's op, the package's behind it,
+    /// says of a type.
+    info: TypeDeclInfo,
 }
 
 impl StructCatalog {
     pub(super) fn new(declarations: &Declarations, symbols: &Rc<KgenModule>) -> Self {
         Self {
-            symbols: Some(Rc::clone(symbols)),
+            info: TypeDeclInfo::new(Rc::clone(symbols)),
             own: declarations
                 .structs
                 .iter()
@@ -156,7 +158,7 @@ impl StructCatalog {
                 })
                 .collect(),
             imported: None,
-            symbols: None,
+            info: TypeDeclInfo::default(),
         }
     }
 
@@ -170,7 +172,12 @@ impl StructCatalog {
 
     /// The op declaring the struct `name`.
     pub(super) fn op(&self, name: &str) -> Option<StructDeclOp> {
-        self.symbols.as_ref()?.lookup_struct(name)
+        self.info.module().lookup_struct(name)
+    }
+
+    /// What the source declarations say of a type.
+    pub(super) const fn info(&self) -> &TypeDeclInfo {
+        &self.info
     }
 
     /// Join to `index` each non-generic struct `ty` reaches, through its

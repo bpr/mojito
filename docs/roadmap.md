@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3727**.
+Next free ID: **R3731**.
 
 ## Ordered Work
 
@@ -105,6 +105,22 @@ the `pmir` track, staged in
     `canonicalize`'s round-trip fold take an erased instance and one it
     agrees with (`type_facts::erased_instance_of`) as one type.
   - Found while landing R2893 (2026-12-06).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3730 A spliced body keeps its instance's origins, so `cse` keeps two
+  addresses of one field**
+
+  - Example: `main` of `assets/ok/pointee_places_at_pointer_origin.mojo`. The
+    spliced `append` and an indexing of the same list each address field 0 of
+    one `List[Pointer[Int, _]]`.
+  - Cause: the two addresses have two result types, which differ only in the
+    origin the pointer names: a static constant's in one, a local's in the
+    other.
+  - Find out what the pin's `CSE` compares at that point before choosing a fix.
+    Upstream's `LowerLIT` has erased the origins by then.
+  - No program's output is known to depend on it.
+  - Found while planning R3559 (2026-12-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -1343,26 +1359,77 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3559 An instance is keyed by its parameters as Rust values**
+- [ ] **R3727 A struct instance is discovered and torn down as a `Ty`**
 
-  Slice W6.22 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `mono/specializer.rs` (3,529 lines), `mono/seam.rs`,
-    `mono/instances.rs`, `mono/catalog.rs`, and the smaller `gather.rs`,
-    `unroll.rs`, `method_call.rs`, `rebind.rs`, and `select.rs`.
-  - Key an instance by its parameter attributes, as upstream's elaborator
-    does, whose equality is a pointer's.
-  - `mono/bridge.rs` holds the adapters that import a declaration's or a key's
-    `Ty` or `ParamExpr` and export the answer, and goes with them.
-  - `mono/seam.rs` holds a copy over a `Ty` of `call_contract::owned_register`,
-    which R3548 moved to handles.
-  - An instance's teardown types a field through `Declarations::field_types`,
-    which leaves the field's origin the struct's own binder.
-    `TypeDeclInfo::field_types` applies the argument, so `cse` keeps two
-    addresses of one field (`main` in
-    `assets/ok/pointee_places_at_pointer_origin.mojo`).
+  Slice W6.22a of `docs/pliron-backend-pivot-plan.md`. The elaborator exports
+  each type an instance holds to find the structs it reaches and the lifecycle
+  members it runs.
+  - The worklists hold a `Ty`: `discovered_types`, `DiscoveryWork`,
+    `instance_types`, and `LifecycleDemand::structs`.
+  - Discovery reads one: `discover_struct_stack`, `discover_struct_type`,
+    `struct_bindings`, `collect_nested_types`, `laneless_simd_dtype`, and
+    `Instantiation::destroyed_element`.
+  - So do the lifecycle demands: `demand_lifecycle_members`, `lifecycle_member`,
+    `enqueue_lifecycle_demands`, `lifecycle_instance`,
+    `keeps_an_erased_parameter`, and `InstanceParts::member`.
+  - `declare_simd_instance`, `declare_string_literal_instance`,
+    `instance_declaration`, `erased_layout`, and `declare_output_struct` make a
+    Rust declaration, which `import::declare_structs` turns into the op.
+    Upstream's elaborator makes the op itself.
+  - `InstanceParts::fields` gives a destroyed field the type the template
+    declares, whose origin is the struct's own parameter.
+    `TypeDeclInfo::field_types` applies the argument. An instance's op declares
+    no parameters, so the ones to replace are the template's.
+  - Done when discovery and teardown name no `Ty`, and no destroyed field's type
+    names a parameter of its struct.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3728 The elaborator evaluates a compile-time value as a `CtValue`**
+
+  Slice W6.22b of `docs/pliron-backend-pivot-plan.md`.
+  - `Specializer::evaluations` maps a function and its `CtValue` arguments to a
+    `CtValue`. Key it by parameter attributes, as `Applications` is, and hold a
+    `PayloadValue`.
+  - In `mono/specializer.rs`: `resolve_application`, `applied`,
+    `demand_application`, `argument_value`, `decide_comptime_test`,
+    `decide_comptime_value`, `decide_proposition`, `close_property`,
+    `param_constant`, `subject_conforms`, and the `name_*` functions of nested
+    callees.
+  - In `mono/seam.rs`: `close_constant`, `close_attribute`, `close_mask`,
+    `close_facts`, `constant_display`, `initializer_construction`,
+    `decide_assertion`, and `decide_comptime_if`.
+  - Also `judge_param_rebinds` (`mono/rebind.rs`), `unroll.rs`, `select.rs`,
+    `symbolic.rs`, `availability.rs`, and the index and mask constants of
+    `gather.rs`.
+  - `Backend::evaluate` takes and returns the dialects' values. `mojito-vm`
+    converts them inside until R3562 (W6.25).
+  - `list_displays::ListDisplay` has no other reader, so it takes handles.
+  - An `or` whose first operand holds must still not run the function its second
+    applies.
+  - Done when `mono/` names `Const`, `CtValue`, and `ParamExpr` only in
+    `bridge.rs`, for declarations.
+  - Depends on R3727 (W6.22a, the types an evaluation's instance holds).
+  - Model: Opus, Planned.
+
+- [ ] **R3729 The elaborator reads a declaration as the check's**
+
+  Slice W6.22c of `docs/pliron-backend-pivot-plan.md`.
+  - `StructCatalog` and the function `Catalog` (`mono/catalog.rs`) answer the
+    check's declarations. They answer a `StructDeclOp` or a generator instead.
+  - `unify.rs`, `infer.rs`, and `specializer.rs` walk `ParamDecl` lists. They
+    walk `DeclaredParams`.
+  - `function_instance_declaration`, `instantiate_constructed_defaults`, and
+    `fragment_declarations` close a Rust declaration. They close the generator's
+    own type, and `Specializer::output_function_decls` goes.
+  - `GeneratorHeader::receiver` (`crates/mojito-dialect/src/header.rs`) is a
+    `Ty` because a package's header is read in the package's own context. Its
+    handle has to be cloned into the program's.
+  - `load_fragment` takes the module.
+  - Delete `mono/bridge.rs`, `Bindings::exports`, and `ct_bindings`.
   - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
     asks for a native layout (R3561 (W6.24)).
-  - Depends on R3550 (W6.13), R3558 (W6.21).
+  - Depends on R3728 (W6.22b, the values a declaration's defaults close to).
   - Model: Opus, Planned.
 
 - [ ] **R3560 The elaborator exports the types of the ops it clones**
@@ -1371,7 +1438,7 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - Sites: `elaborate.rs` (30 exports), `elaborate/method_calls.rs` (7), and
     the other files of `elaborate/`.
   - Done when `mojito-native` calls no `export_*`, but for a native layout.
-  - Depends on R3559 (W6.22).
+  - Depends on R3729 (W6.22c).
   - Model: Opus, Not Planned.
 
 - [ ] **R3726 Two unit tests of the parameter folds fail: a generator type is

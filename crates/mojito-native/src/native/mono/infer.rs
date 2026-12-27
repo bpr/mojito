@@ -63,7 +63,7 @@ impl Specializer<'_> {
         instantiated: &[PayloadTyArg],
         scope: Option<&Bindings>,
         static_receiver: Option<TypeHandle>,
-    ) -> Result<(String, Bindings, Vec<InstanceArg>), MonoError> {
+    ) -> Result<(String, Bindings, Vec<PayloadTyArg>), MonoError> {
         let declaration = self.declarations.get(target).ok_or_else(|| {
             self.error(
                 Some(owner),
@@ -183,7 +183,7 @@ impl Specializer<'_> {
                 .unwrap_or_default()
                 .iter()
                 .filter(|decl| !removed.contains(decl.id()))
-                .map(|decl| bound_argument(ctx, decl, &bindings, target))
+                .map(|decl| bound_solution(ctx, decl, &bindings, target))
                 .collect::<Result<Vec<_>, _>>()?,
         );
         arguments.extend(match actual_receiver {
@@ -272,7 +272,7 @@ impl Specializer<'_> {
         target: &str,
         receiver: TypeHandle,
         demand: ReceiverCall<'_>,
-    ) -> Result<(Bindings, Vec<InstanceArg>, Ty), MonoError> {
+    ) -> Result<(Bindings, Vec<PayloadTyArg>), MonoError> {
         let declaration = self.declarations.get(target).ok_or_else(|| {
             self.error(
                 Some(owner),
@@ -328,13 +328,7 @@ impl Specializer<'_> {
             owner_covered,
         )?);
         arguments.extend(self.mutability_arguments(ctx, declaration, &mut bindings, target)?);
-        let result = substitute_ty(ctx, &declaration.ret_ty, &bindings).map_err(|e| {
-            self.error(
-                Some(owner),
-                format!("monomorphizing `{target}` result: {}", e.construct),
-            )
-        })?;
-        Ok((bindings, arguments, result))
+        Ok((bindings, arguments))
     }
 
     /// The arguments the checker solved for the call, substituted under the
@@ -473,7 +467,7 @@ impl Specializer<'_> {
         receiver: TypeHandle,
         bindings: &Bindings,
         target: &str,
-    ) -> Result<Vec<InstanceArg>, MonoError> {
+    ) -> Result<Vec<PayloadTyArg>, MonoError> {
         let owner = dyn_cast::<StructType>(ctx, receiver)
             .filter(|_| {
                 declared_struct(ctx, receiver).is_none() || is_string_literal(ctx, receiver)

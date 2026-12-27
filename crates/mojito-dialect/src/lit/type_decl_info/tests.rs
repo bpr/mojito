@@ -10,6 +10,7 @@ use mojito_checked::declaration::{
 };
 use mojito_checked::declarations::Declarations;
 use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
+use mojito_types::llvm_intrinsic::SignatureType;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
@@ -20,6 +21,7 @@ use mojito_types::types::{
 
 use super::*;
 use crate::import::fragment_module;
+use crate::type_facts::signature_type;
 use crate::types::import_type;
 
 fn id(owner: &str, slot: usize) -> ParamId {
@@ -218,7 +220,27 @@ impl Asked {
             checked.struct_gep_fields(ty).map(|fields| fields.len()),
             "the layout of `{ty}`"
         );
+        self.translated(ty);
+        assert_eq!(
+            builtin_copy_is_value_read(ctx, handle),
+            mojito_types::types::builtin_copy_is_value_read(ty.kind()),
+            "a `copy()` of `{ty}`"
+        );
         answers
+    }
+
+    /// The type LLVM translation sees for `ty`, which `Declarations` gives too,
+    /// and the check's reading of it in an intrinsic's signature.
+    fn translated(&self, ty: &Ty) -> TypeHandle {
+        let ctx = &self.ctx;
+        let import = |ty: &Ty| import_type(ctx, ty).expect("imports");
+        let translated = self.info.translated_type(ctx, import(ty));
+        let checked = self.declarations.translated_type(ty);
+        assert_eq!(translated, import(&checked), "the translation of `{ty}`");
+        let (read, expected) = (signature_type(ctx, translated), SignatureType::of(&checked));
+        assert_eq!(read.form, expected.form, "`{ty}` in a signature");
+        assert_eq!(read.spelled, expected.spelled, "`{ty}` in a signature");
+        translated
     }
 
     fn drops_by_no_code(&self, ty: &Ty) -> bool {
@@ -265,6 +287,81 @@ fn a_pack_s_field_holds_the_application_s_types() {
         )),
         None
     );
+}
+
+/// LLVM translation sees a register-passable struct of one field as that field,
+/// unwrapped again, and no `mut=` value in what it sees.
+#[test]
+fn a_type_is_translated_as_its_one_register_field() {
+    let register_passable = |declaration| StructDeclaration {
+        register_passable: true,
+        ..declaration
+    };
+    let held = |owner: &str| bounded(owner, 0, "T", &[]);
+    let mutability = ParamRef {
+        id: id("View", 0),
+        name: "mut".into(),
+    };
+    let view = structure(
+        "View",
+        vec![
+            value_param("View", 0, "mut", Ty::bool()),
+            ParamDecl::Origin {
+                id: id("View", 1),
+                name: "o".to_string(),
+                origin: OriginParamId(0),
+                mutability: OriginMutability::Binder(mutability),
+                infer_only: false,
+                keyword_only: false,
+                lit: false,
+                mlir_origin: None,
+            },
+        ],
+        &[("length", Ty::int()), ("start", Ty::int())],
+    );
+    let one = |name: &str| {
+        structure(
+            name,
+            vec![type_param(name, 0, "T", false)],
+            &[("v", held(name))],
+        )
+    };
+    let pair = structure("Pair", Vec::new(), &[("a", Ty::int()), ("b", Ty::int())]);
+    let asked = Asked::of(
+        vec![
+            register_passable(one("Reg")),
+            one("Mem"),
+            register_passable(pair),
+            view,
+        ],
+        Vec::new(),
+    );
+    let import = |ty: &Ty| import_type(&asked.ctx, ty).expect("imports");
+    let pair = over("Pair", &[]);
+    let nested = over("Reg", &[&over("Reg", &[&pair])]);
+    assert_eq!(asked.translated(&nested), import(&pair));
+    let kept = over("Mem", &[&pair]);
+    assert_eq!(asked.translated(&kept), import(&kept));
+    let literal: Ty = TyKind::Tuple(vec![pair]).into();
+    assert_eq!(asked.translated(&literal), import(&literal));
+    let viewed = |mutable| {
+        let mutable = TyArg::value(CtValue::Bool(mutable));
+        applied("View", vec![mutable, TyArg::origin(Origin::Static)])
+    };
+    assert_ne!(import(&viewed(true)), import(&viewed(false)));
+    assert_eq!(
+        asked.translated(&viewed(true)),
+        asked.translated(&viewed(false))
+    );
+    for ty in [
+        Ty::int(),
+        Ty::bool(),
+        Ty::none(),
+        TyKind::Index.into(),
+        TyKind::I1.into(),
+    ] {
+        asked.translated(&ty);
+    }
 }
 
 /// A field is read at the arguments, one naming the struct's own parameter

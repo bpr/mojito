@@ -140,22 +140,22 @@ impl Specializer<'_> {
     /// `DeinitMem` operand): a memory-only value, which the call passes
     /// spilled to fresh storage, not a register-passable one or a
     /// reference.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::register_passable`].
     pub(in crate::native) fn spills_deinit_receiver(
         &self,
         ctx: &Context,
         target: &str,
         ty: TypeHandle,
-    ) -> bool {
-        self.template_declaration(target)
-            .is_some_and(|declaration| {
-                mojito_dialect::call_bindings::passes_receiver(declaration)
-                    && declaration.receiver_convention == Some(ArgConvention::Deinit)
-            })
-            && referent(ctx, ty).is_none()
-            && !self
-                .enclosing
-                .exported(ctx, ty)
-                .is_some_and(|ty| self.source.register_passable(&ty))
+    ) -> Result<bool, MonoError> {
+        let declaration = self.template_declaration(target);
+        let consumes = declaration.is_some_and(|declaration| {
+            mojito_dialect::call_bindings::passes_receiver(declaration)
+                && declaration.receiver_convention == Some(ArgConvention::Deinit)
+        });
+        Ok(consumes && referent(ctx, ty).is_none() && !self.register_passable(ctx, ty)?)
     }
 
     /// Which operand of a call through `target`'s value binds its owner as

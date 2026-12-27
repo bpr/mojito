@@ -2643,9 +2643,7 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
         ),
     ] {
         let ty = mojito_types::types::canonical_simd_ty(dtype, width);
-        let name = table_name(&specialized.ctx, &ty)
-            .expect("names a table")
-            .expect("a closed SIMD names one");
+        let name = table_name(&specialized, &ty).expect("a closed SIMD names one");
         let table: Vec<&str> = specialized
             .structure(&name)
             .members_of(member)
@@ -2683,9 +2681,7 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
     let mut instances = HashSet::new();
     for text in ["hi", "a(b", "a)b"] {
         let ty = Ty::string_literal_of(text);
-        let name = table_name(&specialized.ctx, &ty)
-            .expect("names a table")
-            .expect("a known text names one");
+        let name = table_name(&specialized, &ty).expect("a known text names one");
         // The field-less receiver is an unused argument, so each call names
         // its member's reduced generator under the text's own instance.
         let member = format!("{name}.write_repr_to");
@@ -2719,9 +2715,7 @@ fn an_undisplayed_simd_type_declares_its_instance() {
          \x20   _ = x\n";
     let specialized = specialized_main(source);
     let ty = mojito_types::types::canonical_simd_ty(mojito_ast::ast::Dtype::Int32, 1);
-    let name = table_name(&specialized.ctx, &ty)
-        .expect("names a table")
-        .expect("a closed SIMD names one");
+    let name = table_name(&specialized, &ty).expect("a closed SIMD names one");
     assert_eq!(
         specialized.structure(&name).fields,
         [(
@@ -2729,6 +2723,13 @@ fn an_undisplayed_simd_type_declares_its_instance() {
             mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int32, 1)
         )]
     );
+}
+
+/// The struct declaration whose member table a value of type `ty` is read
+/// through.
+fn table_name(specialized: &Program, ty: &Ty) -> Option<String> {
+    let ty = import_type(&specialized.ctx, ty).expect("imports");
+    mojito_dialect::mangling::member_table_name(&specialized.ctx, ty)
 }
 
 /// `source`'s `owner[1]` and `owner[2]` share one owner-less `instance` of

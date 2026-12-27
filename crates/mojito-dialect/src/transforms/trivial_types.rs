@@ -56,7 +56,7 @@ impl TrivialTypes {
     }
 
     /// The structs the module's symbols name.
-    pub const fn module(&self) -> &KgenModule {
+    pub fn module(&self) -> &KgenModule {
         self.info.module()
     }
 
