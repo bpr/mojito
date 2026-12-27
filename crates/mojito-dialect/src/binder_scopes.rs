@@ -4,8 +4,19 @@
 
 use std::collections::HashSet;
 
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
+use mojito_symbol::symbol::{owns_binder, split_method_symbol};
 use mojito_types::types::ParamDecl;
+
+use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
+use crate::kgen::module::KgenModule;
+use crate::kgen::pog::{DeclExtra, PogList, PogMetadata};
+use crate::kgen::types::{GeneratorType, NoneType};
+use crate::types::dyn_cast;
 
 /// The compile-time parameters in scope of the body `name`: those of each
 /// declaration enclosing it, outermost first, then its own.
@@ -46,7 +57,7 @@ pub fn application_scope<'a>(
 /// binds.
 ///
 /// They are its argument binders and the origin `mut=` binders it owns
-/// ([`mojito_symbol::symbol::owns_binder`]), in declared order. A restated
+/// ([`owns_binder`]), in declared order. A restated
 /// struct's `mut=` binder is its instance's, which the body reads through
 /// `Self`.
 pub fn application_binders(declaration: &FunctionDeclaration) -> Vec<&ParamDecl> {
@@ -56,10 +67,7 @@ pub fn application_binders(declaration: &FunctionDeclaration) -> Vec<&ParamDecl>
         .filter(|decl| {
             decl.is_argument_binder(decls)
                 || (decl.is_origin_mutability_binder(decls)
-                    && mojito_symbol::symbol::owns_binder(
-                        &declaration.lowered_name,
-                        &decl.id().owner,
-                    ))
+                    && owns_binder(&declaration.lowered_name, &decl.id().owner))
         })
         .collect()
 }
@@ -74,7 +82,7 @@ pub fn trait_owner_binders<'a>(
     traits: impl Fn(&str) -> Option<&'a TraitDeclaration>,
 ) -> Option<&'a [ParamDecl]> {
     let root = enclosing_root(name, &lookup);
-    let (owner, _) = mojito_symbol::symbol::split_method_symbol(root)?;
+    let (owner, _) = split_method_symbol(root)?;
     if structs(owner).is_some() {
         return None;
     }
@@ -97,7 +105,7 @@ pub fn nested_application_scope<'a>(
     traits: impl Fn(&str) -> Option<&'a TraitDeclaration>,
 ) -> Vec<ParamDecl> {
     let root = enclosing_root(name, &lookup);
-    let owner = mojito_symbol::symbol::split_method_symbol(root)
+    let owner = split_method_symbol(root)
         .and_then(|(owner, _)| structs(owner))
         .map_or_default(|owner| owner.argument_view().into_owned());
     let mut scope: Vec<ParamDecl> = trait_owner_binders(name, lookup, structs, traits)
@@ -114,6 +122,102 @@ pub fn nested_application_scope<'a>(
         .chain(scope)
         .filter(|decl| !matches!(decl, ParamDecl::Origin { .. }))
         .filter(|decl| seen.insert(decl.id().clone()))
+        .collect()
+}
+
+/// The parameters a compile-time application of the nested body `name` binds
+/// before its own, as a generator of nothing.
+///
+/// They are [`nested_application_scope`]'s, read from the generators the
+/// module declares, and a change to one goes in both. A closure's storage
+/// struct is the struct its outermost body is a method of, whose parameters
+/// lead either way.
+///
+/// # Errors
+///
+/// As [`KgenModule::callee`].
+pub fn nested_application_params(
+    ctx: &Context,
+    name: &str,
+    module: &KgenModule,
+) -> Result<GeneratorType> {
+    let mut scopes = Vec::new();
+    let mut root = name;
+    let mut link = module.callee(ctx, name)?;
+    while let Some(callee) = link {
+        if root != name {
+            scopes.push(declared(ctx, callee.signature, |param| {
+                !param.is_mutability || owns_binder(root, param.id().0)
+            }));
+        }
+        scopes.push(declared(ctx, callee.region_binders, |_| true));
+        let Some(enclosing) = callee.declaration.enclosing.as_deref() else {
+            break;
+        };
+        root = enclosing;
+        link = module.callee(ctx, root)?;
+    }
+    if let Some((owner, _)) = split_method_symbol(root) {
+        if let Some(structure) = module.lookup_struct(owner) {
+            let generator = structure.generator(ctx);
+            scopes.extend(
+                generator
+                    .map(|generator| declared_by(ctx, &generator, |param| !param.is_mutability)),
+            );
+        } else if let Some(declaration) = module.lookup_trait(owner)? {
+            let generator = declaration.generator(ctx);
+            scopes.extend(generator.map(|generator| declared_by(ctx, &generator, |_| true)));
+        }
+    }
+    let mut params = scopes.into_iter().rev().flatten().collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    params.retain(|(_, _, decl)| {
+        let (owner, slot) = decl.id();
+        !matches!(decl, DeclExtra::Origin { .. }) && seen.insert((owner.to_string(), slot))
+    });
+    let mut scope = GeneratorType {
+        inputs: Vec::new(),
+        body: NoneType::get(ctx).into(),
+        params: PogList {
+            pogs: Vec::new(),
+            body_constraints: Vec::new(),
+        },
+        decls: Vec::new(),
+    };
+    for (input, pog, decl) in params {
+        scope.inputs.push(input);
+        scope.params.pogs.push(pog);
+        scope.decls.push(decl);
+    }
+    Ok(scope)
+}
+
+/// One declared parameter: its type, its pog, and what its declaration keeps
+/// beside them.
+type Declared = (TypeHandle, PogMetadata, DeclExtra);
+
+/// The parameters of the `!kgen.generator` `generator` that `keep` answers
+/// yes for.
+fn declared(
+    ctx: &Context,
+    generator: TypeHandle,
+    keep: impl Fn(&DeclaredParam<'_>) -> bool,
+) -> Vec<Declared> {
+    dyn_cast::<GeneratorType>(ctx, generator)
+        .map_or_default(|generator| declared_by(ctx, &generator, keep))
+}
+
+/// The parameters `generator` declares that `keep` answers yes for.
+fn declared_by(
+    ctx: &Context,
+    generator: &GeneratorType,
+    keep: impl Fn(&DeclaredParam<'_>) -> bool,
+) -> Vec<Declared> {
+    DeclaredParams::new(ctx, generator)
+        .params()
+        .iter()
+        .filter(|param| keep(param))
+        .map(|param| (param.input, param.pog.clone(), param.decl.clone()))
         .collect()
 }
 
@@ -147,8 +251,7 @@ fn scope_by<'a>(
         link = declaration.enclosing.as_deref().and_then(&lookup);
         if link.is_none()
             && declaration.is_closure_method()
-            && let Some((owner, _)) =
-                mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
+            && let Some((owner, _)) = split_method_symbol(&declaration.lowered_name)
             && let Some(storage) = structs(owner)
         {
             chain.push(storage.argument_binders().collect());

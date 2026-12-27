@@ -589,6 +589,50 @@ pub fn type_arguments(arguments: &[PayloadTyArg]) -> Option<Vec<TypeHandle>> {
         .collect()
 }
 
+/// Bind the parameter that `own`, an argument of a struct's `Self` type, reads
+/// to `argument` in `evaluator`; whether `own` reads one.
+///
+/// `Self` spells each parameter by its own read, a pack's its `*Ts`, so no
+/// declaration is asked for it. A removed argument, one of another kind, and a
+/// list whose types are not known bind nothing.
+pub fn bind_own_read(
+    ctx: &Context,
+    own: &PayloadTyArg,
+    argument: &PayloadTyArg,
+    evaluator: &mut ParameterEvaluator<'_>,
+) -> bool {
+    match (own, argument) {
+        (PayloadTyArg::Ty(read), _) => {
+            let Some(held) = dyn_cast::<ParamType>(ctx, *read) else {
+                return false;
+            };
+            let ParamTypeBody::Binder { binder, .. } = &held.0 else {
+                return false;
+            };
+            if binder.name.starts_with('*') {
+                if let Some(list) = pack_list(ctx, argument) {
+                    evaluator.set_decl_binding(&binder.owner, binder.slot, list);
+                }
+            } else if let PayloadTyArg::Ty(ty) = argument {
+                evaluator.set_type_binding(ctx, (&binder.owner, binder.slot), *ty);
+            }
+            true
+        }
+        (PayloadTyArg::Val(read), _) => {
+            let Some(binder) = read_binder(ctx, *read) else {
+                return false;
+            };
+            if let PayloadTyArg::Val(key) = argument
+                && !is_removed(ctx, argument)
+            {
+                evaluator.set_decl_binding(&binder.owner, binder.slot, *key);
+            }
+            true
+        }
+        (PayloadTyArg::Origin { .. }, _) => false,
+    }
+}
+
 /// Whether `argument` is one the elaborator removed (upstream's
 /// `_REMOVED_ARG`).
 pub fn is_removed(ctx: &Context, argument: &PayloadTyArg) -> bool {

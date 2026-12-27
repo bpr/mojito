@@ -151,14 +151,25 @@ impl StructDeclOp {
     /// `__copyinit__`, `__moveinit__`) the struct owns, from its member
     /// table.
     pub fn member(&self, ctx: &Context, member: &str) -> Option<String> {
+        self.members(ctx)
+            .into_iter()
+            .find_map(|(name, symbol)| (name == member).then_some(symbol))
+    }
+
+    /// Each lifecycle member the struct owns ([`Self::member`]), beside its
+    /// symbol.
+    pub fn members(&self, ctx: &Context) -> Vec<(String, String)> {
         self.get_operation()
             .deref(ctx)
             .attributes
-            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)?
-            .members
-            .iter()
-            .find(|entry| entry.member == member)
-            .map(|entry| entry.symbol.clone())
+            .get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL)
+            .map_or_default(|extra| {
+                extra
+                    .members
+                    .iter()
+                    .map(|entry| (entry.member.clone(), entry.symbol.clone()))
+                    .collect()
+            })
     }
 
     /// The member witnessing the requirement whose dispatch symbol is

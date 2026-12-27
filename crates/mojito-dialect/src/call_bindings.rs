@@ -307,12 +307,17 @@ pub const fn lends_parameter_immutably(convention: Option<ArgConvention>) -> boo
 /// upstream's callee signature does; the call records none of its own.
 #[must_use]
 pub fn passes_receiver(declaration: &FunctionDeclaration) -> bool {
-    let initializer = mojito_symbol::symbol::split_method_symbol(&declaration.lowered_name)
-        .and_then(|(_, member)| member.split('$').next())
-        .is_some_and(mojito_symbol::symbol::is_initializer_member);
     declaration.has_receiver
-        && declaration.receiver_convention != Some(ArgConvention::Out)
-        && !initializer
+        && receiver_leads(&declaration.lowered_name, declaration.receiver_convention)
+}
+
+/// [`passes_receiver`] of the function `symbol`, whose signature is
+/// `signature`.
+#[must_use]
+pub fn signature_passes_receiver(symbol: &str, signature: &CalleeSignature) -> bool {
+    signature
+        .receiver
+        .is_some_and(|input| receiver_leads(symbol, input.convention))
 }
 
 /// Whether a call of `declaration` in a lowered body passes the address of
@@ -353,26 +358,6 @@ pub fn call_operand_parameters(
         return method_operand_parameters(declaration, positional, spread);
     }
     method_operand_parameters(declaration, operands, spread)
-}
-
-/// The regular parameter each operand of a resolved `mojito.call_method` of
-/// `declaration` binds, its receiver excluded.
-///
-/// One entry per operand, `None` for an operand a collector takes, the
-/// `spread` pack among them. `None`
-/// overall when the operands do not bind.
-#[must_use]
-pub fn method_operand_parameters(
-    declaration: &FunctionDeclaration,
-    positional: usize,
-    spread: Option<usize>,
-) -> Option<Vec<Option<usize>>> {
-    operand_parameters(
-        &declaration.required,
-        &declaration.call_layout(),
-        positional,
-        spread,
-    )
 }
 
 /// The regular parameter each operand of a call of `signature` binds, its
@@ -891,6 +876,34 @@ impl<'c> BoundCall<'c> {
         }
         Ok(spilled)
     }
+}
+
+/// Whether a call of the function `symbol` passes its receiver, one taken by
+/// `convention`, as its operand 0: an initializer constructs its own.
+fn receiver_leads(symbol: &str, convention: Option<ArgConvention>) -> bool {
+    let initializer = mojito_symbol::symbol::split_method_symbol(symbol)
+        .and_then(|(_, member)| member.split('$').next())
+        .is_some_and(mojito_symbol::symbol::is_initializer_member);
+    convention != Some(ArgConvention::Out) && !initializer
+}
+
+/// The regular parameter each operand of a call of `declaration` binds, its
+/// receiver excluded.
+///
+/// One entry per operand, `None` for an operand a collector takes, the
+/// `spread` pack among them. `None`
+/// overall when the operands do not bind.
+fn method_operand_parameters(
+    declaration: &FunctionDeclaration,
+    positional: usize,
+    spread: Option<usize>,
+) -> Option<Vec<Option<usize>>> {
+    operand_parameters(
+        &declaration.required,
+        &declaration.call_layout(),
+        positional,
+        spread,
+    )
 }
 
 /// The regular parameter each of a call's `positional` operands binds, the

@@ -9,13 +9,11 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::is_callable_contract_dispatch;
 
-use crate::binder_scopes::nested_application_scope;
+use crate::binder_scopes::nested_application_params;
 use crate::call_contract::{bound_callee, inflated_callee};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_removed};
-use crate::kgen::func::import_generator;
 use crate::kgen::module::KgenModule;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::pog::DeclExtra;
@@ -107,38 +105,48 @@ pub fn instantiate_generic_callable_contract(
 /// inflated type's `__call__` witness, so a `def(...)` bound's requirement
 /// call binds its callee's signature. The arguments of a callee nested in
 /// another body lead with the binders in scope where it is declared
-/// ([`nested_application_scope`]), which the signature names by identity and
+/// ([`nested_application_params`]), which the signature names by identity and
 /// the application replaces. `None` for any other call, or a receiver whose
 /// signature the application does not close.
+///
+/// # Errors
+///
+/// As [`KgenModule::callee`].
 pub fn inflated_bound_contract(
     ctx: &Context,
     receiver: TypeHandle,
     (method, target): (&str, &str),
     module: &KgenModule,
-    declarations: &Declarations,
-) -> Option<TypeHandle> {
+) -> pliron::result::Result<Option<TypeHandle>> {
     if method != "__call__" || !is_callable_contract_dispatch(target) {
-        return None;
+        return Ok(None);
     }
-    let (callee, arguments) = inflated_callee(ctx, receiver)?;
+    let Some(((callee, arguments), signature)) =
+        inflated_callee(ctx, receiver).zip(inflated_signature(ctx, receiver, module))
+    else {
+        return Ok(None);
+    };
+    let nested = nested_application_params(ctx, &callee, module)?;
+    Ok(arguments.get(..nested.decls.len()).and_then(|arguments| {
+        DeclaredParams::new(ctx, &nested)
+            .application(ctx, &callee, arguments)
+            .rebound_type(ctx, signature)
+    }))
+}
+
+/// The type of the `INFLATED_CALLEE` the declaration of the inflated type
+/// `receiver` takes, through any references.
+fn inflated_signature(
+    ctx: &Context,
+    receiver: TypeHandle,
+    module: &KgenModule,
+) -> Option<TypeHandle> {
     let applied = dyn_cast::<StructType>(ctx, peeled(ctx, receiver))?;
     let inflated = module
         .lookup_struct(&applied.symbol)?
         .generator(ctx)
         .filter(|generator| matches!(generator.decls.first(), Some(DeclExtra::Value { .. })))?;
-    let signature = *inflated.inputs.first()?;
-    let scope = nested_application_scope(
-        &callee,
-        |name| declarations.function(name),
-        |name| declarations.structure(name),
-        |name| declarations.trait_declaration(name),
-    );
-    let arguments = arguments.get(..scope.len())?;
-    let nested = import_generator(ctx, &scope, signature).ok()?;
-    let nested = dyn_cast::<GeneratorType>(ctx, nested)?;
-    DeclaredParams::new(ctx, &nested)
-        .application(ctx, &callee, arguments)
-        .rebound_type(ctx, signature)
+    inflated.inputs.first().copied()
 }
 
 /// Bind `param` to `argument` in `evaluator`; whether it has a value there,

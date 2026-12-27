@@ -69,8 +69,9 @@ that instantiate and inline a call (`instantiation`, `splice`, `inline_cost`,
 (`parameter_rules`, `parameter_reads`) are asked of a Pliron type handle, a callee's
 signature read from its own `!kgen.generator` or `!kgen.func`
 (`call_contract::{CalleeSignature, CalleeResults}`), and of a struct through
-`TypeDeclInfo` or the module's `KgenModule`. The
-rules only the emitter reads (`call_shape`, `call_defaults`,
+`TypeDeclInfo` or the module's `KgenModule`. The verifiers of the `kgen` ops and
+the calls' symbol uses compare the handles themselves (R3552), as upstream's
+`verifyCallOp` does. The rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
 its callee's `!kgen.generator` or `!kgen.func`, and its loans by the origin
@@ -2777,7 +2778,7 @@ carries none. Each top-level argument is closed or open only over the caller's
 own binders: the rule rejects an `origin_unbound` slot, since the elaborator
 substitutes none, a `__copyinit__` or `__moveinit__` call's application
 included. An unbound origin nested in an argument's own type
-(`types::nested_placeholder`, `T = Span[False, Int, _]`) is rejected the same
+(`type_facts::nests_unbound_origin`, `T = Span[False, Int, _]`) is rejected the same
 way, one finding per argument with its own message ("leaves a placeholder
 (kind) nested in its compile-time argument `T`"), since the substitution closes
 it no more than a top-level one. A binder the application leaves undecided is
@@ -3110,7 +3111,7 @@ upstream keeps an origin's memory live while a value whose type names it is,
 and copy elision's `lend` re-roots the operand's `mojito.ref_make`. The
 verifier rejects a value at every operand of a `kgen.call` or resolved
 `mojito.call_method` that binds a parameter by its callee's declaration
-(`call_operand_parameters`, `method_operand_parameters`), each operand at its
+(`call_operand_parameters`, `signature_operand_parameters`), each operand at its
 layout slot, the operands of defaulted and variadic calls included (a spread
 pack at the positional collector's slot), wherever `by_address_parameter` takes
 the parameter by address, a `mut`/`ref` one and a `read` one whose declared
@@ -3164,8 +3165,8 @@ nothing and is not yet checked (R2330). A `def(...)` bound's call the splice
 leaves on an inflated nested lambda binds its callee's signature, the inflated
 type's `#__CALL__#` witness, at the receiver's application: the callee's
 leading arguments bind the binders in scope where it is declared
-(`nested_application_scope`, which the elaborator applies the nested generator
-over), and the verifier checks the call against the result
+(`binder_scopes::nested_application_params`; the elaborator applies the nested
+generator over `nested_application_scope`, its copy), and the verifier checks the call against the result
 (`mojito_dialect::callable_contract::inflated_bound_contract`).
 `call_operand_parameters` maps each operand to its parameter. A method call's
 receiver is one more such operand (`by_address_receiver`): a `mut`/`ref`

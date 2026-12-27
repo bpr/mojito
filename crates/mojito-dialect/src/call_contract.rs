@@ -20,22 +20,22 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::declaration::SlotParameter;
 use mojito_symbol::symbol::{
-    callable_requirement_target, is_callable_contract_dispatch, is_inflated_function_name,
-    is_trait_dispatch_symbol,
+    callable_contract_target, callable_requirement_target, is_callable_contract_dispatch,
+    is_inflated_function_name, is_trait_dispatch_symbol,
 };
-use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigMutability, SigOrigin};
 
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::pog::{PassingKind, PogDefault, PogList, VariadicKind};
+use crate::kgen::pog::{ConstraintOwner, PassingKind, PogDefault, PogList, VariadicKind};
 use crate::kgen::types::{
     FuncType, GeneratorType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
 };
 use crate::kgen::utils::function;
-use crate::lit::signature::PayloadRefArg;
+use crate::lit::origin::{OriginPayload, static_at};
+use crate::lit::signature::{PayloadRefArg, PayloadRefSig, PayloadSigMutability, SigPayload};
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
-use crate::lit::types::{MetaType, RefType, StructType, TraitType};
+use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefType, StructType, TraitType};
 use crate::mojito::slot::{peeled, referent};
 use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, isa};
 
@@ -311,7 +311,11 @@ impl CalleeResults {
     /// What the function whose generator is `generator` gives back; `None`
     /// for a type that is no function's.
     pub fn of(ctx: &Context, generator: TypeHandle) -> Option<Self> {
-        let func = function(ctx, generator)?;
+        Self::of_value(ctx, &function(ctx, generator)?)
+    }
+
+    /// What a call through a value of the function type `func` gives back.
+    pub fn of_value(ctx: &Context, func: &FuncType) -> Option<Self> {
         let values = dyn_cast::<FunctionType>(ctx, func.values)?;
         let error = func
             .metadata
@@ -424,6 +428,16 @@ pub fn bound_requirement(ctx: &Context, ty: TypeHandle) -> Result<Option<String>
         .map(|bound| callable_requirement_target(&bound?))
 }
 
+/// The `__call__` a call through a value of the function type `ty` names;
+/// `None` for a type whose contract is generic or no function's.
+///
+/// # Errors
+///
+/// A type that does not export, whose spelling the name takes.
+pub fn contract_target(ctx: &Context, ty: TypeHandle) -> Result<Option<String>> {
+    export_type(ctx, &ExportContext::default(), ty).map(|ty| callable_contract_target(&ty))
+}
+
 /// The declared list of the generic callable `ty`, a reference to one, or a
 /// type parameter bounded by one, as a generator of nothing; the empty list
 /// for any other type.
@@ -432,20 +446,12 @@ pub fn callable_binders(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     if let Some(bound) = callable_bound(ctx, ty) {
         return callable_binders(ctx, bound);
     }
-    let none = NoneType::get(ctx).into();
     match dyn_cast::<GeneratorType>(ctx, ty).filter(|generic| isa::<FuncType>(ctx, generic.body)) {
-        Some(generic) => GeneratorType::get(
-            ctx,
-            generic.inputs.clone(),
-            none,
-            generic.params.clone(),
-            generic.decls.clone(),
-        )
-        .into(),
+        Some(generic) => declared_binders(ctx, &generic),
         None => GeneratorType::get(
             ctx,
             Vec::new(),
-            none,
+            NoneType::get(ctx).into(),
             PogList {
                 pogs: Vec::new(),
                 body_constraints: Vec::new(),
@@ -454,6 +460,19 @@ pub fn callable_binders(ctx: &Context, ty: TypeHandle) -> TypeHandle {
         )
         .into(),
     }
+}
+
+/// The parameters `generator` declares, as a generator of nothing: a
+/// constraint its whole signature states is no parameter's, so it is left
+/// out.
+pub fn declared_binders(ctx: &Context, generator: &GeneratorType) -> TypeHandle {
+    let mut params = generator.params.clone();
+    params
+        .body_constraints
+        .retain(|constraint| constraint.decl != ConstraintOwner::Function);
+    let none = NoneType::get(ctx).into();
+    let (inputs, decls) = (generator.inputs.clone(), generator.decls.clone());
+    GeneratorType::get(ctx, inputs, none, params, decls).into()
 }
 
 /// The `def(...)` bound whose `__call__` requirement a call of `target` on a
@@ -472,11 +491,21 @@ pub fn callable_bound_requirement(
 
 /// Whether the reference `returned` by a call through a function type has the
 /// permission its `ref` result `signature` spells.
-pub fn contract_permits_mutability(signature: &RefSig, returned: &RefTy) -> bool {
+pub fn contract_permits_mutability(
+    ctx: &Context,
+    signature: &PayloadRefSig,
+    returned: &RefType,
+) -> bool {
+    let known = || {
+        returned
+            .origin
+            .mutability(ctx)
+            .and_then(|slot| slot.known())
+    };
     match signature.mutability {
-        SigMutability::Immutable => returned.mutability == Mutability::Immutable,
-        SigMutability::Mutable => returned.mutability == Mutability::Mutable,
-        SigMutability::BoolParam(_) | SigMutability::Infer => true,
+        PayloadSigMutability::Immutable => known() == Some(false),
+        PayloadSigMutability::Mutable => known() == Some(true),
+        PayloadSigMutability::BoolParam(_) | PayloadSigMutability::Infer => true,
     }
 }
 
@@ -485,21 +514,28 @@ pub fn contract_permits_mutability(signature: &RefSig, returned: &RefTy) -> bool
 ///
 /// An origin binder of the function type itself is the call's to bind, so
 /// any origin meets it.
-pub fn contract_permits_origin(signature: &RefSig, returned: &RefTy) -> bool {
-    match &signature.origin {
-        SigOrigin::Bound(Origin::Param(_)) => true,
-        SigOrigin::Bound(origin) => returned.origin == *origin,
-        SigOrigin::Static => returned.origin == Origin::Static,
-        SigOrigin::Untracked { mutable } => {
-            returned.origin == Origin::Untracked { mutable: *mutable }
+pub fn contract_permits_origin(
+    ctx: &Context,
+    signature: &PayloadRefSig,
+    returned: &RefType,
+) -> bool {
+    let found = returned.origin.origin;
+    match signature.origin.get(ctx) {
+        SigPayload::Bound(origin) => {
+            matches!(origin.get(ctx), OriginPayload::Binder(_)) || found == *origin
         }
-        SigOrigin::UnsafeAny { .. }
-        | SigOrigin::Self_
-        | SigOrigin::Param(_)
-        | SigOrigin::Projected(_, _)
-        | SigOrigin::Union(_)
-        | SigOrigin::Infer
-        | SigOrigin::Carried(_) => true,
+        SigPayload::Static => found == static_at(ctx, false).origin,
+        SigPayload::Untracked(mutable) => {
+            let ty = OriginType::get(ctx, OriginMutSlot::Known(*mutable)).into();
+            *found.get(ctx) == OriginPayload::Untracked(ty)
+        }
+        SigPayload::Any(_)
+        | SigPayload::SelfArg
+        | SigPayload::ArgSlot(_)
+        | SigPayload::Projected { .. }
+        | SigPayload::Union(_)
+        | SigPayload::Infer
+        | SigPayload::Carried(_) => true,
     }
 }
 

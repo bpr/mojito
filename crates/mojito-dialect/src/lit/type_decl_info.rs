@@ -6,7 +6,7 @@
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the elaborator and
-//! the backends ask over a `Ty`, and a change to one goes in both. R3552 to
+//! the backends ask over a `Ty`, and a change to one goes in both. R3553 and
 //! R3554 move what still asks those.
 
 use std::cell::RefCell;

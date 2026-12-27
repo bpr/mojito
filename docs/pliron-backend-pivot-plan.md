@@ -1263,7 +1263,7 @@ package's checked syntax.
 | W6.12 | R3549 (landed 2026-12-26) | The rules for instantiating and inlining a call take a `Ty`. Landed over type handles: `instantiation`, `splice`, `inline_cost`, and `symbol_table`. `Instantiation::new` pairs the callee's `!kgen.generator` with the call's arguments through `DeclaredParams`, and `call_contract::CalleeResults` reads what an instance gives back out of the same signature, where the splice was given an exported `FunctionDeclaration`. Contrary to the entry: `binder_scopes` names no `Ty`, and its `ParamDecl`s serve the specializer (R3557 to R3559); and `peel_refs` and `replace_abstract_self` are asked only above the dialects and by a verifier (R3552), so they moved to `mojito_types::types`. | No function of them takes or returns a `Ty`. What was measured is below. | W6.11 |
 | W6.13 | R3550 (landed 2026-12-26) | The rules for the parameters a callee reads take a `Ty`. Landed over type handles: `parameter_rules` and `parameter_reads`, whose census is a `ParameterReplacer` that replaces nothing, as upstream's is an `AttrTypeWalker`, where it searched each value in its serialized form. It reads an op's attributes as they hold them (`attr_type_walker::HeldPart`) and a callee's signature out of its `!kgen.generator`, through `DeclaredParams`. Beyond the entry: `unused_parameters`, `unused_arguments`, `callee_reads`, and `remove_unused_params`'s rewrites moved with them. | No function of the two takes or returns a `Ty`. What was measured is below. | W6.10, W6.12 |
 | W6.14 | R3551 (landed 2026-12-26) | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. Landed over type handles: `call_shape`, `call_defaults`, `collector_rules`, and `origin_loans`, with `variadic_list`. `CallShape` is read out of the callee's `!kgen.generator` or `!kgen.func`, `DefaultBindings` closes a type through a `ParameterEvaluator`, and a loan's place comes from an `OriginKey`. Beyond the entry: the emitter's slots and values hold handles as its places do, so its export is gone, and `TypeDeclInfo` answers what it asked `Declarations` about a type. | No function of the four modules takes or returns a `Ty` or an `Origin`. What was measured is below. | W6.10, W6.12 |
-| W6.15 | R3552 | The verifiers of the `kgen` ops check types rebuilt as `Ty`. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. | W6.12 |
+| W6.15 | R3552 (landed 2026-12-26) | The verifiers of the `kgen` ops check types rebuilt as `Ty`. Landed over type handles: `kgen/call/verify.rs`, and the verifiers in `kgen/aggregate.rs`, `kgen/comptime.rs`, and `kgen/call.rs`. A callee is read out of its `!kgen.generator` through `CalleeSignature` and `CalleeResults`, and a symbol use asks one `TypeDeclInfo`, where it built the module's whole declarations. Contrary to the entry: `kgen/func.rs` and `kgen/pog.rs` hold no verifier that exports, only exports. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. What was measured is below. | W6.12 |
 | W6.16 | R3553 | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. | No verifier in the crate exports. | W6.11 |
 | W6.16a | R3703 | A fold reads its operands' types as `Ty`. | `FoldAdaptor::ty` returns a type handle. | W6.9, W6.11 |
 | W6.17 | R3554 | `check-lifetimes` exports each value's type to follow it. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. | W6.10, W6.11 |
@@ -1764,6 +1764,20 @@ package's checked syntax.
     byte-identical for all 3,808 fixtures outside `parse_error`.
   - Four fixtures take between 0.99 and 1.01 of the time in a release build,
     warm: `hello_world` 243 ms, `writable_trait_library` 1.76 s.
+- What R3552 (W6.15) found, on 2026-12-26:
+  - `verify_place_uses` is the one symbol use left that exports the module's
+    declarations, so it builds them itself (R3553).
+  - The `__call__` a function type names is mangled from its `Ty`, so
+    `call_contract::{bound_requirement, contract_target}` export it (R3556).
+  - A diagnostic spells a type through its `Ty` (`spelled_type`), as every other
+    verifier's does (R3565).
+  - The scope a nested callee's application leads with is read twice:
+    `binder_scopes::nested_application_params` reads the module's generators, and
+    `nested_application_scope` serves the specializer (R3559).
+  - Every fixture outside `parse_error`, `type_error`, and `origin_error`
+    elaborates, or is refused as its folder says, with each pass's verifier on.
+  - `writable_trait_library` takes 22.9 s in a debug build, warm, from 25.3 s,
+    since a debug build runs these verifiers after each pass.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

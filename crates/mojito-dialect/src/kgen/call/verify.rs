@@ -14,7 +14,9 @@
 //! the symbol use decides which. Types are compared by
 //! [`types_compatible`], where upstream's are equal.
 
-use pliron::builtin::op_interfaces::OneResultInterface;
+use std::cell::Ref;
+
+use pliron::builtin::op_interfaces::{OneResultInterface, SingleBlockRegionInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
@@ -26,21 +28,12 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
-use pliron::{verify_err, verify_err_noloc};
+use pliron::{input_err_noloc, verify_err, verify_err_noloc};
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
-use mojito_checked::checked::CheckedConst;
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::{Declarations, addressed_receiver, receiver_value_ty};
 use mojito_symbol::symbol::{
-    callable_contract_target, callable_requirement_target, is_overload_of,
-    is_trait_dispatch_symbol, requirement_method, split_method_symbol,
-};
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{
-    FuncTy, ParamDecl, Ty, TyArg, TyKind, nested_placeholder, replace_abstract_self,
-    struct_instance_types, variadic_list_element, variadic_pack_owned,
+    is_overload_of, is_trait_dispatch_symbol, requirement_method, split_method_symbol,
 };
 
 use super::{
@@ -48,37 +41,47 @@ use super::{
     GetWitnessAttr, RaiseEdgeInterface,
 };
 use crate::call_bindings::{
-    addressed_operand, by_address_parameter, by_address_receiver, method_operand_parameters,
-    passes_receiver, signature_operand_parameters,
+    addressed_operand, by_address_parameter, by_address_receiver, signature_operand_parameters,
+    signature_passes_receiver,
 };
 use crate::call_contract::{
-    CalleeSignature, callable_bound_requirement, contract_permits_mutability,
-    contract_permits_origin, owned_convention,
+    CalleeResults, CalleeSignature, bound_requirement, callable_binders,
+    callable_bound_requirement, contract_permits_mutability, contract_permits_origin,
+    contract_target, declared_binders, owned_convention,
 };
 use crate::callable_contract::{inflated_bound_contract, instantiate_generic_callable_contract};
 use crate::hlcf::interfaces::op_name;
-use crate::kgen::decl::{RECEIVER, export_declaration, import_declaration};
-use crate::kgen::func::{export_func, export_generator, import_generator};
-use crate::kgen::ops::{Signature, signature_func};
-use crate::kgen::param::domain::spelled_type;
+use crate::kgen::decl::RECEIVER;
+use crate::kgen::declared_params::{DeclaredParams, bind_own_read};
+use crate::kgen::module::Callee;
+use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, signature_func};
+use crate::kgen::param::domain::{declared_struct, spelled_type};
 use crate::kgen::param::order::same_type;
-use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::kgen::types::{GeneratorType, NoneType, PointerType};
+use crate::kgen::parameter_evaluator::ParameterEvaluator;
+use crate::kgen::pog::{
+    ArgDefaultPayload, DeclExtra, OptionalNumber, OptionalType, PassingKind, PogDefault,
+};
+use crate::kgen::types::{GeneratorType, PointerType, StructType};
 use crate::kgen::utils::function;
-use crate::lit::traits::requirement_declaration;
+use crate::lit::origin::OriginPayload;
+use crate::lit::signature::PayloadRefArg;
+use crate::lit::traits::TraitDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
+use crate::lit::types::RefType;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, MethodCallAttr, OptionalBound,
-    OptionalConvention, PayloadParamArg, PayloadResultAdapter, export_param_args, name_of,
-    spread_position,
+    OptionalConvention, PayloadParamArg, PayloadResultAdapter, name_of, spread_position,
 };
 use crate::mojito::slot::referent;
-use crate::mojito::{FnDeclAttr, OptionalName};
+use crate::mojito::{OptionalName, RuntimePackType, VariadicPackType};
 use crate::pop::memory::address_element;
-use crate::type_facts::types_compatible;
-use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_type, isa};
-use crate::value::{CallParamArg, GetWitness};
+use crate::type_facts::{
+    ReferencePermission, is_abstract_self, nests_unbound_origin, replace_abstract_self,
+    types_compatible,
+};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
+use crate::variadic_list::{is_variadic_list, pack_owned};
 
 /// A `kgen.call` is held to the signature of the `callee` it names: its
 /// receiver is passed, its operands bind and have their inputs' types, its
@@ -90,21 +93,20 @@ pub(super) fn verify_call(
     callee: &FuncSymbolAttr,
     gap: &CallAttr,
 ) -> Result<()> {
-    let params = ExportContext::default();
-    let Some(call) = Call::of(ctx, &params, &op, &callee.symbol) else {
+    let Some(call) = Call::of(ctx, &op, &callee.symbol) else {
         return Ok(());
     };
-    let declaration = signed_declaration(ctx, &params, &callee.symbol, callee.signature)?;
-    let arguments = export_ty_args(ctx, &params, &callee.arguments)?;
-    call.verify_application(&declaration.param_decls, &arguments)?;
-    call.verify_named_arguments(&declaration.param_decls, &arguments, &gap.param_args)?;
-    let (_, operands, spread) = call.split_receiver(&declaration, &gap.spread)?;
+    let signed = SignedCallee::of(ctx, callee.signature)?;
+    call.verify_application(&signed.generator, &callee.arguments)?;
+    call.verify_named_arguments(&signed.generator, &callee.arguments, &gap.param_args)?;
+    let (_, operands, spread) =
+        call.split_receiver(&callee.symbol, &signed.operands, &gap.spread)?;
     call.verify_declared(
-        &declaration,
+        &signed.operands,
         operands,
         spread,
-        SignedTypes::of(&declaration),
-        declaration.returns_reference,
+        SignedTypes::of(&signed.operands, &signed.results),
+        signed.results.returns_reference,
     )
 }
 
@@ -115,15 +117,13 @@ pub(super) fn verify_call_indirect(
     op: CallIndirectOp,
     gap: &CallIndirectAttr,
 ) -> Result<()> {
-    let params = ExportContext::default();
-    let Some(call) = Call::of(ctx, &params, &op, "an indirect callable") else {
+    let Some(call) = Call::of(ctx, &op, "an indirect callable") else {
         return Ok(());
     };
     let Some(callee) = call.operands.leading else {
         return Ok(());
     };
     let contract = callee.get_type(ctx);
-    let callee = call.ty(callee)?;
     if let OptionalName::Some(target) = &gap.resolved {
         let is_call = split_method_symbol(target)
             .is_some_and(|(_, method)| method == "__call__" || is_overload_of(method, "__call__"));
@@ -132,7 +132,7 @@ pub(super) fn verify_call_indirect(
                 "names the target `{target}`, no `__call__` method"
             ));
         }
-        if let Some(expected) = callable_contract_target(&callee)
+        if let Some(expected) = contract_target(ctx, contract)?
             && expected != *target
         {
             return call.refuse(&format!(
@@ -140,13 +140,12 @@ pub(super) fn verify_call_indirect(
             ));
         }
     }
-    let arguments = export_ty_args(ctx, &params, &gap.instantiated_args)?;
     let OptionalType::Some(instantiated) = gap.instantiated_contract else {
         return call.verify_contract(contract, spread_position(&gap.spread), Raising::Alike);
     };
-    if let TyKind::GenericFunc(generic) = callee.kind() {
-        call.verify_application(&generic.decls, &arguments)?;
-        call.verify_named_arguments(&generic.decls, &arguments, &gap.param_args)?;
+    if let Some(generic) = dyn_cast::<GeneratorType>(ctx, contract) {
+        call.verify_application(&generic, &gap.instantiated_args)?;
+        call.verify_named_arguments(&generic, &gap.instantiated_args, &gap.param_args)?;
     }
     match instantiate_generic_callable_contract(ctx, contract, &gap.instantiated_args) {
         Ok(expected) if same_type(ctx, expected, instantiated) => {}
@@ -175,33 +174,31 @@ pub(super) fn verify_call_param(
     callee: &GetWitnessAttr,
     gap: &CallParamAttr,
 ) -> Result<()> {
-    let params = ExportContext::default();
-    let Some(call) = Call::of(ctx, &params, &op, &callee.witness_name) else {
+    let Some(call) = Call::of(ctx, &op, &callee.witness_name) else {
         return Ok(());
     };
-    let type_value = export_type(ctx, &params, callee.type_value)?;
-    let holds = match (call.operands.leading, call.result) {
-        (Some(receiver), _) => *receiver_value_ty(&call.ty(receiver)?) == type_value,
-        (None, Some(result)) => call.ty(result)? == type_value,
-        (None, None) => false,
+    let type_value = callee.type_value;
+    let held = match (call.operands.leading, call.result) {
+        (Some(receiver), _) => {
+            let receiver = receiver.get_type(ctx);
+            Some(referent(ctx, receiver).unwrap_or(receiver))
+        }
+        (None, result) => result.map(|result| result.get_type(ctx)),
     };
-    if !holds {
+    if !held.is_some_and(|held| same_type(ctx, held, type_value)) {
         return call.refuse(&format!(
-            "looks its witness up in {type_value}, which is not its {}'s type",
+            "looks its witness up in {}, which is not its {}'s type",
+            spelled_type(ctx, type_value),
             if gap.receiver { "receiver" } else { "result" }
         ));
     }
     let method = requirement_method(&callee.witness_name);
     call.verify_adapter(method, gap.refresult, &gap.result_adapter)?;
-    let declaration = signed_declaration(ctx, &params, &callee.witness_name, callee.signature)?;
-    let over_self = |ty: &Ty| replace_abstract_self(ty, &type_value).unwrap_or_else(|| ty.clone());
-    let declared = SignedTypes {
-        inputs: declaration.value_types().iter().map(over_self).collect(),
-        result: over_self(&declaration.ret_ty),
-        error: declaration.error_ty.as_ref().map(over_self),
-    };
+    let signed = SignedCallee::of(ctx, callee.signature)?;
+    let declared = SignedTypes::of(&signed.operands, &signed.results)
+        .map(|ty| replace_abstract_self(ctx, ty, type_value));
     call.verify_declared(
-        &declaration,
+        &signed.operands,
         &call.operands.arguments,
         spread_position(&gap.spread),
         declared,
@@ -216,8 +213,7 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
     let OptionalName::Some(target) = &gap.resolved else {
         return Ok(());
     };
-    let params = ExportContext::default();
-    let Some(call) = Call::of(ctx, &params, &op, target) else {
+    let Some(call) = Call::of(ctx, &op, target) else {
         return Ok(());
     };
     if is_trait_dispatch_symbol(target) {
@@ -226,42 +222,40 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
     let Some(receiver) = call.operands.leading else {
         return Ok(());
     };
-    let Some(contract) = callable_bound_requirement(ctx, receiver.get_type(ctx), target)
-        .filter(|_| gap.method == "__call__")
+    let receiver = receiver.get_type(ctx);
+    let Some(contract) =
+        callable_bound_requirement(ctx, receiver, target).filter(|_| gap.method == "__call__")
     else {
         return Ok(());
     };
-    let receiver = call.ty(receiver)?;
-    let bound = export_type(ctx, &params, contract)?;
-    if callable_requirement_target(&bound).as_deref() != Some(target) {
+    if bound_requirement(ctx, receiver)?.as_deref() != Some(target) {
         return call.refuse("names a target that does not match its callable contract");
     }
-    call.verify_read_receiver(&receiver, gap)?;
-    let decls = method_decls(ctx, &params, gap)?;
-    let arguments = export_ty_args(ctx, &params, &gap.instantiated_args)?;
+    call.verify_read_receiver(receiver, gap)?;
     let spread = spread_position(&gap.spread);
-    match bound.kind() {
-        TyKind::GenericFunc(generic) => {
-            if generic.decls != decls {
-                return call.refuse(
-                    "through a generic `def[...]` bound does not carry the bound's compile-time parameters",
-                );
-            }
-            call.verify_application(&decls, &arguments)?;
-            call.verify_named_arguments(&decls, &arguments, &gap.param_args)?;
-            match instantiate_generic_callable_contract(ctx, contract, &gap.instantiated_args) {
-                Ok(instantiated) => call.verify_contract(instantiated, spread, Raising::Alike),
-                Err(reason) => call.refuse(&format!(
-                    "does not instantiate its generic callable: {reason}"
-                )),
-            }
+    let carried = method_params(ctx, gap)?;
+    let arguments = &gap.instantiated_args;
+    if isa::<GeneratorType>(ctx, contract) {
+        if !same_type(ctx, gap.param_decls, callable_binders(ctx, contract)) {
+            return call.refuse(
+                "through a generic `def[...]` bound does not carry the bound's compile-time parameters",
+            );
         }
-        _ if !decls.is_empty() || !arguments.is_empty() || !gap.param_args.is_empty() => call
-            .refuse(
-                "through a monomorphic `def(...)` bound carries compile-time parameter metadata",
-            ),
-        _ => call.verify_contract(contract, spread, Raising::Alike),
+        call.verify_application(&carried, arguments)?;
+        call.verify_named_arguments(&carried, arguments, &gap.param_args)?;
+        return match instantiate_generic_callable_contract(ctx, contract, arguments) {
+            Ok(instantiated) => call.verify_contract(instantiated, spread, Raising::Alike),
+            Err(reason) => call.refuse(&format!(
+                "does not instantiate its generic callable: {reason}"
+            )),
+        };
     }
+    if carries_parameters(&carried, gap) {
+        return call.refuse(
+            "through a monomorphic `def(...)` bound carries compile-time parameter metadata",
+        );
+    }
+    call.verify_contract(contract, spread, Raising::Alike)
 }
 
 /// A `mojito.closure_make` captures the leading parameters of its `callee`
@@ -270,8 +264,7 @@ pub fn verify_call_method(ctx: &Context, op: CallMethodOp, gap: &MethodCallAttr)
 /// arguments only of a callee that declares parameters. An instance keeps
 /// its template's signature and binds none, so none is no finding.
 pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr) -> Result<()> {
-    let params = ExportContext::default();
-    let declaration = signed_declaration(ctx, &params, &callee.symbol, callee.signature)?;
+    let signed = SignedCallee::of(ctx, callee.signature)?;
     let refuse = |finding: String| {
         verify_err!(
             op.loc(ctx),
@@ -279,41 +272,49 @@ pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr)
             callee.symbol
         )
     };
-    if !callee.arguments.is_empty() && declaration.param_decls.is_empty() {
+    if !callee.arguments.is_empty() && signed.generator.decls.is_empty() {
         return refuse("binds compile-time arguments of a callee that declares none".to_string());
     }
     let operation = op.get_operation().deref(ctx);
-    let result = export_type(ctx, &params, op.get_result(ctx).get_type(ctx))?;
-    let taken = result.callable().map_or(0, |func| func.params.len());
+    let taken = function(ctx, op.get_result(ctx).get_type(ctx))
+        .and_then(|func| CalleeSignature::of_value(ctx, &func))
+        .map_or(0, |value| value.parameters.len());
     let captured = operation.get_num_operands();
-    let declared = declaration.param_types.len() + usize::from(declaration.has_receiver);
+    let CalleeSignature {
+        receiver,
+        parameters,
+        ..
+    } = &signed.operands;
+    let declared = parameters.len() + usize::from(receiver.is_some());
     if captured + taken != declared {
         return refuse(format!(
             "captures {captured} values and takes {taken}, but its callee has {declared} parameters"
         ));
     }
-    let borrows = |index: usize| {
-        !declaration.has_receiver
-            && (declaration.ref_params.get(index).copied().unwrap_or(false)
-                || matches!(
-                    declaration.param_conventions.get(index),
-                    Some(None | Some(ArgConvention::Imm))
-                ))
+    let borrowed = |index: usize| {
+        parameters.get(index).filter(|input| {
+            receiver.is_none()
+                && !matches!(
+                    input.convention,
+                    Some(ArgConvention::Var | ArgConvention::Deinit | ArgConvention::Out)
+                )
+        })
     };
     for (index, value) in operation.operands().enumerate() {
-        let Some(expected) = declaration.value_ty(index).filter(|_| borrows(index)) else {
+        let Some(expected) = borrowed(index).map(|input| input.ty) else {
             return refuse(format!(
                 "captures the parameter {index} its callee does not borrow"
             ));
         };
         let found = value.get_type(ctx);
-        let input = import_type(ctx, expected)?;
-        let addresses = types_compatible(ctx, found, input)
-            || address_element(ctx, found).is_some_and(|held| types_compatible(ctx, held, input));
+        let addresses = types_compatible(ctx, found, expected)
+            || address_element(ctx, found)
+                .is_some_and(|held| types_compatible(ctx, held, expected));
         if !addresses {
             return refuse(format!(
-                "captures a {} as its parameter {index}, a {expected}",
-                spelled_type(ctx, found)
+                "captures a {} as its parameter {index}, a {}",
+                spelled_type(ctx, found),
+                spelled_type(ctx, expected)
             ));
         }
     }
@@ -321,32 +322,20 @@ pub fn verify_closure(ctx: &Context, op: ClosureMakeOp, callee: &FuncSymbolAttr)
 }
 
 /// Check each call beneath `module`, and each default a declaration of it
-/// holds, against `declarations`, those of the module and of the package
-/// it links, their expressions in `params`.
+/// holds, against the declarations `info` answers for, those of the module
+/// and of the package it links.
 ///
 /// They say whether an argument or a receiver is passed by address, which
 /// requirement a witness names, and what a `mojito.call_method` that no
 /// signature types binds.
-pub(super) fn verify_call_uses(
-    ctx: &Context,
-    params: &ExportContext,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<()> {
-    verify_defaults(declarations)?;
-    let uses = CallUses {
-        ctx,
-        params,
-        declarations,
-        info: TypeDeclInfo::of(ctx, module)?,
-    };
-    uses.verify_beneath(module.get_operation())
+pub(super) fn verify_call_uses(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
+    verify_defaults(ctx, module, info)?;
+    CallUses { ctx, info }.verify_beneath(module.get_operation())
 }
 
-/// A call op, its operands split and its types read in `params`.
+/// A call op, its operands split.
 struct Call<'a> {
     ctx: &'a Context,
-    params: &'a ExportContext,
     op: Ptr<Operation>,
     /// What a report names the callee by.
     callee: &'a str,
@@ -357,47 +346,14 @@ struct Call<'a> {
 impl<'a> Call<'a> {
     /// The call `op` of `callee`; `None` when its operands do not split,
     /// which its raise edge's verifier reports.
-    fn of<T: Op + RaiseEdgeInterface>(
-        ctx: &'a Context,
-        params: &'a ExportContext,
-        op: &T,
-        callee: &'a str,
-    ) -> Option<Self> {
+    fn of<T: Op + RaiseEdgeInterface>(ctx: &'a Context, op: &T, callee: &'a str) -> Option<Self> {
         Some(Self {
             ctx,
-            params,
             op: op.get_operation(),
             callee,
             operands: op.call_operands(ctx)?,
             result: op.value_result(ctx),
         })
-    }
-
-    fn ty(&self, value: Value) -> Result<Ty> {
-        export_type(self.ctx, self.params, value.get_type(self.ctx))
-    }
-
-    /// The reference `found` is, when it passes the address of a value of the
-    /// type `expected` ([`addressed_operand`]).
-    fn addressed<'t>(&self, found: &'t Ty, expected: &Ty) -> Result<Option<&'t RefTy>> {
-        let Some(reference) = addressed_receiver(found) else {
-            return Ok(None);
-        };
-        let (operand, value) = (
-            import_type(self.ctx, found)?,
-            import_type(self.ctx, expected)?,
-        );
-        Ok(addressed_operand(self.ctx, operand, value).map(|_| reference))
-    }
-
-    /// Whether a value of the type `found` agrees with the type `expected`
-    /// ([`types_compatible`]).
-    fn agree(&self, found: &Ty, expected: &Ty) -> Result<bool> {
-        let (found, expected) = (
-            import_type(self.ctx, found)?,
-            import_type(self.ctx, expected)?,
-        );
-        Ok(types_compatible(self.ctx, found, expected))
     }
 
     fn refuse<T>(&self, finding: &str) -> Result<T> {
@@ -409,17 +365,18 @@ impl<'a> Call<'a> {
         )
     }
 
-    /// The receiver a call of `declaration` passes as its first argument,
-    /// if it passes one, the arguments after it, and the position `spread`
-    /// names among those.
+    /// The receiver a call of the function `symbol` of the signature `callee`
+    /// passes as its first argument, if it passes one, the arguments after
+    /// it, and the position `spread` names among those.
     fn split_receiver(
         &self,
-        declaration: &FunctionDeclaration,
+        symbol: &str,
+        callee: &CalleeSignature,
         spread: &OptionalNumber,
     ) -> Result<(Option<Value>, &[Value], Option<usize>)> {
         let arguments = self.operands.arguments.as_slice();
         let spread = spread_position(spread);
-        if !passes_receiver(declaration) {
+        if !signature_passes_receiver(symbol, callee) {
             return Ok((None, arguments, spread));
         }
         let Some((receiver, operands)) = arguments.split_first() else {
@@ -435,113 +392,108 @@ impl<'a> Call<'a> {
         }
     }
 
-    /// The call applies the callee's binders `decls`: it carries one
-    /// compile-time argument per binder, each closed or open over the
-    /// caller's own binders, which an unbound origin is not, at any depth.
-    fn verify_application(&self, decls: &[ParamDecl], arguments: &[TyArg]) -> Result<()> {
-        if decls.len() != arguments.len() {
+    /// The call applies the parameters `callee` declares: it carries one
+    /// compile-time argument per parameter, each closed or open over the
+    /// caller's own, which an unbound origin is not, at any depth.
+    fn verify_application(&self, callee: &GeneratorType, arguments: &[PayloadTyArg]) -> Result<()> {
+        if callee.decls.len() != arguments.len() {
             return self.refuse(&format!(
                 "carries {} of its {} compile-time arguments",
                 arguments.len(),
-                decls.len()
+                callee.decls.len()
             ));
         }
-        decls
-            .iter()
-            .zip(arguments)
-            .find_map(|(decl, argument)| {
-                if matches!(argument, TyArg::Origin(Origin::Unbound, ..)) {
-                    return Some(format!(
-                        "leaves its compile-time argument `{}` a placeholder (origin_unbound)",
-                        decl.name()
-                    ));
-                }
-                nested_placeholder(argument).map(|kind| {
-                    format!(
-                        "leaves a placeholder ({kind}) nested in its compile-time argument `{}`",
-                        decl.name()
-                    )
-                })
-            })
-            .map_or(Ok(()), |finding| self.refuse(&finding))
-    }
-
-    /// Each of `named` binds the binder of `decls` it names, no binder but
-    /// a pack twice, and each value binder without a default is bound to a
-    /// value among `arguments`.
-    fn verify_named_arguments(
-        &self,
-        decls: &[ParamDecl],
-        arguments: &[TyArg],
-        named: &[PayloadParamArg],
-    ) -> Result<()> {
-        let is_pack = |decl: &ParamDecl| {
-            matches!(
-                decl,
-                ParamDecl::Type { variadic: true, .. } | ParamDecl::Value { variadic: true, .. }
-            )
-        };
-        let named = export_param_args(self.ctx, self.params, named, &[])?;
-        let mut supplied = vec![false; decls.len()];
-        for index in named
-            .iter()
-            .filter_map(|argument: &CallParamArg| argument.declaration_index(decls))
-        {
-            if std::mem::replace(&mut supplied[index], true) && !is_pack(&decls[index]) {
+        let ctx = self.ctx;
+        for (pog, argument) in callee.params.pogs.iter().zip(arguments) {
+            if matches!(argument, PayloadTyArg::Origin { origin, .. }
+                if *origin.get(ctx) == OriginPayload::Unbound)
+            {
                 return self.refuse(&format!(
-                    "supplies its compile-time parameter `{}` more than once",
-                    decls[index].name()
+                    "leaves its compile-time argument `{}` a placeholder (origin_unbound)",
+                    pog.name
+                ));
+            }
+            if nests_unbound_origin(ctx, argument) {
+                return self.refuse(&format!(
+                    "leaves a placeholder (origin_unbound) nested in its compile-time argument `{}`",
+                    pog.name
                 ));
             }
         }
-        let missing = decls.iter().zip(arguments).find(|(decl, argument)| {
-            matches!(
-                decl,
-                ParamDecl::Value {
-                    default: None,
-                    callable_default: None,
-                    infer_only: false,
-                    variadic: false,
-                    ..
-                }
-            ) && decl.is_argument_binder(decls)
-                && !argument.is_value()
+        Ok(())
+    }
+
+    /// Each of `named` binds the parameter of `callee` it names, none but a
+    /// pack twice, and each value parameter without a default is bound to a
+    /// value among `arguments`.
+    fn verify_named_arguments(
+        &self,
+        callee: &GeneratorType,
+        arguments: &[PayloadTyArg],
+        named: &[PayloadParamArg],
+    ) -> Result<()> {
+        let declared = DeclaredParams::new(self.ctx, callee);
+        let params = declared.params();
+        let mut supplied = vec![false; params.len()];
+        for name in named.iter().filter_map(|argument| name_of(&argument.name)) {
+            let Some(index) = params
+                .iter()
+                .position(|param| param.pog.name.trim_start_matches('*') == name)
+            else {
+                continue;
+            };
+            let param = &params[index];
+            if std::mem::replace(&mut supplied[index], true)
+                && (param.is_origin() || !param.is_variadic())
+            {
+                return self.refuse(&format!(
+                    "supplies its compile-time parameter `{}` more than once",
+                    param.pog.name
+                ));
+            }
+        }
+        let missing = params.iter().zip(arguments).find(|(param, argument)| {
+            matches!(param.decl, DeclExtra::Value { .. })
+                && param.is_argument()
+                && !param.is_variadic()
+                && param.pog.default == PogDefault::Absent
+                && param.pog.passing != PassingKind::Inferred
+                && !matches!(argument, PayloadTyArg::Val(_))
         });
-        missing.map_or(Ok(()), |(decl, _)| {
+        missing.map_or(Ok(()), |(param, _)| {
             self.refuse(&format!(
                 "binds no value to its compile-time value parameter `{}`",
-                decl.name()
+                param.pog.name
             ))
         })
     }
 
     /// `operands`, the arguments after a receiver, bind the inputs of
-    /// `declaration`, one per input in order, a collector's taken whole at
-    /// its slot, and they, the result, and the error slot of a call that
+    /// `callee`, one per input in order, a collector's taken whole at its slot, and they, the result, and the error slot of a call that
     /// passes one have the types `declared` gives, the result a reference
     /// when `returns_reference`.
     fn verify_declared(
         &self,
-        declaration: &FunctionDeclaration,
+        callee: &CalleeSignature,
         operands: &[Value],
         spread: Option<usize>,
         declared: SignedTypes,
         returns_reference: bool,
     ) -> Result<()> {
         self.verify_spread(operands, spread)?;
-        if spread.is_some() && declaration.variadic.is_none() {
+        if spread.is_some() && callee.collector.is_none() {
             return self.refuse("spreads a pack into a callee that collects no positional pack");
         }
-        let layout = declaration.call_layout();
-        if declaration.variadic.is_some()
+        let layout = &callee.layout;
+        if callee.collector.is_some()
             && (spread.is_none() || spread != layout.position(LayoutSlot::Variadic))
         {
             return self.refuse("passes no positional collector at its slot");
         }
-        if declaration.kw_variadic.is_some() && operands.len() != layout.len() {
+        if callee.keyword_collector.is_some() && operands.len() != layout.len() {
             return self.refuse("passes no keyword collector at its slot");
         }
-        let Some(bound) = method_operand_parameters(declaration, operands.len(), spread) else {
+        let Some(bound) = signature_operand_parameters(callee, operands.len(), spread) else {
             return self.refuse(&format!(
                 "passes {} arguments, which do not bind its callee's signature",
                 operands.len()
@@ -551,10 +503,10 @@ impl<'a> Call<'a> {
             inputs,
             result,
             error,
-        } = self.at_owner_instance(operands, &bound, declared)?;
-        self.verify_operand_types(operands, &bound, &inputs, &declaration.param_conventions)?;
-        self.verify_error_slot(error.as_ref(), "callee")?;
-        self.verify_result(returns_reference, &result)
+        } = self.at_owner_instance(operands, &bound, declared);
+        self.verify_operand_types(operands, &bound, &inputs, callee)?;
+        self.verify_error_slot(error, "callee")?;
+        self.verify_result(returns_reference, result)
     }
 
     /// The call is of a value of the function type `contract`: it raises
@@ -569,11 +521,12 @@ impl<'a> Call<'a> {
         let Some(func) = function(self.ctx, contract) else {
             return Ok(());
         };
-        let Some(binds) = CalleeSignature::of_value(self.ctx, &func) else {
+        let Some((binds, gives)) = CalleeSignature::of_value(self.ctx, &func)
+            .zip(CalleeResults::of_value(self.ctx, &func))
+        else {
             return Ok(());
         };
-        let signature = export_func(self.ctx, self.params, &func)?;
-        match (signature.raises, self.operands.error_slot) {
+        match (gives.raises, self.operands.error_slot) {
             (true, None) => {
                 return self.refuse("has no raise flag, but its callable contract raises");
             }
@@ -582,7 +535,7 @@ impl<'a> Call<'a> {
             }
             _ => {}
         }
-        self.verify_error_slot(signature.error.as_ref(), "callable contract")?;
+        self.verify_error_slot(gives.error, "callable contract")?;
         let operands = &self.operands.arguments;
         self.verify_spread(operands, spread)?;
         let Some(bound) = signature_operand_parameters(&binds, operands.len(), spread) else {
@@ -591,31 +544,38 @@ impl<'a> Call<'a> {
                 operands.len()
             ));
         };
-        self.verify_operand_types(operands, &bound, &signature.params, &signature.conventions)?;
-        self.verify_contract_reference(&signature)?;
-        self.verify_result(signature.ref_return.is_some(), &signature.ret)
+        let SignedTypes { inputs, result, .. } = SignedTypes::of(&binds, &gives);
+        self.verify_operand_types(operands, &bound, &inputs, &binds)?;
+        self.verify_contract_reference(&func.metadata.origins.ref_result, result)?;
+        self.verify_result(gives.returns_reference, result)
     }
 
-    /// The reference a call through `signature` returns has the
-    /// permission and the origin its `ref` result spells.
-    fn verify_contract_reference(&self, signature: &FuncTy) -> Result<()> {
-        let (Some(expected), Some(result)) = (signature.ref_return.as_deref(), self.result) else {
+    /// The reference to a `value` a call returns has the permission and the
+    /// origin `contract`, the `ref` result of the function type it calls
+    /// through, spells.
+    fn verify_contract_reference(&self, contract: &PayloadRefArg, value: TypeHandle) -> Result<()> {
+        let ctx = self.ctx;
+        let (PayloadRefArg::Ref(expected), Some(result)) = (contract, self.result) else {
             return Ok(());
         };
-        let result = self.ty(result)?;
-        let Some(reference) = self.addressed(&result, &signature.ret)? else {
+        let result = result.get_type(ctx);
+        let Some(reference) = dyn_cast::<RefType>(ctx, result)
+            .filter(|_| addressed_operand(ctx, result, value).is_some())
+        else {
             return Ok(());
         };
-        if !contract_permits_mutability(expected, reference) {
+        if !contract_permits_mutability(ctx, expected, &reference) {
             return self.refuse(&format!(
-                "returns {result}, whose mutability is not its callable contract's"
+                "returns {}, whose mutability is not its callable contract's",
+                spelled_type(ctx, result)
             ));
         }
-        if contract_permits_origin(expected, reference) {
+        if contract_permits_origin(ctx, expected, &reference) {
             Ok(())
         } else {
             self.refuse(&format!(
-                "returns {result}, whose origin is not its callable contract's"
+                "returns {}, whose origin is not its callable contract's",
+                spelled_type(ctx, result)
             ))
         }
     }
@@ -627,46 +587,53 @@ impl<'a> Call<'a> {
         let Some(operand) = spread.and_then(|position| operands.get(position)) else {
             return Ok(());
         };
-        let found = self.ty(*operand)?;
-        let collects = matches!(
-            found.kind(),
-            TyKind::VariadicPack(_) | TyKind::Tuple(_) | TyKind::RuntimePack(_)
-        ) || variadic_list_element(found.kind()).is_some()
-            || variadic_pack_owned(found.kind()).is_some();
+        let ctx = self.ctx;
+        let found = operand.get_type(ctx);
+        let collects = isa::<VariadicPackType>(ctx, found)
+            || isa::<StructType>(ctx, found)
+            || isa::<RuntimePackType>(ctx, found)
+            || is_variadic_list(ctx, found)
+            || pack_owned(ctx, found).is_some();
         if collects {
             Ok(())
         } else {
-            self.refuse(&format!("spreads a {found}, not a pack collector"))
+            self.refuse(&format!(
+                "spreads a {}, not a pack collector",
+                spelled_type(ctx, found)
+            ))
         }
     }
 
-    /// Upstream's `verifyCallOperands`: each operand bound to an input has
-    /// its type in `inputs`, or is a reference to it where the input's
-    /// convention may take one.
+    /// Upstream's `verifyCallOperands`: each operand bound to an input of
+    /// `callee` has its type in `inputs`, or is a reference to it where the
+    /// input's convention may take one.
     fn verify_operand_types(
         &self,
         operands: &[Value],
         bound: &[Option<usize>],
-        inputs: &[Ty],
-        conventions: &[Option<ArgConvention>],
+        inputs: &[TypeHandle],
+        callee: &CalleeSignature,
     ) -> Result<()> {
+        let ctx = self.ctx;
         for (index, (operand, input)) in operands.iter().zip(bound).enumerate() {
-            let Some((input, expected)) = input.and_then(|input| Some((input, inputs.get(input)?)))
+            let Some((input, expected)) =
+                input.and_then(|at| callee.parameters.get(at).zip(inputs.get(at).copied()))
             else {
                 continue;
             };
-            let found = self.ty(*operand)?;
+            let found = operand.get_type(ctx);
             let by_value = matches!(
-                conventions.get(input).copied().flatten(),
+                input.convention,
                 Some(ArgConvention::Deinit | ArgConvention::Out)
             );
-            let value = self
-                .addressed(&found, expected)?
+            let value = addressed_operand(ctx, found, expected)
                 .filter(|_| !by_value)
-                .map_or(&found, |reference| &reference.referent);
-            if !self.agree(value, expected)? {
+                .unwrap_or(found);
+            if !types_compatible(ctx, value, expected) {
                 return self.refuse(&format!(
-                    "passes a {found} as argument #{index}, declared {expected}"
+                    "passes a {} as argument #{index}, declared {}",
+                    spelled_type(ctx, found),
+                    spelled_type(ctx, expected)
                 ));
             }
         }
@@ -676,43 +643,48 @@ impl<'a> Call<'a> {
     /// The slot a raising call writes its error to, the `__error__` input
     /// upstream's `verifyCallOp` compares with the others, holds the error
     /// type `expected` that its `raiser` declares.
-    fn verify_error_slot(&self, expected: Option<&Ty>, raiser: &str) -> Result<()> {
+    fn verify_error_slot(&self, expected: Option<TypeHandle>, raiser: &str) -> Result<()> {
         let (Some(slot), Some(expected)) = (self.operands.error_slot, expected) else {
             return Ok(());
         };
-        let found = self.error_type(slot)?;
-        if self.agree(&found, expected)? {
+        let ctx = self.ctx;
+        let found = self.error_type(slot);
+        if types_compatible(ctx, found, expected) {
             return Ok(());
         }
         self.refuse(&format!(
-            "writes its error to a slot of {found}, but its {raiser} raises {expected}"
+            "writes its error to a slot of {}, but its {raiser} raises {}",
+            spelled_type(ctx, found),
+            spelled_type(ctx, expected)
         ))
     }
 
     /// Upstream's `verifyCallResults`: the call's value is `expected`, or a
     /// reference to it when the callee returns one. A call that passes its
     /// result's storage returns `None` ([`RaiseEdgeInterface`]).
-    fn verify_result(&self, returns_reference: bool, expected: &Ty) -> Result<()> {
+    fn verify_result(&self, returns_reference: bool, expected: TypeHandle) -> Result<()> {
         let Some(result) = self.result.filter(|_| self.operands.result_slot.is_none()) else {
             return Ok(());
         };
-        let found = self.ty(result)?;
+        let ctx = self.ctx;
+        let found = result.get_type(ctx);
         let value = if returns_reference {
-            self.addressed(&found, expected)?
-                .map(|reference| &reference.referent)
+            addressed_operand(ctx, found, expected)
         } else {
-            Some(&found)
+            Some(found)
         };
-        if value.map_or(Ok(false), |value| self.agree(value, expected))? {
+        if value.is_some_and(|value| types_compatible(ctx, value, expected)) {
             return Ok(());
         }
         self.refuse(&format!(
-            "returns a {found}, but its callee returns {}{expected}",
+            "returns a {}, but its callee returns {}{}",
+            spelled_type(ctx, found),
             if returns_reference {
                 "a reference to "
             } else {
                 ""
-            }
+            },
+            spelled_type(ctx, expected)
         ))
     }
 
@@ -732,13 +704,17 @@ impl<'a> Call<'a> {
 
     /// A `def(...)` bound's `__call__` reads its receiver, of type
     /// `receiver`.
-    fn verify_read_receiver(&self, receiver: &Ty, gap: &MethodCallAttr) -> Result<()> {
+    fn verify_read_receiver(&self, receiver: TypeHandle, gap: &MethodCallAttr) -> Result<()> {
         if gap.recv_writes || gap.receiver_convention != OptionalConvention::Absent {
             return self.refuse("through a `def(...)` bound takes its receiver `read`");
         }
-        if addressed_receiver(receiver)
-            .is_some_and(|reference| reference.mutability != Mutability::Immutable)
-        {
+        let mutable = dyn_cast::<RefType>(self.ctx, receiver).is_some_and(|reference| {
+            !matches!(
+                ReferencePermission::of(self.ctx, reference.origin.ty),
+                Some(ReferencePermission::Immutable)
+            )
+        });
+        if mutable {
             return self
                 .refuse("through a `def(...)` bound passes a mutable reference as its receiver");
         }
@@ -746,11 +722,11 @@ impl<'a> Call<'a> {
     }
 
     /// The type of the error the slot `slot` holds.
-    fn error_type(&self, slot: Value) -> Result<Ty> {
+    fn error_type(&self, slot: Value) -> TypeHandle {
         let ty = slot.get_type(self.ctx);
-        let error = referent(self.ctx, ty)
-            .or_else(|| dyn_cast::<PointerType>(self.ctx, ty).map(|pointer| pointer.element));
-        export_type(self.ctx, self.params, error.unwrap_or(ty))
+        referent(self.ctx, ty)
+            .or_else(|| dyn_cast::<PointerType>(self.ctx, ty).map(|pointer| pointer.element))
+            .unwrap_or(ty)
     }
 
     /// The types `declared` of a struct member's inputs, result, and error, over
@@ -765,38 +741,31 @@ impl<'a> Call<'a> {
         operands: &[Value],
         bound: &[Option<usize>],
         declared: SignedTypes,
-    ) -> Result<SignedTypes> {
+    ) -> SignedTypes {
         let Some((owner, _)) = split_method_symbol(self.callee) else {
-            return Ok(declared);
+            return declared;
         };
+        let ctx = self.ctx;
         let inputs = operands
             .iter()
             .zip(bound)
-            .filter_map(|(operand, input)| Some((*operand, declared.inputs.get((*input)?)?)));
-        let result = self.result.map(|result| (result, &declared.result));
+            .filter_map(|(operand, input)| Some((*operand, *declared.inputs.get((*input)?)?)));
+        let result = self.result.map(|result| (result, declared.result));
         for (value, expected) in inputs.chain(result) {
-            let Some((_, own)) = expected
-                .kind()
-                .as_non_simd_struct()
-                .filter(|(name, _)| *name == owner)
-            else {
+            let Some(own) = declared_struct(ctx, expected).filter(|own| own.symbol == owner) else {
                 continue;
             };
-            let found = self.ty(value)?;
-            let instance = self
-                .addressed(&found, expected)?
-                .map_or(&found, |reference| &reference.referent)
-                .kind()
-                .as_non_simd_struct()
-                .filter(|(name, arguments)| *name == owner && *arguments != own);
-            if let Some((decls, arguments)) =
-                instance.and_then(|(_, arguments)| self_binders(own, arguments))
-            {
-                let applied = declared.at_instance(&decls, &arguments);
-                return Ok(applied.unwrap_or(declared));
+            let found = value.get_type(ctx);
+            let held = addressed_operand(ctx, found, expected).unwrap_or(found);
+            let instance = declared_struct(ctx, held)
+                .filter(|held| held.symbol == owner && held.args != own.args)
+                .and_then(|held| own_application(ctx, &own.args, &held.args));
+            if let Some(instance) = instance {
+                let applied = declared.try_map(|ty| instance.rebound_type(ctx, ty).ok());
+                return applied.unwrap_or(declared);
             }
         }
-        Ok(declared)
+        declared
     }
 }
 
@@ -809,44 +778,82 @@ enum Raising {
     Bounded,
 }
 
-/// The types a callee's signature gives its inputs' values, its result, and
-/// the error it raises, if it names one.
-struct SignedTypes {
-    inputs: Vec<Ty>,
-    result: Ty,
-    error: Option<Ty>,
+/// A callee as the `!kgen.generator` it is typed by signs it.
+struct SignedCallee<'a> {
+    generator: Ref<'a, GeneratorType>,
+    operands: CalleeSignature,
+    results: CalleeResults,
 }
 
-impl SignedTypes {
-    fn of(declaration: &FunctionDeclaration) -> Self {
-        Self {
-            inputs: declaration.value_types(),
-            result: declaration.ret_ty.clone(),
-            error: declaration.error_ty.clone(),
-        }
-    }
-
-    /// Each type at the instance of the binders `decls` that `arguments`
-    /// close.
-    fn at_instance(&self, decls: &[ParamDecl], arguments: &[TyArg]) -> Option<Self> {
-        let mut types = self.inputs.clone();
-        types.push(self.result.clone());
-        types.extend(self.error.clone());
-        let mut types = struct_instance_types(decls, arguments, &types)?.into_iter();
-        Some(Self {
-            inputs: types.by_ref().take(self.inputs.len()).collect(),
-            result: types.next()?,
-            error: types.next(),
+impl<'a> SignedCallee<'a> {
+    /// The callee typed by `signature`, which takes a receiver when its first
+    /// input is `self: Self`.
+    fn of(ctx: &'a Context, signature: TypeHandle) -> Result<Self> {
+        let method = takes_receiver(ctx, signature)?;
+        let read = dyn_cast::<GeneratorType>(ctx, signature)
+            .zip(CalleeSignature::of_declaration(ctx, signature, method))
+            .zip(CalleeResults::of(ctx, signature));
+        let Some(((generator, operands), results)) = read else {
+            return input_err_noloc!("a `!kgen.func` is over a `builtin.function` of one result");
+        };
+        Ok(Self {
+            generator,
+            operands,
+            results,
         })
     }
 }
 
-/// The calls of a module, judged against `declarations`.
+/// The types a callee's signature gives its inputs' values, its result, and
+/// the error it raises, if it names one.
+struct SignedTypes {
+    inputs: Vec<TypeHandle>,
+    result: TypeHandle,
+    error: Option<TypeHandle>,
+}
+
+impl SignedTypes {
+    /// The types of a callee that takes `operands` and gives back `results`, a
+    /// result it returns in memory among them.
+    fn of(operands: &CalleeSignature, results: &CalleeResults) -> Self {
+        Self {
+            inputs: operands.parameters.iter().map(|input| input.ty).collect(),
+            result: operands.result.map_or(results.returned, |input| input.ty),
+            error: results.error,
+        }
+    }
+
+    /// Each type as `replace` gives it.
+    fn map(&self, replace: impl Fn(TypeHandle) -> TypeHandle) -> Self {
+        Self {
+            inputs: self.inputs.iter().copied().map(&replace).collect(),
+            result: replace(self.result),
+            error: self.error.map(replace),
+        }
+    }
+
+    /// Each type as `replace` gives it, when it gives every one.
+    fn try_map(&self, replace: impl Fn(TypeHandle) -> Option<TypeHandle>) -> Option<Self> {
+        Some(Self {
+            inputs: self
+                .inputs
+                .iter()
+                .copied()
+                .map(&replace)
+                .collect::<Option<_>>()?,
+            result: replace(self.result)?,
+            error: match self.error {
+                Some(error) => Some(replace(error)?),
+                None => None,
+            },
+        })
+    }
+}
+
+/// The calls of a module, judged against the declarations `info` answers for.
 struct CallUses<'a> {
     ctx: &'a Context,
-    params: &'a ExportContext,
-    declarations: &'a Declarations,
-    info: TypeDeclInfo,
+    info: &'a TypeDeclInfo,
 }
 
 impl CallUses<'_> {
@@ -876,14 +883,15 @@ impl CallUses<'_> {
         let (Some(callee), Some(gap)) = (op.callee(self.ctx), op.gap(self.ctx)) else {
             return Ok(());
         };
-        let (Some(call), Some(declaration)) = (
-            Call::of(self.ctx, self.params, &op, &callee.symbol),
-            self.declarations.function(&callee.symbol),
+        let (Some(call), Some(declared)) = (
+            Call::of(self.ctx, &op, &callee.symbol),
+            self.info.module().callee(self.ctx, &callee.symbol)?,
         ) else {
             return Ok(());
         };
-        let (receiver, operands, spread) = call.split_receiver(declaration, &gap.spread)?;
-        self.verify_declared_addresses(&call, &callee.symbol, receiver, operands, spread)
+        let (receiver, operands, spread) =
+            call.split_receiver(&callee.symbol, &declared.operands, &gap.spread)?;
+        self.verify_declared_addresses(&call, declared, receiver, operands, spread)
     }
 
     /// The operands of a call through a function value are its contract's,
@@ -893,7 +901,7 @@ impl CallUses<'_> {
         let Some(gap) = op.gap(self.ctx) else {
             return Ok(());
         };
-        let Some(call) = Call::of(self.ctx, self.params, &op, "an indirect callable") else {
+        let Some(call) = Call::of(self.ctx, &op, "an indirect callable") else {
             return Ok(());
         };
         let contract = match gap.instantiated_contract {
@@ -905,20 +913,22 @@ impl CallUses<'_> {
         };
         let spread = spread_position(&gap.spread);
         self.verify_contract_addresses(&call, contract, spread)?;
-        let Some(declaration) =
-            name_of(&gap.resolved).and_then(|target| self.declarations.function(&target))
-        else {
+        let Some(target) = name_of(&gap.resolved) else {
+            return Ok(());
+        };
+        let Some(callee) = self.info.module().callee(self.ctx, &target)? else {
             return Ok(());
         };
         let operands = &call.operands.arguments;
+        let results = self.results(callee)?;
         call.verify_declared(
-            declaration,
+            &callee.operands,
             operands,
             spread,
-            SignedTypes::of(declaration),
-            declaration.returns_reference,
+            SignedTypes::of(&callee.operands, &results),
+            results.returns_reference,
         )?;
-        self.verify_declared_addresses(&call, &declaration.lowered_name, None, operands, spread)
+        self.verify_declared_addresses(&call, callee, None, operands, spread)
     }
 
     /// A witness names a requirement its trait, or one that refines,
@@ -927,26 +937,22 @@ impl CallUses<'_> {
         let (Some(callee), Some(gap)) = (op.callee(self.ctx), op.gap(self.ctx)) else {
             return Ok(());
         };
-        let Some(call) = Call::of(self.ctx, self.params, &op, &callee.witness_name) else {
+        let Some(call) = Call::of(self.ctx, &op, &callee.witness_name) else {
             return Ok(());
         };
-        let GetWitness {
-            trait_name,
-            requirement,
-            ..
-        } = callee.export(self.ctx, self.params)?;
-        let Some(requirement) = self
-            .declarations
-            .witness_requirement(&trait_name, &requirement)
+        let trait_name = &callee.trait_symbol;
+        let Some(declared) =
+            self.info
+                .module()
+                .witness_signature(self.ctx, trait_name, &callee.witness_name)?
         else {
             return call.refuse(&format!("names no requirement of the trait `{trait_name}`"));
         };
-        let (signature, _) = import_declaration(self.ctx, &requirement_declaration(requirement))?;
-        if signature.func_type_generator != callee.signature {
+        if declared != callee.signature {
             return call.refuse(&format!(
                 "is typed {}, but the requirement of `{trait_name}` declares {}",
                 callee.signature.disp(self.ctx),
-                signature.func_type_generator.disp(self.ctx)
+                declared.disp(self.ctx)
             ));
         }
         if spread_position(&gap.spread).is_some() {
@@ -965,14 +971,14 @@ impl CallUses<'_> {
         let OptionalName::Some(target) = &gap.resolved else {
             return Ok(());
         };
-        let Some(call) = Call::of(self.ctx, self.params, &op, target) else {
+        let Some(call) = Call::of(self.ctx, &op, target) else {
             return Ok(());
         };
         let Some(leading) = call.operands.leading else {
             return Ok(());
         };
-        if let Some(declaration) = self.declarations.function(target) {
-            return self.verify_declared_method(&call, declaration, leading, &gap);
+        if let Some(callee) = self.info.module().callee(self.ctx, target)? {
+            return self.verify_declared_method(&call, callee, leading, &gap);
         }
         let ctx = self.ctx;
         let receiver = leading.get_type(ctx);
@@ -984,14 +990,10 @@ impl CallUses<'_> {
                 instantiate_generic_callable_contract(ctx, contract, &gap.instantiated_args);
             return self.verify_contract_addresses(&call, instantiated.unwrap_or(contract), spread);
         }
-        if let Some(contract) = inflated_bound_contract(
-            ctx,
-            receiver,
-            (&gap.method, target),
-            self.info.module(),
-            self.declarations,
-        ) {
-            return self.verify_inflated(&call, contract, &call.ty(leading)?, &gap);
+        if let Some(contract) =
+            inflated_bound_contract(ctx, receiver, (&gap.method, target), self.info.module())?
+        {
+            return self.verify_inflated(&call, contract, receiver, &gap);
         }
         let refined = match &gap.refined_bound {
             OptionalBound::Some(bound) => Some(bound.traits.as_slice()),
@@ -1009,47 +1011,50 @@ impl CallUses<'_> {
         }
     }
 
-    /// The method call `call`, resolved to the function `declaration`
-    /// declares, is held to that declaration, as a `kgen.call` is to its
-    /// callee's signature.
+    /// The method call `call`, resolved to the function `callee`, is held to
+    /// its declaration, as a `kgen.call` is to its callee's signature.
     fn verify_declared_method(
         &self,
         call: &Call<'_>,
-        declaration: &FunctionDeclaration,
+        callee: &Callee,
         receiver: Value,
         gap: &MethodCallAttr,
     ) -> Result<()> {
+        let results = self.results(callee)?;
         let convention = gap.receiver_convention.export()?;
         let owned = |convention| Some(convention).filter(|held| owned_convention(*held));
-        if declaration.has_receiver && owned(convention) != owned(declaration.receiver_convention) {
+        if let Some(declared) = callee.operands.receiver
+            && owned(convention) != owned(declared.convention)
+        {
             return call.refuse("takes its receiver by a convention unlike its callee's");
         }
         let adapted = gap.result_adapter != PayloadResultAdapter::Absent;
-        if declaration.returns_reference != (gap.refresult || adapted) {
-            return call.refuse(if declaration.returns_reference {
+        if results.returns_reference != (gap.refresult || adapted) {
+            return call.refuse(if results.returns_reference {
                 "returns a value, but its callee returns a reference"
             } else {
                 "returns a reference, but its callee returns a value"
             });
         }
-        let decls = method_decls(self.ctx, self.params, gap)?;
-        if decls != declaration.param_decls {
+        let ctx = self.ctx;
+        let carried = method_params(ctx, gap)?;
+        let declared = dyn_cast::<GeneratorType>(ctx, callee.signature)
+            .map(|generator| declared_binders(ctx, &generator));
+        if !declared.is_some_and(|declared| same_type(ctx, gap.param_decls, declared)) {
             return call.refuse("carries compile-time parameters unlike its callee's");
         }
-        let arguments = export_ty_args(self.ctx, self.params, &gap.instantiated_args)?;
-        call.verify_application(&decls, &arguments)?;
-        call.verify_named_arguments(&decls, &arguments, &gap.param_args)?;
+        call.verify_application(&carried, &gap.instantiated_args)?;
+        call.verify_named_arguments(&carried, &gap.instantiated_args, &gap.param_args)?;
         let spread = spread_position(&gap.spread);
         let operands = &call.operands.arguments;
         call.verify_declared(
-            declaration,
+            &callee.operands,
             operands,
             spread,
-            SignedTypes::of(declaration),
+            SignedTypes::of(&callee.operands, &results),
             gap.refresult,
         )?;
-        let receiver = Some(receiver);
-        self.verify_declared_addresses(call, call.callee, receiver, operands, spread)
+        self.verify_declared_addresses(call, callee, Some(receiver), operands, spread)
     }
 
     /// The `__call__` of a function's inflated type binds `contract`, its
@@ -1060,22 +1065,18 @@ impl CallUses<'_> {
         &self,
         call: &Call<'_>,
         contract: TypeHandle,
-        receiver: &Ty,
+        receiver: TypeHandle,
         gap: &MethodCallAttr,
     ) -> Result<()> {
         call.verify_read_receiver(receiver, gap)?;
-        let decls = method_decls(self.ctx, self.params, gap)?;
-        let arguments = export_ty_args(self.ctx, self.params, &gap.instantiated_args)?;
+        let carried = method_params(self.ctx, gap)?;
+        let arguments = &gap.instantiated_args;
         let instantiated = if isa::<GeneratorType>(self.ctx, contract) {
             if arguments.is_empty() {
                 contract
             } else {
-                call.verify_named_arguments(&decls, &arguments, &gap.param_args)?;
-                match instantiate_generic_callable_contract(
-                    self.ctx,
-                    contract,
-                    &gap.instantiated_args,
-                ) {
+                call.verify_named_arguments(&carried, arguments, &gap.param_args)?;
+                match instantiate_generic_callable_contract(self.ctx, contract, arguments) {
                     Ok(instantiated) => instantiated,
                     Err(reason) => {
                         return call.refuse(&format!(
@@ -1084,32 +1085,37 @@ impl CallUses<'_> {
                     }
                 }
             }
-        } else if decls.is_empty() && arguments.is_empty() && gap.param_args.is_empty() {
-            contract
-        } else {
+        } else if carries_parameters(&carried, gap) {
             return call.refuse(
                 "through a monomorphic inflated callee carries compile-time parameter metadata",
             );
+        } else {
+            contract
         };
         let spread = spread_position(&gap.spread);
         call.verify_contract(instantiated, spread, Raising::Bounded)?;
         self.verify_contract_addresses(call, instantiated, spread)
     }
 
+    /// What a call of the function `callee` gives back.
+    fn results(&self, callee: &Callee) -> Result<CalleeResults> {
+        CalleeResults::of(self.ctx, callee.signature).map_or_else(
+            || input_err_noloc!("a function's generator is over a `!kgen.func`"),
+            Ok,
+        )
+    }
+
     /// Each of `operands`, and the `receiver`, is a reference exactly where
-    /// the declaration of `callee` takes it by address, as upstream's call
+    /// `callee` takes it by address, as upstream's call
     /// passes a `!lit.ref` wherever its callee's signature takes one.
     fn verify_declared_addresses(
         &self,
         call: &Call<'_>,
-        callee: &str,
+        callee: &Callee,
         receiver: Option<Value>,
         operands: &[Value],
         spread: Option<usize>,
     ) -> Result<()> {
-        let Some(callee) = self.info.module().callee(self.ctx, callee)? else {
-            return Ok(());
-        };
         let signature = &callee.operands;
         self.verify_receiver_address(call, signature, receiver)?;
         self.verify_addresses(call, signature, operands, spread)
@@ -1167,7 +1173,7 @@ impl CallUses<'_> {
         else {
             return Ok(());
         };
-        if by_address_receiver(ctx, signature, found, &self.info)?.is_none() {
+        if by_address_receiver(ctx, signature, found, self.info)?.is_none() {
             return Ok(());
         }
         call.refuse(&format!(
@@ -1201,7 +1207,7 @@ impl CallUses<'_> {
             };
             let found = operand.get_type(ctx);
             if addressed_operand(ctx, found, input.ty).is_none() {
-                if by_address_parameter(ctx, signature, parameter, found, &self.info)?.is_some() {
+                if by_address_parameter(ctx, signature, parameter, found, self.info)?.is_some() {
                     return call.refuse(&format!(
                         "receives argument #{index} by address, but is passed a {} value",
                         spelled_type(ctx, found)
@@ -1222,142 +1228,118 @@ impl CallUses<'_> {
     }
 }
 
-/// The declaration a callee named `symbol` and typed by the
-/// `!kgen.generator` `signature` stands for, as far as its signature says:
-/// it takes a receiver when its first input is `self: Self`.
-fn signed_declaration(
-    ctx: &Context,
-    params: &ExportContext,
-    symbol: &str,
-    signature: TypeHandle,
-) -> Result<FunctionDeclaration> {
-    let method = takes_receiver(ctx, params, signature)?;
-    let none = import_generator(ctx, &[], NoneType::get(ctx).into())?;
-    let extra = FnDeclAttr {
-        method,
-        synthesized: false,
-        enclosing: OptionalName::Absent,
-        region_binders: none,
-    };
-    let signature = Signature {
-        symbol: symbol.to_string(),
-        func_type_generator: signature,
-        inline: mojito_checked::declaration::InlineLevel::default(),
-    };
-    export_declaration(ctx, params, &signature, &extra)
-}
-
 /// Whether the first input of the function `signature` signs is a
 /// receiver: named `self`, and typed `Self` or, a `ref self`'s, a
 /// reference to it.
-fn takes_receiver(ctx: &Context, params: &ExportContext, signature: TypeHandle) -> Result<bool> {
+fn takes_receiver(ctx: &Context, signature: TypeHandle) -> Result<bool> {
     let func = signature_func(ctx, signature)?;
-    if func
+    let named = func
         .args
         .pogs
         .first()
-        .is_none_or(|pog| pog.name != RECEIVER)
-    {
-        return Ok(false);
-    }
+        .is_some_and(|pog| pog.name == RECEIVER);
     let input = dyn_cast::<FunctionType>(ctx, func.values)
+        .filter(|_| named)
         .and_then(|values| values.arg_types().first().copied());
-    input.map_or(Ok(false), |input| {
-        export_type(ctx, params, input)
-            .map(|input| matches!(receiver_value_ty(&input).kind(), TyKind::SelfType))
-    })
+    Ok(input.is_some_and(|input| is_abstract_self(ctx, referent(ctx, input).unwrap_or(input))))
 }
 
-/// The compile-time parameters the method call of `gap` carries.
-fn method_decls(
-    ctx: &Context,
-    params: &ExportContext,
-    gap: &MethodCallAttr,
-) -> Result<Vec<ParamDecl>> {
+/// The generator of nothing whose parameters the method call of `gap`
+/// carries.
+fn method_params<'a>(ctx: &'a Context, gap: &MethodCallAttr) -> Result<Ref<'a, GeneratorType>> {
     dyn_cast::<GeneratorType>(ctx, gap.param_decls).map_or_else(
-        || Ok(Vec::new()),
-        |generator| export_generator(ctx, params, &generator),
+        || input_err_noloc!("a method call's `param_decls` is a `!kgen.generator`"),
+        Ok,
     )
 }
 
-/// The binders the arguments `own` of a struct's own `Self` type name,
-/// beside the arguments an instance passes each; `None` when `own` is no
-/// `Self` type. An origin, which no compared type reads, has none.
-///
-/// A signature spells only its struct's name and those arguments, so each
-/// binder is rebuilt from the reference that names it, by whose identity
-/// alone it is replaced.
-fn self_binders(own: &[TyArg], instance: &[TyArg]) -> Option<(Vec<ParamDecl>, Vec<TyArg>)> {
-    let closed = |arguments: &[TyArg]| -> Vec<TyArg> {
+/// Whether the method call of `gap`, whose parameters are `carried`, has
+/// any compile-time parameter or argument.
+const fn carries_parameters(carried: &GeneratorType, gap: &MethodCallAttr) -> bool {
+    !carried.decls.is_empty() || !gap.instantiated_args.is_empty() || !gap.param_args.is_empty()
+}
+
+/// What replaces each parameter that `own`, the arguments of a struct's own
+/// `Self` type, reads by the argument `instance` passes it; `None` when `own`
+/// is no `Self` type. An origin, which no compared type reads, is replaced by
+/// nothing.
+fn own_application(
+    ctx: &Context,
+    own: &[PayloadTyArg],
+    instance: &[PayloadTyArg],
+) -> Option<ParameterEvaluator<'static>> {
+    let closed = |arguments: &[PayloadTyArg]| -> Vec<PayloadTyArg> {
         arguments
             .iter()
-            .filter(|argument| !matches!(argument, TyArg::Origin(..)))
+            .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
             .cloned()
             .collect()
     };
     let (own, instance) = (closed(own), closed(instance));
-    if own.len() != instance.len() {
-        return None;
-    }
-    let decls = own
-        .iter()
-        .map(|argument| match argument {
-            TyArg::Ty(ty) => match ty.kind() {
-                TyKind::Param { binder, .. } => Some(ParamDecl::Type {
-                    id: binder.id.clone(),
-                    name: binder.name.to_string(),
-                    bounds: Vec::new(),
-                    trait_param: None,
-                    callable_bound: None,
-                    default: None,
-                    infer_only: false,
-                    keyword_only: false,
-                    variadic: binder.name.starts_with('*'),
-                    constraints: Vec::new(),
-                }),
-                _ => None,
-            },
-            TyArg::Val(value) => value.as_decl_ref().map(|binder| ParamDecl::Value {
-                id: binder.id.clone(),
-                name: binder.name.to_string(),
-                ty: Ty::int(),
-                default: None,
-                callable_default: None,
-                infer_only: false,
-                keyword_only: false,
-                variadic: false,
-                constraints: Vec::new(),
-            }),
-            TyArg::Origin(..) => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some((decls, instance))
+    let mut evaluator = ParameterEvaluator::new();
+    let applied = own.len() == instance.len()
+        && own
+            .iter()
+            .zip(&instance)
+            .all(|(own, argument)| bind_own_read(ctx, own, argument, &mut evaluator));
+    applied.then_some(evaluator)
 }
 
-/// Each default the module's functions and requirements declare constructs
+/// Each default the functions and requirements `module` declares constructs
 /// its value through the `__init__` its check selected, never through the
 /// struct's name.
-fn verify_defaults(declarations: &Declarations) -> Result<()> {
-    let functions = declarations
-        .functions
-        .iter()
-        .map(|function| (function.lowered_name.as_str(), &function.defaults));
-    let requirements = declarations
-        .traits
-        .iter()
-        .flat_map(|declaration| &declaration.requirements)
-        .map(|requirement| (requirement.dispatch.as_str(), &requirement.defaults));
-    for (name, defaults) in functions.chain(requirements) {
-        for default in defaults.iter().flatten() {
-            let mut constant = default;
-            while let CheckedConst::Construct { target, arg, .. } = constant {
-                if declarations.structure(target).is_some() {
-                    return verify_err_noloc!(
-                        "a default of `{name}` constructs by the struct's name `{target}`, not the `__init__` its check selected"
-                    );
-                }
-                constant = arg;
+fn verify_defaults(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
+    for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
+        if let Some(declaration) = Operation::get_op::<TraitDeclOp>(op, ctx) {
+            for requirement in declaration.body(ctx).deref(ctx).iter(ctx) {
+                let signature = Signature::of(ctx, requirement)?;
+                verify_signature_defaults(
+                    ctx,
+                    &signature.symbol,
+                    signature.func_type_generator,
+                    info,
+                )?;
             }
+            continue;
+        }
+        let func = Operation::get_op::<FuncOp>(op, ctx);
+        if func.is_none()
+            && !Operation::is_op::<GeneratorOp>(op, ctx)
+            && !Operation::is_op::<ExternGeneratorOp>(op, ctx)
+        {
+            continue;
+        }
+        let signature = Signature::of(ctx, op)?;
+        let declared = match func {
+            Some(func) => func.declared(ctx),
+            None => Some(signature.func_type_generator),
+        };
+        if let Some(declared) = declared {
+            verify_signature_defaults(ctx, &signature.symbol, declared, info)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`verify_defaults`] of the function `name`, signed by `signature`.
+fn verify_signature_defaults(
+    ctx: &Context,
+    name: &str,
+    signature: TypeHandle,
+    info: &TypeDeclInfo,
+) -> Result<()> {
+    for pog in &signature_func(ctx, signature)?.args.pogs {
+        let PogDefault::Argument(key) = pog.default else {
+            continue;
+        };
+        let mut default = key;
+        while let ArgDefaultPayload::Construct { target, arg, .. } = default.get(ctx) {
+            if info.module().lookup_struct(target).is_some() {
+                return verify_err_noloc!(
+                    "a default of `{name}` constructs by the struct's name `{target}`, not the `__init__` its check selected"
+                );
+            }
+            default = *arg;
         }
     }
     Ok(())

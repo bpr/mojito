@@ -8,16 +8,16 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{is_operand_verification_message, struct_template};
+use mojito_types::types::is_operand_verification_message;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::kgen::types::PointerType;
-use crate::lit::types::{RefPackType, RefType, StructType};
+use crate::lit::types::{RefPackType, RefType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
-use crate::types::{PayloadTyArg, dyn_cast, isa};
+use crate::types::{dyn_cast, isa};
 use crate::value::{Const, Reg};
+use crate::variadic_list::is_variadic_list;
 
 /// The cost from which a plain `@always_inline` callee keeps its calls
 /// before elaboration: the pin inlines a body of 31 `s += x` statements
@@ -435,18 +435,6 @@ impl<K: Hash + Eq> SymbolicReads<K> {
     pub fn rebinds(&self) -> usize {
         self.binders.len() + self.read_params.len() + usize::from(self.computed_result)
     }
-}
-
-/// Whether `ty` is a `VariadicList[T, is_owned]`, an elaborated instance
-/// included.
-fn is_variadic_list(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<StructType>(ctx, ty).is_some_and(|list| {
-        struct_template(&list.symbol) == LangItem::VariadicList.linked()
-            && list
-                .args
-                .iter()
-                .any(|argument| matches!(argument, PayloadTyArg::Ty(_)))
-    })
 }
 
 /// What raising costs a body with no raise out of it at the pin.

@@ -351,7 +351,7 @@ are in dependency order.
     binds `j` (R2646 landed).
   - A default reading a binder the use leaves unbound stays deferred.
 - **Landed: the nested rule (R2669).** `verify_application` falls back
-  to `types::nested_placeholder` after `placeholder_kind`'s top-level
+  to `type_facts::nests_unbound_origin` after `placeholder_kind`'s top-level
   match, one finding per argument with its own message. Its four
   producers closed first: a `for` element's reference (R2655), an omitted
   infer-only origin of a pack struct (R2670), an associated projection

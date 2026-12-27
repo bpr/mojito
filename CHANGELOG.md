@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The verifiers of the `kgen` ops compare the dialects' own type handles (R3552).
+  A call is held to its callee's own signature, as upstream's `verifyCallOp` holds
+  one, and a call, a struct creation, and a default find what they name in the
+  module's symbol table, where each type and declaration was exported to a Rust
+  value first. No program's output changes.
+
 - The emitter's own rules for a call's defaults, collectors, and loans are asked
   of the dialects' own type handles (R3551): `call_shape`, `call_defaults`,
   `collector_rules`, and `origin_loans`, with `variadic_list` of the dialects. The

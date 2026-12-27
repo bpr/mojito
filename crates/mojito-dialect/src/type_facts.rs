@@ -9,7 +9,11 @@
 //! ([`is_untranslatable`], [`llvm_index_finding`]). They ask for the
 //! emitter whether a value owns storage ([`owns_droppable_storage`]) and
 //! what it converts to ([`casts_to_scalar`], [`literal_materializes_to`]),
-//! and what a requirement's type is at a call ([`replace_abstract_self`]).
+//! and what a requirement's type is at a call ([`replace_abstract_self`]). A
+//! call's compile-time argument is held to no unbound origin
+//! ([`nests_unbound_origin`]).
+
+use std::cell::Cell;
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -355,9 +359,31 @@ pub fn replace_abstract_self(ctx: &Context, ty: TypeHandle, receiver: TypeHandle
     Replacing::new(ctx, &SelfAs(receiver)).ty(ty).unwrap_or(ty)
 }
 
+/// Whether `ty` is the abstract `Self` of a trait.
+pub fn is_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<ParamType>(ctx, ty).is_some_and(|param| matches!(param.0, ParamTypeBody::SelfType))
+}
+
 /// Whether `ty` is, or a type nested in it, the abstract `Self` of a trait.
 pub fn names_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
     mentions(ctx, ty, &|held| is_abstract_self(ctx, held))
+}
+
+/// Whether the parameter argument `argument` holds an unbound origin below its
+/// own top level.
+///
+/// Those are the origins of the struct applications, associated types, and
+/// references within it, its constants' and its known lists' among them. An
+/// argument that is itself unbound is its reader's to judge, and so is what an
+/// expression no argument has decided computes.
+pub fn nests_unbound_origin(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    if let PayloadTyArg::Origin { origin, .. } = argument {
+        return *origin.get(ctx) != OriginPayload::Unbound && names_unbound(ctx, *origin);
+    }
+    let finder = UnboundOrigins(Cell::new(false));
+    // The walk replaces nothing, so only what it found matters.
+    let _ = Replacing::new(ctx, &finder).ty_arg(argument);
+    finder.0.get()
 }
 
 /// Whether an atomic op's value or result of type `found` is held at an
@@ -775,9 +801,79 @@ fn holdable_by_pointer(ctx: &Context, origin: &TypedOrigin) -> bool {
         .is_some_and(|mutability| pointer_parts(ctx, origin.origin, mutability).is_some())
 }
 
-/// Whether `ty` is the abstract `Self` of a trait.
-fn is_abstract_self(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<ParamType>(ctx, ty).is_some_and(|param| matches!(param.0, ParamTypeBody::SelfType))
+/// Whether `origin` is, or is built over, the unbound placeholder.
+fn names_unbound(ctx: &Context, origin: OriginKey) -> bool {
+    match origin.get(ctx) {
+        OriginPayload::Unbound => true,
+        OriginPayload::Union(members) => members.iter().any(|member| names_unbound(ctx, *member)),
+        OriginPayload::MutCast { operand: base, .. }
+        | OriginPayload::Field { base, .. }
+        | OriginPayload::Element { base, .. }
+        | OriginPayload::Interior { base, .. }
+        | OriginPayload::Subtree(base)
+        | OriginPayload::AnyIndex(base) => names_unbound(ctx, *base),
+        OriginPayload::Binder(_)
+        | OriginPayload::SelfRef
+        | OriginPayload::Local(_)
+        | OriginPayload::OriginOf(_)
+        | OriginPayload::StaticRoot
+        | OriginPayload::Untracked(_)
+        | OriginPayload::Any(_) => false,
+    }
+}
+
+/// The search [`nests_unbound_origin`] is, which notes what it finds.
+struct UnboundOrigins(Cell<bool>);
+
+impl ParameterReplacer for UnboundOrigins {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let any = |arguments: &[PayloadTyArg]| {
+            arguments.iter().any(|argument| {
+                matches!(argument, PayloadTyArg::Origin { origin, .. }
+                    if names_unbound(ctx, *origin))
+            })
+        };
+        let found = if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
+            any(&applied.args)
+        } else if let Some(reference) = dyn_cast::<RefType>(ctx, ty) {
+            names_unbound(ctx, reference.origin.origin)
+        } else if let Some(ParamType(ParamTypeBody::Assoc { args, .. })) =
+            dyn_cast::<ParamType>(ctx, ty).as_deref()
+        {
+            any(args)
+        } else {
+            false
+        };
+        self.0.set(self.0.get() || found);
+        Ok(self.0.get().then_some(ty))
+    }
+
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        match &key.get(ctx).node {
+            PayloadNode::Constant(value) => {
+                walk.value(value)?;
+            }
+            PayloadNode::TypeShape(ty) => {
+                walk.ty(*ty)?;
+            }
+            _ => {
+                for ty in known_types(ctx, key, None).unwrap_or_default() {
+                    walk.ty(ty)?;
+                }
+            }
+        }
+        Ok(Some(key))
+    }
 }
 
 /// The replacement [`replace_abstract_self`] is.
@@ -1234,4 +1330,67 @@ fn has_lane_count(ctx: &Context, ty: TypeHandle, counts: impl Fn(i64) -> bool) -
     vector(ctx, ty)
         .and_then(|vector| known_width(ctx, &vector))
         .is_some_and(counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mojito_types::ct::CtValue;
+    use mojito_types::origin::{Mutability, Origin, OriginParamId};
+    use mojito_types::param_expr::{ParamId, ParamRef};
+    use mojito_types::symbol_ref::SymbolRef;
+    use mojito_types::types::{Ty, TyArg, TyKind};
+
+    use crate::types::import_ty_args;
+
+    fn nests(argument: TyArg) -> bool {
+        let ctx = &Context::new();
+        let arguments = import_ty_args(ctx, &[argument]).expect("imports");
+        nests_unbound_origin(ctx, &arguments[0])
+    }
+
+    fn span(mutability: TyArg, origin: Origin) -> Ty {
+        let args = vec![mutability, TyArg::Ty(Ty::int()), TyArg::origin(origin)];
+        TyKind::Struct(SymbolRef::new("Span"), args).into()
+    }
+
+    fn list(element: Ty) -> Ty {
+        TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(element)]).into()
+    }
+
+    fn immutable() -> TyArg {
+        TyArg::value(CtValue::Bool(false))
+    }
+
+    /// `List[Span[Int, _]]` nests an unbound origin.
+    #[test]
+    fn an_unbound_origin_within_a_type_is_nested() {
+        assert!(nests(TyArg::Ty(list(span(immutable(), Origin::Unbound)))));
+    }
+
+    /// A caller's declared `mut` read is open over the caller's binders.
+    #[test]
+    fn an_origin_over_the_callers_binders_is_no_placeholder() {
+        let mutability = Mutability::param(ParamRef {
+            id: ParamId::new("f", 0),
+            name: "m".into(),
+        });
+        let origin = Origin::Param(OriginParamId(2));
+        let ty = span(TyArg::expr(mutability.mut_argument()), origin);
+        assert!(!nests(TyArg::Ty(ty)));
+        assert!(!nests(TyArg::Ty(list(span(immutable(), Origin::Static)))));
+    }
+
+    /// A type pack bound whole (`Ts.values`) holds type positions.
+    #[test]
+    fn an_unbound_origin_within_a_packs_element_is_nested() {
+        let element = CtValue::Type(span(immutable(), Origin::Unbound));
+        assert!(nests(TyArg::value(CtValue::Tuple(vec![element]))));
+    }
+
+    /// The argument's own top level is the caller's to judge.
+    #[test]
+    fn an_argument_that_is_unbound_nests_nothing() {
+        assert!(!nests(TyArg::origin(Origin::Unbound)));
+    }
 }

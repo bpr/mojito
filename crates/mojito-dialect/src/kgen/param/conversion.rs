@@ -13,12 +13,12 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::CtLane;
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{is_nominal_instance, is_stdlib_string_struct, struct_template};
+use mojito_types::types::{is_nominal_instance, struct_template};
 
 use super::boolean::{bool_constant, image, truth};
 use super::domain::{
-    LiteralKind, bool_domain, is_function, is_struct, known, literal_slot, spelled_type, storage,
-    value_type, vector,
+    LiteralKind, bool_domain, is_function, is_string, is_struct, known, literal_slot, spelled_type,
+    storage, value_type, vector,
 };
 use super::scalar::{host_scalar, lane_vector, vector as lanes_of};
 use super::value::{
@@ -253,12 +253,6 @@ fn arguments_of(ctx: &Context, ty: TypeHandle, item: LangItem) -> Option<Vec<Typ
             PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
         })
         .collect()
-}
-
-/// Whether `ty` is the nominal `String`.
-fn is_string(ctx: &Context, ty: TypeHandle) -> bool {
-    dyn_cast::<StructType>(ctx, ty)
-        .is_some_and(|applied| applied.args.is_empty() && is_stdlib_string_struct(&applied.symbol))
 }
 
 fn is_byte(ctx: &Context, ty: TypeHandle) -> bool {

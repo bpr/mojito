@@ -39,7 +39,7 @@ use super::{
     SlotsAttr, StorageGetOp, VarStoreAttr, carried_place, is_place_step, is_slot, place_root,
     referent,
 };
-use crate::export::slot_values;
+use crate::export::{Packages, export_declarations, slot_values};
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::memory::{GepIndex, gep_index};
@@ -269,8 +269,8 @@ pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
 }
 
 /// Check each place a body of `module` names, and each value it types,
-/// against the function's slots and `declarations`, those of the module
-/// and of the package it links, their expressions in `params`.
+/// against the function's slots and the declarations of the module and of
+/// the package it links, resolved through `packages`.
 ///
 /// They say which field a step names and its type at its struct's
 /// arguments, what a `mojito.place` and a `mojito.loans` record of their
@@ -278,12 +278,9 @@ pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
 /// written through, which member a copy, a move, or a death runs
 /// ([`verify_member_use`]), that an error slot named by its number is one
 /// the body keeps, and that no `RuntimePack` leaves a signature.
-pub fn verify_place_uses(
-    ctx: &Context,
-    params: &ExportContext,
-    module: ModuleOp,
-    declarations: &Declarations,
-) -> Result<()> {
+pub fn verify_place_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
+    let params = &ExportContext::default();
+    let declarations = &export_declarations(ctx, params, module, packages)?;
     let mut packs = HashMap::new();
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         let entry = Operation::get_op::<GeneratorOp>(op, ctx)

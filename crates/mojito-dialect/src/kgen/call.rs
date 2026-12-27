@@ -58,18 +58,20 @@ use pliron::verify_err;
 
 use mojito_types::symbol_ref::SymbolRef;
 
+use super::aggregate::verify_struct_creations;
 use super::constant::ParamConstantOp;
 use super::decl::{import_declaration, passes_byref_result};
-use super::module::linked_package;
+use super::module::{linked_package, struct_decls};
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use super::pog::{OptionalNumber, OptionalType};
 use super::types::{FuncType, GeneratorType, NoneType, PointerType};
-use crate::export::{Packages, export_declarations, export_type_declarations};
+use crate::export::Packages;
 use crate::fold::rules::calls_directly;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::lit::origin::OriginPayload;
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
 use crate::mojito::ATTR_KEY_MOJITO_DECLARATION;
 use crate::mojito::aggregate::ClosureMakeOp;
@@ -809,7 +811,7 @@ impl Verify for CallParamOp {
 /// the generator type that package's declaration signs
 /// ([`crate::kgen::decl::import_declaration`]). A nominal struct creation is
 /// judged against its struct's declaration, the module's or the package's
-/// ([`crate::kgen::aggregate::verify_struct_creations`]). Each call is held to
+/// ([`verify_struct_creations`]). Each call is held to
 /// its callee's declaration too ([`verify::verify_call_uses`]), and each place
 /// to its struct's and its function's, with each copy, move, and death to the
 /// member its type's struct records
@@ -869,11 +871,10 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
             );
         }
     }
-    crate::kgen::aggregate::verify_struct_creations(ctx, module, package.as_ref())?;
-    let params = ExportContext::default();
-    let declarations = export_declarations(ctx, &params, module, packages)?;
-    verify::verify_call_uses(ctx, &params, module, &declarations)?;
-    verify_place_uses(ctx, &params, module, &declarations)
+    let info = TypeDeclInfo::of(ctx, module)?;
+    verify_struct_creations(ctx, module, &info)?;
+    verify::verify_call_uses(ctx, module, &info)?;
+    verify_place_uses(ctx, module, packages)
 }
 
 /// Check that each member a struct instance of `module`, the elaborator's
@@ -895,16 +896,12 @@ pub fn verify_recorded_members(ctx: &Context, module: ModuleOp) -> Result<()> {
         .filter(|op| Operation::is_op::<FuncOp>(*op, ctx))
         .map(|op| Ok(Signature::of(ctx, op)?.symbol))
         .collect::<Result<_>>()?;
-    let declarations = export_type_declarations(ctx, &ExportContext::default(), module)?;
-    for structure in &declarations.structs {
-        for member in &structure.members {
-            if !defined.contains(member.symbol.as_str()) {
+    for (name, structure) in struct_decls(ctx, module)? {
+        for (member, symbol) in structure.members(ctx) {
+            if !defined.contains(&symbol) {
                 return verify_err!(
                     module.loc(ctx),
-                    "struct `{}` records `{}` as its `{}`, which the module does not define",
-                    structure.name,
-                    member.symbol,
-                    member.member
+                    "struct `{name}` records `{symbol}` as its `{member}`, which the module does not define"
                 );
             }
         }

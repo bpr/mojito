@@ -8300,8 +8300,7 @@ pub fn struct_field_types<'a>(
 /// another pack still open (`Tuple[*Ts]` in a generic body) is that pack,
 /// and every other binder an argument binds is replaced by it. An argument
 /// may name the binders themselves (`Counter[length + 1]` inside
-/// `Counter`'s own members), as a call of a member at another instance of
-/// its owner does. `None` when a replacement fails.
+/// `Counter`'s own members). `None` when a replacement fails.
 pub fn struct_instance_types(
     decls: &[ParamDecl],
     arguments: &[TyArg],
@@ -9325,78 +9324,6 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
     // The collector never fails; the rebuilt type is discarded.
     let _ = rewrite_ty(ty, &mut collector);
     collector.output
-}
-
-/// The spelling of a placeholder nested in a call's compile-time argument, or
-/// `None`.
-///
-/// A placeholder is an unbound origin (`origin_unbound`) in a struct's or
-/// reference's origin slot anywhere below the argument's own top level: in
-/// struct arguments, bound packs, tuples, variants, references and the
-/// types a value embeds. A closed level is walked too, since an unbound
-/// origin counts as closed. A binder no argument decides is its own
-/// declaration reference, which the scope rule judges.
-pub fn nested_placeholder(argument: &TyArg) -> Option<&'static str> {
-    struct Finder(Option<&'static str>);
-    impl Finder {
-        fn origin(&mut self, origin: &crate::origin::Origin) {
-            if self.0.is_none() && origin_nests_unbound(origin) {
-                self.0 = Some("origin_unbound");
-            }
-        }
-    }
-    impl TyRewrite for Finder {
-        fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-            match ty.kind() {
-                TyKind::Struct(_, arguments)
-                | TyKind::Assoc {
-                    args: arguments, ..
-                } => {
-                    for argument in arguments {
-                        if let TyArg::Origin(origin, ..) = argument {
-                            self.origin(origin);
-                        }
-                    }
-                }
-                TyKind::Ref(reference) => self.origin(&reference.origin),
-                _ => {}
-            }
-            None
-        }
-
-        fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-            Ok(expr.clone())
-        }
-
-        fn visits_closed(&self) -> bool {
-            true
-        }
-    }
-    let mut finder = Finder(None);
-    // The finder never fails; the rebuilt argument is discarded. The
-    // argument's own top level is the caller's to judge.
-    match argument {
-        TyArg::Ty(ty) => {
-            let _ = rewrite_ty(ty, &mut finder);
-        }
-        TyArg::Origin(crate::origin::Origin::Unbound, ..) => {}
-        TyArg::Val(_) => {
-            let _ = rewrite_tyargs(std::slice::from_ref(argument), &mut finder);
-        }
-        TyArg::Origin(origin, ..) => finder.origin(origin),
-    }
-    finder.0
-}
-
-/// Whether `origin` is, or is built over, the unbound placeholder.
-fn origin_nests_unbound(origin: &crate::origin::Origin) -> bool {
-    use crate::origin::Origin;
-    match origin {
-        Origin::Unbound => true,
-        Origin::Union(origins) => origins.iter().any(origin_nests_unbound),
-        Origin::MutCast(base, _) | Origin::Projected(base, _) => origin_nests_unbound(base),
-        _ => false,
-    }
 }
 
 /// Apply `f` to each type position of a struct's parameter list.
@@ -13072,73 +12999,6 @@ mod generic_callable_identity_tests {
         let bool_result = signature("max_fn", "width", Ty::int(), Ty::bool());
         assert!(!same_generic_callable(&add, &bool_result));
         assert!(!same_generic_callable(&Ty::int(), &Ty::int()));
-    }
-}
-
-#[cfg(test)]
-mod nested_placeholder_tests {
-    use super::*;
-    use crate::origin::{Mutability, Origin, OriginParamId};
-    use test_arguments::IntoArgument;
-
-    fn span(mutability: impl IntoArgument, origin: Origin) -> Ty {
-        TyKind::Struct(
-            SymbolRef::new("Span"),
-            vec![
-                mutability.into_argument(),
-                TyArg::Ty(Ty::int()),
-                TyArg::origin(origin),
-            ],
-        )
-        .into()
-    }
-
-    fn list(element: Ty) -> Ty {
-        TyKind::Struct(SymbolRef::new("List"), vec![TyArg::Ty(element)]).into()
-    }
-
-    /// `List[Span[Int, _]]` nests an unbound origin.
-    #[test]
-    fn nested_unbound_origin_is_a_placeholder() {
-        let ty = list(span(CtValue::Bool(false), Origin::Unbound));
-        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), Some("origin_unbound"));
-    }
-
-    /// A caller's declared `mut` read is open over the caller's binders.
-    #[test]
-    fn nested_origin_mut_read_is_accepted() {
-        let origin = OriginParamId(2);
-        let ty = span(
-            Mutability::param(ParamRef {
-                id: ParamId::new("f", 0),
-                name: "m".into(),
-            })
-            .mut_argument(),
-            Origin::Param(origin),
-        );
-        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), None);
-    }
-
-    #[test]
-    fn nested_closed_origin_is_accepted() {
-        let ty = list(span(CtValue::Bool(true), Origin::Static));
-        assert_eq!(nested_placeholder(&TyArg::Ty(ty)), None);
-    }
-
-    /// A type pack bound whole (`Ts.values`) holds type positions.
-    #[test]
-    fn pack_element_placeholder_is_found() {
-        let element = CtValue::Type(span(CtValue::Bool(false), Origin::Unbound));
-        assert_eq!(
-            nested_placeholder(&TyArg::value(CtValue::Tuple(vec![element]))),
-            Some("origin_unbound")
-        );
-    }
-
-    /// The argument's own top level is the caller's to judge.
-    #[test]
-    fn top_level_placeholders_are_not_nested() {
-        assert_eq!(nested_placeholder(&TyArg::origin(Origin::Unbound)), None);
     }
 }
 

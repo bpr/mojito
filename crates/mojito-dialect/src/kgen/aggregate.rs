@@ -16,12 +16,9 @@
 //! names, by the module's symbol-use verification
 //! ([`verify_struct_creations`]).
 
-use std::collections::HashMap;
-
 use crate::mojito::IndexType;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
-    SingleBlockRegionInterface,
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::Verify;
@@ -38,14 +35,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::InfixOp;
-use mojito_checked::declarations::ImportedDeclarations;
-use mojito_checked::declarations::struct_instance_in;
 use mojito_types::types::{
-    Ty, TyKind, has_host_scalar_value, list_spread, literal_struct_elements, pack_spread,
-    pointer_struct_pointees, storage_value_ty,
+    Ty, TyKind, has_host_scalar_value, literal_struct_elements, pointer_struct_pointees,
+    storage_value_ty,
 };
 
 use super::constant::{Constant, ConstantAttr, constant_of, replace_constant, set_constant};
+use super::declared_params::is_spread;
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
@@ -53,14 +49,14 @@ use crate::export::{ScalarForm, scalar_form};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
+use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::same_type;
-use crate::lit::structs::StructDeclOp;
-use crate::lit::type_decl_info::literal_elements;
+use crate::lit::type_decl_info::{TypeDeclInfo, literal_elements};
 use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::type_facts::{accessible_as, types_compatible};
-use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
+use crate::types::{dyn_cast, import_type, isa};
 
 /// The elements of a literal struct type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -574,44 +570,21 @@ pub(crate) fn index_value(
 /// MLIR's symbol-use verification resolves the symbol, and the creation is
 /// judged against it: one operand per field, and, for a concrete instance,
 /// each operand of its field's type (`types_compatible`). The declaration is a
-/// closed instance's own or else its template's ([`struct_instance_in`]): a
-/// `lit.struct_decl` of the module, or else a struct of the `package` it
-/// links.
-pub fn verify_struct_creations(
-    ctx: &Context,
-    module: ModuleOp,
-    package: Option<&ImportedDeclarations>,
-) -> Result<()> {
-    let mut declared = HashMap::new();
-    for structure in module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
-    {
-        if let Some(symbol) = structure.symbol(ctx) {
-            declared.entry(symbol).or_insert_with(|| {
-                let fields = structure.fields(ctx).into_iter();
-                fields.map(|(_, ty)| ty).collect()
-            });
-        }
-    }
+/// closed instance's own or else its template's
+/// ([`TypeDeclInfo::struct_instance`]), of the module `info` answers for or of
+/// the package it links.
+pub fn verify_struct_creations(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
     let mut creations = Vec::new();
     nominal_creations(ctx, module.get_operation(), &mut creations);
     creations
         .into_iter()
-        .try_for_each(|create| verify_nominal_creation(ctx, create, &declared, package))
+        .try_for_each(|create| verify_nominal_creation(ctx, create, info))
 }
 
 /// Whether `elements` is a list still open: one pack spread, or one list
 /// computed from packs.
 fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
-    let [element] = elements else {
-        return false;
-    };
-    export_type(ctx, &ExportContext::default(), *element).is_ok_and(|element| {
-        pack_spread(std::slice::from_ref(&element)).is_some() || list_spread(&element).is_some()
-    })
+    matches!(elements, [element] if is_spread(ctx, *element))
 }
 
 /// Whether `ty` is upstream's `index`, or the `Int` struct.
@@ -636,65 +609,43 @@ fn nominal_creations(ctx: &Context, op: Ptr<Operation>, out: &mut Vec<StructCrea
     }
 }
 
-/// Check the nominal `create` against its declaration, its module's
-/// declarations' fields `declared` by symbol, and its linked `package`'s read
-/// when the module declares none.
+/// Check the nominal `create` against the declaration `info` answers for its
+/// type.
 fn verify_nominal_creation(
     ctx: &Context,
     create: StructCreateOp,
-    declared: &HashMap<String, Vec<TypeHandle>>,
-    package: Option<&ImportedDeclarations>,
+    info: &TypeDeclInfo,
 ) -> Result<()> {
-    let params = ExportContext::default();
-    let ty = export_type(ctx, &params, create.result_type(ctx))?;
-    let (count, concrete) = if let Some((fields, arguments)) =
-        struct_instance_in(&ty, |name| declared.get(name))
-    {
-        let concrete = arguments
-            .is_empty()
-            .then(|| {
-                fields
-                    .iter()
-                    .map(|field| export_type(ctx, &params, *field))
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()?;
-        (fields.len(), concrete)
-    } else if let Some((declaration, arguments)) =
-        package.and_then(|package| struct_instance_in(&ty, |name| package.structure(name)))
-    {
-        let concrete = arguments.is_empty().then(|| {
-            declaration
-                .fields
-                .iter()
-                .map(|(_, field)| field.clone())
-                .collect()
-        });
-        (declaration.fields.len(), concrete)
-    } else {
+    let ty = create.result_type(ctx);
+    let Some((declaration, arguments)) = info.struct_instance(ctx, ty) else {
         return verify_err!(
             create.loc(ctx),
-            "`kgen.struct_create` builds `{ty}`, which neither the module nor a package it links declares"
+            "`kgen.struct_create` builds `{}`, which neither the module nor a package it links declares",
+            spelled_type(ctx, ty)
         );
     };
+    let fields = declaration.fields(ctx);
     let operands: Vec<_> = create.get_operation().deref(ctx).operands().collect();
-    if operands.len() != count {
+    if operands.len() != fields.len() {
         return verify_err!(
             create.loc(ctx),
-            "`kgen.struct_create` passes {} operands for the {count} fields of `{ty}`",
-            operands.len()
+            "`kgen.struct_create` passes {} operands for the {} fields of `{}`",
+            operands.len(),
+            fields.len(),
+            spelled_type(ctx, ty)
         );
     }
-    let Some(fields) = concrete else {
+    if !arguments.is_empty() {
         return Ok(());
-    };
-    for (index, (operand, field)) in operands.iter().zip(&fields).enumerate() {
+    }
+    for (index, (operand, (_, field))) in operands.iter().zip(&fields).enumerate() {
         let found = operand.get_type(ctx);
-        if !types_compatible(ctx, found, import_type(ctx, field)?) {
+        if !types_compatible(ctx, found, *field) {
             return verify_err!(
                 create.loc(ctx),
-                "`kgen.struct_create`'s operand {index} is a {}, not field {index} of `{ty}`",
-                found.disp(ctx)
+                "`kgen.struct_create`'s operand {index} is a {}, not field {index} of `{}`",
+                found.disp(ctx),
+                spelled_type(ctx, ty)
             );
         }
     }

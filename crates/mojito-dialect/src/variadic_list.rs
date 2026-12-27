@@ -6,7 +6,7 @@
 //! `!lit.ref.pack` holds too, the array a list gathers them in
 //! ([`list_array_type`]), what the list's `@implicit` constructor takes
 //! ([`array_lit_ref_type`], [`list_constructor_args`]), and the list
-//! ([`variadic_list_type`]). A `VariadicPack`'s are the pack
+//! ([`variadic_list_type`], [`is_variadic_list`]). A `VariadicPack`'s are the pack
 //! ([`variadic_pack_type`]), whether it owns its elements ([`pack_owned`]),
 //! and what it holds: their types ([`pack_element_types`]), or the pack it
 //! still spreads ([`pack_spread`]).
@@ -118,6 +118,18 @@ pub fn variadic_list_type(
     let arguments = list_arguments(ctx, element, (mutable, is_owned), origin);
     let arguments = list.apply_named(ctx, &arguments);
     StructType::get(ctx, LangItem::VariadicList.linked().to_string(), arguments).into()
+}
+
+/// Whether `ty` is a `VariadicList[T, is_owned]`, an elaborated instance
+/// included.
+pub fn is_variadic_list(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<StructType>(ctx, ty).is_some_and(|list| {
+        struct_template(&list.symbol) == LangItem::VariadicList.linked()
+            && list
+                .args
+                .iter()
+                .any(|argument| matches!(argument, PayloadTyArg::Ty(_)))
+    })
 }
 
 /// `VariadicPack[origin, element_trait, is_owned, *Ts]` over `pack`, the

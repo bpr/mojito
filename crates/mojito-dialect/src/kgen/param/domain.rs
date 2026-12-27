@@ -16,7 +16,7 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{Ty, laneless_simd_message, struct_template};
+use mojito_types::types::{Ty, is_stdlib_string_struct, laneless_simd_message, struct_template};
 
 use super::value::PayloadValue;
 use super::{ParamKey, PayloadNode, export_meta};
@@ -379,6 +379,12 @@ pub fn is_scalar(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn is_struct(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
     dyn_cast::<StructType>(ctx, ty)
         .is_some_and(|applied| applied.symbol == item.linked() && applied.args.is_empty())
+}
+
+/// Whether `ty` is the nominal `String`.
+pub fn is_string(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<StructType>(ctx, ty)
+        .is_some_and(|applied| applied.args.is_empty() && is_stdlib_string_struct(&applied.symbol))
 }
 
 /// The lane count of a vector, when it is known.

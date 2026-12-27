@@ -1336,24 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3552 The verifiers of the `kgen` ops check types rebuilt as `Ty`**
-
-  Slice W6.15 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `kgen/call/verify.rs` (17 exports), `kgen/func.rs` (17),
-    `kgen/pog.rs` (18), and `kgen/aggregate.rs` (6). The last three also
-    define exports, which stay until R3565 (W6.28).
-  - `verify_struct_creations` (`kgen/aggregate.rs`) looks a package's struct up
-    itself. `KgenModule::lookup_struct` finds it.
-  - A verifier that classifies a struct asks `TypeDeclInfo`.
-  - `kgen/call/verify.rs` replaces a requirement's `Self` through
-    `mojito_types::types::replace_abstract_self`. It exports the signature
-    with its receiver first, so replacing `Self` in the handle before the
-    export fails.
-  - Done when no verifier under `kgen/` exports, and the cases of
-    `tests/dialect_verifier/kgen/` are unchanged.
-  - Depends on R3549 (W6.12).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3553 The verifiers of the `lit`, `mojito`, and `pop` ops check types
   rebuilt as `Ty`**
 
@@ -1362,10 +1344,13 @@ holds the stage's rules.
     (4), `pop/call.rs` (5), the other files of `lit/`, `mojito/`, and `pop/`
     that export, and `hlcf/ops.rs` and `hlcf/interfaces.rs`.
   - `mojito/lifecycle/verify.rs` finds a call's callee in the `Declarations`
-    it is given (`verify_deinit_receiver`), since `verify_symbol_uses` may run
-    before the context has loaded the package. It takes `KgenModule`.
+    it is given (`verify_deinit_receiver`). It takes the `KgenModule` of the
+    `TypeDeclInfo` that `verify_symbol_uses` builds.
   - Delete `export_pair` (`types.rs`), which the two `hlcf` files and
-    `pop/memory.rs` ask at four sites.
+    `pop/memory.rs` ask at four sites. `converts`
+    (`kgen/parameter_evaluator.rs`) asks it too, of a parameter's value.
+  - `verify_place_uses` (`mojito/slot/verify.rs`) builds the declarations of the
+    whole module with `export_declarations`. It takes that `TypeDeclInfo`.
   - `mojito/lifecycle/verify.rs` and `mojito/slot/verify.rs` also ask
     `Declarations` about a struct's fields. They ask `TypeDeclInfo`.
   - Done when no verifier in the crate exports.
@@ -1442,6 +1427,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     policy (invariant 6).
   - `TypeDeclInfo::struct_instance` exports a closed `SIMD` and a known
     `StringLiteral` to name its instance. It asks the handle form.
+  - `call_contract::{bound_requirement, contract_target}` export a function type
+    to name the `__call__` a call through it runs. They ask it too.
   - Done when every symbol of the corpus's modules mangles alike both ways,
     and the elaborator calls only the handle form.
   - Depends on nothing.
@@ -1555,9 +1542,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   left**
 
   Slice W6.27 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `link.rs`, `artifact.rs`, `package.rs`, `kgen/call.rs`,
-    the VM's `machine/dialect.rs`, `type_converter.rs`, and the facade's
-    `package.rs`, `compiler.rs`, and `main.rs`.
+  - Sites: `link.rs`, `artifact.rs`, `package.rs`, the VM's
+    `machine/dialect.rs`, `type_converter.rs`, and the facade's `package.rs`,
+    `compiler.rs`, and `main.rs`.
   - Also the passes that still build the table once R3541 (W6.4) and R3555
     (W6.18) land: 12 files of `transforms/` call one of the three today.
   - Three readers still look a function or a requirement up in the table:
