@@ -7,11 +7,14 @@
 use super::*;
 use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+use mojito_dialect::types::import_type;
 use mojito_symbol::symbol::InstanceArg;
 use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, TyArg, TyKind};
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::printable::Printable;
 use pliron_llvm::attributes::{AggregateAttr, SymbolAddrAttr};
 use pliron_llvm::types::{StructLayout, StructType};
 
@@ -65,7 +68,9 @@ pub fn thunk_function(
 }
 
 /// The native signature of the function `name` of `signature`, its slots
-/// typed by `slot_tys`: the one classification every function takes
+/// typed by `slot_tys` and bound as `bindings` says
+/// ([`mojito_dialect::call_bindings::parameter_bindings_of`]): the one
+/// classification every function takes
 /// (`docs/notes/dialect-lowering.md`, decision 4). `lower` gives
 /// each type's representation, as [`lower_ty`] does. A slot its entry types
 /// by nothing is refused.
@@ -73,9 +78,8 @@ pub fn native_signature(
     ctx: &Context,
     name: &str,
     signature: mojito_checked::declarations::Signature<'_>,
-    slot_tys: &[Option<Ty>],
+    (slot_tys, bindings): (&[Option<Ty>], Vec<ParameterBinding>),
     layout: &LayoutCx<'_>,
-    declarations: &Declarations,
     lower: &dyn Fn(&Ty) -> Result<LowerTy, PlironError>,
 ) -> Result<FnSignature, PlironError> {
     let ret_ty = &signature.ret_ty();
@@ -178,14 +182,11 @@ pub fn native_signature(
     // An owned parameter `lower-arg-conventions` keeps in memory passes as
     // the pointer to its caller's temporary, as a `mut` one passes its
     // caller's storage.
-    let bindings =
-        mojito_dialect::call_bindings::parameter_bindings_of(signature, slot_tys, declarations);
     let mut ref_params: Vec<bool> = (0..param_types.len())
         .map(|slot| {
             signature.is_ref(slot)
                 || (signature.is_owned(slot)
-                    && bindings.get(slot)
-                        == Some(&mojito_dialect::call_bindings::ParameterBinding::Address))
+                    && bindings.get(slot) == Some(&ParameterBinding::Address))
         })
         .collect();
     // A `byref_result` held as a scalar is the caller's result storage, as
@@ -254,7 +255,7 @@ pub fn contract_abi(
     name: &str,
     contract: &Ty,
     layout: &LayoutCx<'_>,
-    declarations: &Declarations,
+    (declarations, info): (&Declarations, &TypeDeclInfo),
 ) -> Result<ContractAbi, PlironError> {
     let refuse = |construct: String| PlironError {
         function: Some(name.to_string()),
@@ -375,9 +376,12 @@ pub fn contract_abi(
         let lowered = lower_ty(name, &ty, layout, declarations, None)?;
         // An owned parameter `lower-arg-conventions` keeps in memory
         // passes the pointer to the caller's temporary.
-        let by_ref = addressed
-            || convention == Some(ArgConvention::Var)
-                && mojito_ir::owned_in_memory(&ty, declarations);
+        let in_memory = || {
+            import_type(ctx, &ty)
+                .and_then(|ty| info.owned_in_memory(ctx, ty))
+                .map_err(|error| refuse(error.disp(ctx).to_string()))
+        };
+        let by_ref = addressed || convention == Some(ArgConvention::Var) && in_memory()?;
         match &lowered {
             _ if by_ref => param_handles.push(ptr_ty),
             LowerTy::Scalar(scalar) => param_handles.push(scalar.handle(ctx)),

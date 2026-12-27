@@ -843,7 +843,7 @@ impl Emitter<'_> {
     }
 
     /// The type `handle` stands for.
-    fn exported(&self, ctx: &Context, handle: TypeHandle) -> Result<Ty, EmitError> {
+    pub fn exported(&self, ctx: &Context, handle: TypeHandle) -> Result<Ty, EmitError> {
         export_type(ctx, self.exports, handle).map_err(|error| self.failed(&error))
     }
 

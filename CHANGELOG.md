@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rules that bind a call's operands are asked of the dialects' own type
+  handles (R3548): `call_bindings`, `call_contract`, `callable_contract`, and
+  `memory_rules`, over `call_contract::CalleeSignature`, which reads a callee's
+  inputs out of its function type as upstream's `kgen::FuncType` holds them. A
+  declared function, a trait's requirement, and a function value had a contract
+  each. A generic callable's contract binds its parameters by identity, where it
+  bound them by name, and a field's address is typed at its struct's origin
+  argument. No program's output changes.
+
 - The rules over a struct's fields and deaths are asked of the dialects' own type
   handles and read each struct from the module's `KgenModule` (R3547):
   `struct_reads`, `destructor_rules`, `pack_spreads`, `consumes`, and

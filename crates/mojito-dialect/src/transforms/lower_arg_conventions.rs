@@ -52,7 +52,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declarations::entry_parameter_ty;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
@@ -60,7 +59,7 @@ use super::callees::Callees;
 use super::run_folding;
 use super::trivial_types::TrivialTypes;
 use crate::call_bindings::{
-    loaded_call_operands, loaded_indirect_call_operands, parameter_bindings_of,
+    loaded_call_operands, loaded_indirect_call_operands, parameter_bindings_of, slot_types,
     spilled_call_operands, spilled_indirect_call_operands,
 };
 use crate::fold::FoldAdaptor;
@@ -217,30 +216,17 @@ fn rebind_arguments(
     let Some(callee) = rewriter.adaptor.callee(ctx, &symbol)? else {
         return Ok(false);
     };
-    let signature = mojito_checked::declarations::Signature::of(Some(&callee.declaration));
     let block = func.body(ctx);
     let old = arguments(ctx, block);
-    let entry_tys: Vec<Option<Ty>> = old
-        .iter()
-        .map(|argument| rewriter.adaptor.ty(ctx, *argument))
-        .collect();
-    let params: Vec<Option<Ty>> = (0..old.len())
-        .map(|slot| {
-            signature.param_ty_with(slot, |slot| {
-                entry_tys
-                    .get(slot)?
-                    .as_ref()
-                    .map(|ty| entry_parameter_ty(ty).clone())
-            })
-        })
-        .collect();
-    let bindings = parameter_bindings_of(signature, &params, types.declarations());
+    let entry_tys = types_of(ctx, &old);
+    let params = slot_types(ctx, &callee.operands, &entry_tys);
+    let info = types.type_decl_info();
+    let bindings = parameter_bindings_of(ctx, &callee.operands, &params, info)?;
     let rebound: Vec<(usize, EntryRebinding, Location)> = bindings
         .into_iter()
         .enumerate()
         .filter_map(|(position, binding)| {
-            let entry = entry_tys[position].as_ref()?;
-            let rebinding = entry_rebinding(entry, params[position].as_ref()?, binding)?;
+            let rebinding = entry_rebinding(ctx, entry_tys[position], params[position]?, binding)?;
             let own = first_use_location(ctx, rewriter, function, old[position]);
             Some((position, rebinding, own))
         })
@@ -255,7 +241,6 @@ fn rebind_arguments(
         let argument = old[position];
         let made = match rebinding {
             EntryRebinding::Store { value } => {
-                let value = import_type(ctx, &value)?;
                 let new = new_argument(ctx, rewriter, block, position, value);
                 let allocation =
                     StackAllocationOp::new(ctx, argument.get_type(ctx)).get_operation();
@@ -266,7 +251,6 @@ fn rebind_arguments(
                 vec![allocation, store]
             }
             EntryRebinding::Load { pointer } => {
-                let pointer = import_type(ctx, &pointer)?;
                 let new = new_argument(ctx, rewriter, block, position, pointer);
                 let load = LoadOp::new(ctx, new, argument.get_type(ctx)).get_operation();
                 rewriter.replace_value_at(ctx, &own, argument, load);
@@ -280,6 +264,11 @@ fn rebind_arguments(
     }
     func.retype_arguments(ctx)?;
     Ok(true)
+}
+
+/// The types of `values`.
+fn types_of(ctx: &Context, values: &[Value]) -> Vec<TypeHandle> {
+    values.iter().map(|value| value.get_type(ctx)).collect()
 }
 
 /// A new argument of `ty` to `block`, after its argument `position`, named
@@ -360,13 +349,7 @@ impl LoweredCall {
         types: &TrivialTypes,
         half: Half,
     ) -> Result<Vec<usize>> {
-        let declarations = types.declarations();
-        let argument_tys = |arguments: Vec<Value>| {
-            arguments
-                .into_iter()
-                .map(|argument| rewriter.adaptor.ty(ctx, argument))
-                .collect::<Option<Vec<Ty>>>()
-        };
+        let info = types.type_decl_info();
         match self {
             Self::Direct(call) => {
                 let (Some(symbol), Some(gap)) = (call.callee(ctx), call.gap(ctx)) else {
@@ -375,43 +358,32 @@ impl LoweredCall {
                 let Some(callee) = rewriter.adaptor.callee(ctx, &symbol.symbol)? else {
                     return Ok(Vec::new());
                 };
-                let Some(operand_tys) = argument_tys(call.arguments(ctx)) else {
-                    return Ok(Vec::new());
-                };
+                let operand_tys = types_of(ctx, &call.arguments(ctx));
                 let rule = match half {
                     Half::Load => loaded_call_operands,
                     Half::Spill => spilled_call_operands,
                 };
                 let spread = spread_position(&gap.spread);
-                Ok(rule(
-                    &callee.declaration,
-                    &operand_tys,
-                    spread,
-                    declarations,
-                ))
+                rule(ctx, callee, &operand_tys, spread, info)
             }
             Self::Indirect(call) => {
                 let (Some(gap), Some(operands)) = (call.gap(ctx), call.call_operands(ctx)) else {
                     return Ok(Vec::new());
                 };
                 let contract = match gap.instantiated_contract {
-                    OptionalType::Some(contract) => types.export(ctx, contract).ok(),
-                    OptionalType::Absent => operands
-                        .leading
-                        .and_then(|callee| rewriter.adaptor.ty(ctx, callee)),
+                    OptionalType::Some(contract) => Some(contract),
+                    OptionalType::Absent => operands.leading.map(|callee| callee.get_type(ctx)),
                 };
                 let (Some(contract), None) = (contract, spread_position(&gap.spread)) else {
                     return Ok(Vec::new());
                 };
-                let Some(operand_tys) = argument_tys(operands.arguments) else {
-                    return Ok(Vec::new());
-                };
+                let operand_tys = types_of(ctx, &operands.arguments);
                 let rule = match half {
                     Half::Load => loaded_indirect_call_operands,
                     Half::Spill => spilled_indirect_call_operands,
                 };
                 let leading = call.leading_operands(ctx);
-                Ok(rule(&contract, &operand_tys, declarations)
+                Ok(rule(ctx, contract, &operand_tys, info)?
                     .into_iter()
                     .map(|position| leading + position)
                     .collect())

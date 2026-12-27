@@ -41,6 +41,7 @@ use crate::kgen::func::{export_generator, import_generator};
 use crate::kgen::module::Callee;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType};
+use crate::lit::type_decl_info::parameter_bounds;
 use crate::mojito::OptionalName;
 use crate::mojito::call::{
     ATTR_KEY_MOJITO_METHOD_CALL, CallAttr, CallMethodOp, MethodCallAttr, OptionalBound,
@@ -48,6 +49,7 @@ use crate::mojito::call::{
     import_param_args,
 };
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallAttr, OperatorCallOp};
+use crate::mojito::slot::referent;
 use crate::rewriter::{nested_ops, operands};
 use crate::transforms::method_calls::{replace_call, result_types};
 use crate::transforms::trivial_types::TrivialTypes;
@@ -64,26 +66,25 @@ use crate::value::{RefinedBound, witness_arguments};
 ///
 /// # Errors
 ///
-/// A receiver whose type does not export, or a bound that does not read
+/// A bound that does not read
 /// ([`KgenModule::call_requirement`](crate::kgen::module::KgenModule::call_requirement)).
 pub fn record_selecting_bounds(
     ctx: &Context,
     instance: Ptr<Operation>,
-    params: &ExportContext,
     types: &TrivialTypes,
 ) -> Result<()> {
     for op in nested_ops(ctx, instance) {
         let Some((target, OptionalBound::Absent)) = selection(ctx, op) else {
             continue;
         };
-        let receiver = operand_ty(ctx, params, op, 0)?;
+        let receiver = op.deref(ctx).get_operand(0).get_type(ctx);
         if types
             .module()
-            .call_requirement(ctx, &target, Some(&receiver), None)?
+            .call_requirement(ctx, &target, Some(receiver), None)?
             .is_some()
-            && let TyKind::Param { bounds, .. } = receiver_value_ty(&receiver).kind()
+            && let Some(bounds) = parameter_bounds(ctx, referent(ctx, receiver).unwrap_or(receiver))
         {
-            let bound = RefinedBound::boxed(bounds.clone());
+            let bound = RefinedBound::boxed(bounds);
             set_refined_bound(ctx, op, &OptionalBound::import(Some(&bound)));
         }
     }
@@ -156,10 +157,11 @@ pub fn settle_contracts(
 ) -> Result<()> {
     for op in nested_ops(ctx, instance) {
         if let Some((target, OptionalBound::Some(_))) = selection(ctx, op) {
+            let receiver = op.deref(ctx).get_operand(0).get_type(ctx);
             let forgotten = !is_trait_dispatch_symbol(&target)
                 || types
                     .module()
-                    .call_requirement(ctx, &target, Some(&operand_ty(ctx, params, op, 0)?), None)?
+                    .call_requirement(ctx, &target, Some(receiver), None)?
                     .is_some();
             if forgotten {
                 set_refined_bound(ctx, op, &OptionalBound::Absent);
@@ -402,6 +404,7 @@ fn call_inflated(
     let Some(Callee {
         signature,
         declaration,
+        ..
     }) = types.module().callee(ctx, symbol)?
     else {
         return input_err_noloc!(
@@ -550,10 +553,11 @@ fn adopt_callee_binders(ctx: &Context, op: Ptr<Operation>, params: &ExportContex
     let OptionalName::Some(target) = &gap.resolved else {
         return Ok(());
     };
-    let receiver = operand_ty(ctx, params, op, 0)?;
-    if !calls_bound_callee(&receiver, &gap.method, target) {
+    let receiver = op.deref(ctx).get_operand(0).get_type(ctx);
+    if !calls_bound_callee(ctx, receiver, &gap.method, target) {
         return Ok(());
     }
+    let receiver = operand_ty(ctx, params, op, 0)?;
     if let Some((decls, arguments)) = adopted_binders(
         ctx,
         params,

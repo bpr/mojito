@@ -1,181 +1,210 @@
 //! The parameters a call binds its arguments to, and which of them take
 //! ownership.
 //!
-//! Upstream's `lit.call` carries its callee's argument conventions; the ops
+//! Upstream's `lit.call` carries its callee's `!lit.fn` signature; the ops
 //! name a callee instead, a declared function, a trait requirement, or a
-//! `def(...)` bound's signature ([`Callee`]), whose [`ParameterContract`]
-//! binds each argument ([`ArgumentBinding`]). An argument a `var` or `deinit`
-//! parameter takes ([`owned_convention`]) ends an owned register
-//! ([`owned_register`]).
+//! `def(...)` bound's signature, and a [`CalleeSignature`] is what any of
+//! them says of the call's operands. It binds each argument
+//! ([`ArgumentBinding`]), and an argument a `var` or `deinit` parameter takes
+//! ([`owned_convention`]) ends an owned register ([`owned_register`]).
+
+use std::borrow::Cow;
+
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
-use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
-use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_symbol::symbol::{callable_requirement_target, is_callable_contract_dispatch};
+use mojito_checked::declaration::SlotParameter;
+use mojito_symbol::symbol::{
+    is_callable_contract_dispatch, is_inflated_function_name, is_trait_dispatch_symbol,
+};
 use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigMutability, SigOrigin};
-use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{FuncTy, ParamDecl, Ty, TyArg, TyKind, struct_instance_types};
-use std::collections::HashMap;
-use std::hash::BuildHasher;
 
-use crate::binder_scopes::nested_application_scope;
-use crate::instantiation::peel_refs;
-use crate::value::{GetWitness, Reg};
+use crate::kgen::module::KgenModule;
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::pog::{PassingKind, PogDefault, VariadicKind};
+use crate::kgen::types::{FuncType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::utils::function;
+use crate::lit::signature::PayloadRefArg;
+use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
+use crate::lit::types::{MetaType, RefType, StructType, TraitType};
+use crate::mojito::slot::{peeled, referent};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
-/// What a call binds: a declared function, a requirement a call through
-/// a trait bound selects, or the one `__call__` requirement of a
-/// `def(...)` bound, which its signature spells.
-#[derive(Clone, Copy)]
-pub enum Callee<'a> {
-    Declared(&'a FunctionDeclaration),
-    Required(&'a TraitRequirement),
-    Contract(&'a FuncTy),
-}
-
-impl<'a> Callee<'a> {
-    /// The declaration a direct call of `callee` binds.
-    pub fn direct(declarations: &'a Declarations, callee: &str) -> Option<Self> {
-        declarations.function(callee).map(Self::Declared)
-    }
-
-    /// The callee a method, operator, or subscript call of `target` binds
-    /// over a receiver of type `receiver`: its declaration, or for a call
-    /// through a bound, the requirement the bound trait or a parent
-    /// declares. The bound is the one the call records it was selected
-    /// through (`refined_bound`, upstream's downcast receiver), else the
-    /// receiver type parameter's own, or its `def(...)` bound.
-    pub fn resolve(
-        declarations: &'a Declarations,
-        target: &str,
-        receiver: Option<&'a Ty>,
-        refined_bound: Option<&[String]>,
-    ) -> Option<Self> {
-        declarations
-            .function(target)
-            .map(Self::Declared)
-            .or_else(|| {
-                declarations
-                    .call_requirement(target, receiver, refined_bound)
-                    .map(Self::Required)
-            })
-            .or_else(|| callable_bound_requirement(receiver?, target).map(Self::Contract))
-    }
-
-    /// The requirement a `kgen.call_param` of `witness` binds.
-    pub fn witness(declarations: &'a Declarations, witness: &GetWitness) -> Option<Self> {
-        declarations
-            .witness_requirement(&witness.trait_name, &witness.requirement)
-            .map(Self::Required)
-    }
-
-    /// The parameters the call binds its arguments to.
-    pub fn contract(self) -> ParameterContract<'a> {
-        match self {
-            Self::Declared(declaration) => declaration.into(),
-            Self::Required(requirement) => requirement.into(),
-            Self::Contract(function) => function.into(),
-        }
-    }
-
-    /// The receiver convention a declaration or a requirement declares; a
-    /// function type's callee is no receiver.
-    pub const fn receiver_convention(self) -> Option<ArgConvention> {
-        match self {
-            Self::Declared(declaration) => declaration.receiver_convention,
-            Self::Required(requirement) => requirement.receiver_convention,
-            Self::Contract(_) => None,
-        }
-    }
-}
-
-/// A call receiver's type: the value its operand passes, the referent of
-/// a reference, as upstream's call reads its receiver operand's SSA type.
-pub fn receiver_ty<S: BuildHasher>(
-    receiver: Reg,
-    register_types: &HashMap<u32, Ty, S>,
-) -> Option<&Ty> {
-    register_types.get(&receiver.0).map(receiver_value_ty)
-}
-
-/// The parameters a call binds its arguments to, as a declaration, a
-/// requirement, or a function type spells them.
-pub struct ParameterContract<'c> {
-    pub names: &'c [String],
-    pub types: &'c [Ty],
-    pub conventions: &'c [Option<ArgConvention>],
-    /// The first positional argument the variadic collector takes.
-    pub collector: Option<usize>,
-    /// The convention the variadic collector takes its arguments by.
-    pub collector_convention: Option<ArgConvention>,
-    /// Whether a keyword collector (`var **kwargs`) takes every keyword
-    /// argument naming no parameter; Mojo's is always owned.
-    pub keyword_collector: bool,
-    /// The operand layout a call passes ([`CallLayout`]).
+/// What a callee's signature says of the operands a call passes it, read
+/// from the inputs of its `!kgen.func`.
+///
+/// The default takes no operand and returns no result in memory, as an
+/// undeclared body does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalleeSignature {
+    /// A method's or a requirement's `self`.
+    pub receiver: Option<Input>,
+    /// The regular parameters, in declaration order.
+    pub parameters: Vec<Input>,
+    /// Whether each regular parameter has no default.
+    pub required: Vec<bool>,
+    /// The positional collector, `*args`.
+    pub collector: Option<Input>,
+    /// The keyword collector, `**kwargs`, which Mojo spells `var`.
+    pub keyword_collector: Option<Input>,
+    /// The `byref_result` input the result initializes, of the result's type.
+    pub result: Option<Input>,
+    /// The operand layout a call passes, its receiver aside.
     pub layout: CallLayout,
+    /// Whether it is a trait requirement's, which spells its parameters over
+    /// `Self`, so an operand's type is its parameter's at the call.
+    pub requirement: bool,
 }
 
-impl<'c> From<&'c FunctionDeclaration> for ParameterContract<'c> {
-    fn from(declaration: &'c FunctionDeclaration) -> Self {
+impl Default for CalleeSignature {
+    fn default() -> Self {
         Self {
-            names: &declaration.param_names,
-            types: &declaration.param_types,
-            conventions: &declaration.param_conventions,
-            collector: declaration.variadic_index,
-            collector_convention: declaration.variadic_convention,
-            keyword_collector: declaration.kw_variadic.is_some(),
-            layout: declaration.call_layout(),
+            receiver: None,
+            parameters: Vec::new(),
+            required: Vec::new(),
+            collector: None,
+            keyword_collector: None,
+            result: None,
+            layout: CallLayout::new(0, None, false),
+            requirement: false,
         }
     }
 }
 
-impl<'c> From<&'c TraitRequirement> for ParameterContract<'c> {
-    fn from(requirement: &'c TraitRequirement) -> Self {
-        Self {
-            names: &requirement.param_names,
-            types: &requirement.param_types,
-            conventions: &requirement.param_conventions,
-            collector: requirement.variadic_index,
-            collector_convention: requirement.variadic_convention,
-            keyword_collector: requirement.kw_variadic.is_some(),
-            layout: requirement.call_layout(),
+impl CalleeSignature {
+    /// The signature of the declared function whose generator is `generator`,
+    /// its first input its receiver when it is a `method`. `None` for a type
+    /// that is no function's.
+    pub fn of_declaration(ctx: &Context, generator: TypeHandle, method: bool) -> Option<Self> {
+        Self::read(ctx, &function(ctx, generator)?, method)
+    }
+
+    /// The signature of a trait requirement whose generator is `generator`.
+    pub fn of_requirement(ctx: &Context, generator: TypeHandle) -> Option<Self> {
+        let mut signature = Self::of_declaration(ctx, generator, true)?;
+        signature.requirement = true;
+        Some(signature)
+    }
+
+    /// The signature a call through a value of the function type `func` binds,
+    /// which is no receiver of it.
+    pub fn of_value(ctx: &Context, func: &FuncType) -> Option<Self> {
+        Self::read(ctx, func, false)
+    }
+
+    /// The signature a method, operator, or subscript call of `target` binds
+    /// over a receiver of type `receiver`.
+    ///
+    /// It is its declaration's, or for a call through a bound, that of the
+    /// requirement the bound trait or a parent declares. The bound is the one
+    /// the call records it was selected through (`refined_bound`, upstream's
+    /// downcast receiver), else the receiver type parameter's own, or its
+    /// `def(...)` bound.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::callee`] and [`KgenModule::call_requirement`].
+    pub fn resolve<'m>(
+        ctx: &Context,
+        module: &'m KgenModule,
+        target: &str,
+        receiver: Option<TypeHandle>,
+        refined_bound: Option<&[String]>,
+    ) -> Result<Option<Cow<'m, Self>>> {
+        if let Some(callee) = module.callee(ctx, target)? {
+            return Ok(Some(Cow::Borrowed(&callee.operands)));
+        }
+        if let Some(generator) = module.call_requirement(ctx, target, receiver, refined_bound)? {
+            return Ok(Self::of_requirement(ctx, generator).map(Cow::Owned));
+        }
+        Ok(receiver
+            .and_then(|receiver| callable_bound_requirement(ctx, receiver, target))
+            .and_then(|bound| Self::of_value(ctx, &function(ctx, bound)?))
+            .map(Cow::Owned))
+    }
+
+    /// The signature of the requirement a `kgen.call_param` of `trait_name`'s
+    /// `requirement` binds.
+    ///
+    /// # Errors
+    ///
+    /// As [`KgenModule::witness_signature`].
+    pub fn witness(
+        ctx: &Context,
+        module: &KgenModule,
+        trait_name: &str,
+        requirement: &str,
+    ) -> Result<Option<Self>> {
+        Ok(module
+            .witness_signature(ctx, trait_name, requirement)?
+            .and_then(|generator| Self::of_requirement(ctx, generator)))
+    }
+
+    /// The parameter slots a body binds: its receiver, its regular
+    /// parameters, its collectors, and its `byref_result`.
+    pub const fn slot_count(&self) -> usize {
+        self.receiver.is_some() as usize + self.layout.len() + self.result.is_some() as usize
+    }
+
+    /// The parameter slot `slot` of a body binds, and what kind it is; `None`
+    /// past the last.
+    pub fn slot(&self, slot: usize) -> Option<(SlotParameter, Input)> {
+        let Some(index) = slot.checked_sub(usize::from(self.receiver.is_some())) else {
+            return Some((SlotParameter::Receiver, self.receiver?));
+        };
+        match self.layout.slot(index) {
+            Some(LayoutSlot::Regular(position)) => Some((
+                SlotParameter::Position(position),
+                *self.parameters.get(position)?,
+            )),
+            Some(LayoutSlot::Variadic) => Some((SlotParameter::Variadic, self.collector?)),
+            Some(LayoutSlot::KwVariadic) => {
+                Some((SlotParameter::KwVariadic, self.keyword_collector?))
+            }
+            None if index == self.layout.len() => Some((SlotParameter::Result, self.result?)),
+            None => None,
         }
     }
-}
 
-impl<'c> From<&'c FuncTy> for ParameterContract<'c> {
-    fn from(function: &'c FuncTy) -> Self {
-        let collector = function
-            .variadic
-            .as_ref()
-            .map(|_| function.keyword_only.unwrap_or(function.params.len()));
-        Self {
-            names: &function.names,
-            types: &function.params,
-            conventions: &function.conventions,
-            collector,
-            collector_convention: function.variadic_convention,
-            keyword_collector: function.kw_variadic.is_some(),
-            layout: function.call_layout(),
+    /// The type slot `slot` of a body binds: a regular parameter's or the
+    /// result's as declared, and the receiver's or a collector's as `entry`,
+    /// the body's own entry register, types it.
+    pub fn slot_ty(&self, slot: usize, entry: Option<TypeHandle>) -> Option<TypeHandle> {
+        let (parameter, input) = self.slot(slot)?;
+        match parameter {
+            SlotParameter::Position(_) | SlotParameter::Result => Some(input.ty),
+            SlotParameter::Receiver | SlotParameter::Variadic | SlotParameter::KwVariadic => entry,
         }
     }
-}
 
-impl ParameterContract<'_> {
     /// Whether parameter `slot` takes ownership of its argument: a `var` or
     /// `deinit` convention, upstream's owned argument conventions.
     pub fn consumes(&self, slot: usize) -> bool {
-        owned_convention(self.conventions.get(slot).copied().flatten())
+        self.parameters
+            .get(slot)
+            .is_some_and(|input| owned_convention(input.convention))
+    }
+
+    /// Whether the receiver takes ownership of its argument.
+    pub fn consumes_receiver(&self) -> bool {
+        self.receiver
+            .is_some_and(|input| owned_convention(input.convention))
     }
 
     /// Whether the argument `binding` binds is one its parameter takes
     /// ownership of.
     pub fn consumes_binding(&self, binding: ArgumentBinding) -> bool {
-        match binding {
-            ArgumentBinding::Slot(slot) => self.consumes(slot),
-            ArgumentBinding::Collector => owned_convention(self.collector_convention),
+        let collector = match binding {
+            ArgumentBinding::Slot(slot) => return self.consumes(slot),
+            ArgumentBinding::Collector => self.collector,
             ArgumentBinding::Unbound => self.keyword_collector,
-        }
+        };
+        collector.is_some_and(|input| owned_convention(input.convention))
     }
 
     /// The parameter each of `count` arguments binds: the slot of its
@@ -191,7 +220,11 @@ impl ParameterContract<'_> {
                 Some(LayoutSlot::Regular(slot)) => ArgumentBinding::Slot(slot),
                 Some(LayoutSlot::Variadic) => ArgumentBinding::Collector,
                 Some(LayoutSlot::KwVariadic) => ArgumentBinding::Unbound,
-                None if self.collector.is_some_and(|collector| index >= collector) => {
+                None if self
+                    .layout
+                    .variadic
+                    .is_some_and(|collector| index >= collector) =>
+                {
                     ArgumentBinding::Collector
                 }
                 None => ArgumentBinding::Slot(index),
@@ -206,6 +239,79 @@ impl ParameterContract<'_> {
         !placed
             && (collectors || matches!(binding, ArgumentBinding::Slot(_)))
             && self.consumes_binding(binding)
+    }
+
+    /// The signature `func` spells, its first input a receiver when it is a
+    /// `method`. Its implicit error argument, which no operand binds, is left
+    /// out.
+    fn read(ctx: &Context, func: &FuncType, method: bool) -> Option<Self> {
+        let inputs = dyn_cast::<FunctionType>(ctx, func.values)?.arg_types();
+        let mut contracts = func.metadata.origins.ref_args.iter();
+        let mut read = Self::default();
+        let mut variadic = None;
+        for ((ty, pog), convention) in inputs
+            .into_iter()
+            .zip(&func.args.pogs)
+            .zip(&func.metadata.conventions)
+        {
+            let convention = convention.export().ok().flatten();
+            let mut input = Input::new(ctx, ty, convention);
+            match pog.variadic {
+                VariadicKind::NotVararg if pog.passing == PassingKind::Implicit => {
+                    if convention == Some(ArgConvention::Out) {
+                        read.result = Some(input);
+                    }
+                }
+                VariadicKind::NotVararg => {
+                    input.reference |= matches!(contracts.next(), Some(PayloadRefArg::Ref(_)));
+                    if method && read.receiver.is_none() {
+                        read.receiver = Some(input);
+                    } else {
+                        read.parameters.push(input);
+                        read.required.push(pog.default == PogDefault::Absent);
+                    }
+                }
+                VariadicKind::PosVararg | VariadicKind::PackVararg => {
+                    variadic = Some(Some(read.parameters.len()));
+                    read.collector = Some(input);
+                }
+                VariadicKind::KwVararg => {
+                    input.convention = Some(ArgConvention::Var);
+                    read.keyword_collector = Some(input);
+                }
+            }
+        }
+        read.layout = CallLayout::new(
+            read.parameters.len(),
+            variadic,
+            read.keyword_collector.is_some(),
+        );
+        Some(read)
+    }
+}
+
+/// One input of a [`CalleeSignature`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Input {
+    /// The type of the value the input takes: the referent of the `!lit.ref`
+    /// a declared `ref` parameter is typed by.
+    pub ty: TypeHandle,
+    pub convention: Option<ArgConvention>,
+    /// Whether it binds its operand as a reference: a `mut` or `ref` one, or
+    /// one whose function type spells a `ref` contract.
+    pub reference: bool,
+}
+
+impl Input {
+    fn new(ctx: &Context, ty: TypeHandle, convention: Option<ArgConvention>) -> Self {
+        let referent = dyn_cast::<RefType>(ctx, ty)
+            .filter(|_| convention == Some(ArgConvention::Ref))
+            .map(|reference| reference.referent);
+        Self {
+            ty: referent.unwrap_or(ty),
+            convention,
+            reference: ArgConvention::is_reference(convention),
+        }
     }
 }
 
@@ -226,17 +332,19 @@ pub enum ArgumentBinding {
 /// trait, a type), no function value, which owns nothing (upstream passes
 /// a thin one as a register-passable trivial value and a closure is a
 /// struct of pointers), and a type whose drop runs code.
-pub fn owned_register(ty: &Ty, declarations: &Declarations) -> bool {
-    let untracked = matches!(
-        ty.kind(),
-        TyKind::Ref(_)
-            | TyKind::ParamList(_)
-            | TyKind::AnyTrait(_)
-            | TyKind::AnyStruct(_)
-            | TyKind::Trait(_)
-            | TyKind::TypeType
-    ) || ty.is_runtime_function();
-    !untracked && !declarations.drop_runs_no_code(ty)
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::drop_runs_no_code`].
+pub fn owned_register(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> Result<bool> {
+    let runtime_function = function(ctx, ty).is_some() && !is_parametric_function(ctx, ty);
+    let untracked = isa::<RefType>(ctx, ty)
+        || isa::<ParamListType>(ctx, ty)
+        || isa::<MetaType>(ctx, ty)
+        || isa::<TraitType>(ctx, ty)
+        || isa::<TypeType>(ctx, ty)
+        || runtime_function;
+    Ok(!untracked && !info.drop_runs_no_code(ctx, ty)?)
 }
 
 /// Whether `convention` takes ownership of its argument.
@@ -246,58 +354,30 @@ pub const fn owned_convention(convention: Option<ArgConvention>) -> bool {
 
 /// The signature a call through a value of type `ty` binds: a function
 /// type, generic or not, or a type parameter's callable bound.
-pub fn callable_contract(ty: &Ty) -> Option<&FuncTy> {
-    match ty.kind() {
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => callable_contract(bound),
-        kind => kind.callable(),
+pub fn callable_contract(ctx: &Context, ty: TypeHandle) -> Option<FuncType> {
+    match callable_bound(ctx, ty) {
+        Some(bound) => callable_contract(ctx, bound),
+        None => function(ctx, ty),
     }
 }
 
-/// Whether `ty`, through any references, is a type parameter with a
-/// `def(...)` bound.
-pub fn is_callable_bound(ty: &Ty) -> bool {
-    matches!(
-        peel_refs(ty).kind(),
-        TyKind::Param {
-            callable_bound: Some(_),
-            ..
-        }
-    )
+/// The `def(...)` bound of the type parameter `ty`, through any references.
+pub fn bound_callee(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    callable_bound(ctx, peeled(ctx, ty))
 }
 
-/// The requirement a call through a value of type `callee` calls, when the
-/// check resolved it to `resolved`: a `def(...)` bound's `__call__`.
-///
-/// `None` for a callee that is no such bound's, or a call resolved to
-/// another function, which calls the value itself.
-pub fn called_bound_requirement(callee: &Ty, resolved: Option<&str>) -> Option<String> {
-    is_callable_bound(callee)
-        .then(|| callable_requirement_target(peel_refs(callee)))
-        .flatten()
-        .filter(|requirement| resolved.is_none_or(|target| target == requirement))
-}
-
-/// The signature a call of `target` on a receiver of type `receiver`
-/// binds when it calls a `def(...)` bound's `__call__` requirement, over
-/// a generic bound's own binders; `None` for any other call.
-pub fn callable_bound_requirement<'t>(receiver: &'t Ty, target: &str) -> Option<&'t FuncTy> {
+/// The `def(...)` bound whose `__call__` requirement a call of `target` on a
+/// receiver of type `receiver` calls, over a generic bound's own binders;
+/// `None` for any other call.
+pub fn callable_bound_requirement(
+    ctx: &Context,
+    receiver: TypeHandle,
+    target: &str,
+) -> Option<TypeHandle> {
     if !is_callable_contract_dispatch(target) {
         return None;
     }
-    match peel_refs(receiver).kind() {
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => match bound.kind() {
-            TyKind::Func(function) => Some(function),
-            TyKind::GenericFunc(generic) => Some(&generic.func),
-            _ => None,
-        },
-        _ => None,
-    }
+    bound_callee(ctx, receiver).filter(|bound| function(ctx, *bound).is_some())
 }
 
 /// Whether the reference `returned` by a call through a function type has the
@@ -333,147 +413,93 @@ pub fn contract_permits_origin(signature: &RefSig, returned: &RefTy) -> bool {
     }
 }
 
-/// The signature a call of `method`, resolved to `target`, binds on a
-/// receiver of a function's inflated type.
+/// The function an inflated function type `ty` calls, through any references
+/// (upstream's `#__CALL__#`).
 ///
-/// It is the type's `INFLATED_CALLEE` signature, as its declaration records
-/// it, at the receiver's application. Upstream's `#__CALL__#` is the
-/// inflated type's `__call__` witness, so a `def(...)` bound's requirement
-/// call binds its callee's signature. The arguments of a callee nested in
-/// another body lead with the binders in scope where it is declared
-/// ([`nested_application_scope`]), which the signature names by identity and
-/// the application replaces. `None` for any other call, or a receiver whose
-/// signature the application does not close.
-pub fn inflated_bound_contract(
-    receiver: &Ty,
-    method: &str,
-    target: &str,
-    declarations: &Declarations,
-) -> Option<Ty> {
-    if method != "__call__" || !is_callable_contract_dispatch(target) {
+/// It is the function's symbol, and the arguments it leads with. `None` for
+/// any other type, or one whose callee is not closed.
+pub fn inflated_callee(ctx: &Context, ty: TypeHandle) -> Option<(String, Vec<PayloadTyArg>)> {
+    let applied = dyn_cast::<StructType>(ctx, peeled(ctx, ty))?;
+    if !is_inflated_function_name(&applied.symbol) {
         return None;
     }
-    let receiver = peel_refs(receiver);
-    let callee = mojito_symbol::symbol::inflated_callee(receiver)?;
-    let (name, _) = receiver.kind().as_non_pointer_struct()?;
-    let ParamDecl::Value { ty: signature, .. } =
-        declarations.structure(name)?.param_decls.first()?
-    else {
+    let Some(PayloadTyArg::Val(callee)) = applied.args.first() else {
         return None;
     };
-    let scope = nested_application_scope(
-        &callee.symbol,
-        |name| declarations.function(name),
-        |name| declarations.structure(name),
-        |name| declarations.trait_declaration(name),
-    );
-    let arguments = callee.arguments.get(..scope.len())?;
-    struct_instance_types(&scope, arguments, std::slice::from_ref(signature))?.pop()
+    match callee.get(ctx).node.as_constant()? {
+        PayloadValue::FuncSymbol { symbol, arguments } => Some((symbol.clone(), arguments.clone())),
+        _ => None,
+    }
 }
 
 /// Whether a call of `method`, resolved to `target`, on a receiver of
 /// type `receiver` calls a `def(...)` bound's `__call__` requirement,
 /// which its bound's signature binds rather than a trait's witness.
-pub fn calls_bound_callee(receiver: &Ty, method: &str, target: &str) -> bool {
-    method == "__call__" && callable_bound_requirement(receiver, target).is_some()
+pub fn calls_bound_callee(ctx: &Context, receiver: TypeHandle, method: &str, target: &str) -> bool {
+    method == "__call__" && callable_bound_requirement(ctx, receiver, target).is_some()
 }
 
-/// The witness a method call through a trait bound calls.
+/// The witness a method call through a trait bound calls: the receiver's
+/// type and the trait declaring the requirement.
 ///
 /// The call is of `method`, resolved to the requirement dispatch symbol
 /// `dispatch`, on a receiver of type `receiver`, as upstream's call
-/// through a bound is a `kgen.call_param` of `#kgen.get_witness`. It names the receiver's type through any reference, the trait
-/// declaring the requirement among the bound the call was selected
-/// through (`refined_bound`, upstream's downcast receiver) or the receiver
-/// type parameter's own bounds, and the dispatch symbol. `None` for a
-/// target that is no dispatch symbol, a `def(...)` bound's `__call__`
-/// ([`calls_bound_callee`]), and a requirement no bound declares.
+/// through a bound is a `kgen.call_param` of `#kgen.get_witness`. The
+/// receiver's type is read through its reference, and the trait is the one
+/// `declaring` finds among the bound the call was selected through
+/// (`refined_bound`, upstream's downcast receiver) or the receiver type
+/// parameter's own bounds. `None` for a target that is no dispatch symbol, a
+/// `def(...)` bound's `__call__` ([`calls_bound_callee`]), and a requirement
+/// no bound declares.
+///
+/// # Errors
+///
+/// As `declaring`.
 pub fn method_witness(
-    receiver: &Ty,
+    ctx: &Context,
+    receiver: TypeHandle,
     (method, dispatch): (&str, &str),
     refined_bound: Option<&[String]>,
-    declarations: &Declarations,
-) -> Option<GetWitness> {
-    if !mojito_symbol::symbol::is_trait_dispatch_symbol(dispatch)
-        || calls_bound_callee(receiver, method, dispatch)
-    {
-        return None;
+    declaring: impl FnOnce(&[String], &str) -> Result<Option<String>>,
+) -> Result<Option<(TypeHandle, String)>> {
+    if !is_trait_dispatch_symbol(dispatch) || calls_bound_callee(ctx, receiver, method, dispatch) {
+        return Ok(None);
     }
-    let ty = receiver_value_ty(receiver);
-    let bounds = match (refined_bound, ty.kind()) {
-        (Some(bound), _) => bound,
-        (None, TyKind::Param { bounds, .. }) => bounds.as_slice(),
-        _ => return None,
+    let ty = referent(ctx, receiver).unwrap_or(receiver);
+    let own = refined_bound.map_or_else(|| parameter_bounds(ctx, ty), |_| None);
+    let Some(bounds) = refined_bound.or(own.as_deref()) else {
+        return Ok(None);
     };
-    let (trait_name, _) = declarations.declaring_trait(bounds, dispatch)?;
-    Some(GetWitness {
-        ty: ty.clone(),
-        trait_name,
-        requirement: mojito_types::symbol_ref::SymbolRef::new(dispatch),
-    })
+    Ok(declaring(bounds, dispatch)?.map(|trait_name| (ty, trait_name)))
 }
 
-/// The expression a subscript's compile-time index denotes, as a call of
-/// an accessor taking no run-time index carries it beside the solved
-/// argument ([`index_parameter`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IndexParameter {
-    /// The expression the check's solved argument denotes, none when the
-    /// attribute it is closes it.
-    Solved(Option<ParamExpr>),
-    /// The expression the enclosing binders build, which the check
-    /// records no argument for.
-    Rebuilt,
-}
-
-/// The expression the compile-time index of a subscript denotes.
-///
-/// It is read from the compile-time arguments the check solved for the
-/// accessor, `instantiated`, at the index parameter's `position` among
-/// the accessor's own `count` parameters, which end `instantiated` (a
-/// struct's parameters and a `ref self`'s binders come first). The index
-/// is an integer literal when `literal_index`. A residual argument built
-/// from the enclosing binders (`self[Self.Ts.length - 1 - i]`) is that
-/// expression, which the elaborator evaluates per instance. A parameter
-/// attribute the check closed from an operation (`t[N + 1]`) is its
-/// value, as Mojo's call carries it. Any other index, and one the check
-/// recorded no argument for, is rebuilt from its binders.
-pub fn index_parameter(
-    instantiated: &[TyArg],
-    (position, count): (usize, usize),
-    literal_index: bool,
-) -> IndexParameter {
-    let argument = instantiated
-        .len()
-        .checked_sub(count)
-        .filter(|_| position < count)
-        .and_then(|own| instantiated.get(own + position));
-    match argument {
-        Some(argument) if let Some(residual) = argument.as_residual() => {
-            IndexParameter::Solved(Some(residual.clone()))
-        }
-        Some(argument) if argument.is_parameter_attribute() && !literal_index => {
-            IndexParameter::Solved(argument.value_expr())
-        }
-        _ => IndexParameter::Rebuilt,
+/// The `def(...)` bound of the type parameter `ty`.
+fn callable_bound(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    match &dyn_cast::<ParamType>(ctx, ty)?.0 {
+        ParamTypeBody::Binder { callable_bound, .. } => *callable_bound,
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_symbol::symbol::{SignatureKey, TRAIT_DISPATCH, method_symbol};
+    use mojito_types::origin::CallableEnvironment;
+    use mojito_types::param_expr::ParamRef;
     use mojito_types::symbol_ref::SymbolRef;
+    use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
-    #[test]
-    fn compile_time_values_and_thin_functions_are_not_owned() {
-        let declarations = Declarations::default();
-        let struct_ty = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
-        let thin = Ty::new(TyKind::Func(Box::new(FuncTy {
-            environment: mojito_types::origin::CallableEnvironment::Thin,
-            params: Vec::new(),
-            names: Vec::new(),
+    use crate::types::import_type;
+
+    /// The thin function type taking one `Int` by `convention`.
+    fn thin(convention: Option<ArgConvention>) -> Ty {
+        TyKind::Func(Box::new(FuncTy {
+            environment: CallableEnvironment::Thin,
+            params: vec![Ty::int()],
+            names: vec!["x".to_string()],
             ret: Ty::none(),
-            required: Vec::new(),
+            required: vec![true],
             variadic: None,
             variadic_convention: None,
             kw_variadic: None,
@@ -481,175 +507,122 @@ mod tests {
             keyword_only: None,
             raises: false,
             error: None,
-            conventions: Vec::new(),
-            ref_params: Vec::new(),
+            conventions: vec![convention],
+            ref_params: vec![None],
             ref_return: None,
-            transfers: mojito_types::types::TransferSet::default(),
+            transfers: TransferSet::default(),
             defaults: None,
-        })));
-        assert!(!owned_register(&thin, &declarations));
-        assert!(!owned_register(&Ty::new(TyKind::TypeType), &declarations));
-        assert!(!owned_register(
-            &Ty::new(TyKind::ParamList(struct_ty.clone())),
-            &declarations
-        ));
-        assert!(owned_register(&struct_ty, &declarations));
+        }))
+        .into()
     }
 
     fn param(bounds: &[&str], callable_bound: Option<Ty>) -> Ty {
         Ty::new(TyKind::Param {
-            binder: mojito_types::param_expr::ParamRef::unbound("T"),
+            binder: ParamRef::unbound("T"),
             bounds: bounds.iter().map(ToString::to_string).collect(),
             callable_bound,
             trait_param: None,
         })
     }
 
-    fn copy_dispatch() -> String {
-        mojito_symbol::symbol::method_symbol(
-            mojito_symbol::symbol::TRAIT_DISPATCH,
-            "copy",
-            &mojito_symbol::symbol::SignatureKey::from_tys([]),
+    fn structure() -> Ty {
+        Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()))
+    }
+
+    fn dispatch(method: &str) -> String {
+        method_symbol(TRAIT_DISPATCH, method, &SignatureKey::from_tys([]))
+    }
+
+    fn handle(ctx: &Context, ty: &Ty) -> TypeHandle {
+        import_type(ctx, ty).expect("imports")
+    }
+
+    /// The witness of a call of `method` on `receiver`, found among the
+    /// compiler-known traits.
+    fn witness(
+        ctx: &Context,
+        receiver: &Ty,
+        (method, dispatch): (&str, &str),
+        refined: Option<&[String]>,
+    ) -> Option<(TypeHandle, String)> {
+        let module = KgenModule::default();
+        method_witness(
+            ctx,
+            handle(ctx, receiver),
+            (method, dispatch),
+            refined,
+            |bounds, dispatch| {
+                let declaring = module.declaring_trait(ctx, bounds, dispatch)?;
+                Ok(declaring.map(|(trait_name, _)| trait_name))
+            },
         )
+        .expect("reads")
+    }
+
+    #[test]
+    fn compile_time_values_and_thin_functions_are_not_owned() {
+        let ctx = &Context::new();
+        let info = TypeDeclInfo::default();
+        let owned = |ty: &Ty| owned_register(ctx, handle(ctx, ty), &info).expect("judges");
+        assert!(!owned(&thin(None)));
+        assert!(!owned(&Ty::new(TyKind::TypeType)));
+        assert!(!owned(&Ty::new(TyKind::ParamList(structure()))));
+        assert!(owned(&structure()));
     }
 
     #[test]
     fn a_call_through_a_bound_calls_its_declaring_traits_witness() {
-        let declarations = Declarations::default();
-        let dispatch = copy_dispatch();
+        let ctx = &Context::new();
+        let copy = dispatch("copy");
+        let copyable = "Copyable".to_string();
         let refined = vec!["ImplicitlyCopyable".to_string()];
-        let concrete = Ty::new(TyKind::Struct(SymbolRef::new("S"), Vec::new()));
-        let witness = method_witness(
-            &concrete,
-            ("copy", &dispatch),
-            Some(&refined),
-            &declarations,
-        )
-        .expect("the refined bound's parent declares `copy`");
-        assert_eq!(witness.trait_name, "Copyable");
-        assert_eq!(witness.ty, concrete);
-        let own = method_witness(
-            &param(&["Copyable"], None),
-            ("copy", &dispatch),
+        assert_eq!(
+            witness(ctx, &structure(), ("copy", &copy), Some(&refined)),
+            Some((handle(ctx, &structure()), copyable.clone())),
+            "the refined bound's parent declares `copy`"
+        );
+        let own = param(&["Copyable"], None);
+        assert_eq!(
+            witness(ctx, &own, ("copy", &copy), None),
+            Some((handle(ctx, &own), copyable)),
+            "the parameter's own bound declares `copy`"
+        );
+        assert_eq!(
+            witness(ctx, &structure(), ("copy", &copy), None),
             None,
-            &declarations,
-        )
-        .expect("the parameter's own bound declares `copy`");
-        assert_eq!(own.trait_name, "Copyable");
-        assert_eq!(own.requirement.as_str(), dispatch);
-        assert!(
-            method_witness(&concrete, ("copy", &dispatch), None, &declarations).is_none(),
             "a concrete receiver selected through no bound has no witness"
         );
     }
 
     #[test]
     fn a_direct_target_and_a_callable_bounds_call_have_no_witness() {
-        let declarations = Declarations::default();
+        let ctx = &Context::new();
         let receiver = param(&["Copyable"], None);
-        assert!(method_witness(&receiver, ("copy", "S.copy"), None, &declarations).is_none());
-        let signature = Ty::new(TyKind::Func(Box::new(FuncTy {
-            environment: mojito_types::origin::CallableEnvironment::Thin,
-            params: Vec::new(),
-            names: Vec::new(),
-            ret: Ty::none(),
-            required: Vec::new(),
-            variadic: None,
-            variadic_convention: None,
-            kw_variadic: None,
-            positional_only: None,
-            keyword_only: None,
-            raises: false,
-            error: None,
-            conventions: Vec::new(),
-            ref_params: Vec::new(),
-            ref_return: None,
-            transfers: mojito_types::types::TransferSet::default(),
-            defaults: None,
-        })));
-        let callable = param(&[], Some(signature));
-        let call = mojito_symbol::symbol::method_symbol(
-            mojito_symbol::symbol::TRAIT_DISPATCH,
-            "__call__",
-            &mojito_symbol::symbol::SignatureKey::from_tys([]),
-        );
-        assert!(calls_bound_callee(&callable, "__call__", &call));
-        assert!(method_witness(&callable, ("__call__", &call), None, &declarations).is_none());
+        assert_eq!(witness(ctx, &receiver, ("copy", "S.copy"), None), None);
+        let callable = param(&[], Some(thin(None)));
+        let call = dispatch("__call__");
+        let calls = |method: &str| calls_bound_callee(ctx, handle(ctx, &callable), method, &call);
+        assert!(calls("__call__"));
+        assert!(!calls("copy"));
+        assert_eq!(witness(ctx, &callable, ("__call__", &call), None), None);
     }
 
     #[test]
-    fn a_compile_time_index_reads_its_solved_residual() {
-        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
-            mojito_types::param_expr::ParamId::new("f", 0),
-            "i",
-            mojito_types::param_expr::MetaTy::Value(Ty::int()),
-        );
-        let solved = [TyArg::Val(residual.clone())];
-        assert_eq!(
-            index_parameter(&solved, (0, 1), false),
-            IndexParameter::Solved(Some(residual.clone()))
-        );
-        assert_eq!(
-            index_parameter(&solved, (0, 1), true),
-            IndexParameter::Solved(Some(residual))
-        );
-    }
-
-    #[test]
-    fn a_compile_time_index_closed_from_an_operation_is_its_attribute() {
-        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
-            "a".into(),
-        )));
-        assert!(attribute.is_parameter_attribute());
-        assert_eq!(
-            index_parameter(std::slice::from_ref(&attribute), (0, 1), false),
-            IndexParameter::Solved(attribute.value_expr())
-        );
-    }
-
-    #[test]
-    fn a_literal_or_unsolved_compile_time_index_is_rebuilt() {
-        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
-            "a".into(),
-        )));
-        assert_eq!(
-            index_parameter(std::slice::from_ref(&attribute), (0, 1), true),
-            IndexParameter::Rebuilt
-        );
-        assert_eq!(index_parameter(&[], (0, 1), false), IndexParameter::Rebuilt);
-        assert_eq!(
-            index_parameter(&[TyArg::Ty(Ty::int()), TyArg::Ty(Ty::int())], (0, 1), false),
-            IndexParameter::Rebuilt
-        );
-    }
-
-    #[test]
-    fn a_compile_time_index_is_read_among_the_accessors_own_parameters() {
-        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
-            mojito_types::param_expr::ParamId::new("f", 0),
-            "i",
-            mojito_types::param_expr::MetaTy::Value(Ty::int()),
-        );
-        let solved = [
-            TyArg::Ty(Ty::int()),
-            TyArg::Ty(Ty::bool()),
-            TyArg::Val(residual.clone()),
-        ];
-        assert_eq!(
-            index_parameter(&solved, (0, 1), false),
-            IndexParameter::Solved(Some(residual.clone()))
-        );
-        assert_eq!(
-            index_parameter(&solved, (1, 2), false),
-            IndexParameter::Solved(Some(residual))
-        );
-        assert_eq!(
-            index_parameter(&solved, (0, 2), false),
-            IndexParameter::Rebuilt
-        );
-        assert_eq!(
-            index_parameter(&solved, (0, 4), false),
-            IndexParameter::Rebuilt
-        );
+    fn a_callable_bounds_call_binds_the_bounds_signature() {
+        let ctx = &Context::new();
+        let module = KgenModule::default();
+        let callable = param(&[], Some(thin(Some(ArgConvention::Var))));
+        let signature = CalleeSignature::resolve(
+            ctx,
+            &module,
+            &dispatch("__call__"),
+            Some(handle(ctx, &callable)),
+            None,
+        )
+        .expect("reads")
+        .expect("the bound's requirement");
+        assert_eq!(signature.receiver, None);
+        assert!(signature.consumes(0));
+        assert_eq!(signature.parameters[0].ty, handle(ctx, &Ty::int()));
     }
 }

@@ -1197,7 +1197,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             let call = if let Some(moved) = Operation::get_op::<ValueMoveOp>(site, self.ctx) {
                 Ok(lower_move(self.ctx, &rewriter, moved, callee))
             } else if let Some(copied) = Operation::get_op::<ValueCopyOp>(site, self.ctx) {
-                let source = copy_source(self.ctx, &rewriter, copied);
+                let source = copy_source(self.ctx, copied);
                 lower_copy(self.ctx, &mut rewriter, copied, callee, source)
             } else {
                 continue;

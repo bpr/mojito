@@ -8,7 +8,7 @@
 //! An accessor taking no run-time index (`__getitem_param__[i: Int]`) is
 //! passed no index operand: its call carries the index as a compile-time
 //! argument, with the expression the index denotes
-//! ([`mojito_dialect::call_contract::index_parameter`]), and the index's definition
+//! ([`index_parameter`]), and the index's definition
 //! goes while nothing else reads it and it has no effect.
 //!
 //! Two Mojito-only shapes are kept here: a subscript's result is never
@@ -28,13 +28,14 @@ use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedSubscriptArg,
 };
+use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::reads_receiver_by_value;
-use mojito_dialect::call_contract::{Callee, IndexParameter, index_parameter};
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
 use mojito_dialect::value::CallParamArg;
 use mojito_hir::hir::HirExpr;
+use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{ParamDecl, Ty, TyArg, has_free_parameters, literal_materializes_to};
 
 use crate::call_defaults::DefaultBindings;
@@ -541,13 +542,18 @@ impl<'a> Emitter<'a> {
         contract: &CheckedCallContract,
     ) -> bool {
         let (MethodCallee::Direct(symbol) | MethodCallee::Bound(symbol)) = target;
-        Callee::resolve(
-            self.declarations,
-            symbol,
-            self.value_tys.get(&receiver),
-            contract.refined_bound.as_deref(),
-        )
-        .is_some_and(|callee| callee.contract().layout.is_empty())
+        let layout = match self.declarations.function(symbol) {
+            Some(declaration) => Some(declaration.call_layout()),
+            None => self
+                .declarations
+                .call_requirement(
+                    symbol,
+                    self.value_tys.get(&receiver),
+                    contract.refined_bound.as_deref(),
+                )
+                .map(TraitRequirement::call_layout),
+        };
+        layout.is_some_and(|layout| layout.is_empty())
     }
 
     /// The compile-time arguments subscript `node`'s call, bound by
@@ -622,7 +628,7 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         indexes: &[CheckedNodeId],
         own: (usize, usize),
-    ) -> Result<Option<mojito_types::param_expr::ParamExpr>, EmitError> {
+    ) -> Result<Option<ParamExpr>, EmitError> {
         let literal_index = indexes
             .first()
             .and_then(|index| self.tables.expression(*index))
@@ -688,4 +694,131 @@ fn argument_sources(args: &[CheckedSubscriptArg]) -> Vec<CheckedCallArgumentSour
             }
         })
         .collect()
+}
+
+/// The expression a subscript's compile-time index denotes, as a call of
+/// an accessor taking no run-time index carries it beside the solved
+/// argument ([`index_parameter`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IndexParameter {
+    /// The expression the check's solved argument denotes, none when the
+    /// attribute it is closes it.
+    Solved(Option<ParamExpr>),
+    /// The expression the enclosing binders build, which the check
+    /// records no argument for.
+    Rebuilt,
+}
+
+/// The expression the compile-time index of a subscript denotes.
+///
+/// It is read from the compile-time arguments the check solved for the
+/// accessor, `instantiated`, at the index parameter's `position` among
+/// the accessor's own `count` parameters, which end `instantiated` (a
+/// struct's parameters and a `ref self`'s binders come first). The index
+/// is an integer literal when `literal_index`. A residual argument built
+/// from the enclosing binders (`self[Self.Ts.length - 1 - i]`) is that
+/// expression, which the elaborator evaluates per instance. A parameter
+/// attribute the check closed from an operation (`t[N + 1]`) is its
+/// value, as Mojo's call carries it. Any other index, and one the check
+/// recorded no argument for, is rebuilt from its binders.
+fn index_parameter(
+    instantiated: &[TyArg],
+    (position, count): (usize, usize),
+    literal_index: bool,
+) -> IndexParameter {
+    let argument = instantiated
+        .len()
+        .checked_sub(count)
+        .filter(|_| position < count)
+        .and_then(|own| instantiated.get(own + position));
+    match argument {
+        Some(argument) if let Some(residual) = argument.as_residual() => {
+            IndexParameter::Solved(Some(residual.clone()))
+        }
+        Some(argument) if argument.is_parameter_attribute() && !literal_index => {
+            IndexParameter::Solved(argument.value_expr())
+        }
+        _ => IndexParameter::Rebuilt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_compile_time_index_reads_its_solved_residual() {
+        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
+            mojito_types::param_expr::ParamId::new("f", 0),
+            "i",
+            mojito_types::param_expr::MetaTy::Value(Ty::int()),
+        );
+        let solved = [TyArg::Val(residual.clone())];
+        assert_eq!(
+            index_parameter(&solved, (0, 1), false),
+            IndexParameter::Solved(Some(residual.clone()))
+        );
+        assert_eq!(
+            index_parameter(&solved, (0, 1), true),
+            IndexParameter::Solved(Some(residual))
+        );
+    }
+
+    #[test]
+    fn a_compile_time_index_closed_from_an_operation_is_its_attribute() {
+        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
+            "a".into(),
+        )));
+        assert!(attribute.is_parameter_attribute());
+        assert_eq!(
+            index_parameter(std::slice::from_ref(&attribute), (0, 1), false),
+            IndexParameter::Solved(attribute.value_expr())
+        );
+    }
+
+    #[test]
+    fn a_literal_or_unsolved_compile_time_index_is_rebuilt() {
+        let attribute = TyArg::Val(ParamExpr::of_value(mojito_types::ct::CtValue::Str(
+            "a".into(),
+        )));
+        assert_eq!(
+            index_parameter(std::slice::from_ref(&attribute), (0, 1), true),
+            IndexParameter::Rebuilt
+        );
+        assert_eq!(index_parameter(&[], (0, 1), false), IndexParameter::Rebuilt);
+        assert_eq!(
+            index_parameter(&[TyArg::Ty(Ty::int()), TyArg::Ty(Ty::int())], (0, 1), false),
+            IndexParameter::Rebuilt
+        );
+    }
+
+    #[test]
+    fn a_compile_time_index_is_read_among_the_accessors_own_parameters() {
+        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
+            mojito_types::param_expr::ParamId::new("f", 0),
+            "i",
+            mojito_types::param_expr::MetaTy::Value(Ty::int()),
+        );
+        let solved = [
+            TyArg::Ty(Ty::int()),
+            TyArg::Ty(Ty::bool()),
+            TyArg::Val(residual.clone()),
+        ];
+        assert_eq!(
+            index_parameter(&solved, (0, 1), false),
+            IndexParameter::Solved(Some(residual.clone()))
+        );
+        assert_eq!(
+            index_parameter(&solved, (1, 2), false),
+            IndexParameter::Solved(Some(residual))
+        );
+        assert_eq!(
+            index_parameter(&solved, (0, 2), false),
+            IndexParameter::Rebuilt
+        );
+        assert_eq!(
+            index_parameter(&solved, (0, 4), false),
+            IndexParameter::Rebuilt
+        );
+    }
 }

@@ -468,7 +468,8 @@ impl Planner<'_> {
             };
             let reference_ty = self.types.export(ctx, reference.get_type(ctx))?;
             let value_ty = self.types.export(ctx, value.get_type(ctx))?;
-            let lent = addressed_operand(&reference_ty, &value_ty).is_some()
+            let lent = addressed_operand(ctx, reference.get_type(ctx), value.get_type(ctx))
+                .is_some()
                 || (Operation::is_op::<LoadOp>(op, ctx)
                     && kgen_pointee(&reference_ty).is_some_and(|element| {
                         lit_lowered_type(element) == lit_lowered_type(&value_ty)

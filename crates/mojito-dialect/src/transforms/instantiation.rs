@@ -158,7 +158,7 @@ fn bind(
     types: &TrivialTypes,
 ) -> Result<Option<u32>> {
     let params = ExportContext::default();
-    record_selecting_bounds(ctx, op, &params, types)?;
+    record_selecting_bounds(ctx, op, types)?;
     if replace_regions(ctx, op, instantiation)?.is_some() {
         return Ok(None);
     }

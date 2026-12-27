@@ -106,8 +106,9 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_checked::declaration::InlineLevel;
-use mojito_checked::declarations::{Signature, entry_parameter_ty};
-use mojito_dialect::call_bindings::ParameterBinding;
+use mojito_checked::declarations::Signature;
+use mojito_dialect::call_bindings::{ParameterBinding, parameter_bindings_of, slot_types};
+use mojito_dialect::call_contract::CalleeSignature;
 use mojito_dialect::export::export_function_declaration;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
@@ -248,28 +249,29 @@ impl FunctionAbi {
         let signature = Signature::of(declaration.as_ref());
         let KgenSignature { symbol, inline, .. } = carried_signature;
         let loc = op.deref(ctx).loc().clone();
-        let declarations = converter.declarations();
-        let entries = func
+        let info = converter.type_decl_info();
+        let entries: Vec<TypeHandle> = func
             .body(ctx)
             .deref(ctx)
             .arguments()
-            .map(|argument| converter.ty(ctx, argument.get_type(ctx)))
-            .collect::<Result<Vec<Ty>>>()?;
-        let slot_tys: Vec<Option<Ty>> = (0..signature.slot_count())
-            .map(|slot| {
-                signature.param_ty_with(slot, |slot| {
-                    entries.get(slot).map(entry_parameter_ty).cloned()
-                })
-            })
+            .map(|argument| argument.get_type(ctx))
             .collect();
+        let undeclared = CalleeSignature::default();
+        let callee = info.module().callee(ctx, &symbol)?;
+        let operands = callee.map_or(&undeclared, |callee| &callee.operands);
+        let slot_tys = slot_types(ctx, operands, &entries);
+        let bindings = parameter_bindings_of(ctx, operands, &slot_tys, info)?;
+        let slot_tys = slot_tys
+            .into_iter()
+            .map(|slot| slot.map(|ty| converter.ty(ctx, ty)).transpose())
+            .collect::<Result<Vec<_>>>()?;
         let lower = |ty: &Ty| converter.lower_ty(&symbol, ty);
         let native = native_signature(
             ctx,
             &symbol,
             signature,
-            &slot_tys,
+            (&slot_tys, bindings),
             &converter.layout(),
-            declarations,
             &lower,
         )
         .map_err(|error| carried(loc.clone(), error))?;

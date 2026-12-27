@@ -44,7 +44,6 @@ use pliron::value::Value;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::is_trait_dispatch_symbol;
 use mojito_types::origin::Mutability;
 use mojito_types::types::{Ty, TyKind};
@@ -68,7 +67,6 @@ use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, operands, ops_after, replace_results, results};
 use crate::transforms::lifecycle_calls::{immutable_reference, plain_gap};
 use crate::types::{ExportContext, export_type, import_type};
-use crate::value::GetWitness;
 
 /// Where the postlude of a call's result adapter goes
 /// ([`postlude_placement`]).
@@ -197,13 +195,12 @@ pub fn call_resolved_method(
 ///
 /// # Errors
 ///
-/// A receiver whose type does not export.
+/// A trait that does not read ([`KgenModule::declaring_trait`]).
 pub fn method_call_witness(
     ctx: &Context,
-    params: &ExportContext,
     call: CallMethodOp,
-    declarations: &Declarations,
-) -> Result<Option<GetWitness>> {
+    symbols: &KgenModule,
+) -> Result<Option<GetWitnessAttr>> {
     let Some(gap) = call.gap(ctx) else {
         return Ok(None);
     };
@@ -215,12 +212,29 @@ pub fn method_call_witness(
         OptionalBound::Some(bound) => Some(bound.traits.as_slice()),
         OptionalBound::Absent => None,
     };
-    Ok(method_witness(
-        &export_type(ctx, params, receiver.get_type(ctx))?,
+    let receiver = receiver.get_type(ctx);
+    let mut signature = None;
+    let witness = method_witness(
+        ctx,
+        receiver,
         (&gap.method, dispatch),
         bound,
-        declarations,
-    ))
+        |bounds, dispatch| {
+            let declaring = symbols.declaring_trait(ctx, bounds, dispatch)?;
+            Ok(declaring.map(|(trait_name, declared)| {
+                signature = Some(declared);
+                trait_name
+            }))
+        },
+    )?;
+    Ok(witness
+        .zip(signature)
+        .map(|((type_value, trait_symbol), signature)| GetWitnessAttr {
+            type_value,
+            trait_symbol,
+            witness_name: dispatch.clone(),
+            signature,
+        }))
 }
 
 /// Make the `mojito.call_method` `call` the `kgen.call_param` of
@@ -229,30 +243,11 @@ pub fn method_call_witness(
 ///
 /// # Errors
 ///
-/// A witness whose type does not import, or whose trait declares no such
-/// requirement.
-pub fn call_witness(
-    ctx: &mut Context,
-    call: CallMethodOp,
-    witness: &GetWitness,
-    symbols: &KgenModule,
-) -> Result<()> {
+/// A call without its gap attribute.
+pub fn call_witness(ctx: &mut Context, call: CallMethodOp, witness: GetWitnessAttr) -> Result<()> {
     let op = call.get_operation();
-    let (Some(gap), Some(signature)) = (
-        call.gap(ctx),
-        symbols.witness_signature(ctx, &witness.trait_name, &witness.requirement)?,
-    ) else {
-        return input_err_noloc!(
-            "`{}` declares no `{}` for a call through it",
-            witness.trait_name,
-            witness.requirement
-        );
-    };
-    let callee = GetWitnessAttr {
-        type_value: import_type(ctx, &witness.ty)?,
-        trait_symbol: witness.trait_name.clone(),
-        witness_name: witness.requirement.to_string(),
-        signature,
+    let Some(gap) = call.gap(ctx) else {
+        return input_err_noloc!("a `mojito.call_method` carries its `mojito_method_call`");
     };
     let gap = CallParamAttr {
         receiver: true,
@@ -266,7 +261,7 @@ pub fn call_witness(
         param_args: gap.param_args,
     };
     let (operands, types) = (operands(ctx, op), result_types(ctx, op));
-    let made = CallParamOp::new(ctx, callee, gap, operands, types);
+    let made = CallParamOp::new(ctx, witness, gap, operands, types);
     replace_call(ctx, op, made.get_operation());
     Ok(())
 }
@@ -278,10 +273,9 @@ pub fn call_witness(
 ///
 /// # Errors
 ///
-/// A receiver whose type does not export.
+/// As [`KgenModule::callee`].
 pub fn directly_called_method<'d>(
     ctx: &Context,
-    params: &ExportContext,
     call: CallMethodOp,
     symbols: &'d KgenModule,
 ) -> Result<Option<&'d Callee>> {
@@ -293,11 +287,7 @@ pub fn directly_called_method<'d>(
     };
     let receiver = call.get_operation().deref(ctx).get_operand(0);
     if is_trait_dispatch_symbol(callee)
-        || calls_bound_callee(
-            &export_type(ctx, params, receiver.get_type(ctx))?,
-            &gap.method,
-            callee,
-        )
+        || calls_bound_callee(ctx, receiver.get_type(ctx), &gap.method, callee)
     {
         return Ok(None);
     }

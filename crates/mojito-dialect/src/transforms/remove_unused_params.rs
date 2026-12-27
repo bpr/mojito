@@ -61,7 +61,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{Use, Value};
 
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::{Declarations, addressed_receiver, receiver_value_ty};
+use mojito_checked::declarations::{Declarations, receiver_value_ty};
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::Ty;
 
@@ -78,6 +78,7 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::mojito::call::{CallAttr, CallMethodOp, name_of, optional_name};
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::scalar::OperatorCallOp;
+use crate::mojito::slot::referent;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
     PayloadErrorSlot,
@@ -908,19 +909,21 @@ fn rewrite_of(
         let operation = op.deref(ctx);
         (operation.get_operand(0), operation.get_operand(1))
     };
-    let (a_ty, b_ty) = (
-        types.export(ctx, a.get_type(ctx))?,
-        types.export(ctx, b.get_type(ctx))?,
-    );
+    let (a_ty, b_ty) = (a.get_type(ctx), b.get_type(ctx));
+    let Some(callee) = types.module().callee(ctx, target.name)? else {
+        return Ok(None);
+    };
+    let (signature, info) = (&callee.operands, types.type_decl_info());
     let argument_removed = removed_argument_operands(declaration, target.slots, 1).contains(&0);
     let receiver_fits = receiver_removed
-        || addressed_receiver(&a_ty).is_some()
-        || by_address_receiver(declaration, &a_ty, types.declarations()).is_none();
+        || referent(ctx, a_ty).is_some()
+        || by_address_receiver(ctx, signature, a_ty, info)?.is_none();
     let argument_fits = argument_removed
-        || by_address_parameter(declaration, types.declarations(), 0).is_none()
-        || declaration
-            .value_ty(0)
-            .is_some_and(|param| addressed_operand(&b_ty, param).is_some());
+        || by_address_parameter(ctx, signature, 0, b_ty, info)?.is_none()
+        || signature
+            .parameters
+            .first()
+            .is_some_and(|param| addressed_operand(ctx, b_ty, param.ty).is_some());
     if !(receiver_fits && argument_fits) {
         return Ok(None);
     }
@@ -937,7 +940,7 @@ fn rewrite_of(
         } else {
             vec![0]
         },
-        receiver: receiver_value_ty(&a_ty).clone(),
+        receiver: spelled(a)?,
     }))
 }
 

@@ -15,7 +15,7 @@ use mojito_ast::call::{ArgSlot, CallLayout, CallSlots, CallVariadics, match_call
 use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource, CheckedConst};
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::Declarations;
-use mojito_dialect::call_bindings::{by_address_parameter, requirement_by_address_parameter};
+use mojito_dialect::call_bindings::by_address;
 use mojito_types::types::{FuncTy, ParamDecl, Ty};
 use std::borrow::Cow;
 
@@ -183,16 +183,26 @@ impl<'a> ShapedCallee<'a> {
     }
 
     /// Whether the parameter at `slot` takes its argument's storage, the
-    /// value of type `ty` at the call ([`by_address_parameter`]).
+    /// value of type `ty` at the call ([`by_address`]).
     pub fn by_address(self, slot: usize, ty: &Ty, declarations: &Declarations) -> bool {
-        match self {
-            Self::Declared(declaration) => {
-                by_address_parameter(declaration, declarations, slot).is_some()
-            }
+        let (convention, reference, ty) = match self {
+            Self::Declared(declaration) => (
+                declaration.param_conventions.get(slot),
+                declaration.ref_params.get(slot).copied(),
+                declaration.value_ty(slot),
+            ),
             Self::Required(requirement) => {
-                requirement_by_address_parameter(requirement, slot, ty, declarations).is_some()
+                let convention = requirement.param_conventions.get(slot);
+                let reference = convention.map(|held| ArgConvention::is_reference(*held));
+                (convention, reference, Some(ty))
             }
-        }
+        };
+        convention
+            .zip(reference)
+            .zip(ty)
+            .is_some_and(|((convention, reference), ty)| {
+                by_address(*convention, reference, declarations.register_passable(ty)).is_some()
+            })
     }
 }
 

@@ -1034,19 +1034,24 @@ impl<'a> Emitter<'a> {
         let Some(receiver_ty) = self.value_tys.get(&receiver) else {
             return self.refuse("expr.untyped");
         };
-        let Some(witness) = method_witness(
+        let receiver_ty = import_type(ctx, receiver_ty).map_err(|error| self.failed(&error))?;
+        let mut declared = None;
+        let witness = method_witness(
+            ctx,
             receiver_ty,
             (requirement_method(dispatch), dispatch),
             contract.refined_bound.as_deref(),
-            self.declarations,
-        ) else {
+            |bounds, dispatch| {
+                let declaring = self.declarations.declaring_trait(bounds, dispatch);
+                Ok(declaring.map(|(trait_name, requirement)| {
+                    declared = Some(requirement);
+                    trait_name
+                }))
+            },
+        )
+        .map_err(|error| self.failed(&error))?;
+        let Some(((ty_value, trait_name), requirement)) = witness.zip(declared) else {
             return self.refuse("method.dispatch");
-        };
-        let Some(requirement) = self
-            .declarations
-            .witness_requirement(&witness.trait_name, &witness.requirement)
-        else {
-            return self.refuse("method.witness");
         };
         if requirement.variadic.is_some() && spread.is_none() {
             return self.refuse("call.variadic");
@@ -1075,7 +1080,7 @@ impl<'a> Emitter<'a> {
             spread: import_spread(spread).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),
         };
-        self.witness_call_target(ctx, &witness, gap)
+        self.witness_call_target(ctx, (ty_value, &trait_name), requirement, gap)
     }
 
     /// The call `node`, which `expression` evaluates, of a method on

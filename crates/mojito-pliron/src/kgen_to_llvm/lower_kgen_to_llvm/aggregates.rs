@@ -267,7 +267,10 @@ impl AggregateSite<'_, '_> {
             &self.function,
             &contract,
             &layout,
-            self.pass.converter.declarations(),
+            (
+                self.pass.converter.declarations(),
+                self.pass.converter.type_decl_info(),
+            ),
         )
         .map_err(|error| super::carried(self.loc.clone(), error))?;
         let Some(target) = self.pass.abis.get(&callee.symbol) else {

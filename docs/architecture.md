@@ -60,13 +60,15 @@ unused parameters, over declarations, types, and constants alone
 `symbol_table`, `call_order`), sit in `mojito-dialect` beside the ops, as
 upstream's sit in its dialect libraries (`LITUtils`, `KGENUtils`, the ops'
 folders). The rules that classify a type (`type_facts`, `lifecycle_rules`,
-`storage_parts`, `aggregate_parts`, `kgen::utils`) and those over a struct's
+`storage_parts`, `aggregate_parts`, `kgen::utils`), those over a struct's
 fields and deaths (`struct_reads`, `destructor_rules`, `pack_spreads`,
-`consumes`, `construction`) are asked of a Pliron type
-handle, and of a struct through `TypeDeclInfo` or the module's `KgenModule`. The
+`consumes`, `construction`), and those that bind a call's operands
+(`call_bindings`, `call_contract`, `callable_contract`, `memory_rules`) are
+asked of a Pliron type handle, a callee's signature read from its own
+`!kgen.generator` or `!kgen.func` (`call_contract::CalleeSignature`), and of a struct through `TypeDeclInfo` or the module's `KgenModule`. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
-emission sits in its parser. `mojito-ir` holds the four functions that ask
+emission sits in its parser. `mojito-ir` holds the three functions that ask
 `mojito-native-core` for a layout, among them whether an owned argument stays in
 memory, until the dialects compute it themselves (R3561). A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
@@ -102,7 +104,7 @@ upstream's `emitCall` picks it, by
 call, built as any method call on its operand, membership tests, and subscript
 reads through an accessor (the call `a.__getitem__(i)` is, a compile-time index
 passed as the call's parameter, its expression read by
-`mojito_dialect::call_contract::index_parameter`), and the reference an accessor
+`index_parameter` in `mojito-emit/src/subscripts.rs`), and the reference an accessor
 or a method returns (its call typed as the reference, read through its bare
 handle or, when its origin borrows an argument or its consumer's setup reads it,
 through a hidden slot holding its loans), and each argument a call leaves to its
@@ -3135,14 +3137,12 @@ parameter's slot or reports an invariant error naming it. A
 (`__trait_dispatch.…`) binds the requirement `Declarations::call_requirement`
 finds over its recorded `refined_bound` (a pack element's always records its
 element bound), else the receiver type parameter's bounds, the one resolver
-lowering's `Callees::requirement` and `register_ends::Callee::resolve` also
-use, as upstream's `lit.call` of `@Trait::method` is verified against the
+`CalleeSignature::resolve` also uses, as upstream's `lit.call` of `@Trait::method` is verified against the
 requirement's signature: the verifier rejects a value at the receiver
-(`requirement_by_address_receiver`, under the requirement's own
-`TraitRequirement::receiver_convention`, as lowering's `Contract::Required` and
-`register_ends::Callee::receiver_convention` read it) and at every operand
-`requirement_operand_parameters` binds to a parameter
-`requirement_by_address_parameter` takes by address, and operands that do not
+(`by_address_receiver`, under the requirement's own receiver convention) and at
+every operand the requirement's `CalleeSignature` binds to a parameter
+`by_address_parameter` takes by address, judged by the operand's own type since
+a requirement spells its parameters over `Self`, and operands that do not
 bind the requirement's shape. A generic `for` loop's `__iter__` and `__next__`
 record the bound they select through
 (`IterationProtocol::prepare_refined_bound`,
@@ -3159,7 +3159,7 @@ type's `#__CALL__#` witness, at the receiver's application: the callee's
 leading arguments bind the binders in scope where it is declared
 (`nested_application_scope`, which the elaborator applies the nested generator
 over), and the verifier checks the call against the result
-(`mojito_dialect::call_contract::inflated_bound_contract`).
+(`mojito_dialect::callable_contract::inflated_bound_contract`).
 `call_operand_parameters` maps each operand to its parameter. A method call's
 receiver is one more such operand (`by_address_receiver`): a `mut`/`ref`
 receiver, or a `read` one of a memory-only type, is a `mojito.ref_make` of the
@@ -7016,7 +7016,7 @@ the emitter built:
   `check_lifetimes/values.rs` (`DropValues`) are what drop elaboration reads
   (`LifetimeCheck::owned_values`): the owned values in register order, the
   operands each op and terminator take ownership of, bound through
-  `ParameterContract::{bind_arguments, takes}`, and the layout of the slots and
+  `CalleeSignature::{bind_arguments, takes}`, and the layout of the slots and
   owned values over `mojito_dialect::value_set`. A temporary trace matched the
   emitter's copies line for line over std and the ownership corpus (W3.10a).
 - `check_lifetimes/destructors.rs` and `check_lifetimes/destructors/splice.rs`
@@ -8758,7 +8758,7 @@ register; nor is a compile-time-only value (a parameter list, a trait, a type)
 or a thin function value. Whether a type's drop runs code reads the struct's
 `IsTriviallyDeinitable` row first, which an instance keeps after inlining its
 destructor everywhere eliminated the member. A call binds its arguments through
-the one `mojito_dialect::call_contract::Callee` resolver the register-loan
+the one `mojito_dialect::call_contract::CalleeSignature` resolver the register-loan
 analysis reads too: a direct call's declaration (a struct name's `__init__`), a
 method, operator, or subscript call's declaration or, through a bound, the
 requirement it selects, and a call through a value's function type or its

@@ -1336,25 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3548 The rules that bind a call's operands take a `Ty`**
-
-  Slice W6.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `call_bindings` (1,627 lines), `call_contract`,
-    `callable_contract` (49 matches), and `memory_rules`.
-  - `parameter_ty` (`mojito/memory.rs`) exports a `kgen.call_indirect`'s callee
-    to ask `signature_operand_parameters`, then imports the parameter's type.
-    Its `reference_depth` and `call_bindings`' become one.
-  - `owned_in_memory` still takes a `Ty` until R3561 (W6.24). Ask it at one
-    place, which exports.
-  - `callable_contract` substitutes a signature's parameters through a walk of
-    its own, its values by name. That becomes the `ParameterEvaluator`'s, bound
-    by identity.
-  - `call_bindings`, `call_contract`, and `memory_rules` ask `Declarations` about
-    a struct. They ask `TypeDeclInfo`.
-  - Done when no other function of the four takes or returns a `Ty`.
-  - Depends on R3541 (W6.4), R3546 (W6.9).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3549 The rules for instantiating and inlining a call take a `Ty`**
 
   Slice W6.12 of `docs/pliron-backend-pivot-plan.md`.
@@ -1533,6 +1514,13 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
     `unroll.rs`, `method_call.rs`, `rebind.rs`, and `select.rs`.
   - Key an instance by its parameter attributes, as upstream's elaborator
     does, whose equality is a pointer's.
+  - `mono/seam.rs` holds a copy over a `Ty` of `call_contract::owned_register`,
+    which R3548 moved to handles.
+  - An instance's teardown types a field through `Declarations::field_types`,
+    which leaves the field's origin the struct's own binder.
+    `TypeDeclInfo::field_types` applies the argument, so `cse` keeps two
+    addresses of one field (`main` in
+    `assets/ok/pointee_places_at_pointer_origin.mojo`).
   - Done when `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it
     asks for a native layout (R3561 (W6.24)).
   - Depends on R3550 (W6.13), R3558 (W6.21).
@@ -1562,8 +1550,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     `owned_in_memory`.
   - Move both to `mojito-dialect` over handles, as upstream's types answer for
     their own layout. The target and the runtime ABI stay where they are.
-  - Move the four functions R3539 (W6.2) left with them, and delete
-    `mojito-ir`.
+  - Move the three functions of `mojito-ir` with them, and delete it.
+    `TypeDeclInfo::owned_in_memory` then stops exporting.
   - `mojito-dialect` gains a direct edge to `mojito-native-core`, which it
     reaches through `mojito-ir` today. The owner approved it on 2026-12-25
     (decision 10 of the pivot plan).
@@ -14303,7 +14291,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `pack_element_construction`), and a subscript's compile-time index
     the check recorded no argument for (`record_index_parameter`,
     `facts.rs`); one it recorded is read from the accessor's solved
-    argument (`mojito_dialect::call_contract::index_parameter`).
+    argument (`index_parameter`, `mojito-emit/src/subscripts.rs`).
   - Lever: record every compiled local `comptime` value, pack index, and
     subscript index, and let `value_binder_node` read records only.
   - Probe: `comptime k = n * 2` read by `print(k)`, `Ts[k]()` in
@@ -15179,7 +15167,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: `inline-parametric` keeps a `def(...)` bound's `__call__` on
     an inflated nested lambda (`fold_witness_at`), which the verifier
     binds against the callee's signature
-    (`call_contract::inflated_bound_contract`), where upstream folds the
+    (`callable_contract::inflated_bound_contract`), where upstream folds the
     `#__CALL__#` witness to the promoted function's direct call: `main`
     in `generic_struct_initializer_callable_bound.mojo` keeps `__call__`
     on `$inflated$…[Cell.__init__$ov$$$lambda$821[Int]]`, and
@@ -15580,11 +15568,11 @@ follow-ups the landed producer stages filed come last.
   receiver instead of in the receiver's type**
 
   `mojito.call_method` and `mojito.operator_call` carry `refined_bound` so
-  `mojito_dialect::call_contract::Callee::resolve` finds a requirement only a
-  `where` refinement or a projection's declaring trait states. Upstream
+  `mojito_dialect::call_contract::CalleeSignature::resolve` finds a requirement
+  only a `where` refinement or a projection's declaring trait states. Upstream
   reads it off the receiver's `downcast` type.
   - The lever: lower R1495's refined type into the ops' value and place
-    types, so `Callee::resolve` reads the receiver type alone, and the
+    types, so `CalleeSignature::resolve` reads the receiver type alone, and the
     `refined_bound` fields, `RefinedBound`, and
     `CheckedCallContract::refined_bound` go.
   - A projection receiver (`TyKind::Assoc`) resolves through its declaring
@@ -16570,7 +16558,7 @@ follow-ups the landed producer stages filed come last.
     bound declares as the `call.param` of its witness, the reflected
     operand order kept (`transforms::method_calls::method_call_witness`).
   - Lever: give a `GetWitness` the callable bound's contract as its requirement
-    (`call_contract::called_bound_requirement`), emit the bound call as
+    (`Emitter::called_bound_requirement`), emit the bound call as
     `call.param`, and bind it in `verify_call_method` and the dialects'
     `instantiation::fold_witnesses` from that form.
   - Then delete `mojito.operator_call` and its attribute. What
@@ -18833,24 +18821,6 @@ Track: `tooling`.
   differential-harness integration.
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R156 Three `comptime_test` callable-argument tests stop in
-  elaboration**
-
-  Problem: `specialization_retains_defaulted_thin_callable_arguments`,
-  `nested_specialization_retains_capturing_callable_arguments`, and
-  `callable_contract_binder_shadows_the_enclosing_binder` fail with an
-  elaboration error since the VM runs concrete MIR.
-  - The errors: "monomorphization cannot resolve parameter `callback`",
-    "binding call to `main$add` during monomorphization: Missing(\"value\")",
-    and a parameter type that "keeps symbolic type `def[T: Copyable &
-    Deinitable](T) thin -> T`".
-  - Each program ran on the erased VM. Whether the elaborator or the test's
-    expectation is wrong is not yet known.
-  - Found on `da941aee` while `comptime_test` was run for the struct-method
-    templates (2026-10-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3075 Building the std package peaks at 362 MB, most of it reached
   during the checker's first two transfer rounds**

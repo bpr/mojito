@@ -25,17 +25,19 @@ use pliron::verify_err;
 use crate::call_bindings::{
     call_operand_parameters, passes_receiver, signature_operand_parameters,
 };
+use crate::call_contract::CalleeSignature;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::param::domain::spelled_type;
+use crate::kgen::types::FuncType;
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
 use crate::mojito::slot::referent;
 use crate::pop::memory::{address_element, address_space};
 use crate::type_facts::types_compatible;
-use crate::types::{PayloadAddressSpace, import_type};
+use crate::types::{PayloadAddressSpace, dyn_cast};
 
 /// `mojito.pointer_convert`: its operand's address retyped among a `Pointer`,
 /// a `!kgen.pointer`, and a `!lit.ref` of one element, where no
@@ -217,20 +219,22 @@ fn parameter_ty(
     adaptor: &FoldAdaptor<'_>,
 ) -> Option<TypeHandle> {
     if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
-        let declaration = adaptor.callee_declaration(ctx, &call.callee(ctx)?.symbol)?;
+        let callee = adaptor.declared_callee(ctx, &call.callee(ctx)?.symbol)?;
+        let declaration = &callee.declaration;
         let arguments = call.arguments(ctx).len();
         let spread = spread_position(&call.gap(ctx)?.spread);
         let parameters = call_operand_parameters(declaration, arguments, spread)?;
         let bound = position.checked_sub(usize::from(passes_receiver(declaration)))?;
-        return import_type(ctx, declaration.value_ty((*parameters.get(bound)?)?)?).ok();
+        let parameter = (*parameters.get(bound)?)?;
+        return Some(callee.operands.parameters.get(parameter)?.ty);
     }
     let call = Operation::get_op::<CallIndirectOp>(op, ctx)?;
     let operands = call.call_operands(ctx)?;
-    let callee = adaptor.ty(ctx, operands.leading?)?;
-    let signature = callee.as_func()?;
+    let callee = operands.leading?.get_type(ctx);
+    let signature = CalleeSignature::of_value(ctx, &*dyn_cast::<FuncType>(ctx, callee)?)?;
     let spread = spread_position(&call.gap(ctx)?.spread);
-    let parameters = signature_operand_parameters(signature, operands.arguments.len(), spread)?;
-    import_type(ctx, signature.params.get((*parameters.get(position)?)?)?).ok()
+    let parameters = signature_operand_parameters(&signature, operands.arguments.len(), spread)?;
+    Some(signature.parameters.get((*parameters.get(position)?)?)?.ty)
 }
 
 /// How many `!lit.ref`s deep `ty` is.

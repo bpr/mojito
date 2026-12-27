@@ -865,13 +865,11 @@ impl<'a> Walk<'a> {
             .filter_map(|op| Operation::get_op::<CallMethodOp>(op, ctx))
             .collect();
         for call in calls {
-            if let Some(witness) =
-                method_call_witness(ctx, &self.params, call, self.graph.types.declarations())?
-            {
-                call_witness(ctx, call, &witness, symbols)?;
+            if let Some(witness) = method_call_witness(ctx, call, symbols)? {
+                call_witness(ctx, call, witness)?;
                 continue;
             }
-            let Some(callee) = directly_called_method(ctx, &self.params, call, symbols)? else {
+            let Some(callee) = directly_called_method(ctx, call, symbols)? else {
                 continue;
             };
             call_resolved_method(

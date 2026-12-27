@@ -21,11 +21,9 @@ use mojito_ast::ast::ArgConvention;
 use mojito_types::origin::{Origin, OriginParamId, OwnerId};
 use mojito_types::types::{Ty, TyKind, named_origins};
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_common::slot::VarId;
 
-use crate::call_contract::{ArgumentBinding, ParameterContract};
 use crate::loan_lattice::{LoanGenerationState, join_loan_generation_states};
 use crate::move_lattice::may_alias_owned_storage;
 use crate::value_set::{ValueRef, ValueSet};
@@ -279,56 +277,14 @@ pub enum NamedStorage {
     SelfParam,
 }
 
-/// Whether parameter `slot` of `contract` receives its argument by value: a
-/// `read` or `var` convention over a trivially register-passable type
-/// ([`aliases_owned_storage`]).
-pub fn loads(declarations: &Declarations, contract: &ParameterContract, slot: usize) -> bool {
-    contract
-        .types
-        .get(slot)
-        .is_some_and(|ty| !aliases_owned_storage(ty, declarations))
-        && matches!(
-            contract.conventions.get(slot).copied().flatten(),
-            None | Some(ArgConvention::Imm | ArgConvention::Var)
-        )
-}
-
-/// Whether `declaration` takes a receiver of type `receiver` by value: a
-/// `read` or `var` `self` of a trivially register-passable type
-/// ([`aliases_owned_storage`]).
-pub fn receiver_loads(
-    declarations: &Declarations,
-    declaration: &FunctionDeclaration,
-    receiver: Option<&Ty>,
-) -> bool {
-    declaration.has_receiver
-        && matches!(
-            declaration.receiver_convention,
-            None | Some(ArgConvention::Imm | ArgConvention::Var)
-        )
-        && receiver.is_some_and(|ty| !aliases_owned_storage(ty, declarations))
-}
-
-/// Push each argument of `arguments` that `contract` loads by value.
-///
-/// Each argument is a register, whether a caller place passes it, and the
-/// parameter it binds; it ranks by its parameter slot after `offset`
-/// receiver slots. A retained place, a spread pack, and a variadic element
-/// are addressed.
-pub fn arguments_by_value<K>(
-    declarations: &Declarations,
-    arguments: impl IntoIterator<Item = (K, bool, ArgumentBinding)>,
-    contract: &ParameterContract,
-    offset: usize,
-    loaded: &mut Vec<(K, usize)>,
-) {
-    for (register, placed, binding) in arguments {
-        if let (false, ArgumentBinding::Slot(slot)) = (placed, binding)
-            && loads(declarations, contract, slot)
-        {
-            loaded.push((register, offset + slot));
-        }
-    }
+/// Whether `convention` passes an argument by value when its type is
+/// trivially register-passable ([`aliases_owned_storage`]): a `read` or `var`
+/// one.
+pub const fn loads(convention: Option<ArgConvention>) -> bool {
+    matches!(
+        convention,
+        None | Some(ArgConvention::Imm | ArgConvention::Var)
+    )
 }
 
 /// The parts of roots one op consumes through its operand registers, each

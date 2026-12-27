@@ -40,7 +40,7 @@ use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM, FieldIndex, LaneMask,
-    VariantIndex,
+    TyKind, VariantIndex,
 };
 
 /// The context whose types an instance's ops hold, and what exporting one
@@ -490,10 +490,20 @@ impl<'a> Specializer<'a> {
         destroy_lowering(&judge, element, destructor)
     }
 
-    /// Whether a register of `ty` owns a value whose death a drop ends
-    /// ([`mojito_dialect::call_contract::owned_register`]), by the source declarations.
+    /// Whether a register of `ty` owns a value whose death a drop ends, by the
+    /// source declarations: [`mojito_dialect::call_contract::owned_register`]
+    /// of a `Ty`.
     pub(in crate::native) fn owned_register(&self, ty: &Ty) -> bool {
-        mojito_dialect::call_contract::owned_register(ty, self.source)
+        let untracked = matches!(
+            ty.kind(),
+            TyKind::Ref(_)
+                | TyKind::ParamList(_)
+                | TyKind::AnyTrait(_)
+                | TyKind::AnyStruct(_)
+                | TyKind::Trait(_)
+                | TyKind::TypeType
+        ) || ty.is_runtime_function();
+        !untracked && !self.source.drop_runs_no_code(ty)
     }
 
     /// The declaration of the template the instance `instance` is of.

@@ -17,22 +17,29 @@
 //! and a middle operand takes the binding both of its links agree on
 //! ([`chain_operand_binding`]).
 
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_checked::checked::{CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink};
-use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
-use mojito_checked::declarations::{
-    Declarations, Signature, addressed_receiver, entry_parameter_ty, receiver_value_ty,
-};
-use mojito_ir::owned_in_memory;
-use mojito_types::origin::{Mutability, RefTy};
-use mojito_types::types::{FuncTy, Ty, TyKind};
-use std::collections::HashMap;
+use mojito_checked::declaration::{FunctionDeclaration, SlotParameter};
+use mojito_checked::declarations::Declarations;
+use mojito_types::origin::Mutability;
 
-use crate::call_contract::callable_bound_requirement;
+use crate::call_contract::{CalleeSignature, Input};
+use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::types::PointerType;
+use crate::kgen::utils::function;
+use crate::lit::type_decl_info::TypeDeclInfo;
+use crate::lit::types::RefType;
 use crate::memory_rules::{EntryRebinding, entry_rebinding};
+use crate::mojito::memory::reference_depth;
+use crate::mojito::slot::{peeled, referent};
+use crate::pop::memory::address_element;
 use crate::slots::returns_out_self;
-use crate::value::Reg;
+use crate::types::{dyn_cast, isa};
 
 /// How a call operand binds the parameter its call's selected callee
 /// declares for it.
@@ -360,45 +367,95 @@ pub fn method_operand_parameters(
     positional: usize,
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
-    operand_parameters(&CallShape::declared(declaration), positional, spread)
+    operand_parameters(
+        &declaration.required,
+        &declaration.call_layout(),
+        positional,
+        spread,
+    )
 }
 
-/// The regular parameter each operand of a call of function type
-/// `signature` binds.
-///
-/// The call is through a function value or a `def(...)` bound's
-/// `__call__`, as upstream's indirect `lit.call` binds the callee's
-/// `!lit.fn` signature.
+/// The regular parameter each operand of a call of `signature` binds, its
+/// receiver excluded, as upstream's `lit.call` binds the callee's `!lit.fn`
+/// signature.
 ///
 /// One entry per operand, `None` for an operand a collector takes, the
 /// `spread` pack among them. `None`
 /// overall when the operands do not bind.
 #[must_use]
 pub fn signature_operand_parameters(
-    signature: &FuncTy,
+    signature: &CalleeSignature,
     positional: usize,
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
-    operand_parameters(&Contract::Signature(signature).shape(), positional, spread)
+    operand_parameters(&signature.required, &signature.layout, positional, spread)
 }
 
-/// How a callee receives its regular parameter `parameter` by address.
+/// How a callee receives its regular parameter `parameter`, whose operand
+/// passes a value of type `operand_ty`, by address.
 ///
 /// The answer is the mutability of the reference its operand is, `None`
 /// when it is received by value (an owned, `deinit`, or register-passable
-/// `read` one).
-#[must_use]
+/// `read` one). A requirement spells its parameters over `Self`, so the
+/// operand's type is the parameter's at the call.
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::register_passable`].
 pub fn by_address_parameter(
-    declaration: &FunctionDeclaration,
-    declarations: &Declarations,
+    ctx: &Context,
+    signature: &CalleeSignature,
     parameter: usize,
+    operand_ty: TypeHandle,
+    info: &TypeDeclInfo,
+) -> Result<Option<Mutability>> {
+    let Some(&input) = signature.parameters.get(parameter) else {
+        return Ok(None);
+    };
+    let ty = if signature.requirement {
+        operand_ty
+    } else {
+        input.ty
+    };
+    input_by_address(ctx, input, ty, info)
+}
+
+/// How a method receives its receiver, of type `receiver_ty` at the call,
+/// by address.
+///
+/// A `mut` or `ref` receiver is a mutable reference, a `read` one of a
+/// memory-only type an immutable one, and an owned (`var`, `deinit`) or
+/// register-passable `read` receiver is `None`.
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::register_passable`].
+pub fn by_address_receiver(
+    ctx: &Context,
+    signature: &CalleeSignature,
+    receiver_ty: TypeHandle,
+    info: &TypeDeclInfo,
+) -> Result<Option<Mutability>> {
+    signature.receiver.map_or(Ok(None), |input| {
+        input_by_address(ctx, input, receiver_ty, info)
+    })
+}
+
+/// How a parameter of `convention` is received by address, `reference` when
+/// the callee binds it as a reference, its type `register_passable` or not.
+#[must_use]
+pub const fn by_address(
+    convention: Option<ArgConvention>,
+    reference: bool,
+    register_passable: bool,
 ) -> Option<Mutability> {
-    by_address(
-        declaration.param_conventions.get(parameter).copied()?,
-        declaration.ref_params.get(parameter).copied()?,
-        declaration.value_ty(parameter)?,
-        declarations,
-    )
+    if reference {
+        return Some(Mutability::Mutable);
+    }
+    match convention {
+        None | Some(ArgConvention::Imm) if !register_passable => Some(Mutability::Immutable),
+        _ => None,
+    }
 }
 
 /// How a call binds a function's parameter.
@@ -431,26 +488,61 @@ pub fn is_initializer(name: &str, declarations: &Declarations) -> bool {
 }
 
 /// How a call binds each parameter slot of a function of `signature` whose
-/// slots `slot_tys` types.
-#[must_use]
+/// slots `slot_tys` types ([`slot_types`]).
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::owned_in_memory`].
 pub fn parameter_bindings_of(
-    signature: Signature,
-    slot_tys: &[Option<Ty>],
-    declarations: &Declarations,
-) -> Vec<ParameterBinding> {
-    let by_address = address_parameters_of(signature, slot_tys, declarations);
-    let result = signature.result_slot();
-    (0..slot_tys.len())
-        .map(|slot| {
-            if Some(slot) == result {
-                ParameterBinding::Out
-            } else if signature.is_ref(slot) || by_address.get(slot).copied().unwrap_or(false) {
+    ctx: &Context,
+    signature: &CalleeSignature,
+    slot_tys: &[Option<TypeHandle>],
+    info: &TypeDeclInfo,
+) -> Result<Vec<ParameterBinding>> {
+    slot_tys
+        .iter()
+        .enumerate()
+        .map(|(slot, ty)| {
+            let (parameter, convention) = signature
+                .slot(slot)
+                .map_or((None, None), |(parameter, input)| {
+                    (Some(parameter), input.convention)
+                });
+            if parameter == Some(SlotParameter::Result) {
+                return Ok(ParameterBinding::Out);
+            }
+            let address = ArgConvention::is_reference(convention)
+                || ty.map_or(Ok(false), |ty| holds_address(ctx, convention, ty, info))?;
+            Ok(if address {
                 ParameterBinding::Address
             } else {
                 ParameterBinding::Value
-            }
+            })
         })
         .collect()
+}
+
+/// The type each parameter slot of a body of `signature` binds, its entry
+/// registers typed `entry_tys` ([`CalleeSignature::slot_ty`],
+/// [`entry_value`]).
+#[must_use]
+pub fn slot_types(
+    ctx: &Context,
+    signature: &CalleeSignature,
+    entry_tys: &[TypeHandle],
+) -> Vec<Option<TypeHandle>> {
+    entry_tys
+        .iter()
+        .enumerate()
+        .map(|(slot, entry)| signature.slot_ty(slot, Some(entry_value(ctx, *entry))))
+        .collect()
+}
+
+/// The type of the parameter an entry register of type `entry` holds, its
+/// value or, a `!kgen.pointer`, the address of its storage.
+#[must_use]
+pub fn entry_value(ctx: &Context, entry: TypeHandle) -> TypeHandle {
+    dyn_cast::<PointerType>(ctx, entry).map_or(entry, |held| held.element)
 }
 
 /// How a call binds each entry register, typed `entry_tys`, of a body of
@@ -464,99 +556,54 @@ pub fn parameter_bindings_of(
 /// a parameter the instance binds by address binds the value. Every other
 /// entry register binds as the instance does ([`parameter_bindings_of`]),
 /// so a body runs alike before and after the pass.
-#[must_use]
+///
+/// # Errors
+///
+/// As [`parameter_bindings_of`].
 pub fn entry_parameter_bindings_of(
-    signature: Signature,
-    entry_tys: &[Option<Ty>],
-    declarations: &Declarations,
-) -> Vec<ParameterBinding> {
-    let params: Vec<Option<Ty>> = (0..entry_tys.len())
-        .map(|slot| {
-            signature.param_ty_with(slot, |slot| {
-                entry_tys[slot]
-                    .as_ref()
-                    .map(|ty| entry_parameter_ty(ty).clone())
-            })
-        })
-        .collect();
-    parameter_bindings_of(signature, &params, declarations)
+    ctx: &Context,
+    signature: &CalleeSignature,
+    entry_tys: &[TypeHandle],
+    info: &TypeDeclInfo,
+) -> Result<Vec<ParameterBinding>> {
+    let params = slot_types(ctx, signature, entry_tys);
+    let bindings = parameter_bindings_of(ctx, signature, &params, info)?;
+    Ok(bindings
         .into_iter()
         .zip(entry_tys.iter().zip(&params))
         .map(|(binding, (entry, param))| {
-            match entry
-                .as_ref()
-                .zip(param.as_ref())
-                .and_then(|(entry, param)| entry_rebinding(entry, param, binding))
-            {
+            match param.and_then(|param| entry_rebinding(ctx, *entry, param, binding)) {
                 Some(EntryRebinding::Store { .. }) => ParameterBinding::Address,
                 Some(EntryRebinding::Load { .. }) => ParameterBinding::Value,
                 None => binding,
             }
         })
-        .collect()
-}
-
-/// Whether each parameter slot of a function of `signature` whose slots
-/// `slot_tys` types holds its caller's address.
-///
-/// That is the value [`by_address_parameter`] states for its callers, as
-/// upstream's parameter of a by-address convention is the caller's
-/// `!lit.ref`.
-///
-/// A `mut` or `ref` parameter, a `read` one of a memory-only type, and an
-/// owned (`var`) one [`owned_in_memory`] keeps in memory are addresses;
-/// any other owned (`var`, `deinit`) or register-passable `read` one is the
-/// value. A parameter declared of reference type holds that reference as
-/// its value, not an address of it. A slot typed by nothing is no address.
-#[must_use]
-pub fn address_parameters_of(
-    signature: Signature,
-    slot_tys: &[Option<Ty>],
-    declarations: &Declarations,
-) -> Vec<bool> {
-    slot_tys
-        .iter()
-        .enumerate()
-        .map(|(parameter, ty)| {
-            let Some(ty) = ty else {
-                return false;
-            };
-            let reference = signature.is_ref(parameter);
-            let owned = signature.is_owned(parameter);
-            let convention = Some(if owned {
-                ArgConvention::Var
-            } else {
-                ArgConvention::Imm
-            });
-            !matches!(ty.kind(), TyKind::Ref(_))
-                && (by_address(convention, reference, ty, declarations).is_some()
-                    || owned && owned_in_memory(ty, declarations))
-        })
-        .collect()
+        .collect())
 }
 
 /// The positions of the operands `LowerArgConventions`' caller half loads
 /// at a `kgen.call` in a lowered body, in its order.
 ///
-/// The call is of `declaration`, its operands of types `operand_tys`, its
+/// The call is of `callee`, its operands of types `operand_tys`, its
 /// spread operand at `spread`. They are a `deinit` receiver an instance
 /// makes register-passable, a `read` one it makes register-passable, and
 /// each operand passing a reference where the callee takes the parameter
 /// by value.
 ///
-/// It is that pass's rule at a `kgen.call`, for a reader of the call's operand
-/// types alone, as `LowerArgConventions` reads a `kgen.call`'s.
-#[must_use]
+/// # Errors
+///
+/// As [`TypeDeclInfo::register_passable`].
 pub fn loaded_call_operands(
-    declaration: &FunctionDeclaration,
-    operand_tys: &[Ty],
+    ctx: &Context,
+    callee: &Callee,
+    operand_tys: &[TypeHandle],
     spread: Option<usize>,
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let registers = operand_positions(operand_tys.len());
-    declared_call(declaration, &registers, spread).map_or_else(Vec::new, |bound| {
-        loaded_operands(&bound, operand_tys, declarations)
-    })
+    info: &TypeDeclInfo,
+) -> Result<Vec<usize>> {
+    BoundCall::declared(callee, operand_tys.len(), spread).map_or_else(
+        || Ok(Vec::new()),
+        |bound| bound.loaded(ctx, operand_tys, info),
+    )
 }
 
 /// The positions of the operands `LowerArgConventions`' caller half loads at a
@@ -567,41 +614,44 @@ pub fn loaded_call_operands(
 /// They are each operand passing a reference where the callee's function
 /// type takes the parameter by value (a `read x: T` at `T = Int`).
 ///
-/// It is that pass's rule at a `kgen.call_indirect`, for a reader of the
-/// call's operand types alone, as `LowerArgConventions` reads a
-/// `kgen.call_indirect`'s.
-#[must_use]
+/// # Errors
+///
+/// As [`TypeDeclInfo::register_passable`].
 pub fn loaded_indirect_call_operands(
-    callee: &Ty,
-    operand_tys: &[Ty],
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let registers = operand_positions(operand_tys.len());
-    function_signature(callee)
-        .and_then(|signature| signature_call(signature, &registers))
-        .map_or_else(Vec::new, |bound| {
-            loaded_operands(&bound, operand_tys, declarations)
-        })
+    ctx: &Context,
+    callee: TypeHandle,
+    operand_tys: &[TypeHandle],
+    info: &TypeDeclInfo,
+) -> Result<Vec<usize>> {
+    let signature = value_signature(ctx, callee);
+    BoundCall::of(signature.as_ref(), false, operand_tys.len(), None).map_or_else(
+        || Ok(Vec::new()),
+        |bound| bound.loaded(ctx, operand_tys, info),
+    )
 }
 
 /// The positions of the operands `LowerArgConventions`' caller half
 /// stores into a temporary of their own at a `kgen.call`, in its order.
 ///
-/// The call is of `declaration`, its operands of types `operand_tys` once
+/// The call is of `callee`, its operands of types `operand_tys` once
 /// [`loaded_call_operands`] are loaded, its spread operand at `spread`.
-/// They are each owned operand [`owned_in_memory`] keeps in memory, the
-/// receiver first.
-#[must_use]
+/// They are each owned operand [`TypeDeclInfo::owned_in_memory`] keeps in
+/// memory, the receiver first.
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::owned_in_memory`].
 pub fn spilled_call_operands(
-    declaration: &FunctionDeclaration,
-    operand_tys: &[Ty],
+    ctx: &Context,
+    callee: &Callee,
+    operand_tys: &[TypeHandle],
     spread: Option<usize>,
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let registers = operand_positions(operand_tys.len());
-    declared_call(declaration, &registers, spread).map_or_else(Vec::new, |bound| {
-        spilled_operands(&bound, operand_tys, declarations)
-    })
+    info: &TypeDeclInfo,
+) -> Result<Vec<usize>> {
+    BoundCall::declared(callee, operand_tys.len(), spread).map_or_else(
+        || Ok(Vec::new()),
+        |bound| bound.spilled(ctx, operand_tys, info),
+    )
 }
 
 /// The positions of the operands `LowerArgConventions`' caller half stores
@@ -610,493 +660,261 @@ pub fn spilled_call_operands(
 ///
 /// Its operands, the callee's value aside, are of types `operand_tys` once
 /// [`loaded_indirect_call_operands`] are loaded. They are each owned
-/// operand [`owned_in_memory`] keeps in memory.
-#[must_use]
+/// operand [`TypeDeclInfo::owned_in_memory`] keeps in memory.
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::owned_in_memory`].
 pub fn spilled_indirect_call_operands(
-    callee: &Ty,
-    operand_tys: &[Ty],
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let registers = operand_positions(operand_tys.len());
-    function_signature(callee)
-        .and_then(|signature| signature_call(signature, &registers))
-        .map_or_else(Vec::new, |bound| {
-            spilled_operands(&bound, operand_tys, declarations)
-        })
-}
-
-/// How a method receives its receiver, of type `receiver_ty` at the call,
-/// by address.
-///
-/// A `mut` or `ref` receiver is a mutable reference, a `read` one of a
-/// memory-only type an immutable one, and an owned (`var`, `deinit`) or
-/// register-passable `read` receiver is `None`.
-#[must_use]
-pub fn by_address_receiver(
-    declaration: &FunctionDeclaration,
-    receiver_ty: &Ty,
-    declarations: &Declarations,
-) -> Option<Mutability> {
-    let convention = declaration.receiver_convention;
-    let reference = matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref));
-    by_address(convention, reference, receiver_ty, declarations)
-}
-
-/// How a call through a function value, or a `def(...)` bound's
-/// `__call__`, of function type `signature` receives each operand by
-/// address.
-///
-/// One entry per operand, `None` for one received by value or taken by a collector. `None` overall when
-/// the operands do not bind.
-#[must_use]
-pub fn signature_by_address_operands(
-    signature: &FuncTy,
-    positional: usize,
-    spread: Option<usize>,
-    declarations: &Declarations,
-) -> Option<Vec<Option<Mutability>>> {
-    let contract = Contract::Signature(signature);
-    let parameters = signature_operand_parameters(signature, positional, spread)?;
-    Some(
-        parameters
-            .into_iter()
-            .map(|parameter| {
-                let parameter = parameter?;
-                contract.parameter(parameter, signature.params.get(parameter)?, declarations)
-            })
-            .collect(),
+    ctx: &Context,
+    callee: TypeHandle,
+    operand_tys: &[TypeHandle],
+    info: &TypeDeclInfo,
+) -> Result<Vec<usize>> {
+    let signature = value_signature(ctx, callee);
+    BoundCall::of(signature.as_ref(), false, operand_tys.len(), None).map_or_else(
+        || Ok(Vec::new()),
+        |bound| bound.spilled(ctx, operand_tys, info),
     )
 }
 
-/// The regular parameter each operand of a call through a trait bound
-/// binds in `requirement`, its receiver excluded.
-///
-/// One entry per operand, `None` for an operand a collector takes. `None`
-/// overall when the operands do not bind.
-#[must_use]
-pub fn requirement_operand_parameters(
-    requirement: &TraitRequirement,
-    positional: usize,
-) -> Option<Vec<Option<usize>>> {
-    operand_parameters(&CallShape::required(requirement), positional, None)
-}
-
-/// How a call through a trait bound receives a receiver of type
-/// `receiver_ty` by address, under `requirement`'s receiver convention, as
-/// upstream's call of a requirement reads its signature.
-#[must_use]
-pub fn requirement_by_address_receiver(
-    requirement: &TraitRequirement,
-    receiver_ty: &Ty,
-    declarations: &Declarations,
-) -> Option<Mutability> {
-    let convention = requirement.receiver_convention;
-    by_address(
-        convention,
-        is_reference(convention),
-        receiver_ty,
-        declarations,
-    )
-}
-
-/// How a call through a trait bound receives `requirement`'s regular
-/// parameter `parameter` by address.
-///
-/// The operand passes a value of type `operand_ty`: a requirement spells
-/// its parameters over `Self`, so the operand's type is the parameter's at
-/// the call.
-#[must_use]
-pub fn requirement_by_address_parameter(
-    requirement: &TraitRequirement,
-    parameter: usize,
-    operand_ty: &Ty,
-    declarations: &Declarations,
-) -> Option<Mutability> {
-    let convention = requirement.param_conventions.get(parameter).copied()?;
-    by_address(
-        convention,
-        is_reference(convention),
-        operand_ty,
-        declarations,
-    )
-}
-
-/// The reference an operand of type `operand` passes for a value of type
-/// `value`, as upstream's `ref<P>` argument at a `P` parameter.
+/// The value an operand of type `operand` passes the address of where the
+/// callee takes a value of type `value`, as upstream's `ref<P>` argument at a
+/// `P` parameter.
 ///
 /// `LowerArgConventions` reads such an operand through or forwards it.
 /// `None` when the operand is the value itself, a by-value `!lit.ref<Q>`
 /// at a `!lit.ref<Q>` parameter included.
 #[must_use]
-pub fn addressed_operand<'t>(operand: &'t Ty, value: &Ty) -> Option<&'t RefTy> {
-    match operand.kind() {
-        TyKind::Ref(reference)
-            if reference_depth(&reference.referent) == reference_depth(value) =>
-        {
-            Some(reference)
-        }
-        _ => None,
-    }
+pub fn addressed_operand(
+    ctx: &Context,
+    operand: TypeHandle,
+    value: TypeHandle,
+) -> Option<TypeHandle> {
+    referent(ctx, operand).filter(|held| reference_depth(ctx, *held) == reference_depth(ctx, value))
 }
 
-/// The positions of the owned operands of a direct call of `declaration`.
+/// The positions of the owned operands of a direct call of `callee`.
 ///
 /// The call has `operands` operands, its spread operand at `spread`.
 #[must_use]
 pub fn owned_operand_positions(
-    declaration: &FunctionDeclaration,
+    callee: &Callee,
     operands: usize,
     spread: Option<usize>,
 ) -> Vec<usize> {
-    let positions = operand_positions(operands);
-    declared_call(declaration, &positions, spread).map_or_else(Vec::new, |bound| {
-        registers_to_positions(&bound.owned_registers())
-    })
+    BoundCall::declared(callee, operands, spread)
+        .map_or_else(Vec::new, |bound| bound.owned_positions())
 }
 
 /// The positions among the `operands` operands of a call through a value of
 /// type `callee`, a function type through any reference, without a spread,
 /// that it owns.
 #[must_use]
-pub fn owned_signature_operand_positions(callee: &Ty, operands: usize) -> Vec<usize> {
-    let positions = operand_positions(operands);
-    function_signature(callee)
-        .and_then(|signature| signature_call(signature, &positions))
-        .map_or_else(Vec::new, |bound| {
-            registers_to_positions(&bound.owned_registers())
-        })
+pub fn owned_signature_operand_positions(
+    ctx: &Context,
+    callee: TypeHandle,
+    operands: usize,
+) -> Vec<usize> {
+    let signature = value_signature(ctx, callee);
+    BoundCall::of(signature.as_ref(), false, operands, None)
+        .map_or_else(Vec::new, |bound| bound.owned_positions())
 }
 
-/// The owned operands of a method call without a spread, by position
-/// ([`method_call`]).
+/// The owned operands of a method call without a spread, by position.
 ///
 /// The call is of `method` on a receiver of type `receiver`, which comes
-/// first, over `arguments` arguments.
-#[must_use]
+/// first, over `arguments` arguments ([`CalleeSignature::resolve`]).
+///
+/// # Errors
+///
+/// As [`CalleeSignature::resolve`].
 pub fn owned_method_operand_positions(
+    ctx: &Context,
+    module: &KgenModule,
     method: &str,
-    receiver: &Ty,
+    receiver: TypeHandle,
     refined_bound: Option<&[String]>,
     arguments: usize,
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let positions = operand_positions(arguments + 1);
-    let callees = Callees::unindexed(declarations);
-    method_call(
-        &callees,
-        method,
-        (positions[0], Some(receiver)),
-        refined_bound,
-        &positions[1..],
+) -> Result<Vec<usize>> {
+    let signature = CalleeSignature::resolve(ctx, module, method, Some(receiver), refined_bound)?;
+    Ok(
+        BoundCall::of(signature.as_deref(), true, arguments + 1, None)
+            .map_or_else(Vec::new, |bound| bound.owned_positions()),
     )
-    .map_or_else(Vec::new, |bound| {
-        registers_to_positions(&bound.owned_registers())
-    })
 }
 
-/// The owned operands of a witness call without a spread, by position
-/// ([`witness_call`]).
+/// The owned operands of a witness call without a spread, by position.
 ///
 /// The call is through a witness of the trait `trait_name`'s `requirement`
-/// over `arguments` arguments, a receiver first when `receiver`.
-#[must_use]
+/// over `arguments` arguments, a receiver first when `receiver`
+/// ([`CalleeSignature::witness`]).
+///
+/// # Errors
+///
+/// As [`CalleeSignature::witness`].
 pub fn owned_witness_operand_positions(
+    ctx: &Context,
+    module: &KgenModule,
     (trait_name, requirement): (&str, &str),
     receiver: bool,
     arguments: usize,
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let positions = operand_positions(arguments + usize::from(receiver));
-    let (leading, arguments) = positions.split_at(usize::from(receiver));
-    witness_call(
-        declarations,
-        (trait_name, requirement),
-        leading.first().copied(),
-        arguments,
-    )
-    .map_or_else(Vec::new, |bound| {
-        registers_to_positions(&bound.owned_registers())
-    })
+) -> Result<Vec<usize>> {
+    let signature = CalleeSignature::witness(ctx, module, trait_name, requirement)?;
+    let operands = arguments + usize::from(receiver);
+    Ok(BoundCall::of(signature.as_ref(), receiver, operands, None)
+        .map_or_else(Vec::new, |bound| bound.owned_positions()))
 }
 
-/// The declarations of the functions a program calls, by lowered name:
-/// its own, then an imported package's.
-pub struct Callees<'a> {
-    pub declarations: &'a Declarations,
-    /// The program's own declarations by name; `None` when a lookup reads
-    /// the declarations directly, for a reader of one instruction.
-    local: Option<HashMap<&'a str, &'a FunctionDeclaration>>,
+/// A call's operands as its callee's signature binds them, the receiver's
+/// first when it passes one.
+struct BoundCall<'c> {
+    signature: &'c CalleeSignature,
+    receiver: bool,
+    /// The regular parameter each operand after the receiver binds, `None`
+    /// for a collector's.
+    parameters: Vec<Option<usize>>,
 }
 
-impl<'a> Callees<'a> {
-    pub fn of(declarations: &'a Declarations) -> Self {
-        Self {
-            declarations,
-            local: Some(
-                declarations
-                    .functions
-                    .iter()
-                    .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-                    .collect(),
-            ),
-        }
-    }
-
-    /// The callees of `declarations` unindexed, for one instruction's
-    /// lookups.
-    pub const fn unindexed(declarations: &'a Declarations) -> Self {
-        Self {
-            declarations,
-            local: None,
-        }
-    }
-
-    pub fn get(&self, name: &str) -> Option<&'a FunctionDeclaration> {
-        let Some(local) = &self.local else {
-            return self.declarations.function(name);
+impl<'c> BoundCall<'c> {
+    /// A call of `signature` passing `operands` operands, its receiver first
+    /// when `receiver`, its spread operand at `spread`; `None` when they do
+    /// not bind.
+    fn of(
+        signature: Option<&'c CalleeSignature>,
+        receiver: bool,
+        operands: usize,
+        spread: Option<usize>,
+    ) -> Option<Self> {
+        let signature = signature?;
+        let leading = usize::from(receiver);
+        let spread = match spread {
+            Some(position) => Some(position.checked_sub(leading)?),
+            None => None,
         };
-        local.get(name).copied().or_else(|| {
-            self.declarations
-                .imported
-                .as_ref()
-                .and_then(|imported| imported.function(name))
+        let positional = operands.checked_sub(leading)?;
+        Some(Self {
+            signature,
+            receiver,
+            parameters: signature_operand_parameters(signature, positional, spread)?,
         })
     }
 
-    /// The requirement a method call of the trait-dispatch symbol
-    /// `dispatch` binds over a receiver of type `receiver`
-    /// ([`Declarations::call_requirement`]).
-    pub fn requirement(
-        &self,
-        dispatch: &str,
-        receiver: Option<&Ty>,
-        refined_bound: Option<&[String]>,
-    ) -> Option<&'a TraitRequirement> {
-        self.declarations
-            .call_requirement(dispatch, receiver, refined_bound)
-    }
-}
-
-/// The contract a resolved call binds its operands by.
-///
-/// It is its callee's declaration, the requirement a call through a trait
-/// bound selects, or the function type a call through a function value or
-/// a `def(...)` bound reads.
-#[derive(Clone, Copy)]
-pub enum Contract<'a> {
-    Declared(&'a FunctionDeclaration),
-    Required(&'a TraitRequirement),
-    Signature(&'a FuncTy),
-}
-
-impl<'a> Contract<'a> {
-    /// The shape a call's operands bind by.
-    pub fn shape(self) -> CallShape<'a> {
-        match self {
-            Self::Declared(declaration) => CallShape::declared(declaration),
-            Self::Required(requirement) => CallShape::required(requirement),
-            Self::Signature(signature) => CallShape {
-                names: &signature.names,
-                required: &signature.required,
-                layout: signature.call_layout(),
-            },
-        }
+    /// A direct call of `callee`.
+    fn declared(callee: &'c Callee, operands: usize, spread: Option<usize>) -> Option<Self> {
+        let receiver = passes_receiver(&callee.declaration);
+        Self::of(Some(&callee.operands), receiver, operands, spread)
     }
 
-    /// How the callee receives a receiver of type `ty` by address.
-    pub fn receiver(self, ty: &Ty, declarations: &Declarations) -> Option<Mutability> {
-        match self {
-            Self::Declared(declaration) => by_address_receiver(declaration, ty, declarations),
-            Self::Required(requirement) => {
-                requirement_by_address_receiver(requirement, ty, declarations)
-            }
-            Self::Signature(_) => None,
-        }
+    /// The position of the first operand after the receiver.
+    const fn leading(&self) -> usize {
+        self.receiver as usize
     }
 
-    /// How the callee receives its regular parameter `parameter`, whose
-    /// operand has type `operand_ty`, by address. A requirement spells its
-    /// parameters over `Self`, so the operand's type is the parameter's at
-    /// the call.
-    pub fn parameter(
-        self,
-        parameter: usize,
-        operand_ty: &Ty,
-        declarations: &Declarations,
-    ) -> Option<Mutability> {
-        match self {
-            Self::Declared(declaration) => {
-                by_address_parameter(declaration, declarations, parameter)
-            }
-            Self::Required(requirement) => {
-                requirement_by_address_parameter(requirement, parameter, operand_ty, declarations)
-            }
-            Self::Signature(signature) => {
-                let (convention, reference, ty) = signature_parameter(signature, parameter)?;
-                by_address(convention, reference, ty, declarations)
-            }
-        }
-    }
-
-    /// Whether the callee takes its regular parameter `parameter` owned
-    /// (`var`).
-    fn owned(self, parameter: usize) -> bool {
-        let conventions = match self {
-            Self::Declared(declaration) => declaration.param_conventions.as_slice(),
-            Self::Required(requirement) => requirement.param_conventions.as_slice(),
-            Self::Signature(signature) => signature.conventions.as_slice(),
+    /// The positions of the operands passed to an owned (`var`) parameter,
+    /// receiver, or keyword collector.
+    fn owned_positions(&self) -> Vec<usize> {
+        let owned = |input: Option<&Input>| {
+            input.is_some_and(|input| input.convention == Some(ArgConvention::Var))
         };
-        conventions.get(parameter).copied().flatten() == Some(ArgConvention::Var)
-    }
-
-    /// Whether the callee takes a keyword collector owned: a declared
-    /// `var **kwargs`, or any a function type collects, `var` being the
-    /// one convention a keyword collector is spelled with.
-    fn owned_kw_collector(self) -> bool {
-        match self {
-            Self::Declared(declaration) => {
-                declaration.kw_variadic_convention == Some(ArgConvention::Var)
-            }
-            Self::Signature(signature) => signature.kw_variadic.is_some(),
-            Self::Required(_) => false,
-        }
-    }
-
-    /// Whether the callee takes its receiver owned (`var`).
-    fn owned_receiver(self) -> bool {
-        let convention = match self {
-            Self::Declared(declaration) => declaration.receiver_convention,
-            Self::Required(requirement) => requirement.receiver_convention,
-            Self::Signature(_) => None,
-        };
-        convention == Some(ArgConvention::Var)
-    }
-
-    /// The declared type of the regular parameter `parameter`. A
-    /// requirement spells it over `Self`.
-    pub fn parameter_ty(self, parameter: usize) -> Option<&'a Ty> {
-        match self {
-            Self::Declared(declaration) => declaration.value_ty(parameter),
-            Self::Required(requirement) => requirement.param_types.get(parameter),
-            Self::Signature(signature) => signature.params.get(parameter),
-        }
-    }
-
-    /// The type of the regular parameter `parameter` when the callee
-    /// receives it by value where its operand may be a reference: an owned
-    /// one, or a `read` one an instance's substitution made
-    /// register-passable. A requirement's parameters are never read here:
-    /// the elaborator names the witness, whose declaration binds them, and
-    /// writes the copy initializer's call itself.
-    fn by_value_parameter(self, parameter: usize, declarations: &Declarations) -> Option<&'a Ty> {
-        match self {
-            Self::Declared(declaration) => by_value_parameter(declaration, declarations, parameter),
-            Self::Required(_) => None,
-            Self::Signature(signature) => signature_parameter(signature, parameter)
-                .filter(|(convention, reference, ty)| {
-                    !reference && by_address(*convention, false, ty, declarations).is_none()
-                })
-                .map(|(_, _, ty)| ty),
-        }
-    }
-}
-
-/// The call shape a callee's operands bind by: its positional layout and
-/// the parameters it declares.
-pub struct CallShape<'a> {
-    pub names: &'a [String],
-    pub required: &'a [bool],
-    pub layout: CallLayout,
-}
-
-impl<'a> CallShape<'a> {
-    pub fn declared(declaration: &'a FunctionDeclaration) -> Self {
-        Self {
-            names: &declaration.param_names,
-            required: &declaration.required,
-            layout: declaration.call_layout(),
-        }
-    }
-
-    pub fn required(requirement: &'a TraitRequirement) -> Self {
-        Self {
-            names: &requirement.param_names,
-            required: &requirement.required,
-            layout: requirement.call_layout(),
-        }
-    }
-}
-
-/// A resolved call's operands as its callee's contract binds them.
-pub struct BoundCall<'i> {
-    pub contract: Contract<'i>,
-    /// The receiver operand, for a method call or a subscript.
-    pub receiver: Option<Reg>,
-    /// Each regular operand, positional then keyword, with the parameter
-    /// it binds (`None` for a collector's).
-    pub operands: Vec<(Reg, Option<usize>)>,
-}
-
-impl BoundCall<'_> {
-    /// Each operand passed to an owned (`var`) parameter, receiver, or keyword
-    /// collector, the receiver first.
-    pub fn owned_registers(&self) -> Vec<Reg> {
-        self.receiver
-            .filter(|_| self.contract.owned_receiver())
-            .into_iter()
-            .chain(
-                self.operands
-                    .iter()
-                    .zip(self.owned_operands())
-                    .filter_map(|((register, _), owned)| owned.then_some(*register)),
+        let receiver = self.receiver && owned(self.signature.receiver.as_ref());
+        let operands = self.parameters.iter().enumerate().filter(|(index, bound)| {
+            bound.map_or_else(
+                || self.signature.layout.slot(*index) == Some(LayoutSlot::KwVariadic),
+                |parameter| owned(self.signature.parameters.get(parameter)),
             )
+        });
+        receiver
+            .then_some(0)
+            .into_iter()
+            .chain(operands.map(|(index, _)| self.leading() + index))
             .collect()
     }
 
-    /// Whether each of [`Self::operands`] is owned: it binds an owned
-    /// (`var`) regular parameter, or the keyword collector of a callee
-    /// that takes it owned (`var **kwargs`).
-    fn owned_operands(&self) -> Vec<bool> {
-        let kw_collector = self
-            .contract
-            .owned_kw_collector()
-            .then(|| self.contract.shape())
-            .map(|shape| shape.layout);
-        self.operands
-            .iter()
-            .enumerate()
-            .map(|(index, (_, parameter))| match parameter {
-                Some(parameter) => self.contract.owned(*parameter),
-                None => kw_collector
-                    .is_some_and(|layout| layout.slot(index) == Some(LayoutSlot::KwVariadic)),
-            })
-            .collect()
+    /// The positions [`loaded_call_operands`] and
+    /// [`loaded_indirect_call_operands`] give, the operands of types
+    /// `operand_tys`.
+    ///
+    /// A requirement's operands are never loaded here: the elaborator names
+    /// the witness, whose declaration binds them, and writes the copy
+    /// initializer's call itself.
+    fn loaded(
+        &self,
+        ctx: &Context,
+        operand_tys: &[TypeHandle],
+        info: &TypeDeclInfo,
+    ) -> Result<Vec<usize>> {
+        let mut loaded = Vec::new();
+        if self.signature.requirement {
+            return Ok(loaded);
+        }
+        let receiver = self.signature.receiver.filter(|receiver| {
+            self.receiver
+                && matches!(
+                    receiver.convention,
+                    None | Some(ArgConvention::Imm | ArgConvention::Deinit)
+                )
+        });
+        if receiver.is_some()
+            && let Some(value) = referent(ctx, operand_tys[0])
+            && info.register_passable(ctx, value)?
+        {
+            loaded.push(0);
+        }
+        for (position, parameter) in (self.leading()..).zip(&self.parameters) {
+            let input = parameter.and_then(|parameter| self.signature.parameters.get(parameter));
+            if let Some(input) = input
+                && addressed_operand(ctx, operand_tys[position], input.ty).is_some()
+                && input_by_address(ctx, *input, input.ty, info)?.is_none()
+            {
+                loaded.push(position);
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// The positions [`spilled_call_operands`] and
+    /// [`spilled_indirect_call_operands`] give, the operands of types
+    /// `operand_tys`.
+    fn spilled(
+        &self,
+        ctx: &Context,
+        operand_tys: &[TypeHandle],
+        info: &TypeDeclInfo,
+    ) -> Result<Vec<usize>> {
+        let mut spilled = Vec::new();
+        for position in self.owned_positions() {
+            let ty = operand_tys[position];
+            if address_element(ctx, ty).is_none() && info.owned_in_memory(ctx, ty)? {
+                spilled.push(position);
+            }
+        }
+        Ok(spilled)
     }
 }
 
-/// The regular parameter each of a call's operands binds, the receiver
-/// excluded ([`call_operand_parameters`]).
+/// The regular parameter each of a call's `positional` operands binds, the
+/// receiver excluded ([`call_operand_parameters`]), in a callee of the operand
+/// layout `layout` whose regular parameters `required` have no default.
 ///
 /// A call passes its operands in its callee's layout ([`CallLayout`]), as
 /// upstream's call passes one per declared parameter in order: each binds
 /// the slot at its position, a collector's binding none. A `spread`
 /// operand is the positional pack the call passes whole, at the positional
 /// collector's slot.
-pub fn operand_parameters(
-    shape: &CallShape<'_>,
+fn operand_parameters(
+    required: &[bool],
+    layout: &CallLayout,
     positional: usize,
     spread: Option<usize>,
 ) -> Option<Vec<Option<usize>>> {
-    let operands = shape
-        .layout
-        .bind(shape.names, shape.required, positional)
-        .ok()?;
+    let operands = layout.bind(&[], required, positional).ok()?;
     if spread.is_some() && spread != operands.variadic {
         return None;
     }
     Some(
         (0..positional)
-            .map(|index| match shape.layout.slot(index) {
+            .map(|index| match layout.slot(index) {
                 Some(LayoutSlot::Regular(parameter)) => Some(parameter),
                 _ => None,
             })
@@ -1104,263 +922,62 @@ pub fn operand_parameters(
     )
 }
 
-/// A direct call of the function `declaration` declares, passing `args`, its
-/// spread operand at `spread`.
-pub fn declared_call<'i>(
-    declaration: &'i FunctionDeclaration,
-    args: &'i [Reg],
-    spread: Option<usize>,
-) -> Option<BoundCall<'i>> {
-    let parameters = call_operand_parameters(declaration, args.len(), spread)?;
-    let (receiver, operands) = match args.split_first() {
-        Some((receiver, operands)) if passes_receiver(declaration) => (Some(*receiver), operands),
-        _ => (None, args),
-    };
-    Some(BoundCall {
-        contract: Contract::Declared(declaration),
-        receiver,
-        operands: operand_list(operands, &parameters),
-    })
+/// How `input`, at type `ty`, is received by address ([`by_address`]).
+fn input_by_address(
+    ctx: &Context,
+    input: Input,
+    ty: TypeHandle,
+    info: &TypeDeclInfo,
+) -> Result<Option<Mutability>> {
+    let register_passable = info.register_passable(ctx, ty)?;
+    Ok(by_address(
+        input.convention,
+        input.reference,
+        register_passable,
+    ))
 }
 
-/// A resolved call of the method `callee` on the receiver `receiver`, so
-/// typed, passing `args`, without a spread.
+/// Whether a parameter slot of `convention`, no `mut` or `ref` one, and type
+/// `ty` holds its caller's address.
 ///
-/// A method of a trait bound (`__trait_dispatch.f$…`) binds the
-/// requirement the bound declares over the receiver's type parameter, or
-/// `refined_bound`, the bound the call records it was selected through,
-/// and a `def(...)` bound's `__call__` the bound's function type
-/// ([`callable_bound_requirement`]), whose callee is already the address
-/// lowering formed and is no receiver.
-pub fn method_call<'i>(
-    callees: &Callees<'i>,
-    callee: &str,
-    (receiver, receiver_ty): (Reg, Option<&'i Ty>),
-    refined_bound: Option<&[String]>,
-    args: &[Reg],
-) -> Option<BoundCall<'i>> {
-    let receiver_ty = receiver_ty.map(receiver_value_ty);
-    let contract = callees
-        .get(callee)
-        .map(Contract::Declared)
-        .or_else(|| callable_bound_requirement(receiver_ty?, callee).map(Contract::Signature))
-        .or_else(|| {
-            callees
-                .requirement(callee, receiver_ty, refined_bound)
-                .map(Contract::Required)
-        })?;
-    let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
-    let formed = matches!(contract, Contract::Signature(_));
-    Some(BoundCall {
-        contract,
-        receiver: (!formed).then_some(receiver),
-        operands: operand_list(args, &parameters),
-    })
-}
-
-/// A call through a witness of the trait `trait_name`'s `requirement`, passing
-/// `args`, without a spread.
-pub fn witness_call<'i>(
-    declarations: &'i Declarations,
-    (trait_name, requirement): (&str, &str),
-    receiver: Option<Reg>,
-    args: &[Reg],
-) -> Option<BoundCall<'i>> {
-    let contract = Contract::Required(declarations.witness_requirement(trait_name, requirement)?);
-    let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
-    Some(BoundCall {
-        contract,
-        receiver,
-        operands: operand_list(args, &parameters),
-    })
-}
-
-/// A call through a value of the function type `signature`, passing `args`.
-pub fn signature_call<'i>(signature: &'i FuncTy, args: &'i [Reg]) -> Option<BoundCall<'i>> {
-    let contract = Contract::Signature(signature);
-    let parameters = operand_parameters(&contract.shape(), args.len(), None)?;
-    Some(BoundCall {
-        contract,
-        receiver: None,
-        operands: operand_list(args, &parameters),
-    })
-}
-
-/// The function type a callee of type `ty` is called by, through any
-/// reference to it.
-pub fn function_signature(ty: &Ty) -> Option<&FuncTy> {
-    match ty.kind() {
-        TyKind::Ref(reference) => function_signature(&reference.referent),
-        TyKind::Func(function) => Some(function),
-        TyKind::GenericFunc(generic) => Some(&generic.func),
-        _ => None,
-    }
-}
-
-/// A call's operands with the parameters they bind.
-pub fn operand_list(args: &[Reg], parameters: &[Option<usize>]) -> Vec<(Reg, Option<usize>)> {
-    args.iter()
-        .copied()
-        .zip(parameters.iter().copied())
-        .collect()
-}
-
-/// Registers standing for the positions of `operands` operands, operand
-/// `i` register `i`, for a binding read by position.
-fn operand_positions(operands: usize) -> Vec<Reg> {
-    (0..operands)
-        .map(|position| Reg(u32::try_from(position).unwrap_or(u32::MAX)))
-        .collect()
-}
-
-/// The positions [`operand_positions`]' `registers` stand for.
-fn registers_to_positions(registers: &[Reg]) -> Vec<usize> {
-    registers
-        .iter()
-        .map(|register| register.0 as usize)
-        .collect()
-}
-
-/// How a parameter of `convention` and type `ty` is received by address,
-/// `reference` when the callee binds it as a reference.
-fn by_address(
+/// That is the value [`by_address_parameter`] states for its callers, as
+/// upstream's parameter of a by-address convention is the caller's
+/// `!lit.ref`.
+///
+/// A `read` or `deinit` parameter of a memory-only type and an owned (`var`)
+/// one [`TypeDeclInfo::owned_in_memory`] keeps in memory are addresses; any
+/// other is the value. A parameter declared of reference type holds that
+/// reference as its value, not an address of it.
+fn holds_address(
+    ctx: &Context,
     convention: Option<ArgConvention>,
-    reference: bool,
-    ty: &Ty,
-    declarations: &Declarations,
-) -> Option<Mutability> {
-    if reference {
-        return Some(Mutability::Mutable);
+    ty: TypeHandle,
+    info: &TypeDeclInfo,
+) -> Result<bool> {
+    if isa::<RefType>(ctx, ty) {
+        return Ok(false);
     }
-    match convention {
-        None | Some(ArgConvention::Imm) => {
-            (!declarations.register_passable(ty)).then_some(Mutability::Immutable)
-        }
-        Some(_) => None,
+    if convention == Some(ArgConvention::Var) {
+        info.owned_in_memory(ctx, ty)
+    } else {
+        Ok(!info.register_passable(ctx, ty)?)
     }
 }
 
-/// Whether a parameter of `convention` binds its operand as a reference.
-const fn is_reference(convention: Option<ArgConvention>) -> bool {
-    matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref))
-}
-
-/// A function type's regular parameter `parameter`: its convention,
-/// whether it binds its operand as a reference, and its type.
-fn signature_parameter(
-    signature: &FuncTy,
-    parameter: usize,
-) -> Option<(Option<ArgConvention>, bool, &Ty)> {
-    let ty = signature.params.get(parameter)?;
-    let convention = signature.conventions.get(parameter).copied().flatten();
-    let reference = is_reference(convention)
-        || signature
-            .ref_params
-            .get(parameter)
-            .is_some_and(Option::is_some);
-    Some((convention, reference, ty))
-}
-
-/// The positions [`loaded_call_operands`] and
-/// [`loaded_indirect_call_operands`] give for the call `bound`, its
-/// operands standing for their positions, of types `operand_tys`.
-fn loaded_operands(
-    bound: &BoundCall<'_>,
-    operand_tys: &[Ty],
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let ty = |register: Reg| &operand_tys[register.0 as usize];
-    let mut loaded = Vec::new();
-    if let (Some(receiver), Contract::Declared(declaration)) = (bound.receiver, bound.contract) {
-        let taken = declaration.receiver_convention == Some(ArgConvention::Deinit)
-            && addressed_receiver(ty(receiver))
-                .is_some_and(|reference| declarations.register_passable(&reference.referent));
-        if taken || by_value_receiver(declaration, ty(receiver), declarations) {
-            loaded.push(receiver);
-        }
-    }
-    for &(register, parameter) in &bound.operands {
-        let by_value = parameter
-            .and_then(|parameter| bound.contract.by_value_parameter(parameter, declarations));
-        if by_value
-            .is_some_and(|parameter_ty| addressed_operand(ty(register), parameter_ty).is_some())
-        {
-            loaded.push(register);
-        }
-    }
-    registers_to_positions(&loaded)
-}
-
-/// The positions [`spilled_call_operands`] and
-/// [`spilled_indirect_call_operands`] give for the call `bound`, its
-/// operands standing for their positions, of types `operand_tys`.
-fn spilled_operands(
-    bound: &BoundCall<'_>,
-    operand_tys: &[Ty],
-    declarations: &Declarations,
-) -> Vec<usize> {
-    let spilled: Vec<Reg> = bound
-        .owned_registers()
-        .into_iter()
-        .filter(|register| {
-            let ty = &operand_tys[register.0 as usize];
-            ty.kind().address_parts().is_none() && owned_in_memory(ty, declarations)
-        })
-        .collect();
-    registers_to_positions(&spilled)
-}
-
-/// The type of a callee's regular parameter `parameter` when it receives
-/// it by value where its operand may be a reference: an owned one, or a
-/// `read` one an instance's substitution made register-passable.
-fn by_value_parameter<'d>(
-    declaration: &'d FunctionDeclaration,
-    declarations: &Declarations,
-    parameter: usize,
-) -> Option<&'d Ty> {
-    (!declaration
-        .ref_params
-        .get(parameter)
-        .copied()
-        .unwrap_or(true)
-        && by_address_parameter(declaration, declarations, parameter).is_none())
-    .then(|| declaration.value_ty(parameter))
-    .flatten()
-}
-
-/// Whether a method receives by value the receiver a reference of type
-/// `operand_ty` addresses: a `read` receiver an instance's substitution
-/// made register-passable.
-fn by_value_receiver(
-    declaration: &FunctionDeclaration,
-    operand_ty: &Ty,
-    declarations: &Declarations,
-) -> bool {
-    addressed_receiver(operand_ty).is_some_and(|reference| {
-        matches!(
-            declaration.receiver_convention,
-            None | Some(ArgConvention::Imm)
-        ) && by_address_receiver(declaration, &reference.referent, declarations).is_none()
-    })
-}
-
-/// The reference layers `ty` nests: each `!lit.ref` (`TyKind::Ref`)
-/// layer. A pointer is a value, not a layer.
-fn reference_depth(ty: &Ty) -> usize {
-    let mut depth = 0;
-    let mut current = ty;
-    while let TyKind::Ref(reference) = current.kind() {
-        depth += 1;
-        current = &reference.referent;
-    }
-    depth
+/// The signature a callee of type `ty` is called by, through any reference to
+/// it.
+fn value_signature(ctx: &Context, ty: TypeHandle) -> Option<CalleeSignature> {
+    CalleeSignature::of_value(ctx, &function(ctx, peeled(ctx, ty))?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mojito_checked::checked::{CheckedCallArgument, CheckedCallBoundary};
-    use mojito_types::types::AddressSpaceSlot;
+    use mojito_types::types::{AddressSpaceSlot, Ty};
+
+    use crate::kgen::decl::import_declaration;
+    use crate::types::import_type;
 
     /// A comparison dunder's contract, its receiver and its one argument
     /// bound by `receiver` and `argument`.
@@ -1467,18 +1084,22 @@ mod tests {
     fn bindings_at(
         param: Ty,
         convention: Option<ArgConvention>,
-        entry: Ty,
+        entry: &Ty,
     ) -> (Vec<ParameterBinding>, Vec<ParameterBinding>) {
+        let ctx = &Context::new();
         let mut declaration =
             FunctionDeclaration::positional("f", [("x".to_owned(), param)], Ty::none());
         declaration.param_conventions[0] = convention;
-        let signature = Signature::of(Some(&declaration));
-        let declarations = Declarations::default();
-        let entry_tys = [Some(entry)];
-        let params = [signature.param_ty_with(0, |_| None)];
+        let (signature, extra) = import_declaration(ctx, &declaration).expect("imports");
+        let generator = signature.func_type_generator;
+        let signature = CalleeSignature::of_declaration(ctx, generator, extra.method)
+            .expect("a function's generator");
+        let info = TypeDeclInfo::default();
+        let entry = import_type(ctx, entry).expect("imports");
+        let params = [signature.slot_ty(0, None)];
         (
-            entry_parameter_bindings_of(signature, &entry_tys, &declarations),
-            parameter_bindings_of(signature, &params, &declarations),
+            entry_parameter_bindings_of(ctx, &signature, &[entry], &info).expect("binds"),
+            parameter_bindings_of(ctx, &signature, &params, &info).expect("binds"),
         )
     }
 
@@ -1489,7 +1110,7 @@ mod tests {
     #[test]
     fn a_generator_form_entry_binds_the_callers_address() {
         for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
-            let (entry, instance) = bindings_at(Ty::int(), convention, pointer_to(Ty::int()));
+            let (entry, instance) = bindings_at(Ty::int(), convention, &pointer_to(Ty::int()));
             assert_eq!(entry, [ParameterBinding::Address], "{convention:?}");
             assert_eq!(instance, [ParameterBinding::Value], "{convention:?}");
         }
@@ -1498,7 +1119,7 @@ mod tests {
     #[test]
     fn an_instance_form_entry_binds_as_the_instance_does() {
         for convention in [Some(ArgConvention::Var), Some(ArgConvention::Deinit), None] {
-            let (entry, instance) = bindings_at(Ty::int(), convention, Ty::int());
+            let (entry, instance) = bindings_at(Ty::int(), convention, &Ty::int());
             assert_eq!(entry, instance, "{convention:?}");
             assert_eq!(entry, [ParameterBinding::Value], "{convention:?}");
         }
@@ -1506,7 +1127,7 @@ mod tests {
 
     #[test]
     fn a_raw_address_parameter_is_its_own_entry() {
-        let (entry, instance) = bindings_at(pointer_to(Ty::int()), None, pointer_to(Ty::int()));
+        let (entry, instance) = bindings_at(pointer_to(Ty::int()), None, &pointer_to(Ty::int()));
         assert_eq!(entry, instance);
         assert_eq!(entry, [ParameterBinding::Value]);
     }

@@ -19,14 +19,9 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declarations::receiver_value_ty;
-use mojito_types::types::Ty;
-
 use super::facts::{Body, Reader, call_operands};
 use crate::call_bindings::passes_receiver;
-use crate::call_contract::{
-    ArgumentBinding, Callee, ParameterContract, callable_contract, owned_convention, owned_register,
-};
+use crate::call_contract::{CalleeSignature, callable_contract, owned_convention, owned_register};
 use crate::export::{ScalarForm, ordered_ops, scalar_form, value_register};
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
@@ -34,6 +29,7 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::{ConstantAttr, ParamConstantOp};
 use crate::kgen::param::domain::is_function;
+use crate::kgen::pog::OptionalType;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::ops::TryOp;
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
@@ -316,13 +312,8 @@ struct Ends<'a> {
 impl Ends<'_> {
     /// Whether `value`'s type holds an owned value whose end matters.
     fn owned_typed(&self, value: Value) -> Result<bool> {
-        let ty = self.ty(value)?;
-        Ok(owned_register(&ty, self.reader.types.declarations()))
-    }
-
-    /// The [`Ty`] of `value`.
-    fn ty(&self, value: Value) -> Result<Ty> {
-        self.reader.types.export(self.ctx, value.get_type(self.ctx))
+        let info = self.reader.types.type_decl_info();
+        owned_register(self.ctx, value.get_type(self.ctx), info)
     }
 
     /// Whether a call passes `value` by address.
@@ -389,33 +380,28 @@ impl Ends<'_> {
     /// binds when `collectors` holds.
     fn taken(&self, op: Ptr<Operation>, collectors: bool, out: &mut Vec<usize>) -> Result<()> {
         let ctx = self.ctx;
-        let declarations = self.reader.types.declarations();
+        let module = self.reader.types.module();
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let (Some(callee), Some(gap), Some(split)) =
                 (call.callee(ctx), call.gap(ctx), call_operands(ctx, op))
             else {
                 return Ok(());
             };
-            let Some(declaration) = self
-                .reader
-                .types
-                .module()
-                .declaration(ctx, &callee.symbol)?
-            else {
+            let Some(callee) = module.callee(ctx, &callee.symbol)? else {
                 return Ok(());
             };
             let mut arguments = (0, split.arguments.as_slice());
             let mut spread = spread_position(&gap.spread);
-            if passes_receiver(declaration)
+            if passes_receiver(&callee.declaration)
                 && let Some((receiver, rest)) = arguments.1.split_first()
             {
-                if !self.placed(*receiver)? && owned_convention(declaration.receiver_convention) {
+                if !self.placed(*receiver)? && callee.operands.consumes_receiver() {
                     out.push(0);
                 }
                 arguments = (1, rest);
                 spread = spread.and_then(|position| position.checked_sub(1));
             }
-            return self.arguments(arguments, spread, &declaration.into(), collectors, out);
+            return self.arguments(arguments, spread, &callee.operands, collectors, out);
         }
         if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
             let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
@@ -425,39 +411,25 @@ impl Ends<'_> {
                 return Ok(());
             };
             let spread = spread_position(&gap.spread);
+            let callee_ty = callee.get_type(ctx);
             let contract = match gap.instantiated_contract {
-                crate::kgen::pog::OptionalType::Some(ty) => {
-                    Some(self.reader.types.export(ctx, ty)?)
-                }
-                crate::kgen::pog::OptionalType::Absent => None,
+                OptionalType::Some(ty) => ty,
+                OptionalType::Absent => callee_ty,
             };
-            let callee_ty = self.ty(callee)?;
-            if let Some(function) = contract
-                .as_ref()
-                .or(Some(&callee_ty))
-                .and_then(callable_contract)
+            let arguments = (1, split.arguments.as_slice());
+            if let Some(signature) = callable_contract(ctx, contract)
+                .and_then(|contract| CalleeSignature::of_value(ctx, &contract))
             {
-                let arguments = (1, split.arguments.as_slice());
-                return self.arguments(arguments, spread, &function.into(), collectors, out);
+                return self.arguments(arguments, spread, &signature, collectors, out);
             }
             if let Some(name) = name_of(&gap.resolved)
-                && let Some(target) = Callee::resolve(
-                    declarations,
-                    &name,
-                    Some(receiver_value_ty(&callee_ty)),
-                    None,
-                )
+                && let Some(target) =
+                    CalleeSignature::resolve(ctx, module, &name, Some(callee_ty), None)?
             {
-                if owned_convention(target.receiver_convention()) {
+                if target.consumes_receiver() {
                     out.push(0);
                 }
-                return self.arguments(
-                    (1, &split.arguments),
-                    spread,
-                    &target.contract(),
-                    collectors,
-                    out,
-                );
+                return self.arguments(arguments, spread, &target, collectors, out);
             }
             return Ok(());
         }
@@ -471,24 +443,18 @@ impl Ends<'_> {
             if !self.placed(receiver)? && owned_convention(gap.receiver_convention.export()?) {
                 out.push(0);
             }
-            let receiver_ty = self.ty(receiver)?;
             let bound = gap.refined_bound.export();
             if let Some(name) = name_of(&gap.resolved)
-                && let Some(callee) = Callee::resolve(
-                    declarations,
+                && let Some(callee) = CalleeSignature::resolve(
+                    ctx,
+                    module,
                     &name,
-                    Some(receiver_value_ty(&receiver_ty)),
+                    Some(receiver.get_type(ctx)),
                     bound.as_deref().map(|bound| bound.traits.as_slice()),
-                )
+                )?
             {
                 let spread = spread_position(&gap.spread);
-                return self.arguments(
-                    (1, &split.arguments),
-                    spread,
-                    &callee.contract(),
-                    collectors,
-                    out,
-                );
+                return self.arguments((1, &split.arguments), spread, &callee, collectors, out);
             }
             return Ok(());
         }
@@ -504,16 +470,11 @@ impl Ends<'_> {
             {
                 out.push(0);
             }
-            let witness = witness.export(ctx, self.reader.types.params())?;
-            if let Some(callee) = Callee::witness(declarations, &witness) {
+            let (trait_name, requirement) = (&witness.trait_symbol, &witness.witness_name);
+            if let Some(callee) = CalleeSignature::witness(ctx, module, trait_name, requirement)? {
                 let spread = spread_position(&gap.spread);
-                return self.arguments(
-                    (usize::from(split.leading.is_some()), &split.arguments),
-                    spread,
-                    &callee.contract(),
-                    collectors,
-                    out,
-                );
+                let first = usize::from(split.leading.is_some());
+                return self.arguments((first, &split.arguments), spread, &callee, collectors, out);
             }
             return Ok(());
         }
@@ -524,18 +485,18 @@ impl Ends<'_> {
             let [a, _] = operands(ctx, op)[..] else {
                 return Ok(());
             };
-            let receiver_ty = self.ty(a)?;
             let bound = gap.refined_bound.export();
-            if let Some(callee) = Callee::resolve(
-                declarations,
+            if let Some(callee) = CalleeSignature::resolve(
+                ctx,
+                module,
                 &gap.resolved,
-                Some(receiver_value_ty(&receiver_ty)),
+                Some(a.get_type(ctx)),
                 bound.as_deref().map(|bound| bound.traits.as_slice()),
-            ) {
-                if owned_convention(callee.receiver_convention()) {
+            )? {
+                if callee.consumes_receiver() {
                     out.push(0);
                 }
-                if callee.contract().consumes(0) {
+                if callee.consumes(0) {
                     out.push(1);
                 }
             }
@@ -544,19 +505,19 @@ impl Ends<'_> {
     }
 
     /// Push the positions of those of a call's `arguments`, its operands
-    /// from the one at `first` on, that `contract` takes ownership of
-    /// ([`ParameterContract::takes`]). The one at `spread` is spread.
+    /// from the one at `first` on, that `callee` takes ownership of
+    /// ([`CalleeSignature::takes`]). The one at `spread` is spread.
     fn arguments(
         &self,
         (first, arguments): (usize, &[Value]),
         spread: Option<usize>,
-        contract: &ParameterContract<'_>,
+        callee: &CalleeSignature,
         collectors: bool,
         out: &mut Vec<usize>,
     ) -> Result<()> {
-        let bindings: Vec<ArgumentBinding> = contract.bind_arguments(arguments.len(), spread);
+        let bindings = callee.bind_arguments(arguments.len(), spread);
         for ((at, argument), binding) in (first..).zip(arguments).zip(bindings) {
-            if contract.takes(binding, self.placed(*argument)?, collectors) {
+            if callee.takes(binding, self.placed(*argument)?, collectors) {
                 out.push(at);
             }
         }

@@ -376,7 +376,7 @@ pub(crate) fn export_pair(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option
         .zip(export_type(ctx, &params, b).ok())
 }
 
-fn import_types(ctx: &Context, tys: &[Ty]) -> Result<Vec<TypeHandle>> {
+pub(crate) fn import_types(ctx: &Context, tys: &[Ty]) -> Result<Vec<TypeHandle>> {
     tys.iter().map(|ty| import_type(ctx, ty)).collect()
 }
 

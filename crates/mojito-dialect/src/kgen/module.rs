@@ -26,7 +26,7 @@ use pliron::{input_err, input_err_noloc};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::declaration::{FunctionDeclaration, TraitDeclaration};
 use mojito_checked::declarations::{
-    Declarations, ImportedDeclarations, Signature as DeclaredSignature, receiver_value_ty,
+    Declarations, ImportedDeclarations, Signature as DeclaredSignature,
 };
 use mojito_checked::package::PackageDeclarations;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, is_trait_dispatch_symbol};
@@ -34,9 +34,12 @@ use mojito_types::types::{Ty, TyKind, struct_template};
 
 use super::decl::import_declaration;
 use super::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
+use crate::call_contract::CalleeSignature;
 use crate::export::{Packages, export_function_declaration};
 use crate::lit::structs::{StructDeclOp, import_struct};
 use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
+use crate::lit::type_decl_info::parameter_bounds;
+use crate::mojito::slot::referent;
 use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
 use crate::transforms::lower_lit_types::module_functions;
 use crate::types::ExportContext;
@@ -169,6 +172,8 @@ pub fn loaded_package(ctx: &Context, name: &str) -> Option<ImportedDeclarations>
 pub struct Callee {
     /// The `!kgen.generator` a call of it types its callee by.
     pub signature: TypeHandle,
+    /// How its operands bind.
+    pub operands: CalleeSignature,
     pub declaration: FunctionDeclaration,
 }
 
@@ -468,21 +473,65 @@ impl KgenModule {
         &self,
         ctx: &Context,
         target: &str,
-        receiver: Option<&Ty>,
+        receiver: Option<TypeHandle>,
         refined_bound: Option<&[String]>,
     ) -> Result<Option<TypeHandle>> {
         if !is_trait_dispatch_symbol(target) {
             return Ok(None);
         }
-        let bounds = refined_bound.or_else(|| {
-            match receiver.map(|receiver| receiver_value_ty(receiver).kind()) {
-                Some(TyKind::Param { bounds, .. }) => Some(bounds.as_slice()),
-                _ => None,
-            }
-        });
-        bounds.map_or(Ok(None), |bounds| {
+        let own = receiver
+            .filter(|_| refined_bound.is_none())
+            .and_then(|receiver| {
+                parameter_bounds(ctx, referent(ctx, receiver).unwrap_or(receiver))
+            });
+        refined_bound.or(own.as_deref()).map_or(Ok(None), |bounds| {
             self.bound_requirement(ctx, bounds, target)
         })
+    }
+
+    /// The trait declaring the requirement a call through `bounds` selects by
+    /// its `dispatch` symbol, beside the requirement's signature.
+    ///
+    /// It is a bound trait, or a parent it refines, nearest first. A
+    /// compiler-known lifecycle trait no declaration answers is read by its
+    /// upstream declaration (`TraitDeclaration::lifecycle`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::witness_signature`].
+    pub fn declaring_trait(
+        &self,
+        ctx: &Context,
+        bounds: &[String],
+        dispatch: &str,
+    ) -> Result<Option<(String, TypeHandle)>> {
+        let mut visited = HashSet::new();
+        let mut pending: VecDeque<String> = bounds.iter().cloned().collect();
+        while let Some(name) = pending.pop_front() {
+            if visited.contains(&name) {
+                continue;
+            }
+            if let Some(declaration) = self.lookup_trait(&name)? {
+                if let Some(requirement) = declaration.requirement(ctx, dispatch) {
+                    let signature = Signature::of(ctx, requirement.get_operation())?;
+                    return Ok(Some((name, signature.func_type_generator)));
+                }
+                pending.extend(declaration.parents(ctx).unwrap_or_default());
+            } else if let Some(declaration) = TraitDeclaration::lifecycle(&name) {
+                if let Some(requirement) = declaration
+                    .requirements
+                    .iter()
+                    .find(|requirement| requirement.dispatch == dispatch)
+                {
+                    let (signature, _) =
+                        import_declaration(ctx, &requirement_declaration(requirement))?;
+                    return Ok(Some((name, signature.func_type_generator)));
+                }
+                pending.extend(declaration.refines.iter().cloned());
+            }
+            visited.insert(name);
+        }
+        Ok(None)
     }
 
     /// The table that answers the function `name`: the module's own, else
@@ -504,43 +553,16 @@ impl KgenModule {
     }
 
     /// The signature of the requirement a call through `bounds` selects by
-    /// its `dispatch` symbol: one a bound trait declares, or a parent it
-    /// refines, nearest first. A compiler-known lifecycle trait no
-    /// declaration answers is read by its upstream declaration
-    /// (`TraitDeclaration::lifecycle`).
+    /// its `dispatch` symbol ([`Self::declaring_trait`]).
     fn bound_requirement(
         &self,
         ctx: &Context,
         bounds: &[String],
         dispatch: &str,
     ) -> Result<Option<TypeHandle>> {
-        let mut visited = HashSet::new();
-        let mut pending: VecDeque<String> = bounds.iter().cloned().collect();
-        while let Some(name) = pending.pop_front() {
-            if visited.contains(&name) {
-                continue;
-            }
-            if let Some(declaration) = self.lookup_trait(&name)? {
-                if let Some(requirement) = declaration.requirement(ctx, dispatch) {
-                    let signature = Signature::of(ctx, requirement.get_operation())?;
-                    return Ok(Some(signature.func_type_generator));
-                }
-                pending.extend(declaration.parents(ctx).unwrap_or_default());
-            } else if let Some(declaration) = TraitDeclaration::lifecycle(&name) {
-                if let Some(requirement) = declaration
-                    .requirements
-                    .iter()
-                    .find(|requirement| requirement.dispatch == dispatch)
-                {
-                    let (signature, _) =
-                        import_declaration(ctx, &requirement_declaration(requirement))?;
-                    return Ok(Some(signature.func_type_generator));
-                }
-                pending.extend(declaration.refines.iter().cloned());
-            }
-            visited.insert(name);
-        }
-        Ok(None)
+        Ok(self
+            .declaring_trait(ctx, bounds, dispatch)?
+            .map(|(_, signature)| signature))
     }
 }
 
@@ -781,9 +803,13 @@ impl DeclaredFunction {
         let declaration = export_function_declaration(ctx, &params, self.op, &carried)?;
         let read = signature
             .zip(declaration)
-            .map(|(signature, declaration)| Callee {
-                signature,
-                declaration,
+            .and_then(|(signature, declaration)| {
+                let method = declaration.has_receiver;
+                Some(Callee {
+                    signature,
+                    operands: CalleeSignature::of_declaration(ctx, signature, method)?,
+                    declaration,
+                })
             });
         Ok(self.callee.get_or_init(|| read).as_ref())
     }

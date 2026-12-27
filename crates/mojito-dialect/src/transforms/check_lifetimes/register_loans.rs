@@ -30,10 +30,9 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::{Declarations, receiver_value_ty};
+use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, call_operands, place_step, through};
 use super::loans::LoanFacts;
@@ -41,11 +40,12 @@ use super::region_walk::{ForwardObserver, ForwardScan, region_op, walk_forward};
 use super::register_ends::{RegisterEnds, terminator};
 use super::values::DropValues;
 use crate::call_bindings::passes_receiver;
-use crate::call_contract::{ArgumentBinding, Callee, ParameterContract};
+use crate::call_contract::{ArgumentBinding, CalleeSignature};
 use crate::export::{ordered_ops, value_register};
 use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalType;
+use crate::kgen::types::FuncType;
 use crate::lit::var::{Access, RefLoadOp, RefStoreOp};
 use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of, spread_position};
@@ -56,10 +56,10 @@ use crate::mojito::slot::{PayloadIntrinsic, RefMakeOp, StorageGetOp};
 use crate::mojito::variant::constructor;
 use crate::register_loan_lattice::{
     DropFactsState, DropLoanGeneration, RegisterLoanStep, RegisterUses, aliases_owned_storage,
-    arguments_by_value, loads_bits, named_storage, names_operand_storage, owns_bits,
-    receiver_loads, tracked_pointer,
+    loads, loads_bits, named_storage, names_operand_storage, owns_bits, tracked_pointer,
 };
 use crate::rewriter::{operands, region_blocks};
+use crate::types::dyn_cast;
 use crate::value_set::ValueRef;
 
 pub mod accesses;
@@ -418,7 +418,10 @@ impl StepReader<'_> {
         } else if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let method = call
                 .callee(ctx)
-                .map(|callee| self.declaration(&callee.symbol))
+                .map(|callee| {
+                    let module = self.body.reader.types.module();
+                    module.declaration(ctx, &callee.symbol)
+                })
                 .transpose()?
                 .flatten()
                 .is_some_and(|declaration| {
@@ -605,7 +608,7 @@ impl StepReader<'_> {
     /// An op running no callee ranks its operands `ordered` by position.
     fn by_value(&self, op: Ptr<Operation>, ordered: &[Value]) -> Result<Vec<(Value, usize)>> {
         let ctx = self.ctx;
-        let declarations = self.declarations;
+        let module = self.body.reader.types.module();
         let mut loaded = Vec::new();
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             let (Some(callee), Some(gap), Some(split)) =
@@ -613,117 +616,92 @@ impl StepReader<'_> {
             else {
                 return Ok(loaded);
             };
-            let Some(declaration) = self.declaration(&callee.symbol)? else {
+            let Some(callee) = module.callee(ctx, &callee.symbol)? else {
                 return Ok(loaded);
             };
             let spread = spread_position(&gap.spread);
             // A call of a method passes its receiver as operand 0.
             let (arguments, spread, offset) = match split.arguments.split_first() {
-                Some((receiver, rest)) if passes_receiver(declaration) => {
-                    if !self.placed(*receiver)?
-                        && receiver_loads(declarations, declaration, Some(&self.ty(*receiver)?))
-                    {
-                        loaded.push((*receiver, 0));
+                Some((receiver, rest)) if passes_receiver(&callee.declaration) => {
+                    if !self.placed(*receiver)? {
+                        self.receiver(&callee.operands, *receiver, &mut loaded)?;
                     }
                     (rest, spread.and_then(|position| position.checked_sub(1)), 1)
                 }
                 _ => (split.arguments.as_slice(), spread, 0),
             };
-            self.arguments(arguments, spread, &declaration.into(), offset, &mut loaded)?;
+            self.arguments(arguments, spread, &callee.operands, offset, &mut loaded)?;
         } else if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
             let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
                 return Ok(loaded);
             };
-            let Some(receiver) = split.leading else {
+            let (Some(receiver), Some(name)) = (split.leading, name_of(&gap.resolved)) else {
                 return Ok(loaded);
             };
-            let receiver_ty = self.ty(receiver)?;
             let bound = gap.refined_bound.export();
-            let Some(callee) = name_of(&gap.resolved).and_then(|name| {
-                Callee::resolve(
-                    declarations,
-                    &name,
-                    Some(receiver_value_ty(&receiver_ty)),
-                    bound.as_deref().map(|bound| bound.traits.as_slice()),
-                )
-            }) else {
+            let Some(callee) = CalleeSignature::resolve(
+                ctx,
+                module,
+                &name,
+                Some(receiver.get_type(ctx)),
+                bound.as_deref().map(|bound| bound.traits.as_slice()),
+            )?
+            else {
                 return Ok(loaded);
             };
             if !self.placed(receiver)? {
-                self.receiver(callee, receiver, &receiver_ty, &mut loaded);
+                self.receiver(&callee, receiver, &mut loaded)?;
             }
             let spread = spread_position(&gap.spread);
-            self.arguments(&split.arguments, spread, &callee.contract(), 1, &mut loaded)?;
+            self.arguments(&split.arguments, spread, &callee, 1, &mut loaded)?;
         } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
             let (Some(witness), Some(gap), Some(split)) =
                 (call.callee(ctx), call.gap(ctx), call_operands(ctx, op))
             else {
                 return Ok(loaded);
             };
-            let witness = witness.export(ctx, self.body.reader.types.params())?;
-            let Some(callee) = Callee::witness(declarations, &witness) else {
+            let (trait_name, requirement) = (&witness.trait_symbol, &witness.witness_name);
+            let Some(callee) = CalleeSignature::witness(ctx, module, trait_name, requirement)?
+            else {
                 return Ok(loaded);
             };
-            if let Some(receiver) = split.leading
-                && !self.placed(receiver)?
-            {
-                self.receiver(callee, receiver, &self.ty(receiver)?, &mut loaded);
-            }
             let spread = spread_position(&gap.spread);
             let offset = usize::from(split.leading.is_some());
-            self.arguments(
-                &split.arguments,
-                spread,
-                &callee.contract(),
-                offset,
-                &mut loaded,
-            )?;
+            self.arguments(&split.arguments, spread, &callee, offset, &mut loaded)?;
         } else if let Some(call) = Operation::get_op::<OperatorCallOp>(op, ctx) {
             let (Some(gap), &[a, b]) = (call.gap(ctx), operands(ctx, op).as_slice()) else {
                 return Ok(loaded);
             };
-            let receiver_ty = self.ty(a)?;
             let bound = gap.refined_bound.export();
-            if let Some(callee) = Callee::resolve(
-                declarations,
+            if let Some(callee) = CalleeSignature::resolve(
+                ctx,
+                module,
                 &gap.resolved,
-                Some(receiver_value_ty(&receiver_ty)),
+                Some(a.get_type(ctx)),
                 bound.as_deref().map(|bound| bound.traits.as_slice()),
-            ) {
-                self.receiver(callee, a, &receiver_ty, &mut loaded);
-                let contract = callee.contract();
-                let binding = contract.bind_arguments(1, None)[0];
-                arguments_by_value(
-                    declarations,
-                    [(b, false, binding)],
-                    &contract,
-                    1,
-                    &mut loaded,
-                );
+            )? {
+                self.receiver(&callee, a, &mut loaded)?;
+                let binding = callee.bind_arguments(1, None)[0];
+                self.argument(b, binding, &callee, 1, &mut loaded)?;
             }
         } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
             let (Some(gap), Some(split)) = (call.gap(ctx), call_operands(ctx, op)) else {
                 return Ok(loaded);
             };
             let spread = spread_position(&gap.spread);
-            let contract = match (gap.instantiated_contract, split.leading) {
-                (OptionalType::Some(ty), _) => Some(self.body.reader.types.export(ctx, ty)?),
-                (OptionalType::Absent, Some(callee)) => Some(self.ty(callee)?),
-                (OptionalType::Absent, None) => None,
+            let contract = match gap.instantiated_contract {
+                OptionalType::Some(ty) => Some(ty),
+                OptionalType::Absent => split.leading.map(|callee| callee.get_type(ctx)),
             };
-            if let Some(TyKind::Func(function)) = contract.as_ref().map(Ty::kind) {
-                let contract = function.as_ref().into();
-                self.arguments(&split.arguments, spread, &contract, 0, &mut loaded)?;
-            } else if let Some(name) = name_of(&gap.resolved)
-                && let Some(declaration) = self.declaration(&name)?
+            if let Some(signature) = contract
+                .and_then(|ty| dyn_cast::<FuncType>(ctx, ty))
+                .and_then(|contract| CalleeSignature::of_value(ctx, &contract))
             {
-                self.arguments(
-                    &split.arguments,
-                    spread,
-                    &declaration.into(),
-                    1,
-                    &mut loaded,
-                )?;
+                self.arguments(&split.arguments, spread, &signature, 0, &mut loaded)?;
+            } else if let Some(name) = name_of(&gap.resolved)
+                && let Some(callee) = module.callee(ctx, &name)?
+            {
+                self.arguments(&split.arguments, spread, &callee.operands, 1, &mut loaded)?;
             }
         } else {
             loaded.extend(
@@ -736,43 +714,67 @@ impl StepReader<'_> {
         Ok(loaded)
     }
 
-    /// The declaration of the function `symbol`.
-    fn declaration(&self, symbol: &str) -> Result<Option<&FunctionDeclaration>> {
-        self.body
-            .reader
-            .types
-            .module()
-            .declaration(self.ctx, symbol)
-    }
-
-    /// Push `receiver`, of type `ty`, at rank zero when `callee` takes it
-    /// by value. A requirement's receiver is a bound parameter, which is
-    /// memory-only.
-    fn receiver(&self, callee: Callee, receiver: Value, ty: &Ty, loaded: &mut Vec<(Value, usize)>) {
-        if let Callee::Declared(declaration) = callee
-            && receiver_loads(self.declarations, declaration, Some(ty))
-        {
+    /// Push `receiver` at rank zero when `callee` takes it by value. A
+    /// requirement's receiver is a bound parameter, which is memory-only.
+    fn receiver(
+        &self,
+        callee: &CalleeSignature,
+        receiver: Value,
+        loaded: &mut Vec<(Value, usize)>,
+    ) -> Result<()> {
+        let by_value = !callee.requirement
+            && callee
+                .receiver
+                .is_some_and(|parameter| loads(parameter.convention));
+        if by_value && !aliases_owned_storage(&self.ty(receiver)?, self.declarations) {
             loaded.push((receiver, 0));
         }
+        Ok(())
     }
 
     /// Push each of `arguments`, a call's spreading the one at `spread`,
-    /// that `contract` loads by value, ranked after `offset` receiver
-    /// slots.
+    /// that `callee` loads by value, ranked by its parameter slot after
+    /// `offset` receiver slots. A retained place, a spread pack, and a
+    /// variadic element are addressed.
     fn arguments(
         &self,
         arguments: &[Value],
         spread: Option<usize>,
-        contract: &ParameterContract<'_>,
+        callee: &CalleeSignature,
         offset: usize,
         loaded: &mut Vec<(Value, usize)>,
     ) -> Result<()> {
-        let bindings: Vec<ArgumentBinding> = contract.bind_arguments(arguments.len(), spread);
-        let mut bound = Vec::with_capacity(arguments.len());
+        let bindings = callee.bind_arguments(arguments.len(), spread);
         for (argument, binding) in arguments.iter().zip(bindings) {
-            bound.push((*argument, self.placed(*argument)?, binding));
+            if !self.placed(*argument)? {
+                self.argument(*argument, binding, callee, offset, loaded)?;
+            }
         }
-        arguments_by_value(self.declarations, bound, contract, offset, loaded);
+        Ok(())
+    }
+
+    /// Push `argument`, which binds `binding`, when `callee` loads it by
+    /// value ([`Self::arguments`]).
+    fn argument(
+        &self,
+        argument: Value,
+        binding: ArgumentBinding,
+        callee: &CalleeSignature,
+        offset: usize,
+        loaded: &mut Vec<(Value, usize)>,
+    ) -> Result<()> {
+        let ArgumentBinding::Slot(slot) = binding else {
+            return Ok(());
+        };
+        let Some(parameter) = callee.parameters.get(slot) else {
+            return Ok(());
+        };
+        if loads(parameter.convention) {
+            let ty = self.body.reader.types.export(self.ctx, parameter.ty)?;
+            if !aliases_owned_storage(&ty, self.declarations) {
+                loaded.push((argument, offset + slot));
+            }
+        }
         Ok(())
     }
 

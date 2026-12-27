@@ -320,7 +320,7 @@ fn lower_copies_and_moves(
         };
         let callee = lifecycle_member(ctx, types.module(), &constructor, arguments)?;
         let site = match Operation::get_op::<ValueCopyOp>(op, ctx) {
-            Some(copy) => Named::Copy(copy, copy_source(ctx, rewriter, copy)),
+            Some(copy) => Named::Copy(copy, copy_source(ctx, copy)),
             None => match Operation::get_op::<ValueMoveOp>(op, ctx) {
                 Some(moved) => Named::Move(moved),
                 None => continue,

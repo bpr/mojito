@@ -19,6 +19,7 @@ use pliron_llvm::types::{PointerType, StructLayout, StructType};
 
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::export::export_type_declarations;
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::types::{ExportContext, export_type};
 use mojito_native::native::layout::{LayoutCx, StructFieldIndex};
 use mojito_native::native::target::NativeTarget;
@@ -28,12 +29,14 @@ use crate::PlironError;
 use crate::lower::{LowerTy, lower_ty};
 
 /// The type converter of one module: its struct and trait declarations,
-/// which the layout of a struct type reads, and the target that lays it out.
+/// which the layout of a struct type and what it says of an operand's type
+/// read, and the target that lays it out.
 ///
 /// Each type exports and lowers once, as MLIR's `TypeConverter` caches its
 /// conversions: a type handle is unique to its type in one context.
 pub struct TypeConverter {
     declarations: Declarations,
+    info: TypeDeclInfo,
     params: ExportContext,
     structs: StructFieldIndex,
     target: NativeTarget,
@@ -57,6 +60,7 @@ impl TypeConverter {
         let structs = mojito_ir::struct_field_index(&declarations);
         Ok(Self {
             declarations,
+            info: TypeDeclInfo::of(ctx, module)?,
             params,
             structs,
             target: target.clone(),
@@ -69,6 +73,11 @@ impl TypeConverter {
     /// The module's struct and trait declarations.
     pub const fn declarations(&self) -> &Declarations {
         &self.declarations
+    }
+
+    /// What the module's struct and trait declarations say of a type.
+    pub const fn type_decl_info(&self) -> &TypeDeclInfo {
+        &self.info
     }
 
     /// Where the module's types and constants export, each once.

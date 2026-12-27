@@ -19,9 +19,9 @@ use std::collections::{HashMap, HashSet};
 
 use mojito_checked::declarations::Declarations;
 use mojito_dialect::call_bindings::entry_parameter_bindings_of;
+use mojito_dialect::call_contract::CalleeSignature;
 use mojito_dialect::export::{
-    ScalarForm, binary_operator, export_function_declaration, export_type_declarations,
-    ordered_ops, scalar_form, value_register,
+    ScalarForm, binary_operator, export_type_declarations, ordered_ops, scalar_form, value_register,
 };
 use mojito_dialect::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeYieldOp, ContinueOp,
@@ -41,6 +41,7 @@ use mojito_dialect::lit::ops::{
     try_label,
 };
 use mojito_dialect::lit::pointer::RefToPointerOp;
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -59,7 +60,7 @@ use mojito_dialect::pliron::op::Op as DialectOp;
 use mojito_dialect::pliron::operation::Operation;
 use mojito_dialect::pliron::printable::Printable;
 use mojito_dialect::pliron::region::Region;
-use mojito_dialect::pliron::r#type::Typed;
+use mojito_dialect::pliron::r#type::{TypeHandle, Typed};
 use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::array::{ArrayCreateOp, ArrayGetOp, ArrayRepeatOp, ArrayReplaceOp};
 use mojito_dialect::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, FenceOp, is_atomic_access};
@@ -176,9 +177,10 @@ impl LoadedProgram {
         locations: SourceLocations,
     ) -> Result<Self, String> {
         let params = ExportContext::default();
+        let info = TypeDeclInfo::of(ctx, module).map_err(|error| error.disp(ctx).to_string())?;
         let bodies = functions(ctx, module)
             .into_iter()
-            .map(|func| FuncBody::of(ctx, &params, func, declarations, locations))
+            .map(|func| FuncBody::of(ctx, &params, func, &info, locations))
             .collect::<Result<Vec<_>, String>>()?;
         let mut loaded = Self {
             functions: Vec::with_capacity(bodies.len()),
@@ -783,13 +785,12 @@ struct FuncBody {
 }
 
 impl FuncBody {
-    /// The function the `kgen.func` `op` is, its declaration read beside
-    /// the module's `declarations`.
+    /// The function the `kgen.func` `op` of the module `info` reads is.
     fn of(
         ctx: &Context,
         params: &ExportContext,
         op: Ptr<Operation>,
-        declarations: &Declarations,
+        info: &TypeDeclInfo,
         locations: SourceLocations,
     ) -> Result<Self, String> {
         let refused = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
@@ -821,11 +822,9 @@ impl FuncBody {
                 Ok((registers[value].0, ty))
             })
             .collect::<Result<HashMap<u32, Ty>, String>>()?;
-        let entry_regs: Vec<Reg> = block
-            .deref(ctx)
-            .arguments()
-            .map(|argument| registers[&argument])
-            .collect();
+        let entries: Vec<Value> = block.deref(ctx).arguments().collect();
+        let entry_regs: Vec<Reg> = entries.iter().map(|entry| registers[entry]).collect();
+        let entry_tys: Vec<TypeHandle> = entries.iter().map(|entry| entry.get_type(ctx)).collect();
         let error_slot = op
             .deref(ctx)
             .attributes
@@ -833,17 +832,14 @@ impl FuncBody {
             .and_then(|body| body.error_slot.register())
             .filter(|reg| named.contains(reg))
             .map(Reg);
-        let declaration =
-            export_function_declaration(ctx, params, op, &signature).map_err(refused)?;
-        let entry_tys: Vec<Option<Ty>> = entry_regs
-            .iter()
-            .map(|reg| reg_types.get(&reg.0).cloned())
-            .collect();
-        let bindings = entry_parameter_bindings_of(
-            mojito_checked::declarations::Signature::of(declaration.as_ref()),
-            &entry_tys,
-            declarations,
-        );
+        let undeclared = CalleeSignature::default();
+        let callee = info
+            .module()
+            .callee(ctx, &signature.symbol)
+            .map_err(refused)?;
+        let operands = callee.map_or(&undeclared, |callee| &callee.operands);
+        let bindings =
+            entry_parameter_bindings_of(ctx, operands, &entry_tys, info).map_err(refused)?;
         Ok(Self {
             name: signature.symbol,
             op,

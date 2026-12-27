@@ -180,7 +180,10 @@ impl KgenToLlvm<'_> {
             &site.caller,
             &contract,
             &layout,
-            self.converter.declarations(),
+            (
+                self.converter.declarations(),
+                self.converter.type_decl_info(),
+            ),
         )
         .map_err(|error| carried(site.loc.clone(), error))?;
         rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.op));

@@ -22,19 +22,18 @@
 
 use pliron::context::Context;
 use pliron::op::Op;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{
-    CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
+    CheckedCallee, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
 };
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_contract::{
-    callable_contract, called_bound_requirement, is_callable_bound,
-};
-use mojito_dialect::callable_contract::call_instantiation;
+use mojito_dialect::call_contract::bound_callee;
+use mojito_dialect::callable_contract::applied_callable_contract;
 use mojito_dialect::instantiation::peel_refs;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -46,10 +45,11 @@ use mojito_dialect::mojito::call::{
 };
 use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
 use mojito_dialect::place::{Place, Proj, UseMode};
-use mojito_dialect::types::{import_ty_args, import_type};
+use mojito_dialect::types::{PayloadTyArg, import_ty_args, import_type};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use mojito_symbol::symbol::callable_requirement_target;
+use mojito_types::types::{ParamDecl, Ty, TyKind, callable_contract_ty};
 
 use crate::call_defaults::{DefaultBindings, value_bindings};
 use crate::call_shape::{CallShape, ShapedCallee};
@@ -82,8 +82,8 @@ struct ValueCall<'c> {
     resolved: Option<&'c str>,
     returns_reference: bool,
     decls: Vec<ParamDecl>,
-    contract: Option<Ty>,
-    arguments: Vec<TyArg>,
+    contract: Option<TypeHandle>,
+    arguments: Vec<PayloadTyArg>,
     param_args: Vec<PayloadParamArg>,
     spread: Option<usize>,
 }
@@ -131,7 +131,7 @@ impl Emitter<'_> {
             return self.refuse("callee.untyped");
         };
         let place = self.typed_root(ctx, slot, &ty)?;
-        let value = if is_callable_bound(&ty) {
+        let value = if self.is_callable_bound(ctx, &ty)? {
             self.bound_callee(ctx, &place, (&location, node))?
         } else if self.runtime_aliases.contains(&slot) {
             let referent = match ty.kind() {
@@ -253,7 +253,8 @@ impl Emitter<'_> {
             return self.refuse("callee.untyped");
         };
         let at = factory_node.location();
-        let bound = is_callable_bound(&ty)
+        let bound = self
+            .is_callable_bound(ctx, &ty)?
             .then(|| self.place(ctx, factory).ok())
             .flatten();
         let callee = match (bound, &factory_node.op) {
@@ -289,7 +290,7 @@ impl Emitter<'_> {
         ty: Ty,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<ValueCallee, EmitError> {
-        let value = if is_callable_bound(&ty) {
+        let value = if self.is_callable_bound(ctx, &ty)? {
             self.bound_callee(ctx, &place, (location, node))?
         } else {
             let value = self.load_place(ctx, &place, &ty, (location, place.root))?;
@@ -353,17 +354,20 @@ impl Emitter<'_> {
             return self.refuse("expr.Call");
         };
         let written = written(args, keywords);
-        let instantiated = call_instantiation(node.op.callee(), Some(&callee.ty));
-        let contract = instantiated
-            .as_ref()
-            .map_or_else(|| peel_refs(&callee.ty), |(contract, _)| contract);
+        let instantiated = self.call_instantiation(ctx, node.op.callee(), &callee.ty)?;
+        let contract = instantiated.map_or_else(
+            || Ok(peel_refs(&callee.ty).clone()),
+            |(contract, _)| self.exported(ctx, contract),
+        )?;
         let declared = peel_refs(&callee.ty)
             .callable()
             .and_then(|func| func.defaults.as_deref())
             .and_then(|source| Some((source, self.declarations.function(&source.symbol)?)));
         let shape = match declared {
             Some((_, declaration)) => Some(CallShape::from(declaration)),
-            None => callable_contract(contract).map(CallShape::from),
+            None => callable_contract_ty(&contract)
+                .and_then(Ty::callable)
+                .map(CallShape::from),
         };
         let bindings = DefaultBindings {
             bound: declared.map_or_default(|(source, declaration)| {
@@ -505,7 +509,8 @@ impl Emitter<'_> {
         else {
             return self.refuse("expr.Call");
         };
-        let (contract, arguments) = call_instantiation(node.op.callee(), Some(callee_ty)).unzip();
+        let instantiated = self.call_instantiation(ctx, node.op.callee(), callee_ty)?;
+        let (contract, arguments) = instantiated.unzip();
         let call = ValueCall {
             resolved: node.op.callable_target(),
             returns_reference: node
@@ -529,11 +534,10 @@ impl Emitter<'_> {
         call: ValueCall<'_>,
     ) -> Result<CallTarget, EmitError> {
         let failed = |error| self.failed(&error);
-        let instantiated_args = import_ty_args(ctx, &call.arguments).map_err(failed)?;
         let param_decls =
             import_generator(ctx, &call.decls, NoneType::get(ctx).into()).map_err(failed)?;
         let spread = import_spread(call.spread).map_err(failed)?;
-        if let Some(requirement) = called_bound_requirement(callee_ty, call.resolved) {
+        if let Some(requirement) = self.called_bound_requirement(ctx, callee_ty, call.resolved)? {
             return Ok(CallTarget::Bound(MethodCallAttr {
                 method: "__call__".to_string(),
                 resolved: optional_name(Some(&requirement)),
@@ -542,23 +546,80 @@ impl Emitter<'_> {
                 recv_writes: false,
                 receiver_convention: OptionalConvention::Absent,
                 param_decls,
-                instantiated_args,
+                instantiated_args: call.arguments,
                 spread,
                 refined_bound: OptionalBound::Absent,
                 param_args: call.param_args,
             }));
         }
-        let instantiated_contract = match call.contract {
-            Some(contract) => OptionalType::Some(import_type(ctx, &contract).map_err(failed)?),
-            None => OptionalType::Absent,
-        };
         Ok(CallTarget::Value(CallIndirectAttr {
             resolved: optional_name(call.resolved),
             param_decls,
-            instantiated_args,
-            instantiated_contract,
+            instantiated_args: call.arguments,
+            instantiated_contract: call
+                .contract
+                .map_or(OptionalType::Absent, OptionalType::Some),
             spread,
             param_args: call.param_args,
         }))
+    }
+
+    /// The instantiation a call of `callee` through a value of the generic
+    /// callable type `callable_ty` carries, as Mojo's `#kgen.bind_params`
+    /// does.
+    ///
+    /// It is the contract the check recorded on `callee`, or the one its
+    /// solved arguments instantiate, with those arguments in declaration
+    /// order. A `def[...]` binder, a generic lambda or nested `def`, an
+    /// expression callee, and a value of a `def[...]` bound all carry one;
+    /// `None` for a callee that is not generic, or a call the check left
+    /// unsolved.
+    fn call_instantiation(
+        &self,
+        ctx: &Context,
+        callee: Option<&CheckedCallee>,
+        callable_ty: &Ty,
+    ) -> Result<Option<(TypeHandle, Vec<PayloadTyArg>)>, EmitError> {
+        let failed = |error| self.failed(&error);
+        let Some(callee) = callee else {
+            return Ok(None);
+        };
+        if let Some((contract, arguments)) = &callee.callable_contract {
+            let contract = import_type(ctx, contract).map_err(failed)?;
+            let arguments = import_ty_args(ctx, arguments).map_err(failed)?;
+            return Ok(Some((contract, arguments)));
+        }
+        let Some(arguments) = &callee.instantiated_args else {
+            return Ok(None);
+        };
+        let callable = import_type(ctx, callable_ty).map_err(failed)?;
+        let arguments = import_ty_args(ctx, arguments).map_err(failed)?;
+        Ok(applied_callable_contract(ctx, callable, &arguments)
+            .map(|contract| (contract, arguments)))
+    }
+
+    /// The requirement a call through a value of type `callee` calls, when the
+    /// check resolved it to `resolved`: a `def(...)` bound's `__call__`.
+    ///
+    /// `None` for a callee that is no such bound's, or a call resolved to
+    /// another function, which calls the value itself.
+    fn called_bound_requirement(
+        &self,
+        ctx: &Context,
+        callee: &Ty,
+        resolved: Option<&str>,
+    ) -> Result<Option<String>, EmitError> {
+        Ok(self
+            .is_callable_bound(ctx, callee)?
+            .then(|| callable_requirement_target(peel_refs(callee)))
+            .flatten()
+            .filter(|requirement| resolved.is_none_or(|target| target == requirement)))
+    }
+
+    /// Whether `ty`, through any references, is a type parameter with a
+    /// `def(...)` bound ([`bound_callee`]).
+    fn is_callable_bound(&self, ctx: &Context, ty: &Ty) -> Result<bool, EmitError> {
+        let ty = import_type(ctx, ty).map_err(|error| self.failed(&error))?;
+        Ok(bound_callee(ctx, ty).is_some())
     }
 }

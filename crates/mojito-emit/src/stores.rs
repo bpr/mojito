@@ -990,7 +990,7 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             if held.is_some()
-                && self.held_by_address(value, *source, accessors)
+                && self.held_by_address(ctx, value, *source, accessors)?
                 && let Some(ty) = self.value_tys.get(&value).cloned()
             {
                 let (value, held) =
@@ -1179,7 +1179,8 @@ impl<'a> Emitter<'a> {
         let Some(ty) = self.value_tys.get(&value).cloned() else {
             return Ok(value);
         };
-        if argument.is_some_and(|argument| addressed_operand(&ty, &argument.parameter_ty).is_some())
+        if let Some(argument) = argument
+            && self.passes_address(ctx, &ty, &argument.parameter_ty)?
         {
             return Ok(value);
         }
@@ -1221,22 +1222,35 @@ impl<'a> Emitter<'a> {
     /// holds for both.
     fn held_by_address(
         &self,
+        ctx: &Context,
         value: Value,
         source: CheckedCallArgumentSource,
         accessors: [Option<&CheckedCallContract>; 2],
-    ) -> bool {
+    ) -> Result<bool, EmitError> {
         let Some(ty) = self.value_tys.get(&value) else {
-            return false;
+            return Ok(false);
         };
-        accessors.into_iter().flatten().any(|contract| {
-            OperandBinding::of_argument(contract, source)
-                == Some(OperandBinding::Read { by_address: true })
-                && contract
-                    .arguments
-                    .iter()
-                    .find(|argument| argument.source == source)
-                    .is_some_and(|argument| addressed_operand(ty, &argument.parameter_ty).is_none())
-        })
+        for contract in accessors.into_iter().flatten() {
+            let by_address = OperandBinding::of_argument(contract, source)
+                == Some(OperandBinding::Read { by_address: true });
+            let argument = contract
+                .arguments
+                .iter()
+                .find(|argument| argument.source == source);
+            if let Some(argument) = argument.filter(|_| by_address)
+                && !self.passes_address(ctx, ty, &argument.parameter_ty)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether an operand of type `operand` passes the address of a value of
+    /// type `value` ([`addressed_operand`]).
+    fn passes_address(&self, ctx: &Context, operand: &Ty, value: &Ty) -> Result<bool, EmitError> {
+        let import = |ty| import_type(ctx, ty).map_err(|error| self.failed(&error));
+        Ok(addressed_operand(ctx, import(operand)?, import(value)?).is_some())
     }
 }
 

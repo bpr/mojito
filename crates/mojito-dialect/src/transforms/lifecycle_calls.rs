@@ -42,7 +42,7 @@ use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
+use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic};
 
 use crate::call_bindings::addressed_operand;
 use crate::consumes::is_destroy_requirement;
@@ -52,9 +52,10 @@ use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, Ra
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamAttr;
+use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
-use crate::kgen::types::NoneType;
+use crate::kgen::types::{NoneType, PointerType};
 use crate::lit::types::RefType;
 use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
@@ -64,7 +65,7 @@ use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::{ExportContext, PayloadTyArg, export_type, import_type, isa};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type, isa};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -350,7 +351,7 @@ pub fn member_symbol(ctx: &Context, instance: &str) -> FuncSymbolAttr {
 /// them passes what it was loaded through, a reference as itself and a
 /// `!kgen.pointer` whose element lowers as the value does through a
 /// reference to it; any other value passes its register.
-pub fn copy_source(ctx: &Context, rewriter: &PatternRewriter<'_>, op: ValueCopyOp) -> CopySource {
+pub fn copy_source(ctx: &Context, op: ValueCopyOp) -> CopySource {
     let value = op.get_operand(ctx);
     let Some(load) = value
         .defining_op()
@@ -377,21 +378,12 @@ pub fn copy_source(ctx: &Context, rewriter: &PatternRewriter<'_>, op: ValueCopyO
         return CopySource::Register;
     }
     let pointer = load_op.deref(ctx).get_operand(0);
-    let (Some(pointer_ty), Some(value_ty)) = (
-        rewriter.adaptor.ty(ctx, pointer),
-        rewriter.adaptor.ty(ctx, value),
-    ) else {
-        return CopySource::Register;
-    };
-    if addressed_operand(&pointer_ty, &value_ty).is_some() {
+    let (pointer_ty, value_ty) = (pointer.get_type(ctx), value.get_type(ctx));
+    if addressed_operand(ctx, pointer_ty, value_ty).is_some() {
         return CopySource::Reference(pointer);
     }
-    match pointer_ty.kind() {
-        TyKind::KgenPointer { element, .. }
-            if lit_lowered_type(element) == lit_lowered_type(&value_ty) =>
-        {
-            CopySource::Pointer(pointer)
-        }
+    match dyn_cast::<PointerType>(ctx, pointer_ty) {
+        Some(held) if same_lowered(ctx, held.element, value_ty) => CopySource::Pointer(pointer),
         _ => CopySource::Register,
     }
 }

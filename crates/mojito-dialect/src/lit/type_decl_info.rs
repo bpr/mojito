@@ -7,7 +7,7 @@
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the emitter, the
 //! elaborator, and the backends ask over a `Ty`, and a change to one goes in
-//! both. R3548 to R3554 move what still asks those.
+//! both. R3549 to R3554 move what still asks those.
 
 use std::cell::RefCell;
 
@@ -340,6 +340,35 @@ impl TypeDeclInfo {
         })
     }
 
+    /// Whether an owned (`var`) argument of type `ty` stays behind its address
+    /// once upstream's `LowerArgConventions` has lowered it
+    /// ([`mojito_ir::owned_in_memory`]).
+    ///
+    /// The native layout its size is read from is computed over a `Ty`, so this
+    /// exports the type and the fields of each struct it reaches.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`], or a type that does not export.
+    pub fn owned_in_memory(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::OwnedInMemory, ty), || {
+            let register_passable = self.register_passable(ctx, ty)?;
+            let params = ExportContext::default();
+            let mut unread = Ok(());
+            let fields = |name: &str| {
+                let fields = self.module.lookup_struct(name)?.fields(ctx);
+                let exported = fields
+                    .into_iter()
+                    .map(|(_, field)| export_type(ctx, &params, field))
+                    .collect::<Result<_>>();
+                exported.map_err(|error| unread = Err(error)).ok()
+            };
+            let ty = export_type(ctx, &params, ty)?;
+            let in_memory = mojito_ir::owned_in_memory(&ty, register_passable, fields);
+            unread.map(|()| in_memory)
+        })
+    }
+
     /// The answer the rule and type `asked` have, `decide`d once.
     fn answer(
         &self,
@@ -552,6 +581,7 @@ enum Rule {
     RegisterPassable,
     DropRunsNoCode,
     CopyRunsNoCode,
+    OwnedInMemory,
 }
 
 /// The traits a register-passable struct declares one of.
@@ -585,7 +615,7 @@ fn alternatives(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
 }
 
 /// The traits bounding `ty`, when it is a type parameter.
-fn parameter_bounds(ctx: &Context, ty: TypeHandle) -> Option<Vec<String>> {
+pub fn parameter_bounds(ctx: &Context, ty: TypeHandle) -> Option<Vec<String>> {
     match &dyn_cast::<ParamType>(ctx, ty)?.0 {
         ParamTypeBody::Binder { bounds, .. } => Some(bounds.clone()),
         _ => None,

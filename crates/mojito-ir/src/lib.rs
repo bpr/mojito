@@ -1,8 +1,7 @@
 //! What the dialects ask of the native layout, below them until the layout
 //! itself is theirs: whether upstream's `LowerArgConventions` keeps an owned
 //! argument in memory ([`owned_in_memory`]), and the struct fields a layout is
-//! computed over ([`struct_field_index`], [`struct_field_index_reaching`],
-//! [`reached_struct_fields`]).
+//! computed over ([`struct_field_index`], [`reached_struct_fields`]).
 
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::{Ty, TyKind};
@@ -24,8 +23,15 @@ use std::collections::HashSet;
 /// register-passable type no layout closes (a type parameter bound by
 /// `RegisterPassable`, before elaboration) is passed as its value until an
 /// instance closes it.
+///
+/// `register_passable` says whether the type is, and `fields` gives a declared
+/// struct's field types by its name.
 #[must_use]
-pub fn owned_in_memory(ty: &Ty, declarations: &Declarations) -> bool {
+pub fn owned_in_memory(
+    ty: &Ty,
+    register_passable: bool,
+    fields: impl FnMut(&str) -> Option<Vec<Ty>>,
+) -> bool {
     if matches!(
         ty.kind(),
         TyKind::Ref(_) | TyKind::VariadicPack(_) | TyKind::RuntimePack(_)
@@ -33,13 +39,16 @@ pub fn owned_in_memory(ty: &Ty, declarations: &Declarations) -> bool {
     {
         return false;
     }
-    if !declarations.register_passable(ty) {
+    if !register_passable {
         return true;
     }
     let target = mojito_native_core::target::NativeTarget::new(
         mojito_native_core::target::Triple::X86_64UnknownLinuxGnu,
     );
-    let structs = struct_field_index_reaching(declarations, ty);
+    let mut structs = mojito_native_core::layout::StructFieldIndex::default();
+    for (name, fields) in reached_struct_fields(ty, fields) {
+        structs.insert(name, fields);
+    }
     mojito_native_core::layout::LayoutCx {
         target: &target,
         structs: &structs,
@@ -63,27 +72,6 @@ pub fn struct_field_index(
                 .map(|(_, ty)| ty.clone())
                 .collect(),
         );
-    }
-    index
-}
-
-/// [`struct_field_index`] over the structs `ty` reaches, each looked up in
-/// `declarations`.
-pub fn struct_field_index_reaching(
-    declarations: &Declarations,
-    ty: &Ty,
-) -> mojito_native_core::layout::StructFieldIndex {
-    let mut index = mojito_native_core::layout::StructFieldIndex::default();
-    for (name, fields) in reached_struct_fields(ty, |name| {
-        declarations.structure(name).map(|declaration| {
-            declaration
-                .fields
-                .iter()
-                .map(|(_, ty)| ty.clone())
-                .collect()
-        })
-    }) {
-        index.insert(name, fields);
     }
     index
 }

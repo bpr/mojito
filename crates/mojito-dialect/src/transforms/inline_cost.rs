@@ -671,19 +671,15 @@ impl<'a> Pricing<'a> {
                 return Ok(Vec::new());
             };
             let spread = call.gap(ctx).and_then(|gap| spread_position(&gap.spread));
-            match self.callees.callee(ctx, &callee.symbol)? {
-                Some(callee) => {
-                    owned_operand_positions(&callee.declaration, arguments.len(), spread)
-                }
-                // A package callee, which a generator's module holds no op
-                // for, is declared beside the program's own.
-                None => match self.types.module().declaration(ctx, &callee.symbol)? {
-                    Some(declaration) => {
-                        owned_operand_positions(declaration, arguments.len(), spread)
-                    }
-                    None => return Ok(Vec::new()),
-                },
-            }
+            // A package callee, which a generator's module holds no op for, is
+            // declared beside the program's own.
+            let callee = match self.callees.callee(ctx, &callee.symbol)? {
+                Some(callee) => Some(callee),
+                None => self.types.module().callee(ctx, &callee.symbol)?,
+            };
+            callee.map_or_else(Vec::new, |callee| {
+                owned_operand_positions(callee, arguments.len(), spread)
+            })
         } else if let Some(call) = Operation::get_op::<CallIndirectOp>(op, ctx) {
             let contract = match call.gap(ctx).map(|gap| gap.instantiated_contract) {
                 Some(OptionalType::Some(ty)) => ty,
@@ -692,7 +688,7 @@ impl<'a> Pricing<'a> {
                     None => return Ok(Vec::new()),
                 },
             };
-            owned_signature_operand_positions(&self.export(contract)?, arguments.len())
+            owned_signature_operand_positions(ctx, contract, arguments.len())
         } else if let Some(gap) =
             Operation::get_op::<CallMethodOp>(op, ctx).and_then(|call| call.gap(ctx))
         {
@@ -707,12 +703,13 @@ impl<'a> Pricing<'a> {
             let count = arguments.len();
             arguments.insert(0, receiver);
             owned_method_operand_positions(
+                ctx,
+                self.types.module(),
                 &method,
-                &self.export(receiver.get_type(ctx))?,
+                receiver.get_type(ctx),
                 bound.as_ref().map(|bound| bound.traits.as_slice()),
                 count,
-                self.types.declarations(),
-            )
+            )?
         } else if let Some((witness, gap)) = Operation::get_op::<CallParamOp>(op, ctx)
             .and_then(|call| call.callee(ctx).zip(call.gap(ctx)))
         {
@@ -722,11 +719,12 @@ impl<'a> Pricing<'a> {
             let count = arguments.len();
             arguments.splice(0..0, split.leading);
             owned_witness_operand_positions(
+                ctx,
+                self.types.module(),
                 (&witness.trait_symbol, &witness.witness_name),
                 split.leading.is_some(),
                 count,
-                self.types.declarations(),
-            )
+            )?
         } else {
             return Ok(Vec::new());
         };

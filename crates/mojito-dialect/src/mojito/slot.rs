@@ -550,6 +550,11 @@ pub fn referent(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent)
 }
 
+/// The type `ty` references, through every `!lit.ref`.
+pub fn peeled(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    referent(ctx, ty).map_or(ty, |held| peeled(ctx, held))
+}
+
 /// Whether `value` is a slot: a `lit.var.decl`, or an argument of the
 /// entry block of a body keeping its slots, a parameter slot.
 pub fn is_slot(ctx: &Context, value: Value) -> bool {

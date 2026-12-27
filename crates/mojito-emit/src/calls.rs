@@ -67,6 +67,7 @@ use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, InfixOp};
@@ -75,6 +76,7 @@ use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables, ConversionMaterialization,
     ImplicitOp, InteriorInvalidation, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
 };
+use mojito_checked::declaration::TraitRequirement;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::OperandBinding;
@@ -106,7 +108,7 @@ use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_dialect::types::{dyn_cast, import_ty_args, import_type};
-use mojito_dialect::value::{Const, GetWitness};
+use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
@@ -776,11 +778,14 @@ impl Emitter<'_> {
             _ => return self.refuse("call.keywords"),
         };
         let ty = initializer.ty.clone();
-        let witness = GetWitness {
-            ty: ty.clone(),
-            trait_name: initializer.trait_name.clone(),
-            requirement: initializer.requirement.clone(),
+        let Some(requirement) = self
+            .declarations
+            .witness_requirement(&initializer.trait_name, &initializer.requirement)
+        else {
+            return self.refuse("method.witness");
         };
+        let type_value = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let witness = (type_value, initializer.trait_name.as_str());
         let gap = CallParamAttr {
             receiver: false,
             refresult: false,
@@ -793,7 +798,7 @@ impl Emitter<'_> {
             spread: import_spread(None).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),
         };
-        let target = self.witness_call_target(ctx, &witness, gap)?;
+        let target = self.witness_call_target(ctx, witness, requirement, gap)?;
         let dest = self.fresh(&node.location(), None);
         self.call_op(ctx, target, operands, (dest, ty), (None, None))
     }
@@ -820,29 +825,25 @@ impl Emitter<'_> {
         })
     }
 
-    /// The `kgen.call_param` callee of `witness`, carrying `gap`: its
-    /// `#kgen.get_witness`, with the signature of the requirement it names, as
-    /// the import builds it of a `kgen.call_param`.
+    /// The `kgen.call_param` callee of the witness of `requirement` in the
+    /// conformance of `type_value` to the trait `trait_name` declaring it,
+    /// carrying `gap`: its `#kgen.get_witness`, with the requirement's
+    /// signature.
     pub fn witness_call_target(
         &self,
         ctx: &Context,
-        witness: &GetWitness,
+        (type_value, trait_name): (TypeHandle, &str),
+        requirement: &TraitRequirement,
         gap: CallParamAttr,
     ) -> Result<CallTarget, EmitError> {
-        let Some(requirement) = self
-            .declarations
-            .witness_requirement(&witness.trait_name, &witness.requirement)
-        else {
-            return self.refuse("method.witness");
-        };
         let signature = import_declaration(ctx, &requirement_declaration(requirement))
             .map_err(|error| self.failed(&error))?
             .0
             .func_type_generator;
         let witness = GetWitnessAttr {
-            type_value: import_type(ctx, &witness.ty).map_err(|error| self.failed(&error))?,
-            trait_symbol: witness.trait_name.clone(),
-            witness_name: witness.requirement.to_string(),
+            type_value,
+            trait_symbol: trait_name.to_string(),
+            witness_name: requirement.dispatch.clone(),
             signature,
         };
         Ok(CallTarget::Witness { witness, gap })

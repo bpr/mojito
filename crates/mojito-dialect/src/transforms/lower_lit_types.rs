@@ -71,11 +71,14 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declarations::{Declarations, entry_parameter_ty};
+use mojito_checked::declarations::Declarations;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, is_symbolic, lit_lowered_type};
 
-use crate::call_bindings::{ParameterBinding, addressed_operand, parameter_bindings_of};
+use crate::call_bindings::{
+    ParameterBinding, addressed_operand, entry_value, parameter_bindings_of,
+};
+use crate::call_contract::CalleeSignature;
 use crate::export::{chain_place, ordered_ops, slot_values, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
@@ -96,7 +99,7 @@ use crate::mojito::lifecycle::{
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::slot::{
     ATTR_KEY_MOJITO_SLOTS, PayloadVar, PlaceAttr, RefMakeOp, SlotsAttr, VarDeclareOp, VarUseAttr,
-    carried_place, is_place_step,
+    carried_place, is_place_step, referent,
 };
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
@@ -197,7 +200,7 @@ pub fn lower_function_types(
 ///
 /// A slot-keeping generator's parameter slots are typed by the referents
 /// of its entry arguments, a lowered one's by what its entry arguments
-/// hold ([`entry_parameter_ty`]).
+/// hold ([`entry_value`]).
 ///
 /// # Errors
 ///
@@ -207,7 +210,6 @@ pub fn function_bindings(
     functions: &[Ptr<Operation>],
     types: &TrivialTypes,
 ) -> Result<Bindings> {
-    let declarations = types.declarations();
     let mut bindings = Bindings::new();
     for &function in functions {
         let symbol = Signature::of(ctx, function)?.symbol;
@@ -215,23 +217,21 @@ pub fn function_bindings(
             continue;
         };
         let slots = keeps_slots(ctx, function);
-        let entry_tys = arguments(ctx, block)
+        let undeclared = CalleeSignature::default();
+        let callee = types.module().callee(ctx, &symbol)?;
+        let signature = callee.map_or(&undeclared, |callee| &callee.operands);
+        let params: Vec<Option<TypeHandle>> = arguments(ctx, block)
             .into_iter()
-            .map(|argument| {
-                let ty = types.export(ctx, argument.get_type(ctx))?;
-                Ok(match ty.kind() {
-                    TyKind::Ref(reference) if slots => Some(reference.referent.clone()),
-                    _ => Some(entry_parameter_ty(&ty).clone()),
-                })
+            .enumerate()
+            .map(|(slot, argument)| {
+                let ty = argument.get_type(ctx);
+                let held = referent(ctx, ty).filter(|_| slots);
+                signature.slot_ty(slot, Some(held.unwrap_or_else(|| entry_value(ctx, ty))))
             })
-            .collect::<Result<Vec<Option<Ty>>>>()?;
-        let signature = types.module().signature(ctx, &symbol)?;
-        let params: Vec<Option<Ty>> = (0..entry_tys.len())
-            .map(|slot| signature.param_ty_with(slot, |slot| entry_tys[slot].clone()))
             .collect();
         bindings.insert(
             symbol,
-            parameter_bindings_of(signature, &params, declarations),
+            parameter_bindings_of(ctx, signature, &params, types.type_decl_info())?,
         );
     }
     Ok(bindings)
@@ -364,25 +364,23 @@ fn lower_memory(
     types: &TrivialTypes,
     bindings: &Bindings,
 ) -> Result<()> {
-    let declarations = types.declarations();
     let symbol = Signature::of(ctx, function)?.symbol;
     let Some(block) = entry_block(ctx, function) else {
         return Ok(());
     };
     let own = bindings.get(&symbol).cloned().unwrap_or_default();
     let mut slots = collect_slots(ctx, function, block, types)?;
-    let signature = types.module().signature(ctx, &symbol)?;
+    let callee = types.module().callee(ctx, &symbol)?;
     for (var, slot) in slots.iter_mut().enumerate().filter(|(_, slot)| slot.param) {
-        let storage = slot.storage.0.clone();
+        let storage = slot.storage.1;
+        let value = callee.and_then(|callee| callee.operands.slot_ty(var, Some(storage)));
         if slot.holds == Holds::Value
-            && signature
-                .param_ty_with(var, |_| Some(storage.clone()))
-                .is_some_and(|value| addressed_operand(&storage, &value).is_some())
+            && value.is_some_and(|value| addressed_operand(ctx, storage, value).is_some())
         {
             slot.holds = Holds::Address;
         }
-        slot.aliases = own.get(var) == Some(&ParameterBinding::Address)
-            && matches!(storage.kind(), TyKind::Ref(_));
+        slot.aliases =
+            own.get(var) == Some(&ParameterBinding::Address) && referent(ctx, storage).is_some();
     }
     let error_slot = body_error_slot(ctx, function);
     let placement = place_slots(ctx, function, &slots, error_slot);
@@ -397,7 +395,6 @@ fn lower_memory(
     let mut walk = Walk {
         rewriter,
         types,
-        declarations,
         symbol: &symbol,
         slots: &slots,
         by_value: slots
@@ -734,7 +731,6 @@ fn bind_slots(
 struct Walk<'w, 'a> {
     rewriter: &'w mut PatternRewriter<'a>,
     types: &'w TrivialTypes,
-    declarations: &'w Declarations,
     /// The body's symbol.
     symbol: &'w str,
     slots: &'w [Slot],

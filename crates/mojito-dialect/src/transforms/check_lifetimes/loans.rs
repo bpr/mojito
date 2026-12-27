@@ -36,10 +36,11 @@ use mojito_types::types::Ty;
 use super::facts::{Body, Reader, Slots, VarId, call_operands, through};
 use super::region_walk::{BackwardScan, ForwardScan, walk_backward, walk_forward};
 use crate::call_bindings::passes_receiver;
-use crate::call_contract::callable_bound_requirement;
+use crate::call_contract::{CalleeSignature, callable_bound_requirement};
 use crate::export::{ordered_ops, value_register};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp};
 use crate::kgen::pog::OptionalNumber;
+use crate::kgen::utils::function;
 use crate::lit::ops::TryOp;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
@@ -699,19 +700,23 @@ impl OpReader<'_> {
             return Ok((Vec::new(), None));
         };
         let receiver_ty = call.leading.map(|value| self.type_of(value)).transpose()?;
-        let bound = receiver_ty
-            .as_ref()
+        let bound = call
+            .leading
             .filter(|_| bound_call)
             .zip(resolved.as_deref())
-            .and_then(|(receiver, target)| callable_bound_requirement(receiver, target));
+            .and_then(|(receiver, target)| {
+                let contract = callable_bound_requirement(ctx, receiver.get_type(ctx), target)?;
+                CalleeSignature::of_value(ctx, &function(ctx, contract)?)
+            });
         let calls_closure =
             method == "__call__" && receiver_ty.as_ref().is_some_and(is_closure_storage);
-        let argument_access = |argument: usize| match bound {
+        let argument_access = |argument: usize| match &bound {
             Some(contract) => contract
-                .conventions
+                .parameters
                 .get(argument)
-                .copied()
-                .map_or(LoanAccess::Unclassified, convention_access),
+                .map_or(LoanAccess::Unclassified, |parameter| {
+                    convention_access(parameter.convention)
+                }),
             None => resolved
                 .as_deref()
                 .map_or(LoanAccess::Unclassified, |callee| {

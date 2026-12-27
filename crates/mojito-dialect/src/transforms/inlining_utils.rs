@@ -99,14 +99,14 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
-use mojito_checked::declarations::{Signature as DeclaredSignature, entry_parameter_ty};
+use mojito_checked::declarations::Signature as DeclaredSignature;
 use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::{HashMap, HashSet};
 
 use super::callees::Callees;
 use super::inline_cost::{SplicedCallee, fresh_splice};
 use super::trivial_types::TrivialTypes;
-use crate::call_bindings::{ParameterBinding, parameter_bindings_of};
+use crate::call_bindings::{ParameterBinding, entry_value, parameter_bindings_of};
 use crate::fold::materialize_constant;
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
@@ -363,25 +363,17 @@ impl<'a> Splice<'a> {
         // The call binds its operands as the generator takes them, which
         // an instance may take otherwise (an `Int` for a `T` read by
         // address).
-        let (template_signature, template_tys) = match instance {
-            Some(instance) => (
-                DeclaredSignature::of(Some(&declared.declaration)),
-                arguments(ctx, region_block(ctx, instance.template, 0))
-                    .into_iter()
-                    .map(export)
-                    .collect::<Result<Vec<Ty>>>()?,
-            ),
-            None => (signature, entry_tys.clone()),
-        };
-        let slot_tys: Vec<Option<Ty>> = (0..entries.len())
+        let template = instance.map_or(block, |instance| region_block(ctx, instance.template, 0));
+        let template = arguments(ctx, template);
+        let slot_tys: Vec<Option<TypeHandle>> = (0..entries.len())
             .map(|slot| {
-                template_signature.param_ty_with(slot, |slot| {
-                    template_tys.get(slot).map(entry_parameter_ty).cloned()
-                })
+                let entry = template.get(slot);
+                let held = entry.map(|entry| entry_value(ctx, entry.get_type(ctx)));
+                declared.operands.slot_ty(slot, held)
             })
             .collect();
         let mut bindings =
-            parameter_bindings_of(template_signature, &slot_tys, types.declarations());
+            parameter_bindings_of(ctx, &declared.operands, &slot_tys, types.type_decl_info())?;
         let mut args = operands.arguments;
         match (operands.result_slot, bindings.last_mut()) {
             (Some(slot), Some(binding)) if *binding == ParameterBinding::Out => {

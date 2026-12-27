@@ -1259,7 +1259,7 @@ package's checked syntax.
 | W6.8c | R3718 (landed 2026-12-26) | A query in a parameter is answered over a `ParamExpr`. Landed as `kgen::parameter_evaluation_context`: the trait `ParameterEvaluationContext`, upstream's, which the `ParameterEvaluator` asks once a parameter's or a type's parts are replaced, with `KgenModule` as the symbol table's context, `CallEvaluation`, and `QueryEvaluationContext`. `ParameterEvaluator::evaluated_param` and `parameter_evaluator::folded` are the forms of `evaluate` and `fold`. `ClosedProjections` is the module's answer for a type. Both copies replace only the taken arm of a `cond`. Contrary to the entry: a chain of propositions needs no rule of its own, since Mojito builds `and` and `or` as a `cond`; and the check's `answer_queries` had to change to agree. | Each query agrees with the check's over the corpus. What was measured is below. | W6.8 |
 | W6.9 | R3546 (landed 2026-12-26) | The rules that classify a type take a `Ty`, so each pass exports to ask one. Landed over type handles: `type_facts` with `accessible_as` and `atomic_holds`, upstream's `LITUtils`; the new `kgen::utils` (`is_parametric`, `has_free_parameters`, `mentions`), its `KGENUtils`; and `lifecycle_rules`, `storage_parts`, `aggregate_parts`, and `effects::lane_type`. A struct is asked of `TypeDeclInfo` or `KgenModule`, and `lifecycle_rules::StructTable` lets the elaborator answer for the instances it declares. Beyond the entry: the splice, the rebinds, and the verifiers that ask these rules moved with them. | No function of the five takes or returns a `Ty`. What was measured is below. | W6.6, W6.7, W6.8a |
 | W6.10 | R3547 (landed 2026-12-26) | The rules over a struct's fields and deaths take a `Ty`. Landed over type handles: `struct_reads`, `destructor_rules`, `pack_spreads`, `consumes`, and `construction`, with `TrivialTypes::struct_member`. Contrary to the entry: `struct_reads` takes the `KgenModule` a `TypeDeclInfo` holds, since it asks only for a declaration, and `destructor_rules` asked `Declarations` too. | No function of the five takes or returns a `Ty`, and `destructor_calls.rs` exports no element. What was measured is below. | W6.9 |
-| W6.11 | R3548 | The rules that bind a call's operands take a `Ty`. | No other function of the four takes or returns a `Ty`. | W6.4, W6.8, W6.9 |
+| W6.11 | R3548 (landed 2026-12-26) | The rules that bind a call's operands take a `Ty`. Landed over type handles: `call_bindings`, `call_contract`, `callable_contract`, and `memory_rules`, over `call_contract::CalleeSignature`, a callee's inputs read out of its `!kgen.generator` or `!kgen.func`, which `kgen::module::Callee` holds as `operands`. `TypeDeclInfo::owned_in_memory` is the one asker that exports. Contrary to the entry: a declaration, a requirement, and a function value were three contracts and are one signature, so `Callee`, `ParameterContract`, `Contract`, and the `requirement_*` copies are gone; `index_parameter` and `call_instantiation`, which read what the check recorded, moved to the emitter; and the VM's and the LLVM lowering's bindings moved with them. | No other function of the four takes or returns a `Ty`. What was measured is below. | W6.4, W6.8, W6.9 |
 | W6.12 | R3549 | The rules for instantiating and inlining a call take a `Ty`. | No function of them takes or returns a `Ty`. | W6.11 |
 | W6.13 | R3550 | The rules for the parameters a callee reads take a `Ty`. | No function of the two takes or returns a `Ty`. | W6.10, W6.12 |
 | W6.14 | R3551 | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. | No function of the four modules takes or returns a `Ty` or an `Origin`. | W6.10, W6.12 |
@@ -1690,6 +1690,26 @@ package's checked syntax.
     byte-identical for all 3,808 fixtures outside `parse_error`.
   - Four fixtures take 1.01 of the time in a release build, warm:
     `hello_world` 262 ms, `writable_trait_library` 1.87 s.
+- What R3548 (W6.11) found, on 2026-12-26:
+  - A `kgen.struct_gep` of a field whose type names the struct's origin typed its
+    result over the struct's own binder, which the read of it already replaced.
+    `memory_rules::field_index` applies the argument, so a conversion between the
+    two folds away. The elaborator's teardown still types it the old way (R3559).
+  - The contract an indirect call derived bound its parameters by name, and left a
+    type naming one as the contract's own. It now binds them by identity, with
+    its origins, and folds a width that closes (`Buf[k + 1]`).
+  - A requirement's keyword collector takes ownership of its arguments, as a
+    declaration's did.
+  - The emitter still places what a call names by a `Ty` (`CallShape`), so it
+    exports a derived contract once (R3551). `register_loans.rs` exports a
+    parameter's type to ask `aliases_owned_storage` (R3554).
+  - `run` gives the same output, errors, and status for all 3,808 fixtures
+    outside `parse_error`. Of 476 sampled `emit-mir` modules, 474 differ in no
+    more than the field origins and bound contracts above. In the other two, a
+    width folds to its constant, and a conversion folds away while one address
+    is no longer merged.
+  - Four fixtures take between 0.99 and 1.01 of the time in a release build,
+    warm: `hello_world` 258 ms, `writable_trait_library` 1.83 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

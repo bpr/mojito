@@ -45,7 +45,7 @@ use crate::place::Place;
 use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp};
 use crate::pop::scalar::OffsetOp;
 use crate::pop::variant::VariantBitcastOp;
-use crate::types::import_type;
+use crate::types::{import_type, import_types};
 
 impl Walk<'_, '_> {
     /// The address the place `reference` reaches, `place` as the emitter names
@@ -187,8 +187,10 @@ impl Walk<'_, '_> {
         if let Some(ger) = Operation::get_op::<RefStructGerOp>(step, ctx) {
             return match ger.element(ctx) {
                 Some(GerElement::Field(field)) => {
-                    let (index, field_ty) = field_index(self.declarations, &ty, &field)
+                    let info = self.types.type_decl_info();
+                    let (index, field_ty) = field_index(ctx, info, import_type(ctx, &ty)?, &field)
                         .map_err(|what| refusal(ctx, op, &what))?;
+                    let field_ty = self.types.export(ctx, field_ty)?;
                     let address = self.struct_gep(
                         ctx,
                         op,
@@ -283,7 +285,7 @@ impl Walk<'_, '_> {
         recorded: Ty,
     ) -> Result<(Value, Ty)> {
         if let TyKind::Tuple(elements) | TyKind::RuntimePack(elements) = ty.kind() {
-            let open = spreads_open_pack(elements);
+            let open = spreads_open_pack(ctx, &import_types(ctx, elements)?);
             match index_attr(ctx, index) {
                 Some(attr)
                     if !open
@@ -368,7 +370,7 @@ impl Walk<'_, '_> {
                 Ok((self.define(ctx, op, made), element))
             }
             TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                if spreads_open_pack(elements) {
+                if spreads_open_pack(ctx, &import_types(ctx, elements)?) {
                     return Err(refusal(
                         ctx,
                         op,

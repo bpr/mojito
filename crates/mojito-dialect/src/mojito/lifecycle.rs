@@ -309,10 +309,9 @@ impl SideEffects for DropRegOp {
 /// register-passable trivial value.
 impl Canonicalize for DropRegOp {
     fn canonicalize(&self, ctx: &mut Context, adaptor: &FoldAdaptor<'_>) -> Result<bool> {
+        let held = self.get_operand(ctx).get_type(ctx);
         let dead = destructor(ctx, self.get_operation()).is_none()
-            && adaptor
-                .ty(ctx, self.get_operand(ctx))
-                .is_some_and(|ty| !owned_register(&ty, adaptor.declarations()));
+            && !owned_register(ctx, held, adaptor.type_decl_info())?;
         if dead {
             Operation::erase(self.get_operation(), ctx);
         }

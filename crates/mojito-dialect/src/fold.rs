@@ -22,7 +22,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 use mojito_types::types::Ty;
 
@@ -105,9 +104,9 @@ impl<'a> FoldAdaptor<'a> {
         }
     }
 
-    /// The adaptor answering a callee `callees` lacks by its declaration among
-    /// the program's: a reader of a generator module, whose package callees no
-    /// function op holds.
+    /// The adaptor answering a callee `callees` lacks by the module's symbols:
+    /// a reader of a generator module, whose package callees `callees` does not
+    /// hold.
     #[must_use]
     pub const fn with_declared_callees(self) -> Self {
         Self {
@@ -168,17 +167,12 @@ impl<'a> FoldAdaptor<'a> {
         self.callees.callee(ctx, symbol)
     }
 
-    /// The declaration of the function `symbol` names: its callee's, or
-    /// with [`Self::with_declared_callees`] the program's.
-    pub fn callee_declaration(
-        &self,
-        ctx: &Context,
-        symbol: &str,
-    ) -> Option<&'a FunctionDeclaration> {
+    /// The function `symbol` names: a callee's, or with
+    /// [`Self::with_declared_callees`] one the module's symbols name.
+    pub fn declared_callee(&self, ctx: &Context, symbol: &str) -> Option<&'a Callee> {
         match self.callee(ctx, symbol).ok().flatten() {
-            Some(callee) => Some(&callee.declaration),
-            None if self.declared => self.declarations().function(symbol),
-            None => None,
+            None if self.declared => self.types.module().callee(ctx, symbol).ok().flatten(),
+            callee => callee,
         }
     }
 
