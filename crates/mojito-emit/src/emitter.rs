@@ -38,7 +38,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::lends_parameter_immutably;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
-use mojito_dialect::instantiation::replace_abstract_self;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};
 use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::lit::var::VarDeclOp;
@@ -55,7 +54,7 @@ use mojito_dialect::types::{ExportContext, import_type};
 use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{Mutability, OwnerId};
-use mojito_types::types::Ty;
+use mojito_types::types::{Ty, replace_abstract_self};
 
 use crate::binders::{EnclosingBinders, value_and_type_binders};
 use crate::calls::AwaitedSetup;

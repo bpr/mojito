@@ -45,7 +45,8 @@ use mojito_types::param_expr::{
     ParamContext, ParamExpr, ParamKind, ParamRef,
 };
 use mojito_types::types::{
-    ConstraintOperand, GenericConstraint, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, erase_origins,
+    ConstraintOperand, GenericConstraint, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg,
+    erase_origins, peel_refs,
 };
 use mojito_vm::backend::{Backend, ConcreteProgram};
 pub(in crate::native) use seam::{

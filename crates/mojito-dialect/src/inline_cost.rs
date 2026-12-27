@@ -5,14 +5,18 @@
 //! `kgen.generator`) walks its body and asks these questions of each op's
 //! types and constants.
 
-use mojito_checked::declarations::Signature;
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{
-    ArraySize, Ty, TyKind, is_operand_verification_message, variadic_list_element,
-};
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_ast::lang_items::LangItem;
+use mojito_types::types::{is_operand_verification_message, struct_template};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::kgen::types::PointerType;
+use crate::lit::types::{RefPackType, RefType, StructType};
+use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 use crate::value::{Const, Reg};
 
 /// The cost from which a plain `@always_inline` callee keeps its calls
@@ -119,31 +123,33 @@ pub fn constant_key(k: &Const) -> String {
 /// [`VARIADIC_PACK_COST`] and [`PACK_ELEMENTS_COST`] more when it holds an
 /// element, a value upstream's `LowerLIT` replaces by its one field
 /// (`flattened`) nothing, and any other one.
-pub fn struct_create_cost(ty: &Ty, flattened: bool) -> usize {
-    if variadic_list_element(ty.kind()).is_some() {
+pub fn struct_create_cost(ctx: &Context, ty: TypeHandle, flattened: bool) -> usize {
+    if is_variadic_list(ctx, ty) {
         return VARIADIC_LIST_COST;
     }
-    match ty.kind() {
-        TyKind::LitRefPack { elements, .. } if elements.is_empty() => VARIADIC_PACK_COST,
-        TyKind::LitRefPack { .. } => VARIADIC_PACK_COST + PACK_ELEMENTS_COST,
-        _ if flattened => 0,
-        _ => 1,
+    match dyn_cast::<RefPackType>(ctx, ty) {
+        Some(pack) if pack.elements.is_empty() => VARIADIC_PACK_COST,
+        Some(_) => VARIADIC_PACK_COST + PACK_ELEMENTS_COST,
+        None if flattened => 0,
+        None => 1,
     }
 }
 
 /// Whether a value of `ty` is an address: a `!kgen.pointer` or a
 /// `!lit.ref`, which a call passes as the address it holds.
-pub fn is_address(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::KgenPointer { .. } | TyKind::Ref(_))
+pub fn is_address(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<PointerType>(ctx, ty) || isa::<RefType>(ctx, ty)
 }
 
 /// Whether `ty` addresses a zero-size `!pop.array` of references, the
 /// array an empty `VariadicList` is built over, which upstream passes as a
 /// null reference.
-pub fn empty_reference_array(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::KgenPointer { element, .. }
-        if matches!(element.kind(), TyKind::PopArray { size: ArraySize::Known(0), element }
-            if matches!(element.kind(), TyKind::Ref(_))))
+pub fn empty_reference_array(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<PointerType>(ctx, ty)
+        .and_then(|pointer| dyn_cast::<ArrayType>(ctx, pointer.element))
+        .is_some_and(|array| {
+            matches!(array.size, ArraySizeSlot::Known(0)) && isa::<RefType>(ctx, array.element)
+        })
 }
 
 /// What the temporary of an owned operand of `ty` costs once elaborated.
@@ -152,21 +158,17 @@ pub fn empty_reference_array(ty: &Ty) -> bool {
 /// call writes in place. It costs nothing for an address, which is the temporary
 /// itself, nor for a `register_passable` value, which
 /// `LowerArgConventions` passes as the value.
-pub fn owned_temporary_cost(ty: Option<&Ty>, register_passable: bool, in_place: bool) -> usize {
-    if ty.is_some_and(is_address) || register_passable {
+pub fn owned_temporary_cost(
+    ctx: &Context,
+    ty: TypeHandle,
+    register_passable: bool,
+    in_place: bool,
+) -> usize {
+    if is_address(ctx, ty) || register_passable {
         0
     } else {
         OWNED_TEMPORARY_COST - usize::from(in_place)
     }
-}
-
-/// Whether a callee of `signature` returns a value, a reference to a
-/// `None` among them, rather than `None` by value.
-///
-/// Before elaboration such a body costs one less: the pin counts `return
-/// x` one below `pass`.
-pub fn returns_value(signature: Signature) -> bool {
-    signature.returns_reference() || !matches!(signature.ret_ty().kind(), TyKind::None)
 }
 
 /// Whether the `kgen.param.assert` condition `value` is closed and not
@@ -382,7 +384,7 @@ pub struct SymbolicReads<K> {
     /// The binders named by the type of a value the body reads, the
     /// initializer result's addresses aside, or by a compile-time value
     /// one of its operations carries.
-    pub binders: BTreeSet<ParamId>,
+    pub binders: BTreeSet<(String, u64)>,
     /// The entry values of [`Self::entries`] an operation reads, beside
     /// its terminator and building the initializer result.
     pub read_params: HashSet<K>,
@@ -433,6 +435,18 @@ impl<K: Hash + Eq> SymbolicReads<K> {
     pub fn rebinds(&self) -> usize {
         self.binders.len() + self.read_params.len() + usize::from(self.computed_result)
     }
+}
+
+/// Whether `ty` is a `VariadicList[T, is_owned]`, an elaborated instance
+/// included.
+fn is_variadic_list(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<StructType>(ctx, ty).is_some_and(|list| {
+        struct_template(&list.symbol) == LangItem::VariadicList.linked()
+            && list
+                .args
+                .iter()
+                .any(|argument| matches!(argument, PayloadTyArg::Ty(_)))
+    })
 }
 
 /// What raising costs a body with no raise out of it at the pin.

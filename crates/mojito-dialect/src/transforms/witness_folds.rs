@@ -53,7 +53,7 @@ use crate::mojito::slot::referent;
 use crate::rewriter::{nested_ops, operands};
 use crate::transforms::method_calls::{replace_call, result_types};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_ty_args};
+use crate::types::{ExportContext, dyn_cast, export_type, import_ty_args};
 use crate::value::{RefinedBound, witness_arguments};
 
 /// Record on each call `instance` makes through a bound its receiver's type
@@ -315,15 +315,22 @@ fn member_call(
     {
         return Ok(None);
     }
-    let arguments: Vec<TyArg> = export_ty_args(ctx, params, &gap.instantiated_args)?;
-    let Some(arguments) = witness_instantiation(&contract, &declaration.param_decls, &arguments)
+    let param_decls = import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?;
+    let (Some(requirement), Some(witness)) = (
+        dyn_cast::<GeneratorType>(ctx, gap.param_decls),
+        dyn_cast::<GeneratorType>(ctx, param_decls),
+    ) else {
+        return Ok(None);
+    };
+    let Some(instantiated_args) =
+        witness_instantiation(&requirement, &witness, &gap.instantiated_args)
     else {
         return Ok(None);
     };
     let mut call = MethodCallAttr {
         resolved: OptionalName::Some(member),
-        param_decls: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
-        instantiated_args: import_ty_args(ctx, &arguments)?,
+        param_decls,
+        instantiated_args,
         param_args: renamed_arguments(
             ctx,
             params,

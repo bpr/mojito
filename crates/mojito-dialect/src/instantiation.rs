@@ -21,112 +21,112 @@
 //! of a cloned generator, where the parameter constants it closed fold and
 //! a decided `comptime if` purges.
 
-use std::borrow::Cow;
-
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
-use mojito_types::ct::CtValue;
-use mojito_types::origin::Origin;
+use mojito_symbol::symbol::{is_initializer_symbol, split_method_symbol};
+use mojito_types::param_expr::ParamError;
 use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::param_expr::{MetaTy, ParamContext, ParamError, ParamExpr};
-use mojito_types::types::{
-    ParamDecl, Ty, TyArg, TyKind, TyRewrite, default_literal, nominal_parts, pack_spread,
-    rewrite_ty,
-};
+use mojito_types::types::Ty;
 
 use crate::attr_type_replacer::Replacement;
 use crate::call_bindings::passes_receiver;
-use crate::kgen::declared_params::DeclaredParams;
-use crate::kgen::module::KgenModule;
+use crate::call_contract::CalleeResults;
+use crate::kgen::declared_params::{
+    DeclaredParam, DeclaredParams, holds_place, lone_pack_arguments,
+};
+use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
-use crate::kgen::param::domain::spelled;
-use crate::kgen::param::list::type_list;
-use crate::kgen::param::value::{PayloadValue, import_value};
-use crate::kgen::param::{
-    ParamKey, ParamPayload, PayloadBinder, PayloadNode, import_key, spelled_param,
-};
-use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
+use crate::kgen::param::domain::{LiteralKind, closed_type, is_function, literal_slot, spelled};
+use crate::kgen::param::list::{known_types, type_list};
+use crate::kgen::param::value::{PayloadValue, constant_of};
+use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, spelled_param};
+use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use crate::kgen::types::{ParamType, ParamTypeBody};
+use crate::kgen::pog::{DeclExtra, PogDefault, PogMetadata};
+use crate::kgen::types::{
+    self as kgen, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, VariantType,
+};
 use crate::lit::application::application;
 use crate::lit::origin::{
-    OriginKey, OriginPayload, import_origin, is_binder_projection, pointer_parts,
-    reference_mutability,
+    OriginKey, OriginPayload, is_binder_projection, pointer_parts, reference_mutability,
+    static_mutability,
 };
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
+use crate::mojito::slot::peeled;
+use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::slots::returns_out_self;
-use crate::splice::caller_scope;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type};
+use crate::splice::ParamIdentity;
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// What a call binds its callee's owner's compile-time parameters to.
-pub enum Owner<'c> {
+pub enum Owner {
     /// Nothing: the owner has none, or the call's type is `Self` in a body
     /// of its own member, whose binders are the callee's too.
     Unbound,
-    Applied(OwnerInstance<'c>),
+    Applied(OwnerInstance),
 }
 
 /// The parametric struct a callee is a member of, at the type a call
 /// instantiates it.
-pub struct OwnerInstance<'c> {
-    /// The call's receiver or result type, an application of `template`.
-    pub ty: Ty,
-    pub decls: Cow<'c, [ParamDecl]>,
-    /// The struct's whole declared list, which `ty`'s arguments follow.
-    pub declared: &'c [ParamDecl],
+pub struct OwnerInstance {
+    /// The arguments of the call's receiver or result type, an application of
+    /// the struct.
+    arguments: Vec<PayloadTyArg>,
+    /// The struct's parameters, which `arguments` follow.
+    generator: GeneratorType,
 }
 
 /// A call's compile-time arguments, as the call's instantiated arguments
 /// carry them.
 pub struct Arguments<'a> {
-    pub compile_time: &'a [TyArg],
+    pub compile_time: &'a [PayloadTyArg],
 }
 
 impl Arguments<'_> {
-    /// The arguments that bind a binder of `decls`, the callee's whole
-    /// declared list, each with its function: the call holds one for every
+    /// The arguments that bind a parameter of `declared`, the callee's, each
+    /// with its function: the call holds one for every
     /// declared parameter, and its origin binders bind nothing an inlined
     /// body reads, their origins erased; their `mut=` binders bind apart
     /// ([`Self::mutabilities`]).
-    pub fn binding(&self, decls: &[ParamDecl]) -> Vec<&TyArg> {
-        let whole = self.compile_time.len() == decls.len();
-        self.compile_time
-            .iter()
-            .enumerate()
-            .filter(
-                |(index, argument)| match decls.get(*index).filter(|_| whole) {
-                    Some(decl) => decl.is_argument_binder(decls),
-                    None => !matches!(argument, TyArg::Origin(..)),
-                },
-            )
-            .map(|(_, argument)| argument)
+    pub fn binding(&self, declared: &DeclaredParams<'_>) -> Vec<&PayloadTyArg> {
+        if self.is_whole(declared) {
+            let paired = declared.params().iter().zip(self.compile_time);
+            paired
+                .filter(|(param, _)| param.is_argument())
+                .map(|(_, argument)| argument)
+                .collect()
+        } else {
+            self.compile_time
+                .iter()
+                .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+                .collect()
+        }
+    }
+
+    /// The value each origin `mut=` binder of `declared`, the callee's
+    /// parameters, takes, where the call decides it: a body's types
+    /// read it beside the origin.
+    pub fn mutabilities<'a, 'g>(
+        &'a self,
+        ctx: &Context,
+        declared: &'a DeclaredParams<'g>,
+    ) -> Vec<(&'a DeclaredParam<'g>, &'a PayloadTyArg)> {
+        if !self.is_whole(declared) {
+            return Vec::new();
+        }
+        let paired = declared.params().iter().zip(self.compile_time);
+        paired
+            .filter(|(param, argument)| param.is_mutability && !param.leaves_open(ctx, argument))
             .collect()
     }
 
-    /// The value each origin `mut=` binder of `decls`, the callee's whole
-    /// declared list, takes, where the call decides it: a body's types
-    /// read it beside the origin.
-    pub fn mutabilities<'a>(
-        &'a self,
-        decls: &'a [ParamDecl],
-    ) -> impl Iterator<Item = (&'a ParamDecl, &'a TyArg)> + 'a {
-        (self.compile_time.len() == decls.len())
-            .then(|| {
-                decls
-                    .iter()
-                    .zip(self.compile_time.iter())
-                    .filter(move |(decl, argument)| {
-                        decl.is_origin_mutability_binder(decls) && !argument.leaves_open(decl)
-                    })
-            })
-            .into_iter()
-            .flatten()
+    /// Whether the call holds an argument for every parameter of `declared`.
+    fn is_whole(&self, declared: &DeclaredParams<'_>) -> bool {
+        self.compile_time.len() == declared.params().len()
     }
 }
 
@@ -143,77 +143,64 @@ pub enum Binding {
     Parameters,
 }
 
-/// What a call passing `arguments` binds of the callee so declared, whose
-/// owner it applies at `owner`.
+/// What a call passing `arguments` binds of the callee declaring `declared`,
+/// whose owner it applies at `owner`.
 ///
 /// [`Binding::Nothing`] when there is no applied owner, the callee
 /// declares no argument binder, and the call decides no `mut=` binder and
 /// passes no argument binding one.
 pub fn binding_of(
-    declaration: &FunctionDeclaration,
-    owner: Option<&OwnerInstance<'_>>,
+    ctx: &Context,
+    declared: &DeclaredParams<'_>,
+    owner: Option<&OwnerInstance>,
     arguments: &Arguments<'_>,
 ) -> Binding {
     if owner.is_some()
-        || declaration.argument_binders().next().is_some()
-        || arguments
-            .mutabilities(&declaration.param_decls)
-            .next()
-            .is_some()
+        || declared.arguments_params().next().is_some()
+        || !arguments.mutabilities(ctx, declared).is_empty()
     {
         Binding::Parameters
-    } else if arguments.binding(&declaration.param_decls).is_empty() {
+    } else if arguments.binding(declared).is_empty() {
         Binding::Nothing
     } else {
         Binding::Kept
     }
 }
 
-/// The type a call of `name` binds its callee's owner at, beside the
-/// owner's template when the callee takes no receiver; `None` when the
-/// call keeps for want of the type.
+/// The type a call of `callee`, named `name`, binds its callee's owner at,
+/// beside the owner's template when the callee takes no receiver; `None` when
+/// the call keeps for want of the type.
 ///
 /// The type is the call's `spelled` receiver when it spells one (the
 /// `_REMOVED_ARG` clone of a method that removed its receiver, as
 /// upstream's `k3(q::Holder)_REMOVED_ARG()`), else the type of the
-/// `receiver` operand when `full`, the callee's declaration before its
-/// removed arguments went, passes one, else the initialized value's,
-/// `result_ty`, for an initializer returning `out self`. `declaration` is
-/// the callee's as the call names it.
-pub fn call_owner<'t>(
-    name: &str,
-    (declaration, full): (&'t FunctionDeclaration, &FunctionDeclaration),
-    spelled: Option<&'t Ty>,
-    (receiver, result_ty): (Option<&'t Ty>, Option<&'t Ty>),
-) -> Option<(Option<&'t Ty>, Option<&'t str>)> {
-    let spelled = spelled.map(|ty| (peel_refs(ty), nominal_parts(peel_refs(ty))));
-    let owner_ty = if let Some((ty, _)) = spelled {
-        Some(ty)
-    } else if passes_receiver(full) {
+/// `receiver` operand when the callee takes one, else the initialized
+/// value's, `result_ty`, for an initializer returning `out self`.
+pub fn call_owner(
+    ctx: &Context,
+    (name, callee): (&str, &Callee),
+    spelled: Option<TypeHandle>,
+    (receiver, result_ty): (Option<TypeHandle>, Option<TypeHandle>),
+) -> Option<(Option<TypeHandle>, Option<String>)> {
+    let declaration = &callee.declaration;
+    let template_of = |ty| dyn_cast::<StructType>(ctx, ty).map(|applied| applied.symbol.clone());
+    if let Some(ty) = spelled {
+        let ty = peeled(ctx, ty);
+        return Some((Some(ty), template_of(ty)));
+    }
+    if passes_receiver(declaration) {
         let receiver = receiver?;
-        Some(match receiver.kind() {
-            TyKind::KgenPointer { element, .. } => element,
-            _ => peel_refs(receiver),
-        })
-    } else if mojito_symbol::symbol::is_initializer_symbol(name) {
-        Some(
-            returns_out_self(name, declaration)
-                .then_some(result_ty)
-                .flatten()?,
-        )
-    } else {
-        None
-    };
+        let owner = dyn_cast::<PointerType>(ctx, receiver)
+            .map_or_else(|| peeled(ctx, receiver), |pointer| pointer.element);
+        return Some((Some(owner), None));
+    }
+    if !is_initializer_symbol(name) {
+        return Some((None, None));
+    }
     // An initializer takes no receiver: its owner is the struct its
     // `out self` result declares.
-    let template = match spelled {
-        Some((_, parts)) => parts.map(|(template, _)| template),
-        None if !passes_receiver(full) && returns_out_self(name, declaration) => {
-            nominal_parts(&declaration.ret_ty).map(|(template, _)| template)
-        }
-        None => None,
-    };
-    Some((owner_ty, template))
+    let owner = result_ty.filter(|_| returns_out_self(name, declaration))?;
+    Some((Some(owner), template_of(declared_result(ctx, callee)?)))
 }
 
 /// The struct whose method a callee is, instantiated at `ty`, the type of
@@ -225,62 +212,48 @@ pub fn call_owner<'t>(
 /// that removed it, whose call spells the receiver's type, or an
 /// initializer, whose `out self` result names it; else the one the
 /// callee's receiver parameter names, whose type `receiver_slot` gives.
-pub fn owner_instance<'d>(
+pub fn owner_instance(
+    ctx: &Context,
+    module: &KgenModule,
     caller: &str,
-    template: Option<&str>,
-    receiver_slot: impl FnOnce() -> Option<Ty>,
-    ty: &Ty,
-    declarations: &'d Declarations,
-) -> Option<Owner<'d>> {
-    let receiver;
-    let template = if let Some(template) = template {
-        template
-    } else {
-        receiver = receiver_slot()?;
-        nominal_parts(&receiver)?.0
+    (template, receiver_slot): (Option<String>, impl FnOnce() -> Option<TypeHandle>),
+    ty: TypeHandle,
+) -> Option<Owner> {
+    let template = match template {
+        Some(template) => template,
+        None => dyn_cast::<StructType>(ctx, receiver_slot()?)?
+            .symbol
+            .clone(),
     };
-    let structure = declarations.structure(template)?;
-    let decls = structure.argument_view();
+    let generator = module.lookup_struct(&template)?.generator(ctx)?;
+    let declared = DeclaredParams::new(ctx, &generator);
     // An origin's `mut=` binder is no argument binder, but `Self` holds
     // it, so a body's types may read it.
-    if decls.is_empty()
-        && ParamDecl::mutability_binders(&structure.param_decls)
-            .next()
-            .is_none()
-    {
+    if declared.params().iter().all(DeclaredParam::is_origin) {
         return Some(Owner::Unbound);
     }
+    let applied = dyn_cast::<StructType>(ctx, ty).filter(|applied| applied.symbol == template)?;
     // Whether the caller is `template` or one of its members.
     let member_of = caller == template
-        || mojito_symbol::symbol::split_method_symbol(caller)
-            .is_some_and(|(owner, _)| owner == template);
-    match ty.kind() {
-        // `Self` in a body of the struct's own member, the struct at its
-        // own parameters (`SIMD[dtype, length]` included), binds them to
-        // themselves: they are the callee's too.
-        _ if let Some((name, arguments)) = nominal_parts(ty)
-            && name == template
-            && member_of
-            && *arguments == *ParamDecl::self_arguments(&structure.param_decls) =>
-        {
-            Some(Owner::Unbound)
-        }
-        _ if nominal_parts(ty).is_some_and(|(name, _)| name == template) => {
-            Some(Owner::Applied(OwnerInstance {
-                ty: ty.clone(),
-                decls,
-                declared: &structure.param_decls,
-            }))
-        }
-        _ => None,
+        || split_method_symbol(caller).is_some_and(|(owner, _)| owner == template);
+    // `Self` in a body of the struct's own member, the struct at its
+    // own parameters (`SIMD[dtype, length]` included), binds them to
+    // themselves: they are the callee's too.
+    if member_of && declared.are_own(ctx, &applied.args) {
+        return Some(Owner::Unbound);
     }
+    let arguments = applied.args.clone();
+    Some(Owner::Applied(OwnerInstance {
+        arguments,
+        generator,
+    }))
 }
 
 /// The compile-time arguments a call through a requirement gives its
 /// witness.
 ///
 /// The requirement declares `contract` and takes `arguments`, and the
-/// witness declares `decls`: each binder the call binds by position takes
+/// witness declares `witness`: each binder the call binds by position takes
 /// the argument at its position among the requirement's, and the implicit pair of a
 /// `ref` argument (`$self_is_mut`, `$self_is_origin`) takes the
 /// requirement's binder of the same name, as each is solved from the same
@@ -291,26 +264,27 @@ pub fn owner_instance<'d>(
 /// `contract` is kept as it is.
 #[must_use]
 pub fn witness_instantiation(
-    contract: &[ParamDecl],
-    decls: &[ParamDecl],
-    arguments: &[TyArg],
-) -> Option<Vec<TyArg>> {
+    contract: &GeneratorType,
+    witness: &GeneratorType,
+    arguments: &[PayloadTyArg],
+) -> Option<Vec<PayloadTyArg>> {
+    let (contract, witness) = (&contract.params.pogs, &witness.params.pogs);
     if arguments.len() != contract.len() {
         return Some(arguments.to_vec());
     }
-    let implicit = |decl: &ParamDecl| mojito_ast::ast::ref_binder_owner(decl.name()).is_some();
+    let implicit = |pog: &PogMetadata| mojito_ast::ast::ref_binder_owner(&pog.name).is_some();
     let mut positional = contract
         .iter()
         .zip(arguments)
-        .filter(|(decl, _)| !implicit(decl))
+        .filter(|(pog, _)| !implicit(pog))
         .map(|(_, argument)| argument);
-    decls
+    witness
         .iter()
-        .map(|decl| {
-            if implicit(decl) {
+        .map(|pog| {
+            if implicit(pog) {
                 contract
                     .iter()
-                    .position(|candidate| candidate.name() == decl.name())
+                    .position(|candidate| candidate.name == pog.name)
                     .and_then(|index| arguments.get(index))
                     .cloned()
             } else {
@@ -318,15 +292,6 @@ pub fn witness_instantiation(
             }
         })
         .collect()
-}
-
-/// The referent behind any number of reference layers.
-pub fn peel_refs(ty: &Ty) -> &Ty {
-    let mut ty = ty;
-    while let TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    ty
 }
 
 /// What a binder was bound to.
@@ -360,9 +325,10 @@ pub struct Instantiation<'d> {
 
 impl<'d> Instantiation<'d> {
     /// The binding of `owner`'s binders to its type's arguments, and of
-    /// `declaration`'s own to `arguments`, one per binder in declaration
-    /// order, which may restate the owner's first; `None` for a binder or
-    /// argument this pass does not bind.
+    /// the parameters `callee` declares to `arguments`, one per binder in
+    /// declaration order, which may restate the owner's first; `None` for a
+    /// binder or argument this pass does not bind. `caller_scope` is the
+    /// call's own ([`caller_scope`](crate::splice::caller_scope)).
     ///
     /// A binder's constraints, the declaration's `where` clauses, and its
     /// availability as a conditional member bind nothing: the checker
@@ -371,12 +337,12 @@ impl<'d> Instantiation<'d> {
     /// evidence to prove correctness"), so the inlined body carries none.
     pub fn new(
         ctx: &Context,
-        declaration: &FunctionDeclaration,
-        owner: Option<&OwnerInstance<'_>>,
+        module: &'d KgenModule,
+        callee: &GeneratorType,
+        owner: Option<&OwnerInstance>,
         arguments: &Arguments<'_>,
-        (module, declarations, caller): (&'d KgenModule, &Declarations, &str),
+        caller_scope: &[ParamIdentity],
     ) -> Option<Self> {
-        let caller_scope = caller_scope(declarations, caller);
         // An argument that is the binder's own reference, where the binder
         // is in scope in the caller, names the caller's binder: the caller
         // is a member of the callee's struct, at its own parameters or at
@@ -384,21 +350,25 @@ impl<'d> Instantiation<'d> {
         // in a `SIMD` member). The binding is the identity, as upstream's
         // substitution of a declaration's parameters by references to
         // themselves is, so the body keeps naming it.
-        let identity = |decl: &ParamDecl, argument: &TyArg| {
-            argument.leaves_open(decl) && caller_scope.contains(&decl.id())
+        let identity = |param: &DeclaredParam<'_>, argument: &PayloadTyArg| {
+            let (owner, slot) = param.id();
+            param.leaves_open(ctx, argument)
+                && caller_scope
+                    .iter()
+                    .any(|(scope, held)| (scope.as_str(), *held) == (owner, slot))
         };
-        let decls = &declaration.argument_view();
-        let covered = owner.map_or(0, |owner| restated_owner_binders(&owner.decls, decls));
-        let own = &decls[covered..];
-        let mutabilities: Vec<(ParamDecl, TyArg)> = arguments
-            .mutabilities(&declaration.param_decls)
-            .map(|(decl, argument)| (decl.clone(), argument.clone()))
-            .collect();
-        let arguments = arguments.binding(&declaration.param_decls);
-        let own_arguments = if arguments.len() == decls.len() {
-            &arguments[covered..]
-        } else if arguments.len() == own.len() {
-            arguments.as_slice()
+        let declared = DeclaredParams::new(ctx, callee);
+        let params: Vec<_> = declared.arguments_params().collect();
+        let owner_params = owner.map(|owner| DeclaredParams::new(ctx, &owner.generator));
+        let covered = owner_params.as_ref().map_or(0, |owner| {
+            restated_owner_binders(&owner.arguments_params().collect::<Vec<_>>(), &params)
+        });
+        let own = &params[covered..];
+        let binding = arguments.binding(&declared);
+        let own_arguments = if binding.len() == params.len() {
+            &binding[covered..]
+        } else if binding.len() == own.len() {
+            binding.as_slice()
         } else {
             return None;
         };
@@ -410,181 +380,160 @@ impl<'d> Instantiation<'d> {
             types: Vec::new(),
             open_mutabilities: Vec::new(),
         };
-        if let Some(owner) = owner {
-            let (_, instance) = nominal_parts(&owner.ty)?;
-            let owner_arguments = ParamDecl::instance_argument_view(owner.declared, &instance);
-            let owner_arguments = owner_binder_arguments(&owner.decls, &owner_arguments)?;
-            for (id, origin) in ParamDecl::instance_origins(owner.declared, &instance) {
-                let origin = import_origin(ctx, origin).ok()?;
-                instantiation.evaluator.set_origin_binding(id.0, origin);
-            }
-            // Each origin `mut=` binder takes the instance's argument, else
-            // the mutability the instance's governed origin decides alone;
-            // one neither decides is deferred wherever a type reads it, as
-            // its origin is.
-            for (decl, argument) in ParamDecl::aligned_pairs(owner.declared, &instance) {
-                if !decl.is_origin_mutability_binder(owner.declared) {
-                    continue;
-                }
-                let decided = match argument {
-                    argument if argument.leaves_open(decl) => {
-                        governed_origin(owner.declared, decl, &instance)
-                            .and_then(Origin::static_mutability)
-                            .map(|mutable| TyArg::value(CtValue::Bool(mutable)))
-                    }
-                    argument => Some(argument.clone()),
-                };
-                match decided {
-                    Some(argument) => {
-                        instantiation.bind(ctx, decl, &argument);
-                    }
-                    None => instantiation
-                        .open_mutabilities
-                        .push(PayloadBinder::from_ref(&decl.binder())),
-                }
-            }
-            for (decl, argument) in owner.decls.iter().zip(owner_arguments.iter()) {
-                if identity(decl, argument) {
-                    continue;
-                }
-                if matches!(instantiation.bind(ctx, decl, argument)?, Bound::Callable) {
-                    return None;
-                }
+        if let (Some(owner), Some(declared)) = (owner, &owner_params) {
+            instantiation.bind_owner(ctx, declared, &owner.arguments, &identity)?;
+        }
+        for (param, argument) in own.iter().zip(own_arguments) {
+            if !identity(param, argument) {
+                instantiation.bind(ctx, param, argument)?;
             }
         }
-        for (decl, argument) in own.iter().zip(own_arguments) {
-            if identity(decl, argument) {
-                continue;
-            }
-            instantiation.bind(ctx, decl, argument)?;
-        }
-        for (decl, argument) in &mutabilities {
-            instantiation.bind(ctx, decl, argument);
+        for (param, argument) in arguments.mutabilities(ctx, &declared) {
+            instantiation.bind(ctx, param, argument);
         }
         Some(instantiation)
     }
 
-    /// Bind the binder `decl` to `argument`, a value binder of function
-    /// type to the function symbol the call carries; `None` for a binder
+    /// Bind the parameter `param` to `argument`, a value parameter of function
+    /// type to the function symbol the call carries; `None` for a parameter
     /// or argument this pass does not bind: a value only the elaborator
     /// folds (a deferred or marker value), a callable binder left open
     /// over the caller's, or an owner pack over a computed list.
-    pub fn bind(&mut self, ctx: &Context, decl: &ParamDecl, argument: &TyArg) -> Option<Bound> {
-        let binder = PayloadBinder::from_ref(&decl.binder());
-        match (decl, argument) {
-            // A parameter expression naming the binder (a thunk applied to it)
-            // reads its type as a shape, closed or not.
-            (
-                ParamDecl::Type {
-                    variadic: false, ..
-                },
-                TyArg::Ty(ty),
-            ) => {
-                let ty = import_type(ctx, ty).ok()?;
-                self.evaluator
-                    .set_type_binding(ctx, (&binder.owner, binder.slot), ty);
-                self.types.push((binder, named_binder(ctx, ty)));
-                Some(Bound::Type)
-            }
+    pub fn bind(
+        &mut self,
+        ctx: &Context,
+        param: &DeclaredParam<'_>,
+        argument: &PayloadTyArg,
+    ) -> Option<Bound> {
+        let (owner, slot) = param.id();
+        let binder = PayloadBinder {
+            owner: owner.to_string(),
+            slot,
+            name: param.pog.name.clone(),
+        };
+        match (param.decl, argument) {
             // A pack binds as the elaborator binds it: its element list as a
             // value, one over the caller's binders included, which a spread of
             // it expands; a caller's own pack it forwards (`f[*Us]()`) binds as
             // that pack.
-            (ParamDecl::Type { variadic: true, .. }, argument) => {
+            (DeclExtra::Type { .. }, argument) if param.is_variadic() => {
                 let (list, forwarded) = match argument {
-                    argument if let Some(elements) = argument.type_list_elements() => {
-                        let elements = elements
-                            .iter()
-                            .map(|ty| import_type(ctx, ty).ok())
-                            .collect::<Option<Vec<_>>>()?;
-                        (type_list(ctx, &elements), None)
+                    PayloadTyArg::Val(list) => {
+                        (type_list(ctx, &known_types(ctx, *list, None)?), None)
                     }
-                    TyArg::Ty(pack) => {
-                        let TyKind::Param {
-                            binder,
-                            bounds,
-                            trait_param,
-                            ..
-                        } = pack_spread(std::slice::from_ref(pack))?.kind()
-                        else {
-                            return None;
-                        };
-                        let list = ParamContext::detached().decl_ref(
-                            binder.id.clone(),
-                            binder.name.trim_start_matches('*'),
-                            MetaTy::type_pack_of(bounds, trait_param.as_deref()),
-                        );
-                        let forwarded = PayloadBinder::from_ref(binder);
-                        (import_key(ctx, &list).ok()?, Some(forwarded))
-                    }
-                    _ => return None,
+                    PayloadTyArg::Ty(pack) => (spread_list(ctx, *pack)?, named_binder(ctx, *pack)),
+                    PayloadTyArg::Origin { .. } => return None,
                 };
-                self.evaluator
-                    .set_decl_binding(&binder.owner, binder.slot, list);
+                self.evaluator.set_decl_binding(owner, slot, list);
                 self.types.push((binder, forwarded));
                 Some(Bound::Type)
             }
-            // A function symbol the call carries as a parameter attribute
-            // binds the binder directly, as upstream substitutes the
-            // parameter value. The function is typed at the binder's type
-            // under the binders bound before it (`def(var Int) -> Int` for
-            // `def(var T.Element) -> R`).
-            (
-                ParamDecl::Value {
-                    ty,
-                    variadic: false,
-                    callable_default: None,
-                    ..
-                },
-                argument,
-            ) if decl.binds_callables()
-                && let Some(symbol @ CtValue::FuncSymbol(_)) = argument.as_value() =>
-            {
-                let ty = self.ty(ctx, import_type(ctx, ty).ok()?).ok()?;
-                let value = constant_as(ctx, &import_value(ctx, symbol).ok()?, ty).ok()?;
-                self.evaluator
-                    .set_decl_binding(&binder.owner, binder.slot, value);
-                Some(Bound::Callable)
+            // A parameter expression naming the binder (a thunk applied to it)
+            // reads its type as a shape, closed or not.
+            (DeclExtra::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                self.evaluator.set_type_binding(ctx, (owner, slot), *ty);
+                self.types.push((binder, named_binder(ctx, *ty)));
+                Some(Bound::Type)
             }
-            (
-                ParamDecl::Value {
-                    callable_default: None,
-                    ..
-                },
-                argument,
-            ) if !decl.binds_callables() && !argument.leaves_open(decl) => {
-                let value = import_key(ctx, &argument.value_expr()?).ok()?;
-                self.evaluator
-                    .set_decl_binding(&binder.owner, binder.slot, value);
-                Some(Bound::Value)
+            (DeclExtra::Value { .. }, PayloadTyArg::Val(key))
+                if !matches!(param.pog.default, PogDefault::Callable(_)) =>
+            {
+                if !binds_functions(ctx, param) {
+                    if param.leaves_open(ctx, argument) || holds_place(ctx, *key) {
+                        return None;
+                    }
+                    self.evaluator.set_decl_binding(owner, slot, *key);
+                    return Some(Bound::Value);
+                }
+                // A function symbol the call carries as a parameter attribute
+                // binds the binder directly, as upstream substitutes the
+                // parameter value. The function is typed at the binder's type
+                // under the binders bound before it (`def(var Int) -> Int` for
+                // `def(var T.Element) -> R`).
+                let payload = key.get(ctx);
+                let symbol = payload.node.as_constant().filter(|value| {
+                    !param.is_variadic() && matches!(value, PayloadValue::FuncSymbol { .. })
+                })?;
+                let ty = self.ty(ctx, param.input).ok()?;
+                let value = constant_as(ctx, symbol, ty).ok()?;
+                self.evaluator.set_decl_binding(owner, slot, value);
+                Some(Bound::Callable)
             }
             _ => None,
         }
     }
 
-    /// `declaration`, the callee's, with its regular parameters, result,
-    /// and error type bound, as upstream's instance generator binds its
-    /// function type; `None` when a type still names a bound binder.
-    pub fn declaration(
-        &self,
-        ctx: &Context,
-        declaration: &FunctionDeclaration,
-    ) -> Option<FunctionDeclaration> {
-        let params = ExportContext::default();
-        let mut instance = declaration.clone();
-        for ty in instance
-            .param_types
-            .iter_mut()
-            .chain(std::iter::once(&mut instance.ret_ty))
-            .chain(&mut instance.error_ty)
+    /// What `callee` gives back at the binding, as upstream's instance
+    /// generator binds its function type; `None` when the type of a regular
+    /// parameter, of the result, or of the error still names a bound binder.
+    pub fn results(&self, ctx: &Context, callee: &Callee) -> Option<CalleeResults> {
+        let results = CalleeResults::of(ctx, callee.signature)?;
+        for input in callee
+            .operands
+            .parameters
+            .iter()
+            .chain(&callee.operands.result)
         {
-            let held = import_type(ctx, ty).ok()?;
-            let bound = self.ty(ctx, held).ok()?;
-            if bound != held {
-                *ty = export_type(ctx, &params, bound).ok()?;
+            self.ty(ctx, input.ty).ok()?;
+        }
+        Some(CalleeResults {
+            returned: self.ty(ctx, results.returned).ok()?,
+            error: results.error.map(|ty| self.ty(ctx, ty)).transpose().ok()?,
+            ..results
+        })
+    }
+
+    /// Bind each parameter of the callee's owner, `declared`, to its argument
+    /// in the owner's application to `arguments`, but where `identity` says it
+    /// is the caller's own; `None` as [`Self::bind`].
+    fn bind_owner(
+        &mut self,
+        ctx: &Context,
+        declared: &DeclaredParams<'_>,
+        arguments: &[PayloadTyArg],
+        identity: &dyn Fn(&DeclaredParam<'_>, &PayloadTyArg) -> bool,
+    ) -> Option<()> {
+        let params: Vec<_> = declared.arguments_params().collect();
+        let view = declared.view(arguments);
+        let bound = owner_arguments(ctx, &params, &view)?;
+        for (id, origin) in declared.origins(arguments) {
+            self.evaluator.set_origin_binding(id, origin);
+        }
+        // Each origin `mut=` binder takes the instance's argument, else
+        // the mutability the instance's governed origin decides alone;
+        // one neither decides is deferred wherever a type reads it, as
+        // its origin is.
+        for (param, argument) in declared.aligned(arguments) {
+            if !param.is_mutability {
+                continue;
+            }
+            let decided = if param.leaves_open(ctx, argument) {
+                governed_origin(ctx, declared, param, arguments)
+                    .and_then(|origin| static_mutability(ctx, origin))
+                    .map(|mutable| PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)))
+            } else {
+                Some(argument.clone())
+            };
+            if let Some(argument) = decided {
+                self.bind(ctx, param, &argument);
+            } else {
+                let (owner, slot) = param.id();
+                self.open_mutabilities.push(PayloadBinder {
+                    owner: owner.to_string(),
+                    slot,
+                    name: param.pog.name.clone(),
+                });
             }
         }
-        Some(instance)
+        for (param, argument) in params.iter().zip(&bound) {
+            if identity(param, argument) {
+                continue;
+            }
+            if matches!(self.bind(ctx, param, argument)?, Bound::Callable) {
+                return None;
+            }
+        }
+        Some(())
     }
 
     /// Whether `binder` is one of the callee's type binders.
@@ -666,13 +615,6 @@ impl Replacement for Instantiation<'_> {
         }
         self.evaluator.rebound_argument(ctx, argument)
     }
-}
-
-/// `ty`, a requirement's type spelled over the abstract `Self`, with
-/// `Self` the type `replacement`: its trait's `_Self` where the
-/// requirement's defaults are lifted, a receiver's type at a call.
-pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
-    rewrite_ty(ty, &mut SelfAs(replacement)).ok()
 }
 
 /// The settling of each symbolic cast pointer (`Pointer[m, T,
@@ -850,67 +792,144 @@ fn same_binder(left: &PayloadBinder, right: &PayloadBinder) -> bool {
     (left.slot, &left.owner) == (right.slot, &right.owner)
 }
 
-/// `arguments`, an application's of a struct declaring `decls`, one per
-/// binder: a struct keyed on its lone pack and applied element by element
-/// (`Tuple[Int, String]`) binds the pack to the element list, as the
-/// elaborator binds it, its literal-typed elements materialized; `None`
-/// when the arguments do not cover the binders.
-fn owner_binder_arguments<'a>(
-    decls: &[ParamDecl],
-    arguments: &'a [TyArg],
-) -> Option<Cow<'a, [TyArg]>> {
-    if let Some(mut declared) = mojito_types::types::lone_pack_arguments(decls, arguments) {
-        if let Some(first) = declared.first_mut()
-            && let Some(elements) = first.type_list_elements()
-        {
-            *first = TyArg::type_list(elements.iter().map(default_literal).collect());
-        }
-        return Some(Cow::Owned(declared));
+/// `arguments`, an application's of a struct whose type and value parameters
+/// are `params`, one per parameter: a struct keyed on its lone pack and
+/// applied element by element (`Tuple[Int, String]`) binds the pack to the
+/// element list, as the elaborator binds it, its literal-typed elements
+/// materialized; `None` when the arguments do not cover the parameters.
+fn owner_arguments(
+    ctx: &Context,
+    params: &[&DeclaredParam<'_>],
+    arguments: &[PayloadTyArg],
+) -> Option<Vec<PayloadTyArg>> {
+    let Some(mut declared) = lone_pack_arguments(ctx, params, arguments) else {
+        return (arguments.len() == params.len()).then(|| arguments.to_vec());
+    };
+    if let Some(first) = declared.first_mut()
+        && let PayloadTyArg::Val(list) = first
+        && let Some(elements) = known_types(ctx, *list, None)
+    {
+        let materialized: Vec<_> = elements
+            .into_iter()
+            .map(|element| default_literal(ctx, element))
+            .collect();
+        *first = PayloadTyArg::Val(type_list(ctx, &materialized));
     }
-    let binding: Vec<TyArg> = without_origins(arguments).cloned().collect();
-    (binding.len() == decls.len()).then_some(Cow::Owned(binding))
+    // The pack's visible parameter is declared over the list it holds, which
+    // the struct's own parameter names, so its value is typed by itself.
+    for (param, argument) in params.iter().zip(&mut declared) {
+        if param.is_visible_type_pack(ctx)
+            && let PayloadTyArg::Val(key) = argument
+            && let Some(value) = key.get(ctx).node.as_constant()
+        {
+            *key = constant_of(ctx, value.clone()).ok()?;
+        }
+    }
+    Some(declared)
 }
 
-/// `arguments` without its origin arguments, which bind no binder: a
-/// declaration's binders are its type and value parameters, and its
-/// origin parameters stay symbolic in the body as in an instance of it.
-fn without_origins(arguments: &[TyArg]) -> impl Iterator<Item = &TyArg> {
-    arguments
-        .iter()
-        .filter(|argument| !matches!(argument, TyArg::Origin(..)))
+/// The runtime type an exact literal materializes to when no context selects
+/// another (`IntLiteral` is `Int`, `FloatLiteral` is `Float64`), applied
+/// through struct arguments, packs, and variants.
+///
+/// `mojito_types::types::default_literal` is the check's copy.
+fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
 }
 
-/// The origin argument `instance` gives the origin binder whose `mut=`
-/// binder `decl` is, among `declared`, the struct's whole list.
-fn governed_origin<'a>(
-    declared: &'a [ParamDecl],
-    decl: &ParamDecl,
-    instance: &'a [TyArg],
-) -> Option<&'a Origin> {
-    let governed = ParamDecl::governing_origin(declared, decl.id())?;
-    ParamDecl::instance_origins(declared, instance)
-        .find(|(id, _)| *id == governed)
-        .map(|(_, origin)| origin)
+/// The origin argument `arguments` gives the origin parameter among
+/// `declared` whose mutability `mutability` is: the first naming it that is
+/// no raw `_mlir_origin` binder, which only holds what its sibling decides.
+fn governed_origin(
+    ctx: &Context,
+    declared: &DeclaredParams<'_>,
+    mutability: &DeclaredParam<'_>,
+    arguments: &[PayloadTyArg],
+) -> Option<OriginKey> {
+    let governed = declared.params().iter().find_map(|param| {
+        let DeclExtra::Origin { origin, .. } = param.decl else {
+            return None;
+        };
+        let OriginMutSlot::Expr(read) = dyn_cast::<OriginType>(ctx, param.input)?.0 else {
+            return None;
+        };
+        let governs = read_binder(ctx, read).is_some_and(|binder| mutability.is(binder));
+        (governs && declared.raw_origin_source(param).is_none()).then_some(*origin)
+    })?;
+    declared
+        .origins(arguments)
+        .find_map(|(id, origin)| (id == governed).then_some(origin))
 }
 
-fn restated_owner_binders(owner: &[ParamDecl], decls: &[ParamDecl]) -> usize {
-    let restated = decls.len() >= owner.len()
+/// How many of `params` restate the owner's parameters `owner`: all of them,
+/// or none.
+fn restated_owner_binders(owner: &[&DeclaredParam<'_>], params: &[&DeclaredParam<'_>]) -> usize {
+    let restated = params.len() >= owner.len()
         && owner
             .iter()
-            .zip(decls)
-            .all(|(owner, decl)| owner.id() == decl.id());
+            .zip(params)
+            .all(|(owner, param)| owner.id() == param.id());
     if restated { owner.len() } else { 0 }
 }
 
-/// The rewrite of a requirement's abstract `Self` to another type.
-struct SelfAs<'a>(&'a Ty);
+/// Whether the values the value parameter `param` binds are functions: its
+/// own, or a pack's elements.
+fn binds_functions(ctx: &Context, param: &DeclaredParam<'_>) -> bool {
+    let element = param
+        .is_variadic()
+        .then(|| {
+            dyn_cast::<ParamListType>(ctx, param.input)
+                .map(|list| list.0)
+                .or_else(|| {
+                    let list = dyn_cast::<StructType>(ctx, param.input)?;
+                    match list.args.first() {
+                        Some(PayloadTyArg::Ty(element))
+                            if list.symbol == LangItem::ParameterList.linked() =>
+                        {
+                            Some(*element)
+                        }
+                        _ => None,
+                    }
+                })
+        })
+        .flatten();
+    is_function(ctx, element.unwrap_or(param.input))
+}
 
-impl TyRewrite for SelfAs<'_> {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        matches!(ty.kind(), TyKind::SelfType).then(|| self.0.clone())
+/// The type `callee` declares it returns, one passed in memory included.
+fn declared_result(ctx: &Context, callee: &Callee) -> Option<TypeHandle> {
+    callee.operands.result.map_or_else(
+        || Some(CalleeResults::of(ctx, callee.signature)?.returned),
+        |result| Some(result.ty),
+    )
+}
+
+/// The replacement [`default_literal`] is.
+struct DefaultLiterals;
+
+impl ParameterReplacer for DefaultLiterals {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let materialized = match literal_slot(ctx, ty) {
+            Some((LiteralKind::Int, _)) => closed_type(ctx, &Ty::int()),
+            Some((LiteralKind::Float, _)) => closed_type(ctx, &Ty::float64()),
+            _ => {
+                let holds_values = dyn_cast::<StructType>(ctx, ty).is_some()
+                    || isa::<RuntimePackType>(ctx, ty)
+                    || isa::<VariadicPackType>(ctx, ty)
+                    || isa::<kgen::StructType>(ctx, ty)
+                    || isa::<VariantType>(ctx, ty);
+                return Ok((!holds_values).then_some(ty));
+            }
+        };
+        Ok(Some(materialized))
     }
 
-    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(expr.clone())
+    fn try_replace_param(&self, _: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
+        Ok(Some(key))
     }
 }

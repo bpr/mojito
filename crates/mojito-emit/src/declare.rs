@@ -28,12 +28,13 @@ use mojito_checked::declarations::{CollectorParams, Declarations, link_declarati
 use mojito_checked::package::PackageDeclarations;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
-use mojito_dialect::instantiation::replace_abstract_self;
 use mojito_dialect::slots::returns_out_self;
 use mojito_dialect::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, GenericConstraint, ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::types::{
+    AddressSpaceSlot, GenericConstraint, ParamDecl, Ty, TyArg, TyKind, replace_abstract_self,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 

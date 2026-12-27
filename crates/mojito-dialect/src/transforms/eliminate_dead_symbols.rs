@@ -256,7 +256,7 @@ impl<'s, 'c> Walk<'s, 'c> {
             }
             if let Some(structure) = self.structs.get(name) {
                 let declaration = structure.declaration(self.ctx, &self.uses.params)?;
-                self.uses.structure(declaration);
+                self.uses.structure(structure.op(), declaration)?;
             }
             pending.append(&mut self.uses.referenced);
             pending.append(&mut self.uses.named);
@@ -281,9 +281,9 @@ impl<'s, 'c> Walk<'s, 'c> {
             callees.insert(name.as_str(), calls.collect());
         }
         for (name, _) in &symbols.structs {
-            let declaration =
-                self.structs[name.as_str()].declaration(self.ctx, &self.uses.params)?;
-            self.uses.structure(declaration);
+            let structure = &self.structs[name.as_str()];
+            let declaration = structure.declaration(self.ctx, &self.uses.params)?;
+            self.uses.structure(structure.op(), declaration)?;
         }
         for declaration in &symbols.traits {
             let declaration = export_trait(self.ctx, &self.uses.params, *declaration)?;

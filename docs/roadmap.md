@@ -1336,20 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3549 The rules for instantiating and inlining a call take a `Ty`**
-
-  Slice W6.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Modules: `instantiation`, `splice`, `binder_scopes`, `inline_cost`, and
-    `symbol_table`.
-  - Of `instantiation`, a `Ty` is left in `Instantiation::{new, bind,
-    declaration}`, `call_owner`, `owner_instance`, `witness_instantiation`,
-    `peel_refs`, and `replace_abstract_self`. `new` pairs a callee's
-    declarations with a call's arguments, which
-    `kgen::declared_params::DeclaredParams` does over handles.
-  - Done when no function of them takes or returns a `Ty`.
-  - Depends on R3548 (W6.11).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3550 The rules for the parameters a callee reads take a `Ty`**
 
   Slice W6.13 of `docs/pliron-backend-pivot-plan.md`.
@@ -1386,6 +1372,10 @@ holds the stage's rules.
   - `verify_struct_creations` (`kgen/aggregate.rs`) looks a package's struct up
     itself. `KgenModule::lookup_struct` finds it.
   - A verifier that classifies a struct asks `TypeDeclInfo`.
+  - `kgen/call/verify.rs` replaces a requirement's `Self` through
+    `mojito_types::types::replace_abstract_self`. It exports the signature
+    with its receiver first, so replacing `Self` in the handle before the
+    export fails.
   - Done when no verifier under `kgen/` exports, and the cases of
     `tests/dialect_verifier/kgen/` are unchanged.
   - Depends on R3549 (W6.12).
@@ -1452,15 +1442,17 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 
   Slice W6.18 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: the files of `crates/mojito-dialect/src/transforms/` outside
-    `check_lifetimes/`, `symbol_uses.rs` (9 exports) and `witness_folds.rs`
-    (5) first, and `attr_type_walker.rs` (15).
-  - Most export through `TrivialTypes::export`: `lower_lit_types.rs` (9),
-    `inlining_utils.rs` (5), and `mem_2_reg.rs` (4) first. `inline_cost.rs` wraps it in an `export` of
-    its own.
+    `check_lifetimes/`, `witness_folds.rs` first, and `attr_type_walker.rs`
+    (15 exports).
+  - Most export through `TrivialTypes::export`: `lower_lit_types.rs` (9) and
+    `mem_2_reg.rs` (4) first.
+  - `symbol_uses.rs` searches a type or a parameter as a handle (R3549). It
+    exports a function's declaration, a constant, and an indirect call's
+    parameters.
   - Three sites export a constant and fold nothing (R3543): `symbol_uses.rs`,
     `inline_cost.rs`'s price of a body and its counted assertion, and the
     readers of `attr_type_walker.rs`'s `AttrPart::Constant`.
-  - 32 files export, so the plan sizes the work first.
+  - 21 files call one of the four below, so the plan sizes the work first.
   - Done when nothing under `transforms/` calls `export_type`,
     `export_const`, `export_constant`, or `TrivialTypes::export`.
   - Depends on R3550 (W6.13), R3551 (W6.14), R3703 (W6.16a).

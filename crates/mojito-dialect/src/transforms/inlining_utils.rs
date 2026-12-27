@@ -95,18 +95,17 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::uniqued_any;
+use pliron::utils::table::HSet;
 use pliron::value::Value;
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
-use mojito_checked::declarations::Signature as DeclaredSignature;
-use mojito_types::types::{Ty, TyKind, erase_origins};
 use std::collections::{HashMap, HashSet};
 
 use super::callees::Callees;
 use super::inline_cost::{SplicedCallee, fresh_splice};
 use super::trivial_types::TrivialTypes;
 use crate::call_bindings::{ParameterBinding, entry_value, parameter_bindings_of};
+use crate::call_contract::CalleeResults;
 use crate::fold::materialize_constant;
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
@@ -120,7 +119,9 @@ use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
 use crate::kgen::constant::Constant;
 use crate::kgen::constant::SourceLocOp;
 use crate::kgen::param::ParamAttr;
+use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
+use crate::kgen::types::{NoneType, PointerType};
 use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
 use crate::location::{
     SourcePoint, inlined_location, location_span, value_location, without_origin,
@@ -134,15 +135,17 @@ use crate::mojito::{
 };
 use crate::pop::memory::{
     LoadOp, PointerBitcastOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
-    StackAllocationOp, StoreOp,
+    StackAllocationOp, StoreOp, address_element,
 };
 use crate::pop::scalar::SelectOp;
 use crate::rewriter::{
     any_register_bound, arguments, named_register_bound, nested_ops, operands, ops_after,
     region_block, region_blocks, remove_operands, results, terminator,
 };
-use crate::splice::{CallerInstances, EntryBinding, caller_instances, entry_bindings, stored_ty};
-use crate::types::import_type;
+use crate::splice::{
+    CallerInstances, EntryBinding, caller_instances, entry_bindings, same_instance, stored_ty,
+};
+use crate::types::dyn_cast;
 
 /// The scope [`inline_region`] built in place of a call.
 pub struct InlinedScope {
@@ -177,18 +180,17 @@ pub struct InlinedScope {
 /// once for all its splices.
 ///
 /// `instance` is, for a call binding its callee's compile-time
-/// parameters, the generator `callee` is an instance of and the instance's
-/// declaration: the splice clones the instance, typed and bound as the
-/// declaration says, and binds each call operand as the generator takes
-/// it.
+/// parameters, the generator `callee` is an instance of and what the
+/// instance gives back: the splice clones the instance, and binds each call
+/// operand as the generator takes it.
 ///
 /// # Errors
 ///
-/// A type or declaration the module cannot export.
+/// A declaration the module cannot export.
 pub fn inline_region(
     ctx: &mut Context,
     (call, callee): (CallOp, Ptr<Operation>),
-    (splicing, instance): (Splicing<'_>, Option<Instance<'_>>),
+    (splicing, instance): (Splicing<'_>, Option<Instance>),
     (next, slots): (&mut Option<u32>, &mut Option<u32>),
     (types, callees): (&TrivialTypes, &Callees),
 ) -> Result<Option<InlinedScope>> {
@@ -205,12 +207,12 @@ pub fn inline_region(
     Ok(Some(plan.apply(ctx, (next, slots), (types, callees))?))
 }
 
-/// The generator a spliced instance binds, and the instance's declaration
+/// The generator a spliced instance binds, and what the instance gives back
 /// ([`inline_region`]).
 #[derive(Clone, Copy)]
-pub struct Instance<'d> {
+pub struct Instance {
     pub template: Ptr<Operation>,
-    pub declaration: &'d FunctionDeclaration,
+    pub results: CalleeResults,
 }
 
 /// Which inliner splices, and so what the splice binds
@@ -284,9 +286,9 @@ struct Splice<'a> {
     returned: Returned,
     returns_reference: bool,
     /// The call's value, and its type.
-    value: Option<(Value, Ty)>,
+    value: Option<(Value, TypeHandle)>,
     /// How each argument of the callee's block binds, beside its type.
-    bound: Vec<(Value, EntryBinding<Value>, Ty)>,
+    bound: Vec<(Value, EntryBinding<Value>, TypeHandle)>,
     instances: CallerInstances,
     /// The callee's error slot, the allocation defining it, and the storage
     /// the call's raise edge binds it to.
@@ -304,7 +306,7 @@ impl<'a> Splice<'a> {
     fn plan(
         ctx: &Context,
         call: CallOp,
-        (callee, instance): (Ptr<Operation>, Option<Instance<'_>>),
+        (callee, instance): (Ptr<Operation>, Option<Instance>),
         (next, splicing): (Option<u32>, Splicing<'a>),
         (types, callees): (&TrivialTypes, &Callees),
     ) -> Result<Option<Self>> {
@@ -314,7 +316,13 @@ impl<'a> Splice<'a> {
         let Some(declared) = callees.callee(ctx, &symbol)? else {
             return Ok(None);
         };
-        let declaration = instance.map_or(&declared.declaration, |instance| instance.declaration);
+        let results = match instance {
+            Some(instance) => Some(instance.results),
+            None => CalleeResults::of(ctx, declared.signature),
+        };
+        let Some(results) = results else {
+            return Ok(None);
+        };
         let Some(operands) = call.call_operands(ctx) else {
             return Ok(None);
         };
@@ -325,28 +333,27 @@ impl<'a> Splice<'a> {
             .cloned();
         let error_slot = body.as_ref().and_then(|body| body.error_slot.register());
         let elaborated = matches!(splicing, Splicing::Elaborated);
-        if elaborated && (!declaration.param_decls.is_empty() || !operands.registers.is_empty())
+        if elaborated
+            && (!declared.declaration.param_decls.is_empty() || !operands.registers.is_empty())
             || body.is_some_and(|body| !body.removed_args.is_empty())
         {
             return Ok(None);
         }
         let block = region_block(ctx, callee, 0);
-        let export = |value: Value| types.export(ctx, value.get_type(ctx));
         let entries = arguments(ctx, block);
-        let entry_tys = entries
-            .iter()
-            .map(|entry| export(*entry))
-            .collect::<Result<Vec<Ty>>>()?;
-        let signature = DeclaredSignature::of(Some(declaration));
+        let entry_tys: Vec<TypeHandle> = entries.iter().map(|entry| entry.get_type(ctx)).collect();
         let error = match error_slot {
             None => None,
             Some(slot) => {
                 let Some(storage) = operands.error_slot else {
                     return Ok(None);
                 };
-                let edge = export(storage)?;
-                let edge = edge.kind().address_parts().map(|(element, _)| element);
-                if signature.error_ty() != edge {
+                let edge = address_element(ctx, storage.get_type(ctx));
+                let raised = match (results.error, edge) {
+                    (Some(error), Some(edge)) => same_type(ctx, error, edge),
+                    (error, edge) => error == edge,
+                };
+                if !raised {
                     return Ok(None);
                 }
                 // The callee's own pipeline erases an allocation nothing
@@ -383,59 +390,42 @@ impl<'a> Splice<'a> {
             (Some(_), _) => return Ok(None),
             (None, _) => {}
         }
-        let value = match call.value_result(ctx) {
-            Some(value) => Some((value, export(value)?)),
-            None => None,
-        };
+        let value = call
+            .value_result(ctx)
+            .map(|value| (value, value.get_type(ctx)));
         let result_ty = value
-            .as_ref()
             .filter(|_| operands.result_slot.is_none())
-            .map(|(_, ty)| ty.clone());
-        let mut returned = if operands.result_slot.is_some()
-            || (!signature.returns_reference() && matches!(signature.ret_ty().kind(), TyKind::None))
-        {
+            .map(|(_, ty)| ty);
+        let mut returned = if operands.result_slot.is_some() || !results.returns_value(ctx) {
             Returned::None
         } else {
             Returned::Value
         };
-        let operand_tys = args
-            .iter()
-            .map(|arg| export(*arg))
-            .collect::<Result<Vec<Ty>>>()?;
-        let mut concrete = operand_tys.iter();
-        let mut bound: Vec<(Ty, Ty)> = bindings
+        let typed_operands: Vec<_> = args.iter().map(|arg| (*arg, arg.get_type(ctx))).collect();
+        let mut concrete = typed_operands.iter();
+        let mut bound: Vec<(TypeHandle, TypeHandle)> = bindings
             .iter()
             .zip(&entry_tys)
             .filter_map(|(binding, entry)| {
                 let concrete = if *binding == ParameterBinding::Out {
-                    result_ty.as_ref()
+                    result_ty
                 } else {
-                    concrete.next()
+                    concrete.next().map(|(_, ty)| *ty)
                 };
-                Some((stored_ty(entry), stored_ty(concrete?)))
+                Some((stored_ty(ctx, *entry), stored_ty(ctx, concrete?)))
             })
             .collect();
         if returned == Returned::Value
-            && let Some(result_ty) = &result_ty
+            && let Some(result_ty) = result_ty
         {
-            bound.push((stored_ty(&signature.ret_ty()), stored_ty(result_ty)));
+            bound.push((stored_ty(ctx, results.returned), stored_ty(ctx, result_ty)));
         }
-        let held = body_types(ctx, types, callee, &entries)?;
-        let mut instances = caller_instances(ctx, &bound, |mentions| held.iter().any(mentions));
-        let entry_tys: Vec<Ty> = entry_tys
-            .iter()
-            .map(|ty| retyped(&mut instances, ty))
+        let instances = caller_instances(ctx, &bound, || body_types(ctx, callee, &entries));
+        let entry_tys: Vec<TypeHandle> = entry_tys
+            .into_iter()
+            .map(|ty| instances.retyped(ctx, ty))
             .collect();
-        let typed_operands: Vec<_> = args.iter().map(|arg| (*arg, arg.get_type(ctx))).collect();
-        let entry_handles = if instances.is_empty() {
-            entries.iter().map(|entry| entry.get_type(ctx)).collect()
-        } else {
-            entry_tys
-                .iter()
-                .map(|ty| import_type(ctx, ty))
-                .collect::<Result<Vec<_>>>()?
-        };
-        let Some(bindings) = entry_bindings(ctx, &bindings, &entry_handles, &typed_operands) else {
+        let Some(bindings) = entry_bindings(ctx, &bindings, &entry_tys, &typed_operands) else {
             return Ok(None);
         };
         // An initializer's `out self` the call passes no slot for never
@@ -456,10 +446,10 @@ impl<'a> Splice<'a> {
             callee,
             template: instance.map_or(callee, |instance| instance.template),
             symbol,
-            inline: declaration.inline,
+            inline: declared.declaration.inline,
             block,
             returned,
-            returns_reference: signature.returns_reference(),
+            returns_reference: results.returns_reference,
             value,
             bound: entries
                 .into_iter()
@@ -529,7 +519,7 @@ impl<'a> Splice<'a> {
                 .map(|(base, reg)| base + reg);
             let made = match binding {
                 EntryBinding::Operand(operand) => {
-                    if is_address(&entry_ty) {
+                    if is_address(ctx, entry_ty) {
                         addresses.push((entry, root(operand), false));
                     }
                     map.map_value(entry, operand);
@@ -537,15 +527,14 @@ impl<'a> Splice<'a> {
                 }
                 EntryBinding::Converted(operand) => {
                     addresses.push((entry, root(operand), false));
-                    let ty = import_type(ctx, &entry_ty)?;
-                    let op = pointer_conversion(ctx, operand, ty);
+                    let op = pointer_conversion(ctx, operand, entry_ty);
                     at.place(ctx, op, vec![at.span.clone()]);
                     op.deref(ctx).get_result(0)
                 }
                 EntryBinding::Stored(operand) => {
-                    let address = at.allocate(ctx, &entry_ty, name)?;
-                    let operand_ty = types.export(ctx, operand.get_type(ctx))?;
-                    let pointer = viewed_as(ctx, &at, (address, &entry_ty), &operand_ty, next)?;
+                    let address = at.allocate(ctx, entry_ty, name);
+                    let operand_ty = operand.get_type(ctx);
+                    let pointer = viewed_as(ctx, &at, address, operand_ty, next);
                     let store = StoreOp::new(ctx, operand, pointer);
                     at.place(ctx, store.get_operation(), Vec::new());
                     stored.push(address);
@@ -554,9 +543,9 @@ impl<'a> Splice<'a> {
                     continue;
                 }
                 EntryBinding::Out => {
-                    let address = at.allocate(ctx, &entry_ty, name)?;
+                    let address = at.allocate(ctx, entry_ty, name);
                     addresses.push((entry, address, true));
-                    out = Some((address, entry_ty));
+                    out = Some(address);
                     map.map_value(entry, address);
                     continue;
                 }
@@ -566,9 +555,7 @@ impl<'a> Splice<'a> {
         }
         // The view the call's value is loaded through is named before what
         // the exits make, ahead of the placed body.
-        let out = out
-            .map(|(address, entry_ty)| self.out_load(ctx, (address, &entry_ty), next))
-            .transpose()?;
+        let out = out.map(|address| self.out_load(ctx, address, next));
         let carries_flag = self.flag.filter(|_| self.region.is_none());
         let mut result_types = Vec::new();
         let mut scope_spans = Vec::new();
@@ -608,7 +595,7 @@ impl<'a> Splice<'a> {
             );
             clone.insert_at_back(scope_block, ctx);
             for (original, made) in op_pairs(ctx, op, clone) {
-                self.adapt(ctx, types, &at, (original, made), names)?;
+                self.adapt(ctx, &at, (original, made), names);
                 let slot = error.as_ref().map(|error| error.slot);
                 if let Some(slot) = slot
                     && drop_slot(ctx, (original, made), slot)
@@ -654,8 +641,8 @@ impl<'a> Splice<'a> {
             }
             None => None,
         };
-        if let (Returned::Value, Some((_, ty))) = (self.returned, &self.value) {
-            self.retype_returned(ctx, types, scope_block, ty)?;
+        if let (Returned::Value, Some((_, ty))) = (self.returned, self.value) {
+            self.retype_returned(ctx, scope_block, ty);
         }
         let mut exit = ScopeExit {
             returned: self.returned,
@@ -731,56 +718,41 @@ impl<'a> Splice<'a> {
         })
     }
 
-    /// The load of `address`, typed `address_ty`, the allocation an
+    /// The load of `address`, the allocation an
     /// initializer's `out self` binds, as the call's value: through a
     /// `pop.pointer_bitcast` to the value's type, named after the next
     /// register, where the allocation's type spells it another way.
-    fn out_load(
-        &self,
-        ctx: &mut Context,
-        (address, address_ty): (Value, &Ty),
-        next: &mut Option<u32>,
-    ) -> Result<OutLoad> {
-        let value_ty = match &self.value {
-            Some((_, ty)) => ty.clone(),
-            None => Ty::none(),
-        };
-        let view = match address_ty.kind() {
-            TyKind::KgenPointer {
-                element,
-                address_space,
-            } if *element != value_ty => {
-                let viewed = Ty::kgen_pointer(value_ty, address_space.clone());
-                let ty = import_type(ctx, &viewed)?;
-                let op = PointerBitcastOp::new(ctx, address, ty).get_operation();
-                name_value(ctx, op.deref(ctx).get_result(0), take_name(next));
-                Some(op)
-            }
-            _ => None,
-        };
-        Ok(OutLoad {
+    fn out_load(&self, ctx: &mut Context, address: Value, next: &mut Option<u32>) -> OutLoad {
+        let value_ty = self
+            .value
+            .map_or_else(|| NoneType::get(ctx).into(), |(_, ty)| ty);
+        let view = view_type(ctx, address, value_ty).map(|ty| {
+            let op = PointerBitcastOp::new(ctx, address, ty).get_operation();
+            name_value(ctx, op.deref(ctx).get_result(0), take_name(next));
+            op
+        });
+        OutLoad {
             allocation: address,
             view,
-        })
+        }
     }
 
     /// Name, locate, and retype `clone`, the clone of the callee's `op`, and
     /// the arguments of its blocks; `names` is the register the callee's
     /// first is renamed to.
     fn adapt(
-        &mut self,
+        &self,
         ctx: &Context,
-        types: &TrivialTypes,
         at: &CallSite,
         (op, clone): (Ptr<Operation>, Ptr<Operation>),
         names: Option<u32>,
-    ) -> Result<()> {
+    ) {
         let pairs: Vec<(Value, Value)> = results(ctx, op)
             .into_iter()
             .zip(results(ctx, clone))
             .collect();
         for (original, made) in &pairs {
-            self.rename(ctx, types, (*original, *made), names)?;
+            self.rename(ctx, (*original, *made), names);
         }
         for (original, made) in region_blocks(ctx, op)
             .into_iter()
@@ -791,7 +763,7 @@ impl<'a> Splice<'a> {
                 .zip(arguments(ctx, made))
                 .collect();
             for (original, made) in &arguments {
-                self.rename(ctx, types, (*original, *made), names)?;
+                self.rename(ctx, (*original, *made), names);
             }
             if at.fused {
                 let location = if arguments.is_empty() {
@@ -851,44 +823,27 @@ impl<'a> Splice<'a> {
                 .attributes
                 .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), renamed);
         }
-        Ok(())
     }
 
     /// Name `made`, the clone of the callee's `original`, after its register
     /// past `names`, and give it the caller's instances.
-    fn rename(
-        &mut self,
-        ctx: &Context,
-        types: &TrivialTypes,
-        (original, made): (Value, Value),
-        names: Option<u32>,
-    ) -> Result<()> {
+    fn rename(&self, ctx: &Context, (original, made): (Value, Value), names: Option<u32>) {
         let name = names
             .zip(given_register(ctx, original))
             .map(|(names, reg)| names + reg);
         name_value(ctx, made, name);
-        if !self.instances.is_empty() {
-            let exported = types.export(ctx, made.get_type(ctx))?;
-            let retyped = self.instances.retyped(&exported);
-            if retyped != exported {
-                let ty = import_type(ctx, &retyped)?;
-                made.set_type(ctx, ty);
-            }
+        let own = made.get_type(ctx);
+        let retyped = self.instances.retyped(ctx, own);
+        if retyped != own {
+            made.set_type(ctx, retyped);
         }
-        Ok(())
     }
 
     /// Give each value an `hlcf.return` of `scope`, the clone, returns, and
     /// each value a region result among them merges ([`carried_values`]),
     /// the call's type `ty`: every one when the callee returns a reference,
     /// and otherwise each whose type is `ty` with its origins erased.
-    fn retype_returned(
-        &self,
-        ctx: &Context,
-        types: &TrivialTypes,
-        scope: Ptr<BasicBlock>,
-        ty: &Ty,
-    ) -> Result<()> {
+    fn retype_returned(&self, ctx: &Context, scope: Ptr<BasicBlock>, ty: TypeHandle) {
         let mut values = Vec::new();
         for op in block_ops(ctx, scope) {
             if let Some(value) = Operation::get_op::<ReturnOp>(op, ctx).and_then(|op| op.value(ctx))
@@ -897,15 +852,12 @@ impl<'a> Splice<'a> {
             }
         }
         carried_values(ctx, scope, &mut values);
-        let erased = erase_origins(ty);
-        let imported = import_type(ctx, ty)?;
         for value in values {
-            let own = types.export(ctx, value.get_type(ctx))?;
-            if own != *ty && (self.returns_reference || erase_origins(&own) == erased) {
-                value.set_type(ctx, imported);
+            let own = value.get_type(ctx);
+            if !same_type(ctx, own, ty) && (self.returns_reference || same_instance(ctx, own, ty)) {
+                value.set_type(ctx, ty);
             }
         }
-        Ok(())
     }
 }
 
@@ -1497,15 +1449,14 @@ impl CallSite {
     /// A fresh allocation of type `ty`, an entry's address type, right before
     /// the call, named after the register `name`, and the start of its
     /// lifetime after it.
-    fn allocate(&self, ctx: &mut Context, ty: &Ty, name: Option<u32>) -> Result<Value> {
-        let ty = import_type(ctx, ty)?;
+    fn allocate(&self, ctx: &mut Context, ty: TypeHandle, name: Option<u32>) -> Value {
         let allocation = StackAllocationOp::new(ctx, ty).get_operation();
         self.place(ctx, allocation, vec![self.span.clone()]);
         let address = allocation.deref(ctx).get_result(0);
         name_value(ctx, address, name);
         let start = StackAllocLifetimeStartOp::new(ctx, vec![address]);
         self.place(ctx, start.get_operation(), Vec::new());
-        Ok(address)
+        address
     }
 
     /// The constant `k` right before `before`, named after the
@@ -1620,44 +1571,39 @@ impl CallSite {
     }
 }
 
-/// `address`, typed `address_ty`, as a pointer to `element`: itself
+/// The type viewing `address` as a pointer to `element` gives it; `None` when
+/// it points to one, or is no `!kgen.pointer`.
+fn view_type(ctx: &Context, address: Value, element: TypeHandle) -> Option<TypeHandle> {
+    let ty = address.get_type(ctx);
+    let pointer = dyn_cast::<PointerType>(ctx, ty)?;
+    (!same_type(ctx, pointer.element, element))
+        .then(|| PointerType::get(ctx, element, pointer.address_space.clone()).into())
+}
+
+/// `address` as a pointer to `element`: itself
 /// when it points to one, else a `pop.pointer_bitcast` of it before the
 /// scope, named after the next register.
 fn viewed_as(
     ctx: &mut Context,
     at: &CallSite,
-    (address, address_ty): (Value, &Ty),
-    element: &Ty,
+    address: Value,
+    element: TypeHandle,
     next: &mut Option<u32>,
-) -> Result<Value> {
-    let TyKind::KgenPointer {
-        element: pointee,
-        address_space,
-    } = address_ty.kind()
-    else {
-        return Ok(address);
+) -> Value {
+    let Some(ty) = view_type(ctx, address, element) else {
+        return address;
     };
-    if pointee == element {
-        return Ok(address);
-    }
-    let viewed = Ty::kgen_pointer(element.clone(), address_space.clone());
-    let ty = import_type(ctx, &viewed)?;
     let op = PointerBitcastOp::new(ctx, address, ty).get_operation();
     at.place(ctx, op, vec![Location::Unknown]);
     let made = op.deref(ctx).get_result(0);
     name_value(ctx, made, take_name(next));
-    Ok(made)
+    made
 }
 
 /// Every type the values of `callee` hold, its `entries`, each op's results,
 /// and each argument of a block of its regions, at any depth: every register
 /// type of the callee, which `caller_instances` reads.
-fn body_types(
-    ctx: &Context,
-    types: &TrivialTypes,
-    callee: Ptr<Operation>,
-    entries: &[Value],
-) -> Result<Vec<Ty>> {
+fn body_types(ctx: &Context, callee: Ptr<Operation>, entries: &[Value]) -> Vec<TypeHandle> {
     let mut values = entries.to_vec();
     for op in nested_ops(ctx, callee) {
         values.extend(results(ctx, op));
@@ -1665,19 +1611,12 @@ fn body_types(
             values.extend(arguments(ctx, block));
         }
     }
+    let mut seen = HSet::default();
     values
         .into_iter()
-        .map(|value| types.export(ctx, value.get_type(ctx)))
+        .map(|value| value.get_type(ctx))
+        .filter(|ty| seen.insert(*ty))
         .collect()
-}
-
-/// `ty` with the erased instances the call binds the caller's.
-fn retyped(instances: &mut CallerInstances, ty: &Ty) -> Ty {
-    if instances.is_empty() {
-        ty.clone()
-    } else {
-        instances.retyped(ty)
-    }
 }
 
 /// The register `value` is named after, if any.

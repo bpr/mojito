@@ -16,7 +16,6 @@
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
 use pliron::identifier::Identifier;
-use pliron::input_err;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -24,6 +23,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
+use pliron::{input_err, input_error_noloc};
 
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration, TraitDeclaration};
 
@@ -52,7 +52,7 @@ use crate::pop::memory::GlobalConstantOp;
 use crate::rewriter::{arguments, nested_ops, region_blocks};
 use crate::symbol_table::SymbolTable;
 use crate::transforms::callee_reads::op_values;
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_ty_args, export_type};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
 use crate::value::Const;
 
 /// The symbols a module defines, by name, in its order, and the traits it
@@ -213,9 +213,12 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
         Ok(())
     }
 
-    /// Read the struct `declaration`, its member table included.
-    pub fn structure(&mut self, declaration: &StructDeclaration) {
-        self.named.extend(self.table.struct_uses(declaration));
+    /// Read the struct `declaration` of `op`, its member table included.
+    pub fn structure(&mut self, op: StructDeclOp, declaration: &StructDeclaration) -> Result<()> {
+        let uses = self.table.struct_uses(self.ctx, op, declaration);
+        self.named
+            .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
+        Ok(())
     }
 
     /// Read the trait `declaration`.
@@ -316,16 +319,16 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
 
     fn value_type(&mut self, ty: TypeHandle) -> Result<()> {
         if self.value_types.insert(ty) {
-            let ty = export_type(self.ctx, &self.params, ty)?;
-            self.named.extend(self.table.type_uses(&ty));
+            let uses = self.table.type_uses(self.ctx, ty);
+            self.named
+                .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
         }
         Ok(())
     }
 
     fn attribute_type(&mut self, ty: TypeHandle) -> Result<()> {
         if self.attribute_types.insert(ty) {
-            let ty = export_type(self.ctx, &self.params, ty)?;
-            self.named.extend(self.table.uses(&ty));
+            self.argument(&PayloadTyArg::Ty(ty))?;
         }
         Ok(())
     }
@@ -342,11 +345,7 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
             match argument {
                 PayloadTyArg::Ty(ty) => self.attribute_type(*ty)?,
                 PayloadTyArg::Val(value) => self.expression(*value)?,
-                PayloadTyArg::Origin { .. } => {
-                    let origin =
-                        export_ty_args(self.ctx, &self.params, std::slice::from_ref(argument))?;
-                    self.named.extend(self.table.uses(&origin));
-                }
+                PayloadTyArg::Origin { .. } => self.argument(argument)?,
             }
         }
         Ok(())
@@ -363,9 +362,16 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
 
     fn expression(&mut self, key: ParamKey) -> Result<()> {
         if self.expressions.insert(key) {
-            let expression = crate::kgen::param::export_key(self.ctx, &self.params, key)?;
-            self.named.extend(self.table.uses(&expression));
+            self.argument(&PayloadTyArg::Val(key))?;
         }
+        Ok(())
+    }
+
+    /// Read `argument`, of an attribute.
+    fn argument(&mut self, argument: &PayloadTyArg) -> Result<()> {
+        let uses = self.table.argument_uses(self.ctx, argument);
+        self.named
+            .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
         Ok(())
     }
 }

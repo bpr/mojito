@@ -17,14 +17,13 @@ use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_checked::declarations::{Declarations, receiver_value_ty};
-use mojito_dialect::instantiation::replace_abstract_self;
 use mojito_dialect::value::Const;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::{MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ParamDecl, Ty, TyArg, TyKind, mentions, names_binder, replace_argument_parameters,
-    replace_parameters,
+    ParamDecl, Ty, TyArg, TyKind, mentions, names_binder, replace_abstract_self,
+    replace_argument_parameters, replace_parameters,
 };
 
 use crate::call_shape::ShapedCallee;

@@ -61,11 +61,11 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_types::types::is_symbolic;
 
 use crate::attr_type_replacer::replace_regions;
 use crate::attr_type_walker::constant_keys;
+use crate::call_contract::CalleeResults;
 use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeIfOp, UnreachableOp, new_op};
@@ -78,6 +78,7 @@ use crate::kgen::constant::{
     replace_constant,
 };
 use crate::kgen::memory::ATTR_KEY_INDEX;
+use crate::kgen::module::Callee;
 use crate::mojito::memory::PointerConvertOp;
 use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
 use crate::transforms::callees::Callees;
@@ -90,12 +91,12 @@ use crate::types::{ExportContext, export_type};
 /// What [`instance`] made of a generator at a call.
 pub enum Instanced {
     /// The instance, a detached clone of the generator the caller erases once
-    /// spliced, beside its declaration, the clone's mapping of the generator's
+    /// spliced, beside what it gives back, the clone's mapping of the generator's
     /// values to the instance's, and the count of its registers, past those
     /// its folds name.
     Bound {
         op: Ptr<Operation>,
-        declaration: Box<FunctionDeclaration>,
+        results: CalleeResults,
         mapping: IrMapping,
         registers: u32,
     },
@@ -107,7 +108,7 @@ pub enum Instanced {
 /// The instance of the generator `callee` at `instantiation`
 /// ([the module docs](self)).
 ///
-/// `callee` has `registers` registers counted, and is declared `declaration`.
+/// `callee` has `registers` registers counted, and is declared as `declared`.
 /// `types` are those of the module the instance is spliced into.
 ///
 /// # Errors
@@ -117,10 +118,10 @@ pub enum Instanced {
 pub fn instance(
     ctx: &mut Context,
     (callee, registers): (Ptr<Operation>, u32),
-    (instantiation, declaration): (&Instantiation<'_>, &FunctionDeclaration),
+    (instantiation, declared): (&Instantiation<'_>, &Callee),
     types: &TrivialTypes,
 ) -> Result<Instanced> {
-    let Some(instance_declaration) = instantiation.declaration(ctx, declaration) else {
+    let Some(results) = instantiation.results(ctx, declared) else {
         return Ok(Instanced::Kept);
     };
     let mut mapping = IrMapping::new();
@@ -133,7 +134,7 @@ pub fn instance(
     match bind(ctx, (op, registers), instantiation, types) {
         Ok(Some(registers)) => Ok(Instanced::Bound {
             op,
-            declaration: Box::new(instance_declaration),
+            results,
             mapping,
             registers,
         }),

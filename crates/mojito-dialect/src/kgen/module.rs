@@ -174,6 +174,9 @@ pub struct Callee {
     pub signature: TypeHandle,
     /// How its operands bind.
     pub operands: CalleeSignature,
+    /// The `!kgen.generator` whose input list is the indices of the
+    /// `comptime for` regions it is declared in (`FnDeclAttr`).
+    pub region_binders: TypeHandle,
     pub declaration: FunctionDeclaration,
 }
 
@@ -801,16 +804,23 @@ impl DeclaredFunction {
         };
         let params = ExportContext::default();
         let declaration = export_function_declaration(ctx, &params, self.op, &carried)?;
-        let read = signature
-            .zip(declaration)
-            .and_then(|(signature, declaration)| {
+        let extra = self
+            .op
+            .deref(ctx)
+            .attributes
+            .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL)
+            .map(|extra| extra.region_binders);
+        let read = signature.zip(declaration).zip(extra).and_then(
+            |((signature, declaration), region_binders)| {
                 let method = declaration.has_receiver;
                 Some(Callee {
                     signature,
                     operands: CalleeSignature::of_declaration(ctx, signature, method)?,
+                    region_binders,
                     declaration,
                 })
-            });
+            },
+        );
         Ok(self.callee.get_or_init(|| read).as_ref())
     }
 }

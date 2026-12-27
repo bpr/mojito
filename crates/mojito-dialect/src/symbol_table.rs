@@ -6,26 +6,40 @@
 //! selected method or operator, a closure's function, a function constant,
 //! a compile-time application, a default's evaluator, a struct type —
 //! encodes its spelling as a symbol reference
-//! ([`mojito_types::symbol_ref`]). So the walk is structural: it visits the
-//! value's serialized form, and a symbol reference that spells a symbol of
-//! the table is a use of it. A local, a field, a keyword, or a literal that
+//! ([`mojito_types::symbol_ref`]). So the walk is structural: it visits a
+//! declaration's or a constant's serialized form, and a type's or a
+//! parameter's parts, and a symbol reference that spells a symbol of the
+//! table is a use of it. A local, a field, a keyword, or a literal that
 //! spells a symbol is not a reference, so it keeps nothing live. Neither is
 //! a parameter's binder, which names the declaration that owns it. A leaf
 //! whose encoding needs a compilation's context (a check-local binding
 //! owner, a source location) names no symbol and is skipped.
 
-use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::StructDeclaration;
-use mojito_symbol::symbol::member_table_name;
-use mojito_types::ct::CtValue;
-use mojito_types::symbol_ref::SYMBOL_REF;
-use mojito_types::types::{Ty, mentions};
-use serde::Serialize;
-use serde::ser;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+use pliron::utils::table::HMap;
+use serde::Serialize;
+use serde::ser;
+
+use mojito_checked::declaration::StructDeclaration;
+use mojito_types::ct::CtValue;
+use mojito_types::param_expr::ParamError;
+use mojito_types::symbol_ref::SYMBOL_REF;
+
+use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::{ParamKey, PayloadNode};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use crate::kgen::pog::{CallableDefaultKey, CallableDefaultPayload, PogDefault};
+use crate::kgen::types::GeneratorType;
+use crate::kgen::utils::mentions;
+use crate::lit::structs::StructDeclOp;
+use crate::lit::type_decl_info::instance_symbol;
+use crate::lit::types::StructType;
+use crate::types::{PayloadTyArg, dyn_cast};
 use crate::value::Const;
 
 /// A program's symbols, by name, and the uses a walk finds of them: MLIR's
@@ -35,9 +49,9 @@ pub struct SymbolTable<'t> {
     /// Bit `n` is set when some name is `n` bytes long, bit 127 for every
     /// longer one, so most strings are rejected before they are hashed.
     lengths: u128,
-    /// The uses each type walked so far holds: a type is a uniqued handle
-    /// that many registers and slots share.
-    types: HashMap<Ty, Vec<&'t str>>,
+    /// The uses each type walked so far holds, which many registers and
+    /// slots share.
+    types: HMap<TypeHandle, Vec<&'t str>>,
 }
 
 impl<'t> SymbolTable<'t> {
@@ -49,7 +63,7 @@ impl<'t> SymbolTable<'t> {
         Self {
             names,
             lengths,
-            types: HashMap::new(),
+            types: HMap::default(),
         }
     }
 
@@ -75,25 +89,46 @@ impl<'t> SymbolTable<'t> {
         uses
     }
 
-    /// The symbols the struct `declaration` names: in its declaration, and
-    /// in the types of its fields, as a body's register types name theirs,
-    /// so a field's closed `SIMD` keeps its member table.
-    pub fn struct_uses(&mut self, declaration: &StructDeclaration) -> Vec<&'t str> {
+    /// The symbols the struct `declaration`, whose op is `op`, names: in its
+    /// declaration, and in the types of its fields, as a body's register
+    /// types name theirs, so a field's closed `SIMD` keeps its member table.
+    pub fn struct_uses(
+        &mut self,
+        ctx: &Context,
+        op: StructDeclOp,
+        declaration: &StructDeclaration,
+    ) -> Result<Vec<&'t str>, ParamError> {
         let mut uses = self.uses(declaration);
-        for (_, ty) in &declaration.fields {
-            uses.extend(self.type_uses(ty));
+        for (_, ty) in op.fields(ctx) {
+            uses.extend(self.type_uses(ctx, ty)?);
         }
-        uses
+        Ok(uses)
     }
 
-    /// The symbols the type `ty` names, walked once per table.
-    pub fn type_uses(&mut self, ty: &Ty) -> &[&'t str] {
-        if !self.types.contains_key(ty) {
-            let mut uses = self.uses(ty);
-            uses.extend(self.member_table_uses(ty));
-            self.types.insert(ty.clone(), uses);
+    /// The symbols the type `ty` of a value names, walked once per table: its
+    /// references, and the member tables its closed instances declare.
+    pub fn type_uses(&mut self, ctx: &Context, ty: TypeHandle) -> Result<&[&'t str], ParamError> {
+        if !self.types.contains_key(&ty) {
+            let mut uses = self.argument_uses(ctx, &PayloadTyArg::Ty(ty))?;
+            uses.extend(self.member_table_uses(ctx, ty));
+            self.types.insert(ty, uses);
         }
-        &self.types[ty]
+        Ok(&self.types[&ty])
+    }
+
+    /// The symbols the type, value, or origin `argument` of an attribute
+    /// refers to.
+    pub fn argument_uses(
+        &self,
+        ctx: &Context,
+        argument: &PayloadTyArg,
+    ) -> Result<Vec<&'t str>, ParamError> {
+        let references = References {
+            table: self,
+            uses: RefCell::new(Vec::new()),
+        };
+        Replacing::new(ctx, &references).ty_arg(argument)?;
+        Ok(references.uses.into_inner())
     }
 
     /// The table's symbol `name`, when it holds one.
@@ -113,31 +148,93 @@ impl<'t> SymbolTable<'t> {
             .filter_map(|function| self.lookup(&function.symbol))
     }
 
-    /// The member-table declarations the closed `SIMD` types, the string
-    /// literals, and the `Bool`s in `ty` use ([`member_table_name`]), which
-    /// their serialized spelling does not name as a struct type spells its
-    /// name, and the `SIMD` template a program declaring it names by any
-    /// `SIMD` type.
-    fn member_table_uses(&self, ty: &Ty) -> Vec<&'t str> {
-        let tabled = RefCell::new(Vec::new());
-        mentions(ty, &|nested| {
-            if nested.is_simd() || nested.is_string_literal() || nested.kind().is_bool() {
-                tabled.borrow_mut().push(nested.clone());
-            }
+    /// The declarations the closed `SIMD` types and the string literals of
+    /// known text in `ty` have of their own ([`instance_symbol`]), which no
+    /// reference in it spells.
+    fn member_table_uses(&self, ctx: &Context, ty: TypeHandle) -> Vec<&'t str> {
+        let tables = RefCell::new(Vec::new());
+        mentions(ctx, ty, &|nested| {
+            let name = instance_symbol(ctx, nested);
+            tables
+                .borrow_mut()
+                .extend(name.and_then(|name| self.lookup(&name)));
             false
         });
-        let tabled = tabled.into_inner();
-        let template = tabled
-            .iter()
-            .any(|nested| nested.is_simd())
-            .then(|| self.lookup(LangItem::Simd.linked()))
-            .flatten();
-        tabled
-            .iter()
-            .filter_map(member_table_name)
-            .filter_map(|name| self.lookup(&name))
-            .chain(template)
-            .collect()
+        tables.into_inner()
+    }
+}
+
+/// The walk of a type or parameter's symbol references, after
+/// `AttrTypeWalker` visiting `SymbolRefAttr`s: a struct type's and value's
+/// declaration, a function constant's and an application's function, and a
+/// callable parameter's default. It replaces nothing.
+struct References<'w, 't> {
+    table: &'w SymbolTable<'t>,
+    uses: RefCell<Vec<&'t str>>,
+}
+
+impl References<'_, '_> {
+    fn refer(&self, symbol: &str) {
+        self.uses.borrow_mut().extend(self.table.lookup(symbol));
+    }
+
+    fn callable_default(&self, ctx: &Context, default: CallableDefaultKey) {
+        match default.get(ctx) {
+            CallableDefaultPayload::Symbol { symbol, .. } => self.refer(symbol),
+            CallableDefaultPayload::Parameter(_) => {}
+            CallableDefaultPayload::If {
+                then_value,
+                else_value,
+                ..
+            } => {
+                self.callable_default(ctx, *then_value);
+                self.callable_default(ctx, *else_value);
+            }
+        }
+    }
+}
+
+impl ParameterReplacer for References<'_, '_> {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        if let Some(applied) = dyn_cast::<StructType>(ctx, ty) {
+            self.refer(&applied.symbol);
+        } else if let Some(generator) = dyn_cast::<GeneratorType>(ctx, ty) {
+            for pog in &generator.params.pogs {
+                if let PogDefault::Callable(default) = &pog.default {
+                    self.callable_default(ctx, *default);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        if let PayloadNode::Apply { function, .. } = &key.get(walk.context()).node {
+            self.refer(function);
+        }
+        Ok(None)
+    }
+
+    fn try_replace_value(
+        &self,
+        _: &mut Replacing<'_, Self>,
+        value: &PayloadValue,
+    ) -> Replaced<PayloadValue> {
+        match value {
+            PayloadValue::FuncSymbol { symbol, .. } => self.refer(symbol),
+            PayloadValue::Struct { name, .. } => self.refer(name),
+            _ => {}
+        }
+        Ok(None)
     }
 }
 

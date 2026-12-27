@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rules that instantiate and inline a call are asked of the dialects' own
+  type handles (R3549): `instantiation`, `splice`, `inline_cost`, and
+  `symbol_table`. A call's binding pairs its callee's `!kgen.generator` with the
+  call's own arguments, as upstream's `inlineGeneratorCall` does, and an
+  instance's result and error types come from that signature, where each was
+  read from an exported declaration. No program's output changes.
+
 - The rules that bind a call's operands are asked of the dialects' own type
   handles (R3548): `call_bindings`, `call_contract`, `callable_contract`, and
   `memory_rules`, over `call_contract::CalleeSignature`, which reads a callee's

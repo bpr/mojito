@@ -12,23 +12,26 @@
 //!   scope at the call.
 
 use pliron::context::Context;
+use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::param_expr::{ParamError, ParamExpr, ParamId};
-use mojito_types::types::{
-    ParamDecl, Ty, TyArg, TyKind, TyRewrite, erase_origins, mentions, rewrite_ty, struct_template,
-};
-
-use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
+use mojito_types::types::struct_template;
 
 use crate::call_bindings::ParameterBinding;
+use crate::inline_cost::is_address;
+use crate::kgen::declared_params::DeclaredParams;
+use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::same_type;
-use crate::kgen::types::PointerType;
-use crate::lit::types::RefType;
+use crate::kgen::param::{ParamKey, PayloadBinder};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use crate::kgen::pog::DeclExtra;
+use crate::kgen::types::GeneratorType;
+use crate::kgen::utils::mentions;
+use crate::lit::application::application;
 use crate::pop::memory::address_element;
-use crate::type_facts::{accessible_as, erased_instance_of};
-use crate::types::{import_type, isa};
+use crate::type_facts::{accessible_as, erase_origins, erased_instance_of};
+use crate::types::{PayloadTyArg, dyn_cast};
 
 /// How the splice binds one entry of a callee, to an operand `T` of the
 /// call.
@@ -58,7 +61,7 @@ pub fn entry_bindings<T: Copy>(
     entry_tys: &[TypeHandle],
     operands: &[(T, TypeHandle)],
 ) -> Option<Vec<EntryBinding<T>>> {
-    let is_address = |ty| isa::<PointerType>(ctx, ty) || isa::<RefType>(ctx, ty);
+    let is_address = |ty| is_address(ctx, ty);
     let mut operands = operands.iter();
     let bound = bindings
         .iter()
@@ -90,70 +93,94 @@ pub fn entry_bindings<T: Copy>(
 
 /// The type a value of `ty` stores: the element of an address, else `ty`.
 #[must_use]
-pub fn stored_ty(ty: &Ty) -> Ty {
-    ty.kind()
-        .address_parts()
-        .map_or_else(|| ty.clone(), |(element, _)| element.clone())
+pub fn stored_ty(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    address_element(ctx, ty).unwrap_or(ty)
 }
 
-/// The declaration of `name`, when every binder of the regions it, and
-/// each declaration it is nested in, is declared in is in scope everywhere
-/// in a call `caller` makes.
+/// A compile-time parameter by its identity: the declaration that owns it,
+/// and its slot there.
+pub type ParamIdentity = (String, u64);
+
+/// The function `name`, when every binder of the regions it, and each
+/// declaration it is nested in, is declared in is in scope everywhere in a
+/// call `caller` makes.
 ///
 /// Such a binder is one of the caller's own scope or of a
 /// `comptime for` region whose binder `loop_binders` holds, enclosing the
 /// call. A body declared in a `comptime for` inlines only inside that
 /// loop, whose binder the inlined body names itself.
-pub fn scoped_declaration<'d>(
-    declarations: &'d Declarations,
+///
+/// # Errors
+///
+/// As [`KgenModule::callee`].
+pub fn scoped_declaration<'m>(
+    ctx: &Context,
+    module: &'m KgenModule,
     caller: &str,
-    loop_binders: &[ParamId],
+    loop_binders: &[PayloadBinder],
     name: &str,
-) -> Option<&'d FunctionDeclaration> {
-    let declaration = declarations.function(name)?;
-    let caller_scope = caller_scope(declarations, caller);
-    let mut link = Some(declaration);
-    while let Some(current) = link {
-        if !current
-            .region_binders
+) -> Result<Option<&'m Callee>> {
+    let Some(declared) = module.callee(ctx, name)? else {
+        return Ok(None);
+    };
+    let caller_scope = caller_scope(ctx, module, caller)?;
+    let in_scope = |(owner, slot): &ParamIdentity| {
+        caller_scope
             .iter()
-            .map(ParamDecl::id)
-            .all(|id| caller_scope.contains(&id) || loop_binders.contains(id))
-        {
-            return None;
+            .any(|held| held == &(owner.clone(), *slot))
+            || loop_binders
+                .iter()
+                .any(|binder| (&binder.owner, binder.slot) == (owner, *slot))
+    };
+    let mut link = Some(declared);
+    while let Some(current) = link {
+        if !region_binders(ctx, current).iter().all(in_scope) {
+            return Ok(None);
         }
-        link = current
-            .enclosing
-            .as_deref()
-            .and_then(|name| declarations.function(name));
+        link = match &current.declaration.enclosing {
+            Some(name) => module.callee(ctx, name)?,
+            None => None,
+        };
     }
-    Some(declaration)
+    Ok(Some(declared))
 }
 
 /// The binders in scope everywhere in `caller`'s body: those of the
 /// regions it, and each declaration it is nested in, is declared in, and
 /// of the struct each is a member of.
-pub fn caller_scope<'d>(declarations: &'d Declarations, caller: &str) -> Vec<&'d ParamId> {
+///
+/// # Errors
+///
+/// As [`KgenModule::callee`].
+pub fn caller_scope(
+    ctx: &Context,
+    module: &KgenModule,
+    caller: &str,
+) -> Result<Vec<ParamIdentity>> {
     let mut scope = Vec::new();
     let mut link = Some(caller);
     while let Some(current) = link {
         if let Some(structure) = mojito_symbol::symbol::split_method_symbol(current)
-            .and_then(|(owner, _)| declarations.structure(owner))
+            .and_then(|(owner, _)| module.lookup_struct(owner)?.generator(ctx))
         {
-            scope.extend(structure.param_decls.iter().map(ParamDecl::id));
+            scope.extend(structure.decls.iter().map(identity));
         }
-        let declaration = declarations.function(current);
-        if let Some(declaration) = declaration {
-            scope.extend(
-                declaration
-                    .argument_binders()
-                    .chain(&declaration.region_binders)
-                    .map(ParamDecl::id),
-            );
+        let declared = module.callee(ctx, current)?;
+        if let Some(callee) = declared {
+            if let Some(generator) = dyn_cast::<GeneratorType>(ctx, callee.signature) {
+                let params = DeclaredParams::new(ctx, &generator);
+                scope.extend(params.arguments_params().map(|param| identity(param.decl)));
+            }
+            scope.extend(region_binders(ctx, callee));
         }
-        link = declaration.and_then(|declaration| declaration.enclosing.as_deref());
+        link = declared.and_then(|callee| callee.declaration.enclosing.as_deref());
     }
-    scope
+    Ok(scope)
+}
+
+/// Whether two types are one, their origins aside.
+pub fn same_instance(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    left == right || same_type(ctx, erase_origins(ctx, left), erase_origins(ctx, right))
 }
 
 /// The erased struct instances a call binds to its caller's.
@@ -163,31 +190,34 @@ pub fn caller_scope<'d>(declarations: &'d Declarations, caller: &str) -> Vec<&'d
 /// ([`stored_ty`]), these are the erased struct instances (`S[_REMOVED_ARG]`) the call
 /// binds to one instance of the caller's ([`erased_instance_of`]): an
 /// erased instance bound to two of the caller's keeps its type, and so does
-/// one whose callee holds another instance of its template that the
-/// caller's does not lay out alike, which `held` answers of every type
-/// the callee's values hold.
+/// one whose callee holds, in a type among `held`, those of the callee's
+/// values, another instance of its template that the caller's does not lay
+/// out alike.
 #[must_use]
 pub fn caller_instances(
     ctx: &Context,
-    bound: &[(Ty, Ty)],
-    held: impl Fn(&dyn Fn(&Ty) -> bool) -> bool,
+    bound: &[(TypeHandle, TypeHandle)],
+    held: impl Fn() -> Vec<TypeHandle>,
 ) -> CallerInstances {
-    CallerInstances(
-        bound
-            .iter()
-            .filter(|(erased, concrete)| {
-                specializes(ctx, erased, concrete)
-                    && bound.iter().all(|(other, instance)| {
-                        erase_origins(other) != erase_origins(erased)
-                            || erase_origins(instance) == erase_origins(concrete)
-                    })
-                    && !held(&|ty| {
-                        mentions(ty, &|held| other_instance(ctx, held, erased, concrete))
-                    })
-            })
-            .cloned()
-            .collect(),
-    )
+    let same = |left, right| same_instance(ctx, left, right);
+    let mut instances: Vec<(TypeHandle, TypeHandle)> = bound
+        .iter()
+        .filter(|(erased, concrete)| {
+            specializes(ctx, *erased, *concrete)
+                && bound
+                    .iter()
+                    .all(|(other, instance)| !same(*other, *erased) || same(*instance, *concrete))
+        })
+        .copied()
+        .collect();
+    if !instances.is_empty() {
+        let held = held();
+        instances.retain(|(erased, concrete)| {
+            let other = |ty| other_instance(ctx, ty, *erased, *concrete);
+            !held.iter().any(|ty| mentions(ctx, *ty, &other))
+        });
+    }
+    CallerInstances(instances)
 }
 
 /// The rewrite of each erased struct instance a call binds to its
@@ -196,7 +226,7 @@ pub fn caller_instances(
 /// Wherever a type holds one, it becomes the caller's instance itself, or
 /// that instance at the occurrence's own origins where those are not the
 /// bound one's.
-pub struct CallerInstances(Vec<(Ty, Ty)>);
+pub struct CallerInstances(Vec<(TypeHandle, TypeHandle)>);
 
 impl CallerInstances {
     /// Whether the call binds no erased instance.
@@ -207,68 +237,92 @@ impl CallerInstances {
 
     /// `ty` with each bound erased instance it holds the caller's.
     #[must_use]
-    pub fn retyped(&mut self, ty: &Ty) -> Ty {
-        rewrite_ty(ty, self).unwrap_or_else(|_| ty.clone())
+    pub fn retyped(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
+        if self.is_empty() {
+            return ty;
+        }
+        Replacing::new(ctx, self).ty(ty).unwrap_or(ty)
     }
 }
 
-impl TyRewrite for CallerInstances {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        let (_, origins) = ty.kind().as_non_simd_struct()?;
-        if let Some((_, concrete)) = self.0.iter().find(|(erased, _)| erased == ty) {
-            return Some(concrete.clone());
+impl ParameterReplacer for CallerInstances {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let Some(held) = declared_struct(ctx, ty) else {
+            return Ok(None);
+        };
+        let bound = |of: &dyn Fn(TypeHandle) -> bool| {
+            let found = self.0.iter().find(|(erased, _)| of(*erased));
+            found.map(|(_, concrete)| *concrete)
+        };
+        if let Some(concrete) = bound(&|erased| same_type(ctx, erased, ty)) {
+            return Ok(Some(concrete));
         }
-        let erased = erase_origins(ty);
-        let (_, concrete) = self
-            .0
-            .iter()
-            .find(|(bound, _)| erase_origins(bound) == erased)?;
-        let (name, arguments) = concrete
-            .kind()
-            .as_non_simd_struct()
-            .filter(|(_, arguments)| arguments.len() == origins.len())?;
-        let arguments = arguments
-            .iter()
-            .zip(origins)
-            .map(|(argument, own)| match own {
-                TyArg::Origin(..) => own.clone(),
-                _ => argument.clone(),
-            })
-            .collect();
-        Some(concrete.reusing(TyKind::Struct(name.clone(), arguments)))
+        Ok(bound(&|erased| same_instance(ctx, erased, ty))
+            .and_then(|concrete| declared_struct(ctx, concrete))
+            .filter(|concrete| concrete.args.len() == held.args.len())
+            .map(|concrete| {
+                let args = concrete
+                    .args
+                    .iter()
+                    .zip(&held.args)
+                    .map(|(argument, own)| match own {
+                        PayloadTyArg::Origin { .. } => own.clone(),
+                        _ => argument.clone(),
+                    })
+                    .collect();
+                application(ctx, &concrete.symbol, args)
+            }))
     }
 
-    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(expr.clone())
+    /// An expression keeps the instances it names.
+    fn try_replace_param(&self, _: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
+        Ok(Some(key))
     }
+}
 
-    fn visits_closed(&self) -> bool {
-        true
-    }
+/// The identity of the parameter `decl` declares.
+fn identity(decl: &DeclExtra) -> ParamIdentity {
+    let (owner, slot) = decl.id();
+    (owner.to_string(), slot)
+}
+
+/// The binders of the `comptime for` regions `callee` is declared in.
+fn region_binders(ctx: &Context, callee: &Callee) -> Vec<ParamIdentity> {
+    dyn_cast::<GeneratorType>(ctx, callee.region_binders).map_or_else(Vec::new, |regions| {
+        regions.decls.iter().map(identity).collect()
+    })
 }
 
 /// Whether `held` is an instance of the template of `erased` other than
 /// `erased` and `concrete`, origins aside, that `concrete` does not
 /// specialize ([`erased_instance_of`]).
-fn other_instance(ctx: &Context, held: &Ty, erased: &Ty, concrete: &Ty) -> bool {
-    let held_origins = erase_origins(held);
-    template(held).is_some()
-        && template(held) == template(erased)
-        && held_origins != erase_origins(erased)
-        && held_origins != erase_origins(concrete)
+fn other_instance(
+    ctx: &Context,
+    held: TypeHandle,
+    erased: TypeHandle,
+    concrete: TypeHandle,
+) -> bool {
+    same_struct_template(ctx, held, erased)
+        && !same_instance(ctx, held, erased)
+        && !same_instance(ctx, held, concrete)
         && !specializes(ctx, held, concrete)
 }
 
 /// [`erased_instance_of`] of two types of the callee's and the caller's.
-fn specializes(ctx: &Context, erased: &Ty, concrete: &Ty) -> bool {
-    template(erased) == template(concrete)
-        && import_type(ctx, erased)
-            .and_then(|erased| Ok((erased, import_type(ctx, concrete)?)))
-            .is_ok_and(|(erased, concrete)| erased_instance_of(ctx, erased, concrete))
+fn specializes(ctx: &Context, erased: TypeHandle, concrete: TypeHandle) -> bool {
+    same_struct_template(ctx, erased, concrete) && erased_instance_of(ctx, erased, concrete)
 }
 
-/// The template of the struct `ty` is an instance of.
-fn template(ty: &Ty) -> Option<&str> {
-    let (name, _) = ty.kind().as_non_simd_struct()?;
-    Some(struct_template(name.as_str()))
+/// Whether both types are instances of one struct's template.
+fn same_struct_template(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
+    declared_struct(ctx, left)
+        .zip(declared_struct(ctx, right))
+        .is_some_and(|(left, right)| {
+            struct_template(&left.symbol) == struct_template(&right.symbol)
+        })
 }

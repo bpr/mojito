@@ -34,7 +34,6 @@ use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::bound_callee;
 use mojito_dialect::callable_contract::applied_callable_contract;
-use mojito_dialect::instantiation::peel_refs;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::NoneType;
@@ -49,7 +48,7 @@ use mojito_dialect::types::{PayloadTyArg, import_ty_args, import_type};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::callable_requirement_target;
-use mojito_types::types::{ParamDecl, Ty, TyKind, callable_contract_ty};
+use mojito_types::types::{ParamDecl, Ty, TyKind, callable_contract_ty, peel_refs};
 
 use crate::call_defaults::{DefaultBindings, value_bindings};
 use crate::call_shape::{CallShape, ShapedCallee};

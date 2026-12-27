@@ -7,7 +7,7 @@
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the emitter, the
 //! elaborator, and the backends ask over a `Ty`, and a change to one goes in
-//! both. R3549 to R3554 move what still asks those.
+//! both. R3550 to R3554 move what still asks those.
 
 use std::cell::RefCell;
 
@@ -682,7 +682,7 @@ pub fn is_parametric_function(ctx: &Context, ty: TypeHandle) -> bool {
 
 /// The symbol of the instance `ty` has a declaration of its own under: a closed
 /// `SIMD`'s, or that of a `StringLiteral` of known text.
-fn instance_symbol(ctx: &Context, ty: TypeHandle) -> Option<String> {
+pub(crate) fn instance_symbol(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let closed = vector(ctx, ty).is_some_and(|vector| known(ctx, &vector).is_some())
         || matches!(literal_slot(ctx, ty), Some((LiteralKind::String, text))
             if text.get(ctx).node.as_constant().is_some());

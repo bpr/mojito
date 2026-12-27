@@ -39,8 +39,8 @@ use mojito_symbol::symbol::{
 };
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::types::{
-    FuncTy, ParamDecl, Ty, TyArg, TyKind, nested_placeholder, struct_instance_types,
-    variadic_list_element, variadic_pack_owned,
+    FuncTy, ParamDecl, Ty, TyArg, TyKind, nested_placeholder, replace_abstract_self,
+    struct_instance_types, variadic_list_element, variadic_pack_owned,
 };
 
 use super::{
@@ -57,7 +57,6 @@ use crate::call_contract::{
 };
 use crate::callable_contract::{inflated_bound_contract, instantiate_generic_callable_contract};
 use crate::hlcf::interfaces::op_name;
-use crate::instantiation::replace_abstract_self;
 use crate::kgen::decl::{RECEIVER, export_declaration, import_declaration};
 use crate::kgen::func::{export_func, export_generator, import_generator};
 use crate::kgen::ops::{Signature, signature_func};

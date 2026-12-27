@@ -62,10 +62,13 @@ upstream's sit in its dialect libraries (`LITUtils`, `KGENUtils`, the ops'
 folders). The rules that classify a type (`type_facts`, `lifecycle_rules`,
 `storage_parts`, `aggregate_parts`, `kgen::utils`), those over a struct's
 fields and deaths (`struct_reads`, `destructor_rules`, `pack_spreads`,
-`consumes`, `construction`), and those that bind a call's operands
-(`call_bindings`, `call_contract`, `callable_contract`, `memory_rules`) are
-asked of a Pliron type handle, a callee's signature read from its own
-`!kgen.generator` or `!kgen.func` (`call_contract::CalleeSignature`), and of a struct through `TypeDeclInfo` or the module's `KgenModule`. The
+`consumes`, `construction`), those that bind a call's operands
+(`call_bindings`, `call_contract`, `callable_contract`, `memory_rules`), and
+those that instantiate and inline a call (`instantiation`, `splice`,
+`inline_cost`, `symbol_table`) are asked of a Pliron type handle, a callee's
+signature read from its own `!kgen.generator` or `!kgen.func`
+(`call_contract::{CalleeSignature, CalleeResults}`), and of a struct through
+`TypeDeclInfo` or the module's `KgenModule`. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser. `mojito-ir` holds the three functions that ask

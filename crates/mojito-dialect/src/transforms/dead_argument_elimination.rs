@@ -214,7 +214,7 @@ fn call_graph<'s>(
     }
     for (_, structure) in &symbols.structs {
         let declaration = export_struct(ctx, &uses.params, *structure)?;
-        uses.structure(&declaration);
+        uses.structure(*structure, &declaration)?;
     }
     for declaration in &symbols.traits {
         let declaration = export_trait(ctx, &uses.params, *declaration)?;

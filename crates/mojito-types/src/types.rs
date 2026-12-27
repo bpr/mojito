@@ -2759,6 +2759,22 @@ pub fn struct_template(name: &str) -> &str {
         .map_or(name, |(template, _)| template)
 }
 
+/// The referent behind any number of reference layers.
+pub fn peel_refs(ty: &Ty) -> &Ty {
+    let mut ty = ty;
+    while let TyKind::Ref(reference) = ty.kind() {
+        ty = &reference.referent;
+    }
+    ty
+}
+
+/// `ty`, a requirement's type spelled over the abstract `Self`, with
+/// `Self` the type `replacement`: its trait's `_Self` where the
+/// requirement's defaults are lifted, a receiver's type at a call.
+pub fn replace_abstract_self(ty: &Ty, replacement: &Ty) -> Option<Ty> {
+    rewrite_ty(ty, &mut SelfAs(replacement)).ok()
+}
+
 /// `ty` with every struct named by the template it instantiates.
 ///
 /// A backend-monomorphized instance (`Box$mono$TInt[Int]`) is the type its
@@ -9940,6 +9956,19 @@ impl TyRewrite for EraseDefaults {
         Ok(ParamContext::detached().map_leaf_type(expr, &mut |ty| {
             rewrite_ty(ty, self).unwrap_or_else(|_| ty.clone())
         }))
+    }
+}
+
+/// The rewrite of a requirement's abstract `Self` to another type.
+struct SelfAs<'a>(&'a Ty);
+
+impl TyRewrite for SelfAs<'_> {
+    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+        matches!(ty.kind(), TyKind::SelfType).then(|| self.0.clone())
+    }
+
+    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        Ok(expr.clone())
     }
 }
 

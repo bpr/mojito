@@ -212,7 +212,7 @@ impl<'p> Symbols<'p> {
                 && live_structs.insert(name)
             {
                 let declaration = structure.declaration(ctx, &uses.params)?;
-                uses.structure(declaration);
+                uses.structure(structure.op(), declaration)?;
                 pending.extend(self.methods.get(name).into_iter().flatten());
                 if every_member {
                     pending.extend(self.members(name));

@@ -24,10 +24,11 @@ use mojito_symbol::symbol::{
 };
 use mojito_types::origin::{Mutability, Origin, RefSig, RefTy, SigMutability, SigOrigin};
 
+use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{PassingKind, PogDefault, VariadicKind};
-use crate::kgen::types::{FuncType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::types::{FuncType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::kgen::utils::function;
 use crate::lit::signature::PayloadRefArg;
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function, parameter_bounds};
@@ -287,6 +288,46 @@ impl CalleeSignature {
             read.keyword_collector.is_some(),
         );
         Some(read)
+    }
+}
+
+/// What a call of a function gives back, as its `!kgen.func` spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CalleeResults {
+    /// The type of the value a call returns: `None` for a function passing
+    /// its result in memory, as upstream's full result type is beside a
+    /// `byref_result`.
+    pub returned: TypeHandle,
+    /// The error type of a typed `raises`.
+    pub error: Option<TypeHandle>,
+    pub raises: bool,
+    pub returns_reference: bool,
+}
+
+impl CalleeResults {
+    /// What the function whose generator is `generator` gives back; `None`
+    /// for a type that is no function's.
+    pub fn of(ctx: &Context, generator: TypeHandle) -> Option<Self> {
+        let func = function(ctx, generator)?;
+        let values = dyn_cast::<FunctionType>(ctx, func.values)?;
+        let error = func
+            .metadata
+            .conventions
+            .iter()
+            .position(|convention| *convention == PayloadConvention::ByrefError)
+            .and_then(|at| values.arg_types().get(at).copied());
+        Some(Self {
+            returned: values.res_types().first().copied()?,
+            error,
+            raises: func.metadata.effects.throws,
+            returns_reference: func.metadata.effects.refresult,
+        })
+    }
+
+    /// Whether a call returns a value, a reference to a `None` among them,
+    /// rather than `None` by value.
+    pub fn returns_value(&self, ctx: &Context) -> bool {
+        self.returns_reference || !isa::<NoneType>(ctx, self.returned)
     }
 }
 

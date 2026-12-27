@@ -102,6 +102,14 @@ pub trait ParameterReplacer {
         Ok(None)
     }
 
+    fn try_replace_value(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        _value: &PayloadValue,
+    ) -> Replaced<PayloadValue> {
+        Ok(None)
+    }
+
     /// The replacement of the binder a constraint names, which has no type
     /// there.
     fn try_replace_binder(
@@ -251,6 +259,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// The compile-time value `value` with its types, its symbols' arguments,
     /// and its generators replaced.
     pub fn value(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
+        let replacer = self.replacer;
+        if let Some(replaced) = replacer.try_replace_value(self, value)? {
+            return Ok(replaced);
+        }
         Ok(match value {
             PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
             PayloadValue::List(values) => PayloadValue::List(self.values(values)?),

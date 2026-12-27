@@ -476,6 +476,21 @@ pub fn holds_loan(ctx: &Context, origin: OriginKey) -> bool {
     }
 }
 
+/// The origin of a pointer or a reference into static storage at `mutable`,
+/// with the type its site gives it.
+///
+/// It is upstream's `StaticConstantOrigin`, and at `mutable` its
+/// `unsafe_mut_cast[True]()`.
+pub fn static_at(ctx: &Context, mutable: bool) -> TypedOrigin {
+    let mutability = OriginMutSlot::Known(mutable);
+    let root = Uniqued::new(ctx, OriginPayload::StaticRoot);
+    let storage = step(ctx, root, PayloadSeg::Field(STATIC_CONSTANTS.to_string()));
+    TypedOrigin {
+        origin: mut_cast(ctx, storage, mutability.clone()),
+        ty: OriginType::get(ctx, mutability).into(),
+    }
+}
+
 /// Whether `origin` names static storage, under any mutability cast.
 pub fn is_static_storage(ctx: &Context, origin: OriginKey) -> bool {
     is_static(ctx, uncast(ctx, origin))

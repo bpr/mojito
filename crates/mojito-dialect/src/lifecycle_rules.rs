@@ -25,14 +25,11 @@ use mojito_symbol::symbol::specialization_template;
 use mojito_types::types::binds_pack_elementwise;
 
 use crate::kgen::declared_params::{
-    DeclaredParam, DeclaredParams, computed_spread, declared_pack_arguments, is_spread,
-    type_arguments,
+    DeclaredParam, DeclaredParams, computed_spread, declared_pack_arguments, lone_pack_arguments,
 };
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::domain::declared_struct;
-use crate::kgen::param::list::type_list;
 use crate::kgen::param::order::same_type;
-use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::DeclExtra;
 use crate::kgen::types::{GeneratorType, ParamType};
 use crate::kgen::utils::{elements, is_parametric, positional_elements};
@@ -40,7 +37,7 @@ use crate::lit::origin::{OriginKey, OriginPayload};
 use crate::lit::structs::StructDeclOp;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::OriginSetType;
-use crate::mojito::{InferType, RuntimePackType};
+use crate::mojito::InferType;
 use crate::place::UseMode;
 use crate::pop::types::ArrayType;
 use crate::slots::returns_out_self;
@@ -318,49 +315,6 @@ fn restated_arguments(
             })
             .collect()
     })
-}
-
-/// The arguments of an application of a struct keyed on its lone type pack,
-/// one for each of `params`, all it declares but its origins.
-///
-/// The origins are dropped, and the pack's list is a whole argument (a bound
-/// list, a runtime pack, a spread) or the types spelled element by element
-/// (`Tuple[Int, Bool]`) gathered into one, beside its visible parameter's
-/// `TypeList`. `None` for another struct, or arguments already aligned.
-fn lone_pack_arguments(
-    ctx: &Context,
-    params: &[&DeclaredParam<'_>],
-    arguments: &[PayloadTyArg],
-) -> Option<Vec<PayloadTyArg>> {
-    let visible = match params {
-        [list, visible] if list.is_type_pack() && visible.is_visible_type_pack(ctx) => {
-            Some(visible)
-        }
-        [list] if list.is_type_pack() => None,
-        _ => return None,
-    };
-    let arguments: Vec<PayloadTyArg> = arguments
-        .iter()
-        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
-        .cloned()
-        .collect();
-    if arguments
-        .iter()
-        .any(|argument| is_pack_value(ctx, argument))
-    {
-        return None;
-    }
-    let whole = |ty| isa::<RuntimePackType>(ctx, ty) || is_spread(ctx, ty);
-    let list = match arguments.as_slice() {
-        [list @ PayloadTyArg::Val(_)] => list.clone(),
-        [list @ PayloadTyArg::Ty(ty)] if whole(*ty) => list.clone(),
-        elements => PayloadTyArg::Val(type_list(ctx, &type_arguments(elements)?)),
-    };
-    Some(
-        std::iter::once(list)
-            .chain(visible.map(|visible| visible.visible_pack(ctx)))
-            .collect(),
-    )
 }
 
 /// Whether a move of a value of `ty` runs no `__moveinit__` in any

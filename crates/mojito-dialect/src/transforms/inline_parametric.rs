@@ -93,11 +93,9 @@ use pliron::value::Value;
 
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declaration::InlineLevel;
-use mojito_checked::declarations::{Declarations, entry_parameter_ty};
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::TyArg;
+use mojito_checked::declarations::Declarations;
 
-use crate::call_bindings::{is_initializer, passes_receiver};
+use crate::call_bindings::{entry_value, is_initializer, passes_receiver};
 use crate::export::{body_removals, ordered_ops};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::ComptimeForOp;
@@ -107,13 +105,18 @@ use crate::instantiation::{
     Arguments, Binding, Instantiation, Owner, OwnerInstance, binding_of, call_owner, owner_instance,
 };
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
+use crate::kgen::declared_params::DeclaredParams;
+use crate::kgen::module::Callee;
+use crate::kgen::param::PayloadBinder;
 use crate::kgen::pog::OptionalType;
+use crate::kgen::types::GeneratorType;
 use crate::mojito::call::{CallMethodOp, name_of};
+use crate::pop::memory::address_element;
 use crate::rewriter::{
     PatternRewriter, arguments, named_register_bound, named_values, nested_ops, region_block,
     region_blocks, replace_results, results,
 };
-use crate::splice::scoped_declaration;
+use crate::splice::{caller_scope, scoped_declaration};
 use crate::transforms::callees::{
     Callees, PackageCallees, PackageCycles, PackageSeam, ProgramGraph, SeamCaller,
 };
@@ -130,7 +133,7 @@ use crate::transforms::method_calls::{
 };
 use crate::transforms::simplify_cf::fold_inlined_scopes;
 use crate::transforms::spliced_lifecycles::name_spliced_lifecycles;
-use crate::types::{ExportContext, export_ty_args, export_type};
+use crate::types::{ExportContext, PayloadTyArg, dyn_cast};
 use crate::value::Reg;
 
 /// The pass's name, upstream's flag spelling.
@@ -452,7 +455,7 @@ impl<'a> Walk<'a> {
         op: Ptr<Operation>,
     ) -> Result<()> {
         if let Some(comptime_for) = Operation::get_op::<ComptimeForOp>(op, ctx) {
-            let binder = comptime_for.sequence(ctx)?.param_decl.reference()?.id;
+            let binder = comptime_for.sequence(ctx)?.param_decl.binder;
             caller.binders.push(binder);
             self.walk_block(ctx, caller, region_block(ctx, op, 0))?;
             caller.binders.pop();
@@ -552,8 +555,9 @@ impl<'a> Walk<'a> {
         let callee = self.callee_op(read);
         let callee_registers = self.callee_registers(ctx, read);
         let declarations = self.graph.types.declarations();
-        let Some(declaration) =
-            scoped_declaration(declarations, caller.name, &caller.binders, &symbol)
+        let module = self.graph.types.module();
+        let Some(declared) =
+            scoped_declaration(ctx, module, caller.name, &caller.binders, &symbol)?
         else {
             return Ok(None);
         };
@@ -563,7 +567,7 @@ impl<'a> Walk<'a> {
             if !is_initializer(&symbol, declarations) && !body_removals(ctx, callee).0.is_empty() {
                 Some(Unported::RemovedArguments)
             } else {
-                match declaration.inline {
+                match declared.declaration.inline {
                     InlineLevel::Never => return Ok(None),
                     InlineLevel::Always
                         if inline_cost(
@@ -580,7 +584,7 @@ impl<'a> Walk<'a> {
                     | InlineLevel::NoDebug
                     | InlineLevel::Builtin
                     | InlineLevel::Automatic => {
-                        match self.binding(ctx, caller.name, (op, callee), &symbol)? {
+                        match self.binding(ctx, caller.name, (op, callee), (&symbol, declared)) {
                             CallBinding::Kept => return Ok(None),
                             CallBinding::Nothing => None,
                             CallBinding::Parameters { arguments, owner } => {
@@ -588,7 +592,7 @@ impl<'a> Walk<'a> {
                                     ctx,
                                     caller,
                                     (call, read, callee_registers),
-                                    (declaration, owner.as_ref(), &arguments),
+                                    (declared, owner.as_ref(), &arguments),
                                 );
                             }
                         }
@@ -616,8 +620,8 @@ impl<'a> Walk<'a> {
         Ok(scope.map(|scope| caller.spliced(scope)))
     }
 
-    /// Splice the direct call `call` of the generator `read`, declared
-    /// `declaration` and holding `template_registers` registers,
+    /// Splice the direct call `call` of the generator `read`, declared as
+    /// `declared` and holding `template_registers` registers,
     /// which binds its callee's own compile-time parameters to `arguments`
     /// and its owner's to the type `owner` applies: the generator's
     /// instance at the binding
@@ -630,37 +634,39 @@ impl<'a> Walk<'a> {
         ctx: &mut Context,
         caller: &mut Caller<'_>,
         (call, read, template_registers): (CallOp, Readable, u32),
-        (declaration, owner, arguments): (
-            &FunctionDeclaration,
-            Option<&OwnerInstance<'_>>,
-            &[TyArg],
-        ),
+        (declared, owner, arguments): (&Callee, Option<&OwnerInstance>, &[PayloadTyArg]),
     ) -> Result<Option<Ptr<Operation>>> {
         let callee = self.callee_op(read);
-        let declarations = self.graph.types.declarations();
+        let module = self.graph.types.module();
+        let Some(signature) =
+            dyn_cast::<GeneratorType>(ctx, declared.signature).map(|it| it.clone())
+        else {
+            return Ok(None);
+        };
         let Some(instantiation) = Instantiation::new(
             ctx,
-            declaration,
+            module,
+            &signature,
             owner,
             &Arguments {
                 compile_time: arguments,
             },
-            (self.graph.types.module(), declarations, caller.name),
+            &caller_scope(ctx, module, caller.name)?,
         ) else {
             return Ok(None);
         };
-        let (op, bound, mapping, callee_registers) = match instance(
+        let (op, results, mapping, callee_registers) = match instance(
             ctx,
             (callee, template_registers),
-            (&instantiation, declaration),
+            (&instantiation, declared),
             &self.graph.types,
         )? {
             Instanced::Bound {
                 op,
-                declaration,
+                results,
                 mapping,
                 registers,
-            } => (op, declaration, mapping, registers),
+            } => (op, results, mapping, registers),
             Instanced::Kept => return Ok(None),
         };
         // The generator's records, read in the instance's values.
@@ -683,7 +689,7 @@ impl<'a> Walk<'a> {
                 splicing,
                 Some(Instance {
                     template: callee,
-                    declaration: &bound,
+                    results,
                 }),
             ),
             (caller.next, &mut None),
@@ -720,20 +726,16 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// What the call `op` of the generator `callee` named `symbol`, made in
-    /// `caller`, binds, as read off the call: the type
+    /// What the call `op` of the generator `callee`, named `symbol` and
+    /// declared as `declared`, made in `caller`, binds, as read off the call: the type
     /// its callee's owner takes, and the compile-time arguments it passes.
     fn binding(
         &self,
         ctx: &Context,
         caller: &str,
         (op, callee): (Ptr<Operation>, Ptr<Operation>),
-        symbol: &str,
-    ) -> Result<CallBinding<'_>> {
-        let declarations = self.graph.types.declarations();
-        let Some(declaration) = self.graph.types.module().declaration(ctx, symbol)? else {
-            return Ok(CallBinding::Kept);
-        };
+        (symbol, declared): (&str, &Callee),
+    ) -> CallBinding {
         let Some((applied, gap, operands, value)) =
             Operation::get_op::<CallOp>(op, ctx).and_then(|call| {
                 Some((
@@ -744,61 +746,56 @@ impl<'a> Walk<'a> {
                 ))
             })
         else {
-            return Ok(CallBinding::Kept);
+            return CallBinding::Kept;
         };
-        let instantiated_args = export_ty_args(ctx, &self.params, &applied.arguments)?;
-        let receiver = match gap.receiver {
-            OptionalType::Some(ty) => Some(export_type(ctx, &self.params, ty)?),
+        let spelled = match gap.receiver {
+            OptionalType::Some(ty) => Some(ty),
             OptionalType::Absent => None,
         };
-        let export =
-            |value: pliron::value::Value| self.graph.types.export(ctx, value.get_type(ctx));
-        let receiver_operand = match operands.arguments.first() {
-            Some(&first) if passes_receiver(declaration) => Some(export(first)?),
-            _ => None,
-        };
+        let receiver = operands
+            .arguments
+            .first()
+            .filter(|_| passes_receiver(&declared.declaration))
+            .map(|first| first.get_type(ctx));
         // The value an initializer's `out self` initializes: the result
         // slot's referent when the call passes one, else the call's own.
         let result_ty = match (operands.result_slot, value) {
-            (Some(slot), _) => export(slot)?
-                .kind()
-                .address_parts()
-                .map(|(element, _)| element.clone()),
-            (None, Some(value)) => Some(export(value)?),
-            (None, None) => None,
+            (Some(slot), _) => address_element(ctx, slot.get_type(ctx)),
+            (None, value) => value.map(|value| value.get_type(ctx)),
         };
-        let Some((owner_ty, template)) = call_owner(
-            symbol,
-            (declaration, declaration),
-            receiver.as_ref(),
-            (receiver_operand.as_ref(), result_ty.as_ref()),
-        ) else {
-            return Ok(CallBinding::Kept);
+        let Some((owner_ty, template)) =
+            call_owner(ctx, (symbol, declared), spelled, (receiver, result_ty))
+        else {
+            return CallBinding::Kept;
         };
         let receiver_slot = || {
             let block = region_block(ctx, callee, 0);
             let entry = arguments(ctx, block).into_iter().next()?;
-            let ty = export(entry).ok()?;
-            Some(entry_parameter_ty(&ty).clone())
+            Some(entry_value(ctx, entry.get_type(ctx)))
         };
+        let module = self.graph.types.module();
         let owner =
-            owner_ty.map(|ty| owner_instance(caller, template, receiver_slot, ty, declarations));
+            owner_ty.map(|ty| owner_instance(ctx, module, caller, (template, receiver_slot), ty));
         let owner = match owner {
-            Some(None) => return Ok(CallBinding::Kept),
+            Some(None) => return CallBinding::Kept,
             Some(Some(Owner::Applied(owner))) => Some(owner),
             Some(Some(Owner::Unbound)) | None => None,
         };
-        let arguments = Arguments {
-            compile_time: &instantiated_args,
+        let Some(signature) = dyn_cast::<GeneratorType>(ctx, declared.signature) else {
+            return CallBinding::Kept;
         };
-        Ok(match binding_of(declaration, owner.as_ref(), &arguments) {
+        let params = DeclaredParams::new(ctx, &signature);
+        let arguments = Arguments {
+            compile_time: &applied.arguments,
+        };
+        match binding_of(ctx, &params, owner.as_ref(), &arguments) {
             Binding::Nothing => CallBinding::Nothing,
             Binding::Kept => CallBinding::Kept,
             Binding::Parameters => CallBinding::Parameters {
-                arguments: instantiated_args,
+                arguments: applied.arguments,
                 owner,
             },
-        })
+        }
     }
 
     /// The callee `symbol` whose body a call reads at the program seam: the
@@ -899,7 +896,7 @@ struct Caller<'c> {
     name: &'c str,
     /// The binders of the `comptime for` loops enclosing the walk,
     /// outermost first.
-    binders: Vec<ParamId>,
+    binders: Vec<PayloadBinder>,
     /// The register the next value a splice makes is named after.
     next: &'c mut Option<u32>,
     /// The address each pointer conversion or bitcast the caller held
@@ -921,7 +918,7 @@ impl Caller<'_> {
 }
 
 /// What a call binds of its callee, as the walk decides it.
-enum CallBinding<'d> {
+enum CallBinding {
     /// Nothing: the call is spliced.
     Nothing,
     /// The call stays.
@@ -930,8 +927,8 @@ enum CallBinding<'d> {
     /// `arguments`, and its owner's, to the type `owner` applies: the call
     /// is spliced from the generator's instance.
     Parameters {
-        arguments: Vec<TyArg>,
-        owner: Option<OwnerInstance<'d>>,
+        arguments: Vec<PayloadTyArg>,
+        owner: Option<OwnerInstance>,
     },
 }
 

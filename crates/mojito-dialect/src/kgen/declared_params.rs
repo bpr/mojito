@@ -23,9 +23,9 @@ use super::param::value::{PayloadValue, constant, is_symbolic};
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
 use super::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use super::parameter_replacer::is_pack_value;
-use super::pog::{DeclExtra, PogDefault, PogMetadata, VariadicKind};
+use super::pog::{DeclExtra, OptionalNumber, PogDefault, PogMetadata, VariadicKind};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody};
-use crate::lit::origin::OriginKey;
+use crate::lit::origin::{OriginKey, OriginPayload};
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::RuntimePackType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -198,6 +198,43 @@ impl<'g> DeclaredParams<'g> {
     /// value, position by position ([`DeclaredParam::is_argument`]).
     pub fn arguments_params(&self) -> impl Iterator<Item = &DeclaredParam<'g>> {
         self.0.iter().filter(|param| param.is_argument())
+    }
+
+    /// Whether `arguments` are the parameters themselves, upstream's `Self`:
+    /// each type and value parameter its own, and each origin's its number, a
+    /// raw `_mlir_origin` binder's that of the sibling naming it.
+    pub fn are_own(&self, ctx: &Context, arguments: &[PayloadTyArg]) -> bool {
+        arguments.len() == self.0.len()
+            && self.0.iter().zip(arguments).all(|(param, argument)| {
+                let DeclExtra::Origin { origin, .. } = param.decl else {
+                    return param.is_own(ctx, argument);
+                };
+                let held = self.raw_origin_source(param).unwrap_or(*origin);
+                matches!(argument, PayloadTyArg::Origin { origin, .. }
+                    if *origin.get(ctx) == OriginPayload::Binder(held))
+            })
+    }
+
+    /// The number of the origin parameter whose declared type names the raw
+    /// binder `raw` as its `_mlir_origin`. `None` when no sibling names it, or
+    /// `raw` is no raw origin binder.
+    pub fn raw_origin_source(&self, raw: &DeclaredParam<'_>) -> Option<u32> {
+        let DeclExtra::Origin {
+            origin: raw,
+            lit: true,
+            ..
+        } = raw.decl
+        else {
+            return None;
+        };
+        self.0.iter().find_map(|param| match param.decl {
+            DeclExtra::Origin {
+                origin,
+                mlir_origin: OptionalNumber::Some(named),
+                ..
+            } if named == raw => Some(*origin),
+            _ => None,
+        })
     }
 
     /// The arguments an application's `arguments` give the type and value
@@ -529,6 +566,49 @@ pub fn declared_pack_arguments(
         declared.insert(visible, params[visible].visible_pack(ctx));
     }
     declared
+}
+
+/// The arguments of an application of a struct keyed on its lone type pack,
+/// one for each of `params`, all it declares but its origins.
+///
+/// The origins are dropped, and the pack's list is a whole argument (a bound
+/// list, a runtime pack, a spread) or the types spelled element by element
+/// (`Tuple[Int, Bool]`) gathered into one, beside its visible parameter's
+/// `TypeList`. `None` for another struct, or arguments already aligned.
+pub fn lone_pack_arguments(
+    ctx: &Context,
+    params: &[&DeclaredParam<'_>],
+    arguments: &[PayloadTyArg],
+) -> Option<Vec<PayloadTyArg>> {
+    let visible = match params {
+        [list, visible] if list.is_type_pack() && visible.is_visible_type_pack(ctx) => {
+            Some(visible)
+        }
+        [list] if list.is_type_pack() => None,
+        _ => return None,
+    };
+    let arguments: Vec<PayloadTyArg> = arguments
+        .iter()
+        .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }))
+        .cloned()
+        .collect();
+    if arguments
+        .iter()
+        .any(|argument| is_pack_value(ctx, argument))
+    {
+        return None;
+    }
+    let whole = |ty| isa::<RuntimePackType>(ctx, ty) || is_spread(ctx, ty);
+    let list = match arguments.as_slice() {
+        [list @ PayloadTyArg::Val(_)] => list.clone(),
+        [list @ PayloadTyArg::Ty(ty)] if whole(*ty) => list.clone(),
+        elements => PayloadTyArg::Val(type_list(ctx, &type_arguments(elements)?)),
+    };
+    Some(
+        std::iter::once(list)
+            .chain(visible.map(|visible| visible.visible_pack(ctx)))
+            .collect(),
+    )
 }
 
 const fn is_origin(argument: &PayloadTyArg) -> bool {

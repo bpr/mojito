@@ -10,15 +10,17 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
+use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::{is_nominal_instance, struct_template};
 
 use crate::kgen::declared_params::{is_removed, type_arguments};
 use crate::kgen::func::PayloadConvention;
-use crate::kgen::param::boolean::read_binder;
+use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::domain::{
     declared_struct, is_struct, known_dtype, known_width, literal_slot, storage, vector,
 };
@@ -27,19 +29,21 @@ use crate::kgen::param::order::{same, same_lowered, same_type, same_value};
 use crate::kgen::param::value::{PayloadLane, PayloadValue};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{DeclExtra, VariadicKind};
 use crate::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, PointerType,
     SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType,
 };
 use crate::kgen::utils::{elements, function, mentions, signature_types};
-use crate::lit::origin::is_static_storage;
+use crate::lit::application::application;
+use crate::lit::origin::{OriginPayload, is_static_storage, static_at};
 use crate::lit::signature::{PayloadEnvironment, PayloadRefArg};
-use crate::lit::types::{OriginMutSlot, OriginType, RefPackType, RefType};
+use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
+use crate::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 use crate::value::IntrinsicSubscript;
 
 /// The reference a value holds: what it addresses, and whether it may be
@@ -323,6 +327,20 @@ pub fn accessible_as(ctx: &Context, found: TypeHandle, element: TypeHandle) -> b
         || same_lowered(ctx, found, element)
         || erased_pointee(element, found)
         || erased_pointee(found, element)
+}
+
+/// `ty` with every struct origin argument unbound and every pointer's and
+/// reference's origin static, what an instance's key and its bindings share.
+///
+/// Origins erase from the runtime ABI and from an instance's symbol. A
+/// pointer's static origin keeps the closed mutability its origin carries,
+/// since that is the struct's `mut` parameter, and an undecided one erases to
+/// immutable. A function, a generator, and a parameter's type keep theirs.
+///
+/// `mojito_types::types::erase_origins` is the check's copy, and a change to
+/// one goes in both.
+pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &ErasedOrigins).ty(ty).unwrap_or(ty)
 }
 
 /// Whether an atomic op's value or result of type `found` is held at an
@@ -610,6 +628,88 @@ pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
             .iter()
             .any(|element| carries_references(ctx, *element))
     })
+}
+
+/// The replacement [`erase_origins`] is.
+struct ErasedOrigins;
+
+impl ParameterReplacer for ErasedOrigins {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        if let Some(pointer) = pointer_struct(ctx, ty)
+            && let Some(reference) = pointer.reference(ctx)
+        {
+            let mutable = reference
+                .origin
+                .mutability(ctx)
+                .and_then(|slot| slot.known());
+            let mutable = mutable == Some(true);
+            let args = vec![
+                PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)),
+                PayloadTyArg::Ty(walk.ty(pointer.element)?),
+                PayloadTyArg::Origin {
+                    origin: static_at(ctx, mutable).origin,
+                    kind: PayloadOriginKind::Origin,
+                },
+                pointer.address_space,
+            ];
+            return Ok(Some(application(ctx, LangItem::Pointer.linked(), args)));
+        }
+        if let Some(held) = dyn_cast::<lit::StructType>(ctx, ty) {
+            let unbound = |kind| PayloadTyArg::Origin {
+                origin: Uniqued::new(ctx, OriginPayload::Unbound),
+                kind,
+            };
+            let args = held
+                .args
+                .iter()
+                .map(|argument| match argument {
+                    PayloadTyArg::Origin { kind, .. } => Ok(unbound(*kind)),
+                    argument => walk.ty_arg(argument),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Some(application(ctx, &held.symbol, args)));
+        }
+        if let Some(held) = dyn_cast::<RefType>(ctx, ty) {
+            let mutable = held.origin.mutability(ctx).and_then(|slot| slot.known());
+            let origin = static_at(ctx, mutable == Some(true));
+            let referent = walk.ty(held.referent)?;
+            let space = held.address_space.clone();
+            return Ok(Some(RefType::get(ctx, referent, origin, space).into()));
+        }
+        if let Some(held) = dyn_cast::<RefPackType>(ctx, ty) {
+            let elements = held
+                .elements
+                .iter()
+                .map(|element| walk.ty(*element))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Some(
+                RefPackType::get(ctx, elements, static_at(ctx, false)).into(),
+            ));
+        }
+        let keeps =
+            isa::<FuncType>(ctx, ty) || isa::<GeneratorType>(ctx, ty) || isa::<ParamType>(ctx, ty);
+        Ok(keeps.then_some(ty))
+    }
+
+    /// A type and a list of them hold theirs erased, and any other constant is
+    /// of its erased type. An expression keeps its own.
+    fn try_replace_param(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        match &key.get(walk.context()).node {
+            PayloadNode::TypeShape(_)
+            | PayloadNode::Constant(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
+            PayloadNode::Constant(_) => walk.retyped(key).map(Some),
+            _ => Ok(Some(key)),
+        }
+    }
 }
 
 /// The elements of a `!kgen.struct`.

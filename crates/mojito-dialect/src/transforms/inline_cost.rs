@@ -38,7 +38,6 @@
 //! looked up, never dereferenced: it may name a value a later step of the
 //! run erased.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use pliron::basic_block::BasicBlock;
@@ -51,10 +50,8 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declarations::Signature as DeclaredSignature;
+use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::is_initializer_symbol;
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{Ty, is_symbolic, referenced_binders};
 
 use super::callees::Callees;
 use super::trivial_types::TrivialTypes;
@@ -63,6 +60,7 @@ use crate::call_bindings::{
     owned_method_operand_positions, owned_operand_positions, owned_signature_operand_positions,
     owned_witness_operand_positions,
 };
+use crate::call_contract::CalleeResults;
 use crate::export::value_register;
 use crate::hlcf::interfaces::parent_node;
 use crate::hlcf::ops::{
@@ -74,7 +72,7 @@ use crate::inline_cost::{
     COMPTIME_FOR_ITERATIONS, FreshSplice, LIFETIME_END_COST, LIFETIME_START_COST, NOT_COST,
     NULL_REFERENCE, RAISING_CALL_COST, SpliceFacts, SymbolicReads, TRY_COST, closed_condition,
     constant_key, empty_reference_array, exits_cost, fresh_surcharge, is_address, open_condition,
-    owned_temporary_cost, returns_value, struct_create_cost, verifier_assert,
+    owned_temporary_cost, struct_create_cost, verifier_assert,
 };
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
@@ -82,7 +80,10 @@ use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::{ParamConstantOp, SourceLocOp, export_const, export_constant};
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
+use crate::kgen::param::domain::is_struct;
+use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::pog::OptionalType;
+use crate::kgen::utils::is_parametric;
 use crate::lit::ops::{ErrorReturnOp, TryOp};
 use crate::lit::pointer::RefToPointerOp;
 use crate::mojito::aggregate::FieldGetOp;
@@ -95,6 +96,7 @@ use crate::pop::memory::{
     StackAllocationOp, StoreOp,
 };
 use crate::rewriter::{arguments, error_slots, operands, region_block, region_blocks, results};
+use crate::types::PayloadTyArg;
 use crate::value::Const;
 
 /// The cost of the `kgen.func` or `kgen.generator` `function`.
@@ -102,7 +104,7 @@ use crate::value::Const;
 /// A `kgen.func` is priced once elaborated and a `kgen.generator` before
 /// elaboration: what its ops cost, each reached `continue`, and its exits
 /// ([`exits_cost`]), less one for a generator returning a value
-/// ([`returns_value`]). A generator is priced with `fresh`, the records of
+/// ([`CalleeResults::returns_value`]). A generator is priced with `fresh`, the records of
 /// the splices into it since its last `mem-2-reg` ([`fresh_splice`]): what
 /// they cost beyond its ops ([`fresh_surcharge`]), each closed `comptime
 /// assert` one, and nothing for a variable whose address only a splice
@@ -129,7 +131,9 @@ pub fn inline_cost(
     let Some(callee) = callees.callee(ctx, &symbol)? else {
         return input_err_noloc!("`{symbol}` has no declaration to price it by");
     };
-    let signature = DeclaredSignature::of(Some(&callee.declaration));
+    let Some(given) = CalleeResults::of(ctx, callee.signature) else {
+        return input_err_noloc!("`{symbol}` is priced by a function type");
+    };
     let body = region_block(ctx, function, 0);
     let pricing = Pricing::new(ctx, (types, callees), elaborated);
     let fresh = if elaborated { &[][..] } else { fresh };
@@ -142,13 +146,13 @@ pub fn inline_cost(
         back_edges: 0,
     };
     walk.region(body);
-    let value_offset = usize::from(!elaborated && returns_value(signature));
+    let value_offset = usize::from(!elaborated && given.returns_value(ctx));
     Ok((fresh_surcharge(fresh)
         + pricing.block_cost(body, &facts, &mut BTreeSet::new())?
         + walk.back_edges
         + exits_cost(
-            signature.raises(),
-            !signature.ret_ty().is_none_type(),
+            given.raises,
+            !is_struct(ctx, given.returned, LangItem::NoneType),
             error_returns,
             single_raise_exits(ctx, body),
         ))
@@ -289,12 +293,10 @@ struct Pricing<'a> {
     callees: &'a Callees,
     /// Whether the body is a `kgen.func`'s, priced once elaborated.
     elaborated: bool,
-    /// Each type exported so far.
-    exported: RefCell<HashMap<TypeHandle, Ty>>,
 }
 
 impl<'a> Pricing<'a> {
-    fn new(
+    const fn new(
         ctx: &'a Context,
         (types, callees): (&'a TrivialTypes, &'a Callees),
         elaborated: bool,
@@ -304,7 +306,6 @@ impl<'a> Pricing<'a> {
             types,
             callees,
             elaborated,
-            exported: RefCell::default(),
         }
     }
 
@@ -338,7 +339,7 @@ impl<'a> Pricing<'a> {
         let entries = arguments(ctx, body);
         let mut symbolic = Vec::new();
         for entry in &entries {
-            if Some(*entry) != out_self && is_symbolic(&self.export(entry.get_type(ctx))?) {
+            if Some(*entry) != out_self && is_parametric(ctx, entry.get_type(ctx)) {
                 symbolic.push(*entry);
             }
         }
@@ -397,7 +398,7 @@ impl<'a> Pricing<'a> {
             for value in returned {
                 if !entries.contains(&value)
                     && !built.contains_key(&value)
-                    && is_symbolic(&self.export(value.get_type(ctx))?)
+                    && is_parametric(ctx, value.get_type(ctx))
                 {
                     reads.computed_result = true;
                 }
@@ -412,10 +413,14 @@ impl<'a> Pricing<'a> {
         &self,
         values: &[Value],
         built: &HashMap<Value, Value>,
-        binders: &mut BTreeSet<ParamId>,
+        binders: &mut BTreeSet<(String, u64)>,
     ) -> Result<()> {
         for value in values.iter().filter(|value| !built.contains_key(value)) {
-            binders.extend(referenced_binders(&self.export(value.get_type(self.ctx))?));
+            let ty = PayloadTyArg::Ty(value.get_type(self.ctx));
+            let Ok(named) = parameter_references(self.ctx, &ty) else {
+                return input_err_noloc!("a value's type is one whose parameters a price reads");
+            };
+            binders.extend(named.into_iter().map(|binder| (binder.owner, binder.slot)));
         }
         Ok(())
     }
@@ -426,12 +431,21 @@ impl<'a> Pricing<'a> {
     ///
     /// A call's bracket arguments are types, no attribute the spliced body
     /// reads, and stay out ([`SymbolicReads::binders`]).
-    fn carried_binders(&self, op: Ptr<Operation>, binders: &mut BTreeSet<ParamId>) -> Result<()> {
+    fn carried_binders(
+        &self,
+        op: Ptr<Operation>,
+        binders: &mut BTreeSet<(String, u64)>,
+    ) -> Result<()> {
         for part in attribute_parts(self.ctx, self.types.params(), op)? {
             if let AttrPart::Constant(Const::Param(value)) = part
                 && !value.is_closed()
             {
-                binders.extend(value.free_parameters().into_iter().map(|param| param.id));
+                binders.extend(
+                    value
+                        .free_parameters()
+                        .into_iter()
+                        .map(|param| (param.id.owner.to_string(), param.id.slot as u64)),
+                );
             }
         }
         Ok(())
@@ -522,9 +536,8 @@ impl<'a> Pricing<'a> {
         } else if Operation::is_op::<NotOp>(op, ctx) {
             NOT_COST
         } else if Operation::is_op::<StructCreateOp>(op, ctx) {
-            let ty = self.export(result().get_type(ctx))?;
             let flattened = self.flattened_singleton(result())?;
-            struct_create_cost(&ty, flattened)
+            struct_create_cost(ctx, result().get_type(ctx), flattened)
         } else if Operation::is_op::<FieldGetOp>(op, ctx) {
             let base = operand(0);
             usize::from(!self.flattened_singleton(base)? && !facts.located.contains(&base))
@@ -644,9 +657,9 @@ impl<'a> Pricing<'a> {
     fn owned_temporaries_cost(&self, op: Ptr<Operation>, facts: &BodyFacts) -> Result<usize> {
         let mut cost = 0;
         for operand in self.owned_operands(op)? {
-            let ty = self.export(operand.get_type(self.ctx))?;
             cost += owned_temporary_cost(
-                Some(&ty),
+                self.ctx,
+                operand.get_type(self.ctx),
                 self.elaborated && self.register_passable(operand)?,
                 facts.in_place.contains(&operand),
             );
@@ -775,7 +788,7 @@ impl<'a> Pricing<'a> {
                     if Some(reg) == own_slot {
                         facts.own_error_slot = Some(dest);
                     }
-                } else if empty_reference_array(&self.export(dest.get_type(ctx))?) {
+                } else if empty_reference_array(ctx, dest.get_type(ctx)) {
                     facts.empty_lists.insert(dest);
                 } else {
                     facts.allocations.insert(dest);
@@ -801,7 +814,7 @@ impl<'a> Pricing<'a> {
                 value.get_or_insert(op_results[0]);
             }
             for owned in self.owned_operands(op)? {
-                if is_address(&self.export(owned.get_type(ctx))?) {
+                if is_address(ctx, owned.get_type(ctx)) {
                     owned_addresses.push(owned);
                 }
             }
@@ -856,7 +869,6 @@ impl<'a> Pricing<'a> {
         Ok(())
     }
 
-    /// The [`Ty`] `ty` stands for.
     /// Whether `value` is its one field once `LowerLIT` has run
     /// ([`TypeDeclInfo::flattened_singleton`](crate::lit::type_decl_info::TypeDeclInfo::flattened_singleton)).
     fn flattened_singleton(&self, value: Value) -> Result<bool> {
@@ -868,15 +880,6 @@ impl<'a> Pricing<'a> {
     fn register_passable(&self, value: Value) -> Result<bool> {
         let info = self.types.type_decl_info();
         info.register_passable(self.ctx, value.get_type(self.ctx))
-    }
-
-    fn export(&self, ty: TypeHandle) -> Result<Ty> {
-        if let Some(exported) = self.exported.borrow().get(&ty) {
-            return Ok(exported.clone());
-        }
-        let exported = self.types.export(self.ctx, ty)?;
-        self.exported.borrow_mut().insert(ty, exported.clone());
-        Ok(exported)
     }
 }
 

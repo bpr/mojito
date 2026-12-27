@@ -312,13 +312,3 @@ pub(super) fn erase_callable_environments(ty: &mut Ty) {
         _ => {}
     });
 }
-
-/// The referent behind any number of reference layers: a reference operand
-/// dispatches on its referent's nominal type.
-pub(super) fn peel_refs(ty: &Ty) -> &Ty {
-    let mut ty = ty;
-    while let TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    ty
-}
