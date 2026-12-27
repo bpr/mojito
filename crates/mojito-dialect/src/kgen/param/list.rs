@@ -34,7 +34,7 @@ use super::{
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
 use crate::kgen::types::{ParamListType, PointerType, TypeType};
-use crate::kgen::utils::has_free_parameters;
+use crate::kgen::utils::is_parametric;
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, dyn_cast, isa};
@@ -481,7 +481,7 @@ pub fn known_types(
 /// one form.
 pub fn type_list(ctx: &Context, elements: &[TypeHandle]) -> ParamKey {
     let kind: TypeHandle = TypeType::get(ctx).into();
-    if !elements.iter().any(|ty| has_free_parameters(ctx, *ty)) {
+    if !elements.iter().any(|ty| is_parametric(ctx, *ty)) {
         let ty = MetaTupleType::get(ctx, vec![kind; elements.len()]).into();
         let types = elements.iter().copied().map(PayloadValue::Type).collect();
         return constant(ctx, ty, PayloadValue::Tuple(types));

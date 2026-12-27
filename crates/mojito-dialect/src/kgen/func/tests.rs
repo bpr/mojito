@@ -52,7 +52,7 @@ pub(crate) fn samples(params: &ParamContext) -> Vec<Ty> {
         }),
         generic.clone(),
         TyKind::GenericFunc(Box::new(GenericFuncTy {
-            decls: decls(params)[3..].to_vec(),
+            decls: decls(params)[3..6].to_vec(),
             func: func(1),
         }))
         .into(),
@@ -111,9 +111,9 @@ fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
     })
 }
 
-/// Every contract origin form.
+/// Every contract origin form, one over the `n` that [`decls`] declares.
 fn sig_origins(params: &ParamContext) -> Vec<SigOrigin> {
-    let i = params.register(ParamId::new("f", 0), "i", MetaTy::int());
+    let i = params.register(ParamId::new("g", 1), "n", MetaTy::int());
     vec![
         SigOrigin::Self_,
         SigOrigin::Param(1),
@@ -201,7 +201,8 @@ fn full_func(params: &ParamContext) -> FuncTy {
 }
 
 /// Every declaration kind with every field set, constraints on two
-/// declarations, and every constraint and callable default form.
+/// declarations, and every constraint and callable default form. The last
+/// four are plain ones the others name.
 fn decls(params: &ParamContext) -> Vec<ParamDecl> {
     let n = params.register(ParamId::new("g", 1), "n", MetaTy::int());
     let flag = params.register(ParamId::new("g", 7), "flag", MetaTy::bool());
@@ -211,6 +212,18 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
         symbol: SymbolRef::new("twice"),
         arguments: vec![TyArg::Ty(Ty::int())],
     });
+    let plain = |slot, name: &str, ty| ParamDecl::Value {
+        id: ParamId::new("g", slot),
+        name: name.to_string(),
+        ty,
+        default: None,
+        callable_default: None,
+        infer_only: false,
+        keyword_only: false,
+        variadic: false,
+        constraints: Vec::new(),
+    };
+    let traits = vec!["Copyable".to_string(), "Movable".to_string()];
     vec![
         ParamDecl::Type {
             id: ParamId::new("g", 0),
@@ -289,7 +302,7 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
             id: ParamId::new("g", 3),
             name: "o".to_string(),
             origin: OriginParamId(3),
-            mutability: OriginMutability::Binder(binder("g", 4, "m")),
+            mutability: OriginMutability::Binder(binder("g", 9, "m")),
             infer_only: true,
             keyword_only: false,
             lit: true,
@@ -315,6 +328,10 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
             lit: false,
             mlir_origin: None,
         },
+        plain(6, "Tr", TyKind::AnyTrait(traits).into()),
+        plain(7, "flag", Ty::bool()),
+        plain(8, "h", TyKind::Func(Box::new(func(0))).into()),
+        plain(9, "m", Ty::bool()),
     ]
 }
 
@@ -352,7 +369,7 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
     let params = ParamContext::new();
     let ctx = context();
     let ty: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
-        decls: decls(&params)[3..].to_vec(),
+        decls: decls(&params)[3..6].to_vec(),
         func: func(1),
     }))
     .into();

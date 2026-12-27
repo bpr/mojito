@@ -268,7 +268,7 @@ impl Checker {
             let symbolic = matches!(
                 subject.kind(),
                 TyKind::Param { .. } | TyKind::Dependent(_) | TyKind::SelfType
-            ) || mojito_types::types::has_free_parameters(subject);
+            ) || mojito_types::types::is_symbolic(subject);
             let name = if symbolic {
                 let shape = self.param_context.type_shape(subject.clone());
                 self.param_context.reflect_query(&shape, query)
@@ -302,7 +302,7 @@ impl Checker {
                 let shape = self.param_context.type_shape(subject.clone());
                 return Ok(answer(self.param_context.reflect_query(&shape, query)));
             }
-            _ if mojito_types::types::has_free_parameters(subject) => {
+            _ if mojito_types::types::is_symbolic(subject) => {
                 let shape = self.param_context.type_shape(subject.clone());
                 return Ok(answer(self.param_context.reflect_query(&shape, query)));
             }

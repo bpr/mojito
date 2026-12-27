@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A generic function type binds the parameters it declares wherever its own type
+  names them (R3726), in a default, a constraint, or a projection too, as
+  upstream's generator does. The check and the dialects gave two answers, from
+  two predicates each, and now each has one. The check also replaces an outer
+  parameter that such a declaration's constraint, `mut=` binder, or callable
+  default names, as the dialects did. No program is known to change.
+
 - The elaborator reads a function's, a struct's, and a trait's declaration from
   the op that declares it (R3729), as upstream's elaborator does, and closes an
   instance's signature on the generator's own type. Each was a Rust declaration

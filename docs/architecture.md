@@ -6874,7 +6874,10 @@ and a tabulated list's read (`kgen::param::list`) replace through them, and so
 do a call's binding (`instantiation::Instantiation`) and the move of a closure
 storage's binders (`mojito_emit::storage_binders`). Every parameter is replaced
 at once, an origin among them, so an argument that names the caller's own
-parameters is never replaced again. An evaluator asks its
+parameters is never replaced again. A generator type binds the parameters it
+declares wherever its own type names them, so whether one is open
+(`kgen::utils::is_parametric`, the check's `types::is_symbolic`) is a walk that
+hides them, as upstream's `isParameterizedType` is (R3726). An evaluator asks its
 `kgen::parameter_evaluation_context` (upstream's `ParameterEvaluationContext`)
 of each part it rebuilt: an inlined call's is the `KgenModule`, which closes an
 associated type its bindings made concrete. Only the taken arm of a conditional

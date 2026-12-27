@@ -6,7 +6,8 @@ use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{ElementIndex, Mutability, OriginParamId, OriginSeg, RefTy};
 use mojito_types::param_expr::ParamBindings;
 use mojito_types::types::{
-    AddressSpaceSlot, LitOriginMut, OriginMutability, is_symbolic, replace_parameters,
+    AddressSpaceSlot, CallableDefault, LitOriginMut, OriginMutability, is_symbolic,
+    replace_parameters, substitute,
 };
 use pliron::builtin::types::FP64Type;
 
@@ -645,6 +646,143 @@ fn a_nested_generators_own_parameters_are_hidden() {
         Ok(params.type_shape(held(TyArg::Val(three)))),
         bound.built.rebound_param(&ctx, key),
         || format!("{expr}"),
+    );
+}
+
+/// A constraint and a default inside a function type name a parameter of a
+/// signature around it, and take what is bound to it.
+#[test]
+fn an_outer_parameter_a_declaration_names_is_replaced() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let id = |slot| ParamId::new("f", slot);
+    let n = params.decl_ref(id(1), "n", MetaTy::int());
+    let three = params.constant(CtValue::Int(3)).expect("constant");
+    let conforms = |operand| GenericConstraint::Conforms {
+        operand,
+        trait_name: "Copyable".to_string(),
+    };
+    let positive = |operand| {
+        let zero = ConstraintOperand::Value(CtValue::Int(0));
+        GenericConstraint::Gt(operand, zero)
+    };
+    let named = |name: &str, slot| {
+        ConstraintOperand::Param(ParamRef {
+            id: id(slot),
+            name: name.into(),
+        })
+    };
+    let mut bound = Bound::new();
+    bound.bind(&ctx, &id(0), &params.type_shape(Ty::int()));
+    bound.bind(&ctx, &id(1), &three);
+    for (default, constraint, replaced) in [
+        (
+            None,
+            conforms(named("T", 0)),
+            conforms(ConstraintOperand::Type(Ty::int())),
+        ),
+        (
+            Some(n),
+            positive(named("n", 1)),
+            positive(ConstraintOperand::Value(CtValue::Int(3))),
+        ),
+    ] {
+        let ty = declaring(default.clone(), Some(constraint), Ty::int());
+        let expected = declaring(default.map(|_| three.clone()), Some(replaced), Ty::int());
+        let checked = replace_parameters(&params, &ty, &bound.checked, 0).expect("replaces");
+        assert_eq!(checked, expected);
+        let handle = import_type(&ctx, &ty).expect("imports");
+        assert_eq!(
+            bound.built.rebound_type(&ctx, handle),
+            Ok(import_type(&ctx, &expected).expect("imports")),
+            "{ty}"
+        );
+    }
+    let read = |mutability| -> Ty {
+        TyKind::GenericFunc(Box::new(GenericFuncTy {
+            decls: vec![ParamDecl::Origin {
+                id: ParamId::new("g", 0),
+                name: "o".to_string(),
+                origin: OriginParamId(1),
+                mutability,
+                infer_only: false,
+                keyword_only: false,
+                lit: false,
+                mlir_origin: None,
+            }],
+            func: function(Ty::int(), Ty::int()),
+        }))
+        .into()
+    };
+    let m = ParamRef {
+        id: id(2),
+        name: "m".into(),
+    };
+    let mutable = params.constant(CtValue::Bool(true)).expect("constant");
+    bound.bind(&ctx, &id(2), &mutable);
+    let (open, closed) = (
+        read(OriginMutability::Binder(m)),
+        read(OriginMutability::Fixed(true)),
+    );
+    assert!(is_symbolic(&open) && !is_symbolic(&closed));
+    assert_eq!(
+        replace_parameters(&params, &open, &bound.checked, 0),
+        Ok(closed.clone())
+    );
+    let handle = import_type(&ctx, &open).expect("imports");
+    assert_eq!(
+        bound.built.rebound_type(&ctx, handle),
+        Ok(import_type(&ctx, &closed).expect("imports"))
+    );
+    let forwarding = |callable_default| -> Ty {
+        let mut f = int_decl("g", 0, "f");
+        if let ParamDecl::Value {
+            ty,
+            callable_default: slot,
+            ..
+        } = &mut f
+        {
+            *ty = TyKind::Func(Box::new(function(Ty::int(), Ty::int()))).into();
+            *slot = Some(callable_default);
+        }
+        TyKind::GenericFunc(Box::new(GenericFuncTy {
+            decls: vec![f],
+            func: function(Ty::int(), Ty::int()),
+        }))
+        .into()
+    };
+    let h = ParamRef {
+        id: id(3),
+        name: "h".into(),
+    };
+    let twice = FuncSymbolRef::bare("twice");
+    let symbol = params
+        .constant_as(
+            CtValue::FuncSymbol(twice.clone()),
+            &TyKind::Func(Box::new(function(Ty::int(), Ty::int()))).into(),
+        )
+        .expect("a symbol");
+    bound.bind(&ctx, &id(3), &symbol);
+    let (open, closed) = (
+        forwarding(CallableDefault::Parameter(h)),
+        forwarding(CallableDefault::Symbol(twice)),
+    );
+    assert!(is_symbolic(&open) && !is_symbolic(&closed));
+    assert_eq!(
+        replace_parameters(&params, &open, &bound.checked, 0),
+        Ok(closed.clone())
+    );
+    let handle = import_type(&ctx, &open).expect("imports");
+    assert!(utils::is_parametric(&ctx, handle));
+    assert_eq!(
+        bound.built.rebound_type(&ctx, handle),
+        Ok(import_type(&ctx, &closed).expect("imports"))
+    );
+    let subst = std::iter::once((id(0), Ty::int())).collect();
+    let of = |operand| declaring(None, Some(conforms(operand)), Ty::int());
+    assert_eq!(
+        substitute(&of(named("T", 0)), &subst),
+        of(ConstraintOperand::Type(Ty::int()))
     );
 }
 

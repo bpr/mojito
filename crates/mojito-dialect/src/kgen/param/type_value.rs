@@ -16,7 +16,7 @@ use super::domain::{closed_type, spelled_type};
 use super::value::{PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect, PayloadTypeName};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
-use crate::kgen::utils::has_free_parameters;
+use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
 use crate::types::dyn_cast;
 
@@ -24,7 +24,7 @@ use crate::types::dyn_cast;
 /// a constant once `ty` is closed, and a shape while it has a free
 /// parameter.
 pub fn type_shape(ctx: &Context, ty: TypeHandle, kind: TypeHandle) -> ParamKey {
-    if has_free_parameters(ctx, ty) {
+    if is_parametric(ctx, ty) {
         let node = PayloadNode::TypeShape(ty);
         Uniqued::new(ctx, ParamPayload { ty: kind, node })
     } else {

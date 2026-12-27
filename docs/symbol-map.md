@@ -1748,14 +1748,12 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
 - `mojito-types`' `types::is_symbolic`/`ct_value_is_symbolic` answer whether a
   type still mentions something only an instantiation can resolve.
   `mojito-vm`'s abstract-call adapters use it where `vm_type_is_symbolic` used
-  to. Its neighbor `types::has_free_parameters` answers the different
-  *closedness* question `ParamContext::type_shape` turns on: a generic callable
-  value binds the parameters its own signature mentions, so `def[T](T) -> T`
-  folds to a compile-time type constant instead of staying an open shape.
-  `types::has_free_binders` is the binder-identity form `is_symbolic`'s
-  `GenericFunc` arm, `native::mono`'s `is_symbolic`, and the concrete ops
-  verifier read: a parametric function type closed over its own `def[...]`
-  binders is a concrete type argument (`OptionalReg[G]`).
+  to, and `ParamContext::type_shape` folds a type it answers no of to a
+  constant. A generic function or generator type binds the parameters it
+  declares wherever its own type names them, a bound, a default, or a
+  constraint among them (the private `has_free_binders`, over
+  `TyRewrite::{param, binder, expr}`), so `def[T](T) -> T` is closed and a
+  concrete type argument (`OptionalReg[G]`).
 - `rebind[Dest](value)` is the pin's two library overloads in
   `stdlib/std/builtin/rebind.mojo` (a name `stdlib/std/prelude.mojo` imports):
   an `@always_inline("builtin")` by-value one over `TrivialRegisterPassable`
@@ -2526,7 +2524,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `is_function`) and the type a parameter names (`named_type`,
   `lane_type`).
   `kgen::utils` is upstream's `KGENUtils`: whether an instantiation still
-  resolves something in a type (`is_parametric`, `has_free_parameters`),
+  resolves something in a type (`is_parametric`, the check's `is_symbolic`),
   whether any type within one is of a kind (`mentions`), and a type's elements
   (`elements`, `positional_elements`).
   `export_param` checks each operator node by `rebuild`.

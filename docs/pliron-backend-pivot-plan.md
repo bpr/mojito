@@ -1512,7 +1512,8 @@ package's checked syntax.
     type or in a nested read. That is the replacer of W6.8.
   - `types::has_free_parameters` and `is_symbolic` differ on a generic function
     type: one whose signature holds a parameter expression over its own binder
-    is open to the first and closed to the second. Both copies ask the first.
+    is open to the first and closed to the second. Both copies ask the first,
+    until R3726 makes them one predicate.
   - Neither copy has three of the pin's folds: R3713 to R3715. Two more
     differences were read in its source and not probed. The pin keeps a
     concatenation nested until every part is known, and its
@@ -1860,8 +1861,8 @@ package's checked syntax.
   - `reflected_type_name` spells what a program prints, not a symbol. It still
     read a `Ty`, until R3558.
   - Upstream's symbols have another alphabet (R3725).
-  - Two unit tests failed before this slice and still do: whether a generator
-    type is open has two answers (R3726).
+  - Two unit tests failed before this slice and after it: whether a generator
+    type is open had two answers, until R3726.
   - A temporary hook compared both forms at every instance's name, member table,
     contract target, requirement target, and overload key the elaborator, the
     passes, and the check spelled, and every display it asked of a handle: no

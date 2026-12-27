@@ -109,7 +109,7 @@ impl Checker {
             && !result.kind().is_non_pointer_struct()
             && std::iter::once(&result)
                 .chain(&operands)
-                .all(|ty| !mojito_types::types::has_free_parameters(ty))
+                .all(|ty| !mojito_types::types::is_symbolic(ty))
             && let Some(reason) = intrinsic.signature_error(&result, &operands)
         {
             return Err(invalid(reason));

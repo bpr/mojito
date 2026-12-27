@@ -4144,7 +4144,7 @@ impl Checker {
     pub(super) fn conformance_subject(&self, ty: &Ty) -> Option<ParamExpr> {
         match ty.kind() {
             TyKind::Dependent(dependent) => Some(dependent.expr().clone()),
-            _ if mojito_types::types::has_free_parameters(ty) => {
+            _ if mojito_types::types::is_symbolic(ty) => {
                 Some(self.param_context.type_shape(ty.clone()))
             }
             _ => None,
@@ -6928,8 +6928,8 @@ impl Checker {
                     (Some(ref left), Some(ref right))
                         if let (Some(left), Some(right)) =
                             (argument_type(left), argument_type(right))
-                            && (mojito_types::types::has_free_parameters(left)
-                                || mojito_types::types::has_free_parameters(right)) =>
+                            && (mojito_types::types::is_symbolic(left)
+                                || mojito_types::types::is_symbolic(right)) =>
                     {
                         context.identical(
                             &context.type_shape(left.clone()),

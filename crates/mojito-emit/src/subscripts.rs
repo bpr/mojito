@@ -38,7 +38,7 @@ use mojito_dialect::type_facts::literal_materializes_to;
 use mojito_dialect::value::CallParamArg;
 use mojito_hir::hir::HirExpr;
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{ParamDecl, TyArg, has_free_parameters};
+use mojito_types::types::{ParamDecl, TyArg, is_symbolic};
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{CallShape, bound_requirement, resolve_callee, subscript_keyword_names};
@@ -613,7 +613,7 @@ impl Emitter<'_> {
                 }),
                 Some(operand),
             ) = (declaration, operands.first())
-                && !has_free_parameters(ty)
+                && !is_symbolic(ty)
                 && let Some(found) = self.value_tys.get(operand)
                 && literal_materializes_to(ctx, *found, self.imported(ctx, ty)?)
             {

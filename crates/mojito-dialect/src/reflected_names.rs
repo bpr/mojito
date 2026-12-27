@@ -422,7 +422,7 @@ mod tests {
     use crate::types::import_type;
     use mojito_symbol::symbol;
     use mojito_types::param_expr::{ParamContext, TypeNameForm};
-    use mojito_types::types::{TyKind, has_free_parameters};
+    use mojito_types::types::{TyKind, is_symbolic};
 
     /// A closed type of each kind is named as the check names it, in every
     /// form.
@@ -436,7 +436,7 @@ mod tests {
         samples.extend(crate::kgen::func::tests::samples(&params));
         for ty in samples
             .iter()
-            .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)) && !has_free_parameters(ty))
+            .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)) && !is_symbolic(ty))
         {
             let handle =
                 import_type(&ctx, ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));

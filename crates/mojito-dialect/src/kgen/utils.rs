@@ -1,11 +1,11 @@
 //! What a type mentions, upstream's `KGENUtils`.
 //!
-//! [`is_parametric`] and [`has_free_parameters`] ask whether an instantiation
-//! still has something to resolve in a type, and [`mentions`] whether any type
-//! within one is of a kind.
+//! [`is_parametric`] asks whether an instantiation still has something to
+//! resolve in a type, and [`mentions`] whether any type within one is of a
+//! kind.
 //!
-//! `mojito_types::types` has the check's copies (`is_symbolic`,
-//! `has_free_parameters`, `mentions`), and a change to one goes in both.
+//! `mojito_types::types` has the check's copies (`is_symbolic`, `mentions`),
+//! and a change to one goes in both.
 
 use std::cell::Cell;
 
@@ -19,7 +19,7 @@ use super::param::boolean::as_bool;
 use super::param::domain::declared_struct;
 use super::param::generator::is_closed_application;
 use super::param::value::{PayloadValue, is_symbolic};
-use super::param::{ParamKey, PayloadNode};
+use super::param::{ParamKey, PayloadBinder, PayloadNode};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{
     FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
@@ -39,7 +39,8 @@ use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 /// A type parameter, an associated or dependent projection, `Self`, or an
 /// unsolved inference variable, at any depth, makes it parametric. A pointer's
 /// or a reference's provenance and an unsolved `mut=` slot never do, since
-/// both erase, and a generator binds the parameters it declares.
+/// both erase, and a generator binds the parameters it declares wherever its
+/// own type names them.
 pub fn is_parametric(ctx: &Context, ty: TypeHandle) -> bool {
     parametric_in(ctx, ty, false)
 }
@@ -105,32 +106,6 @@ pub(crate) fn parametric_in(ctx: &Context, ty: TypeHandle, keyed: bool) -> bool 
     }
     let Parts { types, params } = Parts::of(ctx, ty);
     !params.is_empty() || any(&types)
-}
-
-/// Whether `ty` names a parameter that nothing inside it binds.
-///
-/// A generic function type binds its own. One whose signature holds a
-/// `!kgen.param` expression is open even over its own, where
-/// [`is_parametric`] is false.
-pub fn has_free_parameters(ctx: &Context, ty: TypeHandle) -> bool {
-    let Some(generator) = dyn_cast::<GeneratorType>(ctx, ty) else {
-        return is_parametric(ctx, ty);
-    };
-    if !isa::<FuncType>(ctx, generator.body) {
-        return is_parametric(ctx, ty);
-    }
-    let binds = |owner: &str, slot: u64| {
-        generator
-            .decls
-            .iter()
-            .any(|decl| decl.id() == (owner, slot))
-    };
-    mentions(ctx, ty, &|held| {
-        dyn_cast::<ParamType>(ctx, held).is_some_and(|parameter| match &parameter.0 {
-            ParamTypeBody::Binder { binder, .. } => !binds(&binder.owner, binder.slot),
-            _ => true,
-        }) || isa::<InferType>(ctx, held)
-    })
 }
 
 /// Whether `holds` answers yes for `ty` or for a type nested in it.
@@ -299,14 +274,15 @@ impl Parts {
     }
 }
 
-/// Whether `ty` mentions anything no signature inside it binds: a binder
-/// outside the declared list of a generator around it, an inference hole, an
-/// associated projection, or `Self`.
+/// Whether the generator type `ty` names anything no signature inside it
+/// binds, upstream's `isParameterizedType`: a parameter or an index of a
+/// signature around it, a projection of a type that names no parameter, an
+/// inference hole, or `Self`.
 fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
     struct Finder(Cell<bool>);
     impl Finder {
-        fn found(&self, walk: &Replacing<'_, Self>, owner: &str, slot: u64) {
-            let owner = owner.to_string();
+        fn found(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) {
+            let (owner, slot) = (binder.owner.clone(), binder.slot);
             if !walk.hides(&ScopedBinder::Param { owner, slot }) {
                 self.0.set(true);
             }
@@ -318,8 +294,10 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
             walk: &mut Replacing<'_, Self>,
             key: ParamKey,
         ) -> Replaced<ParamKey> {
-            if let PayloadNode::DeclRef(binder) = &key.get(walk.context()).node {
-                self.found(walk, &binder.owner, binder.slot);
+            match &key.get(walk.context()).node {
+                PayloadNode::DeclRef(binder) => self.found(walk, binder),
+                PayloadNode::IndexRef { depth, .. } if *depth >= walk.depth() => self.0.set(true),
+                _ => {}
             }
             Ok(self.0.get().then_some(key))
         }
@@ -334,14 +312,24 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
                 self.0.set(true);
             } else if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
                 match &parameter.0 {
-                    ParamTypeBody::Binder { binder, .. } => {
-                        self.found(walk, &binder.owner, binder.slot);
+                    ParamTypeBody::Binder { binder, .. } => self.found(walk, binder),
+                    ParamTypeBody::SelfType => self.0.set(true),
+                    ParamTypeBody::Assoc { base, .. } if !is_parametric(ctx, *base) => {
+                        self.0.set(true);
                     }
-                    ParamTypeBody::SelfType | ParamTypeBody::Assoc { .. } => self.0.set(true),
-                    ParamTypeBody::Expr(_) => {}
+                    ParamTypeBody::Assoc { .. } | ParamTypeBody::Expr(_) => {}
                 }
             }
             Ok(self.0.get().then_some(ty))
+        }
+
+        fn try_replace_binder(
+            &self,
+            walk: &mut Replacing<'_, Self>,
+            binder: &PayloadBinder,
+        ) -> Replaced<ParamKey> {
+            self.found(walk, binder);
+            Ok(None)
         }
 
         fn binds(&self, _: &ScopedBinder) -> bool {

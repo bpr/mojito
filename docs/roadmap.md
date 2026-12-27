@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3732**.
+Next free ID: **R3733**.
 
 ## Ordered Work
 
@@ -1359,29 +1359,24 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3726 Two unit tests of the parameter folds fail: a generator type is
-  open to the dialects and closed to the check**
+- [ ] **R3732 With the pre-elaboration passes off, a call's result keeps
+  another origin than its callee returns**
 
-  `a_type_is_read_as_a_parameter_as_the_checks_are` and
-  `lists_are_tabulated_reversed_and_mapped_as_the_checks_are`
-  (`crates/mojito-dialect/src/kgen/param/tests/replacement.rs`) compare how the
-  two forms read a type as a parameter. No program is known to reach the
-  difference.
-  - Cause: `has_free_parameters` is one rule kept in two places,
-    `mojito-types/src/types.rs` and `mojito-dialect/src/kgen/utils.rs`. The
-    check reads only the types of a generator's value parameters and its result.
-    The dialects read all of each declaration: its trait bound, its
-    constraints, and its defaults.
-  - The sample the tests fail on names three parameters it does not declare
-    (slots 6 to 8 of `decls` in `kgen/func/tests.rs`), so the dialects' answer
-    is right for it.
-  - Declaring the three is not enough. A generic function type whose own
-    declaration holds a `!kgen.param` expression is then still open to the
-    dialects and closed to the check.
-  - Upstream's generator binds the parameters it declares wherever its own type
-    names them, so make both forms answer that.
-  - Done when the two tests pass on a sample that declares what it names.
-  - Found while landing R3556 (2026-12-27).
+  `scripts/focused` fails 112 tests, all in its `pre_elaboration` group and all
+  with one error. A program run as usual elaborates.
+  - The error: `kgen.call` of `Pointer.unsafe_bitcast` returns a `Pointer[…,
+    MutUntrackedOrigin]`, "but its callee returns" a `Pointer[…, origin#2]`.
+    The callee's result names an origin parameter where the call holds what
+    binds it.
+  - Commit 551a6dcd3 (R3559) introduced it: the probe passes at b52bb5a39
+    (R3558) and fails from 551a6dcd3 on.
+  - Probe: `cargo test --test corpus_test -- --exact
+    pre_elaboration::capturing_lambda_storage` fails in `String._drop_ref`.
+  - Probe: `pre_elaboration::value_pack_parameter_list_members`
+    (`String._is_unique`) and `pre_elaboration::tempfile_mkdtemp` (a fragment
+    in `_DirHandle.list`) fail alike.
+  - Done when the group passes in `scripts/focused`.
+  - Found while landing R3726 (2026-12-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15831,6 +15826,11 @@ follow-ups the landed producer stages filed come last.
   - Probe: `assets/ok/instance_method_value.mojo` and
     `assets/ok/origin_bracket_function_value.mojo` hold the only corpus
     function types with a contract after elaboration.
+  - Probe: an outer parameter that a generic function type names only in a
+    contract (`ref[self.xs[n]]`), a captured origin, or a transfer effect
+    leaves the type open to the dialects and closed to the check. The check
+    replaces those apart from the type (`checker/origins/subst.rs`). No
+    program is known to reach it (R3726).
   - Lever: `FuncTy` gains `implicit_origins` and loses `ref_params` and
     `ref_return`, each checker `FuncTy` construction converting
     (`rg -n "FuncTy \{" crates`); a nested function type's origins use

@@ -7569,7 +7569,7 @@ fn read_type_binder(ty: &Ty, read: &mut HashSet<mojito_types::param_expr::ParamI
             read.insert(binder.id.clone());
             true
         }
-        _ => !mojito_types::types::has_free_parameters(ty),
+        _ => !mojito_types::types::is_symbolic(ty),
     }
 }
 

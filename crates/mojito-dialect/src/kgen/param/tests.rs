@@ -10,9 +10,9 @@ use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarge
 use mojito_types::origin::{CallableEnvironment, Origin};
 use mojito_types::param_expr::{ParamContext, ParamError};
 use mojito_types::types::{
-    DependentType, FuncTy, GENERATOR_BINDER_OWNER, GenericFuncTy, OriginKind, ParamDecl, SimdDtype,
-    SimdWidth, TransferSet, Ty, TyArg, TyKind, dtype_value, kgen_simd_ty, simd_length_ty,
-    simd_storage, storage_ty,
+    ConstraintOperand, DependentType, FuncTy, GENERATOR_BINDER_OWNER, GenericConstraint,
+    GenericFuncTy, OriginKind, ParamDecl, SimdDtype, SimdWidth, TransferSet, Ty, TyArg, TyKind,
+    dtype_value, kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
 };
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
@@ -1647,6 +1647,97 @@ fn shapes(params: &ParamContext) -> Vec<Ty> {
     types
 }
 
+/// The function type `def[T, n: Int = default where constraint](T) -> ret`,
+/// its parameters `g`'s.
+fn declaring(default: Option<ParamExpr>, constraint: Option<GenericConstraint>, ret: Ty) -> Ty {
+    let TyKind::GenericFunc(identity) = generic_identity(false).kind().clone() else {
+        unreachable!("a generic function type")
+    };
+    let mut t = identity.decls[0].clone();
+    if let ParamDecl::Type { id, .. } = &mut t {
+        *id = ParamId::new("g", 0);
+    }
+    let mut n = int_decl("g", 1, "n");
+    if let ParamDecl::Value {
+        default: slot,
+        constraints,
+        ..
+    } = &mut n
+    {
+        *slot = default;
+        constraints.extend(constraint);
+    }
+    TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: vec![t, n],
+        func: function(type_binder("g", "T"), ret),
+    }))
+    .into()
+}
+
+/// The type parameter `name` in slot 0 of `owner`.
+fn type_binder(owner: &str, name: &str) -> Ty {
+    TyKind::Param {
+        binder: ParamRef {
+            id: ParamId::new(owner, 0),
+            name: name.into(),
+        },
+        bounds: Vec::new(),
+        callable_bound: None,
+        trait_param: None,
+    }
+    .into()
+}
+
+/// A generic function type binds the parameters it declares wherever it names
+/// them, in both forms: only another's leaves it open.
+#[test]
+fn a_generic_function_type_binds_what_it_declares() {
+    let params = ParamContext::new();
+    let ctx = context();
+    let n = |owner| params.decl_ref(ParamId::new(owner, 1), "n", MetaTy::int());
+    let conforms = |owner| GenericConstraint::Conforms {
+        operand: ConstraintOperand::Param(ParamRef {
+            id: ParamId::new(owner, 0),
+            name: "T".into(),
+        }),
+        trait_name: "Copyable".to_string(),
+    };
+    let positive = |owner| {
+        let zero = ConstraintOperand::Value(CtValue::Int(0));
+        GenericConstraint::Gt(ConstraintOperand::Expr(n(owner)), zero)
+    };
+    let element = |base| -> Ty {
+        TyKind::Assoc {
+            base,
+            name: "Element".to_string(),
+            args: Vec::new(),
+        }
+        .into()
+    };
+    let indexed = |depth| -> Ty {
+        let index = params.index_ref(depth, 0, MetaTy::int());
+        TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(index)]).into()
+    };
+    let cases = [
+        (declaring(Some(n("g")), None, Ty::int()), false),
+        (declaring(Some(n("f")), None, Ty::int()), true),
+        (declaring(None, Some(conforms("g")), Ty::int()), false),
+        (declaring(None, Some(conforms("f")), Ty::int()), true),
+        (declaring(None, Some(positive("g")), Ty::int()), false),
+        (declaring(None, Some(positive("f")), Ty::int()), true),
+        (declaring(None, None, element(type_binder("g", "T"))), false),
+        (declaring(None, None, element(type_binder("f", "T"))), true),
+        (declaring(None, None, element(Ty::int())), true),
+        (declaring(None, None, indexed(0)), false),
+        (declaring(None, None, indexed(1)), true),
+    ];
+    for (ty, open) in cases {
+        let handle = import_type(&ctx, &ty).expect("imports");
+        assert_eq!(utils::is_parametric(&ctx, handle), open, "{ty}");
+        assert_eq!(mojito_types::types::is_symbolic(&ty), open, "{ty}");
+    }
+}
+
 /// The kinds a type is read at: `!kgen.type`, two traits, and one no type
 /// has.
 fn kinds() -> [MetaTy; 4] {
@@ -1668,8 +1759,8 @@ fn types_are_built_as_the_checks_are() {
     for ty in shapes(&params) {
         let handle = import_type(&ctx, &ty).expect("imports");
         assert_eq!(
-            utils::has_free_parameters(&ctx, handle),
-            mojito_types::types::has_free_parameters(&ty),
+            utils::is_parametric(&ctx, handle),
+            mojito_types::types::is_symbolic(&ty),
             "{ty}"
         );
         for meta in kinds() {
@@ -1681,11 +1772,6 @@ fn types_are_built_as_the_checks_are() {
                 || format!("`{ty}` at {meta}"),
             );
         }
-    }
-    for dependent in [false, true] {
-        let generic = import_type(&ctx, &generic_identity(dependent)).expect("imports");
-        assert!(!utils::is_parametric(&ctx, generic));
-        assert_eq!(utils::has_free_parameters(&ctx, generic), dependent);
     }
     let name = |form| ReflectQuery::TypeName(form);
     let queries = [

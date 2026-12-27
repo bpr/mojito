@@ -663,7 +663,7 @@ impl ParamContext {
     /// [`Self::type_shape`] typed by `meta`, a type meta-type: a type a
     /// trait-typed selection folds to keeps the trait as its type.
     pub fn type_shape_as(&self, ty: Ty, meta: &MetaTy) -> ParamExpr {
-        if crate::types::has_free_parameters(&ty) {
+        if crate::types::is_symbolic(&ty) {
             self.make(meta.clone(), ParamKind::TypeShape(ty))
         } else {
             self.make(meta.clone(), ParamKind::Constant(CtValue::Type(ty)))
@@ -1316,7 +1316,7 @@ impl ParamContext {
     /// the tabulation `param_list.tabulate(n, [idx] type_sequence[…][idx])`
     /// selecting among them, an open list's one form.
     pub fn type_list(&self, elements: Vec<Ty>) -> ParamExpr {
-        if !elements.iter().any(crate::types::has_free_parameters) {
+        if !elements.iter().any(crate::types::is_symbolic) {
             let tuple = CtValue::Tuple(elements.into_iter().map(CtValue::Type).collect());
             return self.make(MetaTy::of_value(&tuple), ParamKind::Constant(tuple));
         }

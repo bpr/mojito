@@ -8465,67 +8465,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
             TyKind::Func(Box::new(func.map_types(|ty| substitute(ty, subst)))).into()
         }
         TyKind::GenericFunc(generic) => {
-            let decls = &generic.decls;
-            // An anonymous callable's own binders shadow names from the
-            // surrounding substitution. Outer parameters may still occur in
-            // its bounds and signature, so substitute with only those shadowed
-            // entries removed.
-            let mut nested = subst.clone();
-            for declaration in decls {
-                nested.remove(declaration.id());
-            }
-            let decls = decls
-                .iter()
-                .map(|declaration| match declaration {
-                    ParamDecl::Type {
-                        id,
-                        name,
-                        bounds,
-                        trait_param,
-                        callable_bound,
-                        default,
-                        infer_only,
-                        keyword_only,
-                        variadic,
-                        constraints,
-                    } => ParamDecl::Type {
-                        id: id.clone(),
-                        name: name.clone(),
-                        bounds: bounds.clone(),
-                        trait_param: trait_param.clone(),
-                        callable_bound: callable_bound
-                            .as_ref()
-                            .map(|bound| substitute(bound, &nested)),
-                        default: default.as_ref().map(|default| substitute(default, &nested)),
-                        infer_only: *infer_only,
-                        keyword_only: *keyword_only,
-                        variadic: *variadic,
-                        constraints: constraints.clone(),
-                    },
-                    ParamDecl::Value {
-                        id,
-                        name,
-                        ty,
-                        default,
-                        callable_default,
-                        infer_only,
-                        keyword_only,
-                        variadic,
-                        constraints,
-                    } => ParamDecl::Value {
-                        id: id.clone(),
-                        name: name.clone(),
-                        ty: substitute(ty, &nested),
-                        default: default.clone(),
-                        callable_default: callable_default.clone(),
-                        infer_only: *infer_only,
-                        keyword_only: *keyword_only,
-                        variadic: *variadic,
-                        constraints: constraints.clone(),
-                    },
-                    ParamDecl::Origin { .. } => declaration.clone(),
-                })
-                .collect();
+            let (decls, nested) = substitute_decls(&generic.decls, subst);
             TyKind::GenericFunc(Box::new(GenericFuncTy {
                 decls,
                 func: generic.map_types(|ty| substitute(ty, &nested)),
@@ -8540,24 +8480,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         )
         .into(),
         TyKind::Generator(generator) => {
-            let mut nested = subst.clone();
-            for declaration in &generator.params {
-                nested.remove(declaration.id());
-            }
-            let params = generator
-                .params
-                .iter()
-                .map(|declaration| match declaration {
-                    ParamDecl::Value { ty, .. } => {
-                        let mut declaration = declaration.clone();
-                        if let ParamDecl::Value { ty: slot, .. } = &mut declaration {
-                            *slot = substitute(ty, &nested);
-                        }
-                        declaration
-                    }
-                    ParamDecl::Type { .. } | ParamDecl::Origin { .. } => declaration.clone(),
-                })
-                .collect();
+            let (params, nested) = substitute_decls(&generator.params, subst);
             Ty::generator(params, substitute(&generator.result, &nested))
         }
         _ => ty.clone(),
@@ -8581,6 +8504,12 @@ pub trait TyRewrite {
     /// The replacement for the type parameter `binder`, if any.
     fn param(&mut self, _binder: &ParamRef) -> Option<Ty> {
         None
+    }
+
+    /// The replacement for the binder a constraint, an origin's `mut=`, or a
+    /// callable default names, which has no type there, if any.
+    fn binder(&mut self, _binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
+        Ok(None)
     }
 
     /// Rewrite one parameter expression.
@@ -9080,104 +9009,12 @@ pub fn replace_constraint_parameters(
     cond: &GenericConstraint,
     bindings: &ParamBindings,
 ) -> Result<GenericConstraint, ParamError> {
-    let operand = |expr: ParamExpr| match (expr.as_constant(), expr.as_decl_ref()) {
-        (Some(value), _) => ConstraintOperand::Value(value.clone()),
-        (None, Some(param)) => ConstraintOperand::Param(param.clone()),
-        (None, None) => ConstraintOperand::Expr(expr),
+    let mut replacer = Replacer {
+        context,
+        scopes: vec![bindings.clone()],
+        depth: 0,
     };
-    cond.try_map(&|leaf| {
-        Ok(match leaf {
-            ConstraintOperand::Param(param) => {
-                match (bindings.types().get(&param.id), bindings.lookup(param)) {
-                    // A pack bound to its elements is also bound to them as
-                    // the runtime pack a spread expands to; as an operand it
-                    // is the type list, upstream's `param_list`.
-                    (Some(ty), Some(expr)) if matches!(ty.kind(), TyKind::RuntimePack(_)) => {
-                        operand(expr.clone())
-                    }
-                    (Some(ty), _) => match ty.kind() {
-                        TyKind::Param { binder, .. } => ConstraintOperand::Param(binder.clone()),
-                        _ => ConstraintOperand::Type(ty.clone()),
-                    },
-                    (None, Some(expr)) => operand(expr.clone()),
-                    (None, None) => leaf.clone(),
-                }
-            }
-            // `try_map` replaces the list a length measures or a type list
-            // holds.
-            ConstraintOperand::PackLength(_) | ConstraintOperand::Values(_) => leaf.clone(),
-            ConstraintOperand::Value(value) => {
-                ConstraintOperand::Value(replace_value_parameters(context, value, bindings)?)
-            }
-            ConstraintOperand::Type(ty) => {
-                ConstraintOperand::Type(replace_parameters(context, ty, bindings, 0)?)
-            }
-            ConstraintOperand::Expr(expr) => operand(context.replace(expr, bindings)?),
-        })
-    })
-}
-
-/// Whether `ty` mentions anything no signature inside it binds: a binder
-/// outside a generic callable's own `def[...]` list, an inference hole, an
-/// associated projection, or `Self`.
-///
-/// A parametric function type closed over its own binders (`def[dtype:
-/// DType, //](SIMD[dtype, 1]) thin -> SIMD[dtype, 1]`) has none, so it is a
-/// concrete type argument (`OptionalReg[G]`), as upstream's
-/// `!kgen.generator` type is, though no value of it is.
-pub fn has_free_binders(ty: &Ty) -> bool {
-    struct Finder {
-        free: bool,
-        bound: Vec<ParamId>,
-        marks: Vec<usize>,
-    }
-    impl TyRewrite for Finder {
-        fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-            self.free |= matches!(
-                ty.kind(),
-                TyKind::Infer | TyKind::Assoc { .. } | TyKind::SelfType
-            );
-            None
-        }
-
-        fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
-            self.free |= !self.bound.contains(&binder.id);
-            None
-        }
-
-        fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-            self.free |= expr
-                .free_parameters()
-                .iter()
-                .any(|reference| !self.bound.contains(&reference.id));
-            let mut nested = Vec::new();
-            expr.visit(&mut |node| nested.extend(node.embedded_types().into_iter().cloned()));
-            for ty in &nested {
-                rewrite_ty(ty, self)?;
-            }
-            Ok(expr.clone())
-        }
-
-        fn enter_signature(&mut self, decls: &[ParamDecl]) {
-            self.marks.push(self.bound.len());
-            self.bound
-                .extend(decls.iter().map(|decl| decl.id().clone()));
-        }
-
-        fn exit_signature(&mut self) {
-            if let Some(mark) = self.marks.pop() {
-                self.bound.truncate(mark);
-            }
-        }
-    }
-    let mut finder = Finder {
-        free: false,
-        bound: Vec::new(),
-        marks: Vec::new(),
-    };
-    // The finder never fails; the rebuilt type is discarded.
-    let _ = rewrite_ty(ty, &mut finder);
-    finder.free
+    rewrite_constraint(cond, &mut replacer)
 }
 
 /// The declared parameters referenced free anywhere in `ty`, by name.
@@ -9253,6 +9090,11 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
         fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
             self.note(&binder.id);
             None
+        }
+
+        fn binder(&mut self, binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
+            self.note(&binder.id);
+            Ok(None)
         }
 
         fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
@@ -9459,7 +9301,9 @@ pub fn trait_type_bound(ty: &Ty) -> Option<&[String]> {
 /// A type parameter, an associated or dependent projection, `Self`, or an
 /// unsolved inference variable, at any depth, makes it symbolic: such a type
 /// has no runtime identity — no native layout, and nothing the VM can dispatch
-/// on. Origins erase from the runtime ABI, so they never make a type symbolic.
+/// on. Origins erase from the runtime ABI, so they never make a type symbolic,
+/// and a generic function or generator type binds the parameters it declares
+/// wherever its own type names them, so `def[T](T) -> T` is closed.
 pub fn is_symbolic(ty: &Ty) -> bool {
     symbolic_in(ty, false)
 }
@@ -9471,26 +9315,6 @@ pub fn is_symbolic(ty: &Ty) -> bool {
 /// so resolves nothing more.
 pub fn is_elaborated_symbolic(ty: &Ty) -> bool {
     symbolic_in(ty, true)
-}
-
-/// Whether `ty` mentions a parameter that nothing inside it binds.
-///
-/// This is the *closedness* question, which is not [`is_symbolic`]'s: a
-/// generic callable value binds the parameters its own signature mentions, so
-/// `def[T](T) -> T` is closed — it is a compile-time type constant, and
-/// `DependentType::resolve` unwraps it — even though a `TyKind::Param` named `T`
-/// occurs inside it. A binder nested below another's signature is left to
-/// [`is_symbolic`]'s conservative answer.
-pub fn has_free_parameters(ty: &Ty) -> bool {
-    let TyKind::GenericFunc(generic) = ty.kind() else {
-        return is_symbolic(ty);
-    };
-    let bound: Vec<&ParamId> = generic.decls.iter().map(ParamDecl::id).collect();
-    mentions_open(ty, &|inner| match inner.kind() {
-        TyKind::Param { binder, .. } => !bound.contains(&&binder.id),
-        TyKind::Infer | TyKind::Assoc { .. } | TyKind::Dependent(_) | TyKind::SelfType => true,
-        _ => false,
-    })
 }
 
 /// Whether `ty` names the declared parameter `binder`.
@@ -9588,26 +9412,7 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
         TyKind::Func(_) => ty
             .callable()
             .is_some_and(|func| func.types().any(|ty| symbolic_in(ty, keyed))),
-        // The callable's own binders are bound inside it.
-        TyKind::GenericFunc(_) => has_free_binders(ty),
-        // The generator's own binders are bound inside it.
-        TyKind::Generator(generator) => {
-            let bound: Vec<&ParamId> = generator.params.iter().map(ParamDecl::id).collect();
-            let free = |ty: &Ty| {
-                mentions(ty, &|inner| match inner.kind() {
-                    TyKind::Param { binder, .. } => !bound.contains(&&binder.id),
-                    TyKind::Infer | TyKind::Assoc { .. } | TyKind::SelfType => true,
-                    TyKind::Dependent(_) => is_symbolic(inner),
-                    _ => false,
-                })
-            };
-            generator
-                .params
-                .iter()
-                .filter_map(ParamDecl::value_element_ty)
-                .any(free)
-                || free(&generator.result)
-        }
+        TyKind::GenericFunc(_) | TyKind::Generator(_) => has_free_binders(ty),
         TyKind::Overload(types)
         | TyKind::Tuple(types)
         | TyKind::RuntimePack(types)
@@ -9644,6 +9449,97 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
         | TyKind::None
         | TyKind::Never => false,
     }
+}
+
+/// Whether the function or generator type `ty` names anything no signature
+/// inside it binds, upstream's `isParameterizedType`: a parameter or an index
+/// of a signature around it, a projection of a type that names no parameter,
+/// an inference hole, or `Self`.
+///
+/// A signature binds the parameters it declares wherever its own type names
+/// them: a bound, a default, a constraint, or a type. So a parametric function
+/// type over its own binders alone (`def[dtype: DType, //](SIMD[dtype, 1])
+/// thin -> SIMD[dtype, 1]`) is a concrete type argument (`OptionalReg[G]`),
+/// though no value of it is.
+fn has_free_binders(ty: &Ty) -> bool {
+    struct Finder {
+        free: bool,
+        bound: Vec<ParamId>,
+        marks: Vec<usize>,
+    }
+    impl Finder {
+        fn note(&mut self, id: &ParamId) {
+            self.free |= !self.bound.contains(id);
+        }
+
+        /// Whether `expr`, `inner` list binders below the signatures walked,
+        /// names an index that escapes them all.
+        fn escapes(&self, expr: &ParamExpr, inner: usize) -> bool {
+            match expr.kind() {
+                ParamKind::IndexRef { depth, .. } => *depth as usize >= self.marks.len() + inner,
+                ParamKind::ListTabulate { count, element } => {
+                    self.escapes(count, inner) || self.escapes(element, inner + 1)
+                }
+                _ => expr
+                    .operands()
+                    .into_iter()
+                    .any(|operand| self.escapes(operand, inner)),
+            }
+        }
+    }
+    impl TyRewrite for Finder {
+        fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+            self.free |= match ty.kind() {
+                TyKind::Infer | TyKind::SelfType => true,
+                TyKind::Assoc { base, .. } => !is_symbolic(base),
+                _ => false,
+            };
+            None
+        }
+
+        fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
+            self.note(&binder.id);
+            None
+        }
+
+        fn binder(&mut self, binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
+            self.note(&binder.id);
+            Ok(None)
+        }
+
+        fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+            for reference in expr.free_parameters() {
+                self.note(&reference.id);
+            }
+            self.free |= self.escapes(expr, 0);
+            let mut nested = Vec::new();
+            expr.visit(&mut |node| nested.extend(node.embedded_types().into_iter().cloned()));
+            for ty in &nested {
+                rewrite_ty(ty, self)?;
+            }
+            Ok(expr.clone())
+        }
+
+        fn enter_signature(&mut self, decls: &[ParamDecl]) {
+            self.marks.push(self.bound.len());
+            self.bound
+                .extend(decls.iter().map(|decl| decl.id().clone()));
+        }
+
+        fn exit_signature(&mut self) {
+            if let Some(mark) = self.marks.pop() {
+                self.bound.truncate(mark);
+            }
+        }
+    }
+    let mut finder = Finder {
+        free: false,
+        bound: Vec::new(),
+        marks: Vec::new(),
+    };
+    // The finder never fails; the rebuilt type is discarded.
+    let _ = rewrite_ty(ty, &mut finder);
+    finder.free
 }
 
 /// The element types of the open type list `expr` is
@@ -9683,7 +9579,7 @@ fn is_open_type_tuple(value: &CtValue) -> bool {
         CtValue::Type(ty) => Some(ty),
         _ => None,
     });
-    types.clone().all(|ty| ty.is_some()) && types.any(|ty| ty.is_some_and(has_free_parameters))
+    types.clone().all(|ty| ty.is_some()) && types.any(|ty| ty.is_some_and(is_symbolic))
 }
 
 /// [`ct_value_is_symbolic`], a closed application concrete when `keyed`.
@@ -9786,6 +9682,30 @@ impl TyRewrite for Replacer<'_> {
 
     fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
         self.bindings().types().get(&binder.id).cloned()
+    }
+
+    fn binder(&mut self, binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
+        let bindings = self.bindings();
+        Ok(
+            match (bindings.types().get(&binder.id), bindings.lookup(binder)) {
+                // A pack bound to its elements is also bound to them as the
+                // runtime pack a spread expands to; as an operand it is the
+                // type list, upstream's `param_list`.
+                (Some(ty), expr)
+                    if !(expr.is_some() && matches!(ty.kind(), TyKind::RuntimePack(_))) =>
+                {
+                    Some(match ty.kind() {
+                        TyKind::Param { binder, .. } => ConstraintOperand::Param(binder.clone()),
+                        _ => ConstraintOperand::Type(ty.clone()),
+                    })
+                }
+                (_, Some(expr)) if self.depth == 0 => Some(constraint_operand(expr.clone())),
+                (_, Some(expr)) => {
+                    Some(constraint_operand(self.context.shift(expr, 0, self.depth)?))
+                }
+                (_, None) => None,
+            },
+        )
     }
 
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
@@ -10192,6 +10112,12 @@ pub fn rewrite_decl(
     let optional = |ty: &Option<Ty>, rewrite: &mut dyn TyRewrite| {
         ty.as_ref().map(|ty| rewrite_ty(ty, rewrite)).transpose()
     };
+    let constrained = |constraints: &[GenericConstraint], rewrite: &mut dyn TyRewrite| {
+        constraints
+            .iter()
+            .map(|constraint| rewrite_constraint(constraint, rewrite))
+            .collect::<Result<Vec<_>, _>>()
+    };
     Ok(match decl {
         ParamDecl::Type {
             id,
@@ -10216,7 +10142,7 @@ pub fn rewrite_decl(
                 infer_only: *infer_only,
                 keyword_only: *keyword_only,
                 variadic: *variadic,
-                constraints: constraints.clone(),
+                constraints: constrained(constraints, rewrite)?,
             }
         }
         ParamDecl::Value {
@@ -10244,10 +10170,60 @@ pub fn rewrite_decl(
             infer_only: *infer_only,
             keyword_only: *keyword_only,
             variadic: *variadic,
-            constraints: constraints.clone(),
+            constraints: constrained(constraints, rewrite)?,
         },
-        ParamDecl::Origin { .. } => decl.clone(),
+        ParamDecl::Origin { mutability, .. } => {
+            let mut decl = decl.clone();
+            if let OriginMutability::Binder(binder) = mutability
+                && let ParamDecl::Origin { mutability, .. } = &mut decl
+            {
+                match rewrite.binder(binder)? {
+                    Some(ConstraintOperand::Param(binder)) => {
+                        *mutability = OriginMutability::Binder(binder);
+                    }
+                    Some(ConstraintOperand::Value(CtValue::Bool(known))) => {
+                        *mutability = OriginMutability::Fixed(known);
+                    }
+                    _ => {}
+                }
+            }
+            decl
+        }
     })
+}
+
+/// [`rewrite_ty`] over the operands of one `where` constraint.
+fn rewrite_constraint(
+    constraint: &GenericConstraint,
+    rewrite: &mut dyn TyRewrite,
+) -> Result<GenericConstraint, ParamError> {
+    let rewrite = std::cell::RefCell::new(rewrite);
+    constraint.try_map(&|leaf| {
+        let rewrite = &mut **rewrite.borrow_mut();
+        Ok(match leaf {
+            ConstraintOperand::Param(binder) => {
+                rewrite.binder(binder)?.unwrap_or_else(|| leaf.clone())
+            }
+            // `try_map` replaces the list a length measures or a type list
+            // holds.
+            ConstraintOperand::PackLength(_) | ConstraintOperand::Values(_) => leaf.clone(),
+            ConstraintOperand::Value(value) => {
+                ConstraintOperand::Value(rewrite_value(value, rewrite)?)
+            }
+            ConstraintOperand::Type(ty) => ConstraintOperand::Type(rewrite_ty(ty, rewrite)?),
+            ConstraintOperand::Expr(expr) => constraint_operand(rewrite.expr(expr)?),
+        })
+    })
+}
+
+/// The operand the expression `expr` is: a value, a binder's name, or the
+/// expression.
+fn constraint_operand(expr: ParamExpr) -> ConstraintOperand {
+    match (expr.as_constant(), expr.as_decl_ref()) {
+        (Some(value), _) => ConstraintOperand::Value(value.clone()),
+        (None, Some(param)) => ConstraintOperand::Param(param.clone()),
+        (None, None) => ConstraintOperand::Expr(expr),
+    }
 }
 
 /// The bound of a type binder (a declaration, or an existential's
@@ -10346,7 +10322,13 @@ fn rewrite_callable_default(
         CallableDefault::Symbol(function) => {
             CallableDefault::Symbol(rewrite_func_ref(function, rewrite)?)
         }
-        CallableDefault::Parameter(_) => default.clone(),
+        CallableDefault::Parameter(binder) => match rewrite.binder(binder)? {
+            Some(ConstraintOperand::Param(binder)) => CallableDefault::Parameter(binder),
+            Some(ConstraintOperand::Value(CtValue::FuncSymbol(function))) => {
+                CallableDefault::Symbol(function)
+            }
+            _ => default.clone(),
+        },
         CallableDefault::If {
             condition,
             then_value,
@@ -10504,6 +10486,88 @@ fn expand_packs<S: std::hash::BuildHasher>(
         }
         _ => ty.clone(),
     }
+}
+
+/// The declarations `decls` of a signature under `subst`, and what of it
+/// their signature substitutes: a signature's own binders shadow the
+/// surrounding substitution, while outer parameters may still occur in its
+/// bounds, defaults, constraints, and types.
+fn substitute_decls(decls: &[ParamDecl], subst: &TySubst) -> (Vec<ParamDecl>, TySubst) {
+    let mut nested = subst.clone();
+    for declaration in decls {
+        nested.remove(declaration.id());
+    }
+    if nested.is_empty() {
+        return (decls.to_vec(), nested);
+    }
+    let context = ParamContext::detached();
+    let bindings = type_bindings(&nested);
+    let constrained = |constraints: &[GenericConstraint]| {
+        constraints
+            .iter()
+            .map(|constraint| {
+                replace_constraint_parameters(&context, constraint, &bindings)
+                    .unwrap_or_else(|_| constraint.clone())
+            })
+            .collect()
+    };
+    let decls = decls
+        .iter()
+        .map(|declaration| match declaration {
+            ParamDecl::Type {
+                id,
+                name,
+                bounds,
+                trait_param,
+                callable_bound,
+                default,
+                infer_only,
+                keyword_only,
+                variadic,
+                constraints,
+            } => ParamDecl::Type {
+                id: id.clone(),
+                name: name.clone(),
+                bounds: bounds.clone(),
+                trait_param: trait_param.clone(),
+                callable_bound: callable_bound
+                    .as_ref()
+                    .map(|bound| substitute(bound, &nested)),
+                default: default.as_ref().map(|default| substitute(default, &nested)),
+                infer_only: *infer_only,
+                keyword_only: *keyword_only,
+                variadic: *variadic,
+                constraints: constrained(constraints),
+            },
+            ParamDecl::Value {
+                id,
+                name,
+                ty,
+                default,
+                callable_default,
+                infer_only,
+                keyword_only,
+                variadic,
+                constraints,
+            } => ParamDecl::Value {
+                id: id.clone(),
+                name: name.clone(),
+                ty: substitute(ty, &nested),
+                default: default.as_ref().map(|default| {
+                    context
+                        .replace(default, &bindings)
+                        .unwrap_or_else(|_| default.clone())
+                }),
+                callable_default: callable_default.clone(),
+                infer_only: *infer_only,
+                keyword_only: *keyword_only,
+                variadic: *variadic,
+                constraints: constrained(constraints),
+            },
+            ParamDecl::Origin { .. } => declaration.clone(),
+        })
+        .collect();
+    (decls, nested)
 }
 
 /// `subst` as the bindings [`replace_parameters`] takes.
@@ -11426,6 +11490,11 @@ impl TyRewrite for BinderFinder<'_> {
     fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
         self.found |= self.binder == binder;
         None
+    }
+
+    fn binder(&mut self, binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
+        self.found |= self.binder == binder;
+        Ok(None)
     }
 
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {

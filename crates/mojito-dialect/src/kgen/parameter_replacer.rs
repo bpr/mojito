@@ -110,8 +110,8 @@ pub trait ParameterReplacer {
         Ok(None)
     }
 
-    /// The replacement of the binder a constraint names, which has no type
-    /// there.
+    /// The replacement of the binder a constraint or a callable default
+    /// names, which has no type there.
     fn try_replace_binder(
         &self,
         _walk: &mut Replacing<'_, Self>,
@@ -1111,7 +1111,24 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     ) -> Result<CallableDefaultKey, ParamError> {
         let ctx = self.ctx;
         let node = match default.get(ctx) {
-            CallableDefaultPayload::Parameter(_) => return Ok(default),
+            CallableDefaultPayload::Parameter(binder) => {
+                let replacer = self.replacer;
+                let Some(bound) = replacer.try_replace_binder(self, binder)? else {
+                    return Ok(default);
+                };
+                match &bound.get(ctx).node {
+                    PayloadNode::DeclRef(binder) => {
+                        CallableDefaultPayload::Parameter(binder.clone())
+                    }
+                    PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }) => {
+                        CallableDefaultPayload::Symbol {
+                            symbol: symbol.clone(),
+                            arguments: arguments.clone(),
+                        }
+                    }
+                    _ => return Ok(default),
+                }
+            }
             CallableDefaultPayload::Symbol { symbol, arguments } => {
                 CallableDefaultPayload::Symbol {
                     symbol: symbol.clone(),
