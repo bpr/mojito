@@ -78,7 +78,11 @@ the symbol uses compare the handles themselves (R3552, R3553), as upstream's
 symbol is spelled from the handles it names (`mangling`, R3556), as upstream's
 `mangleParameterValues` spells its parameter attributes, and a diagnostic prints
 one through `display`. The walk that spells a key is `mojito-symbol`'s, one for
-the check's types and for the handles (`type_key::KeyForm`). The
+the check's types and for the handles (`type_key::KeyForm`). The elaborator
+binds an instance's parameters to type handles and parameter attributes, and
+compares two types an instance holds as handles (`native::mono::Bindings`,
+R3557), as upstream's elaborator binds its attributes; it substitutes them
+over a `Ty` until R3558. The
 rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by
@@ -9715,9 +9719,10 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   a struct type argument, a default, a call's bracket argument, and a
   checker-recorded solution all bind it so (a value pack's element list still
   holds values), and `instance_symbol` spells it `$A…`, apart from any value.
-  The binding (`Bindings::values`) and the key (`InstanceArg::Value`) hold that
-  application as a `ParamExpr`, and any other value as its constant
-  (`ParamContext::elaborated_constant`). `bind_value` compares two residuals
+  The binding (`Bindings::values`, a parameter attribute) and the key
+  (`InstanceArg::Value`, a `ParamExpr`) hold that application itself, and any
+  other value as its constant (`kgen::param::value::elaborated_constant`).
+  `bind_value` compares two residuals
   structurally; where one site keeps a checked expression's application and
   another has evaluated it, the residual binds, unless the application's known
   answer differs, so the key does not depend on which site binds first. It is

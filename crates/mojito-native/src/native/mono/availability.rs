@@ -135,7 +135,7 @@ impl Specializer<'_> {
                 TyArg::Ty(needle) => Some(
                     pack_operand_types(ctx, operand, bindings)?
                         .iter()
-                        .any(|ty| same_type_modulo_origins(ty, &needle)),
+                        .any(|ty| same_type_modulo_origins(ctx, ty, &needle)),
                 ),
                 TyArg::Val(_) | TyArg::Origin(..) => Some(false),
             },
@@ -167,7 +167,9 @@ impl Specializer<'_> {
                             _ => left == right,
                         }
                     }
-                    (TyArg::Ty(left), TyArg::Ty(right)) => same_type_modulo_origins(&left, &right),
+                    (TyArg::Ty(left), TyArg::Ty(right)) => {
+                        same_type_modulo_origins(ctx, &left, &right)
+                    }
                     _ => false,
                 };
                 Some(equal == matches!(constraint, Eq(..)))
@@ -341,6 +343,7 @@ impl Specializer<'_> {
             };
         let mut bindings = self.base_bindings();
         bind_struct_arguments(
+            ctx,
             &template.argument_view(),
             &template.view_arguments(&arguments),
             &mut bindings,
@@ -372,8 +375,11 @@ fn every(verdicts: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
 
 /// Whether two clause operands are one type: a bound parameter's minted
 /// instance is the type its template spelling names.
-fn same_type_modulo_origins(left: &Ty, right: &Ty) -> bool {
-    ty_equal_modulo_origins(&template_spelled(left), &template_spelled(right))
+fn same_type_modulo_origins(ctx: &Context, left: &Ty, right: &Ty) -> bool {
+    imported(ctx, &template_spelled(left))
+        .ok()
+        .zip(imported(ctx, &template_spelled(right)).ok())
+        .is_some_and(|(left, right)| ty_equal_modulo_origins(ctx, left, right))
 }
 
 /// The concrete type or value a clause operand denotes under `bindings`, or
@@ -382,11 +388,9 @@ fn same_type_modulo_origins(left: &Ty, right: &Ty) -> bool {
 fn operand_value(ctx: &Context, operand: &ConstraintOperand, bindings: &Bindings) -> Option<TyArg> {
     match operand {
         ConstraintOperand::Param(param) => bindings
-            .types
-            .get(param)
-            .cloned()
+            .ty(ctx, param)
             .map(TyArg::Ty)
-            .or_else(|| bindings.values.get(param).cloned().map(TyArg::expr)),
+            .or_else(|| bindings.value(ctx, param).map(TyArg::expr)),
         ConstraintOperand::Expr(expression) => {
             eval_ct(ctx, expression, bindings).ok().map(TyArg::value)
         }
@@ -398,6 +402,7 @@ fn operand_value(ctx: &Context, operand: &ConstraintOperand, bindings: &Bindings
                 values: bindings.values.clone(),
                 structs: Rc::clone(&bindings.structs),
                 applications: bindings.applications.clone(),
+                exports: Rc::clone(&bindings.exports),
                 ..Bindings::default()
             };
             substitute_ty(ctx, ty, &spelled)
@@ -410,15 +415,15 @@ fn operand_value(ctx: &Context, operand: &ConstraintOperand, bindings: &Bindings
             Some(TyArg::value(CtValue::Int(length)))
         }
         ConstraintOperand::Values(list) => match list.as_ref() {
-            ConstraintOperand::Param(param) => bindings.values.get(param).cloned().map(TyArg::expr),
+            ConstraintOperand::Param(param) => bindings.value(ctx, param).map(TyArg::expr),
             list => operand_value(ctx, list, bindings),
         },
     }
 }
 
 /// The element types a pack binder is bound to.
-fn pack_types(param: &ParamRef, bindings: &Bindings) -> Option<Vec<Ty>> {
-    TyArg::expr(bindings.values.get(param)?.clone()).type_list_elements()
+fn pack_types(ctx: &Context, param: &ParamRef, bindings: &Bindings) -> Option<Vec<Ty>> {
+    TyArg::expr(bindings.value(ctx, param)?).type_list_elements()
 }
 
 /// The element types of a pack operand: a pack binder's bound list (its
@@ -430,7 +435,7 @@ fn pack_operand_types(
     bindings: &Bindings,
 ) -> Option<Vec<Ty>> {
     match operand {
-        ConstraintOperand::Param(param) => pack_types(param, bindings),
+        ConstraintOperand::Param(param) => pack_types(ctx, param, bindings),
         operand => operand_value(ctx, operand, bindings)?.type_list_elements(),
     }
 }
@@ -478,6 +483,7 @@ fn bool_proposition(
 /// Bind a struct's parameters to an application's arguments. A trailing
 /// variadic type parameter takes the remaining type arguments as its pack.
 fn bind_struct_arguments(
+    ctx: &Context,
     decls: &[ParamDecl],
     arguments: &[TyArg],
     bindings: &mut Bindings,
@@ -487,15 +493,19 @@ fn bind_struct_arguments(
         .filter(|argument| !matches!(argument, TyArg::Origin(..)))
         .cloned()
         .collect();
+    let bind =
+        |ctx: &Context, decls: &[ParamDecl], arguments: &[TyArg], bindings: &mut Bindings| {
+            bind_ty_args(ctx, decls, &imported_args(ctx, arguments).ok()?, bindings).ok()
+        };
     if let Some(declared) = mojito_types::types::lone_pack_arguments(decls, &arguments) {
-        return bind_ty_args(decls, &declared, bindings).ok();
+        return bind(ctx, decls, &declared, bindings);
     }
     match decls.split_last() {
         Some((pack @ ParamDecl::Type { variadic: true, .. }, leading))
             if arguments.len() >= leading.len() =>
         {
             let (prefix, rest) = arguments.split_at(leading.len());
-            bind_ty_args(leading, prefix, bindings).ok()?;
+            bind(ctx, leading, prefix, bindings)?;
             let elements = match rest {
                 [packed] if let Some(elements) = packed.type_list_elements() => elements,
                 rest => rest
@@ -506,10 +516,14 @@ fn bind_struct_arguments(
                     })
                     .collect::<Option<Vec<_>>>()?,
             };
-            bind_pack(&pack.binder(), elements, bindings);
+            let elements = elements
+                .iter()
+                .map(|element| imported(ctx, element).ok())
+                .collect::<Option<Vec<_>>>()?;
+            bind_pack(ctx, &pack.binder(), &elements, bindings);
             Some(())
         }
         _ if arguments.len() < decls.len() => None,
-        _ => bind_ty_args(decls, &arguments, bindings).ok(),
+        _ => bind(ctx, decls, &arguments, bindings),
     }
 }

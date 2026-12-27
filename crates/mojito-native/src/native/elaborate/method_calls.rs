@@ -40,7 +40,7 @@ use mojito_dialect::transforms::method_calls::{
     Placement, builtin_copy, concretize_callee, postlude_placement, read_reference_result,
 };
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{PayloadTyArg, dyn_cast, export_ty_args, export_type};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, export_type};
 use mojito_dialect::{PatternRewriter, named_register_bound};
 use mojito_types::types::{ParamDecl, Ty};
 
@@ -108,7 +108,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 .is_some_and(mojito_symbol::symbol::is_callable_contract_dispatch)
             && inflated_callee(self.ctx, read.receiver.get_type(self.ctx)).is_some();
         if inflated {
-            self.bind_inflated_call(op, read, receiver_ty, bindings)?;
+            self.bind_inflated_call(op, read, bindings)?;
             return Ok(true);
         }
         if let Some(by_reference) = copies_builtin_receiver(
@@ -150,7 +150,7 @@ impl Instantiation<'_, '_, '_, '_> {
             self.refuse(Construct::CallParamRegister, detail(&read));
             return Ok(true);
         }
-        let facts = match self.method_call_facts(&read, receiver_ty) {
+        let facts = match self.method_call_facts(&read) {
             Ok(facts) => facts,
             Err(error) => {
                 self.refuse(Construct::NotAGeneratorOp, error);
@@ -356,19 +356,17 @@ impl Instantiation<'_, '_, '_, '_> {
         }
     }
 
-    /// Export what the shared binding reads of the method call `call` on a
-    /// receiver of type `receiver`.
-    fn method_call_facts(&self, call: &MethodCall, receiver: Ty) -> Result<CallFacts, String> {
+    /// What the shared binding reads of the method call `call`.
+    fn method_call_facts(&self, call: &MethodCall) -> Result<CallFacts, String> {
         let ctx = &*self.ctx;
-        let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
         Ok(CallFacts {
             receiver: Some(CallReceiver {
-                ty: receiver,
+                ty: call.receiver.get_type(ctx),
                 result_slot: false,
             }),
             param_args: export_param_args(ctx, self.params, &call.param_args, &[])
-                .map_err(shown)?,
-            instantiated: export_ty_args(ctx, self.params, &call.instantiated).map_err(shown)?,
+                .map_err(|error| error.disp(ctx).to_string())?,
+            instantiated: call.instantiated.clone(),
             spelled: None,
         })
     }
@@ -413,7 +411,7 @@ impl Instantiation<'_, '_, '_, '_> {
         let template = self.template.clone();
         // A binding reads the call's facts as the instance closes them.
         let facts = match self.answered(|ctx, specializer| {
-            specializer.close_method_facts(ctx, &template, site, facts.clone(), bindings)
+            specializer.close_method_facts(ctx, &template, site, facts, bindings)
         })? {
             Ok(facts) => facts,
             Err((construct, refused)) => {
@@ -486,7 +484,6 @@ impl Instantiation<'_, '_, '_, '_> {
         &mut self,
         op: Ptr<Operation>,
         call: MethodCall,
-        receiver: Ty,
         bindings: &Bindings,
     ) -> Result<(), MonoError> {
         let name = Operation::get_opid(op, self.ctx).to_string();
@@ -497,7 +494,7 @@ impl Instantiation<'_, '_, '_, '_> {
         }
         let (param_decls, facts) = match self
             .method_param_decls(&call)
-            .and_then(|param_decls| Ok((param_decls, self.method_call_facts(&call, receiver)?)))
+            .and_then(|param_decls| Ok((param_decls, self.method_call_facts(&call)?)))
         {
             Ok(read) => read,
             Err(error) => {
@@ -513,7 +510,7 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         let template = self.template.clone();
         let facts = match self.answered(|ctx, specializer| {
-            specializer.close_method_facts(ctx, &template, site, facts.clone(), bindings)
+            specializer.close_method_facts(ctx, &template, site, &facts, bindings)
         })? {
             Ok(facts) => facts,
             Err((construct, refused)) => {
@@ -521,11 +518,10 @@ impl Instantiation<'_, '_, '_, '_> {
                 return Ok(());
             }
         };
-        let Some(callee) = facts
+        let Some((symbol, leading)) = facts
             .receiver
             .as_ref()
-            .and_then(|receiver| mojito_symbol::symbol::inflated_callee(&receiver.ty))
-            .cloned()
+            .and_then(|receiver| inflated_callee(self.ctx, receiver.ty))
         else {
             self.refuse(
                 Construct::MethodCallShape,
@@ -533,7 +529,6 @@ impl Instantiation<'_, '_, '_, '_> {
             );
             return Ok(());
         };
-        let symbol = callee.symbol.to_string();
         let detail = format!("`{name}` of `{symbol}`");
         if !self.specializer.has_body(&symbol) {
             self.refuse(
@@ -562,28 +557,13 @@ impl Instantiation<'_, '_, '_, '_> {
             }
             None => None,
         };
-        let receiver = match receiver
-            .map(|(value, result_slot)| {
-                export_type(self.ctx, self.params, value.get_type(self.ctx))
-                    .map(|ty| CallReceiver { ty, result_slot })
-            })
-            .transpose()
-        {
-            Ok(receiver) => receiver,
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-                return Ok(());
-            }
-        };
         let facts = CallFacts {
-            receiver,
+            receiver: receiver.map(|(value, result_slot)| CallReceiver {
+                ty: value.get_type(self.ctx),
+                result_slot,
+            }),
             param_args,
-            instantiated: callee
-                .arguments
-                .into_iter()
-                .chain(facts.instantiated)
-                .collect(),
+            instantiated: leading.into_iter().chain(facts.instantiated).collect(),
             spelled: None,
         };
         // A nested callee's leading arguments apply its generator to the

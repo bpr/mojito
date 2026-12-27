@@ -1343,15 +1343,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3557 The elaborator matches and infers parameters over `Ty`**
-
-  Slice W6.20 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites in `crates/mojito-native/src/native/mono/`: `equiv.rs`, `unify.rs`,
-    `infer.rs`, and `indirect.rs`.
-  - Done when the four files name no `TyKind`.
-  - Depends on R3549 (W6.12), R3556 (W6.19).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3558 The elaborator substitutes an instance's parameters over `Ty`**
 
   Slice W6.21 of `docs/pliron-backend-pivot-plan.md`.
@@ -1366,6 +1357,11 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - `reflection_answer` spells a reflected name from a `Ty`
     (`symbol::{reflected_type_name, unqualified_instance_name}`). Give both a
     form over handles, beside `mojito_dialect::mangling`.
+  - A solution is a handle already (`Bindings::{types, values}`). Its readers
+    here export it (`Bindings::{ty, value, runtime_elements}`), and what they
+    give back is imported again (`imported`, `imported_args`). Both go.
+  - `Specializer::close_facts` (`mono/seam.rs`) exports a call's facts to
+    substitute them, and `erase_valueless_call_arguments` reads them as `Ty`.
   - Done when `substitute.rs` is deleted and the other two name no `TyKind`.
   - Depends on R3557 (W6.20).
   - Model: Opus, Not Planned.
@@ -8943,8 +8939,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     on the VM ("simd.extract of a non-SIMD value"), where the pin prints
     `4`.
   - The VM failure is the elaborator's `materialize_nested_literals`
-    (`mono/equiv.rs`) spelling `print`'s pack element as `Int` while the
-    value stays the empty literal struct.
+    (`mojito_dialect::instantiation`) spelling `print`'s pack element as `Int`
+    while the value stays the empty literal struct.
   - Lever: materialize the literal at the checker's explicit binding of a
     function's type parameter, as inference already does, so no literal
     type reaches a function instance's solution.
@@ -14263,11 +14259,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   `substitute_ty` (`mono/substitute.rs`) closes a literal's text but keeps
   the type `StringLiteral[text]`, so its per-text instance is never in the
   type, as `List$mono$TInt` is for a list. Upstream's type is the instance.
-  - So `infer_call` (`mono/infer.rs`) needs `carries_instance_in_slots` at
-    its two `self_instance` arms and in `uninstanced_owner_arguments`, and
+  - So `infer_call` (`mono/infer.rs`) asks for a string literal where it names
+    a receiver's `self_instance` and in `uninstanced_owner_arguments`, and
     `Specializer::{table_owner, slot_instance_ty}` find a literal's member
     table from its bound text rather than its type.
-  - Probe: without `carries_instance_in_slots`, every text's `__bool__`
+  - Probe: without that question, every text's `__bool__`
     is one clone, `StringLiteral.__bool__$REMOVED$ARG`, so `print("b" and
     "c"); print("" or "a")` prints `c` and an empty line
     (`assets/ok/and_or_left_operand_converts.mojo`,

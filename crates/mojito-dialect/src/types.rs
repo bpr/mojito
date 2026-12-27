@@ -57,7 +57,8 @@ use mojito_types::origin::RefTy;
 use mojito_types::param_expr::{ParamContext, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, ApplicationArgument, ArraySize, DependentType, OriginKind, SimdDtype,
+    SimdWidth, Ty, TyArg, TyKind,
 };
 
 use crate::kgen::func::{export_func, export_generator_kind, import_func, import_generator};
@@ -279,6 +280,12 @@ pub enum PayloadTyArg {
         origin: OriginKey,
         kind: PayloadOriginKind,
     },
+}
+
+impl ApplicationArgument for PayloadTyArg {
+    fn is_origin_argument(&self) -> bool {
+        matches!(self, Self::Origin { .. })
+    }
 }
 
 /// An [`OriginKind`]: `!lit.origin` or `!lit.origin.set`. A [`Ty`] keeps no

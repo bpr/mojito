@@ -348,6 +348,13 @@ fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
     }
 }
 
+/// Whether `key` is closed and applies a function below it: the unevaluated
+/// application an instance is keyed by, as upstream's attribute holds
+/// `#kgen.apply`.
+pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
+    applies(ctx, key) && is_closed(ctx, key)
+}
+
 /// Whether no parameter, index, or hole occurs in `key`.
 pub(crate) fn is_closed(ctx: &Context, key: ParamKey) -> bool {
     let node = &key.get(ctx).node;
@@ -360,6 +367,13 @@ pub(crate) fn is_closed(ctx: &Context, key: ParamKey) -> bool {
             | PayloadNode::TypeShape(_)
             | PayloadNode::PackQuery { .. }
     ) && node.operands().iter().all(|part| is_closed(ctx, *part))
+}
+
+/// Whether `key`, or an operand below it, applies a function.
+fn applies(ctx: &Context, key: ParamKey) -> bool {
+    let node = &key.get(ctx).node;
+    matches!(node, PayloadNode::Apply { .. })
+        || node.operands().iter().any(|part| applies(ctx, *part))
 }
 
 const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {

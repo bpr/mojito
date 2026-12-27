@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The elaborator binds an instance's parameters to the dialects' own type handles
+  and parameter attributes, and compares two types an instance holds as such
+  (R3557), as upstream's elaborator does. Each was a Rust value of the check. The
+  substitution of an instance's parameters still reads one, exported once. No
+  program's output changes.
+
 - Below the check, a symbol is spelled from the dialects' own type handles
   (R3556), as upstream's elaborator mangles its parameter attributes, and so is a
   type, a parameter, or a value a diagnostic names. Each was exported to a Rust

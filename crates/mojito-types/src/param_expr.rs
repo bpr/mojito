@@ -115,31 +115,6 @@ impl ParamContext {
         Ok(self.make(meta, ParamKind::Constant(value)))
     }
 
-    /// The constant of an elaborated value, which may hold a closed
-    /// application unevaluated (a `#kgen.apply` inside a function symbol's
-    /// arguments), as an instance's binding and key do; [`Self::constant`]
-    /// otherwise.
-    pub fn elaborated_constant(&self, value: CtValue) -> Result<ParamExpr, ParamError> {
-        if crate::types::ct_value_is_elaborated_symbolic(&value) {
-            return Err(ParamError::NotConstant(value.to_string()));
-        }
-        let meta = MetaTy::of_value(&value);
-        Ok(self.make(meta, ParamKind::Constant(value)))
-    }
-
-    /// [`Self::elaborated_constant`] typed by `meta`, which the value alone
-    /// may not spell, as [`Self::constant_typed`] types a closed constant.
-    pub fn elaborated_constant_typed(
-        &self,
-        value: CtValue,
-        meta: MetaTy,
-    ) -> Result<ParamExpr, ParamError> {
-        if crate::types::ct_value_is_elaborated_symbolic(&value) {
-            return Err(ParamError::NotConstant(value.to_string()));
-        }
-        Ok(self.make(meta, ParamKind::Constant(value)))
-    }
-
     /// The constant node a value argument holds for `value`, a closed value
     /// or a placeholder: a removed argument's slot (upstream's
     /// `_REMOVED_ARG`), a function symbol whose arguments name a binder

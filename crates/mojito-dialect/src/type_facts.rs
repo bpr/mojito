@@ -354,6 +354,25 @@ pub fn erase_origins(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &ErasedOrigins).ty(ty).unwrap_or(ty)
 }
 
+/// The parameter `key` with the origins erased from the types it holds and
+/// from its type ([`erase_origins`]). An expression keeps its own.
+pub fn erase_param_origins(ctx: &Context, key: ParamKey) -> ParamKey {
+    Replacing::new(ctx, &ErasedOrigins)
+        .param(key)
+        .unwrap_or(key)
+}
+
+/// `ty` with the captures of every function type in it erased, but not
+/// `thin`.
+///
+/// A capture set has no runtime ABI, so two capture sets over different places
+/// name one closure value and no instance is keyed by one. `thin` is part of
+/// the type, as upstream's is. A generator's body and a parameter's bound keep
+/// theirs.
+pub fn erase_captures(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    Replacing::new(ctx, &ErasedCaptures).ty(ty).unwrap_or(ty)
+}
+
 /// `ty`, a type a trait requirement spells over the abstract `Self`, with
 /// `Self` the type `receiver` a call is made on.
 pub fn replace_abstract_self(ctx: &Context, ty: TypeHandle, receiver: TypeHandle) -> TypeHandle {
@@ -1010,6 +1029,45 @@ impl ParameterReplacer for ErasedOrigins {
             PayloadNode::Constant(_) => walk.retyped(key).map(Some),
             _ => Ok(Some(key)),
         }
+    }
+}
+
+/// The replacement [`erase_captures`] is.
+struct ErasedCaptures;
+
+impl ParameterReplacer for ErasedCaptures {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        if isa::<GeneratorType>(ctx, ty) || isa::<ParamType>(ctx, ty) {
+            return Ok(Some(ty));
+        }
+        let Some(func) = dyn_cast::<FuncType>(ctx, ty)
+            .filter(|func| {
+                matches!(
+                    func.metadata.origins.environment,
+                    PayloadEnvironment::Capturing(_)
+                )
+            })
+            .map(|func| func.clone())
+        else {
+            return Ok(None);
+        };
+        let FuncType {
+            values,
+            mut metadata,
+            args,
+        } = func;
+        metadata.origins.environment = PayloadEnvironment::Default;
+        walk.type_parts(FuncType::get(ctx, values, metadata, args).into())
+            .map(Some)
+    }
+
+    fn try_replace_param(&self, _: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
+        Ok(Some(key))
     }
 }
 

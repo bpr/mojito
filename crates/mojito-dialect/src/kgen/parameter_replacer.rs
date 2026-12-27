@@ -714,7 +714,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     }
 
     /// A type whose replacer answers nothing, rebuilt over its replaced parts.
-    pub(super) fn type_parts(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+    pub(crate) fn type_parts(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
         let ctx = self.ctx;
         if is_dataless(ctx, ty) || isa::<IntegerType>(ctx, ty) || isa::<TraitType>(ctx, ty) {
             return Ok(ty);
@@ -1405,7 +1405,7 @@ fn declared_binders(decl: &DeclExtra) -> Vec<ScopedBinder> {
 
 /// Whether `argument` is a pack's visible binder's value, the field-less
 /// `ParameterList` or `TypeList`.
-pub(crate) fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
+pub fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
     let PayloadTyArg::Val(key) = argument else {
         return false;
     };

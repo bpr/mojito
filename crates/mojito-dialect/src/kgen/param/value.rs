@@ -28,7 +28,7 @@ use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal
 use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, generator, import_key};
 use crate::display::source;
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
-use crate::kgen::utils::{is_parametric_argument, parametric_in};
+use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{
     IndexType, InferType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
@@ -779,6 +779,35 @@ pub fn float_literal(text: &str) -> Result<FloatLiteral> {
     )
 }
 
+/// The constant `value` of an elaborated parameter, typed by [`type_of`].
+///
+/// It may hold a closed application unevaluated, as the arguments of a
+/// function symbol do. `None` for one that still names a parameter.
+pub fn elaborated_constant(ctx: &Context, value: PayloadValue) -> Option<ParamKey> {
+    if is_symbolic(ctx, &value, true) {
+        return None;
+    }
+    let ty = type_of(ctx, &value).ok()?;
+    Some(constant(ctx, ty, value))
+}
+
+/// The attribute an instance binds a parameter to when its argument is `key`.
+///
+/// An expression is itself, and so is a constant whose declared type is closed,
+/// as upstream binds a parameter to the typed attribute itself (`Writable :
+/// type_of(AnyType)`). Any other constant is typed by its value alone.
+/// `None` for a constant that still names a parameter.
+pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    let payload = key.get(ctx);
+    let Some(value) = payload.node.as_constant() else {
+        return Some(key);
+    };
+    if matches!(value, PayloadValue::Type(_)) || types_parametric(ctx, payload.ty) {
+        return elaborated_constant(ctx, value.clone());
+    }
+    (!is_symbolic(ctx, value, true)).then_some(key)
+}
+
 /// The constant `value` of the type `ty`.
 pub(crate) fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     let node = PayloadNode::Constant(value);
@@ -858,4 +887,21 @@ pub(super) fn typed_constant(
 /// `value` as a diagnostic spells it.
 pub(crate) fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
     source(ctx, value).to_string()
+}
+
+/// Whether the type `ty` of a parameter is parametric, a type a compile-time
+/// aggregate's holds among them.
+fn types_parametric(ctx: &Context, ty: TypeHandle) -> bool {
+    let any = |held: &[TypeHandle]| held.iter().any(|ty| types_parametric(ctx, *ty));
+    if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
+        any(&held.0)
+    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
+        any(&held.0)
+    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
+        any(&held.0)
+    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
+        held.0.iter().any(|entry| any(&[entry.key, entry.value]))
+    } else {
+        is_parametric(ctx, ty)
+    }
 }

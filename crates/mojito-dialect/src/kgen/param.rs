@@ -181,7 +181,8 @@ impl PayloadBinder {
         }
     }
 
-    pub(crate) fn reference(&self) -> Result<ParamRef> {
+    /// The binder by identity and name.
+    pub fn reference(&self) -> Result<ParamRef> {
         let Ok(slot) = usize::try_from(self.slot) else {
             return input_err_noloc!("binder slot {} is beyond this host's usize", self.slot);
         };
@@ -576,6 +577,46 @@ pub fn import_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamAttr> {
     import_key(ctx, expr).map(ParamAttr)
 }
 
+/// The one type `meta` is. Only `MetaTy::value`'s canonical spelling
+/// imports: a `Value` holding a type of types or a parameter list would
+/// share its type with `Type` or `ParamList`, so it is refused by name.
+pub fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
+    let list = |metas: &[MetaTy]| {
+        metas
+            .iter()
+            .map(|meta| import_meta(ctx, meta))
+            .collect::<Result<Vec<_>>>()
+    };
+    Ok(match meta {
+        MetaTy::Value(ty) if !meta.is_canonical() => {
+            return input_err_noloc!(
+                "the meta-type `{meta}` is not canonical: `MetaTy::value` spells a `{ty}` value as `{}`",
+                MetaTy::value(ty.clone())
+            );
+        }
+        MetaTy::Value(ty) => import_type(ctx, ty)?,
+        MetaTy::Type => TypeType::get(ctx).into(),
+        MetaTy::Trait(ty) => import_type(ctx, ty)?,
+        MetaTy::ParamList(element) => ParamListType::get(ctx, import_meta(ctx, element)?).into(),
+        MetaTy::Tuple(elements) => MetaTupleType::get(ctx, list(elements)?).into(),
+        MetaTy::List(elements) => MetaListType::get(ctx, list(elements)?).into(),
+        MetaTy::Set(elements) => MetaSetType::get(ctx, list(elements)?).into(),
+        MetaTy::Dict(entries) => MetaDictType::get(
+            ctx,
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    Ok(MetaDictEntry {
+                        key: import_meta(ctx, key)?,
+                        value: import_meta(ctx, value)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        )
+        .into(),
+    })
+}
+
 /// Rebuild the expression `attr` names into `params`, raw.
 ///
 /// Export goes through [`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode): every spelling, binder
@@ -850,46 +891,6 @@ fn export_keys(ctx: &Context, params: &ExportContext, keys: &[ParamKey]) -> Resu
     keys.iter()
         .map(|key| export_key(ctx, params, *key))
         .collect()
-}
-
-/// The one type `meta` is. Only `MetaTy::value`'s canonical spelling
-/// imports: a `Value` holding a type of types or a parameter list would
-/// share its type with `Type` or `ParamList`, so it is refused by name.
-fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
-    let list = |metas: &[MetaTy]| {
-        metas
-            .iter()
-            .map(|meta| import_meta(ctx, meta))
-            .collect::<Result<Vec<_>>>()
-    };
-    Ok(match meta {
-        MetaTy::Value(ty) if !meta.is_canonical() => {
-            return input_err_noloc!(
-                "the meta-type `{meta}` is not canonical: `MetaTy::value` spells a `{ty}` value as `{}`",
-                MetaTy::value(ty.clone())
-            );
-        }
-        MetaTy::Value(ty) => import_type(ctx, ty)?,
-        MetaTy::Type => TypeType::get(ctx).into(),
-        MetaTy::Trait(ty) => import_type(ctx, ty)?,
-        MetaTy::ParamList(element) => ParamListType::get(ctx, import_meta(ctx, element)?).into(),
-        MetaTy::Tuple(elements) => MetaTupleType::get(ctx, list(elements)?).into(),
-        MetaTy::List(elements) => MetaListType::get(ctx, list(elements)?).into(),
-        MetaTy::Set(elements) => MetaSetType::get(ctx, list(elements)?).into(),
-        MetaTy::Dict(entries) => MetaDictType::get(
-            ctx,
-            entries
-                .iter()
-                .map(|(key, value)| {
-                    Ok(MetaDictEntry {
-                        key: import_meta(ctx, key)?,
-                        value: import_meta(ctx, value)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        )
-        .into(),
-    })
 }
 
 /// The meta-type `ty` is: the inverse of [`import_meta`], every other type

@@ -626,6 +626,15 @@ pub fn default_literal(ctx: &Context, ty: TypeHandle) -> TypeHandle {
     Replacing::new(ctx, &DefaultLiterals).ty(ty).unwrap_or(ty)
 }
 
+/// `ty` with each literal type below it the type it materializes to
+/// ([`default_literal`]). `ty` itself stays, a literal type or not.
+pub fn materialize_nested_literals(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    if literal_slot(ctx, ty).is_some() {
+        return ty;
+    }
+    default_literal(ctx, ty)
+}
+
 /// The settling of each symbolic cast pointer (`Pointer[m, T,
 /// o.unsafe_mut_cast[m]()]`) whose `m` stays a binder's read to the pointer to
 /// `o` at that binder's mutability.

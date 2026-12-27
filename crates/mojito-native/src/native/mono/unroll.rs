@@ -93,7 +93,7 @@ impl Specializer<'_> {
         // step's iterator.
         let mut stepping = bindings.clone();
         loop {
-            stepping.bind_constant(binder.clone(), iterator.clone());
+            stepping.bind_constant(ctx, binder.clone(), &iterator);
             match self.evaluated(ctx, template, &source.has_next, &stepping)? {
                 CtValue::Bool(false) => {
                     iterators.push(iterator);

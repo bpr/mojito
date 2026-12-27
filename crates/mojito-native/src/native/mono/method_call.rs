@@ -9,6 +9,8 @@
 use super::specializer::{comparison_of_dunder, declared_operator_receiver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mojito::slot::peeled;
 
 /// What a method call holds beyond a direct call's facts: a
 /// witness call's once it is its requirement's method call, and an
@@ -84,13 +86,13 @@ impl Specializer<'_> {
         receiver: &CallReceiver,
         site: MethodCallSite<'_>,
         param_args: &mut [mojito_dialect::value::CallParamArg],
-        instantiated: &[TyArg],
+        instantiated: &[PayloadTyArg],
     ) -> Result<Option<ResolvedMethod>, MonoError> {
         // A borrowed receiver dispatches on its referent.
-        let Some((receiver_name, _)) = mojito_types::types::nominal_parts(peel_refs(&receiver.ty))
-        else {
+        let Some(applied) = dyn_cast::<StructType>(ctx, peeled(ctx, receiver.ty)) else {
             return Ok(None);
         };
+        let receiver_name = applied.symbol.as_str();
         let dispatch = site
             .resolved
             .filter(|symbol| mojito_symbol::symbol::is_trait_dispatch_symbol(symbol));

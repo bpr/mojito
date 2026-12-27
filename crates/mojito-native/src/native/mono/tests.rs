@@ -335,6 +335,16 @@ fn registered() -> Context {
     ctx
 }
 
+/// The type `ty` as `ctx` holds it.
+fn held(ctx: &Context, ty: &Ty) -> TypeHandle {
+    imported(ctx, ty).expect("the type imports")
+}
+
+/// The arguments `arguments` as `ctx` holds them.
+fn held_args(ctx: &Context, arguments: &[TyArg]) -> Vec<PayloadTyArg> {
+    imported_args(ctx, arguments).expect("the arguments import")
+}
+
 /// `source`, a snippet, compiled.
 fn compiled(source: &str) -> CompiledProgram {
     mojito::Compiler::default()
@@ -521,18 +531,31 @@ fn same_spelled_binders_of_two_declarations_bind_apart() {
             trait_param: None,
         })
     };
+    let ctx = registered();
     let mut bindings = Bindings::default();
-    bind_type(&binder("outer"), &Ty::int(), &mut bindings).unwrap();
-    bind_type(&binder("contract"), &Ty::bool(), &mut bindings).unwrap();
+    bind_type(
+        &ctx,
+        &binder("outer"),
+        held(&ctx, &Ty::int()),
+        &mut bindings,
+    )
+    .unwrap();
+    bind_type(
+        &ctx,
+        &binder("contract"),
+        held(&ctx, &Ty::bool()),
+        &mut bindings,
+    )
+    .unwrap();
     assert_eq!(
-        substitute_ty(&registered(), &parameter("outer"), &bindings).unwrap(),
+        substitute_ty(&ctx, &parameter("outer"), &bindings).unwrap(),
         Ty::int()
     );
     assert_eq!(
-        substitute_ty(&registered(), &parameter("contract"), &bindings).unwrap(),
+        substitute_ty(&ctx, &parameter("contract"), &bindings).unwrap(),
         Ty::bool().kind().clone()
     );
-    assert!(substitute_ty(&registered(), &parameter("unbound"), &bindings).is_err());
+    assert!(substitute_ty(&ctx, &parameter("unbound"), &bindings).is_err());
 }
 
 #[test]
@@ -540,10 +563,12 @@ fn a_binder_keeps_its_first_binding() {
     // A binder has one source, the call's record; a second binding of the
     // same binder (a struct prefix the receiver restates) is not a second
     // answer to reconcile, and the first stands.
+    let ctx = registered();
     let mut bindings = Bindings::default();
-    bind_type(&test_binder("T"), &Ty::int(), &mut bindings).unwrap();
-    bind_type(&test_binder("T"), &Ty::float64(), &mut bindings).unwrap();
-    assert_eq!(bindings.types.get(&test_binder("T")), Some(&Ty::int()));
+    for ty in [Ty::int(), Ty::float64()] {
+        bind_type(&ctx, &test_binder("T"), held(&ctx, &ty), &mut bindings).unwrap();
+    }
+    assert_eq!(bindings.ty(&ctx, &test_binder("T")), Some(Ty::int()));
     // A symbolic solution is no binding.
     let parameter = Ty::new(TyKind::Param {
         binder: test_binder("U"),
@@ -551,29 +576,30 @@ fn a_binder_keeps_its_first_binding() {
         callable_bound: None,
         trait_param: None,
     });
-    assert!(bind_type(&test_binder("V"), &parameter, &mut bindings).is_err());
+    assert!(
+        bind_type(
+            &ctx,
+            &test_binder("V"),
+            held(&ctx, &parameter),
+            &mut bindings
+        )
+        .is_err()
+    );
     // A value binder keeps its first value too, unless that was an erased
     // argument, which names no value.
     let mut bindings = Bindings::default();
-    let removed = TyArg::value(CtValue::RemovedArg);
-    bind_value(&test_binder("n"), &removed, &mut bindings).unwrap();
-    bind_value(
-        &test_binder("n"),
-        &TyArg::value(CtValue::Int(2)),
-        &mut bindings,
-    )
-    .unwrap();
-    bind_value(
-        &test_binder("n"),
-        &TyArg::value(CtValue::Int(3)),
-        &mut bindings,
-    )
-    .unwrap();
-    bind_value(&test_binder("n"), &removed, &mut bindings).unwrap();
+    let erased = CtValue::RemovedArg;
+    for value in [&erased, &CtValue::Int(2), &CtValue::Int(3), &erased] {
+        let argument = ParamContext::detached()
+            .constant(value.clone())
+            .expect("a constant");
+        let argument = imported_param(&ctx, &argument).expect("the argument imports");
+        bind_value(&ctx, &test_binder("n"), argument, &mut bindings).unwrap();
+    }
     assert_eq!(
         bindings
-            .values
-            .get(&test_binder("n"))
+            .value(&ctx, &test_binder("n"))
+            .as_ref()
             .and_then(ParamExpr::as_constant),
         Some(&CtValue::Int(2))
     );
@@ -597,15 +623,18 @@ fn a_trait_member_binds_its_self_from_the_receiver_alone() {
         mutability: mojito_types::origin::Mutability::Mutable,
         address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
     }));
+    let ctx = registered();
     let mut bindings = Bindings::default();
-    super::infer::bind_trait_self(&pattern, &Ty::bool(), &mut bindings).unwrap();
-    assert_eq!(bindings.types.get(&self_binder), Some(&Ty::bool()));
+    let (pattern, receiver) = (held(&ctx, &pattern), held(&ctx, &Ty::bool()));
+    super::infer::bind_trait_self(&ctx, pattern, receiver, &mut bindings).unwrap();
+    assert_eq!(bindings.types.get(&self_binder), Some(&receiver));
     let mut bindings = Bindings::default();
     let list = Ty::new(TyKind::Struct(
         SymbolRef::new("List"),
         vec![TyArg::Ty(Ty::int())],
     ));
-    super::infer::bind_trait_self(&list, &list, &mut bindings).unwrap();
+    let list = held(&ctx, &list);
+    super::infer::bind_trait_self(&ctx, list, list, &mut bindings).unwrap();
     assert!(bindings.types.is_empty());
 }
 
@@ -701,21 +730,31 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
             mojito_types::types::AddressSpaceSlot::GENERIC,
         )
     };
+    let ctx = registered();
+    let equivalent = |left: &[(&str, Ty)], right: &[(&str, Ty)]| {
+        let [left, right] = [left, right].map(|fields| {
+            fields
+                .iter()
+                .map(|(name, ty)| ((*name).to_string(), held(&ctx, ty)))
+                .collect::<Vec<_>>()
+        });
+        fields_equivalent(&ctx, &left, &right)
+    };
     // The `ThinAllocation`/`List` shape: fields differing only behind a
     // pointer are one opaque word and drop inertly — benign to share.
-    assert!(fields_equivalent(
-        &[("ptr".into(), pointer(Ty::int()))],
-        &[("ptr".into(), pointer(Ty::float64()))],
+    assert!(equivalent(
+        &[("ptr", pointer(Ty::int()))],
+        &[("ptr", pointer(Ty::float64()))],
     ));
     // A payload-carrying difference (a struct holding its argument
     // inline) is a genuine layout/lifecycle hazard.
-    assert!(!fields_equivalent(
+    assert!(!equivalent(
         &[(
-            "_storage".into(),
+            "_storage",
             TyKind::Struct(SymbolRef::new("Inline"), vec![TyArg::Ty(Ty::int())]).into(),
         )],
         &[(
-            "_storage".into(),
+            "_storage",
             TyKind::Struct(
                 SymbolRef::new("Inline"),
                 vec![TyArg::Ty(
@@ -740,45 +779,39 @@ fn colliding_instances_share_only_modulo_pointer_elements() {
         }
         .into()
     };
-    assert!(fields_equivalent(
+    assert!(equivalent(
         &[(
-            "_array".into(),
+            "_array",
             pop_array(1, mojito_types::origin::Origin::Static, Ty::int())
         )],
         &[(
-            "_array".into(),
+            "_array",
             pop_array(1, mojito_types::origin::Origin::Unbound, Ty::int())
         )],
     ));
-    assert!(!fields_equivalent(
+    assert!(!equivalent(
         &[(
-            "_array".into(),
+            "_array",
             pop_array(1, mojito_types::origin::Origin::Static, Ty::int())
         )],
         &[(
-            "_array".into(),
+            "_array",
             pop_array(1, mojito_types::origin::Origin::Static, Ty::float64())
         )],
     ));
-    assert!(!fields_equivalent(
+    assert!(!equivalent(
         &[(
-            "_array".into(),
+            "_array",
             pop_array(1, mojito_types::origin::Origin::Static, Ty::int())
         )],
         &[(
-            "_array".into(),
+            "_array",
             pop_array(2, mojito_types::origin::Origin::Static, Ty::int())
         )],
     ));
     // Field names and non-pointer types stay strict.
-    assert!(!fields_equivalent(
-        &[("a".into(), Ty::int())],
-        &[("b".into(), Ty::int())],
-    ));
-    assert!(!fields_equivalent(
-        &[("a".into(), Ty::int())],
-        &[("a".into(), Ty::float64())],
-    ));
+    assert!(!equivalent(&[("a", Ty::int())], &[("b", Ty::int())],));
+    assert!(!equivalent(&[("a", Ty::int())], &[("a", Ty::float64())],));
 }
 
 #[test]
@@ -787,13 +820,17 @@ fn substitution_resolves_nested_type_and_value_arguments() {
         structs: Rc::new(StructCatalog::generic(&["Buffer"])),
         ..Bindings::default()
     };
-    bindings.types.insert(test_binder("T"), Ty::uint());
+    let ctx = registered();
+    bindings
+        .types
+        .insert(test_binder("T"), held(&ctx, &Ty::uint()));
     bindings.bind_constant(
+        &ctx,
         mojito_types::param_expr::ParamRef {
             id: mojito_types::param_expr::ParamId::new("Holder", 1),
             name: "n".into(),
         },
-        CtValue::Int(4),
+        &CtValue::Int(4),
     );
     let ty = Ty::new(TyKind::Struct(
         SymbolRef::new("Buffer"),
@@ -817,7 +854,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
             )),
         ],
     ));
-    let substituted = substitute_ty(&registered(), &ty, &bindings).unwrap();
+    let substituted = substitute_ty(&ctx, &ty, &bindings).unwrap();
     let TyKind::Struct(name, args) = substituted.kind() else {
         panic!()
     };
@@ -838,8 +875,9 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         id: mojito_types::param_expr::ParamId::new(owner, 0),
         name: "n".into(),
     };
-    bindings.bind_constant(binder("Grid"), CtValue::Int(4));
-    bindings.bind_constant(binder("Grid.resize"), CtValue::Int(9));
+    let ctx = registered();
+    bindings.bind_constant(&ctx, binder("Grid"), &CtValue::Int(4));
+    bindings.bind_constant(&ctx, binder("Grid.resize"), &CtValue::Int(9));
     let reference = |owner: &str| {
         TyArg::expr(ParamContext::detached().decl_ref(
             mojito_types::param_expr::ParamId::new(owner, 0),
@@ -851,7 +889,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         SymbolRef::new("Grid"),
         vec![reference("Grid.resize"), reference("Grid")],
     ));
-    let substituted = substitute_ty(&registered(), &ty, &bindings).unwrap();
+    let substituted = substitute_ty(&ctx, &ty, &bindings).unwrap();
     let TyKind::Struct(_, args) = substituted.kind() else {
         panic!()
     };
@@ -929,12 +967,14 @@ fn binding_solutions_ignore_reference_origins() {
         mutability: mojito_types::origin::Mutability::Immutable,
         address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
     }));
+    let ctx = registered();
     let mut bindings = Bindings::default();
-    bind_type(&test_binder("T"), &first, &mut bindings).unwrap();
-    bind_type(&test_binder("T"), &second, &mut bindings).unwrap();
+    for solution in [&first, &second] {
+        bind_type(&ctx, &test_binder("T"), held(&ctx, solution), &mut bindings).unwrap();
+    }
     // The first solution stands; the instance erases its origins at
     // `enqueue`.
-    assert_eq!(bindings.types.get(&test_binder("T")), Some(&first));
+    assert_eq!(bindings.ty(&ctx, &test_binder("T")), Some(first));
 }
 
 #[test]
@@ -1099,10 +1139,16 @@ fn nullary_slot_init() -> String {
 }
 
 /// The bindings of `Slot[argument]` over the compiled `CONDITIONAL_MEMBERS`.
-fn slot_bindings(specializer: &Specializer<'_>, argument: Ty) -> Bindings {
+fn slot_bindings(ctx: &Context, specializer: &Specializer<'_>, argument: Ty) -> Bindings {
     let template = &specializer.structs["Slot"];
     let mut bindings = specializer.base_bindings();
-    bind_ty_args(&template.param_decls, &[TyArg::Ty(argument)], &mut bindings).unwrap();
+    bind_ty_args(
+        ctx,
+        &template.param_decls,
+        &held_args(ctx, &[TyArg::Ty(argument)]),
+        &mut bindings,
+    )
+    .unwrap();
     bindings
 }
 
@@ -1145,11 +1191,12 @@ fn demanded_member_its_instance_disproves_is_an_error() {
     let program = Program::generators(&compiled(CONDITIONAL_MEMBERS));
     let generators = program.generator_module();
     let mut specializer = program.specializer(&generators, None);
-    let available = slot_bindings(&specializer, Ty::int());
+    let available = slot_bindings(&program.ctx, &specializer, Ty::int());
     specializer
         .enqueue(&program.ctx, &nullary_slot_init(), available, Vec::new())
         .expect("`Int` is `Defaultable`");
     let unavailable = slot_bindings(
+        &program.ctx,
         &specializer,
         TyKind::Struct(SymbolRef::new("NoDefault"), Vec::new()).into(),
     );
@@ -1207,7 +1254,13 @@ fn trivial_value_and_pack_clauses_are_decided() {
             TyArg::Ty(TyKind::Struct(SymbolRef::new(argument), Vec::new()).into()),
             TyArg::value(CtValue::Int(n)),
         ];
-        bind_ty_args(&template.param_decls, &arguments, &mut bindings).unwrap();
+        bind_ty_args(
+            &program.ctx,
+            &template.param_decls,
+            &held_args(&program.ctx, &arguments),
+            &mut bindings,
+        )
+        .unwrap();
         bindings
     };
     let proven = |member: &str, bindings: &Bindings| match specializer.availability(
@@ -1235,8 +1288,9 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let pack = test_binder("Ts");
     let mut bindings = specializer.base_bindings();
     bindings.bind_constant(
+        &program.ctx,
         pack.clone(),
-        CtValue::Tuple(
+        &CtValue::Tuple(
             [
                 Ty::int(),
                 TyKind::Struct(SymbolRef::new("Tracked"), Vec::new()).into(),
@@ -1251,9 +1305,8 @@ fn trivial_value_and_pack_clauses_are_decided() {
         TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(element)]).into()
     };
     let element = test_binder("T");
-    bindings
-        .types
-        .insert(element.clone(), boxed("Box$mono$TInt", Ty::int()));
+    let minted = held(&program.ctx, &boxed("Box$mono$TInt", Ty::int()));
+    bindings.types.insert(element.clone(), minted);
     let mut declaration = specializer.declarations["Cell.bits"].clone();
     let mut decide = |clause: GenericConstraint| {
         declaration.availability = vec![clause];
@@ -1774,19 +1827,26 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
     let elementwise: Vec<TyArg> = elements.iter().cloned().map(TyArg::Ty).collect();
     let whole = vec![TyArg::value(expected.clone())];
     let forwarded = vec![TyArg::Ty(TyKind::RuntimePack(elements.clone()).into())];
+    let ctx = registered();
     for arguments in [elementwise, whole, forwarded] {
         let mut bindings = Bindings::default();
-        bind_ty_args(std::slice::from_ref(&pack), &arguments, &mut bindings).unwrap();
+        bind_ty_args(
+            &ctx,
+            std::slice::from_ref(&pack),
+            &held_args(&ctx, &arguments),
+            &mut bindings,
+        )
+        .unwrap();
         assert_eq!(
             bindings
-                .values
-                .get(&pack.binder())
+                .value(&ctx, &pack.binder())
+                .as_ref()
                 .and_then(ParamExpr::as_constant),
             Some(&expected)
         );
         assert_eq!(
-            bindings.types.get(&pack.binder()),
-            Some(&Ty::new(TyKind::RuntimePack(elements.clone())))
+            bindings.ty(&ctx, &pack.binder()),
+            Some(Ty::new(TyKind::RuntimePack(elements.clone())))
         );
     }
 }

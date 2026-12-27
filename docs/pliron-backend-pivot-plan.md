@@ -1269,7 +1269,7 @@ package's checked syntax.
 | W6.17 | R3554 (landed 2026-12-27) | `check-lifetimes` exports each value's type to follow it. Landed over type handles: `loan_lattice`, `register_loan_lattice`, `value_set`, and `destructor_rules::may_alias_owned_storage`, which ask a struct of `TypeDeclInfo`. A `value_set::Part` holds handles, so a destroyed part's place is built with no import. Beyond the entry: the loan check's own table of callees (`CalleeRefParams`) is gone, since `KgenModule::declaration` answers it, and with it the reference masks a package kept for it alone. `move_lattice` names no type, so its copy of the ownership rule over a `Ty` is gone too. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. What was measured is below. | W6.10, W6.11 |
 | W6.18 | R3555 (landed 2026-12-27) | The other passes export the types they rewrite. Landed over type handles in every pass of `transforms/`, `attr_type_walker`, and `scalar_truth::truth_lowering`. `witness_folds` matches a requirement with its member over two `!kgen.generator`s, `symbol_table` searches a declaration and a constant by the handles they hold, and `verify-parameters` keeps its scope as each parameter's type handle. Beyond the entry: `ensure-no-parameters` reads a struct and a function out of their own ops, where it exported both declarations. `AttrPart`, the walker's second reading of an attribute, is gone. | Nothing under `transforms/` calls `export_type`, `export_const`, `export_constant`, or `TrivialTypes::export`, which is deleted. What was measured is below. | W6.13, W6.14, W6.16a |
 | W6.19 | R3556 (landed 2026-12-27) | A symbol is mangled from a `Ty` and a `CtValue`. Landed as `mojito_dialect::mangling` over type handles, which the elaborator, the ops' verifiers, the emitter, and the LLVM lowering ask. The walk that spells a key stays one, `mojito_symbol::type_key`, over a trait (`KeyForm`) by which each form opens its own nodes. Beyond the entry: a key falls back to the display of what it names, so `mojito_dialect::display` prints a type, a parameter, and a value from their handles, and `spelled_type`, `spelled_param`, and `spelled_value` export nothing. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. What was measured is below. | W6.8 |
-| W6.20 | R3557 | The elaborator matches and infers parameters over `Ty`. | The four files name no `TyKind`. | W6.12, W6.19 |
+| W6.20 | R3557 (landed 2026-12-27) | The elaborator matches and infers parameters over `Ty`. Landed over type handles and parameter attributes: an instance's solutions (`Bindings`) are those, a call's facts (`CallFacts`, `CallReceiver`) hold them, and `equiv`, `unify`, `infer`, and `indirect` bind and compare them. `ParamDecl::aligned_pairs` pairs a declared list with either form's arguments (`types::ApplicationArgument`). The substitution still reads a `Ty`, so a reader there exports a solution, once (`Bindings::exports`). | The four files name no `TyKind`. What was measured is below. | W6.12, W6.19 |
 | W6.21 | R3558 | The elaborator substitutes an instance's parameters over `Ty`. | `substitute.rs` is deleted and the other two name no `TyKind`. | W6.8c, W6.20 |
 | W6.22 | R3559 | An instance is keyed by its parameters as Rust values. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.13, W6.21 |
 | W6.23 | R3560 | The elaborator exports the types of the ops it clones. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22 |
@@ -1867,6 +1867,28 @@ package's checked syntax.
     byte-identical for all 3,809 fixtures outside `parse_error`.
   - `mojito emit-dialect` of `hello_world` takes 153 ms, from 154 ms, and of
     `writable_trait_library` 0.91 s, from 0.93 s, in a release build, warm.
+- What R3557 (W6.20) found, on 2026-12-27:
+  - The solutions had to move with the four files: a matcher over handles that
+    fills a map of `Ty`s would export each answer. So `Bindings` holds handles,
+    and the substitution (R3558), the instance keys (R3559), and the constraint
+    clauses export what they read.
+  - Two halves still convert both ways. `Specializer::close_facts` exports a
+    call's facts, substitutes them, and imports the answer, and
+    `mono/availability.rs` imports a clause's operands to compare or bind them.
+    Both go with R3558.
+  - An `InstanceArg` is a `Ty` or a `ParamExpr` until R3559, so
+    `Bindings::instance_argument` exports each argument of a key.
+  - The elaborator's `ParamDecl` lists stay the check's: a declaration is no op
+    here yet (R3559).
+  - The dialects had a rule for a literal type's default already
+    (`instantiation::default_literal`), so the elaborator's own copy is gone.
+    `ParamContext::{elaborated_constant, elaborated_constant_typed}` had no
+    other reader and are gone too.
+  - The elaborated module (`mojito emit-dialect`), or the refusal, is
+    byte-identical for all 3,809 fixtures outside `parse_error`, and so is the
+    output of the 2,283 that run.
+  - `mojito emit-dialect` of `hello_world` takes 151 ms and of
+    `writable_trait_library` 0.91 s in a release build, warm, as before.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

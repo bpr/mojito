@@ -88,7 +88,7 @@ impl Instantiation<'_, '_, '_, '_> {
         let mut operands: Vec<Value> = operation.deref(self.ctx).operands().collect();
         let mut iterations = Vec::with_capacity(iterators.len());
         for iterator in iterators {
-            let iteration = Specializer::iteration_bindings(bindings, &binder, iterator);
+            let iteration = Specializer::iteration_bindings(self.ctx, bindings, &binder, &iterator);
             let Some(looped) = self.unroll_iteration(
                 operation,
                 (outer_block, &result_types),

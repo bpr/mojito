@@ -16,7 +16,7 @@ use pliron::r#type::TypeHandle;
 
 use super::declared_params::is_open;
 use super::param::boolean::as_bool;
-use super::param::generator::is_closed;
+use super::param::generator::is_closed_application;
 use super::param::value::{PayloadValue, is_symbolic};
 use super::param::{ParamKey, PayloadNode};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -63,7 +63,7 @@ pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, key
         PayloadTyArg::Val(key) => match &key.get(ctx).node {
             PayloadNode::Constant(value) => is_symbolic(ctx, value, keyed),
             PayloadNode::TypeShape(ty) => parametric_in(ctx, *ty, keyed),
-            _ => !(keyed && applies(ctx, *key) && is_closed(ctx, *key)),
+            _ => !(keyed && is_closed_application(ctx, *key)),
         },
         PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
             .iter()
@@ -333,13 +333,6 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
     // The walk replaces nothing, so only what it found matters.
     let _ = Replacing::new(ctx, &finder).ty(ty);
     finder.0.get()
-}
-
-/// Whether `key`, or an operand below it, applies a function.
-fn applies(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    matches!(node, PayloadNode::Apply { .. })
-        || node.operands().iter().any(|part| applies(ctx, *part))
 }
 
 /// The parameters `origin` holds: each open mutability cast, interior tag,

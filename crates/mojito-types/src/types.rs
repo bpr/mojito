@@ -4598,10 +4598,10 @@ impl ParamDecl {
     /// The arguments an instance's `arguments` give the argument binders
     /// ([`Self::argument_view`]) of `decls`, its struct's whole declared
     /// list: the instance without its origins and their `mut=` arguments.
-    pub fn instance_argument_view<'a>(
+    pub fn instance_argument_view<'a, A: ApplicationArgument>(
         decls: &[Self],
-        arguments: &'a [TyArg],
-    ) -> std::borrow::Cow<'a, [TyArg]> {
+        arguments: &'a [A],
+    ) -> std::borrow::Cow<'a, [A]> {
         if decls
             .iter()
             .any(|decl| decl.is_origin_mutability_binder(decls))
@@ -4612,14 +4612,11 @@ impl ParamDecl {
                     .map(|(_, argument)| argument.clone())
                     .collect(),
             )
-        } else if arguments
-            .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(..)))
-        {
+        } else if arguments.iter().any(A::is_origin_argument) {
             std::borrow::Cow::Owned(
                 arguments
                     .iter()
-                    .filter(|argument| !matches!(argument, TyArg::Origin(..)))
+                    .filter(|argument| !argument.is_origin_argument())
                     .cloned()
                     .collect(),
             )
@@ -4637,14 +4634,12 @@ impl ParamDecl {
     /// origin's `mut=` binder ([`Self::is_origin_mutability_binder`]) with
     /// nothing in a spelling that leaves its slot out (a call's argument
     /// view).
-    pub fn aligned_pairs<'d, 'a>(
+    pub fn aligned_pairs<'d, 'a, A: ApplicationArgument>(
         decls: &'d [Self],
-        arguments: &'a [TyArg],
-    ) -> impl Iterator<Item = (&'d Self, &'a TyArg)> + use<'d, 'a> {
+        arguments: &'a [A],
+    ) -> impl Iterator<Item = (&'d Self, &'a A)> + use<'d, 'a, A> {
         let declares_origins = decls.iter().any(Self::is_origin);
-        let carries_origins = arguments
-            .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(..)));
+        let carries_origins = arguments.iter().any(A::is_origin_argument);
         let skip_origin_binders = declares_origins && !carries_origins;
         let paired = move |decl: &&Self| !(skip_origin_binders && decl.is_origin());
         let skip_mutability = decls.iter().filter(paired).count() != arguments.len();
@@ -4654,9 +4649,9 @@ impl ParamDecl {
                 paired(decl) && !(skip_mutability && decl.is_origin_mutability_binder(decls))
             })
             .zip(
-                arguments.iter().filter(move |argument| {
-                    declares_origins || !matches!(argument, TyArg::Origin(..))
-                }),
+                arguments
+                    .iter()
+                    .filter(move |argument| declares_origins || !argument.is_origin_argument()),
             )
     }
 
@@ -5303,6 +5298,20 @@ pub enum TyArg {
     /// An origin attribute, of the attribute type its parameter declares:
     /// upstream's `!lit.origin<m>` or `!lit.origin.set`.
     Origin(crate::origin::Origin, OriginKind),
+}
+
+/// An argument of an application, in the check's form ([`TyArg`]) or the
+/// dialects', which a declared list pairs with its binders alike
+/// ([`ParamDecl::aligned_pairs`]).
+pub trait ApplicationArgument: Clone {
+    /// Whether this is an origin argument, of either attribute type.
+    fn is_origin_argument(&self) -> bool;
+}
+
+impl ApplicationArgument for TyArg {
+    fn is_origin_argument(&self) -> bool {
+        self.is_origin()
+    }
 }
 
 /// The attribute type of an origin argument: an `Origin` parameter's
@@ -9472,12 +9481,6 @@ pub fn is_symbolic(ty: &Ty) -> bool {
 /// so resolves nothing more.
 pub fn is_elaborated_symbolic(ty: &Ty) -> bool {
     symbolic_in(ty, true)
-}
-
-/// [`ct_value_is_symbolic`] of an elaborated value
-/// ([`is_elaborated_symbolic`]).
-pub fn ct_value_is_elaborated_symbolic(value: &CtValue) -> bool {
-    ct_value_symbolic_in(value, true)
 }
 
 /// Whether `ty` mentions a parameter that nothing inside it binds.

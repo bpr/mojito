@@ -34,7 +34,7 @@ use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
 use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_dialect::types::{export_type, import_type};
+use mojito_dialect::types::{export_ty_args, export_type, import_type};
 use mojito_dialect::value::GetWitness;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::symbol_ref::SymbolRef;
@@ -145,9 +145,9 @@ pub(in crate::native) struct CallFacts {
     /// Its compile-time arguments.
     pub(in crate::native) param_args: Vec<mojito_dialect::value::CallParamArg>,
     /// The arguments the checker solved.
-    pub(in crate::native) instantiated: Vec<TyArg>,
+    pub(in crate::native) instantiated: Vec<PayloadTyArg>,
     /// Its spelled receiver.
-    pub(in crate::native) spelled: Option<Ty>,
+    pub(in crate::native) spelled: Option<TypeHandle>,
 }
 
 /// The display a constant is built as at run time
@@ -557,7 +557,7 @@ impl<'a> Specializer<'a> {
                     &facts.param_args,
                     &facts.instantiated,
                     Some(&scope),
-                    facts.spelled.as_ref(),
+                    facts.spelled,
                 )
             })?;
             let reduced = bindings.reduced;
@@ -632,14 +632,15 @@ impl<'a> Specializer<'a> {
         facts: &CallFacts,
     ) -> Result<DirectBinding, MonoError> {
         let applied = self.closing(ctx, |this| {
-            let mut instantiated = facts.instantiated.clone();
+            let mut instantiated = export_ty_args(ctx, &this.exports, &facts.instantiated)
+                .map_err(|error| unexported(ctx, &error))?;
             if let Some(declaration) = this.declarations.get(callee) {
                 instantiated =
                     ParamDecl::argument_view_arguments(&declaration.param_decls, &instantiated);
             }
             let mut generator = SymbolRef::new(callee);
             this.apply_nested_generator(ctx, owner, &mut generator, &mut instantiated)?;
-            Ok((generator.to_string(), instantiated))
+            Ok((generator.to_string(), imported_args(ctx, &instantiated)?))
         })?;
         match applied {
             Closed::Blocked(blocker) => Ok(DirectBinding::Blocked(blocker)),
@@ -761,6 +762,11 @@ impl<'a> Specializer<'a> {
                 receiver,
             )
         })
+    }
+
+    /// What each type and parameter of the program was exported as.
+    pub(in crate::native) fn exports(&self) -> Rc<ExportContext> {
+        Rc::clone(&self.exports)
     }
 
     /// Whether `name` is an instance's name.
@@ -1294,12 +1300,13 @@ impl<'a> Specializer<'a> {
     /// iteration's `iterator`, the bindings of that iteration's clone of
     /// the body.
     pub(in crate::native) fn iteration_bindings(
+        ctx: &Context,
         bindings: &Bindings,
         binder: &ParamRef,
-        iterator: CtValue,
+        iterator: &CtValue,
     ) -> Bindings {
         let mut iteration = bindings.clone();
-        iteration.bind_constant(binder.clone(), iterator);
+        iteration.bind_constant(ctx, binder.clone(), iterator);
         iteration
     }
 
@@ -1338,21 +1345,14 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         callee: &str,
-        mut facts: CallFacts,
+        facts: &CallFacts,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
-        let bindings = self.instance_bindings(bindings);
-        if let Some(declaration) = self.declarations.get(callee) {
-            self.erase_valueless_call_arguments(
-                ctx,
-                callee,
-                &declaration.param_decls,
-                &mut facts.instantiated,
-                facts.spelled.as_mut(),
-                &bindings,
-            );
-        }
-        self.close_erased_facts(ctx, template, &facts, &bindings)
+        let erasing = self
+            .declarations
+            .get(callee)
+            .map(|declaration| (callee, declaration.param_decls.as_slice()));
+        self.close_facts(ctx, template, facts, erasing, bindings)
     }
 
     /// The facts of a call through a function value in `template` closed
@@ -1370,8 +1370,7 @@ impl<'a> Specializer<'a> {
         facts: &CallFacts,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
-        let bindings = self.instance_bindings(bindings);
-        self.close_erased_facts(ctx, template, facts, &bindings)
+        self.close_facts(ctx, template, facts, None, bindings)
     }
 
     /// The facts of the method call `site` in `template` closed under the
@@ -1388,21 +1387,11 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         template: &str,
         site: MethodCallSite<'_>,
-        mut facts: CallFacts,
+        facts: &CallFacts,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
-        let bindings = self.instance_bindings(bindings);
-        if let Some(target) = site.resolved {
-            self.erase_valueless_call_arguments(
-                ctx,
-                target,
-                site.param_decls,
-                &mut facts.instantiated,
-                None,
-                &bindings,
-            );
-        }
-        self.close_erased_facts(ctx, template, &facts, &bindings)
+        let erasing = site.resolved.map(|target| (target, site.param_decls));
+        self.close_facts(ctx, template, facts, erasing, bindings)
     }
 
     /// The blocker the member at `index` of the fragment of the application
@@ -1551,38 +1540,57 @@ fn close_ty(
 }
 
 impl Specializer<'_> {
-    /// The facts of a call whose valueless removed arguments are erased,
-    /// closed under the instance `bindings` stand for
-    /// ([`Self::close_call_facts`]): each type substituted, each solved
-    /// argument and each compile-time argument closed, its conformance
-    /// queries answered.
-    fn close_erased_facts(
+    /// The facts of a call closed under the instance `bindings` stand for
+    /// ([`Self::close_call_facts`]): each valueless argument binding a
+    /// parameter the function `erasing` names, of the parameters it lists,
+    /// removed erased, each type substituted, each solved argument and each
+    /// compile-time argument closed, its conformance queries answered.
+    fn close_facts(
         &mut self,
         ctx: &Context,
         template: &str,
         facts: &CallFacts,
+        erasing: Option<(&str, &[ParamDecl])>,
         bindings: &Bindings,
     ) -> Result<Closed<CallFacts>, MonoError> {
-        let bindings = bindings.clone();
+        let bindings = self.instance_bindings(bindings);
+        let exported =
+            |ty| export_type(ctx, &bindings.exports, ty).map_err(|error| unexported(ctx, &error));
+        let mut instantiated = export_ty_args(ctx, &bindings.exports, &facts.instantiated)
+            .map_err(|error| unexported(ctx, &error))?;
+        let mut spelled = facts.spelled.map(exported).transpose()?;
+        let receiver = facts
+            .receiver
+            .as_ref()
+            .map(|receiver| exported(receiver.ty))
+            .transpose()?;
+        if let Some((target, decls)) = erasing {
+            self.erase_valueless_call_arguments(
+                ctx,
+                target,
+                decls,
+                &mut instantiated,
+                spelled.as_mut(),
+                &bindings,
+            );
+        }
         let substituted = self.substituting(ctx, template, &bindings, |this| {
             let conforms = |subject: &ParamExpr, trait_name: &str| {
                 this.subject_conforms(ctx, subject, trait_name, &bindings)
             };
-            let receiver = facts
-                .receiver
-                .clone()
-                .map(|receiver| {
-                    close_ty(ctx, &receiver.ty, &bindings, &conforms)
-                        .map(|ty| CallReceiver { ty, ..receiver })
+            let close = |ty: &Ty| imported(ctx, &close_ty(ctx, ty, &bindings, &conforms)?);
+            let receiver = receiver
+                .as_ref()
+                .zip(facts.receiver.as_ref())
+                .map(|(ty, receiver)| {
+                    close(ty).map(|ty| CallReceiver {
+                        ty,
+                        result_slot: receiver.result_slot,
+                    })
                 })
                 .transpose()?;
-            let spelled = facts
-                .spelled
-                .as_ref()
-                .map(|ty| close_ty(ctx, ty, &bindings, &conforms))
-                .transpose()?;
-            let instantiated = facts
-                .instantiated
+            let spelled = spelled.as_ref().map(&close).transpose()?;
+            let instantiated = instantiated
                 .iter()
                 .map(|argument| {
                     substitute_arg(
@@ -1592,7 +1600,7 @@ impl Specializer<'_> {
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok((receiver, spelled, instantiated))
+            Ok((receiver, spelled, imported_args(ctx, &instantiated)?))
         })?;
         let (receiver, spelled, instantiated) = match substituted {
             Closed::Value(substituted) => substituted,
@@ -1609,8 +1617,12 @@ impl Specializer<'_> {
                             this.subject_conforms(ctx, subject, trait_name, &bindings)
                         })
                         .unwrap_or_else(|_| expr.clone());
-                    argument.expr = Some(match symbolic::closed_argument(ctx, &expr, &bindings) {
-                        Ok(closed) if symbolic::is_closed_residual(&closed) => closed,
+                    argument.expr = Some(match closed_expr(ctx, &expr, &bindings) {
+                        Ok(closed)
+                            if closed.as_constant().is_none() && closed.is_closed_application() =>
+                        {
+                            closed
+                        }
                         _ => this.applied(ctx, template, &expr, &bindings)?,
                     });
                 }
@@ -1619,9 +1631,18 @@ impl Specializer<'_> {
                 receiver: receiver.clone(),
                 param_args,
                 instantiated: instantiated.clone(),
-                spelled: spelled.clone(),
+                spelled,
             })
         })
+    }
+}
+
+/// The failure to export what a call holds.
+fn unexported(ctx: &Context, error: &mojito_dialect::pliron::result::Error) -> MonoError {
+    MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: error.disp(ctx).to_string(),
     }
 }
 

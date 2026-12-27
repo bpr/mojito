@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::generator::is_closed_application;
 use mojito_types::param_expr::{ParamError, ReflectQuery};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::FuncTy;
@@ -44,7 +45,7 @@ pub(super) fn closed_argument(
     ctx: &Context,
     expr: &ParamExpr,
     bindings: &Bindings,
-) -> Result<ParamExpr, MonoError> {
+) -> Result<ParamKey, MonoError> {
     if let Some(applications) = &bindings.applications
         && let Ok(folded) = fold_ct(ctx, expr, bindings, false, None)
         && folded.as_constant().is_none()
@@ -52,7 +53,7 @@ pub(super) fn closed_argument(
         && folded.is_closed()
         && applies_lowered(&folded, applications)
     {
-        return Ok(folded);
+        return imported_param(ctx, &folded);
     }
     // A binder's read closes to the attribute the instance binds, its
     // declared type kept, as upstream's substitution replaces a
@@ -61,16 +62,34 @@ pub(super) fn closed_argument(
     if let Some(binding) = expr
         .as_decl_ref()
         .and_then(|binder| bindings.values.get(binder))
-        .filter(|binding| binding.as_constant() == Some(&value))
+        .filter(|binding| {
+            bindings
+                .exported_value(ctx, **binding)
+                .is_some_and(|binding| binding.as_constant() == Some(&value))
+        })
     {
-        return Ok(binding.clone());
+        return Ok(*binding);
     }
-    ParamContext::detached()
-        .elaborated_constant(value)
-        .map_err(|error| MonoError {
+    value_binding(ctx, &value).ok_or_else(|| MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: ParamError::NotConstant(value.to_string()).to_string(),
+    })
+}
+
+/// [`closed_argument`], as the substitution holds it.
+pub(super) fn closed_expr(
+    ctx: &Context,
+    expr: &ParamExpr,
+    bindings: &Bindings,
+) -> Result<ParamExpr, MonoError> {
+    let closed = closed_argument(ctx, expr, bindings)?;
+    bindings
+        .exported_value(ctx, closed)
+        .ok_or_else(|| MonoError {
             kind: MonoErrorKind::Unsupported,
             function: None,
-            construct: error.to_string(),
+            construct: format!("the parameter `{}`", source(ctx, closed)),
         })
 }
 
@@ -103,8 +122,8 @@ pub(super) fn closed_cast_origin(
 }
 
 /// Whether `binding` is a residual [`closed_argument`] keys an instance by.
-pub(super) fn is_closed_residual(binding: &ParamExpr) -> bool {
-    binding.as_constant().is_none() && binding.is_closed_application()
+pub(super) fn is_closed_residual(ctx: &Context, binding: ParamKey) -> bool {
+    ParamAttr(binding).value(ctx).is_none() && is_closed_application(ctx, binding)
 }
 
 /// The applications a value argument of a struct type embedded in `expr`
@@ -141,19 +160,22 @@ pub(super) fn keyed_applications(expr: &ParamExpr) -> Vec<(SymbolRef, Vec<ParamE
 /// `TypeList.of[Trait=AnyType, NoneType, Self.T].values`) reads. A value
 /// binder binds as `ParamContext::constant` admits its attribute: a
 /// constant still holding an application unevaluated is left out (R2152).
-pub(super) fn ct_bindings(bindings: &Bindings) -> ParamBindings {
+pub(super) fn ct_bindings(ctx: &Context, bindings: &Bindings) -> ParamBindings {
     let mut bound = ParamBindings::new();
-    for (binder, value) in &bindings.values {
-        if !value
-            .as_constant()
-            .is_some_and(mojito_types::types::ct_value_is_symbolic)
+    for binder in bindings.values.keys() {
+        if let Some(value) = bindings.value(ctx, binder)
+            && !value
+                .as_constant()
+                .is_some_and(mojito_types::types::ct_value_is_symbolic)
         {
-            bound.bind(binder.id.clone(), value.clone());
+            bound.bind(binder.id.clone(), value);
         }
     }
-    for (binder, ty) in &bindings.types {
-        if !is_symbolic(ty) {
-            bound.bind_type(binder.id.clone(), ty.clone());
+    for binder in bindings.types.keys() {
+        if let Some(ty) = bindings.ty(ctx, binder)
+            && !is_symbolic(&ty)
+        {
+            bound.bind_type(binder.id.clone(), ty);
         }
     }
     bound
@@ -185,7 +207,7 @@ pub(super) fn type_member_application(
         return Ok(None);
     }
     ParamContext::detached()
-        .replace(&body, &ct_bindings(&member_bindings))
+        .replace(&body, &ct_bindings(ctx, &member_bindings))
         .map(Some)
 }
 
@@ -356,7 +378,9 @@ fn member_body(
         arguments.push(argument);
     }
     let mut member_bindings = instance.bindings;
-    bind_ty_args(&params, &arguments, &mut member_bindings).map_err(ParamError::Unsupported)?;
+    let arguments = imported_args(ctx, &arguments).map_err(unsupported)?;
+    bind_ty_args(ctx, &params, &arguments, &mut member_bindings)
+        .map_err(ParamError::Unsupported)?;
     Ok(Some((body, member_bindings)))
 }
 
@@ -497,7 +521,7 @@ fn fold_ct(
     // the first one it cannot. The oracle answers the current target too.
     let mut layout_failure = None;
     let replaced = context
-        .replace(expr, &ct_bindings(bindings))
+        .replace(expr, &ct_bindings(ctx, bindings))
         .and_then(|replaced| {
             context.answer_reflections(&replaced, &mut |subject, query| {
                 reflection_answer(ctx, subject, query, bindings)
@@ -526,10 +550,9 @@ fn fold_ct(
                     .iter()
                     .map(|arg| match arg.kind() {
                         ParamKind::DeclRef(binder) => bindings
-                            .types
-                            .get(binder)
+                            .ty(ctx, binder)
                             .filter(|ty| !is_symbolic(ty))
-                            .and_then(|ty| context.constant(CtValue::Type(ty.clone())).ok()),
+                            .and_then(|ty| context.constant(CtValue::Type(ty)).ok()),
                         ParamKind::TypeShape(ty) if is_symbolic(ty) => {
                             substitute_ty(ctx, ty, bindings)
                                 .ok()

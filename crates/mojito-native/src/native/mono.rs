@@ -31,11 +31,21 @@ pub(in crate::native) use method_call::{MethodCallSite, copies_builtin_receiver}
 use mojito_checked::checked::CheckedConst;
 use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_checked::declarations::{Declarations, Signature};
+use mojito_dialect::display::source;
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::kgen::param::value::{
+    PayloadValue, elaborated_argument, elaborated_constant, import_value,
+};
+use mojito_dialect::kgen::param::{ParamAttr, ParamKey, export_param, import_param};
+use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::package::PackageBodies;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_dialect::types::ExportContext;
+use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::type_facts;
+use mojito_dialect::types::{
+    ExportContext, PayloadTyArg, dyn_cast, export_type, import_ty_args, import_type,
+};
 use mojito_dialect::value::Const;
 use mojito_native_core::layout::StructFieldIndex;
 use mojito_native_core::target::NativeTarget;
@@ -275,15 +285,18 @@ pub(in crate::native) struct InstanceKey {
 pub(in crate::native) struct Bindings {
     /// Each type binder's solution, keyed by the binder's identity: two
     /// binders sharing a spelling are two entries.
-    types: HashMap<ParamRef, Ty>,
+    types: HashMap<ParamRef, TypeHandle>,
     /// Each value binder's attribute, keyed by identity as `types` is: a
-    /// constant (an elaborated one, [`ParamContext::elaborated_constant`])
-    /// or a closed application keyed unevaluated.
-    values: HashMap<ParamRef, ParamExpr>,
+    /// constant (an elaborated one, [`elaborated_constant`]) or a closed
+    /// application keyed unevaluated.
+    values: HashMap<ParamRef, ParamKey>,
     /// When building a generic struct's method: the owner's template name
     /// and its concrete instance type, the receiver's `Self` at the call's
     /// bindings, which keys the instance on its owner.
-    self_instance: Option<(String, Ty)>,
+    self_instance: Option<(String, TypeHandle)>,
+    /// What each solution was exported as, for the substitution, which reads
+    /// a [`Ty`] ([`Self::ty`], [`Self::value`]).
+    exports: Rc<ExportContext>,
     /// Each source struct's parameters, unparameterized associated types,
     /// and fields. Substitution renames a concrete application of a generic
     /// template to its instance symbol, and solves `C.Element` from them
@@ -324,26 +337,71 @@ impl Bindings {
     /// `Pointer` keeps the closed mutability its origin carries, its `mut`
     /// parameter, so `T = Pointer[mut=True, …]` and `T = Pointer[mut=False,
     /// …]` key two instances.
-    fn erase_origins(&mut self) {
+    fn erase_origins(&mut self, ctx: &Context) {
         self.types
             .values_mut()
             .chain(self.self_instance.iter_mut().map(|(_, ty)| ty))
-            .for_each(|ty| *ty = erase_origins(ty));
+            .for_each(|ty| *ty = type_facts::erase_origins(ctx, *ty));
         self.values.values_mut().for_each(|binding| {
-            if let Some(erased) = binding
-                .as_constant()
-                .and_then(|_| expr_binding(&binding.erase_origins()))
-            {
+            if let Some(erased) = ParamAttr(*binding).value(ctx).and_then(|_| {
+                elaborated_argument(ctx, type_facts::erase_param_origins(ctx, *binding))
+            }) {
                 *binding = erased;
             }
         });
     }
 
+    /// The solution of the type binder `binder`.
+    fn ty(&self, ctx: &Context, binder: &ParamRef) -> Option<Ty> {
+        self.exported(ctx, *self.types.get(binder)?)
+    }
+
+    /// The element types of the runtime pack the type binder `binder` is
+    /// bound to.
+    fn runtime_elements(&self, ctx: &Context, binder: &ParamRef) -> Option<Vec<Ty>> {
+        let pack = dyn_cast::<RuntimePackType>(ctx, *self.types.get(binder)?)?;
+        pack.0
+            .iter()
+            .map(|element| self.exported(ctx, *element))
+            .collect()
+    }
+
+    /// The attribute of the value binder `binder`.
+    fn value(&self, ctx: &Context, binder: &ParamRef) -> Option<ParamExpr> {
+        self.exported_value(ctx, *self.values.get(binder)?)
+    }
+
+    /// The argument `argument` as an instance's key holds it.
+    fn instance_argument(
+        &self,
+        ctx: &Context,
+        argument: &PayloadTyArg,
+    ) -> Result<InstanceArg, MonoError> {
+        match argument {
+            PayloadTyArg::Ty(ty) => self.exported(ctx, *ty).map(InstanceArg::Ty),
+            PayloadTyArg::Val(value) => self.exported_value(ctx, *value).map(InstanceArg::Value),
+            PayloadTyArg::Origin { .. } => None,
+        }
+        .ok_or_else(|| MonoError {
+            kind: MonoErrorKind::Unsupported,
+            function: None,
+            construct: format!("an instance keyed by `{}`", source(ctx, argument)),
+        })
+    }
+
+    fn exported(&self, ctx: &Context, ty: TypeHandle) -> Option<Ty> {
+        export_type(ctx, &self.exports, ty).ok()
+    }
+
+    fn exported_value(&self, ctx: &Context, value: ParamKey) -> Option<ParamExpr> {
+        export_param(ctx, &self.exports, &ParamAttr(value)).ok()
+    }
+
     /// Bind the value binder `binder` to the elaborated value `value`
     /// ([`value_binding`]). An elaborated-symbolic value binds nothing, so
     /// a read of the binder fails as unresolved.
-    fn bind_constant(&mut self, binder: ParamRef, value: CtValue) {
-        if let Some(binding) = value_binding(value) {
+    fn bind_constant(&mut self, ctx: &Context, binder: ParamRef, value: &CtValue) {
+        if let Some(binding) = value_binding(ctx, value) {
             self.values.insert(binder, binding);
         }
     }
@@ -439,6 +497,9 @@ pub(in crate::native) struct Specializer<'a> {
     /// conformance under way: the answer depends on nothing else, so a
     /// nested type's conformance reads its level below's.
     conformance_answers: RefCell<HashMap<(Ty, String), Option<bool>>>,
+    /// What each type and parameter of the program was exported as
+    /// ([`Bindings::exports`]).
+    exports: Rc<ExportContext>,
     callable_targets: HashMap<u32, (SymbolRef, bool)>,
     /// The bindings of the instance being specialized: an erased body
     /// forwarding its own binder as a callee's type argument
@@ -505,47 +566,53 @@ const ELABORATOR_STACK_BYTES: usize = 256 << 20;
 
 /// The attribute a value binder takes of the elaborated value `value`: its
 /// constant, a function symbol over a closed application unevaluated
-/// included ([`ParamContext::elaborated_constant`]). `None` for a value
-/// still symbolic after elaboration.
-fn value_binding(value: CtValue) -> Option<ParamExpr> {
-    ParamContext::detached().elaborated_constant(value).ok()
+/// included ([`elaborated_constant`]). `None` for a value still symbolic
+/// after elaboration.
+fn value_binding(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
+    elaborated_constant(ctx, import_value(ctx, value).ok()?)
 }
 
 /// The attribute a value binder takes of the value argument `argument`
-/// ([`expr_binding`]). `None` for a type or origin argument.
-fn argument_binding(argument: &TyArg) -> Option<ParamExpr> {
-    argument.as_expr().and_then(expr_binding)
-}
-
-/// The attribute a value binder takes of the parameter expression `expr`
-/// an argument holds: a residual itself, a closed value or placeholder its
-/// [`typed_value_binding`] at the argument's declared type.
-fn expr_binding(expr: &ParamExpr) -> Option<ParamExpr> {
-    match expr.as_constant() {
-        None => Some(expr.clone()),
-        Some(value) => typed_value_binding(value.clone(), expr.meta()),
+/// ([`elaborated_argument`]). `None` for a type or origin argument.
+fn argument_binding(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
+    match argument {
+        PayloadTyArg::Val(key) => elaborated_argument(ctx, *key),
+        PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => None,
     }
 }
 
-/// The [`value_binding`] of `value` at the declared type `meta` when that
-/// type is closed, as upstream binds a parameter to the typed attribute
-/// itself (`Writable : type_of(AnyType)`).
-fn typed_value_binding(
-    value: CtValue,
-    meta: &mojito_types::param_expr::MetaTy,
-) -> Option<ParamExpr> {
-    if meta.is_symbolic() || matches!(value, CtValue::Type(_)) {
-        return value_binding(value);
-    }
-    ParamContext::detached()
-        .elaborated_constant_typed(value, meta.clone())
-        .ok()
+/// The type `ty` as the dialects hold it.
+fn imported(ctx: &Context, ty: &Ty) -> Result<TypeHandle, MonoError> {
+    import_type(ctx, ty).map_err(|error| unimported(ctx, ty, &error))
 }
 
-/// Whether `binding` is a removed argument's placeholder
-/// ([`CtValue::RemovedArg`]).
-fn is_removed_binding(binding: &ParamExpr) -> bool {
-    binding.as_constant() == Some(&CtValue::RemovedArg)
+/// The parameter `expr` as the dialects hold it.
+fn imported_param(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey, MonoError> {
+    import_param(ctx, expr)
+        .map(|attr| attr.0)
+        .map_err(|error| unimported(ctx, expr, &error))
+}
+
+/// The arguments `arguments` as the dialects hold them.
+fn imported_args(ctx: &Context, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, MonoError> {
+    import_ty_args(ctx, arguments).map_err(|error| MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: error.disp(ctx).to_string(),
+    })
+}
+
+/// The failure of `named`, which the dialects do not hold.
+fn unimported(
+    ctx: &Context,
+    named: impl std::fmt::Display,
+    error: &mojito_dialect::pliron::result::Error,
+) -> MonoError {
+    MonoError {
+        kind: MonoErrorKind::Unsupported,
+        function: None,
+        construct: format!("`{named}`: {}", error.disp(ctx)),
+    }
 }
 
 /// The compile-time applications of lowered functions the elaboration's

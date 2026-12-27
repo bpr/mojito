@@ -15,7 +15,7 @@ use mojito_symbol::symbol::{
 use mojito_types::origin::{Origin, OriginParamId};
 use mojito_types::param_expr::{ParamExpr, ParamRef};
 use mojito_types::types::{
-    GenericConstraint, ParamDecl, Ty, TyArg, TyKind, substitute_origin_params,
+    ApplicationArgument, GenericConstraint, ParamDecl, Ty, TyArg, TyKind, substitute_origin_params,
 };
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -233,7 +233,10 @@ impl StructDeclaration {
     /// The arguments `arguments`, an instance of the struct, give its
     /// argument binders ([`Self::argument_view`]), position by position
     /// ([`ParamDecl::instance_argument_view`]).
-    pub fn view_arguments<'a>(&self, arguments: &'a [TyArg]) -> std::borrow::Cow<'a, [TyArg]> {
+    pub fn view_arguments<'a, A: ApplicationArgument>(
+        &self,
+        arguments: &'a [A],
+    ) -> std::borrow::Cow<'a, [A]> {
         ParamDecl::instance_argument_view(&self.param_decls, arguments)
     }
 

@@ -8,6 +8,10 @@ use super::seam::LifecycleDemand;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::domain::is_numeric_literal;
+use mojito_dialect::lit::type_decl_info::is_string_literal;
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::pop::memory::holds_reference;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::param_expr::ParamOp;
 use mojito_types::symbol_ref::SymbolRef;
@@ -84,6 +88,7 @@ impl<'a> Specializer<'a> {
             pending_struct_members: HashMap::new(),
             table_keys: HashMap::new(),
             conformance_answers: RefCell::default(),
+            exports: Rc::default(),
             layout_structs: Rc::default(),
             callable_targets: HashMap::new(),
             enclosing: Bindings::default(),
@@ -153,6 +158,7 @@ impl<'a> Specializer<'a> {
         Bindings {
             structs: Rc::clone(&self.struct_catalog),
             applications: Some(Rc::clone(&self.applications)),
+            exports: Rc::clone(&self.exports),
             ..Bindings::default()
         }
     }
@@ -284,6 +290,7 @@ impl<'a> Specializer<'a> {
     /// restate the owner's parameters, without those the body removed.
     pub(super) fn own_arguments(
         &self,
+        ctx: &Context,
         decls: &[ParamDecl],
         bindings: &Bindings,
         target: &str,
@@ -294,7 +301,7 @@ impl<'a> Specializer<'a> {
             .iter()
             .skip(owner_covered)
             .filter(|decl| !removed.contains(decl.id()))
-            .map(|decl| bound_argument(decl, bindings, target))
+            .map(|decl| bound_argument(ctx, decl, bindings, target))
             .collect()
     }
 
@@ -308,6 +315,7 @@ impl<'a> Specializer<'a> {
     /// as [`owner_argument`] erases a struct's.
     pub(super) fn mutability_arguments(
         &self,
+        ctx: &Context,
         declaration: &FunctionDeclaration,
         bindings: &mut Bindings,
         target: &str,
@@ -328,7 +336,7 @@ impl<'a> Specializer<'a> {
                 if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                     bindings.removed.push(binder);
                 }
-                owner_argument(decl, decls, bindings, target)
+                owner_argument(ctx, decl, decls, bindings, target)
             })
             .collect()
     }
@@ -343,7 +351,7 @@ impl<'a> Specializer<'a> {
         mut bindings: Bindings,
         arguments: Vec<InstanceArg>,
     ) -> Result<String, MonoError> {
-        bindings.erase_origins();
+        bindings.erase_origins(ctx);
         bindings.reduced = self.reduces(template, &bindings);
         // The generator without the unused arguments is the clone the
         // pipeline made of it, where the program or the package holds one
@@ -374,10 +382,10 @@ impl<'a> Specializer<'a> {
         if let Some(declaration) = self.declarations.get(template)
             && let Availability::Disproven(message) = self.availability(ctx, declaration, &bindings)
         {
-            let instance = bindings
-                .self_instance
-                .as_ref()
-                .map_or_else(|| "this instance".to_string(), |(_, ty)| format!("`{ty}`"));
+            let instance = bindings.self_instance.as_ref().map_or_else(
+                || "this instance".to_string(),
+                |(_, ty)| format!("`{}`", source(ctx, *ty)),
+            );
             return Err(self.error(
                 Some(template),
                 format!(
@@ -408,18 +416,18 @@ impl<'a> Specializer<'a> {
                     .map_or_default(|owner| owner.param_decls.as_slice());
                 arguments = ParamDecl::instance_binders(decls)
                     .filter(|decl| !removed.contains(decl.id()))
-                    .map(|decl| owner_argument(decl, decls, &bindings, template))
+                    .map(|decl| owner_argument(ctx, decl, decls, &bindings, template))
                     .chain(arguments.into_iter().map(Ok))
                     .collect::<Result<_, _>>()?;
                 None
             }
             Some((_, instance))
-                if let Some((name, _)) = instance.kind().as_non_simd_struct()
-                    && !instance.is_numeric_literal()
-                    && !instance.is_string_literal()
-                    && !instance.is_pointer_layout() =>
+                if let Some(name) = instance_struct(ctx, *instance)
+                    && !is_numeric_literal(ctx, *instance)
+                    && !is_string_literal(ctx, *instance)
+                    && !holds_reference(ctx, *instance) =>
             {
-                Some(name.to_string())
+                Some(name)
             }
             // The `SIMD` bridge, a literal, and a `Pointer`, whose
             // application keeps its template name, are no struct instance a
@@ -434,7 +442,7 @@ impl<'a> Specializer<'a> {
                     .get(owner_template.as_str())
                     .map_or_default(|owner| owner.param_decls.as_slice());
                 arguments = ParamDecl::instance_binders(decls)
-                    .map(|decl| owner_argument(decl, decls, &bindings, template))
+                    .map(|decl| owner_argument(ctx, decl, decls, &bindings, template))
                     .chain(arguments.into_iter().map(Ok))
                     .collect::<Result<_, _>>()?;
                 None
@@ -574,12 +582,12 @@ impl<'a> Specializer<'a> {
         let Some(key) = self.table_key(template) else {
             return Ok(None);
         };
-        let name = if let Some((name, _)) = bindings
+        let name = if let Some(name) = bindings
             .self_instance
             .as_ref()
-            .and_then(|(_, ty)| ty.kind().as_non_simd_struct())
+            .and_then(|(_, ty)| instance_struct(ctx, *ty))
         {
-            name.to_string()
+            name
         } else {
             let Some((owner, _)) = mojito_symbol::symbol::split_method_symbol(template) else {
                 return Ok(None);
@@ -613,13 +621,7 @@ impl<'a> Specializer<'a> {
         };
         let Some(arguments) = declaration
             .argument_binders()
-            .map(|decl| {
-                bindings
-                    .values
-                    .get(&decl.binder())
-                    .cloned()
-                    .map(TyArg::expr)
-            })
+            .map(|decl| bindings.value(ctx, &decl.binder()).map(TyArg::expr))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(None);
@@ -1133,7 +1135,10 @@ impl<'a> Specializer<'a> {
         // A binder the instance is keyed by an application of
         // ([`symbolic::closed_argument`]) reads that application.
         let reads_residual = !expr.free_parameters().is_empty()
-            && bindings.values.values().any(symbolic::is_closed_residual);
+            && bindings
+                .values
+                .values()
+                .any(|value| symbolic::is_closed_residual(ctx, *value));
         if !applies(expr) && !reads_residual {
             return Ok(expr.clone());
         }
@@ -1141,7 +1146,7 @@ impl<'a> Specializer<'a> {
         // (`h(L[i])` at the index), so that it folds once the inner one is
         // answered.
         let context = ParamContext::detached();
-        let closed = context.replace(expr, &ct_bindings(bindings));
+        let closed = context.replace(expr, &ct_bindings(ctx, bindings));
         let expr = closed.as_ref().unwrap_or(expr);
         if !applies(expr) {
             return Ok(expr.clone());
@@ -1289,7 +1294,7 @@ impl<'a> Specializer<'a> {
             let value = self.argument_value(ctx, template, arg, bindings)?;
             called_values.push(
                 value
-                    .and_then(|value| value.as_constant().cloned())
+                    .and_then(|value| bindings.exported_value(ctx, value)?.as_constant().cloned())
                     .ok_or_else(|| {
                         self.error(
                     Some(template),
@@ -1372,15 +1377,11 @@ impl<'a> Specializer<'a> {
             let Some((name, arguments)) = mojito_types::types::nominal_parts(&ty) else {
                 return Err(unresolved("an instance that is no struct", instance));
             };
-            bind_mutability_args(&owner.param_decls, &arguments, &mut instance_bindings);
-            bind_ty_args(
-                &owner.argument_view(),
-                &owner.view_arguments(&arguments),
-                &mut instance_bindings,
-            )
-            .map_err(|error| self.error(Some(template), error))?;
+            let arguments = imported_args(ctx, &arguments)?;
+            bind_application(ctx, owner, &arguments, &mut instance_bindings)
+                .map_err(|error| self.error(Some(template), error))?;
             let template_name = nominal_template(name).to_string();
-            instance_bindings.self_instance = Some((template_name, ty));
+            instance_bindings.self_instance = Some((template_name, imported(ctx, &ty)?));
         }
         for ((decl, arg), value) in own_decls.iter().zip(args).zip(parameter_values) {
             // An origin's `mut=` binder is bound here, and keyed with the
@@ -1392,7 +1393,7 @@ impl<'a> Specializer<'a> {
             match decl {
                 ParamDecl::Type { variadic, .. } => {
                     let ty = match arg.kind() {
-                        ParamKind::DeclRef(reference) => bindings.types.get(reference).cloned(),
+                        ParamKind::DeclRef(reference) => bindings.ty(ctx, reference),
                         // A closed type names its generic structs by their
                         // instances, as a shape does once substituted.
                         ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
@@ -1430,13 +1431,11 @@ impl<'a> Specializer<'a> {
                     }
                     // A type pack binds its element tuple too, which the
                     // thunk's reads over the pack (`len(Ts)`) fold under.
-                    match ty.kind() {
-                        TyKind::RuntimePack(elements) => {
-                            unify::bind_pack(&binder, elements.clone(), &mut instance_bindings);
-                        }
-                        _ => {
-                            instance_bindings.types.insert(binder, ty);
-                        }
+                    let ty = imported(ctx, &ty)?;
+                    if let Some(elements) = pack_elements(ctx, ty) {
+                        bind_pack(ctx, &binder, &elements, &mut instance_bindings);
+                    } else {
+                        instance_bindings.types.insert(binder, ty);
                     }
                 }
                 ParamDecl::Value { .. } => {
@@ -1447,7 +1446,9 @@ impl<'a> Specializer<'a> {
                         continue;
                     };
                     if keyed && !mutability {
-                        arguments.push(InstanceArg::Value(value.clone()));
+                        arguments.push(
+                            instance_bindings.instance_argument(ctx, &PayloadTyArg::Val(value))?,
+                        );
                     }
                     instance_bindings.values.insert(binder, value);
                 }
@@ -1455,6 +1456,7 @@ impl<'a> Specializer<'a> {
             }
         }
         arguments.extend(self.mutability_arguments(
+            ctx,
             declaration,
             &mut instance_bindings,
             function,
@@ -1553,28 +1555,28 @@ impl<'a> Specializer<'a> {
         template: &str,
         arg: &ParamExpr,
         bindings: &Bindings,
-    ) -> Result<Option<ParamExpr>, MonoError> {
+    ) -> Result<Option<ParamKey>, MonoError> {
         // A binder the instance is keyed by an application of passes that
         // application's value.
         if let ParamKind::DeclRef(reference) = arg.kind()
             && !bindings
                 .values
                 .get(reference)
-                .is_some_and(symbolic::is_closed_residual)
+                .is_some_and(|value| symbolic::is_closed_residual(ctx, *value))
         {
-            return Ok(bindings.values.get(reference).cloned());
+            return Ok(bindings.values.get(reference).copied());
         }
         if let Some(value) = eval_ct(ctx, arg, bindings)
             .ok()
             .or_else(|| arg.frozen_struct())
         {
-            return Ok(value_binding(value));
+            return Ok(value_binding(ctx, &value));
         }
         let applied = self.applied(ctx, template, arg, bindings)?;
         Ok(eval_ct(ctx, &applied, bindings)
             .ok()
             .or_else(|| applied.frozen_struct())
-            .and_then(value_binding))
+            .and_then(|value| value_binding(ctx, &value)))
     }
 
     /// The binders a compile-time application of the nested body
@@ -1617,7 +1619,7 @@ impl<'a> Specializer<'a> {
             match decl {
                 ParamDecl::Type { variadic, .. } => {
                     let ty = match arg.kind() {
-                        ParamKind::DeclRef(reference) => bindings.types.get(reference).cloned(),
+                        ParamKind::DeclRef(reference) => bindings.ty(ctx, reference),
                         ParamKind::TypeShape(ty) | ParamKind::Constant(CtValue::Type(ty)) => {
                             substitute_ty(ctx, ty, bindings).ok()
                         }
@@ -1647,7 +1649,7 @@ impl<'a> Specializer<'a> {
                             ),
                         )
                     })?;
-                    bind_enclosing_type(decl, &binder, ty, &mut bound);
+                    bind_enclosing_type(ctx, decl, &binder, imported(ctx, &ty)?, &mut bound);
                 }
                 ParamDecl::Value { .. } => {
                     let value = self
@@ -2056,10 +2058,8 @@ impl<'a> Specializer<'a> {
         // nested body's generator applied to the instance it is declared
         // in), which no folded constant holds.
         if let Some(reference) = value.as_decl_ref()
-            && let Some(function @ CtValue::FuncSymbol(_)) = bindings
-                .values
-                .get(reference)
-                .and_then(ParamExpr::as_constant)
+            && let Some(function) = bindings.value(ctx, reference)
+            && let Some(function @ CtValue::FuncSymbol(_)) = function.as_constant()
         {
             return Ok(Const::of_parameter_value(function, ty));
         }
@@ -2071,7 +2071,7 @@ impl<'a> Specializer<'a> {
         // alias `conforms_to(T, Copyable)`) is its body there.
         let applied = match value.kind() {
             ParamKind::BindParams { .. } => mojito_types::param_expr::ParamContext::detached()
-                .replace(value, &symbolic::ct_bindings(bindings))
+                .replace(value, &symbolic::ct_bindings(ctx, bindings))
                 .ok(),
             _ => None,
         };
@@ -2206,8 +2206,13 @@ impl<'a> Specializer<'a> {
                     SymbolRef::new(self.enqueue(ctx, target, self.base_bindings(), Vec::new())?);
                 continue;
             }
-            let (bindings, arguments, _) =
-                self.infer_receiver_call(ctx, owner, target, param_ty, ReceiverCall::default())?;
+            let (bindings, arguments, _) = self.infer_receiver_call(
+                ctx,
+                owner,
+                target,
+                imported(ctx, param_ty)?,
+                ReceiverCall::default(),
+            )?;
             // An instance that erased a struct parameter its constructor
             // reads names no construction for the default: each call leaving
             // the slot out builds the struct its own application spells,
@@ -2380,9 +2385,10 @@ impl<'a> Specializer<'a> {
             .collect::<Result<Vec<_>, _>>()?;
         let (mut bindings, mut instance_arguments) =
             self.nested_bindings(ctx, target, &self.enclosing, false)?;
+        let arguments = imported_args(ctx, &arguments)?;
         self.bind_instantiated_arguments(ctx, owner, target, &decls, &arguments, &mut bindings)?;
         apply_defaults(ctx, &decls, &[], &mut bindings)?;
-        instance_arguments.extend(ordered_arguments(&decls, &bindings, target)?);
+        instance_arguments.extend(ordered_arguments(ctx, &decls, &bindings, target)?);
         self.enqueue(ctx, target, bindings, instance_arguments)
     }
 
@@ -2459,7 +2465,7 @@ impl<'a> Specializer<'a> {
                 ));
             }
             let (enclosing, own) = arguments.split_at(scope.len());
-            let bound = self.bound_enclosing_arguments(owner, target, &scope, enclosing)?;
+            let bound = self.bound_enclosing_arguments(ctx, owner, target, &scope, enclosing)?;
             let (bindings, instance_arguments) =
                 self.nested_bindings(ctx, target, &bound, false)?;
             (bindings, instance_arguments, own)
@@ -2468,18 +2474,26 @@ impl<'a> Specializer<'a> {
         };
         if let Some(receiver) = receiver {
             let receiver = substitute_ty(ctx, receiver, &self.enclosing)?;
-            self.bind_static_receiver(ctx, owner, target, &receiver, &mut bindings)?;
+            self.bind_static_receiver(
+                ctx,
+                owner,
+                target,
+                imported(ctx, &receiver)?,
+                &mut bindings,
+            )?;
         }
         // The symbol binds the whole declared list, origin binders and
         // their `mut=` binders in place, as upstream's does; an origin
         // erases, and a `mut=` binder keys the instance as a call's does.
         let whole = own.len() == declared.len() && declared.len() != decls.len();
         let bound_decls = if whole { &declared } else { &decls };
-        self.bind_instantiated_arguments(ctx, owner, target, bound_decls, own, &mut bindings)?;
+        let own = imported_args(ctx, own)?;
+        self.bind_instantiated_arguments(ctx, owner, target, bound_decls, &own, &mut bindings)?;
         apply_defaults(ctx, &decls, &[], &mut bindings)?;
-        instance_arguments.extend(ordered_arguments(&decls, &bindings, target)?);
+        instance_arguments.extend(ordered_arguments(ctx, &decls, &bindings, target)?);
         if whole && let Some(declaration) = self.declarations.get(target) {
             instance_arguments.extend(self.mutability_arguments(
+                ctx,
                 declaration,
                 &mut bindings,
                 target,
@@ -2515,7 +2529,7 @@ impl<'a> Specializer<'a> {
             .drain(..scope.len())
             .map(|argument| substitute_arg(ctx, &argument, &self.enclosing))
             .collect::<Result<Vec<_>, _>>()?;
-        let bound = self.bound_enclosing_arguments(owner, target, &scope, &enclosing)?;
+        let bound = self.bound_enclosing_arguments(ctx, owner, target, &scope, &enclosing)?;
         let (bindings, instance_arguments) = self.nested_bindings(ctx, target, &bound, false)?;
         *target =
             SymbolRef::new(self.nested_generator(ctx, target, bindings, &instance_arguments)?);
@@ -2527,23 +2541,24 @@ impl<'a> Specializer<'a> {
     /// applies its generator to ([`Self::function_value_instance`]).
     fn bound_enclosing_arguments(
         &self,
+        ctx: &Context,
         owner: &str,
         target: &str,
         scope: &[ParamDecl],
         arguments: &[TyArg],
     ) -> Result<Bindings, MonoError> {
         let mut bound = self.base_bindings();
-        for (decl, argument) in scope.iter().zip(arguments) {
+        for (decl, argument) in scope.iter().zip(&imported_args(ctx, arguments)?) {
             let binder = decl.binder();
             match (decl, argument) {
-                (ParamDecl::Type { .. }, TyArg::Ty(ty)) => {
-                    bind_enclosing_type(decl, &binder, ty.clone(), &mut bound);
+                (ParamDecl::Type { .. }, PayloadTyArg::Ty(ty)) => {
+                    bind_enclosing_type(ctx, decl, &binder, *ty, &mut bound);
                 }
                 // A deferred slot binds nothing, so a read of the binder
                 // fails as unresolved.
-                (ParamDecl::Value { .. }, argument) if argument.leaves_open(decl) => {}
+                (ParamDecl::Value { .. }, argument) if leaves_open(ctx, argument, decl) => {}
                 (ParamDecl::Value { .. }, argument)
-                    if let Some(value) = argument_binding(argument) =>
+                    if let Some(value) = argument_binding(ctx, argument) =>
                 {
                     bound.values.insert(binder, value);
                 }
@@ -2553,8 +2568,9 @@ impl<'a> Specializer<'a> {
                         Some(owner),
                         format!(
                             "function value `{target}` binds its enclosing binder `{}` to \
-                             `{argument}`",
-                            binder.name
+                             `{}`",
+                            binder.name,
+                            source(ctx, argument)
                         ),
                     ));
                 }
@@ -2601,14 +2617,8 @@ impl<'a> Specializer<'a> {
             .map(|decl| {
                 let binder = decl.binder();
                 let argument = match decl {
-                    ParamDecl::Type { .. } => {
-                        bindings.types.get(&binder).cloned().map(InstanceArg::Ty)
-                    }
-                    ParamDecl::Value { .. } => bindings
-                        .values
-                        .get(&binder)
-                        .cloned()
-                        .map(InstanceArg::Value),
+                    ParamDecl::Type { .. } => bindings.ty(ctx, &binder).map(InstanceArg::Ty),
+                    ParamDecl::Value { .. } => bindings.value(ctx, &binder).map(InstanceArg::Value),
                     ParamDecl::Origin { .. } => None,
                 };
                 argument.ok_or_else(|| {
@@ -2639,7 +2649,7 @@ impl<'a> Specializer<'a> {
             .flat_map(|declaration| declaration.mutability_binders())
             .filter(|decl| !removed.contains(decl.id()))
         {
-            arguments.push(bound_argument(decl, &bindings, target)?);
+            arguments.push(bound_argument(ctx, decl, &bindings, target)?);
         }
         Ok((bindings, arguments))
     }
@@ -2658,13 +2668,12 @@ impl<'a> Specializer<'a> {
         bindings: Bindings,
         arguments: &[InstanceArg],
     ) -> Result<String, MonoError> {
-        let base = match bindings.self_instance.as_ref().map(|(_, ty)| ty.kind()) {
-            Some(struct_ty) if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                mojito_symbol::symbol::retarget_method_symbol(target, name)
-                    .unwrap_or_else(|| target.to_string())
-            }
-            _ => target.to_string(),
-        };
+        let base = bindings
+            .self_instance
+            .as_ref()
+            .and_then(|(_, ty)| instance_struct(ctx, *ty))
+            .and_then(|name| mojito_symbol::symbol::retarget_method_symbol(target, &name))
+            .unwrap_or_else(|| target.to_string());
         let generator = instance_name(ctx, &base, arguments)?;
         self.nested_generators
             .insert(generator.clone(), (target.to_string(), bindings));
@@ -2691,7 +2700,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         target: &str,
         bindings: &Bindings,
-    ) -> Option<(String, Ty)> {
+    ) -> Option<(String, TypeHandle)> {
         let mut root = target;
         while let Some(enclosing) = self
             .declarations
@@ -2870,7 +2879,7 @@ impl<'a> Specializer<'a> {
             self.discovered_types.remove(ty);
             return Ok(());
         }
-        let Some(bindings) = self.struct_bindings(owner, ty)? else {
+        let Some(bindings) = self.struct_bindings(ctx, owner, ty)? else {
             return Ok(());
         };
         // A field type may apply a function to the struct's parameters
@@ -2912,7 +2921,13 @@ impl<'a> Specializer<'a> {
             // instance. Renaming concrete applications to instance
             // symbols is the Collections slice's canonicalization
             // prerequisite.
-            if !fields_equivalent(&existing.fields, &fields) {
+            let handles = |fields: &[(String, Ty)]| {
+                fields
+                    .iter()
+                    .map(|(name, ty)| Ok((name.clone(), imported(ctx, ty)?)))
+                    .collect::<Result<Vec<_>, MonoError>>()
+            };
+            if !fields_equivalent(ctx, &handles(&existing.fields)?, &handles(&fields)?) {
                 return Err(self.error(
                     Some(owner),
                     format!(
@@ -2957,13 +2972,8 @@ impl<'a> Specializer<'a> {
             return Ok(());
         };
         let mut bindings = self.base_bindings();
-        bind_mutability_args(&template.param_decls, &arguments, &mut bindings);
-        bind_ty_args(
-            &template.argument_view(),
-            &template.view_arguments(&arguments),
-            &mut bindings,
-        )
-        .map_err(|e| {
+        let arguments = imported_args(ctx, &arguments)?;
+        bind_application(ctx, template, &arguments, &mut bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing struct `{}`: {e}", template.name),
@@ -3011,13 +3021,8 @@ impl<'a> Specializer<'a> {
             return Ok(());
         };
         let mut bindings = self.base_bindings();
-        bind_mutability_args(&template.param_decls, &arguments, &mut bindings);
-        bind_ty_args(
-            &template.argument_view(),
-            &template.view_arguments(&arguments),
-            &mut bindings,
-        )
-        .map_err(|e| {
+        let arguments = imported_args(ctx, &arguments)?;
+        bind_application(ctx, template, &arguments, &mut bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing struct `{}`: {e}", template.name),
@@ -3140,7 +3145,7 @@ impl<'a> Specializer<'a> {
                     continue;
                 };
                 let template_name = name.split("$mono").next().unwrap_or(name).to_string();
-                let Some(bindings) = self.struct_bindings(owner, &ty)? else {
+                let Some(bindings) = self.struct_bindings(ctx, owner, &ty)? else {
                     continue;
                 };
                 if method != "__deinit__"
@@ -3212,7 +3217,7 @@ impl<'a> Specializer<'a> {
         let Some((name, _)) = ty.kind().as_non_simd_struct() else {
             return Ok(None);
         };
-        let Some(bindings) = self.struct_bindings(owner, ty)? else {
+        let Some(bindings) = self.struct_bindings(ctx, owner, ty)? else {
             return Ok(None);
         };
         let template = nominal_template(name);
@@ -3273,7 +3278,12 @@ impl<'a> Specializer<'a> {
 
     /// The bindings of the struct instance `ty`, `None` when it names no
     /// struct template or applies too few of its parameters.
-    fn struct_bindings(&self, owner: &str, ty: &Ty) -> Result<Option<Bindings>, MonoError> {
+    fn struct_bindings(
+        &self,
+        ctx: &Context,
+        owner: &str,
+        ty: &Ty,
+    ) -> Result<Option<Bindings>, MonoError> {
         let Some((name, arguments)) = ty.kind().as_non_simd_struct() else {
             return Ok(None);
         };
@@ -3289,23 +3299,15 @@ impl<'a> Specializer<'a> {
             return Ok(None);
         }
         let mut bindings = self.base_bindings();
-        bind_mutability_args(&template.param_decls, arguments, &mut bindings);
-        bind_ty_args(
-            &template.argument_view(),
-            &template.view_arguments(arguments),
-            &mut bindings,
-        )
-        .map_err(|e| {
+        let applied = imported_args(ctx, arguments)?;
+        bind_application(ctx, template, &applied, &mut bindings).map_err(|e| {
             self.error(
                 Some(owner),
                 format!("monomorphizing struct `{template_name}`: {e}"),
             )
         })?;
         if name != template_name {
-            bindings.self_instance = Some((
-                template_name.to_string(),
-                TyKind::Struct(name.clone(), arguments.clone()).into(),
-            ));
+            bindings.self_instance = Some((template_name.to_string(), imported(ctx, ty)?));
         }
         Ok(Some(bindings))
     }
@@ -3359,6 +3361,7 @@ impl<'a> Specializer<'a> {
                 0
             };
             let Ok(method_arguments) = self.own_arguments(
+                ctx,
                 &function_decl.argument_view(),
                 bindings,
                 &candidate,
@@ -3602,13 +3605,25 @@ fn runtime_pack(ctx: &Context, elements: &[CtValue], bindings: &Bindings) -> Opt
 /// to `ty`: a type pack's list binder whole ([`super::unify::bind_pack`]),
 /// as a callee's own pack binds, so a pack read in the nested body
 /// (`len(Ts)`) folds.
-fn bind_enclosing_type(decl: &ParamDecl, binder: &ParamRef, ty: Ty, bindings: &mut Bindings) {
-    match ty.kind() {
-        TyKind::RuntimePack(elements) if matches!(decl, ParamDecl::Type { variadic: true, .. }) => {
-            super::unify::bind_pack(binder, elements.clone(), bindings);
-        }
-        _ => {
-            bindings.types.insert(binder.clone(), ty);
-        }
+fn bind_enclosing_type(
+    ctx: &Context,
+    decl: &ParamDecl,
+    binder: &ParamRef,
+    ty: TypeHandle,
+    bindings: &mut Bindings,
+) {
+    if matches!(decl, ParamDecl::Type { variadic: true, .. })
+        && let Some(elements) = pack_elements(ctx, ty)
+    {
+        bind_pack(ctx, binder, &elements, bindings);
+    } else {
+        bindings.types.insert(binder.clone(), ty);
     }
+}
+
+/// The name of the struct `ty` applies other than `SIMD`.
+fn instance_struct(ctx: &Context, ty: TypeHandle) -> Option<String> {
+    dyn_cast::<StructType>(ctx, ty)
+        .map(|applied| applied.symbol.clone())
+        .filter(|name| *name != LangItem::Simd.linked())
 }

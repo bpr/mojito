@@ -1,67 +1,41 @@
-//! Type/field equivalence, constant-register scans, and callable
-//! canonicalization.
+//! What two types an instance holds are to each other: one layout
+//! ([`fields_equivalent`]), or one type but for what erases from the runtime
+//! ABI ([`ty_equal_modulo_origins`]).
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::FuncTy;
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::param::domain::declared_struct;
+use mojito_dialect::kgen::param::order::{self, same_type};
+use mojito_dialect::kgen::pog::PogDefault;
+use mojito_dialect::kgen::types::{
+    FuncType, ParamListType, PointerType, StructType as TupleType, VariantType,
+};
+use mojito_dialect::kgen::utils::signature_types;
+use mojito_dialect::lit::types::{RefPackType, RefType};
+use mojito_dialect::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
+use mojito_dialect::pliron::r#type::Type;
+use mojito_dialect::pop::memory::pointer_layout;
+use mojito_dialect::pop::types::ArrayType;
+use mojito_dialect::type_facts::same_space;
 
 /// Field-list equivalence for name-colliding struct instances: strict
 /// structural equality except that pointer types collapse (one opaque
 /// target word, drop-inert) and origins erase, recursing through nested
 /// aggregate shapes and reference referents.
-pub(super) fn fields_equivalent(a: &[(String, Ty)], b: &[(String, Ty)]) -> bool {
+pub(super) fn fields_equivalent(
+    ctx: &Context,
+    a: &[(String, TypeHandle)],
+    b: &[(String, TypeHandle)],
+) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
-            .all(|((a_name, a_ty), (b_name, b_ty))| a_name == b_name && ty_equivalent(a_ty, b_ty))
-}
-
-pub(super) fn ty_equivalent(a: &Ty, b: &Ty) -> bool {
-    match (a.kind(), b.kind()) {
-        (a, b) if a.is_pointer_layout() && b.is_pointer_layout() => true,
-        (TyKind::KgenPointer { .. }, TyKind::KgenPointer { .. }) => true,
-        (TyKind::LitRefPack { elements: a, .. }, TyKind::LitRefPack { elements: b, .. }) => {
-            a.len() == b.len()
-        }
-        // A reference is one target word whatever its origin.
-        (TyKind::Ref(a), TyKind::Ref(b)) => {
-            a.mutability == b.mutability && ty_equivalent(&a.referent, &b.referent)
-        }
-        (a, b)
-            if let (Some((a_name, a_args)), Some((b_name, b_args))) =
-                (a.as_non_simd_struct(), b.as_non_simd_struct()) =>
-        {
-            a_name == b_name
-                && a_args.len() == b_args.len()
-                && a_args.iter().zip(b_args).all(|(a, b)| match (a, b) {
-                    (TyArg::Ty(a), TyArg::Ty(b)) => ty_equivalent(a, b),
-                    // The origin tail erases from the runtime ABI.
-                    (TyArg::Origin(..), TyArg::Origin(..)) => true,
-                    _ => a == b,
-                })
-        }
-        (TyKind::Tuple(a), TyKind::Tuple(b)) | (TyKind::RuntimePack(a), TyKind::RuntimePack(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ty_equivalent(a, b))
-        }
-        (TyKind::VariadicPack(a), TyKind::VariadicPack(b)) => ty_equivalent(a, b),
-        (
-            TyKind::PopArray {
-                size: a_size,
-                element: a,
-            },
-            TyKind::PopArray {
-                size: b_size,
-                element: b,
-            },
-        ) => a_size == b_size && ty_equivalent(a, b),
-        _ => a == b,
-    }
+            .all(|((a_name, a), (b_name, b))| a_name == b_name && types_equivalent(ctx, *a, *b))
 }
 
 /// How many leading method `param_decls` restate the owner struct's own
-/// parameters: `__init__` declarations prepend them (`src/mir.rs`), and the
-/// owner-bound instance identity already carries their solutions.
+/// parameters: `__init__` declarations prepend them, and the owner-bound
+/// instance identity already carries their solutions.
 pub(super) fn owner_covered_prefix(
     struct_params: &[ParamDecl],
     method_params: &[ParamDecl],
@@ -85,230 +59,130 @@ pub(super) fn owner_covered_prefix(
 /// requiring mutability agreement. A `Pointer` is the struct upstream
 /// declares, so its `mut` and address-space value arguments compare as any
 /// struct's value arguments do.
-pub(super) fn ty_equal_modulo_origins(a: &Ty, b: &Ty) -> bool {
-    match (a.kind(), b.kind()) {
-        (TyKind::Ref(a), TyKind::Ref(b)) => {
-            a.mutability == b.mutability
-                && a.address_space == b.address_space
-                && ty_equal_modulo_origins(&a.referent, &b.referent)
-        }
-        (
-            TyKind::KgenPointer {
-                element: a,
-                address_space: a_space,
-            },
-            TyKind::KgenPointer {
-                element: b,
-                address_space: b_space,
-            },
-        ) => a_space == b_space && ty_equal_modulo_origins(a, b),
-        (TyKind::LitRefPack { elements: a, .. }, TyKind::LitRefPack { elements: b, .. }) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ty_equal_modulo_origins(a, b))
-        }
-        (a, b)
-            if let (Some((a_name, a_args)), Some((b_name, b_args))) =
-                (a.as_non_simd_struct(), b.as_non_simd_struct()) =>
-        {
-            a_name == b_name
-                && a_args.len() == b_args.len()
-                && a_args.iter().zip(b_args).all(|(a, b)| match (a, b) {
-                    (TyArg::Ty(a), TyArg::Ty(b)) => ty_equal_modulo_origins(a, b),
-                    (TyArg::Origin(..), TyArg::Origin(..)) => true,
-                    _ => a == b,
-                })
-        }
-        (TyKind::Tuple(a), TyKind::Tuple(b))
-        | (TyKind::RuntimePack(a), TyKind::RuntimePack(b))
-        | (TyKind::Variant(a), TyKind::Variant(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ty_equal_modulo_origins(a, b))
-        }
-        (TyKind::ComptimeList(a), TyKind::ComptimeList(b))
-        | (TyKind::ParamList(a), TyKind::ParamList(b))
-        | (TyKind::VariadicPack(a), TyKind::VariadicPack(b)) => ty_equal_modulo_origins(a, b),
-        // Callable environments (`thin` vs `capturing[origin@N]`) and
-        // parameter-name/convention spellings erase from the runtime ABI:
-        // one two-word value shape serves every `def(...)` contract with the
-        // same parameter/return/raising structure.
-        (TyKind::Func(a_func), TyKind::Func(b_func)) => {
-            let FuncTy {
-                params: a_params,
-                ret: a_ret,
-                required: a_required,
-                variadic: a_variadic,
-                kw_variadic: a_kw_variadic,
-                positional_only: a_positional_only,
-                keyword_only: a_keyword_only,
-                raises: a_raises,
-                error: a_error,
-                ..
-            } = &**a_func;
-            let FuncTy {
-                params: b_params,
-                ret: b_ret,
-                required: b_required,
-                variadic: b_variadic,
-                kw_variadic: b_kw_variadic,
-                positional_only: b_positional_only,
-                keyword_only: b_keyword_only,
-                raises: b_raises,
-                error: b_error,
-                ..
-            } = &**b_func;
-            let option_eq = |a: &Option<Ty>, b: &Option<Ty>| match (a, b) {
-                (Some(a), Some(b)) => ty_equal_modulo_origins(a, b),
-                (None, None) => true,
+pub(super) fn ty_equal_modulo_origins(ctx: &Context, a: TypeHandle, b: TypeHandle) -> bool {
+    let same = |a: TypeHandle, b: TypeHandle| ty_equal_modulo_origins(ctx, a, b);
+    if a == b {
+        return true;
+    }
+    if let Some((a, b)) = both::<RefType>(ctx, a, b) {
+        return same_type(ctx, a.origin.ty, b.origin.ty)
+            && same_space(ctx, &a.address_space, &b.address_space)
+            && same(a.referent, b.referent);
+    }
+    if let Some((a, b)) = both::<PointerType>(ctx, a, b) {
+        return same_space(ctx, &a.address_space, &b.address_space) && same(a.element, b.element);
+    }
+    if let Some((a, b)) = both::<FuncType>(ctx, a, b) {
+        return same_signature(ctx, &a, &b);
+    }
+    if let Some((a, b)) = both::<ComptimeListType>(ctx, a, b) {
+        return same(a.0, b.0);
+    }
+    if let Some((a, b)) = both::<ParamListType>(ctx, a, b) {
+        return same(a.0, b.0);
+    }
+    if let Some((a, b)) = both::<VariadicPackType>(ctx, a, b) {
+        return same(a.0, b.0);
+    }
+    let held = both::<RefPackType>(ctx, a, b)
+        .map(|(a, b)| (a.elements, b.elements))
+        .or_else(|| both::<TupleType>(ctx, a, b).map(|(a, b)| (a.0, b.0)))
+        .or_else(|| both::<RuntimePackType>(ctx, a, b).map(|(a, b)| (a.0, b.0)))
+        .or_else(|| both::<VariantType>(ctx, a, b).map(|(a, b)| (a.0, b.0)));
+    if let Some((a, b)) = held {
+        return paired(&a, &b, same);
+    }
+    applications_agree(ctx, a, b, same).unwrap_or_else(|| same_type(ctx, a, b))
+}
+
+/// Both types as a `T`, when each is one.
+fn both<T: Type + Clone>(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option<(T, T)> {
+    let held = |ty| dyn_cast::<T>(ctx, ty).map(|held| (*held).clone());
+    held(a).zip(held(b))
+}
+
+/// Whether `a` and `b` have one length and `agree` position by position.
+fn paired(
+    a: &[TypeHandle],
+    b: &[TypeHandle],
+    agree: impl Fn(TypeHandle, TypeHandle) -> bool,
+) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| agree(*a, *b))
+}
+
+/// Whether two struct applications name one struct and their arguments agree:
+/// types by `agree`, values as one parameter, and any two origins, which
+/// erase. `None` when either type is no struct application, or a `SIMD`'s.
+fn applications_agree(
+    ctx: &Context,
+    a: TypeHandle,
+    b: TypeHandle,
+    agree: impl Fn(TypeHandle, TypeHandle) -> bool,
+) -> Option<bool> {
+    let (a, b) = (declared_struct(ctx, a)?, declared_struct(ctx, b)?);
+    Some(
+        a.symbol == b.symbol
+            && a.args.len() == b.args.len()
+            && a.args.iter().zip(&b.args).all(|(a, b)| match (a, b) {
+                (PayloadTyArg::Ty(a), PayloadTyArg::Ty(b)) => agree(*a, *b),
+                (PayloadTyArg::Val(a), PayloadTyArg::Val(b)) => order::same(ctx, *a, *b),
+                (PayloadTyArg::Origin { .. }, PayloadTyArg::Origin { .. }) => true,
                 _ => false,
-            };
-            a_raises == b_raises
-                && a_required == b_required
-                && a_positional_only == b_positional_only
-                && a_keyword_only == b_keyword_only
-                && a_params.len() == b_params.len()
-                && a_params
-                    .iter()
-                    .zip(b_params)
-                    .all(|(a, b)| ty_equal_modulo_origins(a, b))
-                && ty_equal_modulo_origins(a_ret, b_ret)
-                && option_eq(a_variadic, b_variadic)
-                && option_eq(a_kw_variadic, b_kw_variadic)
-                && option_eq(a_error, b_error)
-        }
-        _ => a == b,
-    }
+            }),
+    )
 }
 
-/// Materialize literal types nested inside a solution (`Tuple[IntLiteral,
-/// IntLiteral]` → `[Int, Int]`): instance symbols spell them materialized, so
-/// two solutions differing only there are one instance, not a symbol
-/// collision. A top-level literal is the record's own spelling and stays.
-pub(super) fn materialize_nested_literals(ty: &Ty) -> Ty {
-    fn leaf(ty: &Ty) -> Ty {
-        match ty.kind() {
-            kind if kind.is_int_literal() => Ty::int(),
-            kind if kind.is_float_literal() => Ty::float64(),
-            _ => materialize_nested_literals(ty),
-        }
-    }
-    match ty.kind() {
-        struct_ty
-            if let Some(_) = struct_ty.as_non_simd_struct()
-                && ty.is_closed() =>
-        {
-            ty.clone()
-        }
-        struct_ty if let Some((name, arguments)) = struct_ty.as_non_simd_struct() => {
-            ty.reusing(TyKind::Struct(
-                name.clone(),
-                arguments
-                    .iter()
-                    .map(|argument| match argument {
-                        TyArg::Ty(ty) => TyArg::Ty(leaf(ty)),
-                        other => other.clone(),
-                    })
-                    .collect(),
-            ))
-        }
-        TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(leaf).collect()).into(),
-        TyKind::RuntimePack(elements) => {
-            TyKind::RuntimePack(elements.iter().map(leaf).collect()).into()
-        }
-        TyKind::Variant(elements) => TyKind::Variant(elements.iter().map(leaf).collect()).into(),
-        _ => ty.clone(),
-    }
+/// Whether two function types take and return the same types alike. Their
+/// capture sets (`thin` or `capturing[origin@N]`), argument names, and
+/// conventions erase from the runtime ABI: one two-word value shape serves
+/// every `def(...)` contract with the same parameter, return, and raising
+/// structure.
+fn same_signature(ctx: &Context, a: &FuncType, b: &FuncType) -> bool {
+    a.metadata.effects.throws == b.metadata.effects.throws
+        && a.args.pogs.len() == b.args.pogs.len()
+        && a.args.pogs.iter().zip(&b.args.pogs).all(|(a, b)| {
+            a.passing == b.passing
+                && a.variadic == b.variadic
+                && matches!(a.default, PogDefault::Absent)
+                    == matches!(b.default, PogDefault::Absent)
+        })
+        && paired(
+            &signature_types(ctx, a),
+            &signature_types(ctx, b),
+            |a, b| ty_equal_modulo_origins(ctx, a, b),
+        )
 }
 
-pub(super) fn canonicalize_callable(ty: &Ty) -> Ty {
-    let mut canonical = ty.clone();
-    erase_callable_environments(&mut canonical);
-    canonical
-}
-
-/// Erase the callable-environment spelling from every `TyKind::Func` in `ty`,
-/// recursively, but `thin`'s. A capture set is a semantic origin fact with
-/// no runtime ABI: instance identity and binding solutions must not split
-/// on it (two capture sets over different places name the same closure
-/// value). `thin` is part of the type, as at the pin, which a struct
-/// instance's member spells as its caller does.
-pub(super) fn erase_callable_environments(ty: &mut Ty) {
-    let erases = match ty.kind() {
-        TyKind::Func(_)
-        | TyKind::Tuple(_)
-        | TyKind::RuntimePack(_)
-        | TyKind::Variant(_)
-        | TyKind::ComptimeList(_)
-        | TyKind::VariadicPack(_)
-        | TyKind::KgenPointer { .. }
-        | TyKind::Ref(_)
-        | TyKind::LitRefPack { .. } => true,
-        pointer if pointer.is_pointer_layout() => true,
-        struct_ty if let Some(_) = struct_ty.as_non_simd_struct() => !ty.is_closed(),
-        _ => false,
-    };
-    if !erases {
-        return;
+/// Whether values of the two types lay out and drop alike
+/// ([`fields_equivalent`]).
+fn types_equivalent(ctx: &Context, a: TypeHandle, b: TypeHandle) -> bool {
+    let equivalent = |a: TypeHandle, b: TypeHandle| types_equivalent(ctx, a, b);
+    if a == b {
+        return true;
     }
-    if let Some(mut reference) = ty.kind().pointer_lit_ref() {
-        erase_callable_environments(&mut reference.referent);
-        *ty = Ty::pointer_from_lit_ref(&reference);
-        return;
+    if pointer_layout(ctx, a).is_some() && pointer_layout(ctx, b).is_some()
+        || both::<PointerType>(ctx, a, b).is_some()
+    {
+        return true;
     }
-    ty.update(|kind| match kind {
-        TyKind::Func(func) => {
-            let FuncTy {
-                environment,
-                params,
-                ret,
-                variadic,
-                kw_variadic,
-                error,
-                ..
-            } = &mut **func;
-
-            if *environment != mojito_types::origin::CallableEnvironment::Thin {
-                *environment = mojito_types::origin::CallableEnvironment::Default;
-            }
-            for param in params {
-                erase_callable_environments(param);
-            }
-            erase_callable_environments(ret);
-            if let Some(variadic) = variadic {
-                erase_callable_environments(variadic);
-            }
-            if let Some(kw_variadic) = kw_variadic {
-                erase_callable_environments(kw_variadic);
-            }
-            if let Some(error) = error {
-                erase_callable_environments(error);
-            }
-        }
-        TyKind::Struct(_, args) => {
-            let mut erased = args.clone();
-            for arg in &mut erased {
-                if let TyArg::Ty(ty) = arg {
-                    erase_callable_environments(ty);
-                }
-            }
-            *args = erased;
-        }
-        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) | TyKind::Variant(elements) => {
-            for element in elements {
-                erase_callable_environments(element);
-            }
-        }
-        TyKind::ComptimeList(element)
-        | TyKind::VariadicPack(element)
-        | TyKind::PopArray { element, .. } => {
-            erase_callable_environments(element);
-        }
-        TyKind::KgenPointer { element, .. }
-        | TyKind::Ref(mojito_types::origin::RefTy {
-            referent: element, ..
-        }) => {
-            erase_callable_environments(element);
-        }
-        TyKind::LitRefPack { elements, .. } => {
-            elements.iter_mut().for_each(erase_callable_environments);
-        }
-        _ => {}
-    });
+    if let Some((a, b)) = both::<RefPackType>(ctx, a, b) {
+        return a.elements.len() == b.elements.len();
+    }
+    // A reference is one target word whatever its origin.
+    if let Some((a, b)) = both::<RefType>(ctx, a, b) {
+        return same_type(ctx, a.origin.ty, b.origin.ty) && equivalent(a.referent, b.referent);
+    }
+    if let Some((a, b)) = both::<VariadicPackType>(ctx, a, b) {
+        return equivalent(a.0, b.0);
+    }
+    if let Some((a, b)) = both::<ArrayType>(ctx, a, b) {
+        return a.size == b.size && equivalent(a.element, b.element);
+    }
+    let held = both::<TupleType>(ctx, a, b)
+        .map(|(a, b)| (a.0, b.0))
+        .or_else(|| both::<RuntimePackType>(ctx, a, b).map(|(a, b)| (a.0, b.0)));
+    if let Some((a, b)) = held {
+        return paired(&a, &b, equivalent);
+    }
+    applications_agree(ctx, a, b, equivalent).unwrap_or_else(|| same_type(ctx, a, b))
 }

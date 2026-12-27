@@ -466,8 +466,9 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
     `as_residual`.
     - The elaborator's value bindings (`Bindings::values`) and instance
       keys (`InstanceArg::Value`) hold a `ParamExpr`, as upstream binds
-      and keys by one attribute. A closed value goes through
-      `ParamContext::elaborated_constant`, which admits a function
+      and keys by one attribute (the bindings hold the dialects' own
+      attribute since R3557). A closed value goes through
+      `kgen::param::value::elaborated_constant`, which admits a function
       symbol whose arguments keep a closed application unevaluated; a
       closed application keyed unevaluated is the application itself
       (`closed_argument` returns it). Every key spelling reads a

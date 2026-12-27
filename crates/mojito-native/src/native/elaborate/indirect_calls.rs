@@ -53,8 +53,8 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
-use mojito_dialect::types::{dyn_cast, export_ty_args, export_type, isa};
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_dialect::types::{dyn_cast, isa};
+use mojito_types::types::ParamDecl;
 
 use super::method_calls::Postlude;
 use super::{Construct, Instantiation, member_symbol, nested_ops};
@@ -179,11 +179,11 @@ impl Instantiation<'_, '_, '_, '_> {
         };
         let receiver = |receiver: DirectReceiver| {
             Ok::<_, MonoError>(match receiver {
-                DirectReceiver::FirstArgument => first.clone().map(|ty| CallReceiver {
+                DirectReceiver::FirstArgument => first.map(|ty| CallReceiver {
                     ty,
                     result_slot: false,
                 }),
-                DirectReceiver::Out => out.clone().map(|ty| CallReceiver {
+                DirectReceiver::Out => out.map(|ty| CallReceiver {
                     ty,
                     result_slot: true,
                 }),
@@ -226,7 +226,10 @@ impl Instantiation<'_, '_, '_, '_> {
         if let Some(template) = reduced {
             self.drop_removed_call_operands(made, &template);
         }
-        if first.is_some_and(|ty| self.specializer.spills_deinit_receiver(&instance, &ty)) {
+        if first.is_some_and(|ty| {
+            self.specializer
+                .spills_deinit_receiver(self.ctx, &instance, ty)
+        }) {
             self.postludes.push(Postlude::DeinitReceiver(made));
         }
         self.calls.push((made, instance));
@@ -242,24 +245,17 @@ impl Instantiation<'_, '_, '_, '_> {
         call: CallIndirectOp,
         gap: &CallIndirectAttr,
         operands: &CallOperands,
-    ) -> Result<(CallFacts, Option<Ty>, Option<Ty>), String> {
+    ) -> Result<(CallFacts, Option<TypeHandle>, Option<TypeHandle>), String> {
         let ctx = &*self.ctx;
-        let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
-        let ty = |value: Value| export_type(ctx, self.params, value.get_type(ctx));
         let facts = CallFacts {
             receiver: None,
-            param_args: export_param_args(ctx, self.params, &gap.param_args, &[]).map_err(shown)?,
-            instantiated: export_ty_args(ctx, self.params, &gap.instantiated_args)
-                .map_err(shown)?,
+            param_args: export_param_args(ctx, self.params, &gap.param_args, &[])
+                .map_err(|error| error.disp(ctx).to_string())?,
+            instantiated: gap.instantiated_args.clone(),
             spelled: None,
         };
-        let first = operands
-            .arguments
-            .first()
-            .map(|&value| ty(value))
-            .transpose()
-            .map_err(shown)?;
-        let out = call.value_result(ctx).map(ty).transpose().map_err(shown)?;
+        let first = operands.arguments.first().map(|value| value.get_type(ctx));
+        let out = call.value_result(ctx).map(|value| value.get_type(ctx));
         Ok((facts, first, out))
     }
 

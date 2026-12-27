@@ -280,7 +280,7 @@ use mojito_dialect::transforms::list_displays::construct_display;
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
-use mojito_dialect::types::{ExportContext, dyn_cast, export_ty_args, export_type, import_type};
+use mojito_dialect::types::{ExportContext, dyn_cast, export_type, import_type};
 use mojito_dialect::value::Const;
 use mojito_dialect::{PatternRewriter, named_register_bound, ops_after, replace_with_region};
 use mojito_native_core::target::NativeTarget;
@@ -627,7 +627,7 @@ fn elaborate_generators(
     for entry in entries {
         entry_map.insert(entry.clone(), specializer.demand_entry(ctx, entry)?);
     }
-    let params = ExportContext::from(ParamContext::new());
+    let params = specializer.exports();
     let mut shared = Shared {
         generators,
         package,
@@ -2224,7 +2224,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         // A binding reads the call's facts as the instance closes them.
         let template = self.template.clone();
         let facts = match self.answered(|ctx, specializer| {
-            specializer.close_call_facts(ctx, &template, &callee.symbol, facts.clone(), bindings)
+            specializer.close_call_facts(ctx, &template, &callee.symbol, &facts, bindings)
         })? {
             Ok(facts) => facts,
             Err((construct, detail)) => {
@@ -2309,7 +2309,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         call.drop_arguments(ctx, &dropped, callee.signature);
     }
 
-    /// Export what the shared call binding reads of a call.
+    /// What the shared call binding reads of a call.
     fn call_facts(
         &self,
         receiver: Option<(Value, bool)>,
@@ -2317,26 +2317,18 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         gap: &CallAttr,
     ) -> Result<CallFacts, String> {
         let ctx = &*self.ctx;
-        let shown = |error: mojito_dialect::pliron::result::Error| error.disp(ctx).to_string();
-        let receiver = receiver
-            .map(|(value, result_slot)| {
-                export_type(ctx, self.params, value.get_type(ctx))
-                    .map(|ty| CallReceiver { ty, result_slot })
-            })
-            .transpose()
-            .map_err(shown)?;
-        let param_args =
-            export_param_args(ctx, self.params, &gap.param_args, &[]).map_err(shown)?;
-        let instantiated = export_ty_args(ctx, self.params, &callee.arguments).map_err(shown)?;
-        let spelled = match gap.receiver {
-            OptionalType::Some(ty) => Some(export_type(ctx, self.params, ty).map_err(shown)?),
-            OptionalType::Absent => None,
-        };
         Ok(CallFacts {
-            receiver,
-            param_args,
-            instantiated,
-            spelled,
+            receiver: receiver.map(|(value, result_slot)| CallReceiver {
+                ty: value.get_type(ctx),
+                result_slot,
+            }),
+            param_args: export_param_args(ctx, self.params, &gap.param_args, &[])
+                .map_err(|error| error.disp(ctx).to_string())?,
+            instantiated: callee.arguments.clone(),
+            spelled: match gap.receiver {
+                OptionalType::Some(ty) => Some(ty),
+                OptionalType::Absent => None,
+            },
         })
     }
 

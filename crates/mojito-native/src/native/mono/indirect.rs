@@ -11,8 +11,8 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_dialect::mangling::contract_target;
+use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::pliron::r#type::TypeHandle;
-use mojito_types::types::TyKind;
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -83,7 +83,7 @@ impl Specializer<'_> {
         owner: &str,
         callable: &str,
         contract: &[ParamDecl],
-        (param_args, contract_values): (&[mojito_dialect::value::CallParamArg], &[TyArg]),
+        (param_args, contract_values): (&[mojito_dialect::value::CallParamArg], &[PayloadTyArg]),
         receiver: &dyn Fn(DirectReceiver) -> Result<Option<CallReceiver>, MonoError>,
     ) -> Result<KnownCallee, MonoError> {
         let (target, region) = match self.nested_generators.get(callable) {
@@ -140,14 +140,22 @@ impl Specializer<'_> {
     /// `DeinitMem` operand): a memory-only value, which the call passes
     /// spilled to fresh storage, not a register-passable one or a
     /// reference.
-    pub(in crate::native) fn spills_deinit_receiver(&self, target: &str, ty: &Ty) -> bool {
+    pub(in crate::native) fn spills_deinit_receiver(
+        &self,
+        ctx: &Context,
+        target: &str,
+        ty: TypeHandle,
+    ) -> bool {
         self.template_declaration(target)
             .is_some_and(|declaration| {
                 mojito_dialect::call_bindings::passes_receiver(declaration)
                     && declaration.receiver_convention == Some(ArgConvention::Deinit)
             })
-            && !matches!(ty.kind(), TyKind::Ref(_))
-            && !self.source.register_passable(ty)
+            && referent(ctx, ty).is_none()
+            && !self
+                .enclosing
+                .exported(ctx, ty)
+                .is_some_and(|ty| self.source.register_passable(&ty))
     }
 
     /// Which operand of a call through `target`'s value binds its owner as
