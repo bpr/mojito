@@ -27,12 +27,10 @@ use pliron::linked_list::ContainsLinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
 use mojito_common::error::OwnershipError;
-use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, call_operands, place_step, through};
 use super::loans::LoanFacts;
@@ -46,6 +44,7 @@ use crate::hlcf::ops::{ComptimeYieldOp, IfOp, YieldOp};
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::FuncType;
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::var::{Access, RefLoadOp, RefStoreOp};
 use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of, spread_position};
@@ -185,8 +184,8 @@ impl DropFacts {
     ///
     /// # Errors
     ///
-    /// A type that does not export, a value not named after its register,
-    /// or a place whose steps the readers do not read.
+    /// A callee's declaration that does not read, a value not named after its
+    /// register, or a place whose steps the readers do not read.
     pub(super) fn of(
         ctx: &Context,
         function: Ptr<Operation>,
@@ -195,7 +194,6 @@ impl DropFacts {
         values: &DropValues,
         loans: &LoanFacts,
     ) -> Result<Self> {
-        let declarations = body.reader.types.declarations();
         let signature = body
             .reader
             .types
@@ -212,7 +210,7 @@ impl DropFacts {
             ends,
             values,
             loans,
-            declarations,
+            info: body.reader.types.type_decl_info(),
         };
         let mut loan_roots: BTreeMap<u32, DropLoanGeneration> = BTreeMap::new();
         let mut steps = HashMap::new();
@@ -245,6 +243,7 @@ impl DropFacts {
             }
         }
         let scan = DropFactsScan {
+            ctx,
             steps: &steps,
             region_results: &region_results,
             loans,
@@ -335,14 +334,15 @@ struct StepReader<'a> {
     ends: &'a RegisterEnds,
     values: &'a DropValues,
     loans: &'a LoanFacts,
-    declarations: &'a Declarations,
+    /// What the module's declarations say of a type.
+    info: &'a TypeDeclInfo,
 }
 
 impl StepReader<'_> {
     /// The step of `op`.
     fn op_step(&self, op: Ptr<Operation>) -> Result<OpStep> {
         let ctx = self.ctx;
-        let declarations = self.declarations;
+        let info = self.info;
         let set = self.values.set();
         let results: Vec<Value> = op
             .deref(ctx)
@@ -358,8 +358,12 @@ impl StepReader<'_> {
                 .filter(|value| Some(*value) != raises),
             None => results.first().copied(),
         };
-        let dest_ty = dest.map(|value| self.ty(value)).transpose()?;
-        let dest_ty = dest_ty.as_ref();
+        let dest_ty = dest.map(|value| value.get_type(ctx));
+        let tracked = dest_ty.is_some_and(|ty| tracked_pointer(ctx, ty));
+        let owns_its_bits =
+            |ty: Option<TypeHandle>| ty.map_or(Ok(false), |ty| owns_bits(ctx, ty, info));
+        let aliases_storage =
+            |ty: Option<TypeHandle>| ty.map_or(Ok(true), |ty| aliases_owned_storage(ctx, ty, info));
         let access = Access::carried(ctx, op);
         let loads = Operation::is_op::<RefLoadOp>(op, ctx);
 
@@ -374,19 +378,21 @@ impl StepReader<'_> {
                 // result aliases the place through every consumer, and a
                 // scalar one borrows it for one hop.
                 [Access::Place(attr)] => {
-                    let place_ty = self.optional_ty(&attr.ty)?;
-                    let read_ty = place_ty.as_ref().or(dest_ty);
-                    if owns_bits(read_ty, declarations) && owns_bits(dest_ty, declarations) {
+                    let read_ty = match attr.ty {
+                        OptionalType::Some(ty) => Some(ty),
+                        OptionalType::Absent => dest_ty,
+                    };
+                    if owns_its_bits(read_ty)? && owns_its_bits(dest_ty)? {
                         owns = dest;
                     }
                     let parts = self.reached(reference, through(attr))?;
-                    if read_ty.is_none_or(|ty| aliases_owned_storage(ty, declarations)) {
+                    if aliases_storage(read_ty)? {
                         aliased = parts;
                     } else if let Some(dest) = dest {
                         single_hop = Some((dest, parts));
                     }
                 }
-                [] if owns_bits(dest_ty, declarations) => owns = dest,
+                [] if owns_its_bits(dest_ty)? => owns = dest,
                 _ => {}
             }
         }
@@ -405,14 +411,14 @@ impl StepReader<'_> {
             let gap = call.gap(ctx).map_or_else(|| self.body.shape(), Ok)?;
             let handle =
                 gap.refresult && matches!(gap.result_adapter, PayloadResultAdapter::Absent);
-            (handle || tracked_pointer(dest_ty))
+            (handle || tracked)
                 .then(|| split.as_ref().and_then(|split| split.leading))
                 .flatten()
         } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
             let gap = call.gap(ctx).map_or_else(|| self.body.shape(), Ok)?;
             let handle =
                 gap.refresult && matches!(gap.result_adapter, PayloadResultAdapter::Absent);
-            (handle || tracked_pointer(dest_ty))
+            (handle || tracked)
                 .then(|| split.as_ref().and_then(|split| split.leading))
                 .flatten()
         } else if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
@@ -425,8 +431,7 @@ impl StepReader<'_> {
                 .transpose()?
                 .flatten()
                 .is_some_and(|declaration| {
-                    passes_receiver(declaration)
-                        && (declaration.returns_reference || tracked_pointer(dest_ty))
+                    passes_receiver(declaration) && (declaration.returns_reference || tracked)
                 });
             method
                 .then(|| {
@@ -455,7 +460,7 @@ impl StepReader<'_> {
             let base = op.deref(ctx).get_operand(0);
             if self.body.subscripted(base)?.is_some() {
                 let parts = self.made_reach(base)?;
-                if dest_ty.is_none_or(|ty| aliases_owned_storage(ty, declarations)) {
+                if aliases_storage(dest_ty)? {
                     seeded.extend(parts);
                 } else if let Some(dest) = dest {
                     single_hop = Some((dest, parts));
@@ -482,15 +487,13 @@ impl StepReader<'_> {
             storage.map(|_| operands(ctx, op))
         };
         let mut origin_operands = Vec::new();
-        let named = named_storage(dest_ty);
+        let named = dest_ty.map_or_else(Vec::new, |ty| named_storage(ctx, ty));
         if let Some(candidates) = call_operands
-            && (tracked_pointer(dest_ty) || !named.is_empty())
+            && (tracked || !named.is_empty())
         {
-            let constructs_pointer =
-                Operation::is_op::<CallOp>(op, ctx) && tracked_pointer(dest_ty);
+            let constructs_pointer = Operation::is_op::<CallOp>(op, ctx) && tracked;
             for operand in candidates {
-                let ty = self.ty(operand)?;
-                if names_operand_storage(&named, Some(&ty))
+                if names_operand_storage(ctx, &named, operand.get_type(ctx))
                     || (constructs_pointer && self.body.addressed(operand)?.is_some())
                 {
                     origin_operands.push(operand);
@@ -498,13 +501,12 @@ impl StepReader<'_> {
             }
         }
 
-        let loads_bits = loads
-            && access.is_empty()
-            && loads_bits(
-                Some(&self.ty(op.deref(ctx).get_operand(0))?),
-                dest_ty,
-                declarations,
-            );
+        let loads_bits = match dest_ty {
+            Some(dest) if loads && access.is_empty() => {
+                loads_bits(ctx, op.deref(ctx).get_operand(0).get_type(ctx), dest, info)?
+            }
+            _ => false,
+        };
         let copies = Operation::is_op::<ValueCopyOp>(op, ctx) && constructor(ctx, op).is_some();
         // A copy whose type names no storage is its copy initializer's
         // independent result.
@@ -726,7 +728,7 @@ impl StepReader<'_> {
             && callee
                 .receiver
                 .is_some_and(|parameter| loads(parameter.convention));
-        if by_value && !aliases_owned_storage(&self.ty(receiver)?, self.declarations) {
+        if by_value && !aliases_owned_storage(self.ctx, receiver.get_type(self.ctx), self.info)? {
             loaded.push((receiver, 0));
         }
         Ok(())
@@ -769,11 +771,9 @@ impl StepReader<'_> {
         let Some(parameter) = callee.parameters.get(slot) else {
             return Ok(());
         };
-        if loads(parameter.convention) {
-            let ty = self.body.reader.types.export(self.ctx, parameter.ty)?;
-            if !aliases_owned_storage(&ty, self.declarations) {
-                loaded.push((argument, offset + slot));
-            }
+        if loads(parameter.convention) && !aliases_owned_storage(self.ctx, parameter.ty, self.info)?
+        {
+            loaded.push((argument, offset + slot));
         }
         Ok(())
     }
@@ -802,26 +802,11 @@ impl StepReader<'_> {
     fn placed(&self, value: Value) -> Result<bool> {
         Ok(self.body.addressed(value)?.is_some())
     }
-
-    /// The [`Ty`] of `value`.
-    fn ty(&self, value: Value) -> Result<Ty> {
-        self.body
-            .reader
-            .types
-            .export(self.ctx, value.get_type(self.ctx))
-    }
-
-    /// The [`Ty`] `ty` names, when it names one.
-    fn optional_ty(&self, ty: &OptionalType) -> Result<Option<Ty>> {
-        match ty {
-            OptionalType::Some(ty) => self.body.reader.types.export(self.ctx, *ty).map(Some),
-            OptionalType::Absent => Ok(None),
-        }
-    }
 }
 
 /// The forward walk [`DropFacts`] records.
 struct DropFactsScan<'a> {
+    ctx: &'a Context,
     steps: &'a HashMap<Ptr<Operation>, OpStep>,
     region_results: &'a HashMap<Ptr<Operation>, Vec<RegionResult>>,
     loans: &'a LoanFacts,
@@ -846,7 +831,7 @@ impl ForwardScan for DropFactsScan<'_> {
         };
         let owners = step.step.owners(&state.generations, self.loan_roots);
         step.step.transfer(&owners, &mut state.registers);
-        self.loans.apply(&mut state.generations, op);
+        self.loans.apply(self.ctx, &mut state.generations, op);
         state.track_exits(self.exits, step.defines, step.step.ended.iter().copied());
     }
 

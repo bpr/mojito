@@ -15,17 +15,15 @@ use crate::hlcf::ops::IfOp;
 use crate::kgen::call::CallOp;
 use crate::kgen::call::tests::first;
 use crate::lit::var::RefStoreOp;
-use crate::loan_lattice::CalleeRefParams;
 use crate::rewriter::nested_ops;
 
 /// The facts of the case's generator `name`, with its layout, its context,
 /// and the generator.
 fn facts(name: &str) -> (DropFacts, DropValues, Context, Ptr<Operation>) {
     let case = case("register_loans", name);
-    let callees = CalleeRefParams::of(&case.declarations, &[]);
     let (_, values, facts) = case
         .check
-        .drop_facts(&case.ctx, case.generator, &callees)
+        .drop_facts(&case.ctx, case.generator)
         .unwrap_or_else(|error| panic!("{}", error.disp(&case.ctx)));
     (facts, values, case.ctx, case.generator)
 }

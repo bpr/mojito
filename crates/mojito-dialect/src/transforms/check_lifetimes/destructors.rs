@@ -25,19 +25,19 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_types::types::TyKind;
-
 use super::facts::{Body, VarId};
 use super::region_walk::{BackwardRecorder, BackwardScan, BlockLiveness, region_op, walk_backward};
 use super::register_loans::DropFacts;
 use super::register_loans::accesses::{OpAccesses, Used};
 use super::values::DropValues;
 use crate::hlcf::ops::{ReturnOp, UnreachableOp};
+use crate::kgen::types::NeverType;
 use crate::lit::ops::ErrorReturnOp;
 use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::place::OwnedStep;
 use crate::register_loan_lattice::{DropLoanGeneration, RegisterUses};
+use crate::types::isa;
 use crate::value::ErrorSlot;
 use crate::value_set::{DenseSet, ValueSet};
 
@@ -119,7 +119,7 @@ pub(super) enum Need {
 /// result of type `Never`, a call that never returns, as upstream's trap
 /// abandons the values alive there: the block destroys nothing, and the
 /// values it reads stay live into it.
-pub(super) fn ends_in_never_call(ctx: &Context, body: &Body<'_>, block: Ptr<BasicBlock>) -> bool {
+pub(super) fn ends_in_never_call(ctx: &Context, block: Ptr<BasicBlock>) -> bool {
     let Some(terminator) = block.deref(ctx).get_tail() else {
         return false;
     };
@@ -127,12 +127,9 @@ pub(super) fn ends_in_never_call(ctx: &Context, body: &Body<'_>, block: Ptr<Basi
         return false;
     }
     terminator.deref(ctx).get_prev().is_some_and(|last| {
-        last.deref(ctx).results().any(|result| {
-            body.reader
-                .types
-                .export(ctx, result.get_type(ctx))
-                .is_ok_and(|ty| matches!(ty.kind(), TyKind::Never))
-        })
+        last.deref(ctx)
+            .results()
+            .any(|result| isa::<NeverType>(ctx, result.get_type(ctx)))
     })
 }
 
@@ -150,9 +147,8 @@ fn deaths(
     checks: bool,
 ) -> Result<(splice::Edits, Vec<Hole>)> {
     let slots = body.slots;
-    let declarations = body.reader.types.declarations();
     let signature = body.reader.types.module().signature(ctx, &slots.symbol)?;
-    let receiver = slots.receiver(declarations);
+    let receiver = slots.receiver(signature);
     let set = values.set();
     let split_parameters = |flag: &dyn Fn(usize) -> bool| -> Vec<VarId> {
         (0..slots.params)
@@ -197,7 +193,7 @@ fn deaths(
     };
     walk_backward(ctx, &liveness, slots.entry, &mut plan);
     let splice = splice::Splice::new(&liveness, &plan, (signature, receiver))?;
-    let edits = splice.edits()?;
+    let edits = splice.edits();
     Ok((edits, splice.into_holes()))
 }
 
@@ -301,7 +297,7 @@ impl BackwardScan for DropLiveness<'_> {
         self.demands.at_exit(self.ctx, self.set, live, terminator);
         // A path ending in a call that never returns joins its siblings as
         // a reached path, so the values it reads stay live into it.
-        if ends_in_never_call(self.ctx, self.body, block) {
+        if ends_in_never_call(self.ctx, block) {
             self.set.mark_reached(live);
             self.at_trap(live, block);
         }

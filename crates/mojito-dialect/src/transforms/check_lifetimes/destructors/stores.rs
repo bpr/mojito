@@ -74,7 +74,7 @@ pub(in super::super) fn plan(
     let mut overwrites = HashSet::new();
     if !candidates.is_empty() {
         let slots = body.slots;
-        let receiver = receiver(ctx, body);
+        let receiver = receiver(ctx, body)?;
         let entry = entry_states(slots.names.len(), slots.params, receiver);
         let observed = observe_move_states(ctx, moves, entry, &mut |state, op| {
             if candidates
@@ -351,11 +351,18 @@ impl Stores<'_> {
 
 /// The `out self` slot of the initializer `body` reads, with its state
 /// entering the body: every field uninitialized.
-pub(in super::super) fn receiver(ctx: &Context, body: &Body<'_>) -> Option<(VarId, Node)> {
-    let types = body.reader.types;
-    let slot = body.slots.receiver(types.declarations())?;
-    let fields = slot_type(ctx, body, slot).and_then(|ty| receiver_fields(ctx, ty, types.module()));
-    Some((slot, receiver_entry(fields)))
+///
+/// # Errors
+///
+/// A signature that does not read.
+pub(in super::super) fn receiver(ctx: &Context, body: &Body<'_>) -> Result<Option<(VarId, Node)>> {
+    let module = body.reader.types.module();
+    let signature = module.signature(ctx, &body.slots.symbol)?;
+    Ok(body.slots.receiver(signature).map(|slot| {
+        let ty = slot_type(ctx, body, slot);
+        let fields = ty.and_then(|ty| receiver_fields(ctx, ty, module));
+        (slot, receiver_entry(fields))
+    }))
 }
 
 /// The type the slot `slot` of `body` holds.

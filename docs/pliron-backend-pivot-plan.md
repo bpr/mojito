@@ -1266,7 +1266,7 @@ package's checked syntax.
 | W6.15 | R3552 (landed 2026-12-26) | The verifiers of the `kgen` ops check types rebuilt as `Ty`. Landed over type handles: `kgen/call/verify.rs`, and the verifiers in `kgen/aggregate.rs`, `kgen/comptime.rs`, and `kgen/call.rs`. A callee is read out of its `!kgen.generator` through `CalleeSignature` and `CalleeResults`, and a symbol use asks one `TypeDeclInfo`, where it built the module's whole declarations. Contrary to the entry: `kgen/func.rs` and `kgen/pog.rs` hold no verifier that exports, only exports. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. What was measured is below. | W6.12 |
 | W6.16 | R3553 (landed 2026-12-26) | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. Landed over type handles: `mojito/slot/verify.rs` and `mojito/lifecycle/verify.rs`, which ask the one `TypeDeclInfo` a module's symbol uses build, and the verifiers in `mojito/lifecycle.rs`, `mojito/constant.rs`, `pop/call.rs`, `pop/scalar.rs`, `pop/array.rs`, and `hlcf/interfaces.rs`. `deinit_receiver` reads a callee out of its `CalleeSignature`. Contrary to the entry: `hlcf/ops.rs` and `pop/memory.rs` no longer exported, `converts` (`kgen/parameter_evaluator.rs`) asked `export_pair` only whether one generator type converts to another, which is `kgen::param::generator::generator_converts`, and `lit.fn`'s verifier took a rule only the export held. | No verifier in the crate exports, but for the four askers named below. | W6.11 |
 | W6.16a | R3703 (landed 2026-12-26) | A fold reads its operands' types as `Ty`. Landed as `fold::rules::Operand` over a type handle, with `kgen::param::domain::{held_vector, is_host_scalar, is_bool_or_i1}`, `type_facts::held_alike`, and `kgen::aggregate::is_pointer_struct`. Contrary to the entry: `FoldAdaptor::ty` is gone rather than retyped, since a fold reads `Value::get_type` as upstream's reads its op's `getType()`; and `fold::rules::calls_directly` compares a callee's own signature with the function value's type, where it read the callee's exported declaration. | No `fold` or `canonicalize` of an op exports a type. What was measured is below. | W6.9, W6.11 |
-| W6.17 | R3554 | `check-lifetimes` exports each value's type to follow it. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. | W6.10, W6.11 |
+| W6.17 | R3554 (landed 2026-12-27) | `check-lifetimes` exports each value's type to follow it. Landed over type handles: `loan_lattice`, `register_loan_lattice`, `value_set`, and `destructor_rules::may_alias_owned_storage`, which ask a struct of `TypeDeclInfo`. A `value_set::Part` holds handles, so a destroyed part's place is built with no import. Beyond the entry: the loan check's own table of callees (`CalleeRefParams`) is gone, since `KgenModule::declaration` answers it, and with it the reference masks a package kept for it alone. `move_lattice` names no type, so its copy of the ownership rule over a `Ty` is gone too. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. What was measured is below. | W6.10, W6.11 |
 | W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type` or `TrivialTypes::export`. | W6.13, W6.14, W6.16a |
 | W6.19 | R3556 | A symbol is mangled from a `Ty` and a `CtValue`. | Every symbol of the corpus's modules mangles alike both ways, and the elaborator calls only the handle form. | W6.8 |
 | W6.20 | R3557 | The elaborator matches and infers parameters over `Ty`. | The four files name no `TyKind`. | W6.12, W6.19 |
@@ -1740,7 +1740,7 @@ package's checked syntax.
   - What a call-graph pass follows is asked of a `kgen::module::Callee`
     (`transforms::callees::FollowsCallee`), not of `Declarations`.
   - `verify-parameters` exports the parameters of a method's struct for its
-    scope, as it does every declaration's (R3554).
+    scope, as it does every declaration's (R3555).
   - The elaborated module (`mojito emit-dialect`), or the refusal, is
     byte-identical for all 3,817 fixtures.
   - Four fixtures take between 0.91 and 0.97 of the time in a release build,
@@ -1808,6 +1808,23 @@ package's checked syntax.
     folds a third more time, so `conversion_forwards` compares the elements as
     they stand first. `writable_trait_library` then takes 1.01 times as long in a
     release build, warm: 1.79 s.
+- What R3554 (W6.17) found, on 2026-12-27:
+  - The table's fallback for a callee with no declaration, a mask of its reference
+    parameters, never answered: the diagnostics of every fixture are the same
+    without it.
+  - `Declarations::field_types` left the origin of a field at the struct's own
+    parameter. A part's type now has the instance's origin, as upstream's
+    `TypeDeclInfo` gives it, so a field a program assigns over is destroyed at the
+    type its variable has. A field destroyed with its whole struct still names the
+    parameter.
+  - `check-lifetimes` still builds the exported declarations to fill
+    `TrivialTypes`, and reads none of them (R3564).
+  - The elaborated module (`mojito emit-dialect`), or the refusal, is
+    byte-identical for 3,807 of the 3,808 fixtures outside `parse_error`. The
+    other holds that field, and one address conversion moves; its output is the
+    same.
+  - `hello_world` takes 242 ms and `writable_trait_library` 1.78 s in a release
+    build, warm, as before.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

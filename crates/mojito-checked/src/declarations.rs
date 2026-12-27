@@ -11,7 +11,7 @@
 //!
 //! The dialects' `lit::type_decl_info::TypeDeclInfo` has the copies of the
 //! rules over a struct type that the passes ask of a type handle, and a change
-//! to one goes in both. R3554 moves what still asks the ones here.
+//! to one goes in both. The elaborator and the backends ask the ones here.
 //!
 //! An importer lowers only its own declarations; the declarations a package
 //! compiled come from the package, so a call into it, a type it declares,
@@ -1124,13 +1124,6 @@ impl<'d> Signature<'d> {
     /// at `E = Never` leaves and which no raise produces.
     pub fn can_raise(&self) -> bool {
         self.raises() && self.error_ty().is_none_or(|ty| *ty != TyKind::Never)
-    }
-
-    /// The reference mask of every slot, the receiver included.
-    pub fn ref_mask(&self) -> Vec<bool> {
-        (0..self.slot_count())
-            .map(|slot| self.is_ref(slot))
-            .collect()
     }
 }
 

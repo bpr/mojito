@@ -17,15 +17,21 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 
-use mojito_ast::ast::ArgConvention;
-use mojito_types::origin::{Origin, OriginParamId, OwnerId};
-use mojito_types::types::{Ty, TyKind, named_origins};
+use pliron::context::Context;
+use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 
-use mojito_checked::declarations::Declarations;
+use mojito_ast::ast::ArgConvention;
 use mojito_common::slot::VarId;
 
+use crate::destructor_rules::may_alias_owned_storage;
+use crate::lit::origin::{OriginKey, OriginPayload, loan_origin};
+use crate::lit::type_decl_info::TypeDeclInfo;
+use crate::lit::types::RefType;
 use crate::loan_lattice::{LoanGenerationState, join_loan_generation_states};
-use crate::move_lattice::may_alias_owned_storage;
+use crate::pop::memory::pointer_struct;
+use crate::type_facts::named_origins;
+use crate::types::dyn_cast;
 use crate::value_set::{ValueRef, ValueSet};
 
 /// The transient owner provenance registers carry at one program point.
@@ -184,14 +190,18 @@ pub fn active_drop_loan_roots(
         .collect()
 }
 
-/// Whether a shallow read of `ty` aliases owned storage, as drop
-/// elaboration judges it.
+/// Whether a shallow read of a value of type `ty` aliases owned storage, as
+/// drop elaboration judges it.
 ///
 /// It is [`may_alias_owned_storage`] less the trivially
-/// register-passable types ([`Declarations::copy_is_identity`]), which
+/// register-passable types ([`TypeDeclInfo::copy_is_identity`]), which
 /// own no storage, so upstream loads a `read` of one at call setup.
-pub fn aliases_owned_storage(ty: &Ty, declarations: &Declarations) -> bool {
-    may_alias_owned_storage(ty) && !declarations.copy_is_identity(ty)
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::copy_is_identity`].
+pub fn aliases_owned_storage(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> Result<bool> {
+    Ok(may_alias_owned_storage(ctx, ty) && !info.copy_is_identity(ctx, ty)?)
 }
 
 /// Whether a value of type `ty` owns its bits.
@@ -199,27 +209,32 @@ pub fn aliases_owned_storage(ty: &Ty, declarations: &Declarations) -> bool {
 /// It aliases no owned storage and names no origin, so a read of it
 /// borrows what it reads for one hop only. A value whose type names an origin (`Pointer[Int, origin_of(x)]`)
 /// keeps the storage live while it is, as upstream does.
-pub fn owns_bits(ty: Option<&Ty>, declarations: &Declarations) -> bool {
-    ty.is_some_and(|ty| {
-        !aliases_owned_storage(ty, declarations) && named_storage(Some(ty)).is_empty()
-    })
+///
+/// # Errors
+///
+/// As [`aliases_owned_storage`].
+pub fn owns_bits(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> Result<bool> {
+    Ok(!aliases_owned_storage(ctx, ty, info)? && named_storage(ctx, ty).is_empty())
 }
 
 /// Whether a value of type `ty` is a pointer whose provenance designates
 /// checked storage (a loan-tracked origin), as opposed to an untracked or
 /// unsafe-any pointer.
-pub fn tracked_pointer(ty: Option<&Ty>) -> bool {
-    ty.and_then(Ty::pointer_lit_ref)
-        .is_some_and(|reference| reference.origin.pointer_loan_origin().is_some())
+pub fn tracked_pointer(ctx: &Context, ty: TypeHandle) -> bool {
+    pointer_struct(ctx, ty)
+        .and_then(|pointer| pointer.reference(ctx))
+        .is_some_and(|reference| loan_origin(ctx, reference.origin.origin).is_some())
 }
 
 /// Whether `ty` is a reference of the empty origin (a converted
 /// `!kgen.pointer`).
-pub fn untracked_reference(ty: Option<&Ty>) -> bool {
-    matches!(
-        ty.map(Ty::kind),
-        Some(TyKind::Ref(handle)) if matches!(handle.origin, Origin::Untracked { .. })
-    )
+pub fn untracked_reference(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| {
+        matches!(
+            reference.origin.origin.get(ctx),
+            OriginPayload::Untracked(_)
+        )
+    })
 }
 
 /// Whether a read through a reference of type `reference` into a value of
@@ -230,17 +245,25 @@ pub fn untracked_reference(ty: Option<&Ty>) -> bool {
 /// storage (an element's, a `ref` binding's) is no such address: a copy
 /// out of it takes the reference, as upstream's `__copyinit__` does, so
 /// the storage outlives the copy.
-pub fn loads_bits(reference: Option<&Ty>, dest: Option<&Ty>, declarations: &Declarations) -> bool {
-    untracked_reference(reference)
-        && dest.is_some_and(|ty| {
-            declarations.register_passable(ty) && named_storage(Some(ty)).is_empty()
-        })
+///
+/// # Errors
+///
+/// As [`TypeDeclInfo::register_passable`].
+pub fn loads_bits(
+    ctx: &Context,
+    reference: TypeHandle,
+    dest: TypeHandle,
+    info: &TypeDeclInfo,
+) -> Result<bool> {
+    Ok(untracked_reference(ctx, reference)
+        && info.register_passable(ctx, dest)?
+        && named_storage(ctx, dest).is_empty())
 }
 
-/// Whether a reference-or-pointer result of type `dest` names storage
-/// an operand of type `operand` carries.
-pub fn names_operand_storage(dest: &[NamedStorage], operand: Option<&Ty>) -> bool {
-    named_storage(operand)
+/// Whether a reference-or-pointer result whose type names the storage `dest`
+/// names storage an operand of type `operand` carries.
+pub fn names_operand_storage(ctx: &Context, dest: &[NamedStorage], operand: TypeHandle) -> bool {
+    named_storage(ctx, operand)
         .iter()
         .any(|storage| dest.contains(storage))
 }
@@ -248,23 +271,34 @@ pub fn names_operand_storage(dest: &[NamedStorage], operand: Option<&Ty>) -> boo
 /// The storage identities the origins a value's type names designate: a
 /// place's root, an origin parameter, or the receiver's origin, through
 /// unions.
-pub fn named_storage(ty: Option<&Ty>) -> Vec<NamedStorage> {
-    fn flatten(origin: &Origin, out: &mut Vec<NamedStorage>) {
-        match origin {
-            Origin::Place(place) => out.push(NamedStorage::Root(place.root)),
-            Origin::Param(id) | Origin::Of(id) => out.push(NamedStorage::Param(*id)),
-            Origin::SelfParam => out.push(NamedStorage::SelfParam),
-            Origin::Union(members) => members.iter().for_each(|member| flatten(member, out)),
-            Origin::MutCast(inner, _) | Origin::Projected(inner, _) => flatten(inner, out),
-            Origin::Static
-            | Origin::Untracked { .. }
-            | Origin::UnsafeAny { .. }
-            | Origin::Unbound => {}
+pub fn named_storage(ctx: &Context, ty: TypeHandle) -> Vec<NamedStorage> {
+    fn flatten(ctx: &Context, origin: OriginKey, out: &mut Vec<NamedStorage>) {
+        match origin.get(ctx) {
+            OriginPayload::Local(root) => out.push(NamedStorage::Root(*root)),
+            OriginPayload::Binder(id) | OriginPayload::OriginOf(id) => {
+                out.push(NamedStorage::Param(*id));
+            }
+            OriginPayload::SelfRef => out.push(NamedStorage::SelfParam),
+            OriginPayload::Union(members) => {
+                for member in members {
+                    flatten(ctx, *member, out);
+                }
+            }
+            OriginPayload::MutCast { operand: base, .. }
+            | OriginPayload::Field { base, .. }
+            | OriginPayload::Element { base, .. }
+            | OriginPayload::Interior { base, .. }
+            | OriginPayload::Subtree(base)
+            | OriginPayload::AnyIndex(base) => flatten(ctx, *base, out),
+            OriginPayload::StaticRoot
+            | OriginPayload::Untracked(_)
+            | OriginPayload::Any(_)
+            | OriginPayload::Unbound => {}
         }
     }
     let mut storage = Vec::new();
-    for origin in ty.map_or_else(Vec::new, named_origins) {
-        flatten(&origin, &mut storage);
+    for origin in named_origins(ctx, ty) {
+        flatten(ctx, origin, &mut storage);
     }
     storage
 }
@@ -272,8 +306,10 @@ pub fn named_storage(ty: Option<&Ty>) -> Vec<NamedStorage> {
 /// One storage identity an origin designates ([`named_storage`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NamedStorage {
-    Root(OwnerId),
-    Param(OriginParamId),
+    /// A local value, by its binding owner.
+    Root(u32),
+    /// An origin binder, by its number.
+    Param(u32),
     SelfParam,
 }
 

@@ -74,16 +74,28 @@ pub fn receiver_entry(fields: Option<Vec<String>>) -> Node {
     fields.map_or_else(Node::moved, Node::with_uninitialized_fields)
 }
 
-/// Whether the destruction of a stored value of type `ty` does work, so its
-/// replacement must destroy it.
+/// Whether the destruction of a stored value of type `ty`, or of a field of
+/// it, does work, so its replacement must destroy it.
 ///
-/// That is a declared struct but a pointer and a numeric literal, an unnamed
-/// aggregate of values, a type parameter or an associated type, and a
-/// function value, whose captures it holds.
-/// [`field_needs_drop`](crate::move_lattice::field_needs_drop) is the rule over
-/// a `Ty`, and a change to one goes in both.
+/// That is a value that may alias owned storage
+/// ([`may_alias_owned_storage`]) and a function value, whose captures it holds.
 #[must_use]
 pub fn droppable_store(ctx: &Context, ty: TypeHandle) -> bool {
+    may_alias_owned_storage(ctx, ty)
+        || (function(ctx, ty).is_some() && !is_parametric_function(ctx, ty))
+}
+
+/// Whether a shallowly read value of type `ty` can alias storage its source
+/// place owns.
+///
+/// That is a declared struct but a pointer and a numeric literal, an unnamed
+/// aggregate of values, and a type parameter or an associated type, a
+/// requirement's abstract `Self` among them. A scalar, a compile-time value,
+/// and a numeric literal own their bits, and a read of a bare `Pointer` aliases
+/// by design: the `unsafe_*` vocabulary makes its lifetime the user's
+/// obligation.
+#[must_use]
+pub fn may_alias_owned_storage(ctx: &Context, ty: TypeHandle) -> bool {
     let named = declared_struct(ctx, ty).is_some()
         && !holds_reference(ctx, ty)
         && !is_numeric_literal(ctx, ty);
@@ -95,7 +107,6 @@ pub fn droppable_store(ctx: &Context, ty: TypeHandle) -> bool {
         || isa::<RuntimePackType>(ctx, ty)
         || isa::<VariantType>(ctx, ty)
         || isa::<ComptimeListType>(ctx, ty)
-        || (function(ctx, ty).is_some() && !is_parametric_function(ctx, ty))
 }
 
 /// Whether a store into the place at `path` of the slot whose state is

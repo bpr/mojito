@@ -1343,25 +1343,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3554 `check-lifetimes` exports each value's type to follow it**
-
-  Slice W6.17 of `docs/pliron-backend-pivot-plan.md`.
-  - Move the lattices it reads: `move_lattice`, `loan_lattice`,
-    `register_loan_lattice`, and `value_set`.
-  - `value_set::level_fields` and `register_loan_lattice` ask `Declarations`
-    about a struct. They ask `TypeDeclInfo`.
-  - `destructors/splice.rs` imports each part's type to build its place, since
-    a `value_set::Part` holds a `Ty` (R3544).
-  - `destructor_rules::droppable_store` is already `move_lattice`'s
-    `field_needs_drop` over a type handle (R3547). `value_set` still asks the
-    copy over a `Ty`.
-  - It exports through `TrivialTypes::export`: `constructor_calls.rs` (3) and
-    `register_loans.rs` (3) first.
-  - Done when nothing under `transforms/check_lifetimes/` exports, and the
-    cases of `tests/dialect_passes/check-lifetimes/` are unchanged.
-  - Depends on R3547 (W6.10), R3548 (W6.11).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3555 The other passes export the types they rewrite**
 
   Slice W6.18 of `docs/pliron-backend-pivot-plan.md`.
@@ -1378,6 +1359,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
   - Three sites export a constant and fold nothing (R3543): `symbol_uses.rs`,
     `inline_cost.rs`'s price of a body and its counted assertion, and the
     readers of `attr_type_walker.rs`'s `AttrPart::Constant`.
+  - `verify_parameters.rs` exports each struct's, trait's, and function's
+    declared parameters for the scope it checks a use in.
   - 21 files call one of the four below, so the plan sizes the work first.
   - Done when nothing under `transforms/` calls `export_type`,
     `export_const`, `export_constant`, or `TrivialTypes::export`.
@@ -1515,6 +1498,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     `compiler.rs`, and `main.rs`.
   - Also the passes that still build the table once R3541 (W6.4) and R3555
     (W6.18) land: 12 files of `transforms/` call one of the three today.
+    `check-lifetimes` builds it only to fill `TrivialTypes`, whose
+    `declarations` `inline_parametric.rs` and `remove_unused_params.rs` alone
+    read.
   - Three readers still look a function or a requirement up in the table:
     `fold::FoldAdaptor::callee_declaration`, the emitter's
     `witness_call_target` (`mojito-emit/src/calls.rs`), which has no module
@@ -15779,7 +15765,7 @@ follow-ups the landed producer stages filed come last.
     `*[depth,index]`) to the types and the `lit` dialect; type
     the `read` (by address today) and `mut` arguments and receivers over
     it; make `by_address` read the type; delete
-    `FunctionDeclaration::ref_params` and the package's copy.
+    `FunctionDeclaration::ref_params`.
   - Probe: a `ref` clause naming another argument that is no `ref` itself
     (`def f(mut a: List[Int], ref [a] b: Int)`) names that argument's
     implicit origin upstream. The check refuses it

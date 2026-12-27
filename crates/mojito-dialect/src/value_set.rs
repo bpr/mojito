@@ -27,17 +27,25 @@
 //!
 //! The rules here read no op: the dialects' `CheckLifetimes` reads its bodies'
 //! stores, roots, and owned values ([`StoredParts`], [`RootRules`]) and lays
-//! them out through one [`ValueSet`].
+//! them out through one [`ValueSet`]. The fields of a level are those the
+//! module's symbol table declares ([`TypeDeclInfo`]).
 
-use mojito_checked::declarations::{Declarations, Signature};
-use mojito_common::slot::VarId;
-use mojito_types::types::{Ty, TyKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use crate::move_lattice::field_needs_drop;
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
+
+use mojito_checked::declarations::Signature;
+use mojito_common::slot::VarId;
+
+use crate::destructor_rules::droppable_store;
+use crate::kgen::param::domain::declared_struct;
+use crate::kgen::types::StructType;
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::place::OwnedStep;
 use crate::slots::{out_self_slot_of, owned_pack_slot};
+use crate::types::dyn_cast;
 
 /// Every variable's bits, each owned register's, and the layout of each
 /// root split into parts.
@@ -65,11 +73,12 @@ impl ValueSet {
     /// anchors ([`Self::rank`]) are `anchors`. A root is split when every
     /// level on the way has fields the declarations list.
     pub fn new(
+        ctx: &Context,
+        info: &TypeDeclInfo,
         vars: usize,
         parts: StoredParts,
         registers: usize,
         anchors: Vec<u32>,
-        declarations: &Declarations,
     ) -> Self {
         let StoredParts {
             stored,
@@ -89,11 +98,11 @@ impl ValueSet {
                 .and_then(|(ty, paths)| {
                     let paths: Vec<&[OwnedStep]> = paths.iter().map(Vec::as_slice).collect();
                     let root = Part {
-                        root_ty: ty.clone(),
+                        root_ty: *ty,
                         steps: Vec::new(),
                     };
                     let mut bit = next;
-                    Level::new(ty, &root, &paths, &mut bit, declarations).map(|level| (level, bit))
+                    Level::new((ctx, info), &root, &paths, &mut bit).map(|level| (level, bit))
                 });
             match layout {
                 Some((level, end)) => {
@@ -388,7 +397,7 @@ impl ValueSet {
 /// moves out, by root, which [`ValueSet::new`] splits its roots along.
 #[derive(Default)]
 pub struct StoredParts {
-    stored: BTreeMap<VarId, (Ty, Vec<Vec<OwnedStep>>)>,
+    stored: BTreeMap<VarId, (TypeHandle, Vec<Vec<OwnedStep>>)>,
     /// The roots a store names with no known root type, left whole.
     unsplit: BTreeSet<VarId>,
     /// An initializer's `out self`.
@@ -409,25 +418,24 @@ impl StoredParts {
 
     /// Split `var`, a `deinit` parameter or an `out self` of type `ty`, along
     /// each of its fields, when the declarations list them.
-    pub fn fielded(&mut self, var: VarId, ty: &Ty, declarations: &Declarations) {
-        if let Some(fields) = level_fields(ty, declarations) {
+    pub fn fielded(&mut self, ctx: &Context, info: &TypeDeclInfo, var: VarId, ty: TypeHandle) {
+        if let Some(fields) = level_fields(ctx, info, ty) {
             let paths = fields.into_iter().map(|(step, _)| vec![step]).collect();
-            self.stored.insert(var, (ty.clone(), paths));
+            self.stored.insert(var, (ty, paths));
         }
     }
 
-    /// A store of a value needing destruction
-    /// ([`droppable_store`](crate::destructor_rules::droppable_store)) into
+    /// A store of a value needing destruction ([`droppable_store`]) into
     /// the owned part at `path` of `root`, whose type is `root_ty`; a root
     /// of no known type stays whole.
-    pub fn stored(&mut self, root: VarId, root_ty: Option<&Ty>, path: Vec<OwnedStep>) {
+    pub fn stored(&mut self, root: VarId, root_ty: Option<TypeHandle>, path: Vec<OwnedStep>) {
         let Some(root_ty) = root_ty else {
             self.unsplit.insert(root);
             return;
         };
         self.stored
             .entry(root)
-            .or_insert_with(|| (root_ty.clone(), Vec::new()))
+            .or_insert_with(|| (root_ty, Vec::new()))
             .1
             .push(path);
     }
@@ -447,16 +455,10 @@ pub struct RootRules<'a> {
 
 impl<'a> RootRules<'a> {
     /// The rules of the body `symbol`, whose first `params` slots of those
-    /// named `names` are its parameters.
-    pub fn new(
-        symbol: &str,
-        params: usize,
-        names: &'a [String],
-        declarations: &'a Declarations,
-    ) -> Self {
-        let signature = declarations.signature(symbol);
+    /// named `names` are its parameters, and whose signature is `signature`.
+    pub fn new(symbol: &str, params: usize, names: &'a [String], signature: Signature<'a>) -> Self {
         Self {
-            receiver: out_self_slot_of(symbol, params, names, declarations),
+            receiver: out_self_slot_of(symbol, params, names, signature),
             pack: signature.declaration().and_then(owned_pack_slot),
             params,
             names,
@@ -519,8 +521,15 @@ impl ValueRef {
 /// step of the path to the part, with the type it reaches.
 #[derive(Clone, Debug)]
 pub struct Part {
-    pub root_ty: Ty,
-    pub steps: Vec<(OwnedStep, Ty)>,
+    pub root_ty: TypeHandle,
+    pub steps: Vec<(OwnedStep, TypeHandle)>,
+}
+
+impl Part {
+    /// The type of the part: the one its last step reaches.
+    fn ty(&self) -> TypeHandle {
+        self.steps.last().map_or(self.root_ty, |(_, ty)| *ty)
+    }
 }
 
 /// One destruction drop elaboration places: a variable whole, one owned
@@ -698,17 +707,16 @@ enum Node {
 }
 
 impl Level {
-    /// The level of a value of type `ty` at `part`, laid out along `paths`
-    /// from bit `*next` on; `None` when a level's fields are unknown or a
-    /// path names no field.
+    /// The level of the value at `part`, laid out along `paths` from bit
+    /// `*next` on; `None` when a level's fields are unknown or a path names no
+    /// field.
     fn new(
-        ty: &Ty,
+        (ctx, info): (&Context, &TypeDeclInfo),
         part: &Part,
         paths: &[&[OwnedStep]],
         next: &mut u32,
-        declarations: &Declarations,
     ) -> Option<Self> {
-        let fields = level_fields(ty, declarations)?;
+        let fields = level_fields(ctx, info, part.ty())?;
         if paths
             .iter()
             .any(|path| !fields.iter().any(|(step, _)| path.first() == Some(step)))
@@ -719,7 +727,7 @@ impl Level {
         let mut laid = Vec::with_capacity(fields.len());
         for (step, field_ty) in fields {
             let mut field_part = part.clone();
-            field_part.steps.push((step.clone(), field_ty.clone()));
+            field_part.steps.push((step.clone(), field_ty));
             let rest: Vec<&[OwnedStep]> = paths
                 .iter()
                 .filter(|path| path.first() == Some(&step) && path.len() > 1)
@@ -729,17 +737,11 @@ impl Level {
                 *next += 1;
                 Node::Leaf(*next - 1)
             } else {
-                Node::Level(Self::new(
-                    &field_ty,
-                    &field_part,
-                    &rest,
-                    next,
-                    declarations,
-                )?)
+                Node::Level(Self::new((ctx, info), &field_part, &rest, next)?)
             };
             laid.push(Field {
                 step,
-                trivial: !field_needs_drop(&field_ty),
+                trivial: !droppable_store(ctx, field_ty),
                 part: field_part,
                 node,
             });
@@ -873,37 +875,33 @@ impl Level {
 
 /// The fields of a value of type `ty` in declaration order, each with its
 /// step and its type: a tuple's elements, or a struct's fields
-/// (`Declarations::field_types`, or the declared ones of a struct's own
+/// ([`TypeDeclInfo::field_types`], or the declared ones of a struct's own
 /// `Self`), the public `Tuple`'s `storage` included.
-fn level_fields(ty: &Ty, declarations: &Declarations) -> Option<Vec<(OwnedStep, Ty)>> {
-    if let TyKind::Tuple(items) = ty.kind() {
+fn level_fields(
+    ctx: &Context,
+    info: &TypeDeclInfo,
+    ty: TypeHandle,
+) -> Option<Vec<(OwnedStep, TypeHandle)>> {
+    if let Some(tuple) = dyn_cast::<StructType>(ctx, ty) {
+        let elements = tuple.0.iter().enumerate();
         return Some(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (OwnedStep::Element(index), item.clone()))
+            elements
+                .map(|(index, element)| (OwnedStep::Element(index), *element))
                 .collect(),
         );
     }
     // A struct named without arguments in its own body is its `Self`, whose
     // fields are the declared ones, over its own parameters.
-    let declared = || match ty.kind() {
-        struct_ty
-            if let Some((name, arguments)) = struct_ty.as_non_simd_struct()
-                && arguments.is_empty() =>
-        {
-            declarations
-                .structure(name)
-                .map(|structure| std::borrow::Cow::Borrowed(structure.fields.as_slice()))
-        }
-        _ => None,
+    let declared = || {
+        let applied = declared_struct(ctx, ty).filter(|applied| applied.args.is_empty())?;
+        let declaration = info.module().lookup_struct(&applied.symbol)?;
+        Some(declaration.fields(ctx))
     };
+    let fields = info.field_types(ctx, ty).or_else(declared)?;
     Some(
-        declarations
-            .field_types(ty)
-            .or_else(declared)?
-            .iter()
-            .map(|(name, field_ty)| (OwnedStep::Field(name.clone()), field_ty.clone()))
+        fields
+            .into_iter()
+            .map(|(name, field)| (OwnedStep::Field(name), field))
             .collect(),
     )
 }
@@ -911,14 +909,24 @@ fn level_fields(ty: &Ty, declarations: &Declarations) -> Option<Vec<(OwnedStep, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_types::symbol_ref::SymbolRef;
+    use crate::lit::types as lit;
 
-    fn tuple(items: Vec<Ty>) -> Ty {
-        Ty::new(TyKind::Tuple(items))
+    fn tuple(ctx: &Context, items: Vec<TypeHandle>) -> TypeHandle {
+        StructType::get(ctx, items).into()
     }
 
-    fn droppable() -> Ty {
-        Ty::new(TyKind::Struct(SymbolRef::new("D"), Vec::new()))
+    fn droppable(ctx: &Context) -> TypeHandle {
+        lit::StructType::get(ctx, "D".to_string(), Vec::new()).into()
+    }
+
+    /// A pair of values needing destruction.
+    fn pair(ctx: &Context) -> TypeHandle {
+        tuple(ctx, vec![droppable(ctx), droppable(ctx)])
+    }
+
+    /// A pair and a value needing destruction.
+    fn nested(ctx: &Context) -> TypeHandle {
+        tuple(ctx, vec![pair(ctx), droppable(ctx)])
     }
 
     fn element(index: usize) -> OwnedStep {
@@ -931,18 +939,19 @@ mod tests {
 
     /// A body storing into `paths` of variable 0, of type `root`, beside an
     /// untouched variable 1.
-    fn values(root: &Ty, paths: &[&[usize]]) -> ValueSet {
+    fn values(root: impl Fn(&Context) -> TypeHandle, paths: &[&[usize]]) -> ValueSet {
+        let ctx = Context::new();
+        let root = root(&ctx);
         let mut parts = StoredParts::default();
         for path in paths.iter().filter(|path| !path.is_empty()) {
             parts.stored(0, Some(root), steps(path).collect());
         }
-        ValueSet::new(2, parts, 0, Vec::new(), &Declarations::default())
+        ValueSet::new(&ctx, &TypeDeclInfo::default(), 2, parts, 0, Vec::new())
     }
 
     #[test]
     fn a_stored_element_gets_its_own_bit_before_the_whole_object_bit() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[&[0]]);
+        let values = values(pair, &[&[0]]);
         assert!(values.is_split(0));
         assert_eq!(values.range(0), 0..3);
         assert_eq!(values.part(0, &[element(0)]), Some(0..1));
@@ -954,9 +963,7 @@ mod tests {
 
     #[test]
     fn a_nested_store_lays_out_each_level_it_enters() {
-        let inner = tuple(vec![droppable(), droppable()]);
-        let outer = tuple(vec![inner, droppable()]);
-        let values = values(&outer, &[&[0, 1]]);
+        let values = values(nested, &[&[0, 1]]);
         assert_eq!(values.range(0), 0..5);
         assert_eq!(values.part(0, &[element(0)]), Some(0..3));
         assert_eq!(values.part(0, &[element(0), element(1)]), Some(1..2));
@@ -965,8 +972,7 @@ mod tests {
 
     #[test]
     fn a_use_drills_into_a_level_only_while_its_whole_object_bit_is_live() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[&[0]]);
+        let values = values(pair, &[&[0]]);
         let mut live = DenseSet::default();
         let second = values.reach(0, steps(&[1]));
         assert_eq!(values.mark_ref(&mut live, second), 0..3);
@@ -977,9 +983,7 @@ mod tests {
 
     #[test]
     fn an_access_reaches_the_deepest_laid_out_part() {
-        let inner = tuple(vec![droppable(), droppable()]);
-        let outer = tuple(vec![inner, droppable()]);
-        let values = values(&outer, &[&[0, 1]]);
+        let values = values(nested, &[&[0, 1]]);
         assert_eq!(values.reach(0, steps(&[0, 1])).bits(), 1..2);
         assert_eq!(values.reach(0, steps(&[0])).bits(), 0..3);
         assert_eq!(values.reach(0, steps(&[1])).bits(), 3..4);
@@ -988,17 +992,13 @@ mod tests {
 
     #[test]
     fn an_access_past_a_leaf_stops_at_the_leaf() {
-        let inner = tuple(vec![droppable(), droppable()]);
-        let outer = tuple(vec![inner, droppable()]);
-        let values = values(&outer, &[&[1]]);
+        let values = values(nested, &[&[1]]);
         assert_eq!(values.reach(0, steps(&[0, 1])).bits(), 0..1);
     }
 
     #[test]
     fn a_part_under_a_dead_whole_object_bit_marks_its_level() {
-        let inner = tuple(vec![droppable(), droppable()]);
-        let outer = tuple(vec![inner, droppable()]);
-        let values = values(&outer, &[&[0, 1]]);
+        let values = values(nested, &[&[0, 1]]);
         let part = values.reach(0, steps(&[0, 1]));
         let mut live: DenseSet = std::iter::once(4).collect();
         assert_eq!(values.mark_ref(&mut live, part), 0..3);
@@ -1008,8 +1008,7 @@ mod tests {
 
     #[test]
     fn a_part_dies_alone_under_a_live_whole_object_bit() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[&[0]]);
+        let values = values(pair, &[&[0]]);
         let dying: DenseSet = std::iter::once(0).collect();
         let mut deaths = Vec::new();
         values.deaths(0, &dying, true, &mut deaths);
@@ -1031,8 +1030,7 @@ mod tests {
 
     #[test]
     fn unify_makes_a_level_live_whole_where_one_side_drops_it() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[&[0]]);
+        let values = values(pair, &[&[0]]);
         let mut state: DenseSet = [1, 2, 4].into_iter().collect();
         values.unify(&mut state, &std::iter::once(4).collect());
         assert!(state == [0, 1, 2, 4].into_iter().collect());
@@ -1040,8 +1038,7 @@ mod tests {
 
     #[test]
     fn unify_takes_the_reached_side_over_an_unreached_one() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[&[0]]);
+        let values = values(pair, &[&[0]]);
         let reached: DenseSet = [1, 2, 4].into_iter().collect();
         let mut state = reached.clone();
         values.unify(&mut state, &DenseSet::default());
@@ -1053,8 +1050,7 @@ mod tests {
 
     #[test]
     fn a_whole_object_bit_live_alone_is_cleared() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[&[0]]);
+        let values = values(pair, &[&[0]]);
         let mut live: DenseSet = std::iter::once(2).collect();
         values.clear_lone_whole_bit(&mut live, 0);
         assert!(!values.any_live(&live, 0));
@@ -1068,8 +1064,7 @@ mod tests {
 
     #[test]
     fn a_receiver_dies_whole_only_with_every_field() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let mut values = values(&pair, &[&[0]]);
+        let mut values = values(pair, &[&[0]]);
         let parts = |values: &ValueSet, dying: &[u32]| {
             let mut deaths = Vec::new();
             values.deaths(0, &dying.iter().copied().collect(), true, &mut deaths);
@@ -1086,8 +1081,7 @@ mod tests {
 
     #[test]
     fn arguments_are_discovered_after_locals() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let mut values = values(&pair, &[]);
+        let mut values = values(pair, &[]);
         assert!(values.rank(0) < values.rank(1));
         values.arguments = 1;
         assert!(values.rank(0) > values.rank(1));
@@ -1095,8 +1089,7 @@ mod tests {
 
     #[test]
     fn a_root_with_no_stored_part_is_one_bit() {
-        let pair = tuple(vec![droppable(), droppable()]);
-        let values = values(&pair, &[]);
+        let values = values(pair, &[]);
         assert!(!values.is_split(0));
         assert_eq!(values.range(0), 0..1);
     }
@@ -1112,6 +1105,7 @@ mod tests {
     fn consuming_receivers_are_droppable_roots_of_the_callee() {
         use mojito_ast::ast::ArgConvention;
         use mojito_checked::declaration::FunctionDeclaration;
+        use mojito_types::types::Ty;
         let names: Vec<String> = vec!["self".into(), "other".into(), "local".into()];
         let mut declaration =
             FunctionDeclaration::positional("f", [("other".to_string(), Ty::int())], Ty::none());

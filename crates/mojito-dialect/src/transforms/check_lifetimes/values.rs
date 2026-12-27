@@ -19,10 +19,8 @@ use pliron::builtin::op_interfaces::{OneOpdInterface, OneResultInterface};
 use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
-
-use mojito_types::types::Ty;
 
 use super::facts::{Body, VarId, through};
 use super::register_ends::{RegisterEnds, region_arguments};
@@ -143,8 +141,8 @@ impl DropValues {
     ///
     /// # Errors
     ///
-    /// A slot or a type that does not export, or a place whose steps the
-    /// readers do not read.
+    /// A signature that does not read, or a place whose steps the readers do
+    /// not read.
     pub(super) fn of(
         ctx: &Context,
         function: Ptr<Operation>,
@@ -154,30 +152,26 @@ impl DropValues {
     ) -> Result<Self> {
         let slots = body.slots;
         let types = body.reader.types;
-        let declarations = types.declarations();
+        let info = types.type_decl_info();
         let signature = types.module().signature(ctx, &slots.symbol)?;
-        let rules = RootRules::new(&slots.symbol, slots.params, &slots.names, declarations);
-        let mut slot_types: Vec<Option<Ty>> = vec![None; slots.names.len()];
+        let rules = RootRules::new(&slots.symbol, slots.params, &slots.names, signature);
+        let mut slot_types: Vec<Option<TypeHandle>> = vec![None; slots.names.len()];
         for (value, slot) in &slots.values {
             if let Some(referent) = referent(ctx, value.get_type(ctx)) {
-                slot_types[*slot as usize] = Some(types.export(ctx, referent)?);
+                slot_types[*slot as usize] = Some(referent);
             }
         }
-        let export = |ty: &OptionalType| -> Result<Option<Ty>> {
-            match ty {
-                OptionalType::Some(ty) => types.export(ctx, *ty).map(Some),
-                OptionalType::Absent => Ok(None),
-            }
-        };
         let droppable = |place: &PlaceAttr| matches!(place.ty, OptionalType::Some(ty) if droppable_store(ctx, ty));
         let split = |parts: &mut StoredParts, reference: Value, place: &PlaceAttr| -> Result<()> {
             let (root, path) = body.owned_path(reference)?;
             if let Some(path) = path
                 && rules.splittable(root)
             {
-                let root_ty = export(&place.root_ty)?
-                    .or_else(|| slot_types.get(root as usize).cloned().flatten());
-                parts.stored(root, root_ty.as_ref(), path);
+                let root_ty = match place.root_ty {
+                    OptionalType::Some(ty) => Some(ty),
+                    OptionalType::Absent => slot_types.get(root as usize).copied().flatten(),
+                };
+                parts.stored(root, root_ty, path);
             }
             Ok(())
         };
@@ -188,7 +182,7 @@ impl DropValues {
                 && rules.fielded(var)
                 && let Some(ty) = ty
             {
-                parts.fielded(var, ty, declarations);
+                parts.fielded(ctx, info, var, *ty);
             }
         }
         let ordered = ordered_ops(ctx, function);
@@ -241,7 +235,7 @@ impl DropValues {
         }
         handles.retain(|handle, _| only_written_through(ctx, *handle));
         places.retain(|root, _| handles.values().any(|written| written == root));
-        let set = ValueSet::new(slots.names.len(), parts, owned.len(), anchors, declarations);
+        let set = ValueSet::new(ctx, info, slots.names.len(), parts, owned.len(), anchors);
         let register_roots = ends
             .owned_values()
             .iter()

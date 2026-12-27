@@ -45,8 +45,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use mojito_types::types::{Ty, TyKind, lit_lowered_type};
-
 use super::MODULE_INITIALIZER;
 use super::facts::{Slots, VarId, place_step};
 use crate::call_bindings::addressed_operand;
@@ -54,7 +52,9 @@ use crate::effects::op_effects;
 use crate::export::{chain_place, ordered_ops};
 use crate::import::place_reference;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::param::order::same_lowered;
 use crate::kgen::pog::OptionalNumber;
+use crate::kgen::types::PointerType;
 use crate::lifecycle_rules::{constructor_call_arguments, use_constructor_member};
 use crate::lit::types::OriginMutSlot;
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, VarDeclOp};
@@ -72,6 +72,7 @@ use crate::transforms::lifecycle_calls::{
 };
 use crate::transforms::spliced_lifecycles::name_constructors;
 use crate::transforms::trivial_types::TrivialTypes;
+use crate::types::{dyn_cast, isa};
 use crate::value::Reg;
 
 /// Name the constructors of the generator `function`'s copies and moves,
@@ -466,14 +467,11 @@ impl Planner<'_> {
                 let operation = op.deref(ctx);
                 (operation.get_operand(0), operation.get_result(0))
             };
-            let reference_ty = self.types.export(ctx, reference.get_type(ctx))?;
-            let value_ty = self.types.export(ctx, value.get_type(ctx))?;
-            let lent = addressed_operand(ctx, reference.get_type(ctx), value.get_type(ctx))
-                .is_some()
+            let (reference_ty, value_ty) = (reference.get_type(ctx), value.get_type(ctx));
+            let lent = addressed_operand(ctx, reference_ty, value_ty).is_some()
                 || (Operation::is_op::<LoadOp>(op, ctx)
-                    && kgen_pointee(&reference_ty).is_some_and(|element| {
-                        lit_lowered_type(element) == lit_lowered_type(&value_ty)
-                    }));
+                    && dyn_cast::<PointerType>(ctx, reference_ty)
+                        .is_some_and(|pointer| same_lowered(ctx, pointer.element, value_ty)));
             if lent {
                 read_through.insert(value, op);
                 return Ok(());
@@ -619,8 +617,7 @@ impl Planner<'_> {
             None => Source::Register,
             Some(&read) => {
                 let through = read.deref(ctx).get_operand(0);
-                let through_ty = self.types.export(ctx, through.get_type(ctx))?;
-                if kgen_pointee(&through_ty).is_some() {
+                if isa::<PointerType>(ctx, through.get_type(ctx)) {
                     Source::Pointer(read)
                 } else {
                     Source::Reference(read)
@@ -658,12 +655,4 @@ fn spread_operand(ctx: &Context, op: Ptr<Operation>) -> Option<Value> {
         .arguments
         .get(position)
         .copied()
-}
-
-/// The element a `!kgen.pointer` of type `ty` addresses.
-fn kgen_pointee(ty: &Ty) -> Option<&Ty> {
-    match ty.kind() {
-        TyKind::KgenPointer { element, .. } => Some(element),
-        _ => None,
-    }
 }

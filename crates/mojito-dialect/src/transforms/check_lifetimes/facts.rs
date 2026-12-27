@@ -19,7 +19,7 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_checked::declarations::{Declarations, Signature};
+use mojito_checked::declarations::Signature;
 pub(super) use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 
@@ -322,9 +322,10 @@ pub(super) struct Slots {
 }
 
 impl Slots {
-    /// The `out self`, when the body is an initializer's.
-    pub(super) fn receiver(&self, declarations: &Declarations) -> Option<VarId> {
-        out_self_slot_of(&self.symbol, self.params, &self.names, declarations)
+    /// The `out self`, when the body, whose signature is `signature`, is an
+    /// initializer's.
+    pub(super) fn receiver(&self, signature: Signature<'_>) -> Option<VarId> {
+        out_self_slot_of(&self.symbol, self.params, &self.names, signature)
     }
 
     /// The slots of the generator `function`.

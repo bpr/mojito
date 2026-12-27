@@ -2,7 +2,6 @@
 //! module the pass prints does not show. The verdicts are the refused cases
 //! of `tests/dialect_passes/check-lifetimes`, whose clean cases these read.
 
-use mojito_checked::declarations::Declarations;
 use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 
@@ -26,7 +25,6 @@ const Y: VarId = 1;
 struct Case {
     ctx: Context,
     generator: Ptr<Operation>,
-    declarations: Declarations,
     check: LifetimeCheck,
 }
 
@@ -43,7 +41,6 @@ fn case(file: &str, name: &str) -> Case {
     Case {
         ctx,
         generator,
-        declarations,
         check,
     }
 }

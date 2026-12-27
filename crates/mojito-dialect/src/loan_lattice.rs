@@ -4,32 +4,39 @@
 //! A reference slot holds the loan generations its `mojito.loans_establish`
 //! markers installed ([`LoanGenerationState`]); an access to a place performs
 //! a [`LoanAccess`] its form or its callee's declaration says
-//! ([`CalleeRefParams`]); and an access conflicts with a live reference by
-//! [`reborrow_conflict`] and [`access_conflict`]. Places are slot indices and
-//! key paths ([`LoanPlace`]), as the move lattice's are, with nothing of the
-//! IR they are read from beyond [`LoanPlace::of`]. The dialects' check
+//! ([`positional_access`], [`receiver_access`]); and an access conflicts with
+//! a live reference by [`reborrow_conflict`] and [`access_conflict`]. Places
+//! are slot indices and key paths ([`LoanPlace`]), as the move lattice's are,
+//! with nothing of the IR they are read from beyond [`LoanPlace::of`], and an
+//! interior domain is the steps of its origin. The dialects' check
 //! (`transforms::check_lifetimes`) reads them.
 //!
 //! Upstream has no persistent-loan check: a live reference keeps its
 //! origin alive inside `CheckLifetimes`, and argument exclusivity is
 //! checked at the call.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
+
+use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
 use mojito_common::error::OwnershipError;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_types::origin::{Mutability, OriginSeg};
-use mojito_types::types::{Ty, TyKind};
 
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::ImportedDeclarations;
-use mojito_checked::declarations::{Declarations, addressed_receiver};
 
+use crate::kgen::param::domain::declared_struct;
+use crate::kgen::param::order::compare_paths;
+use crate::lit::origin::PayloadSeg;
+use crate::lit::types::{OriginMutSlot, RefType};
+use crate::mojito::slot::peeled;
 use crate::move_lattice::{Key, keys_overlap, place_display, place_path};
 use crate::place::Place;
+use crate::types::dyn_cast;
 
 /// How an access touches the place it names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,29 +68,54 @@ pub const fn convention_access(convention: Option<ArgConvention>) -> LoanAccess 
     }
 }
 
-/// The access a retained place at a slot the declaration says `writes`
-/// (`FunctionDeclaration::writes`) performs; a slot the declaration does
-/// not list is unclassified.
-pub const fn writes_access(writes: Option<bool>) -> LoanAccess {
-    match writes {
-        Some(false) => LoanAccess::Read,
-        Some(true) => LoanAccess::Write,
+/// The access a call performs through the place at its positional operand
+/// `argument`, by the parameter of the callee `declaration` the operand
+/// binds.
+///
+/// `spread` is the operand the callee's positional collector takes whole. A
+/// call carries no conventions of its own: as upstream reads an operand's
+/// convention off its callee's type, a retained place is an exclusive write only
+/// where the parameter it binds writes through it
+/// ([`FunctionDeclaration::writes`]: `mut`, or a `ref` whose `!lit.ref` type is
+/// mutable). A place lent to any other slot (a read convention, or an immutable,
+/// parametric, or bare `ref`) is a shared read. The access of an unknown
+/// callee, or past the callee's layout, is unclassified. A construction calls
+/// its `__init__`, whose declaration it names.
+pub fn positional_access(
+    declaration: Option<&FunctionDeclaration>,
+    argument: usize,
+    spread: Option<usize>,
+) -> LoanAccess {
+    let Some(declaration) = declaration else {
+        return LoanAccess::Unclassified;
+    };
+    if spread == Some(argument) {
+        return convention_access(declaration.variadic_convention);
+    }
+    match declaration.call_layout().slot(argument) {
+        Some(LayoutSlot::Regular(slot)) if declaration.writes(slot) => LoanAccess::Write,
+        Some(LayoutSlot::Regular(_)) => LoanAccess::Read,
+        Some(LayoutSlot::Variadic) => convention_access(declaration.variadic_convention),
+        Some(LayoutSlot::KwVariadic) => convention_access(declaration.kw_variadic_convention),
         None => LoanAccess::Unclassified,
     }
 }
 
-/// The access a call of the method `declaration` performs through the
-/// place its receiver operand, of type `receiver`, addresses.
+/// The access a call of a method performs through the place its receiver
+/// operand, of type `receiver`, addresses, by the `convention` the method
+/// declares its receiver with.
 ///
 /// It writes through a `mut`, `var`, or `deinit` receiver, or a `ref` one
 /// the operand lends mutably, as upstream reads a `ref self`'s access off
 /// the `!lit.ref` it passes; it reads through any other.
-pub fn receiver_access(declaration: &FunctionDeclaration, receiver: Option<&Ty>) -> LoanAccess {
-    let writes = match declaration.receiver_convention {
+pub fn receiver_access(
+    ctx: &Context,
+    convention: Option<ArgConvention>,
+    receiver: TypeHandle,
+) -> LoanAccess {
+    let writes = match convention {
         Some(ArgConvention::Mut | ArgConvention::Var | ArgConvention::Deinit) => true,
-        Some(ArgConvention::Ref) => receiver
-            .and_then(addressed_receiver)
-            .is_some_and(|reference| reference.mutability == Mutability::Mutable),
+        Some(ArgConvention::Ref) => mutable_reference_ty(ctx, receiver),
         _ => false,
     };
     if writes {
@@ -94,101 +126,9 @@ pub fn receiver_access(declaration: &FunctionDeclaration, receiver: Option<&Ty>)
 }
 
 /// Whether `ty`, through any references, is a closure's storage struct.
-pub fn is_closure_storage(ty: &Ty) -> bool {
-    let mut ty = ty;
-    while let TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    ty.kind()
-        .as_non_simd_struct()
-        .is_some_and(|(name, _)| mojito_symbol::symbol::is_closure_storage_name(name))
-}
-
-/// The program-wide callee declarations the loan check classifies
-/// retained call places against.
-///
-/// A call carries no conventions of its own: as upstream reads an
-/// operand's convention off its callee's type, a retained place is an
-/// exclusive write only where the callee's declaration says the parameter
-/// it binds writes through it (`FunctionDeclaration::writes`: `mut`, or a
-/// `ref` whose `!lit.ref` type is mutable); a place lent to any other slot
-/// — a read convention, or an immutable, parametric, or bare `ref` (a
-/// borrowing-view constructor, `Named`) — is a shared read. A callee
-/// without a declaration falls back to its function's `ref_params` mask
-/// (receiver at slot zero), and an unknown callee's access is unclassified
-/// ([`LoanAccess::Unclassified`]). A construction calls its `__init__`,
-/// whose declaration it names. `ref_params` and `declarations` cover the
-/// program's own functions and declarations; a name they miss is looked up
-/// in the package it imports.
-#[derive(Default)]
-pub struct CalleeRefParams<'a> {
-    pub ref_params: HashMap<&'a str, &'a [bool]>,
-    pub declarations: HashMap<&'a str, &'a FunctionDeclaration>,
-    pub imported: Option<&'a ImportedDeclarations>,
-}
-
-impl<'a> CalleeRefParams<'a> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The table of `declarations`, each function's `ref_params` mask
-    /// among `masks`.
-    pub fn of(declarations: &'a Declarations, masks: &'a [(String, Vec<bool>)]) -> Self {
-        Self {
-            ref_params: masks
-                .iter()
-                .map(|(name, mask)| (name.as_str(), mask.as_slice()))
-                .collect(),
-            declarations: declarations
-                .functions
-                .iter()
-                .map(|declaration| (declaration.lowered_name.as_str(), declaration))
-                .collect(),
-            imported: declarations.imported.as_ref(),
-        }
-    }
-
-    /// The access a retained place at positional operand `argument` of
-    /// `callee` performs, by the declared parameter the operand binds;
-    /// `spread` is the operand the callee's positional collector takes
-    /// whole. `receiver` says the callee is a method whose function-level
-    /// `ref_params` mask carries `self` at slot zero.
-    pub fn positional_access(
-        &self,
-        callee: &str,
-        argument: usize,
-        receiver: bool,
-        spread: Option<usize>,
-    ) -> LoanAccess {
-        if let Some(declaration) = self.declaration(callee) {
-            if spread == Some(argument) {
-                return convention_access(declaration.variadic_convention);
-            }
-            return match declaration.call_layout().slot(argument) {
-                Some(LayoutSlot::Regular(slot)) => writes_access(Some(declaration.writes(slot))),
-                Some(LayoutSlot::Variadic) => convention_access(declaration.variadic_convention),
-                Some(LayoutSlot::KwVariadic) => {
-                    convention_access(declaration.kw_variadic_convention)
-                }
-                None => LoanAccess::Unclassified,
-            };
-        }
-        let slot = if receiver { argument + 1 } else { argument };
-        let reference = self.ref_params.get(callee).map_or_else(
-            || self.imported?.package().ref_param(callee, slot),
-            |mask| mask.get(slot).copied(),
-        );
-        writes_access(reference)
-    }
-
-    /// The declaration of `callee`, the program's own or its package's.
-    pub fn declaration(&self, callee: &str) -> Option<&FunctionDeclaration> {
-        self.declarations
-            .get(callee)
-            .copied()
-            .or_else(|| self.imported?.function(callee))
-    }
+pub fn is_closure_storage(ctx: &Context, ty: TypeHandle) -> bool {
+    declared_struct(ctx, peeled(ctx, ty))
+        .is_some_and(|applied| mojito_symbol::symbol::is_closure_storage_name(&applied.symbol))
 }
 
 /// A place an access or a loan names: its root slot, its key path, and the
@@ -278,10 +218,10 @@ impl LoanGenerationState {
     /// marker's domain.
     pub fn establish<'d>(
         &mut self,
-        reference: VarId,
-        marker: u32,
-        dest: Option<&[OriginSeg]>,
-        domain_of: impl Fn(u32) -> Option<&'d [OriginSeg]>,
+        ctx: &Context,
+        (reference, marker): (VarId, u32),
+        dest: Option<&[PayloadSeg]>,
+        domain_of: impl Fn(u32) -> Option<&'d [PayloadSeg]>,
     ) {
         let markers = self.active.entry(reference).or_default();
         match dest {
@@ -293,7 +233,8 @@ impl LoanGenerationState {
             // their own generations.
             Some(domain) => {
                 markers.retain(|existing| {
-                    domain_of(*existing).is_none_or(|other| !origin_paths_overlap(domain, other))
+                    domain_of(*existing)
+                        .is_none_or(|other| !origin_paths_overlap(ctx, domain, other))
                 });
                 markers.insert(marker);
             }
@@ -307,7 +248,7 @@ impl LoanGenerationState {
         &mut self,
         root: VarId,
         path: &[Key],
-        domain_of: impl Fn(u32) -> Option<&'d [OriginSeg]>,
+        domain_of: impl Fn(u32) -> Option<&'d [PayloadSeg]>,
     ) {
         if path.is_empty() {
             return;
@@ -342,17 +283,19 @@ pub fn join_loan_generation_states(
 }
 
 /// Two interior paths overlap when one is a prefix of the other.
-pub fn origin_paths_overlap(left: &[OriginSeg], right: &[OriginSeg]) -> bool {
-    left.iter().zip(right.iter()).all(|(a, b)| a == b)
+pub fn origin_paths_overlap(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> bool {
+    left.iter()
+        .zip(right)
+        .all(|(a, b)| compare_paths(ctx, slice::from_ref(a), slice::from_ref(b)).is_eq())
 }
 
 /// A store's concrete field prefix covers a loan domain when it is a prefix
 /// of the domain path (`t.a = ...` covers `[a]` and everything below it).
 /// Non-field steps stay conservative (no release).
-pub fn path_covers_domain(path: &[Key], domain: &[OriginSeg]) -> bool {
+pub fn path_covers_domain(path: &[Key], domain: &[PayloadSeg]) -> bool {
     path.len() <= domain.len()
         && path.iter().zip(domain.iter()).all(|(key, segment)| {
-            matches!((key, segment), (Key::Field(field), OriginSeg::Field(name)) if field == name)
+            matches!((key, segment), (Key::Field(field), PayloadSeg::Field(name)) if field == name)
         })
 }
 
@@ -496,11 +439,9 @@ pub fn loan_conflict(
 
 /// Whether `ty` is a mutable reference, as a `ref` binding's slot holding
 /// it says its reference may write.
-pub fn mutable_reference_ty(ty: &Ty) -> bool {
-    matches!(
-        ty.kind(),
-        TyKind::Ref(reference) if reference.mutability == Mutability::Mutable
-    )
+pub fn mutable_reference_ty(ctx: &Context, ty: TypeHandle) -> bool {
+    dyn_cast::<RefType>(ctx, ty)
+        .is_some_and(|held| held.origin.mutability(ctx) == Some(OriginMutSlot::Known(true)))
 }
 
 #[cfg(test)]

@@ -7,8 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use mojito_types::types::{Ty, TyKind, copy_is_identity};
-
 use crate::place::{Place, Proj};
 use crate::slots::{CALL_RESULT_SLOT, binding_slot_spelling};
 
@@ -353,36 +351,6 @@ pub fn join_node(a: &Node, b: &Node) -> Node {
 /// Join two per-variable place-tree states (control-flow merge).
 pub fn join_states(a: &[Node], b: &[Node]) -> Vec<Node> {
     a.iter().zip(b).map(|(x, y)| join_node(x, y)).collect()
-}
-
-/// Whether destroying a field of this type can do observable work (run a
-/// destructor, release storage). Scalars, pointers, and references die
-/// silently, so they need no instruction.
-pub fn field_needs_drop(ty: &Ty) -> bool {
-    may_alias_owned_storage(ty) || ty.is_runtime_function()
-}
-
-/// Whether a shallowly read value of this type can alias heap storage owned by
-/// its source place.
-///
-/// That is an aggregate whose fields may hold owning pointers (the
-/// self-hosted `String`/`List`/`Error` shape), or any binder, a requirement's
-/// abstract `Self` among them. Scalars, compile-time values, and a struct
-/// whose copy is its operand (a numeric literal) own their bits; a bare
-/// `Pointer` read aliases by design (the `unsafe_*` vocabulary makes its
-/// lifetime the user's obligation).
-pub fn may_alias_owned_storage(ty: &Ty) -> bool {
-    (ty.is_non_simd_struct() && !copy_is_identity(ty.kind()))
-        || matches!(
-            ty.kind(),
-            TyKind::Tuple(_)
-                | TyKind::RuntimePack(_)
-                | TyKind::Variant(_)
-                | TyKind::ComptimeList(_)
-                | TyKind::Param { .. }
-                | TyKind::Assoc { .. }
-                | TyKind::SelfType
-        )
 }
 
 #[cfg(test)]

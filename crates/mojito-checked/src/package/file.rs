@@ -36,9 +36,8 @@
 //! every name once, in one string section, and places every module's link
 //! record, every declaration's record, and every function's unit: one row
 //! per function names it once and holds its declaration, its runtime
-//! parameter count, its reference parameter mask, and the range of the
-//! unit it lowers from, as an MLIR function op names its symbol once and
-//! holds its region. Every record is postcard bytecode; a link module
+//! parameter count, and the range of the unit it lowers from, as an MLIR
+//! function op names its symbol once and holds its region. Every record is postcard bytecode; a link module
 //! record and a declaration's checker residue are opaque here, since the
 //! linker and the checker that read them sit above this crate. No part of a
 //! package is an emitted op.
@@ -240,7 +239,6 @@ pub fn write_package(
                 bodies.push(PackagedBody {
                     name: name.clone(),
                     n_params,
-                    ref_params: declarations.signature(name).ref_mask(),
                     range: range.clone(),
                 });
             }

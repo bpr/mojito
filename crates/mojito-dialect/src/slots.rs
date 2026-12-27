@@ -4,7 +4,7 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
-use mojito_checked::declarations::Declarations;
+use mojito_checked::declarations::Signature;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 
 /// The name prefix of a call-result slot, upstream's synthesized
@@ -78,7 +78,8 @@ pub fn binding_slot_spelling(slot: &str) -> &str {
 }
 
 /// The slot of the `out self` of the body `name`, whose first `params`
-/// slots of those named `names` are its parameters.
+/// slots of those named `names` are its parameters, and whose signature is
+/// `signature`.
 ///
 /// It is the `byref_result` parameter when its declaration passes the
 /// result in memory, else the first slot after the parameters, which every
@@ -88,12 +89,12 @@ pub fn out_self_slot_of(
     name: &str,
     params: usize,
     names: &[String],
-    declarations: &Declarations,
+    signature: Signature<'_>,
 ) -> Option<VarId> {
     if !mojito_symbol::symbol::is_initializer_symbol(name) {
         return None;
     }
-    let slot = params.checked_sub(usize::from(declarations.signature(name).byref_result()))?;
+    let slot = params.checked_sub(usize::from(signature.byref_result()))?;
     (names.get(slot).map(String::as_str) == Some("self"))
         .then(|| VarId::try_from(slot).ok())
         .flatten()

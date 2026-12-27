@@ -65,8 +65,10 @@ fields and deaths (`struct_reads`, `destructor_rules`, `pack_spreads`,
 `consumes`, `construction`), those that bind a call's operands
 (`call_bindings`, `call_contract`, `callable_contract`, `memory_rules`), those
 that instantiate and inline a call (`instantiation`, `splice`, `inline_cost`,
-`symbol_table`), and those for the parameters a callee reads
-(`parameter_rules`, `parameter_reads`) are asked of a Pliron type handle, a callee's
+`symbol_table`), those for the parameters a callee reads
+(`parameter_rules`, `parameter_reads`), and the lattices `check-lifetimes` reads
+(`loan_lattice`, `register_loan_lattice`, `value_set`, R3554) are asked of a
+Pliron type handle, a callee's
 signature read from its own `!kgen.generator` or `!kgen.func`
 (`call_contract::{CalleeSignature, CalleeResults}`), and of a struct through
 `TypeDeclInfo` or the module's `KgenModule`. The verifiers of the ops and
@@ -306,7 +308,7 @@ import (every compilation that links the bundled library):
   directory holds every name once, in one string section, and places each
   library module once, by dotted name, with its link record, one record
   per library declaration, and one row per function, which names it once
-  and holds its signature masks and the range of the unit it lowers
+  and holds its parameter count and the range of the unit it lowers
   from, as an MLIR function op names its symbol once and holds its
   region. The importer maps the
   file (`PackageBytes`), decodes its header, and reads the
@@ -6061,15 +6063,14 @@ stays on the pin's side). The compiler rejects findings as
 against the callee's declaration at the parameter each operand binds, the slot
 of its position in the callee's layout, as upstream reads an operand's
 convention off the callee's type; a call carries no convention list of its own
-(a program-wide `CalleeRefParams` table, `loan_lattice`): a place retained at a
+(`loan_lattice::positional_access`, over `KgenModule::declaration`): a place retained at a
 slot whose argument writes (`FunctionDeclaration::writes`) — a `mut`, `var`, or
 `deinit` parameter, or a `ref` whose declared `!lit.ref` type is statically
 mutable — is an exclusive write, while a place lent to any other slot — a read
 convention, or a `ref` under an immutable, parametric, or bare contract, which
 no body can write through (a borrowing-view constructor, `Named`) — is a shared
 read. A construction calls the `__init__` declaration its check selected, as
-any call names its callee; a callee without a declaration falls back to its
-function's `ref_params` mask. An indirect call reads its callee's function type
+any call names its callee. An indirect call reads its callee's function type
 for the slot's convention, and the `$write_formatted` and
 `$write_repr_formatted` pseudo-methods read their argument. A place whose
 slot's convention is recorded nowhere (a trait-dispatched or unresolved method,
@@ -7135,8 +7136,8 @@ the emitter built:
 The rules, which the emitter's deleted copies shared, are in `mojito-dialect`
 beside the passes: the move lattice (`Own`, `Key`, `Node`, `place_path`,
 `place_display`) is `mojito_dialect::move_lattice`, and the loan lattice
-(`LoanAccess`, `CalleeRefParams`, `LoanPlace`, `Loan`, `Lends`,
-`LoanGenerationState`, `reborrow_conflict`, `access_conflict`, `loan_conflict`)
+(`LoanAccess`, `positional_access`, `receiver_access`, `LoanPlace`, `Loan`,
+`Lends`, `LoanGenerationState`, `reborrow_conflict`, `access_conflict`, `loan_conflict`)
 is `mojito_dialect::loan_lattice`, and the interior lattice (`InteriorState`,
 `InteriorGeneration`, `interior_origin_invalidated_by`,
 `first_use_per_reference`) is `mojito_dialect::interior_lattice`, which orders
@@ -7144,8 +7145,8 @@ two paths by `kgen::param::order::compare_paths` and spells one by
 `lit::origin::path_display`.
 
 `check_and_elaborate` runs over the emitted module, per function in order: the
-lifetime scan, then the check of loans, which reads the callee table the
-module's generators build (`CalleeRefParams::of`), then the destructor
+lifetime scan, then the check of loans, which reads each callee's declaration
+in the module's symbol table (`KgenModule::declaration`), then the destructor
 insertion, copy elision, the destructor calls, and the lowering of copies and
 moves, as upstream's `CheckLifetimes::processFunction` runs
 `UninitializedValueScan` and then `DestructorInsertion` on one function

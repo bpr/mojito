@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- `check-lifetimes` follows a value by the dialects' own type handles (R3554),
+  and asks the module's own declarations what a struct holds and how a callee
+  takes an argument, as upstream's pass does. It exported each value's type to a
+  Rust value first. A package no longer records which parameters of a function are
+  references, which only this pass read. No program's output changes.
+
 - An op's fold reads its operands' types as the dialects' own type handles
   (R3703), as an upstream fold reads its op's `getType()`, where the fold's
   adaptor exported each to a Rust value first. A call through a known function

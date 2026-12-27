@@ -22,8 +22,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
-
 use crate::fold::rules::Operand;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::constant::{Constant, ParamConstantOp};
@@ -122,11 +120,6 @@ impl<'a> FoldAdaptor<'a> {
     /// What the module's declarations say of a type.
     pub const fn type_decl_info(&self) -> &'a TypeDeclInfo {
         self.types.type_decl_info()
-    }
-
-    /// The module's struct declarations.
-    pub const fn declarations(&self) -> &'a Declarations {
-        self.types.declarations()
     }
 
     /// The value of the constant `value` holds, when it is one a fold reads.

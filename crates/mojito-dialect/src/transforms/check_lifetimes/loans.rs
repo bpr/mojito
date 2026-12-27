@@ -30,8 +30,7 @@ use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
-use mojito_types::origin::OriginSeg;
-use mojito_types::types::Ty;
+use mojito_symbol::symbol::requirement_method;
 
 use super::facts::{Body, Reader, Slots, VarId, call_operands, through};
 use super::region_walk::{BackwardScan, ForwardScan, walk_backward, walk_forward};
@@ -46,9 +45,9 @@ use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use crate::loan_lattice::{
-    CalleeRefParams, Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict,
-    convention_access, is_closure_storage, join_loan_generation_states, loan_conflict,
-    mutable_reference_ty, reborrow_conflict, receiver_access,
+    Lends, Loan, LoanAccess, LoanGenerationState, LoanPlace, access_conflict, convention_access,
+    is_closure_storage, join_loan_generation_states, loan_conflict, mutable_reference_ty,
+    positional_access, reborrow_conflict, receiver_access,
 };
 use crate::mojito::call::{CallMethodOp, name_of, spread_position};
 use crate::mojito::lifecycle::DestroyOp;
@@ -74,7 +73,7 @@ pub(super) struct LoanFacts {
     references: HashSet<VarId>,
     /// The interior domain of every generation's reference, by its
     /// marker's register.
-    dests: BTreeMap<u32, Option<Vec<OriginSeg>>>,
+    dests: BTreeMap<u32, Option<Vec<PayloadSeg>>>,
     ops: HashMap<Ptr<Operation>, OpLoans>,
     /// The slots binding a mutable reference.
     mutable: HashSet<VarId>,
@@ -116,7 +115,7 @@ enum Transfer {
     Establish {
         reference: VarId,
         marker: u32,
-        dest: Option<Vec<OriginSeg>>,
+        dest: Option<Vec<PayloadSeg>>,
     },
     /// A write of the place at a path below a slot releases the interior
     /// generations it covers.
@@ -126,27 +125,18 @@ enum Transfer {
 }
 
 impl LoanFacts {
-    /// The facts of the generator `function`, its calls classified by
-    /// `callees`.
+    /// The facts of the generator `function`, its calls classified by the
+    /// declarations their callees name.
     ///
     /// # Errors
     ///
     /// A shape the check cannot read: a place no chain of steps leads to
     /// from a slot, an access without its slot, a marker not named after
-    /// its register, or a type that does not export.
-    pub(super) fn of(
-        ctx: &Context,
-        function: Ptr<Operation>,
-        reader: &Reader<'_>,
-        callees: &CalleeRefParams<'_>,
-    ) -> Result<Self> {
+    /// its register, or a callee's declaration that does not read.
+    pub(super) fn of(ctx: &Context, function: Ptr<Operation>, reader: &Reader<'_>) -> Result<Self> {
         let slots = Slots::of(ctx, function)?;
         let body = Body::new(ctx, &slots, reader);
-        let read = OpReader {
-            ctx,
-            body: &body,
-            callees,
-        };
+        let read = OpReader { ctx, body: &body };
         let mut facts = Self {
             names: slots.names.clone(),
             entry: slots.entry,
@@ -159,7 +149,7 @@ impl LoanFacts {
         };
         for (value, slot) in &slots.ref_bindings {
             if let Some(ty) = referent(ctx, value.get_type(ctx))
-                && mutable_reference_ty(&reader.types.export(ctx, ty)?)
+                && mutable_reference_ty(ctx, ty)
             {
                 facts.mutable.insert(*slot);
             }
@@ -186,7 +176,7 @@ impl LoanFacts {
 impl LoanFacts {
     /// Apply what `op` does to the generations reaching it, inside a `lit.try`
     /// or not.
-    pub(super) fn apply(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
+    pub(super) fn apply(&self, ctx: &Context, state: &mut LoanGenerationState, op: Ptr<Operation>) {
         let Some(transfer) = self.ops.get(&op).and_then(|op| op.transfer.as_ref()) else {
             return;
         };
@@ -197,7 +187,7 @@ impl LoanFacts {
                 reference,
                 marker,
                 dest,
-            } => state.establish(*reference, *marker, dest.as_deref(), domain_of),
+            } => state.establish(ctx, (*reference, *marker), dest.as_deref(), domain_of),
             Transfer::Release(root, path) => state.release_covered(*root, path, domain_of),
             Transfer::End(var) => state.end(*var),
         }
@@ -280,7 +270,7 @@ pub(super) fn check_loans(
         }
         Ok(())
     };
-    let scan = LoanScan { facts };
+    let scan = LoanScan { ctx, facts };
     walk_forward(
         ctx,
         &scan,
@@ -321,6 +311,7 @@ impl BackwardScan for ReferenceLiveness<'_> {
 /// The loan generations reaching each op, which no op inside a `lit.try`
 /// changes.
 struct LoanScan<'a> {
+    ctx: &'a Context,
     facts: &'a LoanFacts,
 }
 
@@ -337,7 +328,7 @@ impl ForwardScan for LoanScan<'_> {
 
     fn transfer(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
         if self.facts.outside.contains(&op) {
-            self.facts.apply(state, op);
+            self.facts.apply(self.ctx, state, op);
         }
     }
 }
@@ -346,7 +337,6 @@ impl ForwardScan for LoanScan<'_> {
 struct OpReader<'a> {
     ctx: &'a Context,
     body: &'a Body<'a>,
-    callees: &'a CalleeRefParams<'a>,
 }
 
 impl OpReader<'_> {
@@ -500,7 +490,7 @@ impl OpReader<'_> {
             });
         }
         let dest = match &attr.dest_interior {
-            OptionalPath::Some(path) => Some(self.origin_path(path)?),
+            OptionalPath::Some(path) => Some(path.clone()),
             OptionalPath::Absent => None,
         };
         loans.defines = Some(reference);
@@ -590,10 +580,8 @@ impl OpReader<'_> {
             return body.shape();
         };
         let symbol = callee.symbol;
-        let method = self
-            .callees
-            .declaration(&symbol)
-            .filter(|declaration| passes_receiver(declaration));
+        let declaration = self.body.reader.types.module().declaration(ctx, &symbol)?;
+        let method = declaration.filter(|declaration| passes_receiver(declaration));
         let mut places = places.into_iter();
         let receiver = method.and_then(|_| places.next()).flatten();
         let spread = spread_position(&gap.spread);
@@ -603,23 +591,20 @@ impl OpReader<'_> {
         };
         let receiver_ty = method
             .and_then(|_| call.arguments.first())
-            .map(|value| self.type_of(*value))
-            .transpose()?;
+            .map(|value| value.get_type(ctx));
         let mut accesses = Vec::new();
-        if let (Some(place), Some(declaration)) = (&receiver, method) {
-            let access = receiver_access(declaration, receiver_ty.as_ref());
+        if let (Some(place), Some(method), Some(ty)) = (&receiver, method, receiver_ty) {
+            let access = receiver_access(ctx, method.receiver_convention, ty);
             accesses.push((place.clone(), access, span.clone()));
         }
         for (parameter, place) in places.enumerate() {
             if let Some(place) = place {
-                let access = self
-                    .callees
-                    .positional_access(&symbol, parameter, false, spread);
+                let access = positional_access(declaration, parameter, spread);
                 accesses.push((place, access, span.clone()));
             }
         }
         let storage = receiver
-            .filter(|_| receiver_ty.as_ref().is_some_and(is_closure_storage))
+            .filter(|_| receiver_ty.is_some_and(|ty| is_closure_storage(ctx, ty)))
             .map(|place| place.root);
         Ok((accesses, storage))
     }
@@ -638,15 +623,14 @@ impl OpReader<'_> {
         let Some(callee) = call.leading else {
             return self.body.shape();
         };
-        let callee_ty = self.type_of(callee)?;
-        let conventions = callee_ty.callable().map(|func| func.conventions.as_slice());
+        let ctx = self.ctx;
+        let contract = function(ctx, callee.get_type(ctx))
+            .and_then(|func| CalleeSignature::of_value(ctx, &func));
         let accesses = places
             .into_iter()
             .enumerate()
             .filter_map(|(parameter, place)| {
-                let access = conventions
-                    .and_then(|conventions| conventions.get(parameter).copied())
-                    .map_or(LoanAccess::Unclassified, convention_access);
+                let access = contract_access(contract.as_ref(), parameter);
                 place.map(|place| (place, access, span.clone()))
             })
             .collect();
@@ -688,10 +672,9 @@ impl OpReader<'_> {
             let (Some(witness), Some(gap)) = (param_call.callee(ctx), param_call.gap(ctx)) else {
                 return body.shape();
             };
-            let witness = witness.export(ctx, body.reader.types.params())?;
             (
-                witness.method().to_string(),
-                Some(witness.requirement.as_str().to_string()),
+                requirement_method(&witness.witness_name).to_string(),
+                Some(witness.witness_name),
                 gap.recv_writes,
                 spread_position(&gap.spread),
                 false,
@@ -699,7 +682,6 @@ impl OpReader<'_> {
         } else {
             return Ok((Vec::new(), None));
         };
-        let receiver_ty = call.leading.map(|value| self.type_of(value)).transpose()?;
         let bound = call
             .leading
             .filter(|_| bound_call)
@@ -708,21 +690,17 @@ impl OpReader<'_> {
                 let contract = callable_bound_requirement(ctx, receiver.get_type(ctx), target)?;
                 CalleeSignature::of_value(ctx, &function(ctx, contract)?)
             });
-        let calls_closure =
-            method == "__call__" && receiver_ty.as_ref().is_some_and(is_closure_storage);
+        let calls_closure = method == "__call__"
+            && call
+                .leading
+                .is_some_and(|value| is_closure_storage(ctx, value.get_type(ctx)));
+        let declaration = match resolved.as_deref() {
+            Some(callee) => body.reader.types.module().declaration(ctx, callee)?,
+            None => None,
+        };
         let argument_access = |argument: usize| match &bound {
-            Some(contract) => contract
-                .parameters
-                .get(argument)
-                .map_or(LoanAccess::Unclassified, |parameter| {
-                    convention_access(parameter.convention)
-                }),
-            None => resolved
-                .as_deref()
-                .map_or(LoanAccess::Unclassified, |callee| {
-                    self.callees
-                        .positional_access(callee, argument, true, spread)
-                }),
+            Some(contract) => contract_access(Some(contract), argument),
+            None => positional_access(declaration, argument, spread),
         };
         let receiver_access = if recv_writes {
             LoanAccess::Write
@@ -802,22 +780,17 @@ impl OpReader<'_> {
             _ => Ok(None),
         }
     }
+}
 
-    /// The [`Ty`] of `value`.
-    fn type_of(&self, value: Value) -> Result<Ty> {
-        self.body
-            .reader
-            .types
-            .export(self.ctx, value.get_type(self.ctx))
-    }
-
-    /// An interior domain's path.
-    fn origin_path(&self, path: &[PayloadSeg]) -> Result<Vec<OriginSeg>> {
-        let params = self.body.reader.types.params();
-        path.iter()
-            .map(|segment| segment.export(self.ctx, params))
-            .collect()
-    }
+/// The access a call through a value performs through the place at its
+/// argument `argument`, by the convention its `contract` declares there;
+/// unclassified where it declares none.
+fn contract_access(contract: Option<&CalleeSignature>, argument: usize) -> LoanAccess {
+    contract
+        .and_then(|contract| contract.parameters.get(argument))
+        .map_or(LoanAccess::Unclassified, |parameter| {
+            convention_access(parameter.convention)
+        })
 }
 
 /// The slots a read of `place` keeps live: its root and the reference it

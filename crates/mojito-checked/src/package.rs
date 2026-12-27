@@ -761,13 +761,11 @@ pub struct DeclarationEntry<'a> {
 }
 
 /// One library function as a package build writes it: its name, its
-/// runtime parameter count, its `mut`/`ref` parameter mask (receiver
-/// included), and where the encoded unit it lowers from lies.
+/// runtime parameter count, and where the encoded unit it lowers from lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackagedBody {
     pub name: String,
     pub n_params: usize,
-    pub ref_params: Vec<bool>,
     pub range: Range<usize>,
 }
 
@@ -998,23 +996,8 @@ impl PackageDeclarations {
     /// it.
     pub fn body_range(&self, row: usize) -> Option<Range<usize>> {
         let word = |column| self.directory.word(Section::Functions, row, column);
-        let range = word(6) as usize..word(7) as usize;
+        let range = word(4) as usize..word(5) as usize;
         (row < self.body_count() && !range.is_empty()).then_some(range)
-    }
-
-    /// Whether the function `name` takes its parameter at `slot` (receiver
-    /// at slot zero) by `mut` or `ref`; `None` when the package declares
-    /// no such function or it has no such parameter.
-    pub fn ref_param(&self, name: &str, slot: usize) -> Option<bool> {
-        let directory = &self.directory;
-        let row = directory.function_row(name)?;
-        let word = |column| directory.word(Section::Functions, row, column);
-        if slot >= word(5) as usize {
-            return None;
-        }
-        let index = (word(4) as usize).saturating_add(slot / 32);
-        (index < directory.rows(Section::Masks))
-            .then(|| (directory.word(Section::Masks, index, 0) >> (slot % 32)) & 1 == 1)
     }
 
     /// Every trait the package declares, sorted.
@@ -1657,7 +1640,6 @@ impl DeclarationRecords {
                     let body = PackagedBody {
                         name,
                         n_params: 0,
-                        ref_params: Vec::new(),
                         range: 0..0,
                     };
                     (body, declaration, index)
@@ -1744,21 +1726,11 @@ impl DeclarationRecords {
         }
         for (body, declaration, index) in &bodies {
             let name = writer.string(&body.name);
-            let mask = writer.rows(Section::Masks);
-            for chunk in body.ref_params.chunks(32) {
-                let word = chunk
-                    .iter()
-                    .enumerate()
-                    .fold(0, |word, (bit, set)| word | (u32::from(*set) << bit));
-                writer.row(Section::Masks, &[word]);
-            }
             let row = [
                 name,
                 *declaration,
                 *index,
                 offset(body.n_params)?,
-                offset(mask)?,
-                offset(body.ref_params.len())?,
                 offset(body.range.start)?,
                 offset(body.range.end)?,
             ];
@@ -1990,8 +1962,7 @@ enum Section {
     /// package order of structs.
     Structs,
     /// `[name, declaration, index in its record, runtime parameter count,
-    /// first mask word, mask length, unit start, unit end]`, in the order
-    /// the bodies were lowered in.
+    /// unit start, unit end]`, in the order the bodies were lowered in.
     Functions,
     /// `[function row]`, sorted by the function's name: the package order
     /// of function declarations.
@@ -2004,13 +1975,10 @@ enum Section {
     Methods,
     /// `[name]`, each module's bindings together and sorted.
     Bindings,
-    /// `[mask word]`, a function's `mut`/`ref` parameter mask, 32 slots a
-    /// word, lowest bit first.
-    Masks,
 }
 
 impl Section {
-    const COUNT: usize = Self::Masks as usize + 1;
+    const COUNT: usize = Self::Bindings as usize + 1;
     const ALL: [Self; Self::COUNT] = [
         Self::Modules,
         Self::Declarations,
@@ -2021,7 +1989,6 @@ impl Section {
         Self::Keys,
         Self::Methods,
         Self::Bindings,
-        Self::Masks,
     ];
 
     /// How many words each of its rows holds.
@@ -2029,9 +1996,9 @@ impl Section {
         match self {
             Self::Modules | Self::Declarations => 7,
             Self::Structs | Self::Keys => 3,
-            Self::Functions => 8,
+            Self::Functions => 6,
             Self::DeclarationKeys | Self::Methods => 2,
-            Self::FunctionsByName | Self::Bindings | Self::Masks => 1,
+            Self::FunctionsByName | Self::Bindings => 1,
         }
     }
 }
