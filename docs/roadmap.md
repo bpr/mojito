@@ -1359,27 +1359,6 @@ Track: `waist-w6c`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3732 With the pre-elaboration passes off, a call's result keeps
-  another origin than its callee returns**
-
-  `scripts/focused` fails 112 tests, all in its `pre_elaboration` group and all
-  with one error. A program run as usual elaborates.
-  - The error: `kgen.call` of `Pointer.unsafe_bitcast` returns a `Pointer[…,
-    MutUntrackedOrigin]`, "but its callee returns" a `Pointer[…, origin#2]`.
-    The callee's result names an origin parameter where the call holds what
-    binds it.
-  - Commit 551a6dcd3 (R3559) introduced it: the probe passes at b52bb5a39
-    (R3558) and fails from 551a6dcd3 on.
-  - Probe: `cargo test --test corpus_test -- --exact
-    pre_elaboration::capturing_lambda_storage` fails in `String._drop_ref`.
-  - Probe: `pre_elaboration::value_pack_parameter_list_members`
-    (`String._is_unique`) and `pre_elaboration::tempfile_mkdtemp` (a fragment
-    in `_DirHandle.list`) fail alike.
-  - Done when the group passes in `scripts/focused`.
-  - Found while landing R3726 (2026-12-27).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 ### Dialect Types Below The Check: The Backends
 
 Track: `waist-w6d`.
@@ -10087,8 +10066,16 @@ Track: `divergences`.
   - Fixture: `assets/ok/conforms_to_struct_valued_argument.mojo`, which
     matched the pin before 51cc4fcbb and is now a stdout diff in the assets
     sweep.
+  - Probe: `comptime if T == V[P(3)]` in `def f[T: AnyType]()`, called as
+    `f[V[P(3)]]()`, stops with "unsupported comptime if condition … the
+    instance does not decide", where the pin decides it, `False` for
+    `V[P(4)]` included. `T == Atomic[Int]` stops alike, over the
+    `StringSpan("")` its `scope` holds. The type comparison folds two
+    constants, and a type that holds an application is none (found while
+    landing R3732, 2026-12-27).
   - Lever: evaluate a closed application argument before the name is
-    printed, keeping the instance keyed by the application.
+    printed or the types are compared, keeping the instance keyed by the
+    application.
   - Ledger name: `reflect-name-struct-application`.
   - Depends on nothing.
   - Model: Opus, Not Planned.

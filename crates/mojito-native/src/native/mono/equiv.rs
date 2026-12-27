@@ -18,7 +18,7 @@ use mojito_dialect::mojito::{ComptimeListType, RuntimePackType, VariadicPackType
 use mojito_dialect::pliron::r#type::Type;
 use mojito_dialect::pop::memory::pointer_layout;
 use mojito_dialect::pop::types::ArrayType;
-use mojito_dialect::type_facts::same_space;
+use mojito_dialect::type_facts::{erase_param_origins, same_space};
 
 /// Field-list equivalence for name-colliding struct instances: strict
 /// structural equality except that pointer types collapse (one opaque
@@ -127,8 +127,9 @@ fn paired(
 }
 
 /// Whether two struct applications name one struct and their arguments agree:
-/// types by `agree`, values as one parameter, and any two origins, which
-/// erase. `None` when either type is no struct application, or a `SIMD`'s.
+/// types by `agree`, values as one parameter but for the origins of the types
+/// they hold, and any two origins, which erase. `None` when either type is no
+/// struct application, or a `SIMD`'s.
 fn applications_agree(
     ctx: &Context,
     a: TypeHandle,
@@ -141,7 +142,11 @@ fn applications_agree(
             && a.args.len() == b.args.len()
             && a.args.iter().zip(&b.args).all(|(a, b)| match (a, b) {
                 (PayloadTyArg::Ty(a), PayloadTyArg::Ty(b)) => agree(*a, *b),
-                (PayloadTyArg::Val(a), PayloadTyArg::Val(b)) => order::same(ctx, *a, *b),
+                (PayloadTyArg::Val(a), PayloadTyArg::Val(b)) => order::same(
+                    ctx,
+                    erase_param_origins(ctx, *a),
+                    erase_param_origins(ctx, *b),
+                ),
                 (PayloadTyArg::Origin { .. }, PayloadTyArg::Origin { .. }) => true,
                 _ => false,
             }),

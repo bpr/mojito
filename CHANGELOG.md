@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Two struct types that differ only in the origins of a type their value argument
+  holds are one type (R3732), as they are upstream, whose lowered types hold no
+  origins. `Atomic[Int]` holds a `StringSpan("")` as its `scope`, so a method
+  declared `where Self.T == Atomic[Int]` was unavailable on a holder of one, and
+  with the pre-elaboration passes off a call that returned a pointer to an
+  `Atomic[Int]` failed elaboration.
+
 - A generic function type binds the parameters it declares wherever its own type
   names them (R3726), in a default, a constraint, or a projection too, as
   upstream's generator does. The check and the dialects gave two answers, from

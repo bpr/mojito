@@ -33,7 +33,7 @@ use crate::kgen::param::domain::{
     known_dtype, known_width, literal_slot, spelled_type, storage, vector,
 };
 use crate::kgen::param::list::known_types;
-use crate::kgen::param::order::{same, same_lowered, same_type, same_value};
+use crate::kgen::param::order::{same, same_lowered, same_lowered_param, same_type, same_value};
 use crate::kgen::param::value::{PayloadLane, PayloadValue};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
@@ -492,7 +492,7 @@ pub fn erased_struct_agrees(ctx: &Context, found: TypeHandle, expected: TypeHand
                         || types_compatible(ctx, *expected, *found)
                 }
                 (PayloadTyArg::Val(found), PayloadTyArg::Val(expected)) => {
-                    same(ctx, *found, *expected)
+                    same_lowered_param(ctx, *found, *expected)
                 }
                 _ => false,
             },
@@ -506,7 +506,9 @@ pub fn erased_struct_agrees(ctx: &Context, found: TypeHandle, expected: TypeHand
 /// maps both alike, so they can never become equal; residuals over different
 /// binders (a caller's `n + 1` against a callee's `m + 1`) are not judged,
 /// and neither is one over a type that is still a pattern (`G[k].f()`
-/// against `G[2].f()`), whose binders sit inside the type.
+/// against `G[2].f()`), whose binders sit inside the type. Two that differ in
+/// the origins of the types they hold are one: an instance's key erases an
+/// application's origins, and its call keeps them.
 pub fn residual_arguments_conflict(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
     // A symbolic `SIMD` pattern is judged slot-wise
     // (`symbolic_simd_compatible`).
@@ -531,7 +533,7 @@ pub fn residual_arguments_conflict(ctx: &Context, found: TypeHandle, expected: T
                     };
                     judged(*left)
                         && judged(*right)
-                        && !same(ctx, *left, *right)
+                        && !same_lowered_param(ctx, *left, *right)
                         && named_parameters(ctx, *left) == named_parameters(ctx, *right)
                 }
                 _ => false,
@@ -1352,7 +1354,7 @@ fn kept_arguments(arguments: &[PayloadTyArg]) -> Vec<PayloadTyArg> {
 /// Whether two compile-time arguments are one value at run time: equal, or
 /// a type or a list of them (a `VariadicPack`'s element types) that agrees
 /// by [`types_compatible`], so the origins it erases inside a struct's
-/// argument erase inside a type-valued one too.
+/// argument erase inside a type-valued one and an application's too.
 fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> bool {
     if let (Some(found), Some(expected)) = (
         known_types(ctx, found, None),
@@ -1369,7 +1371,7 @@ fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> b
     };
     match (spelled(found), spelled(expected)) {
         (Some(found), Some(expected)) => values_compatible(ctx, &found, &expected),
-        _ => same(ctx, found, expected),
+        _ => same_lowered_param(ctx, found, expected),
     }
 }
 
@@ -1553,6 +1555,30 @@ mod tests {
         let (right, right_erased) = erased(Origin::Param(OriginParamId(2)));
         assert_ne!(left, right);
         assert_eq!(left_erased, right_erased);
+    }
+
+    /// `Atomic[Int, scope]` holds `StringSpan("")` at its origins in a call and
+    /// without them in its callee's instance.
+    #[test]
+    fn an_applications_origins_do_not_part_two_structs() {
+        let ctx = &Context::new();
+        let params = ParamContext::new();
+        let holding = |function: &str, origin| {
+            let shape = params.type_shape(span(immutable(), origin));
+            let applied = params.apply(function, &[shape], MetaTy::value(Ty::int()));
+            let key = import_param(ctx, &applied).expect("imports").0;
+            let argument = |key| vec![PayloadTyArg::Val(key)];
+            let held: TypeHandle = application(ctx, "Atomic", argument(key));
+            let erased = application(ctx, "Atomic", argument(erase_param_origins(ctx, key)));
+            (held, erased)
+        };
+        let (call, callee) = holding("scope", Origin::Static);
+        let (other, _) = holding("scope", Origin::Param(OriginParamId(2)));
+        let (unlike, _) = holding("other", Origin::Static);
+        assert!(!same_type(ctx, call, callee));
+        assert!(types_compatible(ctx, call, callee));
+        assert!(types_compatible(ctx, call, other));
+        assert!(!types_compatible(ctx, call, unlike));
     }
 
     /// The argument's own top level is the caller's to judge.

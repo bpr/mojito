@@ -6043,7 +6043,9 @@ debug builds both verifiers run after every pass. A value-returning body whose
 end is never reached ends in `hlcf.unreachable`, and a `return` that names no
 value returns the function's named result, inside a `try` as elsewhere. Types
 compare by `mojito_dialect::type_facts::types_compatible`, where upstream's are
-equal (R3085). A generator's entry block has the type its `funcTypeGenerator`
+equal (R3085). It compares a struct's value argument as `lower-lit` leaves it,
+without the origins of the types it holds, since an instance's key erases them
+and a call keeps them. A generator's entry block has the type its `funcTypeGenerator`
 signs, but for a receiver's and a collector's, and the emitter's verifier reads
 no program a command runs.
 

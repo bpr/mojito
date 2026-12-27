@@ -2528,7 +2528,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   whether any type within one is of a kind (`mentions`), and a type's elements
   (`elements`, `positional_elements`).
   `export_param` checks each operator node by `rebuild`.
-  `kgen::param::order::{compare, same, same_value, ordered}` is the canonical
+  `kgen::param::order::{compare, same, same_lowered_param, same_value, ordered}` is the canonical
   operand order
   and parameter identity over keys, the walk of
   `mojito-types`' `param_expr::order::{Order, Term, compare}` that

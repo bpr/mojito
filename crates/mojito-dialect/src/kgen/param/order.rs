@@ -101,6 +101,16 @@ pub fn same_lowered(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool 
     order::compare(&lowered, &Node::Type(left), &Node::Type(right)).is_eq()
 }
 
+/// Whether two keys are one parameter after `LowerLIT`: [`same`], each type
+/// they hold compared as [`same_lowered`] compares it.
+pub fn same_lowered_param(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
+    let lowered = KeyOrder {
+        naming: Naming::Lowered,
+        ..KeyOrder::new(ctx)
+    };
+    order::compare(&lowered, &Node::Param(left), &Node::Param(right)).is_eq()
+}
+
 /// The canonical order of two origin paths, step by step, a prefix first.
 pub fn compare_paths(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> Ordering {
     order::compare_terms(&KeyOrder::new(ctx), &path_term(left), &path_term(right))

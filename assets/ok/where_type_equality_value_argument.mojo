@@ -1,7 +1,9 @@
 # A `where` clause comparing a type parameter with a type over a value
 # parameter (`T == Scalar[dtype]`) is proven at the call's arguments, as
 # `std.atomic`'s `Atomic` methods declare it: a free function's, a struct's
-# static method's over its own `Self.T`, and a custom-self method's.
+# static method's over its own `Self.T`, and a custom-self method's. A struct
+# argument that holds a construction (`W[Int]`'s `scope`) is one type wherever
+# it is spelled.
 def plain[T: AnyType]() -> Int where (T == Int):
     return 2
 
@@ -29,6 +31,14 @@ struct W[T: Deinitable & Movable, *, scope: StaticString = ""]:
         return self._value
 
 
+struct Holder[T: AnyType]:
+    def __init__(out self):
+        pass
+
+    def only(self) -> Int where (Self.T == W[Int]):
+        return 5
+
+
 def main():
     print(plain[Int]())
     print(over_dtype[Int, DType.int]())
@@ -36,3 +46,4 @@ def main():
     print(W[Int].load(Pointer(to=x)))
     var w = W[Int](7)
     print(w.get())
+    print(Holder[W[Int]]().only())
