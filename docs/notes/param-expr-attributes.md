@@ -407,7 +407,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | folding | Every operator folds on the attribute (`kgen::param::operator`, R3542, R3706, R3707), and every other node in the constructor of its kind (`kgen::param::{generator, list, proposition, struct_value, target, type_value}`, R3545, R3706, R3708). The check folds `ParamExpr`s until R3583 (W7.18). |
 | replacement | `kgen::parameter_replacer`, the walk, and `kgen::parameter_evaluator`, the bindings (R3545). The passes replace through both (R3717). |
 | queries | `kgen::parameter_evaluation_context`, which the evaluator asks once a parameter's parts are replaced (R3718). The elaborator answers from the declaration ops (R3558), and the check over a `ParamExpr` until R3583 (W7.18). |
-| `CtValue`, `CtLane`, transfer facts | Stay the compiler/VM boundary until R3562 (W6.25) returns a compile-time result as an attribute. R3586 (W7.21) deletes `CtValue`. |
+| `CtValue`, `CtLane`, transfer facts | `CtValue` is no longer the compiler/VM boundary: a compile-time result returns as an attribute (R3562, W6.25). R3586 (W7.21) deletes `CtValue`. |
 
 A `UniquedKey` is an untagged index, so raw keys from two contexts are never
 compared; cross-context clone re-interns. No upstream Pliron addition is a

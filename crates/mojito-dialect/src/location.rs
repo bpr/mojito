@@ -41,7 +41,6 @@ use pliron::utils::table::HMap;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::{SourceSpan, Span};
-use mojito_types::ct::CtValue;
 
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
@@ -74,17 +73,17 @@ impl SourcePoint {
         }
     }
 
-    /// The `(line, column, file)` tuple a `kgen.source_loc` holds, as the
-    /// compile-time interpreter reads it.
-    pub fn value(self) -> CtValue {
-        CtValue::Tuple(vec![
-            CtValue::Index(self.line),
-            CtValue::Index(self.column),
-            CtValue::KgenString(self.file),
-        ])
+    /// The point a `kgen.source_loc` evaluated in a compile-time application
+    /// reports, the pin's `<unknown location in parameter context>:0:0`.
+    pub fn parameter_context() -> Self {
+        Self {
+            line: 0,
+            column: 0,
+            file: PARAMETER_CONTEXT_FILE.to_string(),
+        }
     }
 
-    /// The constant a `kgen.source_loc` folds to, the same tuple.
+    /// The `(line, column, file)` constant a `kgen.source_loc` folds to.
     pub fn payload(self) -> PayloadValue {
         PayloadValue::Tuple(vec![
             PayloadValue::Index(self.line),
@@ -92,17 +91,6 @@ impl SourcePoint {
             PayloadValue::KgenString(self.file),
         ])
     }
-}
-
-/// What a `kgen.source_loc` evaluated in a compile-time application holds:
-/// the pin's `<unknown location in parameter context>:0:0`.
-pub fn unknown_source_location() -> CtValue {
-    SourcePoint {
-        line: 0,
-        column: 0,
-        file: PARAMETER_CONTEXT_FILE.to_string(),
-    }
-    .value()
 }
 
 /// An op's location, as MLIR's: the source span it lowered from, inside

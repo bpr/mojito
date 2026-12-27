@@ -7,8 +7,10 @@
 //! `bool` is its byte's low bit).
 
 use mojito_ast::ast::Dtype;
+use mojito_dialect::materialize::lane_shape;
+use mojito_dialect::pliron::context::Context;
+use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_types::mlir::Lane;
-use mojito_types::types::{Ty, TyKind, kgen_simd_slots, lane_scalar_slots};
 
 /// The lanes a register of a lane type holds: its dtype and width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,23 +20,10 @@ pub(super) struct Shape {
 }
 
 impl Shape {
-    /// The shape of `ty`, a lane type of a dtype a `SIMD` lane exists of
-    /// ([`Dtype::has_lane`]): a `SIMD`, its `!kgen.simd` storage, `Bool` or
-    /// `i1`, `index`, or `ui8`. `None` for any other type.
-    pub(super) fn of(ty: &Ty) -> Option<Self> {
-        let kind = ty.kind();
-        let (dtype, width) = match kind {
-            TyKind::Index => (Dtype::Int, 1),
-            TyKind::Ui8 => (Dtype::UInt8, 1),
-            _ => {
-                let (dtype, width) = kind
-                    .as_simd()
-                    .or_else(|| kgen_simd_slots(kind))
-                    .or_else(|| lane_scalar_slots(kind))?;
-                (dtype.known()?, usize::try_from(width.known()?).ok()?)
-            }
-        };
-        dtype.has_lane().then_some(Self { dtype, width })
+    /// The shape of `ty`, a lane type ([`lane_shape`]); `None` for any other
+    /// type.
+    pub(super) fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
+        lane_shape(ctx, ty).map(|(dtype, width)| Self { dtype, width })
     }
 
     /// Lane `index` of `bytes`, which hold this shape.
@@ -130,6 +119,8 @@ const fn lane_size(dtype: Dtype) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_dialect::kgen::param::domain::closed_type;
+    use mojito_types::types::{Ty, TyKind};
 
     fn shape(dtype: Dtype, width: usize) -> Shape {
         Shape { dtype, width }
@@ -197,9 +188,11 @@ mod tests {
 
     #[test]
     fn a_lane_type_has_its_shape() {
-        assert_eq!(Shape::of(&Ty::int()), Some(shape(Dtype::Int, 1)));
-        assert_eq!(Shape::of(&Ty::bool()), Some(shape(Dtype::Bool, 1)));
-        assert_eq!(Shape::of(&TyKind::Index.into()), Some(shape(Dtype::Int, 1)));
-        assert_eq!(Shape::of(&Ty::none_type()), None);
+        let ctx = Context::new();
+        let shape_of = |ty: &Ty| Shape::of(&ctx, closed_type(&ctx, ty));
+        assert_eq!(shape_of(&Ty::int()), Some(shape(Dtype::Int, 1)));
+        assert_eq!(shape_of(&Ty::bool()), Some(shape(Dtype::Bool, 1)));
+        assert_eq!(shape_of(&TyKind::Index.into()), Some(shape(Dtype::Int, 1)));
+        assert_eq!(shape_of(&Ty::none_type()), None);
     }
 }

@@ -15,16 +15,31 @@ use super::host::Callee;
 use super::lanes::Shape;
 use crate::runtime::ERROR_MESSAGE_FIELD;
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declarations::Declarations;
-use mojito_dialect::layout::{Layout, LayoutError, TyLayoutCx};
-use mojito_dialect::materialize::Image;
+use mojito_ast::lang_items::LangItem;
+use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::display::source;
+use mojito_dialect::kgen::aggregate::value_elements;
+use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
+use mojito_dialect::kgen::param::domain::{declared_struct, is_string, is_struct};
+use mojito_dialect::kgen::param::order::same_lowered;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::types::{NeverType, PointerType, StructType, VariantType};
+use mojito_dialect::kgen::utils::is_elaborated_parametric;
+use mojito_dialect::layout::{Layout, LayoutCx, LayoutError};
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+use mojito_dialect::lit::types::RefType;
+use mojito_dialect::location::SourcePoint;
+use mojito_dialect::materialize::{Image, materialize};
 use mojito_dialect::place::{LoopLabel, TryLabel};
-use mojito_dialect::value::{Const, Raises, Reg};
-use mojito_types::ct::{CtLane, CtValue};
+use mojito_dialect::pliron::context::Context;
+use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::pop::memory::address_parts;
+use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
+use mojito_dialect::type_facts::simd_storage;
+use mojito_dialect::types::{dyn_cast, isa};
+use mojito_dialect::value::{Raises, Reg};
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
-use mojito_types::mlir::{AtomicOp, Lane, PopOp, SimdReduction};
-use mojito_types::types::{FieldIndex, VariantIndex};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::mlir::{AtomicOp, PopOp, SimdReduction};
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -32,17 +47,16 @@ use std::collections::HashMap;
 pub(super) use mojito_dialect::call_bindings::ParameterBinding as Binding;
 
 /// A concrete program as the engine runs it: each function loaded, by the
-/// index its calls name it by, with the declarations its values are laid
-/// out and frozen by.
+/// index its calls name it by.
 pub(super) struct LoadedProgram {
     pub(super) functions: Vec<LoadedFunction>,
-    /// The program's function, struct, and trait declarations: what a
-    /// compile-time application's signature and a frozen struct read.
-    pub(super) declarations: Declarations,
+    /// What each function's signature says of its parameters and its result,
+    /// by index: what a compile-time application of it reads.
+    pub(super) contracts: Vec<Contract>,
     /// How each function binds each of its parameters, by index.
     pub(super) bindings: Vec<Vec<Binding>>,
     /// The type of each function's entry registers, by index.
-    pub(super) entries: Vec<Vec<Option<Ty>>>,
+    pub(super) entries: Vec<Vec<TypeHandle>>,
     pub(super) index: HashMap<String, usize>,
 }
 
@@ -56,6 +70,14 @@ impl LoadedProgram {
     pub(super) fn bindings(&self, index: usize) -> &[Binding] {
         &self.bindings[index]
     }
+}
+
+/// A function's signature as its `!kgen.func` spells it; the default is a body
+/// no declaration types.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Contract {
+    pub(super) operands: CalleeSignature,
+    pub(super) results: Option<CalleeResults>,
 }
 
 /// One loaded function.
@@ -89,7 +111,7 @@ pub(super) struct LoadedFunction {
     pub(super) params: Vec<Param>,
     /// Each named allocation's frame address index, name, and type: what
     /// the top-level bindings freeze.
-    pub(super) named: Vec<(usize, String, Ty)>,
+    pub(super) named: Vec<(usize, String, TypeHandle)>,
     /// Every op of the body, region by region in preorder.
     pub(super) ops: Vec<Op>,
     /// Every block of the body, the function's own first, then each
@@ -385,7 +407,7 @@ pub(super) enum Op {
     /// A constant of a type with no native layout, held in the frame's
     /// attribute table, as upstream's interpreter holds an attribute: legal
     /// only under compile-time evaluation.
-    Attribute { dest: Reg, value: Box<CtValue> },
+    Attribute { dest: Reg, value: Box<PayloadValue> },
     /// A constant's bytes, encoded when loaded.
     Const { dest: Slot, bytes: Box<[u8]> },
     /// A constant the materializer imaged when loaded: its bytes with
@@ -547,7 +569,7 @@ pub(super) enum Op {
         src: Slot,
         align: u64,
         dest: Slot,
-        held: Option<Ty>,
+        held: Option<TypeHandle>,
     },
     /// `pop.offset` and `pop.array_gep`: an address advanced by `stride` bytes
     /// per element of the signed index `delta`.
@@ -575,7 +597,7 @@ pub(super) enum Op {
         size: LaneSlot,
         align: LaneSlot,
         dest: Slot,
-        element: Option<Ty>,
+        element: Option<TypeHandle>,
     },
     /// `mjrt_free(ptr)`: the heap allocation ends.
     Free { pointer: Slot },
@@ -659,10 +681,10 @@ pub(super) enum Source {
 
 /// One operand of an indirect call: its register and its type, by which
 /// the call binds it once it knows its callee ([`operand_form`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct IndirectOperand {
     pub(super) slot: Slot,
-    pub(super) ty: Option<Ty>,
+    pub(super) ty: Option<TypeHandle>,
 }
 
 /// One operand of a call, as its parameter slot binds it.
@@ -711,35 +733,33 @@ pub(super) enum OperandForm {
 /// a parameter that is no reference or raw address (a `Pointer` one among
 /// them), and binds any other operand's bytes.
 pub(super) fn operand_form(
+    ctx: &Context,
     binding: Binding,
-    entry: Option<&Ty>,
-    operand: Option<&Ty>,
-    operand_size: usize,
-    entry_size: Option<usize>,
+    (entry, entry_size): (Option<TypeHandle>, Option<usize>),
+    (operand, operand_size): (Option<TypeHandle>, usize),
 ) -> OperandForm {
-    let reference = operand.is_some_and(address);
+    let reference = operand.is_some_and(|ty| address(ctx, ty));
     match binding {
         Binding::Value => {
             let (Some(entry), Some(size)) = (entry, entry_size) else {
                 return OperandForm::Value;
             };
-            let by_type = operand.is_some_and(|ty| matches!(ty.kind(), TyKind::Ref(_)))
-                && !matches!(entry.kind(), TyKind::Ref(_) | TyKind::KgenPointer { .. });
+            let by_type = operand.is_some_and(|ty| isa::<RefType>(ctx, ty))
+                && !(isa::<RefType>(ctx, entry) || isa::<PointerType>(ctx, entry));
             if reference && (size != operand_size || by_type) {
                 OperandForm::Referent {
-                    checked: scalar(entry),
+                    checked: scalar(ctx, entry),
                 }
             } else {
                 OperandForm::Value
             }
         }
         Binding::Address | Binding::Out => {
-            let lowered = mojito_types::types::lit_lowered_type;
             let own_value = || {
                 entry
-                    .and_then(|entry| entry.kind().address_parts())
+                    .and_then(|entry| address_parts(ctx, entry))
                     .zip(operand)
-                    .is_some_and(|((param, _), operand)| lowered(operand) == lowered(param))
+                    .is_some_and(|((param, _), operand)| same_lowered(ctx, operand, param))
             };
             if reference && !own_value() {
                 OperandForm::Address
@@ -752,11 +772,12 @@ pub(super) fn operand_form(
 
 /// The loading of one function.
 pub(super) struct Loader<'l> {
+    pub(super) ctx: &'l Context,
     pub(super) program: &'l LoadedProgram,
-    /// The program's declarations, which give a nominal struct its fields.
-    pub(super) declarations: &'l Declarations,
+    /// The module's declarations, which give a nominal struct its fields.
+    pub(super) info: &'l TypeDeclInfo,
     pub(super) body: Body<'l>,
-    pub(super) layout: TyLayoutCx<'l>,
+    pub(super) layout: LayoutCx<'l>,
 }
 
 /// What loading reads of a function beside its ops: its name, each
@@ -765,7 +786,7 @@ pub(super) struct Body<'l> {
     pub(super) name: &'l str,
     /// How many parameters a call binds.
     pub(super) n_params: usize,
-    pub(super) reg_types: &'l HashMap<u32, Ty>,
+    pub(super) reg_types: &'l HashMap<u32, TypeHandle>,
     /// One past its highest register.
     pub(super) registers: u32,
     pub(super) entry_regs: &'l [Reg],
@@ -784,11 +805,11 @@ impl Loader<'_> {
         let mut attributes = vec![false; self.body.registers as usize];
         let mut block_size: usize = 0;
         for (reg, slot) in registers.iter_mut().enumerate() {
-            let Some(ty) = self.body.reg_types.get(&(reg as u32)) else {
+            let Some(&ty) = self.body.reg_types.get(&(reg as u32)) else {
                 continue;
             };
-            let Ok(layout) = self.layout.layout_of(ty) else {
-                attributes[reg] = !mojito_types::types::is_elaborated_symbolic(ty);
+            let Ok(layout) = self.layout.layout_of(self.ctx, ty) else {
+                attributes[reg] = !is_elaborated_parametric(self.ctx, ty);
                 continue;
             };
             let offset = block_size.next_multiple_of(layout.align as usize);
@@ -892,12 +913,12 @@ impl Loader<'_> {
             .chain(catches.iter().map(|reg| (*reg, true)))
             .filter_map(|(reg, catch)| {
                 let ty = self.pointee(reg)?;
-                let message = match ty.kind().as_non_simd_struct() {
-                    Some(_) if ty.kind().is_error() => {
-                        self.field_offset(&ty, ERROR_MESSAGE_FIELD).ok()?.0
-                    }
-                    Some((name, _)) if mojito_symbol::symbol::is_stdlib_string_struct(name) => 0,
-                    _ => return None,
+                let message = if is_struct(self.ctx, ty, LangItem::Error) {
+                    self.field_offset(ty, ERROR_MESSAGE_FIELD).ok()?.0
+                } else if is_string(self.ctx, ty) {
+                    0
+                } else {
+                    return None;
                 };
                 Some((reg.0, Trace { message, catch }))
             })
@@ -912,8 +933,8 @@ impl Loader<'_> {
         let ty = self.pointee(reg)?;
         Some(ErrorStorage {
             address,
-            size: self.storage_layout(&ty).ok()?.size as usize,
-            report: self.report(&ty),
+            size: self.storage_layout(ty).ok()?.size as usize,
+            report: self.report(ty),
         })
     }
 
@@ -938,9 +959,9 @@ impl Loader<'_> {
                     Some(Binding::Address | Binding::Out) => self.pointee(*reg).map_or_else(
                         || Err(format!("the parameter {}", self.described(*reg))),
                         |ty| {
-                            self.layout
-                                .layout_of(&ty)
-                                .map_err(|error| format!("a parameter of `{ty}` ({error:?})"))
+                            self.layout.layout_of(self.ctx, ty).map_err(|error| {
+                                format!("a parameter of `{}` ({error:?})", self.spelled(ty))
+                            })
                         },
                     ),
                     _ => Err(String::new()),
@@ -952,20 +973,20 @@ impl Loader<'_> {
 
     /// How an error of `ty` escaping the program reads: an `Error`'s
     /// message, or a field-less struct's name, as the VM displays it.
-    fn report(&self, ty: &Ty) -> Report {
-        match ty.kind().as_non_simd_struct() {
-            Some(_) if ty.kind().is_error() => self
+    fn report(&self, ty: TypeHandle) -> Report {
+        if is_struct(self.ctx, ty, LangItem::Error) {
+            return self
                 .field_offset(ty, ERROR_MESSAGE_FIELD)
-                .map_or_else(Report::Unreported, |(offset, _)| Report::Message(offset)),
-            Some((name, _))
-                if self
-                    .layout
-                    .layout_of(ty)
-                    .is_ok_and(|layout| layout.size == 0) =>
-            {
-                Report::Named(format!("{name}()"))
+                .map_or_else(Report::Unreported, |(offset, _)| Report::Message(offset));
+        }
+        match declared_struct(self.ctx, ty) {
+            Some(applied) if self.size_of(ty) == Ok(0) => {
+                Report::Named(format!("{}()", applied.symbol))
             }
-            _ => Report::Unreported(format!("an error of type `{ty}` with fields")),
+            _ => Report::Unreported(format!(
+                "an error of type `{}` with fields",
+                self.spelled(ty)
+            )),
         }
     }
 
@@ -979,12 +1000,17 @@ impl Loader<'_> {
         sites
             .iter()
             .map(|(dest, name)| {
-                let layout = match self.reg_type(*dest).map(Ty::kind) {
-                    Some(TyKind::KgenPointer { element, .. }) => self
-                        .storage_layout(element)
-                        .map_err(|error| format!("a stack allocation of `{element}` ({error:?})")),
-                    _ => Err(format!("the stack allocation {}", self.described(*dest))),
-                };
+                let layout = self.raw_pointee(*dest).map_or_else(
+                    || Err(format!("the stack allocation {}", self.described(*dest))),
+                    |element| {
+                        self.storage_layout(element).map_err(|error| {
+                            format!(
+                                "a stack allocation of `{}` ({error:?})",
+                                self.spelled(element)
+                            )
+                        })
+                    },
+                );
                 (dest.0, name.clone(), layout)
             })
             .collect()
@@ -1013,20 +1039,22 @@ impl Loader<'_> {
     }
 
     /// A constant into `dest`: `#interp.uninitmem`, an attribute, nothing
-    /// for a zero-sized register, its bytes when the lane encoder covers
-    /// it, or its image.
+    /// for a zero-sized register, or the image the one materializer makes of
+    /// it, whose bytes alone are kept when each holds a value and none is
+    /// an address.
     pub(super) fn decode_const(
         &self,
         dest: Reg,
-        k: &Const,
+        constant: &Constant,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        if matches!(k, Const::UninitMem) {
+        if matches!(constant.value, ConstantAttr::UninitMem(_)) {
             return Ok(Op::Uninit {
                 dest: self.slot(dest, loaded)?,
             });
         }
-        if let Const::Value(value) = k
+        let value = constant.closed(self.ctx);
+        if let Some(value) = value
             && loaded.attributes[dest.0 as usize]
         {
             return Ok(Op::Attribute {
@@ -1034,20 +1062,26 @@ impl Loader<'_> {
                 value: Box::new(value.clone()),
             });
         }
-        let dest_slot = self.slot(dest, loaded)?;
-        Ok(if dest_slot.size == 0 {
-            Op::Nothing
-        } else if let Some(bytes) = self.const_bytes(k, dest, dest_slot) {
-            Op::Const {
-                dest: dest_slot,
-                bytes,
-            }
-        } else {
-            Op::Materialize {
-                dest: dest_slot,
-                image: Box::new(self.materialized(k, dest)?),
-            }
-        })
+        let slot = self.slot(dest, loaded)?;
+        if slot.size == 0 {
+            return Ok(Op::Nothing);
+        }
+        let value = value.ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        let image = self.materialized(value, dest)?;
+        self.defined_functions(&image)?;
+        Ok(
+            if image.relocations.is_empty() && image.init.iter().all(|init| *init) {
+                Op::Const {
+                    dest: slot,
+                    bytes: image.bytes.into(),
+                }
+            } else {
+                Op::Materialize {
+                    dest: slot,
+                    image: Box::new(image),
+                }
+            },
+        )
     }
 
     /// `kgen.source_loc` into `dest`, materializing `point`: where the op
@@ -1057,19 +1091,12 @@ impl Loader<'_> {
     pub(super) fn decode_source_location(
         &self,
         dest: Reg,
-        point: &CtValue,
+        point: SourcePoint,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        let ty = self
-            .reg_type(dest)
-            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = self
-            .layout
-            .materialize(point, ty)
-            .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         Ok(Op::Materialize {
+            image: Box::new(self.materialized(&point.payload(), dest)?),
             dest: self.slot(dest, loaded)?,
-            image: Box::new(image),
         })
     }
 
@@ -1083,18 +1110,11 @@ impl Loader<'_> {
     ) -> Result<Op, String> {
         let literal = self
             .reg_type(value)
-            .and_then(crate::crossing::literal_vm_to_ct)
+            .and_then(|ty| crate::crossing::literal_value(self.ctx, ty))
             .ok_or_else(|| format!(" of {}", self.described(value)))?;
-        let ty = self
-            .reg_type(dest)
-            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = self
-            .layout
-            .materialize(&literal, ty)
-            .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
         Ok(Op::Materialize {
+            image: Box::new(self.materialized(&literal, dest)?),
             dest: self.slot(dest, loaded)?,
-            image: Box::new(image),
         })
     }
 
@@ -1114,12 +1134,12 @@ impl Loader<'_> {
                 .map(|arg| {
                     Ok(IndirectOperand {
                         slot: self.slot(*arg, loaded)?,
-                        ty: self.reg_type(*arg).cloned(),
+                        ty: self.reg_type(*arg),
                     })
                 })
                 .collect::<Result<_, String>>()?,
             dest: match self.reg_type(dest) {
-                Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(self.slot(dest, loaded)?),
+                Some(ty) if !isa::<NeverType>(self.ctx, ty) => Some(self.slot(dest, loaded)?),
                 _ => None,
             },
             raises: self.edge(raises, loaded)?,
@@ -1243,10 +1263,7 @@ impl Loader<'_> {
                     size: self.lanes(*size, loaded)?,
                     align: self.lanes(*align, loaded)?,
                     dest: self.slot(dest, loaded)?,
-                    element: self
-                        .reg_type(dest)
-                        .and_then(|ty| ty.kind().address_parts())
-                        .map(|(element, _)| element.clone()),
+                    element: self.pointee(dest),
                 })
             }
             ("mjrt_free", [pointer]) => Ok(Op::Free {
@@ -1266,8 +1283,8 @@ impl Loader<'_> {
         Ok(Op::Load {
             pointer: self.slot(pointer, loaded)?,
             offset: 0,
-            dest: moved(self.slot(dest, loaded)?, self.reg_type(dest)),
-            checked: self.reg_type(dest).is_some_and(scalar),
+            dest: self.moved(self.slot(dest, loaded)?, self.reg_type(dest)),
+            checked: self.reg_type(dest).is_some_and(|ty| scalar(self.ctx, ty)),
         })
     }
 
@@ -1280,7 +1297,7 @@ impl Loader<'_> {
     ) -> Result<Op, String> {
         Ok(Op::Store {
             pointer: self.slot(pointer, loaded)?,
-            value: moved(self.slot(value, loaded)?, self.reg_type(value)),
+            value: self.moved(self.slot(value, loaded)?, self.reg_type(value)),
             trace: loaded.traces.get(&pointer.0).copied(),
         })
     }
@@ -1310,25 +1327,22 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         container: Reg,
-        index: &FieldIndex,
+        index: usize,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let ty = self.gep_pointee(container)?;
-        let index = index
-            .known()
-            .ok_or_else(|| format!(" of `{ty}`'s symbolic field `{index}`"))?;
         let fields = self
-            .declarations
-            .struct_gep_fields(&ty)
-            .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
+            .info
+            .struct_gep_fields(self.ctx, ty)
+            .ok_or_else(|| format!(" of a field of `{}`, which declares none", self.spelled(ty)))?;
         let offset = self
             .layout
-            .struct_layout(&fields)
-            .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?
+            .struct_layout(self.ctx, &fields)
+            .map_err(|error| format!(" of a field of `{}` ({error:?})", self.spelled(ty)))?
             .offsets
             .get(index)
             .copied()
-            .ok_or_else(|| format!(" of `{ty}`'s absent field {index}"))?;
+            .ok_or_else(|| format!(" of `{}`'s absent field {index}", self.spelled(ty)))?;
         self.gep(dest, container, offset, loaded)
     }
 
@@ -1341,15 +1355,10 @@ impl Loader<'_> {
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let ty = self.gep_pointee(variant)?;
-        let TyKind::Variant(alternatives) = ty.kind() else {
-            return Err(format!(" of a Variant payload of `{ty}`"));
+        let Some(held) = dyn_cast::<VariantType>(self.ctx, ty) else {
+            return Err(format!(" of a Variant payload of `{}`", self.spelled(ty)));
         };
-        let offset = self
-            .layout
-            .variant_layout(alternatives)
-            .map_err(|error| format!(" of a Variant ({error:?})"))?
-            .payload_offset;
-        self.gep(dest, variant, offset, loaded)
+        self.gep(dest, variant, self.payload_offset(&held.0)?, loaded)
     }
 
     /// The address `offset` bytes past the one `pointer` holds:
@@ -1376,16 +1385,16 @@ impl Loader<'_> {
         src: Reg,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        let align = self
-            .reg_type(src)
-            .and_then(|ty| self.layout.layout_of(ty).ok())
+        let held = self.reg_type(src);
+        let align = held
+            .and_then(|ty| self.layout.layout_of(self.ctx, ty).ok())
             .ok_or_else(|| format!(" of {}", self.described(src)))?
             .align;
         Ok(Op::StoreToMem {
             src: self.slot(src, loaded)?,
             align,
             dest: self.slot(dest, loaded)?,
-            held: self.reg_type(src).cloned(),
+            held,
         })
     }
 
@@ -1399,22 +1408,16 @@ impl Loader<'_> {
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let element = self
-            .reg_type(array)
-            .and_then(|ty| match ty.kind() {
-                TyKind::KgenPointer { element, .. } => match element.kind() {
-                    TyKind::PopArray { element, .. } => Some(element.clone()),
-                    _ => None,
-                },
-                _ => None,
-            })
+            .raw_pointee(array)
+            .and_then(|held| Some(dyn_cast::<ArrayType>(self.ctx, held)?.element))
             .ok_or_else(|| format!(" of {}", self.described(array)))?;
         Ok(Op::Offset {
             pointer: self.slot(array, loaded)?,
             delta: self.index_slot(index, loaded)?,
             stride: self
                 .layout
-                .layout_of(&element)
-                .map_err(|error| format!(" of a `{element}` element ({error:?})"))?
+                .layout_of(self.ctx, element)
+                .map_err(|error| format!(" of a `{}` element ({error:?})", self.spelled(element)))?
                 .size,
             dest: self.slot(dest, loaded)?,
         })
@@ -1465,25 +1468,16 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         base: Reg,
-        index: &Const,
+        index: &Constant,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        let ty = self
+        let types = self
             .reg_type(base)
+            .and_then(|ty| value_elements(self.ctx, ty))
             .ok_or_else(|| format!(" of {}", self.described(base)))?;
-        let types = mojito_types::types::literal_struct_elements(ty)
-            .or_else(|| match ty.kind() {
-                TyKind::RuntimePack(elements) => Some(elements.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| format!(" of {}", self.described(base)))?;
-        let element = index
-            .index_attribute()
-            .and_then(|index| usize::try_from(index).ok())
-            .filter(|index| *index < types.len())
-            .ok_or_else(|| format!(" of the element `{index:?}`"))?;
+        let element = self.element_index(index, types.len())?;
         let offsets = self.offsets(&types)?;
-        self.extract(base, offsets[element], &types[element], dest, loaded)
+        self.extract(base, offsets[element], types[element], dest, loaded)
     }
 
     /// `pop.array_get` of element `index` of the array `array`.
@@ -1491,11 +1485,11 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         array: Reg,
-        index: &Const,
+        index: &Constant,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let (element, offset) = self.array_element(array, index)?;
-        self.extract(array, offset, &element, dest, loaded)
+        self.extract(array, offset, element, dest, loaded)
     }
 
     /// `pop.array_replace`: the array `array` with element `index` `value`.
@@ -1504,7 +1498,7 @@ impl Loader<'_> {
         dest: Reg,
         array: Reg,
         value: Reg,
-        index: &Const,
+        index: &Constant,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let (element, offset) = self.array_element(array, index)?;
@@ -1516,7 +1510,7 @@ impl Loader<'_> {
         if src.size != dest.size {
             return Err(format!(" of {} bytes into {} bytes", src.size, dest.size));
         }
-        self.same_size(value, &element)?;
+        self.same_size(value, element)?;
         Ok(Op::Replace {
             src,
             value,
@@ -1550,7 +1544,7 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         variant: Reg,
-        index: &VariantIndex,
+        index: usize,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let (_, tag, _) = self.variant_payload(variant, index)?;
@@ -1585,12 +1579,12 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         variant: Reg,
-        index: &VariantIndex,
+        index: usize,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let (selected, tag, payload_offset) = self.variant_payload(variant, index)?;
         let Op::Extract { src: payload, dest } =
-            self.extract(variant, payload_offset, &selected, dest, loaded)?
+            self.extract(variant, payload_offset, selected, dest, loaded)?
         else {
             return Err(String::new());
         };
@@ -1602,7 +1596,7 @@ impl Loader<'_> {
             names: self
                 .variant_alternatives(variant)?
                 .iter()
-                .map(ToString::to_string)
+                .map(|alternative| self.spelled(*alternative))
                 .collect(),
         })
     }
@@ -1612,11 +1606,11 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         variant: Reg,
-        index: &VariantIndex,
+        index: usize,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let (selected, _, payload_offset) = self.variant_payload(variant, index)?;
-        self.extract(variant, payload_offset, &selected, dest, loaded)
+        self.extract(variant, payload_offset, selected, dest, loaded)
     }
 
     /// `mojito.variant_copy`: a `Variant` holding alternative `index` of
@@ -1626,14 +1620,14 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         variant: Reg,
-        index: &VariantIndex,
+        index: usize,
         constructor: Option<&str>,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let (selected, tag, payload_offset) = self.variant_payload(variant, index)?;
         let source = Slot {
             offset: self.slot(variant, loaded)?.offset + payload_offset as usize,
-            size: self.size_of(&selected)?,
+            size: self.size_of(selected)?,
         };
         self.variant_with(dest, tag, payload_offset, source, constructor, loaded)
     }
@@ -1651,23 +1645,20 @@ impl Loader<'_> {
         let base_ty = self
             .reg_type(base)
             .ok_or_else(|| format!(" of {}", self.described(base)))?;
-        let (referent, through) = match base_ty.kind() {
-            TyKind::Ref(reference) => (&reference.referent, true),
-            _ => (base_ty, false),
-        };
-        let (offset, field_ty) = self.field_offset(referent, field)?;
-        if !through {
-            return self.extract(base, offset, &field_ty, dest, loaded);
+        let referent = dyn_cast::<RefType>(self.ctx, base_ty).map(|reference| reference.referent);
+        let (offset, field_ty) = self.field_offset(referent.unwrap_or(base_ty), field)?;
+        if referent.is_none() {
+            return self.extract(base, offset, field_ty, dest, loaded);
         }
         let dest_slot =
             register(dest, loaded).ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        self.same_size(dest_slot, &field_ty)?;
+        self.same_size(dest_slot, field_ty)?;
         Ok(Op::Load {
             pointer: register(base, loaded)
                 .ok_or_else(|| format!(" of {}", self.described(base)))?,
             offset,
-            dest: moved(dest_slot, Some(&field_ty)),
-            checked: scalar(&field_ty),
+            dest: self.moved(dest_slot, Some(field_ty)),
+            checked: scalar(self.ctx, field_ty),
         })
     }
 
@@ -1676,36 +1667,19 @@ impl Loader<'_> {
     pub(super) fn decode_make_variant(
         &self,
         dest: Reg,
-        alternatives: &[Ty],
-        index: &mojito_types::types::VariantIndex,
+        index: usize,
         value: Reg,
         constructor: Option<&str>,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        let tag = index
-            .known()
-            .ok_or_else(|| format!(" of the symbolic Variant alternative `{index}`"))?;
-        let selected = alternatives
-            .get(tag)
-            .ok_or_else(|| format!(" of the absent Variant alternative {tag}"))?;
-        let layout = self
-            .layout
-            .variant_layout(alternatives)
-            .map_err(|error| format!(" of a Variant ({error:?})"))?;
+        let (selected, tag, payload_offset) = self.variant_payload(dest, index)?;
         let source =
             register(value, loaded).ok_or_else(|| format!(" of {}", self.described(value)))?;
         self.same_size(source, selected)?;
         // A constructor the program does not define moves bit for bit, as
         // Pliron's `move_reg_into` stores the payload.
         let constructor = constructor.filter(|name| self.program.index_of(name).is_some());
-        self.variant_with(
-            dest,
-            u32::try_from(tag).map_err(|_| " of a Variant tag".to_string())?,
-            layout.payload_offset,
-            source,
-            constructor,
-            loaded,
-        )
+        self.variant_with(dest, tag, payload_offset, source, constructor, loaded)
     }
 
     /// A `Variant` into `dest` holding alternative `tag`, its payload at
@@ -1791,7 +1765,7 @@ impl Loader<'_> {
         &self,
         base: Reg,
         offset: u64,
-        ty: &Ty,
+        ty: TypeHandle,
         dest: Reg,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
@@ -1821,7 +1795,7 @@ impl Loader<'_> {
     fn assemble(
         &self,
         dest: Reg,
-        types: &[Ty],
+        types: &[TypeHandle],
         parts: &[Reg],
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
@@ -1844,7 +1818,7 @@ impl Loader<'_> {
             .iter()
             .zip(types)
             .zip(offsets)
-            .map(|((part, ty), offset)| {
+            .map(|((part, &ty), offset)| {
                 let source = register(*part, loaded)
                     .ok_or_else(|| format!(" of {}", self.described(*part)))?;
                 self.same_size(source, ty)?;
@@ -1863,61 +1837,64 @@ impl Loader<'_> {
     /// The field types of a struct value of `ty`, in declaration order: a
     /// nominal struct's, a `SIMD`'s one storage field, or a literal
     /// struct's or pack's elements.
-    fn aggregate_fields(&self, ty: &Ty) -> Result<Vec<Ty>, String> {
-        if let Some(storage) = mojito_types::types::simd_storage(ty) {
-            return Ok(vec![storage]);
-        }
-        if let Some(elements) = mojito_types::types::literal_struct_elements(ty) {
-            return Ok(elements);
-        }
-        if let TyKind::RuntimePack(elements) = ty.kind() {
-            return Ok(elements.clone());
-        }
-        self.declarations
-            .field_types(ty)
-            .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
-            .ok_or_else(|| format!(" of `{ty}`, which declares no fields"))
+    fn aggregate_fields(&self, ty: TypeHandle) -> Result<Vec<TypeHandle>, String> {
+        value_elements(self.ctx, ty)
+            .or_else(|| self.info.struct_gep_fields(self.ctx, ty))
+            .ok_or_else(|| format!(" of `{}`, which declares no fields", self.spelled(ty)))
     }
 
     /// The byte offset of each field of a C struct of `types`.
-    fn offsets(&self, types: &[Ty]) -> Result<Vec<u64>, String> {
+    fn offsets(&self, types: &[TypeHandle]) -> Result<Vec<u64>, String> {
         self.layout
-            .struct_layout(types)
+            .struct_layout(self.ctx, types)
             .map(|layout| layout.offsets)
             .map_err(|error| format!(" of a struct ({error:?})"))
     }
 
     /// The element type and length of the `!pop.array` register `array`.
-    fn array_shape(&self, array: Reg) -> Result<(Ty, usize), String> {
-        match self.reg_type(array).map(Ty::kind) {
-            Some(TyKind::PopArray { size, element }) => size
-                .known()
-                .and_then(|size| usize::try_from(size).ok())
-                .map(|size| (element.clone(), size))
-                .ok_or_else(|| format!(" of the array size `{size}`")),
-            _ => Err(format!(" of {}", self.described(array))),
+    fn array_shape(&self, array: Reg) -> Result<(TypeHandle, usize), String> {
+        let ty = self.reg_type(array);
+        let Some(held) = ty.and_then(|ty| dyn_cast::<ArrayType>(self.ctx, ty)) else {
+            return Err(format!(" of {}", self.described(array)));
+        };
+        match &held.size {
+            ArraySizeSlot::Known(size) => usize::try_from(*size)
+                .map(|size| (held.element, size))
+                .map_err(|_| format!(" of the array size `{size}`")),
+            ArraySizeSlot::Expr(size) => {
+                Err(format!(" of the array size `{}`", source(self.ctx, *size)))
+            }
         }
     }
 
     /// The type and byte offset of element `index` of the `!pop.array`
     /// register `array`.
-    fn array_element(&self, array: Reg, index: &Const) -> Result<(Ty, u64), String> {
+    fn array_element(&self, array: Reg, index: &Constant) -> Result<(TypeHandle, u64), String> {
         let (element, size) = self.array_shape(array)?;
-        let index = index
-            .index_attribute()
-            .and_then(|index| usize::try_from(index).ok())
-            .filter(|index| *index < size)
-            .ok_or_else(|| format!(" of the element `{index:?}`"))?;
-        let stride = self.size_of(&element)?;
+        let index = self.element_index(index, size)?;
+        let stride = self.size_of(element)?;
         Ok((element, (stride * index) as u64))
     }
 
+    /// The element of an aggregate of `count` the closed `index` names.
+    fn element_index(&self, index: &Constant, count: usize) -> Result<usize, String> {
+        index
+            .index(self.ctx)
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|index| *index < count)
+            .ok_or_else(|| match &index.value {
+                ConstantAttr::Param(attr) => {
+                    format!(" of the element `{}`", source(self.ctx, attr.0))
+                }
+                ConstantAttr::UninitMem(_) => " of an uninitialized element".to_string(),
+            })
+    }
+
     /// The alternatives of the `Variant` register `variant`.
-    fn variant_alternatives(&self, variant: Reg) -> Result<&[Ty], String> {
-        match self.reg_type(variant).map(Ty::kind) {
-            Some(TyKind::Variant(alternatives)) => Ok(alternatives),
-            _ => Err(format!(" of {}", self.described(variant))),
-        }
+    fn variant_alternatives(&self, variant: Reg) -> Result<Vec<TypeHandle>, String> {
+        self.reg_type(variant)
+            .and_then(|ty| Some(dyn_cast::<VariantType>(self.ctx, ty)?.0.clone()))
+            .ok_or_else(|| format!(" of {}", self.described(variant)))
     }
 
     /// Alternative `index` of the `Variant` register `variant`: its type,
@@ -1925,33 +1902,34 @@ impl Loader<'_> {
     fn variant_payload(
         &self,
         variant: Reg,
-        index: &mojito_types::types::VariantIndex,
-    ) -> Result<(Ty, u32, u64), String> {
+        index: usize,
+    ) -> Result<(TypeHandle, u32, u64), String> {
         let alternatives = self.variant_alternatives(variant)?;
-        let tag = index
-            .known()
-            .ok_or_else(|| format!(" of the symbolic Variant alternative `{index}`"))?;
         let selected = alternatives
-            .get(tag)
-            .cloned()
-            .ok_or_else(|| format!(" of the absent Variant alternative {tag}"))?;
-        let layout = self
-            .layout
-            .variant_layout(alternatives)
-            .map_err(|error| format!(" of a Variant ({error:?})"))?;
+            .get(index)
+            .copied()
+            .ok_or_else(|| format!(" of the absent Variant alternative {index}"))?;
         Ok((
             selected,
-            u32::try_from(tag).map_err(|_| " of a Variant tag".to_string())?,
-            layout.payload_offset,
+            u32::try_from(index).map_err(|_| " of a Variant tag".to_string())?,
+            self.payload_offset(&alternatives)?,
         ))
     }
 
-    /// The size of a value of `ty`.
-    fn size_of(&self, ty: &Ty) -> Result<usize, String> {
+    /// Where the payload of a `Variant` of `alternatives` starts.
+    fn payload_offset(&self, alternatives: &[TypeHandle]) -> Result<u64, String> {
         self.layout
-            .layout_of(ty)
+            .variant_layout(self.ctx, alternatives)
+            .map(|layout| layout.payload_offset)
+            .map_err(|error| format!(" of a Variant ({error:?})"))
+    }
+
+    /// The size of a value of `ty`.
+    fn size_of(&self, ty: TypeHandle) -> Result<usize, String> {
+        self.layout
+            .layout_of(self.ctx, ty)
             .map(|layout| layout.size as usize)
-            .map_err(|error| format!(" of `{ty}` ({error:?})"))
+            .map_err(|error| format!(" of `{}` ({error:?})", self.spelled(ty)))
     }
 
     /// A direct call, each operand bound as the callee binds its
@@ -2005,20 +1983,21 @@ impl Loader<'_> {
                 }
                 let arg = *args.next().unwrap_or(&dest);
                 let operand = slot(arg)?;
-                let entry = entries.get(at).and_then(Option::as_ref);
-                let entry_size = entry
-                    .and_then(|ty| self.layout.layout_of(ty).ok())
-                    .map(|layout| layout.size as usize);
-                Ok(
-                    match operand_form(binding, entry, self.reg_type(arg), operand.size, entry_size)
-                    {
-                        OperandForm::Value => Operand::Value(operand),
-                        OperandForm::Address => Operand::Address(operand),
-                        OperandForm::Referent { checked } => {
-                            Operand::Referent(operand, entry_size.unwrap_or(0), checked)
-                        }
-                    },
-                )
+                let entry = entries.get(at).copied();
+                let entry_size = entry.and_then(|ty| self.size_of(ty).ok());
+                let form = operand_form(
+                    self.ctx,
+                    binding,
+                    (entry, entry_size),
+                    (self.reg_type(arg), operand.size),
+                );
+                Ok(match form {
+                    OperandForm::Value => Operand::Value(operand),
+                    OperandForm::Address => Operand::Address(operand),
+                    OperandForm::Referent { checked } => {
+                        Operand::Referent(operand, entry_size.unwrap_or(0), checked)
+                    }
+                })
             })
             .collect::<Result<Vec<_>, String>>()?;
         // A `Never` result is never written: its call does not return. An
@@ -2026,7 +2005,7 @@ impl Loader<'_> {
         let attribute = loaded.attributes[dest.0 as usize].then_some(dest);
         let dest = match self.reg_type(dest) {
             Some(_) if attribute.is_some() => None,
-            Some(ty) if !matches!(ty.kind(), TyKind::Never) => Some(slot(dest)?),
+            Some(ty) if !isa::<NeverType>(self.ctx, ty) => Some(slot(dest)?),
             _ => None,
         };
         Ok(Op::Call {
@@ -2070,7 +2049,7 @@ impl Loader<'_> {
         };
         let value = value_reg
             .map(|reg| {
-                let shape = self.reg_type(reg).and_then(Shape::of);
+                let shape = self.shape(reg);
                 Ok::<_, String>((slot(reg)?, shape))
             })
             .transpose()?;
@@ -2092,16 +2071,18 @@ impl Loader<'_> {
             }),
             (_, None) => None,
         };
-        let flag_offset = match (op, dest.and_then(|dest| self.reg_type(dest)).map(Ty::kind)) {
-            (AtomicOp::Cmpxchg { .. }, Some(TyKind::Tuple(elements))) => {
-                let layout = self
-                    .layout
-                    .struct_layout(elements)
-                    .map_err(|error| format!(" into a `cmpxchg` result ({error:?})"))?;
-                usize::try_from(layout.offsets.get(1).copied().unwrap_or(0)).unwrap_or(0)
-            }
-            (AtomicOp::Cmpxchg { .. }, _) => return Err(described(dest)),
-            _ => 0,
+        let flag_offset = if matches!(op, AtomicOp::Cmpxchg { .. }) {
+            let elements = dest
+                .and_then(|dest| self.reg_type(dest))
+                .and_then(|ty| dyn_cast::<StructType>(self.ctx, ty))
+                .ok_or_else(|| described(dest))?;
+            let layout = self
+                .layout
+                .struct_layout(self.ctx, &elements.0)
+                .map_err(|error| format!(" into a `cmpxchg` result ({error:?})"))?;
+            usize::try_from(layout.offsets.get(1).copied().unwrap_or(0)).unwrap_or(0)
+        } else {
+            0
         };
         let dest = dest.map(slot).transpose()?;
         Ok(Op::Atomic {
@@ -2153,99 +2134,86 @@ impl Loader<'_> {
     /// The element size of the pointer register `pointer`.
     fn pointee_size(&self, pointer: Reg) -> Result<u64, String> {
         let element = self
-            .reg_type(pointer)
-            .and_then(|ty| {
-                ty.kind()
-                    .address_parts()
-                    .map(|(element, _)| element.clone())
-            })
+            .pointee(pointer)
             .ok_or_else(|| format!(" of {}", self.described(pointer)))?;
-        self.storage_layout(&element)
+        self.storage_layout(element)
             .map(|layout| layout.size)
-            .map_err(|error| format!(" of a `{element}` element ({error:?})"))
+            .map_err(|error| format!(" of a `{}` element ({error:?})", self.spelled(element)))
     }
 
     /// The layout of storage holding a `ty`: its value's, but zero-sized
     /// for `Never`, as the native backend lowers it. Such storage is the
     /// error slot of a `raises E` instance at `E = Never`, which no raise
     /// writes.
-    fn storage_layout(&self, ty: &Ty) -> Result<Layout, LayoutError> {
-        if *ty == TyKind::Never {
+    fn storage_layout(&self, ty: TypeHandle) -> Result<Layout, LayoutError> {
+        if isa::<NeverType>(self.ctx, ty) {
             return Ok(Layout::new(0, 1));
         }
-        self.layout.layout_of(ty)
+        self.layout.layout_of(self.ctx, ty)
     }
 
     /// Whether `slot` holds a value of `ty`'s size.
-    fn same_size(&self, slot: Slot, ty: &Ty) -> Result<(), String> {
-        let layout = self
-            .layout
-            .layout_of(ty)
-            .map_err(|error| format!(" of `{ty}` ({error:?})"))?;
-        if layout.size as usize == slot.size {
+    fn same_size(&self, slot: Slot, ty: TypeHandle) -> Result<(), String> {
+        let size = self.size_of(ty)?;
+        if size == slot.size {
             Ok(())
         } else {
             Err(format!(
-                " of `{ty}` ({} bytes) through a {}-byte register",
-                layout.size, slot.size
+                " of `{}` ({size} bytes) through a {}-byte register",
+                self.spelled(ty),
+                slot.size
             ))
         }
     }
 
     /// The element type of the address register `reg`.
-    fn pointee(&self, reg: Reg) -> Option<Ty> {
+    pub(super) fn pointee(&self, reg: Reg) -> Option<TypeHandle> {
         self.reg_type(reg)
-            .and_then(|ty| ty.kind().address_parts())
-            .map(|(element, _)| element.clone())
+            .and_then(|ty| address_parts(self.ctx, ty))
+            .map(|(element, _)| element)
     }
 
     /// The byte offset and type of the field `field` of a value of `ty`.
-    pub(super) fn field_offset(&self, ty: &Ty, field: &str) -> Result<(u64, Ty), String> {
+    fn field_offset(&self, ty: TypeHandle, field: &str) -> Result<(u64, TypeHandle), String> {
         // A `SIMD` value is its `!kgen.simd` storage, its one field.
-        if let Some(storage) = mojito_types::types::simd_storage(ty) {
+        if let Some(storage) = simd_storage(self.ctx, ty) {
             return (field == "_mlir_value")
                 .then_some((0, storage))
-                .ok_or_else(|| format!(" of the field `{field}` of `{ty}`"));
+                .ok_or_else(|| format!(" of the field `{field}` of `{}`", self.spelled(ty)));
         }
-        let fields = self
-            .declarations
-            .field_types(ty)
-            .ok_or_else(|| format!(" of a field of `{ty}`, which declares none"))?;
-        let position = fields
+        let (names, types): (Vec<String>, Vec<TypeHandle>) = self
+            .info
+            .field_types(self.ctx, ty)
+            .ok_or_else(|| format!(" of a field of `{}`, which declares none", self.spelled(ty)))?
+            .into_iter()
+            .unzip();
+        let position = names
             .iter()
-            .position(|(name, _)| name == field)
-            .ok_or_else(|| format!(" of `{ty}`'s absent field `{field}`"))?;
-        let types: Vec<Ty> = fields.iter().map(|(_, ty)| ty.clone()).collect();
+            .position(|name| name == field)
+            .ok_or_else(|| format!(" of `{}`'s absent field `{field}`", self.spelled(ty)))?;
         let layout = self
             .layout
-            .struct_layout(&types)
-            .map_err(|error| format!(" of a field of `{ty}` ({error:?})"))?;
-        Ok((layout.offsets[position], types[position].clone()))
+            .struct_layout(self.ctx, &types)
+            .map_err(|error| format!(" of a field of `{}` ({error:?})", self.spelled(ty)))?;
+        Ok((layout.offsets[position], types[position]))
     }
 
-    /// The bytes of the constant `k` held in `dest`, at its layout, when
-    /// it is a scalar or a dtype code.
-    fn const_bytes(&self, k: &Const, dest: Reg, slot: Slot) -> Option<Box<[u8]>> {
-        if let Const::Dtype(dtype) = k {
-            return (slot.size == 1).then(|| Box::from([dtype.code()]));
-        }
-        if let Const::Value(CtValue::Dtype(dtype)) = k {
-            return (slot.size == 1).then(|| Box::from([dtype.code()]));
-        }
-        let shape = self.reg_type(dest).and_then(Shape::of)?;
-        let lane = match k {
-            Const::Int(value) => Lane::Int(i128::from(*value)),
-            Const::Float(value) => Lane::Float(*value),
-            Const::Bool(value) => Lane::Bool(*value),
-            Const::Value(value) => return value_bytes(value, shape, slot),
-            _ => return None,
-        };
-        let lane = fit(lane, shape)?;
-        Some(shape.bytes(&vec![lane; shape.width], slot.size).into())
+    /// The image of `value` in `dest`, a register with a layout.
+    fn materialized(&self, value: &PayloadValue, dest: Reg) -> Result<Image, String> {
+        let ty = self
+            .reg_type(dest)
+            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
+        materialize(self.ctx, self.layout, value, ty)
+            .map_err(|error| format!(" into {} ({error})", self.described(dest)))
     }
 
-    pub(super) fn reg_type(&self, reg: Reg) -> Option<&Ty> {
-        self.body.reg_types.get(&reg.0)
+    pub(super) fn reg_type(&self, reg: Reg) -> Option<TypeHandle> {
+        self.body.reg_types.get(&reg.0).copied()
+    }
+
+    /// The lanes the register `reg` holds, when it is of a lane type.
+    pub(super) fn shape(&self, reg: Reg) -> Option<Shape> {
+        Shape::of(self.ctx, self.reg_type(reg)?)
     }
 
     /// The place of `reg` in the register block, or why it has none.
@@ -2253,20 +2221,45 @@ impl Loader<'_> {
         register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)))
     }
 
-    /// The element type of the `!kgen.pointer` register `pointer`.
-    fn gep_pointee(&self, pointer: Reg) -> Result<Ty, String> {
-        match self.reg_type(pointer).map(Ty::kind) {
-            Some(TyKind::KgenPointer { element, .. }) => Ok(element.clone()),
-            _ => Err(format!(" of {}", self.described(pointer))),
+    /// The bytes of `slot`, a register of `ty`, that a load or store moves: a
+    /// `bool` vector's packed lanes, as a native load or store of `<n x i1>`
+    /// moves its store size, leaving the rest of its layout's bytes as they
+    /// are; every byte of any other value.
+    fn moved(&self, slot: Slot, ty: Option<TypeHandle>) -> Slot {
+        match ty.and_then(|ty| Shape::of(self.ctx, ty)) {
+            Some(Shape {
+                dtype: mojito_ast::ast::Dtype::Bool,
+                width,
+            }) if width > 1 => Slot {
+                offset: slot.offset,
+                size: width.div_ceil(8).min(slot.size),
+            },
+            _ => slot,
         }
+    }
+
+    /// The element type of the register `reg`, when it is a `!kgen.pointer`.
+    fn raw_pointee(&self, reg: Reg) -> Option<TypeHandle> {
+        Some(dyn_cast::<PointerType>(self.ctx, self.reg_type(reg)?)?.element)
+    }
+
+    /// The element type of the `!kgen.pointer` register `pointer`.
+    fn gep_pointee(&self, pointer: Reg) -> Result<TypeHandle, String> {
+        self.raw_pointee(pointer)
+            .ok_or_else(|| format!(" of {}", self.described(pointer)))
     }
 
     /// `reg` described by its type, for an unsupported op's report.
     pub(super) fn described(&self, reg: Reg) -> String {
         self.reg_type(reg).map_or_else(
             || format!("the untyped register %r{}", reg.0),
-            |ty| format!("`{ty}`"),
+            |ty| format!("`{}`", self.spelled(ty)),
         )
+    }
+
+    /// `ty` as a report spells it.
+    pub(super) fn spelled(&self, ty: TypeHandle) -> String {
+        source(self.ctx, ty).to_string()
     }
 }
 
@@ -2276,86 +2269,26 @@ pub(super) fn register(reg: Reg, loaded: &LoadedFunction) -> Option<Slot> {
     loaded.registers.get(reg.0 as usize).copied().flatten()
 }
 
-/// The bytes of `slot`, a register of `ty`, that a load or store moves: a
-/// `bool` vector's packed lanes, as a native load or store of `<n x i1>`
-/// moves its store size, leaving the rest of its layout's bytes as they
-/// are; every byte of any other value.
-fn moved(slot: Slot, ty: Option<&Ty>) -> Slot {
-    match ty.and_then(Shape::of) {
-        Some(Shape {
-            dtype: mojito_ast::ast::Dtype::Bool,
-            width,
-        }) if width > 1 => Slot {
-            offset: slot.offset,
-            size: width.div_ceil(8).min(slot.size),
-        },
-        _ => slot,
-    }
-}
-
 /// Whether a value of `ty` is read as a scalar, whose every byte must hold
 /// a value: one lane, or an address. A vector's load carries the lanes
 /// holding no value as poison, as LLVM's `load` of undefined memory does,
 /// so an initializer can insert its lanes one at a time.
-fn scalar(ty: &Ty) -> bool {
-    Shape::of(ty).is_some_and(|shape| shape.width == 1) || address(ty)
+fn scalar(ctx: &Context, ty: TypeHandle) -> bool {
+    Shape::of(ctx, ty).is_some_and(|shape| shape.width == 1) || address(ctx, ty)
 }
 
 /// Whether a value of `ty` is an address: a reference or a pointer.
-fn address(ty: &Ty) -> bool {
-    ty.kind().address_parts().is_some()
-}
-
-/// The bytes of the closed scalar or vector `value` in `shape`.
-fn value_bytes(value: &CtValue, shape: Shape, slot: Slot) -> Option<Box<[u8]>> {
-    let lanes: Vec<Lane> = match value {
-        CtValue::Int(value) | CtValue::Index(value) => vec![Lane::Int(i128::from(*value))],
-        CtValue::UInt(value) => vec![Lane::Int(i128::from(*value))],
-        CtValue::Float(bits) => vec![Lane::Float(f64::from_bits(*bits))],
-        CtValue::Bool(value) => vec![Lane::Bool(*value)],
-        CtValue::Simd { lanes, .. } => lanes
-            .iter()
-            .map(|lane| match lane {
-                CtLane::Int(value) => Lane::Int(*value),
-                CtLane::Float(bits) => Lane::Float(f64::from_bits(*bits)),
-                CtLane::Bool(value) => Lane::Bool(*value),
-            })
-            .collect(),
-        _ => return None,
-    };
-    let lanes = match lanes.as_slice() {
-        [lane] => vec![*lane; shape.width],
-        _ if lanes.len() == shape.width => lanes,
-        _ => return None,
-    };
-    let lanes = lanes
-        .into_iter()
-        .map(|lane| fit(lane, shape))
-        .collect::<Option<Vec<_>>>()?;
-    Some(shape.bytes(&lanes, slot.size).into())
-}
-
-/// `lane` as a lane of `shape`'s dtype, when it is one of its kind: an
-/// integer wraps to its width, and a float rounds to its format.
-fn fit(lane: Lane, shape: Shape) -> Option<Lane> {
-    let dtype = shape.dtype;
-    match lane {
-        Lane::Int(value) if dtype == mojito_ast::ast::Dtype::Bool => Some(Lane::Bool(value != 0)),
-        Lane::Int(value) if !dtype.is_float() => {
-            Some(Lane::Int(mojito_types::ct::wrap_lane(dtype, value)))
-        }
-        Lane::Float(value) if dtype.is_float() => Some(Lane::Float(dtype.round_lane(value))),
-        Lane::Bool(value) if dtype == mojito_ast::ast::Dtype::Bool => Some(Lane::Bool(value)),
-        _ => None,
-    }
+fn address(ctx: &Context, ty: TypeHandle) -> bool {
+    address_parts(ctx, ty).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_dialect::kgen::param::domain::closed_type;
     use mojito_types::origin::{Mutability, Origin, RefTy};
     use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::AddressSpaceSlot;
+    use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
     fn pointer(element: Ty) -> Ty {
         Ty::pointer(
@@ -2380,7 +2313,9 @@ mod tests {
     }
 
     fn form(binding: Binding, entry: &Ty, operand: &Ty) -> OperandForm {
-        operand_form(binding, Some(entry), Some(operand), 8, Some(8))
+        let ctx = Context::new();
+        let held = |ty| Some(closed_type(&ctx, ty));
+        operand_form(&ctx, binding, (held(entry), Some(8)), (held(operand), 8))
     }
 
     #[test]

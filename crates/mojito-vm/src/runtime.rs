@@ -1,18 +1,15 @@
 //! The VM's runtime vocabulary.
 //!
-//! Its errors and trap messages, the exact numbers literal types carry, and
-//! the host text its libc emulation writes. A value itself is bytes at the
-//! native layout (`crate::machine`); nothing here holds one.
+//! Its errors and trap messages, and the host text its libc emulation
+//! writes. A value itself is bytes at the native layout (`crate::machine`);
+//! nothing here holds one.
 
-use std::cmp::Ordering;
 use std::fmt;
 
-use mojito_ast::ast::{Dtype, InfixOp};
-use mojito_types::ct::CtValue;
-use mojito_types::types::Ty;
+use mojito_ast::ast::Dtype;
 
 /// The trap a typed read of uninitialized memory raises: an `!pop.array`
-/// element no store has written, or [`Const::UninitMem`](mojito_dialect::value::Const::UninitMem).
+/// element no store has written, or `#interp.uninitmem`.
 pub const UNINIT_READ: &str = "vm: read of uninitialized memory";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,84 +67,6 @@ impl fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
-/// The exact value of a numeric literal, which its closed `IntLiteral[v]`
-/// or `FloatLiteral[v]` type carries ([`literal_of`]).
-#[derive(Clone)]
-pub enum ExactNum {
-    Int(mojito_common::literal::IntLiteral),
-    Float(mojito_common::literal::FloatLiteral),
-}
-
-impl fmt::Display for ExactNum {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Int(value) => write!(f, "{value}"),
-            Self::Float(value) => write!(f, "{value}"),
-        }
-    }
-}
-
-impl ExactNum {
-    /// The number of the compile-time numeric literal `value`, or `None`
-    /// for any other value.
-    pub fn of_ct(value: &CtValue) -> Option<Self> {
-        match value {
-            CtValue::IntLiteral(value) => Some(Self::Int(value.clone())),
-            CtValue::FloatLiteral(value) => Some(Self::Float(value.clone())),
-            _ => None,
-        }
-    }
-
-    /// Upstream's `IntLiteral`/`FloatLiteral` comparison `op`, which reads
-    /// both operands' `value` parameters, or `None` for any other operator.
-    pub fn compare_by(&self, op: InfixOp, rhs: &Self) -> Option<bool> {
-        let order = self.compare(rhs);
-        Some(match op {
-            InfixOp::Lt => order.is_lt(),
-            InfixOp::Le => order.is_le(),
-            InfixOp::Gt => order.is_gt(),
-            InfixOp::Ge => order.is_ge(),
-            InfixOp::Eq => order.is_eq(),
-            InfixOp::Ne => order.is_ne(),
-            _ => return None,
-        })
-    }
-
-    /// The literal truncated toward zero, as its `__int__` reads it.
-    #[must_use]
-    pub fn truncated(&self) -> Self {
-        match self {
-            Self::Int(value) => Self::Int(value.clone()),
-            Self::Float(value) => Self::Int(value.trunc_to_int()),
-        }
-    }
-
-    /// Whether the literal is nonzero, its `__bool__`.
-    pub fn is_nonzero(&self) -> bool {
-        match self {
-            Self::Int(value) => !value.is_zero(),
-            Self::Float(value) => !value.is_zero(),
-        }
-    }
-
-    fn into_float(self) -> mojito_common::literal::FloatLiteral {
-        match self {
-            Self::Int(value) => mojito_common::literal::FloatLiteral::from_int(&value),
-            Self::Float(value) => value,
-        }
-    }
-
-    fn compare(&self, rhs: &Self) -> Ordering {
-        match (self, rhs) {
-            (Self::Int(left), Self::Int(right)) => left.cmp(right),
-            (left, right) => left
-                .clone()
-                .into_float()
-                .numeric_cmp(&right.clone().into_float()),
-        }
-    }
-}
-
 /// glibc's `strerror` text for `code`: Rust sources its OS error message
 /// from `strerror_r`, so stripping std's ` (os error N)` suffix yields the
 /// same bytes the native executable prints.
@@ -168,28 +87,6 @@ pub fn float_display(value: f64) -> String {
     } else {
         format!("{value:?}")
     }
-}
-
-/// The number a numeric literal of the closed type `ty` is.
-///
-/// It is read from the type's `value` parameter, as upstream's literal
-/// conversions read it. `None` for any other type, and for a literal type
-/// whose value is not closed.
-pub fn literal_of(ty: &Ty) -> Option<ExactNum> {
-    let kind = ty.kind();
-    kind.int_literal_value()
-        .cloned()
-        .map(ExactNum::Int)
-        .or_else(|| kind.float_literal_value().cloned().map(ExactNum::Float))
-}
-
-/// The error for a literal register whose type carries no value: concrete ops
-/// closes every literal type, so this is a compiler invariant violation.
-pub fn literal_type_error(ty: Option<&Ty>) -> RuntimeError {
-    RuntimeError::TypeError(format!(
-        "a literal register of type {} carries no closed value",
-        ty.map_or_else(|| "<unknown>".to_string(), ToString::to_string)
-    ))
 }
 
 /// The `(bits, signed)` lane shape of an integer SIMD dtype, or `None` for

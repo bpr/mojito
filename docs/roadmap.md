@@ -1366,19 +1366,6 @@ Track: `waist-w6d`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3562 The VM loads each type and constant through a Rust copy**
-
-  Slice W6.25 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `machine/dialect.rs` (5 exports), `machine/load.rs` (18 matches),
-    and `machine/comptime.rs` (20).
-  - Lay a register out by its handle: the loader and the freezer ask
-    `layout::TyLayoutCx` today, which imports a `Ty` at each question.
-  - A compile-time result returns as an attribute, as upstream's interpreter
-    returns one.
-  - Done when `mojito-vm` exports nothing but declarations.
-  - Depends on R3560 (W6.23), R3561 (W6.24).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3563 The LLVM lowering converts a type by way of `Ty`**
 
   Slice W6.26 of `docs/pliron-backend-pivot-plan.md`.
@@ -1398,9 +1385,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
   left**
 
   Slice W6.27 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `link.rs`, `artifact.rs`, `package.rs`, the VM's
-    `machine/dialect.rs`, `type_converter.rs`, and the facade's `package.rs`,
-    `compiler.rs`, and `main.rs`.
+  - Sites: `link.rs`, `artifact.rs`, `package.rs`, `type_converter.rs`, and
+    the facade's `package.rs`, `compiler.rs`, and `main.rs`.
   - Also the passes that still build the table: 11 files of `transforms/` call
     one of the three today. `check-lifetimes` and `verify-parameters` build it
     only to fill `TrivialTypes`, whose
@@ -1437,6 +1423,9 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     by exporting the operator (`kgen::param::canonical_operator`). Spell it from
     its own node with `mojito_dialect::display`, as `spelled_type`,
     `spelled_param`, and `spelled_value` spell theirs.
+  - `compiler::exported_bindings` exports a snippet's top-level variables for
+    the CLI's dump and for `tests/evaluator_test.rs`, which compares them as
+    `CtValue`. Read both off the constants.
   - Record the compile time of `benchmarks/compile/hello.mojo` against the
     plan's 0.306 s.
   - Done when no function of the workspace builds a `Ty` from a handle.

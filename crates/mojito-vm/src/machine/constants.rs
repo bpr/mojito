@@ -1,6 +1,5 @@
-//! Constants and function values on the VM, decoded when a function loads: a
-//! `kgen.param_constant` the lane encoder does not cover, through the shared materializer
-//! (`mojito_dialect::materialize`); the `!kgen.string` reads;
+//! Constants and function values on the VM, decoded when a function loads:
+//! the functions a constant's image addresses; the `!kgen.string` reads;
 //! `pop.global_constant`; and `mojito.closure_make`.
 //!
 //! A string literal's text is interned once into a read-only constant
@@ -10,64 +9,37 @@
 //! function's code, and `env` a record of one address per captured storage.
 
 use super::load::{LoadedFunction, Loader, Op, Slot, register};
-use mojito_dialect::materialize::{Image, Relocation, Target};
-use mojito_dialect::value::{Const, Reg};
-use mojito_types::ct::{CtValue, FuncSymbolRef};
+use mojito_dialect::kgen::constant::Constant;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::materialize::{Image, Relocation, Target, materialize};
+use mojito_dialect::types::isa;
+use mojito_dialect::value::Reg;
 use mojito_types::mlir::PopOp;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 use std::cell::Cell;
 
 impl Loader<'_> {
-    /// The image of the constant `k` in `dest`, a register with a layout:
-    /// a closed value, a `!kgen.string` or nominal `String` of a string
-    /// constant, or a bare function's callable.
-    pub(super) fn materialized(&self, k: &Const, dest: Reg) -> Result<Image, String> {
-        let ty = self
-            .reg_type(dest)
-            .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let value = match k {
-            Const::Value(value) => value.clone(),
-            Const::Str(text) if matches!(ty.kind(), TyKind::KgenString) => {
-                CtValue::KgenString(text.clone())
-            }
-            Const::Str(text) => CtValue::Str(text.clone()),
-            Const::Function(name) => CtValue::FuncSymbol(FuncSymbolRef::bare(name.to_string())),
-            _ => return Err(format!(" into {}", self.described(dest))),
-        };
-        let image = self
-            .layout
-            .materialize(&value, ty)
-            .map_err(|error| format!(" into {} ({error})", self.described(dest)))?;
-        self.defined_functions(&image)?;
-        Ok(image)
-    }
-
     /// `pop.global_constant`: a constant allocation of the closed value,
     /// at the element type of `dest`'s `!kgen.pointer`.
     pub(super) fn decode_global_constant(
         &self,
         dest: Reg,
-        value: &Const,
+        constant: &Constant,
         slot: Slot,
     ) -> Result<Op, String> {
-        let Const::Value(value) = value else {
-            return Err(" of an unclosed global constant".to_string());
-        };
+        let value = constant
+            .closed(self.ctx)
+            .ok_or_else(|| " of an unclosed global constant".to_string())?;
         let element = self
-            .reg_type(dest)
-            .and_then(|ty| ty.kind().address_parts())
-            .map(|(element, _)| element)
+            .pointee(dest)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let image = self
-            .layout
-            .materialize(value, element)
-            .map_err(|error| format!(" of `{element}` ({error})"))?;
+        let image = materialize(self.ctx, self.layout, value, element)
+            .map_err(|error| format!(" of `{}` ({error})", self.spelled(element)))?;
         self.defined_functions(&image)?;
         let align = self
             .layout
-            .layout_of(element)
-            .map_err(|error| format!(" of `{element}` ({error})"))?
+            .layout_of(self.ctx, element)
+            .map_err(|error| format!(" of `{}` ({error})", self.spelled(element)))?
             .align;
         if slot.size != 8 {
             return Err(format!(" into {}", self.described(dest)));
@@ -101,7 +73,7 @@ impl Loader<'_> {
         let ty = self
             .reg_type(string)
             .ok_or_else(|| format!(" `pop.{}` of {}", op.mnemonic(), self.described(string)))?;
-        if let Some(text) = ty.kind().string_literal_text() {
+        if let Some(PayloadValue::Str(text)) = crate::crossing::literal_value(self.ctx, ty) {
             return Ok(if op == PopOp::StringSize {
                 Op::Const {
                     dest,
@@ -115,7 +87,7 @@ impl Loader<'_> {
                         init: vec![true; 8],
                         relocations: vec![Relocation {
                             offset: 0,
-                            target: Target::Text(text.as_bytes().to_vec()),
+                            target: Target::Text(text.into_bytes()),
                             addend: 0,
                         }],
                     }),
@@ -123,7 +95,7 @@ impl Loader<'_> {
             });
         }
         let descriptor = register(string, loaded)
-            .filter(|slot| matches!(ty.kind(), TyKind::KgenString) && slot.size == 16)
+            .filter(|slot| isa::<StringType>(self.ctx, ty) && slot.size == 16)
             .ok_or_else(|| format!(" `pop.{}` of {}", op.mnemonic(), self.described(string)))?;
         let word = if op == PopOp::StringSize { 8 } else { 0 };
         Ok(Op::Extract {
@@ -140,13 +112,13 @@ impl Loader<'_> {
     pub(super) fn decode_make_closure(
         &self,
         dest: Reg,
-        function: &SymbolRef,
+        function: &str,
         captured: &[Reg],
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let function = self
             .program
-            .index_of(function.as_str())
+            .index_of(function)
             .ok_or_else(|| format!(" of `{function}`, which the program does not define"))?;
         let slot = register(dest, loaded)
             .filter(|slot| slot.size == 16)
@@ -168,7 +140,7 @@ impl Loader<'_> {
 
     /// Whether every function `image` addresses is one the program
     /// defines.
-    fn defined_functions(&self, image: &Image) -> Result<(), String> {
+    pub(super) fn defined_functions(&self, image: &Image) -> Result<(), String> {
         image
             .relocations
             .iter()

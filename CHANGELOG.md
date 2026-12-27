@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The VM loads each type and constant from the dialects' own (R3562), and a
+  compile-time application's result returns as an attribute, as upstream's
+  interpreter returns one. The loader converted each type, constant, and
+  declaration to the check's Rust form first. Every constant now goes through
+  the one materializer, where the VM encoded lanes a second time, and
+  `mojito-vm` no longer depends on `mojito-checked` or `mojito-symbol`. No
+  program's output changes.
+
 - A dialect type answers for its own native layout (R3561), as upstream's types
   implement `DataLayoutInterface`. The layout and the materializer were computed
   over the check's Rust types, in `mojito-native-core`, and are now

@@ -9,7 +9,7 @@
 //! program is the complete program, and it is elaborated after it is read.
 
 use crate::backend::BackendKind;
-use crate::compiler::{Execution, finish_elaborated};
+use crate::compiler::{Execution, exported_bindings, finish_elaborated};
 use crate::dialect::artifact::{ModuleArtifact, read_artifact};
 use crate::dialect::kgen::module::entry_roots;
 use crate::dialect::lowering_detail::PlacementFor;
@@ -80,7 +80,7 @@ pub fn run_artifact(
     Ok(Execution {
         output: backend.output(),
         stderr: backend.stderr(),
-        bindings: backend.bindings(),
+        bindings: exported_bindings(&ctx, &backend).map_err(ArtifactRunError::Read)?,
         compile_time_output: elaborated.compile_time_output,
         compile_time_stderr: elaborated.compile_time_stderr,
     })

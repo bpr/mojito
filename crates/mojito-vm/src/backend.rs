@@ -11,10 +11,8 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_checked::declarations::Declarations;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::pliron::context::Context;
-use mojito_types::ct::CtValue;
 
 pub use crate::machine::VmBackend;
 
@@ -45,7 +43,7 @@ impl Backend {
         fuel: usize,
     ) -> Result<(PayloadValue, usize), RuntimeError> {
         match self {
-            Self::Vm(vm) => vm.evaluate_application(ctx, program, name, args, fuel),
+            Self::Vm(vm) => vm.evaluate(ctx, program, name, args, fuel),
         }
     }
 
@@ -95,10 +93,10 @@ impl Backend {
         }
     }
 
-    /// Final top-level bindings, frozen, for the CLI `run` dump. Empty for
-    /// backends with no global environment — a debugging nicety, not core
-    /// semantics.
-    pub fn bindings(&self) -> Vec<(String, CtValue)> {
+    /// Final top-level bindings, frozen as constants of the context the run
+    /// read its module in, for the CLI `run` dump. Empty for backends with no
+    /// global environment — a debugging nicety, not core semantics.
+    pub fn bindings(&self) -> &[(String, PayloadValue)] {
         match self {
             Self::Vm(vm) => vm.bindings(),
         }
@@ -171,23 +169,17 @@ impl BackendKind {
     }
 }
 
-/// A concrete fragment prepared for compile-time calls: the struct
-/// instances it declares, and its functions as the VM loaded them from the
-/// elaborator's `kgen.func` ops ([`VmBackend::load_fragment`]).
+/// A concrete fragment prepared for compile-time calls: its functions as the
+/// VM loaded them from the elaborator's `kgen.func` ops, and the struct
+/// instances it declares ([`VmBackend::load_fragment`]).
 pub struct ConcreteProgram {
-    structs: std::collections::HashSet<String>,
     loaded: Box<crate::machine::LoadedFragment>,
 }
 
 impl ConcreteProgram {
-    /// The fragment whose functions are `loaded`, declared by
-    /// `declarations`.
-    pub(crate) fn loaded_from(
-        declarations: &Declarations,
-        loaded: crate::machine::LoadedFragment,
-    ) -> Self {
+    /// The fragment `loaded` is.
+    pub(crate) fn loaded_from(loaded: crate::machine::LoadedFragment) -> Self {
         Self {
-            structs: struct_names(declarations),
             loaded: Box::new(loaded),
         }
     }
@@ -195,20 +187,11 @@ impl ConcreteProgram {
     /// Whether the fragment declares the struct instance `name`, whose
     /// values it thaws at that declaration's fields.
     pub fn declares_struct(&self, name: &str) -> bool {
-        self.structs.contains(name)
+        self.loaded.declares_struct(name)
     }
 
     /// The fragment's functions as the VM loaded them.
     pub(crate) fn loaded(&self) -> &crate::machine::LoadedFragment {
         &self.loaded
     }
-}
-
-/// The names of the struct instances `declarations` declares.
-fn struct_names(declarations: &Declarations) -> std::collections::HashSet<String> {
-    declarations
-        .structs
-        .iter()
-        .map(|declaration| declaration.name.clone())
-        .collect()
 }

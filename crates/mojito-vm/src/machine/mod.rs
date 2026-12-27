@@ -31,13 +31,14 @@ use load::{
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
-use mojito_dialect::layout::{LayoutCx, StructFieldIndex};
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::layout::StructFieldIndex;
 use mojito_dialect::materialize::{Image, Target};
 use mojito_dialect::pliron::context::Context;
+use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::value::Reg;
 use mojito_native_core::rt_abi;
 use mojito_native_core::target::NativeTarget;
-use mojito_types::ct::CtValue;
 use mojito_types::mlir::{Lane, LaneFault};
 use regions::{RegionCursor, RegisterFile, Transfer};
 use registers::Block;
@@ -70,20 +71,20 @@ pub struct VmBackend {
     /// allocation id: the element its `mjrt_alloc` result points at, or the
     /// value `mojito.store_to_mem` or a compile-time argument stored. A frozen
     /// pointer reads the allocation at it.
-    held: HashMap<u64, mojito_types::types::Ty>,
+    held: HashMap<u64, TypeHandle>,
     /// The fuel a compile-time evaluation running on the engine has left,
     /// `None` at run time.
     fuel: Option<usize>,
     /// The attribute the base frame of a compile-time evaluation returned,
     /// when its result is of a type with no native layout.
-    attribute: Option<CtValue>,
+    attribute: Option<PayloadValue>,
     /// The function whose variables a run keeps as its top-level bindings
     /// (`__toplevel__`), and the bytes each slot held when it returned.
     toplevel: Option<usize>,
-    captured: Vec<(String, mojito_types::types::Ty, Held)>,
+    captured: Vec<(String, TypeHandle, Held)>,
     /// The final top-level variables, frozen, by name: the global bindings
     /// the CLI `run` dump and the evaluator tests read.
-    bindings: Vec<(String, CtValue)>,
+    bindings: Vec<(String, PayloadValue)>,
     /// Test-only ordered lifecycle-event log: raises and catches of an
     /// `Error`, in execution order. `None` (the default) records nothing;
     /// the native backend's trace lane compares against this sequence.
@@ -128,8 +129,8 @@ impl VmBackend {
     /// The final top-level bindings: each named variable of
     /// `__toplevel__`, frozen as it held when module initialization
     /// returned.
-    pub fn bindings(&self) -> Vec<(String, CtValue)> {
-        self.bindings.clone()
+    pub fn bindings(&self) -> &[(String, PayloadValue)] {
+        &self.bindings
     }
 
     /// Captured standard output.
@@ -161,16 +162,16 @@ impl VmBackend {
         self.code = self.load_code(self.functions)?;
         if let Some(index) = toplevel {
             self.toplevel = Some(index);
-            self.call(loaded, index, &[])?;
-            let cx = LayoutCx {
+            self.call(ctx, loaded, index, &[])?;
+            let values = comptime::Values {
+                ctx,
                 target: &target,
                 structs,
-            }
-            .over_ty(ctx);
-            self.bindings = self.freeze_bindings(cx, loaded);
+            };
+            self.bindings = self.freeze_bindings(values, loaded);
         }
         if let Some(index) = main {
-            self.call(loaded, index, &[])?;
+            self.call(ctx, loaded, index, &[])?;
         }
         Ok(())
     }
@@ -179,6 +180,7 @@ impl VmBackend {
     /// for the bytes of its result.
     fn call(
         &mut self,
+        ctx: &Context,
         loaded: &LoadedProgram,
         index: usize,
         args: &[Bound],
@@ -186,7 +188,7 @@ impl VmBackend {
         let base = self.frames.len();
         let frame = self.enter(loaded, index, args, None)?;
         self.frames.push(frame);
-        let result = self.drive(loaded, base);
+        let result = self.drive(ctx, loaded, base);
         if result.is_err() {
             while self.frames.len() > base {
                 if let Some(frame) = self.frames.pop() {
@@ -298,7 +300,12 @@ impl VmBackend {
     /// Step the frame stack until the frame at depth `base` returns, for
     /// its result's bytes. A region op moves its frame's cursor, and a call
     /// pushes a child frame, so neither grows the host stack.
-    fn drive(&mut self, loaded: &LoadedProgram, base: usize) -> Result<Held, RuntimeError> {
+    fn drive(
+        &mut self,
+        ctx: &Context,
+        loaded: &LoadedProgram,
+        base: usize,
+    ) -> Result<Held, RuntimeError> {
         'frames: loop {
             let mut frame = self.frames.pop().ok_or_else(|| {
                 RuntimeError::Unsupported("vm: frame stack underflow".to_string())
@@ -356,7 +363,7 @@ impl VmBackend {
                     raises,
                 } = op
                 {
-                    let (index, args) = self.indirect(loaded, &frame, *callee, operands)?;
+                    let (index, args) = self.indirect(ctx, loaded, &frame, *callee, operands)?;
                     let child = self.enter(
                         loaded,
                         index,
@@ -603,11 +610,7 @@ impl VmBackend {
     /// The bytes each named allocation of `frame`, a frame of `function`,
     /// holds, by name and type: the top-level bindings before they are
     /// frozen.
-    fn capture(
-        &self,
-        frame: &Frame,
-        function: &LoadedFunction,
-    ) -> Vec<(String, mojito_types::types::Ty, Held)> {
+    fn capture(&self, frame: &Frame, function: &LoadedFunction) -> Vec<(String, TypeHandle, Held)> {
         function
             .named
             .iter()
@@ -616,7 +619,7 @@ impl VmBackend {
                 self.memory
                     .read_held(frame.addresses[*site], size)
                     .ok()
-                    .map(|held| (name.clone(), ty.clone(), held))
+                    .map(|held| (name.clone(), *ty, held))
             })
             .collect()
     }
@@ -768,6 +771,7 @@ impl VmBackend {
     /// each operand, as the callee binds it.
     fn indirect(
         &self,
+        ctx: &Context,
         loaded: &LoadedProgram,
         frame: &Frame,
         callee: Slot,
@@ -826,20 +830,23 @@ impl VmBackend {
                 .get(at)
                 .and_then(|param| param.register)
                 .map(|slot| slot.size);
-            let entry = entries.get(at).and_then(Option::as_ref);
-            args.push(
-                match operand_form(binding, entry, operand.ty.as_ref(), operand.slot.size, size) {
-                    OperandForm::Address => {
-                        Bound::Address(access::address_in(&frame.registers, operand.slot)?)
-                    }
-                    OperandForm::Referent { checked } => Bound::Bytes(self.referent(
-                        access::address_in(&frame.registers, operand.slot)?,
-                        size.unwrap_or(0),
-                        checked,
-                    )?),
-                    OperandForm::Value => Bound::Bytes(frame.registers.held(operand.slot)),
-                },
+            let form = operand_form(
+                ctx,
+                binding,
+                (entries.get(at).copied(), size),
+                (operand.ty, operand.slot.size),
             );
+            args.push(match form {
+                OperandForm::Address => {
+                    Bound::Address(access::address_in(&frame.registers, operand.slot)?)
+                }
+                OperandForm::Referent { checked } => Bound::Bytes(self.referent(
+                    access::address_in(&frame.registers, operand.slot)?,
+                    size.unwrap_or(0),
+                    checked,
+                )?),
+                OperandForm::Value => Bound::Bytes(frame.registers.held(operand.slot)),
+            });
         }
         if out == 1 {
             args.push(Bound::Out);
@@ -951,7 +958,7 @@ struct Frame {
     cursor: RegionCursor,
     continuation: Option<Continuation>,
     /// The attribute each register of a type with no native layout holds.
-    attributes: HashMap<u32, CtValue>,
+    attributes: HashMap<u32, PayloadValue>,
 }
 
 impl Frame {
@@ -990,7 +997,7 @@ struct Raise {
 /// it holds, or a raise of its error's.
 enum Outcome {
     Returned(Held),
-    Attribute(CtValue),
+    Attribute(PayloadValue),
     Raised(Held),
 }
 
@@ -998,7 +1005,7 @@ enum Outcome {
 /// register holds, with their init mask.
 struct Registers<'f> {
     block: &'f mut Block,
-    attributes: &'f mut HashMap<u32, CtValue>,
+    attributes: &'f mut HashMap<u32, PayloadValue>,
     slots: &'f [Option<Slot>],
 }
 
@@ -1007,7 +1014,7 @@ impl<'f> Registers<'f> {
     /// frame of `function`.
     fn of(
         block: &'f mut Block,
-        attributes: &'f mut HashMap<u32, CtValue>,
+        attributes: &'f mut HashMap<u32, PayloadValue>,
         function: &'f LoadedFunction,
     ) -> Self {
         Self {
@@ -1022,7 +1029,7 @@ impl<'f> Registers<'f> {
 /// attribute it holds.
 enum Carried {
     Bytes(Held),
-    Attribute(Option<CtValue>),
+    Attribute(Option<PayloadValue>),
 }
 
 impl RegisterFile for Registers<'_> {

@@ -634,7 +634,7 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   does not trap under evaluation: the interpreter carries poison, which
   an `out self` initializer of a `bool` vector reads.
 - `kgen.source_loc` loads as the materialized
-  `unknown_source_location()`, the pin's parameter-context placeholder.
+  `SourcePoint::parameter_context()`, the pin's parameter-context placeholder.
   `literal.materialize` loads as the materialized literal.
 - The materializer writes a `Tuple` at a `!lit.ref.pack` (each element
   in fresh memory) and at a `VariadicList` (the `Span` over an array of
@@ -686,7 +686,8 @@ Each slice's acceptance was a count from `scripts/sweep-vm-bytes`
   `scripts/sweep-vm-bytes`.
 - What the old VM gave beyond running a program moved onto the engine:
   - `Backend::bindings` freezes the snippet `__toplevel__` frame's named
-    slots (`freeze_bindings`), so evaluator tests read `CtValue`s;
+    slots (`freeze_bindings`), which the driver exports, so evaluator
+    tests read `CtValue`s;
   - the lifecycle log traces an error slot's store and an `except`'s
     catch (`load::Trace`);
   - a test's standard input override feeds fd 0 (`Host::set_input`).

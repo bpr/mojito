@@ -13,22 +13,36 @@
 //! intrinsics LLVM cannot fold, a float-to-integer cast that leaves the
 //! target's range, `is_run_in_comptime_interpreter`) take it.
 
+use super::lanes::Shape;
 use super::load::{Binding, LoadedProgram, Op};
 use super::memory::{AllocationKind, Held};
 use super::registers::Block;
 use super::{Bound, VmBackend, lane_at};
 use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
-use mojito_ast::ast::Dtype;
-use mojito_dialect::kgen::param::value::{PayloadValue, export_value, import_value};
-use mojito_dialect::layout::{LayoutCx, StructFieldIndex, TyLayoutCx};
+use mojito_ast::ast::{ArgConvention, Dtype};
+use mojito_ast::lang_items::LangItem;
+use mojito_dialect::call_bindings::entry_value;
+use mojito_dialect::display::source;
+use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
+use mojito_dialect::kgen::param::order::same_type;
+use mojito_dialect::kgen::param::value::{
+    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField,
+};
+use mojito_dialect::kgen::types::{DTypeType, NoneType, StringType, VariantType};
+use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
+use mojito_dialect::lit::type_decl_info::literal_elements;
+use mojito_dialect::lit::types::{self as lit, RefType};
+use mojito_dialect::materialize::materialize;
+use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pliron::context::Context;
-use mojito_dialect::pliron::printable::Printable;
-use mojito_dialect::types::ExportContext;
-use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef};
+use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::pop::memory::address_parts;
+use mojito_dialect::pop::types::ArrayType;
+use mojito_dialect::types::{PayloadDtype, dyn_cast, isa};
+use mojito_native_core::target::NativeTarget;
+use mojito_types::ct::CtLane;
 use mojito_types::mlir::Lane;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -37,7 +51,7 @@ use std::collections::HashSet;
 /// function `i`'s code is the allocation `i` ids past it.
 pub struct LoadedFragment {
     program: LoadedProgram,
-    /// Every struct's field types, which the fragment lays values out by.
+    /// Every struct's fields, which the fragment lays values out by.
     structs: StructFieldIndex,
     code: Cell<u64>,
 }
@@ -51,14 +65,18 @@ impl LoadedFragment {
             code: Cell::new(0),
         }
     }
+
+    /// Whether the fragment declares the struct instance `name`.
+    pub(crate) fn declares_struct(&self, name: &str) -> bool {
+        self.structs.get(name).is_some()
+    }
 }
 
 impl VmBackend {
     /// Evaluate the compile-time application of `name` in `program` to
     /// `args` under `fuel`: the result frozen at the function's result
-    /// type, and the fuel left. The engine's own values are still
-    /// [`CtValue`]s, which each argument and the result cross to here (R3562).
-    pub fn evaluate_application(
+    /// type, and the fuel left.
+    pub fn evaluate(
         &mut self,
         ctx: &Context,
         program: &ConcreteProgram,
@@ -66,35 +84,13 @@ impl VmBackend {
         args: &[PayloadValue],
         fuel: usize,
     ) -> Result<(PayloadValue, usize), RuntimeError> {
-        let unread = |error: mojito_dialect::pliron::result::Error| {
-            RuntimeError::Unsupported(format!("vm: `{name}`: {}", error.disp(ctx)))
-        };
-        let exports = ExportContext::default();
-        let args = args
-            .iter()
-            .map(|arg| export_value(ctx, &exports, arg))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(unread)?;
-        let (value, remaining) = self.evaluate(ctx, program, name, (&args, fuel))?;
-        let value = import_value(ctx, &value).map_err(unread)?;
-        Ok((value, remaining))
-    }
-
-    /// [`Self::evaluate_application`] over the engine's own values.
-    fn evaluate(
-        &mut self,
-        ctx: &Context,
-        program: &ConcreteProgram,
-        name: &str,
-        (args, fuel): (&[CtValue], usize),
-    ) -> Result<(CtValue, usize), RuntimeError> {
         let target = self.native_target()?;
         let fragment = program.loaded();
-        let cx = LayoutCx {
+        let values = Values {
+            ctx,
             target: &target,
             structs: &fragment.structs,
-        }
-        .over_ty(ctx);
+        };
         let loaded = &fragment.program;
         if fragment.code.get() == 0 {
             fragment.code.set(self.load_code(loaded.functions.len())?);
@@ -105,7 +101,7 @@ impl VmBackend {
             .index_of(name)
             .ok_or_else(|| RuntimeError::UndefinedVariable(name.to_string()))?;
         let entries = &loaded.entries[index];
-        let signature = loaded.declarations.signature(name);
+        let contract = &loaded.contracts[index];
         let bindings = loaded.bindings(index);
         let out = usize::from(bindings.last() == Some(&Binding::Out));
         if args.len() + out != bindings.len() {
@@ -117,32 +113,32 @@ impl VmBackend {
         }
         let mut bound = Vec::with_capacity(bindings.len());
         for (slot, arg) in args.iter().enumerate() {
-            let entry = |slot: usize| {
-                entries
-                    .get(slot)
-                    .cloned()
-                    .flatten()
-                    .map(|ty| mojito_checked::declarations::entry_parameter_ty(&ty).clone())
-            };
-            let ty = signature.param_ty_with(slot, entry).ok_or_else(|| {
+            let entry = entries.get(slot).map(|entry| entry_value(ctx, *entry));
+            let ty = contract.operands.slot_ty(slot, entry).ok_or_else(|| {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
             })?;
             // A `ref` parameter takes the reference the application spells
             // (`mojito.store_to_mem`), never a value.
-            if signature.is_ref(slot) && !matches!(arg, CtValue::StoreToMem(_)) {
+            let convention = contract
+                .operands
+                .slot(slot)
+                .and_then(|(_, input)| input.convention);
+            if ArgConvention::is_reference(convention)
+                && !matches!(arg, PayloadValue::StoreToMem(_))
+            {
                 return Err(RuntimeError::Unsupported(format!(
                     "compile-time application of '{name}' passes a value to its reference \
                      parameter {slot}"
                 )));
             }
-            bound.push(self.thaw(cx, loaded, arg, &ty, bindings[slot])?);
+            bound.push(self.thaw(values, loaded, arg, ty, bindings[slot])?);
         }
         if out == 1 {
             bound.push(Bound::Out);
         }
         self.fuel = Some(fuel);
         self.attribute = None;
-        let result = self.call(loaded, index, &bound);
+        let result = self.call(ctx, loaded, index, &bound);
         let remaining = self.fuel.take().unwrap_or(0);
         let result = result?;
         if let Some(value) = self.attribute.take() {
@@ -150,24 +146,25 @@ impl VmBackend {
         }
         // A result passed in memory is the storage the call binds.
         let ty = if out == 1 {
-            signature
-                .declaration()
-                .map(|declaration| declaration.ret_ty.clone())
+            contract.operands.result.map(|result| result.ty)
         } else {
-            signature.declaration().map(|_| signature.ret_ty())
+            contract.results.map(|results| results.returned)
         }
         .ok_or_else(|| RuntimeError::Unsupported(format!("vm: the untyped result of `{name}`")))?;
         let mut freezer = Freezer {
             engine: self,
-            cx,
+            values,
             loaded,
             active: HashSet::new(),
         };
         // A `ref` result is the address of its referent.
-        let value = if signature.returns_reference() {
-            freezer.referent(word(held(&result.bytes, &result.init)?), &ty)?
+        let value = if contract
+            .results
+            .is_some_and(|results| results.returns_reference)
+        {
+            freezer.referent(word(held(&result.bytes, &result.init)?), ty)?
         } else {
-            freezer.freeze(&result.bytes, &result.init, &ty)?
+            freezer.freeze(&result.bytes, &result.init, ty)?
         };
         Ok((value, remaining))
     }
@@ -179,13 +176,13 @@ impl VmBackend {
     /// freezer reads, but synthetic `$…` temporaries.
     pub(super) fn freeze_bindings(
         &mut self,
-        cx: TyLayoutCx<'_>,
+        values: Values<'_>,
         loaded: &LoadedProgram,
-    ) -> Vec<(String, CtValue)> {
+    ) -> Vec<(String, PayloadValue)> {
         let captured = std::mem::take(&mut self.captured);
         let mut freezer = Freezer {
             engine: self,
-            cx,
+            values,
             loaded,
             active: HashSet::new(),
         };
@@ -197,7 +194,7 @@ impl VmBackend {
                 {
                     return None;
                 }
-                let value = freezer.freeze(&held.bytes, &held.init, &ty).ok()?;
+                let value = freezer.freeze(&held.bytes, &held.init, ty).ok()?;
                 Some((name, value))
             })
             .collect()
@@ -222,7 +219,7 @@ impl VmBackend {
         };
         let address = super::access::address_in(registers, dest)?;
         if address >> 32 != 0 {
-            self.held.insert(address >> 32, held.clone());
+            self.held.insert(address >> 32, *held);
         }
         Ok(())
     }
@@ -275,9 +272,7 @@ impl VmBackend {
     }
 
     /// The target the engine lays memory out for.
-    pub(super) fn native_target(
-        &self,
-    ) -> Result<mojito_native_core::target::NativeTarget, RuntimeError> {
+    pub(super) fn native_target(&self) -> Result<NativeTarget, RuntimeError> {
         self.target.clone().ok_or_else(|| {
             RuntimeError::Unsupported(
                 "vm: the engine lays memory out for a native target, which this \
@@ -306,24 +301,24 @@ impl VmBackend {
     /// it, or holding a `ref` argument's `#lit.store_to_mem` referent.
     fn thaw(
         &mut self,
-        cx: TyLayoutCx<'_>,
+        values: Values<'_>,
         loaded: &LoadedProgram,
-        arg: &CtValue,
-        ty: &Ty,
+        arg: &PayloadValue,
+        ty: TypeHandle,
         binding: Binding,
     ) -> Result<Bound, RuntimeError> {
-        let image = |value: &CtValue, ty: &Ty| {
-            cx.materialize(value, ty)
-                .map_err(|error| RuntimeError::Unsupported(format!("vm: {error}")))
-        };
+        let (ctx, cx) = (values.ctx, values.layout());
+        let image = |value: &PayloadValue, ty| materialize(ctx, cx, value, ty).map_err(unsupported);
         let (value, ty) = match (binding, arg) {
             (Binding::Value, arg) => {
                 return Ok(Bound::Bytes(self.realize(&image(arg, ty)?, loaded)?));
             }
-            (Binding::Address, CtValue::StoreToMem(referent)) => match ty.kind() {
-                TyKind::Ref(reference) => (&**referent, &reference.referent),
-                _ => (&**referent, ty),
-            },
+            (Binding::Address, PayloadValue::StoreToMem(referent))
+                if let [referent] = referent.as_slice() =>
+            {
+                let held = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
+                (referent, held.unwrap_or(ty))
+            }
             (Binding::Address, arg) => (arg, ty),
             (Binding::Out, _) => {
                 return Err(RuntimeError::Unsupported(
@@ -331,10 +326,28 @@ impl VmBackend {
                 ));
             }
         };
-        let align = layout_align(cx, ty)?;
+        let align = cx.layout_of(ctx, ty).map_err(unsupported)?.align;
         let address = self.fresh(&image(value, ty)?, align, AllocationKind::Comptime, loaded)?;
-        self.held.insert(address >> 32, ty.clone());
+        self.held.insert(address >> 32, ty);
         Ok(Bound::Address(address))
+    }
+}
+
+/// What a value crossing the engine is read by: its context, and the layout
+/// and the fields of the structs its types name.
+#[derive(Clone, Copy)]
+pub(super) struct Values<'v> {
+    pub(super) ctx: &'v Context,
+    pub(super) target: &'v NativeTarget,
+    pub(super) structs: &'v StructFieldIndex,
+}
+
+impl<'v> Values<'v> {
+    const fn layout(self) -> LayoutCx<'v> {
+        LayoutCx {
+            target: self.target,
+            structs: self.structs,
+        }
     }
 }
 
@@ -342,7 +355,7 @@ impl VmBackend {
 /// the compile-time value they hold, each pointer's allocation walked.
 struct Freezer<'f> {
     engine: &'f VmBackend,
-    cx: TyLayoutCx<'f>,
+    values: Values<'f>,
     loaded: &'f LoadedProgram,
     /// The allocations a pointer being frozen walks, which a cycle meets
     /// again.
@@ -351,165 +364,201 @@ struct Freezer<'f> {
 
 impl Freezer<'_> {
     /// The value of `ty` that `bytes` hold where `init` says they do.
-    fn freeze(&mut self, bytes: &[u8], init: &[bool], ty: &Ty) -> Result<CtValue, RuntimeError> {
+    fn freeze(
+        &mut self,
+        bytes: &[u8],
+        init: &[bool],
+        ty: TypeHandle,
+    ) -> Result<PayloadValue, RuntimeError> {
+        let ctx = self.values.ctx;
         // A literal is the empty struct whose number or text its type
         // carries.
-        if ty.is_numeric_literal() || ty.is_string_literal() {
-            return crate::crossing::literal_vm_to_ct(ty)
-                .ok_or_else(|| crate::runtime::literal_type_error(Some(ty)));
+        if literal_slot(ctx, ty).is_some() {
+            return crate::crossing::literal_value(ctx, ty).ok_or_else(|| {
+                RuntimeError::TypeError(format!(
+                    "a literal register of type {} carries no closed value",
+                    source(ctx, ty)
+                ))
+            });
         }
-        let kind = ty.kind();
-        if matches!(kind, TyKind::None) {
-            return Ok(CtValue::None);
+        if isa::<NoneType>(ctx, ty) {
+            return Ok(PayloadValue::None);
         }
-        if kind.is_bool() {
-            return Ok(CtValue::Bool(held(bytes, init)?[0] & 1 == 1));
+        if is_struct(ctx, ty, LangItem::Bool) {
+            return Ok(PayloadValue::Bool(held(bytes, init)?[0] & 1 == 1));
         }
-        if let TyKind::Ref(reference) = kind {
-            let address = word(held(bytes, init)?);
-            return self.referent(address, &reference.referent);
+        let referent = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
+        if let Some(referent) = referent {
+            return self.referent(word(held(bytes, init)?), referent);
         }
-        if let Some((element, _)) = kind.address_parts() {
+        if let Some((element, _)) = address_parts(ctx, ty) {
             return self.pointer(word(held(bytes, init)?), element);
         }
-        if let TyKind::Struct(name, _) = kind
-            && mojito_types::types::is_stdlib_string_struct(name)
-        {
+        if is_string(ctx, ty) {
             held(bytes, init)?;
             let value = Held {
                 bytes: bytes.to_vec(),
                 init: init.to_vec(),
             };
-            return self.engine.string_text(&value, 0).map(CtValue::Str);
+            return self.engine.string_text(&value, 0).map(PayloadValue::Str);
         }
         // A `bool` vector holds its lanes packed in its first bytes, one bit
         // each; the rest of its layout holds nothing.
-        if let Some((dtype, width)) = self.cx.lane_shape(ty) {
-            let used = if dtype == Dtype::Bool {
-                width.div_ceil(8).min(bytes.len())
-            } else {
-                bytes.len()
-            };
-            return Ok(lanes(
-                held(&bytes[..used], &init[..used])?,
-                ty,
-                dtype,
-                width,
+        if let Some(shape) = Shape::of(ctx, ty) {
+            let used = shape.lanes_size().min(bytes.len());
+            let bytes = held(&bytes[..used], &init[..used])?;
+            return Ok(lanes(bytes, isa::<IndexType>(ctx, ty), shape));
+        }
+        if isa::<DTypeType>(ctx, ty) {
+            let code = held(bytes, init)?[0];
+            return Dtype::from_code(code)
+                .map(|dtype| PayloadValue::Dtype(PayloadDtype(dtype)))
+                .ok_or_else(|| {
+                    RuntimeError::TypeError(format!("vm: no dtype has the code {code}"))
+                });
+        }
+        if isa::<StringType>(ctx, ty) {
+            return self.string(held(bytes, init)?);
+        }
+        if is_function(ctx, ty) {
+            return self.function(held(bytes, init)?);
+        }
+        if let Some(types) = literal_elements(ctx, ty) {
+            return self.fields(bytes, init, &types).map(PayloadValue::Tuple);
+        }
+        let alternatives = dyn_cast::<VariantType>(ctx, ty).map(|held| held.0.clone());
+        if let Some(alternatives) = alternatives {
+            return self.variant(bytes, init, alternatives);
+        }
+        let element = dyn_cast::<ArrayType>(ctx, ty).map(|held| held.element);
+        if let Some(element) = element {
+            return self.array(bytes, init, element);
+        }
+        let name = dyn_cast::<lit::StructType>(ctx, ty)
+            .map(|applied| applied.symbol.clone())
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(format!(
+                    "vm: a compile-time result of type `{}`",
+                    source(ctx, ty)
+                ))
+            })?;
+        self.structure(bytes, init, name)
+    }
+
+    /// The text of the `!kgen.string` whose descriptor `bytes` hold.
+    fn string(&self, bytes: &[u8]) -> Result<PayloadValue, RuntimeError> {
+        let (data, len) = (word(&bytes[..8]), word(&bytes[8..16]));
+        let len = usize::try_from(len)
+            .map_err(|_| RuntimeError::TypeError("vm: a string of negative size".to_string()))?;
+        let text = if len == 0 {
+            &[][..]
+        } else {
+            self.engine.memory.read_init(data, len)?
+        };
+        Ok(PayloadValue::KgenString(
+            String::from_utf8_lossy(text).into_owned(),
+        ))
+    }
+
+    /// The function whose callable `bytes` hold.
+    fn function(&self, bytes: &[u8]) -> Result<PayloadValue, RuntimeError> {
+        let (invoke, env) = (word(&bytes[..8]), word(&bytes[8..16]));
+        if env != 0 {
+            return Err(RuntimeError::Unsupported(
+                "VM CTFE returned unsupported runtime value <closure>".to_string(),
             ));
         }
-        match kind {
-            TyKind::KgenDtype => {
-                let code = held(bytes, init)?[0];
-                Dtype::from_code(code).map(CtValue::Dtype).ok_or_else(|| {
-                    RuntimeError::TypeError(format!("vm: no dtype has the code {code}"))
-                })
-            }
-            TyKind::KgenString => {
-                let bytes = held(bytes, init)?;
-                let (data, len) = (word(&bytes[..8]), word(&bytes[8..16]));
-                let len = usize::try_from(len).map_err(|_| {
-                    RuntimeError::TypeError("vm: a string of negative size".to_string())
-                })?;
-                let text = if len == 0 {
-                    &[][..]
-                } else {
-                    self.engine.memory.read_init(data, len)?
-                };
-                Ok(CtValue::KgenString(
-                    String::from_utf8_lossy(text).into_owned(),
-                ))
-            }
-            TyKind::Func(_) | TyKind::GenericFunc(_) => {
-                let bytes = held(bytes, init)?;
-                let (invoke, env) = (word(&bytes[..8]), word(&bytes[8..16]));
-                if env != 0 {
-                    return Err(RuntimeError::Unsupported(
-                        "VM CTFE returned unsupported runtime value <closure>".to_string(),
-                    ));
-                }
-                let index = self.engine.function_at(invoke).ok_or_else(|| {
-                    RuntimeError::NotCallable("a function value addressing no function".to_string())
-                })?;
-                let name = &self.loaded.functions[index].name;
-                Ok(CtValue::FuncSymbol(FuncSymbolRef::bare(name.clone())))
-            }
-            TyKind::Variant(alternatives) => {
-                let layout = self.cx.variant_layout(alternatives).map_err(unsupported)?;
-                let tag = u32::from_le_bytes(
-                    held(&bytes[..4], &init[..4])?
-                        .try_into()
-                        .unwrap_or_default(),
-                ) as usize;
-                let alternative = alternatives.get(tag).ok_or_else(|| {
-                    RuntimeError::TypeError(format!("vm: a Variant of no alternative {tag}"))
-                })?;
-                let payload = if alternative.kind().is_none_type() {
-                    None
-                } else {
-                    let size = self.size(alternative)?;
-                    let at = layout.payload_offset as usize;
-                    Some(Box::new(self.freeze(
-                        &bytes[at..at + size],
-                        &init[at..at + size],
-                        alternative,
-                    )?))
-                };
-                Ok(CtValue::Variant {
-                    alternatives: alternatives.clone(),
-                    index: tag,
-                    payload,
-                })
-            }
-            TyKind::Tuple(types) | TyKind::RuntimePack(types) => {
-                self.fields(bytes, init, types).map(CtValue::Tuple)
-            }
-            TyKind::PopArray { element, .. } => {
-                let stride = self.size(element)?;
-                let count = bytes.len().checked_div(stride).unwrap_or(0);
-                (0..count)
-                    .map(|index| {
-                        let at = index * stride;
-                        self.freeze(&bytes[at..at + stride], &init[at..at + stride], element)
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|elements| CtValue::PopArray {
-                        element: element.clone(),
-                        elements,
-                    })
-            }
-            TyKind::Struct(name, _) => {
-                let declaration = self.loaded.declarations.structure(name).ok_or_else(|| {
-                    RuntimeError::Unsupported(format!(
-                        "vm: the struct `{name}` the fragment does not declare"
-                    ))
-                })?;
-                let types: Vec<Ty> = declaration
-                    .fields
-                    .iter()
-                    .map(|(_, ty)| ty.clone())
-                    .collect();
-                // A nominal `Tuple` freezes as its pack storage's elements.
-                if crate::crossing::is_nominal_tuple(name)
-                    && let [storage @ (TyKind::Tuple(_) | TyKind::RuntimePack(_))] =
-                        types.iter().map(Ty::kind).collect::<Vec<_>>().as_slice()
-                {
-                    return self.freeze(bytes, init, &Ty::new((*storage).clone()));
-                }
-                let values = self.fields(bytes, init, &types)?;
-                Ok(CtValue::Struct {
-                    name: SymbolRef::new(name.to_string()),
-                    fields: declaration
-                        .fields
-                        .iter()
-                        .map(|(field, _)| field.clone())
-                        .zip(values)
-                        .collect(),
-                })
-            }
-            _ => Err(RuntimeError::Unsupported(format!(
-                "vm: a compile-time result of type `{ty}`"
-            ))),
+        let index = self.engine.function_at(invoke).ok_or_else(|| {
+            RuntimeError::NotCallable("a function value addressing no function".to_string())
+        })?;
+        Ok(PayloadValue::FuncSymbol {
+            symbol: self.loaded.functions[index].name.clone(),
+            arguments: Vec::new(),
+        })
+    }
+
+    /// The `Variant` of `alternatives` that `bytes` hold.
+    fn variant(
+        &mut self,
+        bytes: &[u8],
+        init: &[bool],
+        alternatives: Vec<TypeHandle>,
+    ) -> Result<PayloadValue, RuntimeError> {
+        let ctx = self.values.ctx;
+        let layout = self
+            .values
+            .layout()
+            .variant_layout(ctx, &alternatives)
+            .map_err(unsupported)?;
+        let tag = u32::from_le_bytes(
+            held(&bytes[..4], &init[..4])?
+                .try_into()
+                .unwrap_or_default(),
+        );
+        let alternative = *alternatives.get(tag as usize).ok_or_else(|| {
+            RuntimeError::TypeError(format!("vm: a Variant of no alternative {tag}"))
+        })?;
+        let payload = if is_struct(ctx, alternative, LangItem::NoneType) {
+            Vec::new()
+        } else {
+            let size = self.size(alternative)?;
+            let at = layout.payload_offset as usize;
+            vec![self.freeze(&bytes[at..at + size], &init[at..at + size], alternative)?]
+        };
+        Ok(PayloadValue::Variant {
+            alternatives,
+            index: tag.into(),
+            payload,
+        })
+    }
+
+    /// The `!pop.array` of `element`s that `bytes` hold.
+    fn array(
+        &mut self,
+        bytes: &[u8],
+        init: &[bool],
+        element: TypeHandle,
+    ) -> Result<PayloadValue, RuntimeError> {
+        let stride = self.size(element)?;
+        let count = bytes.len().checked_div(stride).unwrap_or(0);
+        let elements = (0..count)
+            .map(|index| {
+                let at = index * stride;
+                self.freeze(&bytes[at..at + stride], &init[at..at + stride], element)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(PayloadValue::PopArray { element, elements })
+    }
+
+    /// The value of the declared struct `name` that `bytes` hold.
+    fn structure(
+        &mut self,
+        bytes: &[u8],
+        init: &[bool],
+        name: String,
+    ) -> Result<PayloadValue, RuntimeError> {
+        let structs = self.values.structs;
+        let (Some(names), Some(types)) = (structs.names(&name), structs.get(&name)) else {
+            return Err(RuntimeError::Unsupported(format!(
+                "vm: the struct `{name}` the fragment does not declare"
+            )));
+        };
+        // A nominal `Tuple` freezes as its pack storage's elements.
+        if crate::crossing::is_nominal_tuple(&name)
+            && let [storage] = types
+            && literal_elements(self.values.ctx, *storage).is_some()
+        {
+            return self.freeze(bytes, init, *storage);
         }
+        let fields = names
+            .iter()
+            .zip(self.fields(bytes, init, types)?)
+            .map(|(name, value)| PayloadValueField {
+                name: name.clone(),
+                value,
+            })
+            .collect();
+        Ok(PayloadValue::Struct { name, fields })
     }
 
     /// The values of a C struct of `types` that `bytes` hold.
@@ -517,15 +566,15 @@ impl Freezer<'_> {
         &mut self,
         bytes: &[u8],
         init: &[bool],
-        types: &[Ty],
-    ) -> Result<Vec<CtValue>, RuntimeError> {
-        let layout = self.cx.struct_layout(types).map_err(unsupported)?;
+        types: &[TypeHandle],
+    ) -> Result<Vec<PayloadValue>, RuntimeError> {
+        let offsets = self.offsets(types)?;
         types
             .iter()
-            .zip(&layout.offsets)
+            .zip(offsets)
             .map(|(ty, at)| {
-                let (at, size) = (*at as usize, self.size(ty)?);
-                self.freeze(&bytes[at..at + size], &init[at..at + size], ty)
+                let size = self.size(*ty)?;
+                self.freeze(&bytes[at..at + size], &init[at..at + size], *ty)
             })
             .collect()
     }
@@ -533,7 +582,7 @@ impl Freezer<'_> {
     /// The frozen reference to the `ty` at `address`: its referent, in
     /// memory a compile-time value may designate (compile-time memory, the
     /// heap, constant data).
-    fn referent(&mut self, address: u64, ty: &Ty) -> Result<CtValue, RuntimeError> {
+    fn referent(&mut self, address: u64, ty: TypeHandle) -> Result<PayloadValue, RuntimeError> {
         let (kind, _) = self.engine.memory.extent(address)?;
         if matches!(kind, AllocationKind::Stack | AllocationKind::Code) {
             return Err(RuntimeError::Unsupported(
@@ -542,21 +591,18 @@ impl Freezer<'_> {
         }
         let size = self.size(ty)?;
         let held = self.engine.memory.read_held(address, size)?;
-        Ok(CtValue::StoreToMem(Box::new(self.freeze(
-            &held.bytes,
-            &held.init,
-            ty,
-        )?)))
+        let referent = self.freeze(&held.bytes, &held.init, ty)?;
+        Ok(PayloadValue::StoreToMem(vec![referent]))
     }
 
     /// The frozen pointer to `element`s at `address`: its allocation's
-    /// every element slot, `None` where it holds no value, and its offset
+    /// every element slot, empty where it holds no value, and its offset
     /// in elements. A pointer to the one element of compile-time memory is
     /// the reference to it.
-    fn pointer(&mut self, address: u64, element: &Ty) -> Result<CtValue, RuntimeError> {
+    fn pointer(&mut self, address: u64, element: TypeHandle) -> Result<PayloadValue, RuntimeError> {
         if address >> 32 == 0 {
-            return Ok(CtValue::Pointer {
-                memory: None,
+            return Ok(PayloadValue::Pointer {
+                memory: PayloadMemory::Dangling,
                 offset: 0,
             });
         }
@@ -565,7 +611,7 @@ impl Freezer<'_> {
                 "cannot freeze a pointer to a dead or invalid allocation".to_string(),
             )
         })?;
-        let held = self.engine.held.get(&(address >> 32)).cloned();
+        let held = self.engine.held.get(&(address >> 32)).copied();
         let offset = super::memory::offset_of(address) as usize;
         // The run of elements the pointer walks: its byte range in the
         // allocation, and their type.
@@ -579,12 +625,14 @@ impl Freezer<'_> {
             // pointee, unless it points into an array the memory holds,
             // whose elements it walks.
             AllocationKind::Comptime => {
-                let array = match &held {
-                    Some(held) if held != element => self.array_at(held, offset)?,
+                let array = match held {
+                    Some(held) if !same_type(self.values.ctx, held, element) => {
+                        self.array_at(held, offset)?
+                    }
                     _ => None,
                 };
                 match array {
-                    Some((start, end, held)) if self.size(&held)? == self.size(element)? => {
+                    Some((start, end, held)) if self.size(held)? == self.size(element)? => {
                         (start, end, held)
                     }
                     _ => return self.referent(address, element),
@@ -594,15 +642,14 @@ impl Freezer<'_> {
             // reads at the type the allocation was made for.
             _ => match held {
                 Some(held) if self.size(element)? == 0 => (0, size, held),
-                _ => (0, size, element.clone()),
+                _ => (0, size, element),
             },
         };
-        let element = &element;
         let stride = self.size(element)?;
         // Zero-sized elements hold nothing.
         if stride == 0 {
-            return Ok(CtValue::Pointer {
-                memory: Some(Vec::new()),
+            return Ok(PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(Vec::new()),
                 offset: 0,
             });
         }
@@ -627,15 +674,15 @@ impl Freezer<'_> {
                 let range = index * stride..(index + 1) * stride;
                 if held.init[range.clone()].iter().any(|init| *init) {
                     self.freeze(&held.bytes[range.clone()], &held.init[range], element)
-                        .map(Some)
+                        .map(PayloadCell::Written)
                 } else {
-                    Ok(None)
+                    Ok(PayloadCell::Empty)
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.active.remove(&base);
-        Ok(CtValue::Pointer {
-            memory: Some(slots),
+        Ok(PayloadValue::Pointer {
+            memory: PayloadMemory::Slots(slots),
             offset: ((offset - start) / stride) as i64,
         })
     }
@@ -643,35 +690,45 @@ impl Freezer<'_> {
     /// The `!pop.array` of a value of `ty` that byte `offset` of it falls
     /// in: its byte range in the value, and its element type. `None` when
     /// the byte falls in no array.
-    fn array_at(&self, ty: &Ty, offset: usize) -> Result<Option<(usize, usize, Ty)>, RuntimeError> {
-        let fields: Vec<Ty> = match ty.kind() {
-            TyKind::PopArray { element, .. } => {
-                let size = self.size(ty)?;
-                return Ok((offset < size).then(|| (0, size, element.clone())));
-            }
-            TyKind::Tuple(types) | TyKind::RuntimePack(types) => types.clone(),
-            TyKind::Struct(..) => match self.loaded.declarations.field_types(ty) {
-                Some(fields) => fields.iter().map(|(_, ty)| ty.clone()).collect(),
+    fn array_at(
+        &self,
+        ty: TypeHandle,
+        offset: usize,
+    ) -> Result<Option<(usize, usize, TypeHandle)>, RuntimeError> {
+        let (ctx, structs) = (self.values.ctx, self.values.structs);
+        if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) {
+            let size = self.size(ty)?;
+            return Ok((offset < size).then_some((0, size, array.element)));
+        }
+        let fields = match literal_elements(ctx, ty) {
+            Some(elements) => elements,
+            None => match structs.declared_fields(ctx, ty).map_err(unsupported)? {
+                Some(fields) => fields.into_owned(),
                 None => return Ok(None),
             },
-            _ => return Ok(None),
         };
-        let layout = self.cx.struct_layout(&fields).map_err(unsupported)?;
-        for (field, at) in fields.iter().zip(&layout.offsets) {
-            let at = *at as usize;
-            if (at..at + self.size(field)?).contains(&offset) {
+        for (field, at) in fields.iter().zip(self.offsets(&fields)?) {
+            if (at..at + self.size(*field)?).contains(&offset) {
                 return Ok(self
-                    .array_at(field, offset - at)?
+                    .array_at(*field, offset - at)?
                     .map(|(start, end, element)| (at + start, at + end, element)));
             }
         }
         Ok(None)
     }
 
+    /// The byte offset of each field of a C struct of `types`.
+    fn offsets(&self, types: &[TypeHandle]) -> Result<Vec<usize>, RuntimeError> {
+        let layout = self.values.layout().struct_layout(self.values.ctx, types);
+        let offsets = layout.map_err(unsupported)?.offsets;
+        Ok(offsets.into_iter().map(|at| at as usize).collect())
+    }
+
     /// The size of `ty`'s layout.
-    fn size(&self, ty: &Ty) -> Result<usize, RuntimeError> {
-        self.cx
-            .layout_of(ty)
+    fn size(&self, ty: TypeHandle) -> Result<usize, RuntimeError> {
+        self.values
+            .layout()
+            .layout_of(self.values.ctx, ty)
             .map(|layout| layout.size as usize)
             .map_err(unsupported)
     }
@@ -700,26 +757,30 @@ fn float_to_int(target: Dtype, lanes: impl Iterator<Item = Lane>) -> Result<(), 
     Ok(())
 }
 
-/// The compile-time value of the lanes `bytes` hold of a lane type `ty`
-/// of `width` lanes of `dtype`: an `index` or a one-lane `Int` the integer
-/// it is, any other one-lane value the scalar of its dtype, and a vector
-/// its lanes.
-fn lanes(bytes: &[u8], ty: &Ty, dtype: Dtype, width: usize) -> CtValue {
-    let shape = super::lanes::Shape { dtype, width };
-    let lanes: Vec<CtLane> = (0..width)
-        .map(|index| match shape.lane(bytes, index) {
-            Lane::Int(value) => CtLane::Int(value),
-            Lane::Float(value) => CtLane::Float(value.to_bits()),
-            Lane::Bool(value) => CtLane::Bool(value),
-        })
-        .collect();
-    match (ty.kind(), lanes.as_slice()) {
-        (TyKind::Index, [CtLane::Int(value)]) => CtValue::Index(*value as i64),
-        (_, [CtLane::Int(value)]) if dtype == Dtype::Int => CtValue::Int(*value as i64),
-        (_, [CtLane::Int(value)]) if dtype == Dtype::UInt => CtValue::UInt(*value as u64),
-        (_, [CtLane::Float(bits)]) if dtype == Dtype::Float64 => CtValue::Float(*bits),
-        (_, [CtLane::Bool(value)]) => CtValue::Bool(*value),
-        _ => CtValue::Simd { dtype, lanes },
+/// The compile-time value of the lanes of `shape` that `bytes` hold: an
+/// `index` or a one-lane `Int` the integer it is, any other one-lane value the
+/// scalar of its dtype, and a vector its lanes.
+fn lanes(bytes: &[u8], index: bool, shape: Shape) -> PayloadValue {
+    let lanes: Vec<Lane> = (0..shape.width).map(|at| shape.lane(bytes, at)).collect();
+    match (shape.dtype, lanes.as_slice()) {
+        (_, [Lane::Int(value)]) if index => PayloadValue::Index(*value as i64),
+        (Dtype::Int, [Lane::Int(value)]) => PayloadValue::Int(*value as i64),
+        (Dtype::UInt, [Lane::Int(value)]) => PayloadValue::UInt(*value as u64),
+        (Dtype::Float64, [Lane::Float(value)]) => PayloadValue::Float(value.to_bits()),
+        (_, [Lane::Bool(value)]) => PayloadValue::Bool(*value),
+        (dtype, lanes) => PayloadValue::Simd {
+            dtype: PayloadDtype(dtype),
+            lanes: lanes
+                .iter()
+                .map(|lane| {
+                    PayloadLane::import(&match lane {
+                        Lane::Int(value) => CtLane::Int(*value),
+                        Lane::Float(value) => CtLane::Float(value.to_bits()),
+                        Lane::Bool(value) => CtLane::Bool(*value),
+                    })
+                })
+                .collect(),
+        },
     }
 }
 
@@ -737,13 +798,6 @@ fn held<'b>(bytes: &'b [u8], init: &[bool]) -> Result<&'b [u8], RuntimeError> {
 /// The little-endian word `bytes` begin with: an address or a length.
 fn word(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(bytes[..8].try_into().unwrap_or_default())
-}
-
-/// The alignment of `ty`'s layout.
-fn layout_align(cx: TyLayoutCx<'_>, ty: &Ty) -> Result<u64, RuntimeError> {
-    cx.layout_of(ty)
-        .map(|layout| layout.align)
-        .map_err(unsupported)
 }
 
 /// The refusal of a value whose type has no layout.

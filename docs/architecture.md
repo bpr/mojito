@@ -107,9 +107,10 @@ attributes of its types. A type answers for its own native layout
 owned argument stays in memory (`TypeDeclInfo::owned_in_memory`), a layout query
 of the elaborator, and a constant's image (`materialize`) are asked of a handle.
 Mojito's struct types stay nominal in the concrete program, so the asker's
-`LayoutCx` says what a struct's fields are (`DeclaredFields`). The VM and the
-LLVM lowering still hold a `Ty`, and ask through `TyLayoutCx` until they do not
-(R3562, R3563). A pass under
+`LayoutCx` says what a struct's fields are (`DeclaredFields`). The VM loads each
+register, constant, and callee from its handle or attribute, and an evaluation's
+result returns as an attribute. The LLVM lowering still holds a `Ty`, and asks
+through `TyLayoutCx` until it does not (R3563). A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
 what an op's attributes hold comes from `attr_type_walker::held_parts`,
 upstream's `AttrTypeWalker`, a replacement through them and the values' types
@@ -2879,10 +2880,9 @@ construction does.
 A literal register carries no value below the waist, as upstream's field-less
 `IntLiteral[v]` carries none: the native layout is empty, and the VM and Pliron
 both hold the register zero-sized. Each reader takes the number from the
-register's closed type through one reader, `mojito_vm::runtime::literal_of`,
-which Pliron shares: `mojito.literal_materialize`, an operator over literals, a
-default argument, and a compile-time result's freeze
-(`crossing::literal_vm_to_ct`). A literal register is therefore used only at
+register's closed type, which the VM reads through `crossing::literal_value`:
+`mojito.literal_materialize`, an operator over literals, a default argument, and
+a compile-time result's freeze. A literal register is therefore used only at
 its own literal type: the verifier rejects one at any closed non-literal slot
 and at an operator beside a non-literal operand, so a pointer offset (`p + 1`,
 `p.unsafe_offset(1)`) converts first. A compile-time argument thawed at a
@@ -10689,7 +10689,7 @@ alike. Constants, interned literal text, function values, and
 compile-time arguments are written by the one materializer
 (`mojito_dialect::materialize`), whose byte images and relocations
 Pliron shares; a result leaves the VM frozen from its typed bytes
-(`Freezer`, `machine/comptime.rs`), a `CtValue` at its static type.
+(`Freezer`, `machine/comptime.rs`), a `PayloadValue` at its static type.
 
 Every diagnostic is a check on bytes. A checked load of a scalar or an
 address over a byte holding no value traps (`runtime::UNINIT_READ`); a
@@ -10829,8 +10829,7 @@ crates/mojito-vm/src/runtime.rs
 ```
 
 `runtime.rs` holds the VM's vocabulary, not its values: `RuntimeError`
-and the trap messages, the exact numbers a literal type carries
-(`ExactNum`), and the host text its libc emulation writes. A value is
+and the trap messages, and the host text its libc emulation writes. A value is
 bytes at its native layout (Stage 8). The lane arithmetic, casts,
 reductions, and intrinsic folds both engines compute live in
 `mojito_types::mlir` and `mojito_types::llvm_intrinsic`, shared with

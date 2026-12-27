@@ -15,9 +15,10 @@ use super::VmBackend;
 use super::load::{LoadedFunction, Loader, Op, register};
 use super::memory::{AllocationKind, Held};
 use crate::runtime::RuntimeError;
+use mojito_dialect::kgen::types::NeverType;
+use mojito_dialect::types::isa;
 use mojito_dialect::value::Reg;
 use mojito_native_core::rt_abi;
-use mojito_types::types::TyKind;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -136,11 +137,11 @@ impl Loader<'_> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let dest = dest.and_then(|dest| match self.reg_type(dest) {
-            Some(ty) if !matches!(ty.kind(), TyKind::Never) => register(dest, loaded),
+            Some(ty) if !isa::<NeverType>(self.ctx, ty) => register(dest, loaded),
             _ => None,
         });
         if let Some(row) = rt_abi::find_symbol(symbol) {
-            let target = self.layout.layout.target;
+            let target = self.layout.target;
             let sizes_match = row.params.len() == args.len()
                 && row
                     .params

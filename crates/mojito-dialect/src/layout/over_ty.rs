@@ -1,6 +1,5 @@
 //! The layout and the image of a [`Ty`], asked through the type it imports
-//! as, for the readers still over one: the VM until R3562, and the LLVM
-//! lowering until R3563.
+//! as, for the reader still over one, the LLVM lowering, until R3563.
 
 use pliron::context::Context;
 use pliron::printable::Printable;

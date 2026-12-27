@@ -98,12 +98,13 @@ pub trait DeclaredFields {
     ) -> Result<Option<Cow<'_, [TypeHandle]>>, LayoutError>;
 }
 
-/// Field types of every nominal struct in a program, keyed by the specialized
+/// Fields of every nominal struct in a program, keyed by the specialized
 /// struct name (struct identity is the name; generic structs are already
 /// monomorphized below the waist).
 #[derive(Debug, Clone, Default)]
 pub struct StructFieldIndex {
     fields: HMap<String, Vec<TypeHandle>>,
+    names: HMap<String, Vec<String>>,
 }
 
 impl StructFieldIndex {
@@ -115,8 +116,9 @@ impl StructFieldIndex {
     pub fn of(ctx: &Context, module: ModuleOp) -> PlironResult<Self> {
         let mut index = Self::default();
         for (name, declaration) in struct_decls(ctx, module)? {
-            let fields = declaration.fields(ctx);
-            index.insert(name, fields.into_iter().map(|(_, ty)| ty).collect());
+            let (names, types) = declaration.fields(ctx).into_iter().unzip();
+            index.names.insert(name.clone(), names);
+            index.insert(name, types);
         }
         Ok(index)
     }
@@ -127,6 +129,12 @@ impl StructFieldIndex {
 
     pub fn get(&self, name: &str) -> Option<&[TypeHandle]> {
         self.fields.get(name).map(Vec::as_slice)
+    }
+
+    /// The field names of the struct `name` a module declares ([`Self::of`]),
+    /// in declaration order.
+    pub fn names(&self, name: &str) -> Option<&[String]> {
+        self.names.get(name).map(Vec::as_slice)
     }
 }
 

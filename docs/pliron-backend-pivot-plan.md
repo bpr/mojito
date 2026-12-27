@@ -1277,7 +1277,7 @@ package's checked syntax.
 | W6.22c | R3729 (landed 2026-12-27) | The elaborator reads a declaration as the check's. Landed as one lookup, `KgenModule::callee`, for the program's functions and the package's: a function's parameters are walked off its `!kgen.generator` (`DeclaredParams`), an instance's signature is that type closed (`Specializer::instance_signature`), and a `where` clause is read from its constraints. The type a method's `self` spells is the first input of its declared type, so the header holds none, and `load_fragment` reads its declarations off the module. `mono/bridge.rs` is gone. What was measured is below. | `mono/` names no `Ty`, `ParamExpr`, or `CtValue`, but where it asks for a native layout (R3561 (W6.24)). | W6.22b |
 | W6.23 | R3560 (landed 2026-12-27, with R3729) | The elaborator exports the types of the ops it clones. The slices before it had ported every site, and R3729 removed the last reader. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
 | W6.24 | R3561 (landed 2026-12-27) | A type's native layout is computed from a `Ty`. Landed as the interface upstream's types implement: each dialect type answers for its own layout (`DataLayoutInterface`), and a constant's bytes are read off its attribute. What was measured is below. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
-| W6.25 | R3562 | The VM loads each type and constant through a Rust copy. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
+| W6.25 | R3562 (landed 2026-12-27) | The VM loads each type and constant through a Rust copy. Landed with the loader over type handles and attributes, declarations included, and a compile-time result returned as an attribute. What was measured is below. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
 | W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24, W6.25 |
 | W6.27 | R3564 | The declarations are exported from the module for the readers left. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
 | W6.28 | R3565 | The export from Pliron types to Rust types has no reader left. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
@@ -2018,15 +2018,29 @@ package's checked syntax.
     alignments and name no type.
   - `TypeDeclInfo::owned_in_memory` reads a struct's fields as its declaration
     spells them, before any argument is put in.
-  - The VM and the LLVM lowering still hold a `Ty` where they ask, and ask
-    through `layout::TyLayoutCx`, which imports it. R3562 and R3563 remove their
-    uses, and R3563 deletes it.
+  - The VM and the LLVM lowering still held a `Ty` where they ask, and asked
+    through `layout::TyLayoutCx`, which imports it. R3562 removed the VM's uses.
+    R3563 removes the lowering's and deletes it.
   - `mojito run` prints the same as before, with the same exit code, for all
     2,433 programs of the `ok`, `runtime_error`, ownership, and extension
     folders, and natively for the 2,197 of the first two.
   - No cost was measured. In a release build with a warm cache, `hello_world`
     takes 243 ms on the VM and 324 ms natively, from 240 and 325, and
     `writable_trait_library` 1.78 s and 2.11 s, from 1.76 and 2.09.
+- What R3562 (W6.25) found, on 2026-12-27:
+  - The VM exports nothing, declarations included. The loader asks
+    `TypeDeclInfo` what a declaration says, so R3564 has no site there, and
+    `mojito-vm` depends on neither `mojito-checked` nor `mojito-symbol`.
+  - The loader encoded a constant's lanes itself, beside the materializer. It
+    has one path now. The padding of a `bool` vector constant held zeros and
+    now holds no value, as the materializer writes it.
+  - A snippet's top-level variables leave the VM as attributes. The facade
+    exports them (`compiler::exported_bindings`) for the CLI and the tests,
+    which R3565 ends.
+  - `mojito run` prints the same as before, with the same exit code, for all
+    3,863 programs under `assets/`.
+  - In a release build with a warm cache, `hello_world` takes 0.24 s, as
+    before, and `writable_trait_library` 1.76 s, from 1.79.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

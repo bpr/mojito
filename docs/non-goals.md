@@ -205,8 +205,8 @@ implementation would be the wrong shape, not a better one.
 - allocation
 - traps
 
-The VM's own integer formatting (`ExactNum`'s `Display`,
-`crates/mojito-vm/src/runtime.rs`) stays Rust too, for a different reason:
+The VM's own integer formatting, in the messages of
+`crates/mojito-vm/src/machine/`, stays Rust too, for a different reason:
 every program-visible text path, sized `SIMD` lanes included, formats
 integers through `SIMD.write_to`'s stdlib `_write_int`, and what is left is
 not program output. Its callers are runtime diagnostics, which upstream's

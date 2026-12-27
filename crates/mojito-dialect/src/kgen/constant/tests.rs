@@ -21,6 +21,7 @@ use super::{
 };
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
+use crate::kgen::param::value::PayloadValue;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
 use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
@@ -177,13 +178,9 @@ fn a_location_reports_the_site_its_count_names() {
         .unwrap();
         let made = made
             .iter()
-            .map(|constant| export_constant(&ctx, &ExportContext::default(), constant).unwrap())
-            .map(|constant| match constant {
-                Const::Value(value) => value,
-                other => panic!("a location is values, not {other:?}"),
-            })
+            .map(|constant| constant.closed(&ctx).unwrap().clone())
             .collect();
-        assert_eq!(CtValue::Tuple(made), expected.value());
+        assert_eq!(PayloadValue::Tuple(made), expected.payload());
     }
 }
 

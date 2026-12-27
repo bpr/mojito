@@ -21,11 +21,13 @@ use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
 use mojito_checked::declarations::Declarations;
+use mojito_dialect::kgen::param::value::export_value;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::verify_operation;
 use mojito_dialect::pliron::printable::Printable;
+use mojito_dialect::types::ExportContext;
 use std::fmt;
 
 use crate::locations::SourceTexts;
@@ -1021,6 +1023,10 @@ impl Compiler {
     /// backend the caller configured (a VM fed standard input, or logging
     /// lifecycle events), which it may read once the run returns.
     ///
+    /// The backend runs the elaborator's `kgen.func` ops: the program's
+    /// generators elaborated, each placed for the VM first, and the rest of
+    /// the pipeline run over them ([`finish_elaborated`]).
+    ///
     /// # Errors
     ///
     /// As [`Self::execute_keeping_output`].
@@ -1028,24 +1034,6 @@ impl Compiler {
         program: &CompiledProgram,
         backend: &mut crate::backend::Backend,
     ) -> Result<Execution, Box<ExecutionFailure>> {
-        let compile_time = Self::execute_through_dialects(program, backend)?;
-        Ok(Execution {
-            output: backend.output(),
-            stderr: backend.stderr(),
-            bindings: backend.bindings(),
-            compile_time_output: compile_time.output,
-            compile_time_stderr: compile_time.stderr,
-        })
-    }
-
-    /// Run `program` on `backend` as the elaborator's `kgen.func` ops: its
-    /// generators elaborated, each placed for the VM first,
-    /// the rest of the pipeline run over them ([`finish_elaborated`]), and
-    /// the module loaded and run: what its compile-time applications wrote.
-    fn execute_through_dialects(
-        program: &CompiledProgram,
-        backend: &mut crate::backend::Backend,
-    ) -> Result<Ran, Box<ExecutionFailure>> {
         let locate = |span: &crate::token::SourceSpan| program.source_point(span);
         let (mut ctx, mut elaborated) = {
             let _prepare = timing::span("prepare");
@@ -1078,7 +1066,15 @@ impl Compiler {
             backend.run_module(&ctx, module, &elaborated.entries)
         }
         .map_err(|error| compile_time.ran(backend, error))?;
-        Ok(compile_time)
+        let bindings = exported_bindings(&ctx, backend)
+            .map_err(|error| compile_time.failed(CompilerError::Verify(vec![error])))?;
+        Ok(Execution {
+            output: backend.output(),
+            stderr: backend.stderr(),
+            bindings,
+            compile_time_output: compile_time.output,
+            compile_time_stderr: compile_time.stderr,
+        })
     }
 
     /// Compile and execute an entry path.
@@ -1086,6 +1082,25 @@ impl Compiler {
         let program = self.compile_path(entry)?;
         self.execute(&program)
     }
+}
+
+/// The final top-level bindings of the run `backend` made of a module in
+/// `ctx`, as values that outlive the context.
+///
+/// # Errors
+///
+/// A binding whose constant stands for no compile-time value.
+pub(crate) fn exported_bindings(
+    ctx: &Context,
+    backend: &crate::backend::Backend,
+) -> Result<Vec<(String, CtValue)>, String> {
+    let params = ExportContext::default();
+    backend
+        .bindings()
+        .iter()
+        .map(|(name, value)| Ok((name.clone(), export_value(ctx, &params, value)?)))
+        .collect::<mojito_dialect::pliron::result::Result<_>>()
+        .map_err(|error| error.disp(ctx).to_string())
 }
 
 /// Run the rest of `pipeline` over `module`, the elaborator's `kgen.func`

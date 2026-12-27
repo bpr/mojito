@@ -5,8 +5,8 @@
 //! read at the type's arguments through a
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
 //!
-//! `mojito_checked::declarations::Declarations` has the copies the elaborator and
-//! the backends ask over a `Ty`, and a change to one goes in both.
+//! `mojito_checked::declarations::Declarations` has the copies the check and the
+//! LLVM lowering ask over a `Ty`, and a change to one goes in both.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -248,6 +248,22 @@ impl TypeDeclInfo {
                 None => return translated,
             }
         }
+    }
+
+    /// The type LLVM translation sees for an LLVM intrinsic call's result of
+    /// `ty`: [`Self::translated_type`], with a `!kgen.struct`'s elements each
+    /// translated, as `LowerKGENToLLVM` lowers one element-wise
+    /// (`vector.deinterleave2`'s result).
+    pub fn translated_intrinsic_type(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
+        let translated = self.translated_type(ctx, ty);
+        let elements = dyn_cast::<kgen::StructType>(ctx, translated).map(|held| held.0.clone());
+        elements.map_or(translated, |elements| {
+            let elements = elements
+                .into_iter()
+                .map(|element| self.translated_intrinsic_type(ctx, element))
+                .collect();
+            kgen::StructType::get(ctx, elements).into()
+        })
     }
 
     /// Whether a value of `ty` is register-passable, as upstream's

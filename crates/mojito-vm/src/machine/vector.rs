@@ -13,10 +13,12 @@ use super::load::{LaneSlot, LoadedFunction, Loader, Op, Slot, register};
 use super::registers::Block;
 use crate::runtime::RuntimeError;
 use mojito_ast::ast::Dtype;
-use mojito_dialect::value::{Const, Reg};
+use mojito_dialect::kgen::types::StructType;
+use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::types::dyn_cast;
+use mojito_dialect::value::Reg;
 use mojito_types::llvm_intrinsic::{IntrinsicFault, LlvmIntrinsic};
 use mojito_types::mlir::{Lane, SimdReduction};
-use mojito_types::types::{LaneMask, Ty, TyKind};
 
 impl Loader<'_> {
     /// `pop.simd_splat` of `elements` into `dest`: one element per lane, or
@@ -82,12 +84,9 @@ impl Loader<'_> {
         &self,
         dest: Reg,
         sources: &[Reg],
-        mask: &LaneMask,
+        mask: Vec<usize>,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        let mask = mask
-            .known()
-            .ok_or_else(|| format!(" of the symbolic lane mask `{mask}`"))?;
         let sources = sources
             .iter()
             .map(|source| self.lanes(*source, loaded))
@@ -188,18 +187,17 @@ impl Loader<'_> {
         })
     }
 
-    /// `pop.call_llvm_intrinsic` over `args` of the intrinsic the name
-    /// constant `intrinsic` names, its result into `dest`.
+    /// `pop.call_llvm_intrinsic` over `args` of the intrinsic `name`, its
+    /// result into `dest`.
     pub(super) fn decode_intrinsic(
         &self,
         dest: Option<Reg>,
-        intrinsic: &Const,
+        name: &str,
         args: &[Reg],
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
-        let called = intrinsic
-            .llvm_intrinsic()
-            .ok_or_else(|| format!(" of `{intrinsic:?}`, outside the subset"))?;
+        let called = LlvmIntrinsic::parse(name)
+            .ok_or_else(|| format!(" of `{name}`, outside the subset"))?;
         Ok(Op::Intrinsic {
             intrinsic: called,
             operands: args
@@ -225,8 +223,7 @@ impl Loader<'_> {
     /// The register `reg` of a lane type, with its lanes.
     pub(super) fn lanes(&self, reg: Reg, loaded: &LoadedFunction) -> Result<LaneSlot, String> {
         let shape = self
-            .reg_type(reg)
-            .and_then(Shape::of)
+            .shape(reg)
             .ok_or_else(|| format!(" over {}", self.described(reg)))?;
         Ok(LaneSlot {
             slot: register(reg, loaded).ok_or_else(|| format!(" of {}", self.described(reg)))?,
@@ -254,38 +251,39 @@ impl Loader<'_> {
         };
         let ty = self
             .reg_type(dest)
-            .map(|ty| self.declarations.translated_intrinsic_type(ty))
+            .map(|ty| self.info.translated_intrinsic_type(self.ctx, ty))
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;
-        let whole = register(dest, loaded).ok_or_else(|| format!(" into `{ty}`"))?;
+        let refused = |ty: TypeHandle| format!(" into `{}`", self.spelled(ty));
+        let whole = register(dest, loaded).ok_or_else(|| refused(ty))?;
         if whole.size == 0 {
             return Ok(Vec::new());
         }
-        let shape = |ty: &Ty| Shape::of(ty).ok_or_else(|| format!(" into `{ty}`"));
-        let TyKind::Tuple(elements) = ty.kind() else {
+        let shape = |ty| Shape::of(self.ctx, ty).ok_or_else(|| refused(ty));
+        let Some(held) = dyn_cast::<StructType>(self.ctx, ty) else {
             return Ok(vec![LaneSlot {
                 slot: whole,
-                shape: shape(&ty)?,
+                shape: shape(ty)?,
             }]);
         };
         let layout = self
             .layout
-            .struct_layout(elements)
-            .map_err(|error| format!(" into `{ty}` ({error:?})"))?;
-        elements
+            .struct_layout(self.ctx, &held.0)
+            .map_err(|error| format!("{} ({error:?})", refused(ty)))?;
+        held.0
             .iter()
             .zip(layout.offsets)
             .map(|(element, offset)| {
                 let size = self
                     .layout
-                    .layout_of(element)
-                    .map_err(|error| format!(" into `{element}` ({error:?})"))?
+                    .layout_of(self.ctx, *element)
+                    .map_err(|error| format!("{} ({error:?})", refused(*element)))?
                     .size;
                 Ok(LaneSlot {
                     slot: Slot {
                         offset: whole.offset + offset as usize,
                         size: size as usize,
                     },
-                    shape: shape(element)?,
+                    shape: shape(*element)?,
                 })
             })
             .collect()

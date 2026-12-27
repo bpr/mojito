@@ -2,11 +2,10 @@
 //! function's region (`FunctionIRBytecode::compile`) before it runs it.
 //!
 //! A value is the register its name `r<N>` gives it; an unnamed value takes
-//! the next register past every named one. A value's type is the [`Ty`] its
-//! dialect type stands for ([`export_type`]), and an op's attributes are read
-//! as constants and indices. Each op is decoded into its [`Op`], and the frame
-//! and parameter bindings come from the function's declaration read at its op
-//! as the lowering to LLVM reads it.
+//! the next register past every named one. A register is laid out by its
+//! value's own type, and an op's attributes are read as they are. Each op is
+//! decoded into its [`Op`], and the frame and parameter bindings come from the
+//! function's declaration read at its op as the lowering to LLVM reads it.
 //!
 //! A region op the region cursor runs (`hlcf.if`, `hlcf.loop`, `hlcf.match`,
 //! `lit.try`) loads as [`Op::Region`], its regions laid out right after the
@@ -17,12 +16,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mojito_checked::declarations::Declarations;
 use mojito_dialect::call_bindings::entry_parameter_bindings_of;
-use mojito_dialect::call_contract::CalleeSignature;
+use mojito_dialect::call_contract::CalleeResults;
+use mojito_dialect::display::source;
 use mojito_dialect::export::{
-    ScalarForm, binary_operator, export_declarations, export_type_declarations, ordered_ops,
-    scalar_form, value_register,
+    ScalarForm, binary_operator, ordered_ops, scalar_form, value_register,
 };
 use mojito_dialect::hlcf::ops::{
     BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeYieldOp, ContinueOp,
@@ -32,18 +30,20 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
 use mojito_dialect::kgen::constant::{
-    IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_constant,
+    Constant, IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp,
 };
-use mojito_dialect::kgen::memory::{StructGepOp, gep_index};
+use mojito_dialect::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
+use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
-use mojito_dialect::layout::{LayoutCx, StructFieldIndex, TyLayoutCx};
+use mojito_dialect::layout::{LayoutCx, StructFieldIndex};
 use mojito_dialect::lit::ops::{
     ELSE_REGION, ErrorReturnOp, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp,
     try_label,
 };
 use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+use mojito_dialect::location::SourcePoint;
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
 use mojito_dialect::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
@@ -73,21 +73,19 @@ use mojito_dialect::pop::memory::{
 };
 use mojito_dialect::pop::simd::{
     BitcastOp, CastOp as SimdCastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp,
-    ShuffleOp, SimdSelectOp, SplatOp, export_mask,
+    ShuffleOp, SimdSelectOp, SplatOp, known_lanes,
 };
 use mojito_dialect::pop::variant::{VariantBitcastOp, VariantDiscrGepOp};
-use mojito_dialect::types::{ExportContext, export_type};
-use mojito_dialect::value::{Const, Reg};
+use mojito_dialect::value::Reg;
 use mojito_types::mlir::{AtomicOp, SimdReduction};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::backend::ConcreteProgram;
 use crate::runtime::RuntimeError;
 
 use super::LoadedFragment;
 use super::load::{
-    Binding, BlockId, Body, Elif, LoadedFunction, LoadedProgram, Loader, Op, Raise, RegionOp, Term,
+    Binding, BlockId, Body, Contract, Elif, LoadedFunction, LoadedProgram, Loader, Op, Raise,
+    RegionOp, Term,
 };
 
 impl super::VmBackend {
@@ -96,9 +94,9 @@ impl super::VmBackend {
     /// initialization, then `main()`, each the instance `entries` maps its
     /// name to, when present.
     ///
-    /// The module's struct and trait declarations lay its values out and
-    /// freeze its top-level bindings, each the named allocation of the
-    /// module initializer it names.
+    /// The module's struct declarations lay its values out and freeze its
+    /// top-level bindings, each the named allocation of the module
+    /// initializer it names, as constants of `ctx`.
     ///
     /// # Errors
     ///
@@ -111,19 +109,15 @@ impl super::VmBackend {
     ) -> Result<(), RuntimeError> {
         let target = self.native_target()?;
         let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
-        let declarations = export_type_declarations(ctx, &ExportContext::default(), module)
-            .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
         let structs = StructFieldIndex::of(ctx, module)
             .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
         let loaded = LoadedProgram::load_module(
             ctx,
             module,
-            &declarations,
             LayoutCx {
                 target: &target,
                 structs: &structs,
-            }
-            .over_ty(ctx),
+            },
             SourceLocations::Reported,
         )
         .map_err(unreadable)?;
@@ -134,7 +128,7 @@ impl super::VmBackend {
 
     /// Load the `kgen.func` ops of `module` in `ctx`, the members of a
     /// compile-time application's fragment as the elaborator built them,
-    /// laid out by the struct and trait declarations the module holds, as
+    /// laid out by the struct declarations the module holds, as
     /// upstream's interpreter compiles a concrete function before it runs it
     /// (`FunctionIRBytecode::compile`). A `kgen.source_loc` answers the pin's
     /// parameter-context placeholder.
@@ -149,56 +143,48 @@ impl super::VmBackend {
     ) -> Result<ConcreteProgram, RuntimeError> {
         let target = self.native_target()?;
         let unreadable = |what: String| RuntimeError::Unsupported(format!("vm: {what}"));
-        let declarations = export_declarations(ctx, &ExportContext::default(), module, &|_| None)
-            .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
         let structs = StructFieldIndex::of(ctx, module)
             .map_err(|error| unreadable(error.disp(ctx).to_string()))?;
         let program = LoadedProgram::load_module(
             ctx,
             module,
-            &declarations,
             LayoutCx {
                 target: &target,
                 structs: &structs,
-            }
-            .over_ty(ctx),
+            },
             SourceLocations::Placeholder,
         )
         .map_err(unreadable)?;
-        Ok(ConcreteProgram::loaded_from(
-            &declarations,
-            LoadedFragment::new(program, structs),
-        ))
+        Ok(ConcreteProgram::loaded_from(LoadedFragment::new(
+            program, structs,
+        )))
     }
 }
 
 impl LoadedProgram {
-    /// Load every `kgen.func` of the concrete `module`, whose declarations
-    /// are `declarations`, laying registers out by `layout`, each
-    /// `kgen.source_loc` answering as `locations` says.
+    /// Load every `kgen.func` of the concrete `module`, laying registers out
+    /// by `layout`, each `kgen.source_loc` answering as `locations` says.
     fn load_module(
         ctx: &Context,
         module: ModuleOp,
-        declarations: &Declarations,
-        layout: TyLayoutCx<'_>,
+        layout: LayoutCx<'_>,
         locations: SourceLocations,
     ) -> Result<Self, String> {
-        let params = ExportContext::default();
         let info = TypeDeclInfo::of(ctx, module).map_err(|error| error.disp(ctx).to_string())?;
         let bodies = functions(ctx, module)
             .into_iter()
-            .map(|func| FuncBody::of(ctx, &params, func, &info, locations))
+            .map(|func| FuncBody::of(ctx, func, &info, locations))
             .collect::<Result<Vec<_>, String>>()?;
         let mut loaded = Self {
             functions: Vec::with_capacity(bodies.len()),
-            declarations: declarations.clone(),
+            contracts: bodies.iter().map(|body| body.contract.clone()).collect(),
             bindings: bodies.iter().map(|body| body.bindings.clone()).collect(),
             entries: bodies
                 .iter()
                 .map(|body| {
                     body.entry_regs
                         .iter()
-                        .map(|reg| body.reg_types.get(&reg.0).cloned())
+                        .map(|reg| body.reg_types[&reg.0])
                         .collect()
                 })
                 .collect(),
@@ -212,8 +198,9 @@ impl LoadedProgram {
             .iter()
             .map(|body| {
                 Loader {
+                    ctx,
                     program: &loaded,
-                    declarations,
+                    info: &info,
                     body: Body {
                         name: &body.name,
                         n_params: body.entry_regs.len(),
@@ -224,7 +211,7 @@ impl LoadedProgram {
                     },
                     layout,
                 }
-                .load_func(ctx, &params, body)
+                .load_func(body)
             })
             .collect();
         loaded.functions = functions;
@@ -234,7 +221,8 @@ impl LoadedProgram {
 
 impl Loader<'_> {
     /// The function `func` holds, loaded.
-    fn load_func(&self, ctx: &Context, params: &ExportContext, func: &FuncBody) -> LoadedFunction {
+    fn load_func(&self, func: &FuncBody) -> LoadedFunction {
+        let ctx = self.ctx;
         let nested = ordered_ops(ctx, func.op);
         let sites: Vec<(Reg, Option<String>)> = nested
             .iter()
@@ -256,7 +244,7 @@ impl Loader<'_> {
             .collect();
         let mut loaded = self.frame(&sites, &catches);
         let block = FuncOp::from_operation(func.op).body(ctx);
-        self.load_dialect_block(ctx, params, func, block, &mut loaded);
+        self.load_dialect_block(func, block, &mut loaded);
         loaded
     }
 
@@ -264,12 +252,11 @@ impl Loader<'_> {
     /// after the op, so a block's ops stay contiguous. Its terminator is decoded last. The block's id.
     fn load_dialect_block(
         &self,
-        ctx: &Context,
-        params: &ExportContext,
         func: &FuncBody,
         block: Ptr<BasicBlock>,
         loaded: &mut LoadedFunction,
     ) -> BlockId {
+        let ctx = self.ctx;
         let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
         let (terminator, body) = ops
             .split_last()
@@ -282,9 +269,10 @@ impl Loader<'_> {
                     let blocks = regions
                         .iter()
                         .map(|region| {
-                            region.deref(ctx).get_head().map(|inner| {
-                                self.load_dialect_block(ctx, params, func, inner, loaded)
-                            })
+                            region
+                                .deref(ctx)
+                                .get_head()
+                                .map(|inner| self.load_dialect_block(func, inner, loaded))
                         })
                         .collect::<Option<Vec<_>>>();
                     blocks
@@ -300,7 +288,7 @@ impl Loader<'_> {
                             |region| Op::Region(Box::new(region)),
                         )
                 }
-                None => self.decode_op(ctx, params, func, *op, loaded),
+                None => self.decode_op(func, *op, loaded),
             };
         }
         loaded.blocks[id].term = terminator.map_or(Term::Unreachable, |op| {
@@ -312,18 +300,11 @@ impl Loader<'_> {
     }
 
     /// The op `op` is, or what keeps the engine from running it.
-    fn decode_op(
-        &self,
-        ctx: &Context,
-        params: &ExportContext,
-        func: &FuncBody,
-        op: Ptr<Operation>,
-        loaded: &LoadedFunction,
-    ) -> Op {
-        Site::of(ctx, params, func, op)
+    fn decode_op(&self, func: &FuncBody, op: Ptr<Operation>, loaded: &LoadedFunction) -> Op {
+        Site::of(self.ctx, func, op)
             .and_then(|site| self.try_decode_op(&site, func, loaded))
             .unwrap_or_else(|what| {
-                Op::Unsupported(format!("vm: `{}`{what}", Operation::get_opid(op, ctx)))
+                Op::Unsupported(format!("vm: `{}`{what}", Operation::get_opid(op, self.ctx)))
             })
     }
 
@@ -488,7 +469,7 @@ impl Loader<'_> {
         let (ctx, op) = (site.ctx, site.op);
         Ok(Some(
             if let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx) {
-                let k = site.constant(constant.constant(ctx))?;
+                let k = carried(constant.constant(ctx))?;
                 self.decode_const(site.dest()?, &k, loaded)?
             } else if site.is::<LiteralMaterializeOp>() {
                 self.decode_literal(site.dest()?, site.one()?, loaded)?
@@ -501,12 +482,10 @@ impl Loader<'_> {
                 // nothing inlines its function further, as the lowering's
                 // `resolve_source_loc` materializes it.
                 let point = match func.locations {
-                    SourceLocations::Reported => source_loc.reported(site.ctx).value(),
-                    SourceLocations::Placeholder => {
-                        mojito_dialect::location::unknown_source_location()
-                    }
+                    SourceLocations::Reported => source_loc.reported(site.ctx),
+                    SourceLocations::Placeholder => SourcePoint::parameter_context(),
                 };
-                self.decode_source_location(site.dest()?, &point, loaded)?
+                self.decode_source_location(site.dest()?, point, loaded)?
             } else {
                 return Ok(None);
             },
@@ -537,13 +516,12 @@ impl Loader<'_> {
             self.decode_stack_allocation(site.dest()?, loaded)?
         } else if let Some(global) = Operation::get_op::<GlobalConstantOp>(op, ctx) {
             let dest = site.dest()?;
-            let k = site.constant(global.constant(ctx))?;
+            let k = carried(global.constant(ctx))?;
             self.decode_global_constant(dest, &k, self.slot(dest, loaded)?)?
         } else if site.is::<LoadOp>() {
             self.decode_load(site.dest()?, site.one()?, loaded)?
         } else if site.is::<StructGepOp>() {
-            let index = site.gep_index()?;
-            self.decode_struct_gep(site.dest()?, site.one()?, &index, loaded)?
+            self.decode_struct_gep(site.dest()?, site.one()?, site.gep_index()?, loaded)?
         } else if site.is::<ArrayGepOp>() {
             let [array, index] = operands else {
                 return Err(SHAPE.to_string());
@@ -574,30 +552,24 @@ impl Loader<'_> {
         } else if site.is::<VariantTagOp>() {
             self.decode_variant_tag(site.dest()?, site.one()?, loaded)?
         } else if site.is::<VariantCreateOp>() {
-            let dest = site.dest()?;
-            let alternatives = match self.reg_type(dest).map(Ty::kind) {
-                Some(TyKind::Variant(alternatives)) => alternatives.clone(),
-                _ => return Err(format!(" into {}", self.described(dest))),
-            };
             self.decode_make_variant(
-                dest,
-                &alternatives,
-                &site.gep_index()?,
+                site.dest()?,
+                site.gep_index()?,
                 site.one()?,
                 constructor().as_deref(),
                 loaded,
             )?
         } else if site.is::<VariantIsOp>() {
-            self.decode_variant_is(site.dest()?, site.one()?, &site.gep_index()?, loaded)?
+            self.decode_variant_is(site.dest()?, site.one()?, site.gep_index()?, loaded)?
         } else if site.is::<VariantGetOp>() {
-            self.decode_variant_get(site.dest()?, site.one()?, &site.gep_index()?, loaded)?
+            self.decode_variant_get(site.dest()?, site.one()?, site.gep_index()?, loaded)?
         } else if site.is::<VariantTakeOp>() {
-            self.decode_variant_take(site.dest()?, site.one()?, &site.gep_index()?, loaded)?
+            self.decode_variant_take(site.dest()?, site.one()?, site.gep_index()?, loaded)?
         } else if site.is::<VariantCopyOp>() {
             self.decode_variant_copy(
                 site.dest()?,
                 site.one()?,
-                &site.gep_index()?,
+                site.gep_index()?,
                 constructor().as_deref(),
                 loaded,
             )?
@@ -617,7 +589,7 @@ impl Loader<'_> {
         Ok(Some(if site.is::<StructCreateOp>() {
             self.decode_make_struct(site.dest()?, &site.operands, loaded)?
         } else if let Some(extract) = Operation::get_op::<StructExtractOp>(op, ctx) {
-            let index = site.constant(extract.index(ctx))?;
+            let index = carried(extract.index(ctx))?;
             self.decode_struct_extract(site.dest()?, site.one()?, &index, loaded)?
         } else if let Some(field) = Operation::get_op::<FieldGetOp>(op, ctx) {
             let Some(name) = field.field(ctx) else {
@@ -628,12 +600,7 @@ impl Loader<'_> {
             let Some(callee) = closure.callee(ctx) else {
                 return Err(SHAPE.to_string());
             };
-            self.decode_make_closure(
-                site.dest()?,
-                &SymbolRef::new(callee.symbol),
-                &site.operands,
-                loaded,
-            )?
+            self.decode_make_closure(site.dest()?, &callee.symbol, &site.operands, loaded)?
         } else {
             return Ok(None);
         }))
@@ -655,11 +622,11 @@ impl Loader<'_> {
                 self.decode_array_repeat(site.dest()?, *value, loaded)?
             }
             [array] if let Some(get) = Operation::get_op::<ArrayGetOp>(op, ctx) => {
-                let index = site.constant(get.index(ctx))?;
+                let index = carried(get.index(ctx))?;
                 self.decode_array_get(site.dest()?, *array, &index, loaded)?
             }
             [value, array] if let Some(replace) = Operation::get_op::<ArrayReplaceOp>(op, ctx) => {
-                let index = site.constant(replace.index(ctx))?;
+                let index = carried(replace.index(ctx))?;
                 self.decode_array_replace(site.dest()?, *array, *value, &index, loaded)?
             }
             _ if site.is::<ArrayGetOp>() || site.is::<ArrayReplaceOp>() => {
@@ -679,14 +646,17 @@ impl Loader<'_> {
         let (ctx, op) = (site.ctx, site.op);
         let operands = site.operands.as_slice();
         if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
-            let intrinsic = site.constant(call.intrinsic(ctx))?;
+            let intrinsic = carried(call.intrinsic(ctx))?;
+            let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx) else {
+                return Err(" naming no intrinsic".to_string());
+            };
             let dest = match site.results.as_slice() {
                 [dest] => Some(*dest),
                 [] => None,
                 _ => return Err(SHAPE.to_string()),
             };
             return self
-                .decode_intrinsic(dest, &intrinsic, operands, loaded)
+                .decode_intrinsic(dest, name, operands, loaded)
                 .map(Some);
         }
         Ok(Some(match operands {
@@ -701,9 +671,10 @@ impl Loader<'_> {
                 let mask = shuffle
                     .mask(ctx)
                     .ok_or_else(|| " carrying no mask".to_string())?;
-                let mask =
-                    export_mask(ctx, site.params, &mask).map_err(|error| site.refused(&error))?;
-                self.decode_shuffle(site.dest()?, operands, &mask, loaded)?
+                let mask = known_lanes(ctx, &mask).ok_or_else(|| {
+                    format!(" of the symbolic lane mask `{}`", source(ctx, mask.0))
+                })?;
+                self.decode_shuffle(site.dest()?, operands, mask, loaded)?
             }
             [mask, on_true, on_false] if site.is::<SimdSelectOp>() => {
                 self.decode_lane_select(site.dest()?, [*mask, *on_true, *on_false], loaded)?
@@ -782,11 +753,12 @@ struct FuncBody {
     registers: HashMap<Value, Reg>,
     /// The registers named after their number, `r<N>`.
     named: HashSet<u32>,
-    reg_types: HashMap<u32, Ty>,
+    reg_types: HashMap<u32, TypeHandle>,
     /// One past its highest register.
     bound: u32,
     entry_regs: Vec<Reg>,
     error_slot: Option<Reg>,
+    contract: Contract,
     bindings: Vec<Binding>,
     locations: SourceLocations,
 }
@@ -795,7 +767,6 @@ impl FuncBody {
     /// The function the `kgen.func` `op` of the module `info` reads is.
     fn of(
         ctx: &Context,
-        params: &ExportContext,
         op: Ptr<Operation>,
         info: &TypeDeclInfo,
         locations: SourceLocations,
@@ -824,11 +795,8 @@ impl FuncBody {
             .collect();
         let reg_types = values
             .iter()
-            .map(|value| {
-                let ty = export_type(ctx, params, value.get_type(ctx)).map_err(refused)?;
-                Ok((registers[value].0, ty))
-            })
-            .collect::<Result<HashMap<u32, Ty>, String>>()?;
+            .map(|value| (registers[value].0, value.get_type(ctx)))
+            .collect();
         let entries: Vec<Value> = block.deref(ctx).arguments().collect();
         let entry_regs: Vec<Reg> = entries.iter().map(|entry| registers[entry]).collect();
         let entry_tys: Vec<TypeHandle> = entries.iter().map(|entry| entry.get_type(ctx)).collect();
@@ -839,14 +807,16 @@ impl FuncBody {
             .and_then(|body| body.error_slot.register())
             .filter(|reg| named.contains(reg))
             .map(Reg);
-        let undeclared = CalleeSignature::default();
-        let callee = info
+        let contract = info
             .module()
             .callee(ctx, &signature.symbol)
+            .map_err(refused)?
+            .map_or_else(Contract::default, |callee| Contract {
+                operands: callee.operands.clone(),
+                results: CalleeResults::of(ctx, callee.signature),
+            });
+        let bindings = entry_parameter_bindings_of(ctx, &contract.operands, &entry_tys, info)
             .map_err(refused)?;
-        let operands = callee.map_or(&undeclared, |callee| &callee.operands);
-        let bindings =
-            entry_parameter_bindings_of(ctx, operands, &entry_tys, info).map_err(refused)?;
         Ok(Self {
             name: signature.symbol,
             op,
@@ -856,6 +826,7 @@ impl FuncBody {
             bound: next,
             entry_regs,
             error_slot,
+            contract,
             bindings,
             locations,
         })
@@ -901,19 +872,13 @@ impl FuncBody {
 /// An op being decoded, with the registers of its operands and results.
 struct Site<'a> {
     ctx: &'a Context,
-    params: &'a ExportContext,
     op: Ptr<Operation>,
     operands: Vec<Reg>,
     results: Vec<Reg>,
 }
 
 impl<'a> Site<'a> {
-    fn of(
-        ctx: &'a Context,
-        params: &'a ExportContext,
-        func: &FuncBody,
-        op: Ptr<Operation>,
-    ) -> Result<Self, String> {
+    fn of(ctx: &'a Context, func: &FuncBody, op: Ptr<Operation>) -> Result<Self, String> {
         let operation = op.deref(ctx);
         let operands = operation
             .operands()
@@ -925,7 +890,6 @@ impl<'a> Site<'a> {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             ctx,
-            params,
             op,
             operands,
             results,
@@ -952,27 +916,26 @@ impl<'a> Site<'a> {
         }
     }
 
-    /// The constant an attribute the op carries stands for.
-    fn constant(
-        &self,
-        constant: Option<mojito_dialect::kgen::constant::Constant>,
-    ) -> Result<Const, String> {
-        let constant = constant.ok_or_else(|| " carrying no constant".to_string())?;
-        export_constant(self.ctx, self.params, &constant).map_err(|error| self.refused(&error))
-    }
-
-    /// The index the op's `index` attribute names.
-    fn gep_index(&self) -> Result<mojito_types::types::FieldIndex, String> {
-        gep_index(self.ctx, self.op)
-            .ok_or_else(|| " carrying no index".to_string())?
-            .export(self.ctx, self.params)
-            .map_err(|error| self.refused(&error))
+    /// The position the op's `index` attribute names.
+    fn gep_index(&self) -> Result<usize, String> {
+        let index = gep_index(self.ctx, self.op).ok_or_else(|| " carrying no index".to_string())?;
+        index.known().ok_or_else(|| match &index {
+            GepIndex::Known(index) => format!(" of the index {index}, past the address space"),
+            GepIndex::Expr(attr) => {
+                format!(" of the symbolic index `{}`", source(self.ctx, attr.0))
+            }
+        })
     }
 
     /// What a Pliron error refusing the op says.
     fn refused(&self, error: &mojito_dialect::pliron::result::Error) -> String {
         format!(" ({})", error.disp(self.ctx))
     }
+}
+
+/// The constant attribute an op carries.
+fn carried(constant: Option<Constant>) -> Result<Constant, String> {
+    constant.ok_or_else(|| " carrying no constant".to_string())
 }
 
 /// The `kgen.func` ops of `module`, in its order.
