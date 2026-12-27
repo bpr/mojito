@@ -14,6 +14,11 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The verifiers of the `lit`, `mojito`, `pop`, and `hlcf` ops compare the
+  dialects' own type handles (R3553). A place, a field, and a lifecycle member are
+  checked against the module's symbol table, where the module's declarations were
+  exported to Rust values first. No program's output changes.
+
 - The verifiers of the `kgen` ops compare the dialects' own type handles (R3552).
   A call is held to its callee's own signature, as upstream's `verifyCallOp` holds
   one, and a call, a struct creation, and a default find what they name in the

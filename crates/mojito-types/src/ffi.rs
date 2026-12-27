@@ -354,6 +354,9 @@ pub fn callee_names() -> String {
 /// width-1 integer SIMD scalar (the backends resize to the C width); pointer
 /// kinds take any `Pointer` (a byte element for `const char *`) or the
 /// `CStringSpan` view struct.
+///
+/// The verifier of `pop.external_call` has the copy over a type handle, and a
+/// change to one goes in both.
 pub fn accepts_arg(kind: CType, ty: &Ty) -> bool {
     match kind {
         CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
@@ -378,6 +381,8 @@ pub fn accepts_arg(kind: CType, ty: &Ty) -> bool {
 ///
 /// Integer kinds need an integer scalar type, pointer kinds a `Pointer`
 /// (`Pointer[Int32, _]` for `int *`), and `Void` `None` or `NoneType`.
+///
+/// The verifier of `pop.external_call` has the copy, as of [`accepts_arg`].
 pub fn accepts_ret(kind: CType, ty: &Ty) -> bool {
     match kind {
         CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {

@@ -33,11 +33,10 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::erase_origins;
-
 use crate::kgen::ops::FunctionLikeInterface;
 use crate::kgen::param::ParamAttr;
-use crate::types::export_pair;
+use crate::kgen::param::order::same_type;
+use crate::type_facts::erase_origins;
 
 /// Where a control-flow edge goes, upstream's `ControlFlowTarget`: the
 /// start of region `region` of the node, or after the node (`None`), with
@@ -246,9 +245,7 @@ pub fn is_branch_input(ctx: &Context, op: Ptr<Operation>, value: Value) -> bool 
 /// `LowerLIT` lowers them in full: the check still tells a reference's
 /// mutability apart, and a reference from a pointer.
 pub fn alike_along_edge(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
-    found == expected
-        || export_pair(ctx, found, expected)
-            .is_some_and(|(found, expected)| erase_origins(&found) == erase_origins(&expected))
+    found == expected || same_type(ctx, erase_origins(ctx, found), erase_origins(ctx, expected))
 }
 
 /// The node `terminator` belongs to: its nearest ancestor for which

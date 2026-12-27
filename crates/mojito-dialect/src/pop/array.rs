@@ -24,9 +24,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::TyKind;
-
-use super::types::ArrayType;
+use super::types::{ArraySizeSlot, ArrayType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
@@ -36,7 +34,7 @@ use crate::kgen::constant::{Constant, constant_of, replace_constant, set_constan
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
 use crate::type_facts::accessible_as;
-use crate::types::{ExportContext, dyn_cast, export_type};
+use crate::types::dyn_cast;
 
 /// `pop.array.create`: an array of known size from one value per element,
 /// in order.
@@ -354,12 +352,10 @@ fn verify_elements(
 
 /// The element count of the `!pop.array` `ty`, once it is known.
 fn known_size(ctx: &Context, ty: TypeHandle) -> Option<u64> {
-    export_type(ctx, &ExportContext::default(), ty)
-        .ok()
-        .and_then(|ty| match ty.kind() {
-            TyKind::PopArray { size, .. } => size.known(),
-            _ => None,
-        })
+    match dyn_cast::<ArrayType>(ctx, ty)?.size {
+        ArraySizeSlot::Known(size) => Some(size),
+        ArraySizeSlot::Expr(_) => None,
+    }
 }
 
 /// A get's or a replace's `index`, an `index`, is in bounds of `array`

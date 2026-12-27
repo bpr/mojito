@@ -6,8 +6,8 @@
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
 //!
 //! `mojito_checked::declarations::Declarations` has the copies the elaborator and
-//! the backends ask over a `Ty`, and a change to one goes in both. R3553 and
-//! R3554 move what still asks those.
+//! the backends ask over a `Ty`, and a change to one goes in both. R3554
+//! moves what still asks those.
 
 use std::cell::RefCell;
 
@@ -107,6 +107,12 @@ impl TypeDeclInfo {
             .fields(ctx)
             .iter()
             .position(|(candidate, _)| candidate == field)
+    }
+
+    /// The lifecycle member `member` of the struct `ty` names, `None` for a
+    /// struct without one or any other type.
+    pub fn struct_member(&self, ctx: &Context, ty: TypeHandle, member: &str) -> Option<String> {
+        self.nominal(ctx, ty)?.0.member(ctx, member)
     }
 
     /// The fields of a value of the declared struct type `ty` at its arguments

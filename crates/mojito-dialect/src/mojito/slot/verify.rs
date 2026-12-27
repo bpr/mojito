@@ -31,7 +31,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_checked::declarations::{Declarations, Signature};
+use mojito_ast::ast::ArgConvention;
 use mojito_types::param_expr::domain::IntDomain;
 
 use super::{
@@ -39,17 +39,19 @@ use super::{
     SlotsAttr, StorageGetOp, VarStoreAttr, carried_place, is_place_step, is_slot, place_root,
     referent,
 };
-use crate::export::{Packages, export_declarations, slot_values};
+use crate::call_contract::CalleeSignature;
+use crate::export::slot_values;
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::memory::{GepIndex, gep_index};
-use crate::kgen::ops::{FuncOp, GeneratorOp, Signature as OpSignature};
+use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
 use crate::kgen::param::domain::{declared_struct, int_domain, spelled_type};
 use crate::kgen::param::order::same_type;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{ParamType, ParamTypeBody, StructType, VariantType};
 use crate::lit::ops::TryOp;
 use crate::lit::origin::holds_loan;
+use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
 use crate::lit::var::{GerElement, RefStructGerOp, VarDeclOp};
 use crate::mojito::call::CallMethodOp;
@@ -63,7 +65,7 @@ use crate::type_facts::{
     ReferenceCapability, ReferencePermission, contains_runtime_pack, indexed_place_element_types,
     reference_capability, storage_element_types, types_compatible,
 };
-use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
+use crate::types::{dyn_cast, isa};
 
 /// A `lit.ref_struct_ger` to an element by its index steps off storage
 /// that has it, to the element's type. One at a parameter index, whose
@@ -269,8 +271,8 @@ pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
 }
 
 /// Check each place a body of `module` names, and each value it types,
-/// against the function's slots and the declarations of the module and of
-/// the package it links, resolved through `packages`.
+/// against the function's slots and the declarations `info` holds, those of
+/// the module and of the package it links.
 ///
 /// They say which field a step names and its type at its struct's
 /// arguments, what a `mojito.place` and a `mojito.loans` record of their
@@ -278,9 +280,7 @@ pub fn verify_declared_binding(ctx: &Context, decl: VarDeclOp) -> Result<()> {
 /// written through, which member a copy, a move, or a death runs
 /// ([`verify_member_use`]), that an error slot named by its number is one
 /// the body keeps, and that no `RuntimePack` leaves a signature.
-pub fn verify_place_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>) -> Result<()> {
-    let params = &ExportContext::default();
-    let declarations = &export_declarations(ctx, params, module, packages)?;
+pub fn verify_place_uses(ctx: &Context, module: ModuleOp, info: &TypeDeclInfo) -> Result<()> {
     let mut packs = HashMap::new();
     for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
         let entry = Operation::get_op::<GeneratorOp>(op, ctx)
@@ -289,12 +289,12 @@ pub fn verify_place_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_>
         let Some(entry) = entry else {
             continue;
         };
-        let symbol = OpSignature::of(ctx, op)?.symbol;
+        let symbol = Signature::of(ctx, op)?.symbol;
+        let callee = info.module().callee(ctx, &symbol)?;
         let body = Body {
             ctx,
-            params,
-            declarations,
-            signature: declarations.signature(&symbol),
+            info,
+            signature: callee.map(|callee| &callee.operands),
             slots: body_slots(ctx, op, entry, &symbol)?,
         };
         body.verify_slots(op)?;
@@ -585,9 +585,10 @@ struct Place {
 /// against.
 struct Body<'a> {
     ctx: &'a Context,
-    params: &'a ExportContext,
-    declarations: &'a Declarations,
-    signature: Signature<'a>,
+    info: &'a TypeDeclInfo,
+    /// What the body's function takes; `None` for one that carries no
+    /// declaration, such as the module initializer.
+    signature: Option<&'a CalleeSignature>,
     slots: Vec<Slot>,
 }
 
@@ -659,7 +660,7 @@ impl Body<'_> {
                 for inner in block.deref(ctx).iter(ctx) {
                     self.verify_results(inner, packs)?;
                     self.verify_op(inner)?;
-                    verify_member_use(ctx, self.params, self.declarations, inner)?;
+                    verify_member_use(ctx, self.info, inner)?;
                     self.verify_beneath(inner, packs)?;
                 }
             }
@@ -720,30 +721,19 @@ impl Body<'_> {
     /// that declares `field`, to its type at the struct's arguments.
     fn verify_field(&self, op: Ptr<Operation>, field: &str) -> Result<()> {
         let step = Step::of(self.ctx, op);
-        let base = &export_type(self.ctx, self.params, step.base)?;
-        let declared = self
-            .declarations
-            .struct_instance(base)
-            .is_some_and(|(declaration, _)| {
-                declaration.fields.iter().any(|(name, _)| name == field)
-            });
-        if !declared {
+        let spelled = || spelled_type(self.ctx, step.base);
+        let Some(position) = self.info.field_position(self.ctx, step.base, field) else {
             return step.refuse(&format!(
-                "selects `{field}`, which no struct declares of its base, a {base}"
+                "selects `{field}`, which no struct declares of its base, a {}",
+                spelled()
             ));
-        }
-        let fields = self.declarations.field_types(base);
-        let declared = fields
-            .iter()
-            .flat_map(|fields| fields.iter())
-            .find(|(name, _)| name == field);
-        match declared {
-            Some((_, declared)) => {
-                let declared = import_type(self.ctx, declared)?;
-                step.verify_result(&format!("field `{field}`"), declared)
-            }
+        };
+        let fields = self.info.field_types(self.ctx, step.base);
+        match fields.as_deref().and_then(|fields| fields.get(position)) {
+            Some((_, declared)) => step.verify_result(&format!("field `{field}`"), *declared),
             None => step.refuse(&format!(
-                "selects `{field}` of a {base}, whose arguments are not its struct's"
+                "selects `{field}` of a {}, whose arguments are not its struct's",
+                spelled()
             )),
         }
     }
@@ -862,9 +852,17 @@ impl Body<'_> {
     /// storage, so a pointer in it is a value.
     fn capability(&self, slot: usize) -> Option<ReferenceCapability> {
         let held = &self.slots[slot];
-        (held.ref_binding || !self.signature.is_ref(slot))
+        (held.ref_binding || !self.binds_reference(slot))
             .then(|| reference_capability(self.ctx, held.ty))
             .flatten()
+    }
+
+    /// Whether slot `slot` is a parameter's bound to the caller's storage, a
+    /// `mut` or `ref` one.
+    fn binds_reference(&self, slot: usize) -> bool {
+        self.signature
+            .and_then(|signature| signature.slot(slot))
+            .is_some_and(|(_, input)| ArgConvention::is_reference(input.convention))
     }
 
     /// The place `reference`, an operand of `op`, reaches, which `op`
@@ -941,7 +939,7 @@ impl Body<'_> {
             );
         };
         let refers = held.ref_binding
-            || self.signature.is_ref(slot)
+            || self.binds_reference(slot)
             || pointer_struct(self.ctx, held.ty)
                 .and_then(|pointer| pointer.reference(self.ctx))
                 .is_some_and(|reference| holds_loan(self.ctx, reference.origin.origin));

@@ -25,7 +25,6 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::generator_converts;
 
 use super::param::boolean::{cond, truth};
 use super::param::conversion::{bool_at, constant_as};
@@ -33,6 +32,7 @@ use super::param::domain::{
     LiteralKind, holds_value, is_function, is_list_of, is_type, is_unresolved_struct, literal_slot,
     same_kind, spelled, typed_by_binder,
 };
+use super::param::generator::generator_converts;
 use super::param::list::{elements, list_at};
 use super::param::type_value::{resolve, type_shape};
 use super::param::value::PayloadValue;
@@ -43,7 +43,7 @@ use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeT
 use crate::lit::origin::{OriginKey, OriginPayload, origin_of};
 use crate::lit::types::{MetaType, TraitType};
 use crate::mojito::RuntimePackType;
-use crate::types::{PayloadTyArg, dyn_cast, export_pair, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The values bound to parameters, which a type's or a parameter's references
 /// to them are replaced by, and the context that answers what is left.
@@ -590,6 +590,5 @@ fn converts(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
         || is_unresolved_struct(ctx, found, declared)
         || is_list_of(ctx, found, declared)
         || trait_metatype(found) && trait_metatype(declared)
-        || export_pair(ctx, found, declared)
-            .is_some_and(|(found, declared)| generator_converts(&found, &declared))
+        || generator_converts(ctx, found, declared)
 }

@@ -2486,9 +2486,10 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   and `StructValue` nodes.
   `kgen::param::list::{tabulate, reverse, pointer_map, pointer_remove}` map a
   list, `kgen::param::type_value::type_expr` is the inverse of `resolve`,
-  `kgen::param::generator::{bind_params, generator_type}` apply a generator to
-  its parameters (upstream's `BindParamsAttr::get`) and own its signature's
-  slots by position, and `kgen::param::conversion::{constant_as, bool_at}`
+  `kgen::param::generator::{bind_params, generator_type, generator_converts}`
+  apply a generator to its parameters (upstream's `BindParamsAttr::get`), own
+  its signature's slots by position, and say whether one generator type converts
+  to another, and `kgen::param::conversion::{constant_as, bool_at}`
   give a constant at a declared type.
   `kgen::parameter_replacer::{ParameterReplacer, Replacing}` is upstream's
   `ParameterReplacer`: the one walk of a type's and a parameter's parts, whose
@@ -2938,15 +2939,15 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   and `GeneratorModule::symbols` the elaborator.
   `lit::type_decl_info::TypeDeclInfo` is upstream's `TypeDeclInfo`: a
   `KgenModule` asked of a type handle. `struct_instance`, `field_types`,
-  `struct_gep_fields`, and `field_position` read a struct type's declaration at
+  `struct_gep_fields`, `struct_member`, and `field_position` read a struct type's declaration at
   its arguments, through `kgen::declared_params::DeclaredParams::application`,
   and `copy_is_identity`, `register_passable`, `drop_runs_no_code`,
   `copy_runs_no_code`, `flattened_singleton`, and `transparent_wrapper` classify
   a type, each answer kept. `TrivialTypes::type_decl_info` gives a pass its
   module's, `FoldAdaptor::type_decl_info` a fold, and `KgenVerifier` holds its
   own. `Declarations` (`crates/mojito-checked/src/declarations.rs`) has the
-  copies over a `Ty` that the elaborator, the backends, and the files R3553
-  and R3554 name still ask, and a change to one goes in both.
+  copies over a `Ty` that the elaborator, the backends, and the files R3554
+  names still ask, and a change to one goes in both.
   `TypeDeclInfo::owned_in_memory` is the one rule that exports, since the native
   layout is over a `Ty` (R3561).
   `mojito::call::{CallAttr, CallIndirectAttr, CallParamAttr, MethodCallAttr,

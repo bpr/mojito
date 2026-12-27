@@ -54,7 +54,7 @@ use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
-use mojito_types::types::{SimdDtype, SimdWidth, Ty, TyKind, held_alike, storage_ty};
+use mojito_types::types::{Ty, held_alike, storage_ty};
 
 use crate::export::{ScalarForm, scalar_form};
 use crate::fold::rules::Side;
@@ -62,12 +62,13 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{is_bool_scalar, new_op};
 use crate::kgen::constant::{Constant, constant_of, set_constant};
+use crate::kgen::param::domain::{known, storage, vector};
 use crate::kgen::types::{
     DTypeType, PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
 use crate::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use crate::pop::memory::pointer_struct;
-use crate::types::{ExportContext, PayloadDtype, dyn_cast, export_type, import_type, isa};
+use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a compare's predicate ([`CmpPredAttr`], or
@@ -669,18 +670,10 @@ fn verify_string_address(op: StringAddressOp, ctx: &Context) -> Result<()> {
     let element = dyn_cast::<PointerType>(ctx, result)
         .map(|pointer| pointer.element)
         .or_else(|| pointer_struct(ctx, result).map(|pointer| pointer.element));
-    let byte = element
-        .and_then(|element| export_type(ctx, &ExportContext::default(), element).ok())
-        .is_some_and(|element| {
-            matches!(
-                storage_ty(&element).kind(),
-                TyKind::KgenSimd {
-                    dtype: SimdDtype::Known(Dtype::Int8 | Dtype::UInt8),
-                    width: SimdWidth::Known(1),
-                }
-            )
-        });
-    if !byte {
+    let lanes = element
+        .and_then(|element| storage(ctx, element).or_else(|| vector(ctx, element)))
+        .and_then(|lanes| known(ctx, &lanes));
+    if !matches!(lanes, Some((Dtype::Int8 | Dtype::UInt8, 1))) {
         return verify_err!(
             op.loc(ctx),
             "`pop.string_address` yields the address of a byte, not {}",

@@ -1264,7 +1264,7 @@ package's checked syntax.
 | W6.13 | R3550 (landed 2026-12-26) | The rules for the parameters a callee reads take a `Ty`. Landed over type handles: `parameter_rules` and `parameter_reads`, whose census is a `ParameterReplacer` that replaces nothing, as upstream's is an `AttrTypeWalker`, where it searched each value in its serialized form. It reads an op's attributes as they hold them (`attr_type_walker::HeldPart`) and a callee's signature out of its `!kgen.generator`, through `DeclaredParams`. Beyond the entry: `unused_parameters`, `unused_arguments`, `callee_reads`, and `remove_unused_params`'s rewrites moved with them. | No function of the two takes or returns a `Ty`. What was measured is below. | W6.10, W6.12 |
 | W6.14 | R3551 (landed 2026-12-26) | The emitter's own rules for a call's defaults, collectors, and loans take a `Ty`. Landed over type handles: `call_shape`, `call_defaults`, `collector_rules`, and `origin_loans`, with `variadic_list`. `CallShape` is read out of the callee's `!kgen.generator` or `!kgen.func`, `DefaultBindings` closes a type through a `ParameterEvaluator`, and a loan's place comes from an `OriginKey`. Beyond the entry: the emitter's slots and values hold handles as its places do, so its export is gone, and `TypeDeclInfo` answers what it asked `Declarations` about a type. | No function of the four modules takes or returns a `Ty` or an `Origin`. What was measured is below. | W6.10, W6.12 |
 | W6.15 | R3552 (landed 2026-12-26) | The verifiers of the `kgen` ops check types rebuilt as `Ty`. Landed over type handles: `kgen/call/verify.rs`, and the verifiers in `kgen/aggregate.rs`, `kgen/comptime.rs`, and `kgen/call.rs`. A callee is read out of its `!kgen.generator` through `CalleeSignature` and `CalleeResults`, and a symbol use asks one `TypeDeclInfo`, where it built the module's whole declarations. Contrary to the entry: `kgen/func.rs` and `kgen/pog.rs` hold no verifier that exports, only exports. | No verifier under `kgen/` exports, and the cases of `tests/dialect_verifier/kgen/` are unchanged. What was measured is below. | W6.12 |
-| W6.16 | R3553 | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. | No verifier in the crate exports. | W6.11 |
+| W6.16 | R3553 (landed 2026-12-26) | The verifiers of the `lit`, `mojito`, and `pop` ops check types rebuilt as `Ty`. Landed over type handles: `mojito/slot/verify.rs` and `mojito/lifecycle/verify.rs`, which ask the one `TypeDeclInfo` a module's symbol uses build, and the verifiers in `mojito/lifecycle.rs`, `mojito/constant.rs`, `pop/call.rs`, `pop/scalar.rs`, `pop/array.rs`, and `hlcf/interfaces.rs`. `deinit_receiver` reads a callee out of its `CalleeSignature`. Contrary to the entry: `hlcf/ops.rs` and `pop/memory.rs` no longer exported, `converts` (`kgen/parameter_evaluator.rs`) asked `export_pair` only whether one generator type converts to another, which is `kgen::param::generator::generator_converts`, and `lit.fn`'s verifier took a rule only the export held. | No verifier in the crate exports, but for the four askers named below. | W6.11 |
 | W6.16a | R3703 | A fold reads its operands' types as `Ty`. | `FoldAdaptor::ty` returns a type handle. | W6.9, W6.11 |
 | W6.17 | R3554 | `check-lifetimes` exports each value's type to follow it. | Nothing under `transforms/check_lifetimes/` exports, and the cases of `tests/dialect_passes/check-lifetimes/` are unchanged. | W6.10, W6.11 |
 | W6.18 | R3555 | The other passes export the types they rewrite. | Nothing under `transforms/` calls `export_type` or `TrivialTypes::export`. | W6.13, W6.14, W6.16a |
@@ -1778,6 +1778,22 @@ package's checked syntax.
     elaborates, or is refused as its folder says, with each pass's verifier on.
   - `writable_trait_library` takes 22.9 s in a debug build, warm, from 25.3 s,
     since a debug build runs these verifiers after each pass.
+- What R3553 (W6.16) found, on 2026-12-26:
+  - Exporting the module's declarations refused what no verifier did, a trait's
+    requirement that raises among them (`lit/fn_raises`), which `lit.fn`'s own
+    verifier now refuses. The other refusals of the exports still run, in the
+    passes that export (R3564).
+  - What still exports in reach of a verifier is a diagnostic's spelling (R3565),
+    a symbol mangled from its type (R3556), the native layout an owned argument's
+    size is read from (R3561), and the declaration a function's `Callee` keeps
+    beside its signature (R3564).
+  - No fixture binds a generator to a parameter of another generator type: the
+    two are one type, since each owns its parameters by position.
+  - `run`'s output, exit code, and diagnostics are identical for the 2,433
+    fixtures of `ok`, `runtime_error`, `ownership_ok`, `ownership_error`,
+    `origin_ok`, and `extensions`, with each pass's verifier on, and every case of
+    `tests/dialect_verifier/` but `lit/fn_raises`, whose report is reworded.
+  - `writable_trait_library` takes 22.7 s in a debug build, warm, from 23.4 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

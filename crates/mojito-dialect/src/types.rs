@@ -368,14 +368,6 @@ pub(crate) fn is_dataless(ctx: &Context, handle: TypeHandle) -> bool {
     dataless_kind(ctx, handle).is_some()
 }
 
-/// `a` and `b` as [`Ty`]s, when both export.
-pub(crate) fn export_pair(ctx: &Context, a: TypeHandle, b: TypeHandle) -> Option<(Ty, Ty)> {
-    let params = ExportContext::default();
-    export_type(ctx, &params, a)
-        .ok()
-        .zip(export_type(ctx, &params, b).ok())
-}
-
 pub(crate) fn import_types(ctx: &Context, tys: &[Ty]) -> Result<Vec<TypeHandle>> {
     tys.iter().map(|ty| import_type(ctx, ty)).collect()
 }

@@ -275,20 +275,21 @@ pub fn types_compatible(ctx: &Context, found: TypeHandle, expected: TypeHandle) 
 /// `!kgen.struct` of `!kgen.pointer`s it lowers to
 /// (`VariadicPack.get_as_kgen_pack`'s `rebind`).
 pub fn types_agree(ctx: &Context, found: TypeHandle, expected: TypeHandle) -> bool {
-    let lowered = |ty: TypeHandle| {
-        dyn_cast::<RefPackType>(ctx, ty).map_or_else(
-            || storage_type(ctx, ty),
-            |pack| {
-                let elements = pack.elements.iter();
-                let pointers = elements.map(|element| {
-                    PointerType::get(ctx, *element, PayloadAddressSpace::Known(0)).into()
-                });
-                StructType::get(ctx, pointers.collect()).into()
-            },
-        )
-    };
+    let lowered =
+        |ty: TypeHandle| ref_pack_pointers(ctx, ty).unwrap_or_else(|| storage_type(ctx, ty));
     types_compatible(ctx, found, expected)
         || types_compatible(ctx, lowered(found), lowered(expected))
+}
+
+/// The `!kgen.struct` of `!kgen.pointer`s a `!lit.ref.pack` lowers to, one
+/// for each element, as upstream's LIT lowering turns the pack's references
+/// into pointers. `None` for any other type.
+pub fn ref_pack_pointers(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let pack = dyn_cast::<RefPackType>(ctx, ty)?;
+    let elements = pack.elements.iter();
+    let pointers = elements
+        .map(|element| PointerType::get(ctx, *element, PayloadAddressSpace::Known(0)).into());
+    Some(StructType::get(ctx, pointers.collect()).into())
 }
 
 /// The types a `kgen.rebind` from `input` to `result` judges.

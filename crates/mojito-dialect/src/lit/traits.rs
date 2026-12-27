@@ -54,8 +54,9 @@ use mojito_checked::declaration::{
 use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
 use crate::kgen::decl::{export_declaration, import_declaration};
-use crate::kgen::func::{export_generator, import_generator};
+use crate::kgen::func::{PayloadConvention, export_generator, import_generator};
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
+use crate::kgen::pog::{ConstraintOwner, VariadicKind};
 use crate::kgen::types::{GeneratorType, NoneType};
 use crate::lit::structs::ATTR_KEY_PARAMS;
 use crate::mojito::{
@@ -275,6 +276,13 @@ impl Verify for FnOp {
                 "a `lit.fn` carries its `sourceName` and its `mojito.trait_fn`"
             );
         }
+        if !signs_requirement(ctx, &signature)? {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.fn` neither raises, returns a reference, nor carries a keyword \
+                 collector's convention, a `where` clause, or an inline level"
+            );
+        }
         let block = self.get_body(ctx, 0);
         let arguments: Vec<TypeHandle> = block
             .deref(ctx)
@@ -410,6 +418,33 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
     declaration
 }
 
+/// Whether `signature` signs only what a [`TraitRequirement`] keeps: it
+/// neither raises, returns a reference, nor carries a keyword collector's
+/// convention, a `where` clause of its own, or an inline level.
+fn signs_requirement(ctx: &Context, signature: &Signature) -> Result<bool> {
+    let func = signature_func(ctx, signature.func_type_generator)?;
+    let generator = dyn_cast::<GeneratorType>(ctx, signature.func_type_generator);
+    let clause = generator.is_some_and(|generator| {
+        let mut constraints = generator.params.body_constraints.iter();
+        constraints.any(|constraint| constraint.decl == ConstraintOwner::Function)
+    });
+    let collector_convention =
+        func.args
+            .pogs
+            .iter()
+            .zip(&func.metadata.conventions)
+            .any(|(pog, convention)| {
+                pog.variadic == VariadicKind::KwVararg
+                    && *convention != PayloadConvention::Unspelled
+            });
+    let effects = &func.metadata.effects;
+    Ok(!effects.throws
+        && !effects.refresult
+        && !collector_convention
+        && !clause
+        && signature.inline == InlineLevel::default())
+}
+
 /// The requirement `function` of trait `name` stands for, its signature
 /// read as a method declaration carrying `extra`.
 fn export_requirement(
@@ -429,19 +464,6 @@ fn export_requirement(
         );
     };
     let declaration = export_declaration(ctx, params, &signature, extra)?;
-    let keeps_only_a_requirement = !declaration.returns_reference
-        && !declaration.raises
-        && declaration.error_ty.is_none()
-        && declaration.kw_variadic_convention.is_none()
-        && declaration.availability.is_empty()
-        && declaration.inline == InlineLevel::default();
-    if !keeps_only_a_requirement {
-        return input_err_noloc!(
-            "trait `{name}`'s requirement `{}` neither raises, returns a reference, nor carries \
-             a keyword collector's convention, a `where` clause, or an inline level",
-            signature.symbol
-        );
-    }
     let Ok(arity) = usize::try_from(trait_fn.arity) else {
         return input_err_noloc!("{} is beyond this host's usize", trait_fn.arity);
     };

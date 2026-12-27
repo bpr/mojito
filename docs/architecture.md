@@ -69,8 +69,8 @@ that instantiate and inline a call (`instantiation`, `splice`, `inline_cost`,
 (`parameter_rules`, `parameter_reads`) are asked of a Pliron type handle, a callee's
 signature read from its own `!kgen.generator` or `!kgen.func`
 (`call_contract::{CalleeSignature, CalleeResults}`), and of a struct through
-`TypeDeclInfo` or the module's `KgenModule`. The verifiers of the `kgen` ops and
-the calls' symbol uses compare the handles themselves (R3552), as upstream's
+`TypeDeclInfo` or the module's `KgenModule`. The verifiers of the ops and
+the symbol uses compare the handles themselves (R3552, R3553), as upstream's
 `verifyCallOp` does. The rules only the emitter reads (`call_shape`, `call_defaults`,
 `collector_rules`, `origin_loans`) sit in `mojito-emit`, as upstream's call
 emission sits in its parser, and are asked of handles too: a call is shaped by

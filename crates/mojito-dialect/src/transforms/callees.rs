@@ -29,12 +29,12 @@ use mojito_ast::ast::ArgConvention;
 use mojito_checked::declaration::FunctionDeclaration;
 use mojito_checked::declarations::Declarations;
 
-use crate::call_bindings::passes_receiver;
+use crate::call_bindings::signature_passes_receiver;
 use crate::call_order::{BottomUp, bottom_up};
 use crate::export::export_declarations;
 use crate::fold::FoldAdaptor;
 use crate::inline_cost::FreshSplice;
-use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
+use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::module::{Callee, FunctionTable, KgenModule};
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature};
 use crate::mojito::call::{CallMethodOp, OptionalConvention};
@@ -267,54 +267,40 @@ pub struct PackageCallee {
 ///
 /// # Errors
 ///
-/// As [`KgenModule::declaration`].
+/// As [`KgenModule::callee`].
 pub(crate) fn deinit_receiver(
     ctx: &Context,
     op: Ptr<Operation>,
     symbols: &KgenModule,
 ) -> Result<Option<Value>> {
-    let declaration = match called_function(ctx, op) {
-        Some(symbol) => symbols.declaration(ctx, &symbol)?,
-        None => None,
-    };
-    Ok(passed_deinit_receiver(ctx, op, declaration))
-}
-
-/// [`deinit_receiver`] of `op`, `declaration` that of the function a
-/// `kgen.call` names ([`called_function`]).
-pub(crate) fn passed_deinit_receiver(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    declaration: Option<&FunctionDeclaration>,
-) -> Option<Value> {
     let deinit = |convention: &OptionalConvention| {
         matches!(convention.export(), Ok(Some(ArgConvention::Deinit)))
     };
     let receiver = || op.deref(ctx).operands().next();
     if let Some(call) = Operation::get_op::<CallMethodOp>(op, ctx) {
-        return call
+        return Ok(call
             .gap(ctx)
             .filter(|gap| deinit(&gap.receiver_convention))
-            .and_then(|_| receiver());
+            .and_then(|_| receiver()));
     }
     if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
-        return call
+        return Ok(call
             .gap(ctx)
             .filter(|gap| gap.receiver && deinit(&gap.receiver_convention))
-            .and_then(|_| receiver());
+            .and_then(|_| receiver()));
     }
-    let call = Operation::get_op::<CallOp>(op, ctx)?;
-    let declaration = declaration?;
-    (passes_receiver(declaration) && declaration.receiver_convention == Some(ArgConvention::Deinit))
-        .then(|| call.arguments(ctx).first().copied())
-        .flatten()
-}
-
-/// The function `op` names when it is a `kgen.call`.
-pub(crate) fn called_function(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
-    Operation::get_op::<CallOp>(op, ctx)?
-        .callee(ctx)
-        .map(|callee| callee.symbol)
+    let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
+        return Ok(None);
+    };
+    let Some(FuncSymbolAttr { symbol, .. }) = call.callee(ctx) else {
+        return Ok(None);
+    };
+    let ends = symbols.callee(ctx, &symbol)?.is_some_and(|callee| {
+        let convention = callee.operands.receiver.and_then(|input| input.convention);
+        convention == Some(ArgConvention::Deinit)
+            && signature_passes_receiver(&symbol, &callee.operands)
+    });
+    Ok(ends.then(|| call.arguments(ctx).first().copied()).flatten())
 }
 
 /// Whether the calls reading `value` pass it by address: some call reads it,

@@ -32,21 +32,25 @@ use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::CtValue;
-use mojito_types::ffi;
-use mojito_types::types::is_symbolic;
+use mojito_types::ffi::{self, CType};
 
-use super::memory::index_attr;
+use super::memory::{holds_reference, index_attr, pointer_struct};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{
     Constant, ConstantAttr, constant_of, import_constant, replace_constant,
 };
+use crate::kgen::param::domain::{int_literal_slot, is_struct, known, spelled_type, vector};
 use crate::kgen::param::value::{PayloadValue, import_value};
 use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode};
-use crate::kgen::types::{StringType, StructType};
+use crate::kgen::types::{NoneType, StringType, StructType};
+use crate::kgen::utils::is_parametric;
+use crate::lit::types as lit;
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
-use crate::types::{ExportContext, export_type, isa};
+use crate::types::{dyn_cast, isa};
 use crate::value::Const;
 
 pliron::dict_key!(
@@ -164,36 +168,37 @@ impl Verify for ExternalCallOp {
                 "`pop.external_call` of `{symbol}` passes {count} arguments"
             );
         }
-        if (row.ret == ffi::CType::Void) != (results == 0) {
+        if (row.ret == CType::Void) != (results == 0) {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.external_call` of `{symbol}` yields {results} results, unlike its prototype"
             );
         }
-        let params = ExportContext::default();
         let operation = self.get_operation().deref(ctx);
         for (index, operand) in operation.operands().enumerate() {
-            let ty = export_type(ctx, &params, operand.get_type(ctx))?;
+            let ty = operand.get_type(ctx);
             if let Some(kind) = row.param(index)
-                && !is_symbolic(&ty)
-                && !ffi::accepts_arg(kind, &ty)
+                && !is_parametric(ctx, ty)
+                && !accepts_arg(ctx, kind, ty)
             {
                 return verify_err!(
                     self.loc(ctx),
-                    "`pop.external_call` of `{symbol}` passes {ty} as argument {}, where it \
+                    "`pop.external_call` of `{symbol}` passes {} as argument {}, where it \
                      takes {}",
+                    spelled_type(ctx, ty),
                     index + 1,
                     kind.describe()
                 );
             }
         }
         for result in operation.results() {
-            let ty = export_type(ctx, &params, result.get_type(ctx))?;
-            if !is_symbolic(&ty) && !ffi::accepts_ret(row.ret, &ty) {
+            let ty = result.get_type(ctx);
+            if !is_parametric(ctx, ty) && !accepts_ret(ctx, row.ret, ty) {
                 return verify_err!(
                     self.loc(ctx),
-                    "`pop.external_call` of `{symbol}` returns {}, not {ty}",
-                    row.ret.describe()
+                    "`pop.external_call` of `{symbol}` returns {}, not {}",
+                    row.ret.describe(),
+                    spelled_type(ctx, ty)
                 );
             }
         }
@@ -430,6 +435,66 @@ fn verify_optional_result(op: &dyn Op, ctx: &Context) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether an operand of the type `ty` may be passed at a parameter of kind
+/// `kind`.
+///
+/// `mojito_types::ffi::accepts_arg` is the check's copy, and a change to one
+/// goes in both.
+fn accepts_arg(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
+    let c_string = || {
+        dyn_cast::<lit::StructType>(ctx, ty)
+            .is_some_and(|applied| ffi::is_c_string_span_struct(&applied.symbol))
+    };
+    match kind {
+        CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
+            int_literal_slot(ctx, ty).is_some()
+                || is_struct(ctx, ty, LangItem::Bool)
+                || holds_integer(ctx, ty)
+        }
+        CType::ConstCharPtr => c_string() || points_to(ctx, ty, &[Dtype::Int8, Dtype::UInt8]),
+        CType::CharPtr | CType::VoidPtr | CType::IntPtr => c_string() || holds_reference(ctx, ty),
+        CType::Double => scalar_dtype(ctx, ty) == Some(Dtype::Float64),
+        CType::Void => false,
+    }
+}
+
+/// Whether a result of kind `kind` may be of the type `ty`.
+///
+/// `mojito_types::ffi::accepts_ret` is the check's copy, and a change to one
+/// goes in both.
+fn accepts_ret(ctx: &Context, kind: CType, ty: TypeHandle) -> bool {
+    match kind {
+        CType::Int | CType::UInt | CType::SizeT | CType::SSizeT | CType::OffT => {
+            holds_integer(ctx, ty)
+        }
+        CType::IntPtr => points_to(ctx, ty, &[Dtype::Int32, Dtype::UInt32]),
+        CType::ConstCharPtr | CType::CharPtr | CType::VoidPtr => holds_reference(ctx, ty),
+        CType::Double => scalar_dtype(ctx, ty) == Some(Dtype::Float64),
+        CType::Void => isa::<NoneType>(ctx, ty) || is_struct(ctx, ty, LangItem::NoneType),
+    }
+}
+
+/// Whether `ty` is a `Pointer` to a scalar of one of `dtypes`.
+fn points_to(ctx: &Context, ty: TypeHandle, dtypes: &[Dtype]) -> bool {
+    holds_reference(ctx, ty)
+        && pointer_struct(ctx, ty)
+            .and_then(|pointer| scalar_dtype(ctx, pointer.element))
+            .is_some_and(|dtype| dtypes.contains(&dtype))
+}
+
+/// Whether `ty` is a vector of one integer lane.
+fn holds_integer(ctx: &Context, ty: TypeHandle) -> bool {
+    scalar_dtype(ctx, ty).is_some_and(|dtype| !dtype.is_float() && dtype != Dtype::Bool)
+}
+
+/// The dtype of a vector of one lane, when both are known.
+fn scalar_dtype(ctx: &Context, ty: TypeHandle) -> Option<Dtype> {
+    match known(ctx, &vector(ctx, ty)?)? {
+        (dtype, 1) => Some(dtype),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

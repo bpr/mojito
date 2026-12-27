@@ -1336,27 +1336,6 @@ holds the stage's rules.
   through the lookups of R3540 (W6.3) and R3541 (W6.4). The emitter declares
   before it emits, so its module has the declarations.
 
-- [ ] **R3553 The verifiers of the `lit`, `mojito`, and `pop` ops check types
-  rebuilt as `Ty`**
-
-  Slice W6.16 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `mojito/slot/verify.rs` (12 exports), `mojito/lifecycle/verify.rs`
-    (4), `pop/call.rs` (5), the other files of `lit/`, `mojito/`, and `pop/`
-    that export, and `hlcf/ops.rs` and `hlcf/interfaces.rs`.
-  - `mojito/lifecycle/verify.rs` finds a call's callee in the `Declarations`
-    it is given (`verify_deinit_receiver`). It takes the `KgenModule` of the
-    `TypeDeclInfo` that `verify_symbol_uses` builds.
-  - Delete `export_pair` (`types.rs`), which the two `hlcf` files and
-    `pop/memory.rs` ask at four sites. `converts`
-    (`kgen/parameter_evaluator.rs`) asks it too, of a parameter's value.
-  - `verify_place_uses` (`mojito/slot/verify.rs`) builds the declarations of the
-    whole module with `export_declarations`. It takes that `TypeDeclInfo`.
-  - `mojito/lifecycle/verify.rs` and `mojito/slot/verify.rs` also ask
-    `Declarations` about a struct's fields. They ask `TypeDeclInfo`.
-  - Done when no verifier in the crate exports.
-  - Depends on R3548 (W6.11).
-  - Model: Opus, Not Planned.
-
 ### Dialect Types Below The Check: The Passes And The Elaborator
 
 Track: `waist-w6c`.
@@ -1554,6 +1533,12 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
     `remove_unused_params.rs` adds each clone to the table for.
   - Read each declaration through the lookups of R3540 (W6.3) and R3541
     (W6.4).
+  - The exports refuse a malformed signature that no verifier does: a method
+    whose first input is no `self`, a parameter whose pog and declaration
+    disagree on its kind, a collector out of place (`export_declaration`,
+    `export_func`, `export_decl`). Give each rule to the verifier of the op that
+    carries the signature, as `lit.fn` has its own (`signs_requirement`), before
+    its export goes.
   - Done when `export_declarations`, `export_type_declarations`, and
     `export_function_declaration` are deleted.
   - Depends on R3552 (W6.15), R3553 (W6.16), R3554 (W6.17), R3555 (W6.18),

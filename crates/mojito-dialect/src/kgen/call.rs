@@ -874,7 +874,7 @@ pub fn verify_symbol_uses(ctx: &Context, module: ModuleOp, packages: Packages<'_
     let info = TypeDeclInfo::of(ctx, module)?;
     verify_struct_creations(ctx, module, &info)?;
     verify::verify_call_uses(ctx, module, &info)?;
-    verify_place_uses(ctx, module, packages)
+    verify_place_uses(ctx, module, &info)
 }
 
 /// Check that each member a struct instance of `module`, the elaborator's

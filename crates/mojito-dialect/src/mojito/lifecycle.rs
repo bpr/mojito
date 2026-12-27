@@ -47,8 +47,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::ref_pack_pointers;
-
 use crate::call_contract::owned_register;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{Canonicalize, FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
@@ -56,6 +54,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
+use crate::kgen::param::order::same_type;
 use crate::lit::ownership::verify_marked_place;
 use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::slot::{ATTR_KEY_MOJITO_SLOTS, PlaceAttr, carried_place, is_slot, set_place};
@@ -63,8 +62,7 @@ use crate::mojito::variant::{constructor, constructor_effects, set_constructor};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::pop::memory::StackAllocationOp;
 use crate::rewriter::nested_ops;
-use crate::type_facts::accessible_as;
-use crate::types::{ExportContext, export_type};
+use crate::type_facts::{accessible_as, ref_pack_pointers};
 
 pliron::dict_key!(
     /// The key of the destructor a `mojito.drop_reg`, `mojito.destroy`, or
@@ -600,14 +598,7 @@ pub(crate) fn lowered_generator(ctx: &Context, function: Ptr<Operation>) -> bool
 /// Whether `found` is a `!lit.ref_pack` and `result` the `!kgen.struct` of
 /// pointers it lowers to (`get_as_kgen_pack`).
 fn pack_pointers(ctx: &Context, found: TypeHandle, result: TypeHandle) -> bool {
-    let params = ExportContext::default();
-    match (
-        export_type(ctx, &params, found),
-        export_type(ctx, &params, result),
-    ) {
-        (Ok(found), Ok(result)) => ref_pack_pointers(&found).as_ref() == Some(&result),
-        _ => false,
-    }
+    ref_pack_pointers(ctx, found).is_some_and(|pointers| same_type(ctx, pointers, result))
 }
 
 pub(crate) mod verify;

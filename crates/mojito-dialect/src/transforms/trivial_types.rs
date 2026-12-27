@@ -20,7 +20,6 @@ use mojito_types::types::Ty;
 
 use crate::export::export_type_declarations;
 use crate::kgen::module::{KgenModule, linked_package};
-use crate::kgen::param::domain::declared_struct;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::types::{ExportContext, export_type};
 
@@ -77,13 +76,10 @@ impl TrivialTypes {
         export_type(ctx, &self.params, ty)
     }
 
-    /// The lifecycle member `member` of the struct `ty` names, `None` for a
-    /// struct without one or any other type.
+    /// The lifecycle member `member` of the struct `ty` names
+    /// ([`TypeDeclInfo::struct_member`]).
     pub fn struct_member(&self, ctx: &Context, ty: TypeHandle, member: &str) -> Option<String> {
-        let applied = declared_struct(ctx, ty)?;
-        self.module()
-            .lookup_struct(&applied.symbol)?
-            .member(ctx, member)
+        self.info.struct_member(ctx, ty, member)
     }
 
     /// Whether a copy of a value of `ty` is the value itself: a

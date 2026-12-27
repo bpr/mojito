@@ -38,20 +38,21 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
+use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::token::SourceSpan;
-use mojito_types::types::{kgen_simd_slots, splats_to};
 
 use super::OptionalName;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::ops::new_op;
+use crate::kgen::param::domain::{LiteralKind, known_dtype, literal_slot};
 use crate::kgen::pog::OptionalType;
-use crate::kgen::types::SimdType;
+use crate::kgen::types::{SimdDtypeSlot, SimdType};
 use crate::lit::types::{RefType, StructType};
 use crate::location::{Locate, SourcePoint};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{ExportContext, dyn_cast, export_type, isa};
+use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `kgen.param_constant`'s [`ConstFormAttr`].
@@ -345,13 +346,13 @@ impl FoldInterface for LiteralMaterializeOp {
 impl Verify for LiteralMaterializeOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let target = self.get_result(ctx).get_type(ctx);
-        if !isa::<SimdType>(ctx, target) {
+        let Some(storage) = dyn_cast::<SimdType>(ctx, target) else {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.literal_materialize` targets a `!kgen.simd` storage, not {}",
                 target.disp(ctx)
             );
-        }
+        };
         let literal = self.get_operand(ctx).get_type(ctx);
         if !is_numeric_literal(ctx, literal) {
             return verify_err!(
@@ -360,12 +361,12 @@ impl Verify for LiteralMaterializeOp {
                 literal.disp(ctx)
             );
         }
-        let params = ExportContext::default();
-        let converts =
-            kgen_simd_slots(export_type(ctx, &params, target)?.kind()).is_some_and(|(lane, _)| {
-                export_type(ctx, &params, literal)
-                    .is_ok_and(|literal| splats_to(literal.kind(), &lane))
-            });
+        let held = literal_slot(ctx, literal).filter(|_| storage.dtype != SimdDtypeSlot::Address);
+        let converts = match held {
+            Some((LiteralKind::Int, _)) => true,
+            Some((LiteralKind::Float, _)) => known_dtype(ctx, &storage).is_none_or(Dtype::is_float),
+            Some((LiteralKind::String, _)) | None => false,
+        };
         if !converts {
             return verify_err!(
                 self.loc(ctx),

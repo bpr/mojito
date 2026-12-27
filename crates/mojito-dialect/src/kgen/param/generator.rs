@@ -15,14 +15,17 @@ use mojito_types::param_expr::ParamError;
 use mojito_types::types::GENERATOR_BINDER_OWNER;
 
 use super::domain::{is_type, spelled, value_type};
+use super::order::same_type;
 use super::type_value::{resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, PayloadSlot};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
-use crate::kgen::pog::{ConstraintOwner, DeclExtra, PogList};
+use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, TypeType};
+use crate::lit::types::TraitType;
+use crate::type_facts::{erase_origins, literal_materializes_to};
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
 /// `generator` with `args` bound to its parameters in declaration order.
@@ -214,6 +217,26 @@ pub fn signature_of(ctx: &Context, ty: TypeHandle) -> Option<GeneratorType> {
     dyn_cast::<GeneratorType>(ctx, ty).map(|generator| generator.clone())
 }
 
+/// Whether a generator of the type `found` converts to the generator type
+/// `declared`, as upstream converts a generator argument.
+///
+/// The two declare the same signature, and `found`'s result is `declared`'s,
+/// or a literal that materializes at it. The parameters of each are its own by
+/// position ([`generator_type`]), so none is renamed to compare them, and no
+/// origin of a result is compared, which the check has proved.
+/// `mojito_types::types::generator_converts` is the check's copy.
+pub fn generator_converts(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
+    let generator =
+        |ty| signature_of(ctx, ty).filter(|generator| !isa::<FuncType>(ctx, generator.body));
+    let Some((found, declared)) = generator(found).zip(generator(declared)) else {
+        return false;
+    };
+    let result = |generator: &GeneratorType| erase_origins(ctx, generator.body);
+    same_signature(ctx, &found, &declared)
+        && (same_type(ctx, result(&found), result(&declared))
+            || literal_materializes_to(ctx, found.body, declared.body))
+}
+
 /// `signature` over its parameters at the ascending positions `kept` alone.
 /// A `where` clause of another one goes with its declaration.
 pub fn retaining(signature: &GeneratorType, kept: &[usize]) -> GeneratorType {
@@ -239,6 +262,42 @@ pub fn retaining(signature: &GeneratorType, kept: &[usize]) -> GeneratorType {
         },
         decls: kept.iter().map(|at| signature.decls[*at].clone()).collect(),
     }
+}
+
+/// Whether two generators declare the same parameters: position by position,
+/// one kind, one type or set of bounds, and the same infer-only and variadic
+/// markers. Names are the declarations' own and take no part.
+fn same_signature(ctx: &Context, left: &GeneratorType, right: &GeneratorType) -> bool {
+    let bounds = |input| dyn_cast::<TraitType>(ctx, input);
+    let inputs = |(left, right): (&TypeHandle, &TypeHandle)| match (bounds(*left), bounds(*right)) {
+        (Some(left), Some(right)) => {
+            left.0.len() == right.0.len() && left.0.iter().all(|bound| right.0.contains(bound))
+        }
+        _ => same_type(ctx, *left, *right),
+    };
+    let inferred = |pog: &PogMetadata| pog.passing == PassingKind::Inferred;
+    let pogs = |(left, right): (&PogMetadata, &PogMetadata)| {
+        inferred(left) == inferred(right) && left.variadic == right.variadic
+    };
+    let decls = |pair: (&DeclExtra, &DeclExtra)| match pair {
+        (DeclExtra::Type { .. }, DeclExtra::Type { .. })
+        | (DeclExtra::Value { .. }, DeclExtra::Value { .. }) => true,
+        (
+            DeclExtra::Origin {
+                lit, mlir_origin, ..
+            },
+            DeclExtra::Origin {
+                lit: more_lit,
+                mlir_origin: more_mlir_origin,
+                ..
+            },
+        ) => lit == more_lit && mlir_origin == more_mlir_origin,
+        _ => false,
+    };
+    left.decls.len() == right.decls.len()
+        && left.decls.iter().zip(&right.decls).all(decls)
+        && left.inputs.iter().zip(&right.inputs).all(inputs)
+        && left.params.pogs.iter().zip(&right.params.pogs).all(pogs)
 }
 
 /// The declarations of `decls` bound to `args`, an unbound one left open.
