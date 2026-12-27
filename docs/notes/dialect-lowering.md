@@ -147,12 +147,10 @@ oracle; MIR stays the pre-elaboration handoff.
      receiver's and collectors' types from its entry block's arguments
      (`Signature::param_ty_with`, `parameter_bindings_of`).
    - The type converter (`kgen_to_llvm/type_converter.rs`, upstream's
-     `POPToLLVMTypeConverter`) exports a type to MIR and lowers it by
-     `lower_ty`, over the declarations `export::export_type_declarations`
-     reads from the module's `lit.struct_decl` and `lit.trait_decl` ops
-     before `lower-kgen-to-llvm` erases them. Since R3225 a struct's is the
-     part a value of it needs, and a function's is read at its own op. A
-     zero-sized type converts to the
+     `POPToLLVMTypeConverter`) lowers a type's handle by `lower_ty`, and
+     reads a struct's fields from the module's `lit.struct_decl` as it needs
+     them. Until R3563 it converted each type to the check's `Ty` first,
+     over a table of the declarations. A zero-sized type converts to the
      empty struct, which the signature drops, as upstream's
      `dropEmptyStructArguments` does.
    - At the function boundary the pass casts as MLIR's materializations
@@ -180,12 +178,14 @@ oracle; MIR stays the pre-elaboration handoff.
      before the call's own error region, copies the outcome's error into
      the call's error slot, as the MIR lowering lands it on the raise
      path; `lower-control-flow` lowers that `if` with the rest.
-   - Landed 2026-12-16 (R3190): the passes share one type converter,
-     built from the module's declarations before `lower-kgen-to-llvm`
-     erases them. Upstream builds one per pass from the target alone,
-     because its lowered struct types are structural; Mojito's nominal
-     `!lit.struct` needs the declarations (the gap R3095 and R3096 own),
-     and once that closes each pass can build its own again.
+   - Landed 2026-12-16 (R3190): the passes share one type converter over
+     the module's declarations. Since R3563 a pass of its own,
+     `erase-type-symbols`, erases those once the last pass that converts a
+     type has run, where `lower-kgen-to-llvm` erased them. Upstream builds
+     one per pass from the target alone, because its lowered struct types
+     are structural; Mojito's nominal `!lit.struct` needs the declarations
+     (the gap R3095 and R3096 own), and once that closes each pass can
+     build its own again.
    - Landed 2026-12-16 (R3190): an aggregate is its storage's pointer, so
      `lower-control-flow` never passes that pointer along a region edge.
      Each edge copies the value into the entered argument's staging
@@ -1020,9 +1020,8 @@ Which declarations a lowering reads, counted over 45 programs:
 | Traits | 1 | 0 |
 
 - **A module declares little it never reads**, so waiting for a type to ask
-  for its struct would save a tenth of the structs at most. A struct still
-  exports before the first pass: `lower-kgen-to-llvm` erases the
-  declarations, as upstream's does, and the passes after it lay structs out.
+  for its struct would save a tenth of the structs at most. Since R3563 none
+  is exported: the converter reads a struct's own op when a type asks for it.
 - **The cost was exporting the same thing again.** Each declaration rebuilt
   every type and parameter expression it names, and each op that asked for
   one rebuilt it too. A Pliron handle is unique to its node in its context,

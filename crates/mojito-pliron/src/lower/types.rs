@@ -4,7 +4,18 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{AddressSpaceSlot, ScalarKind, SimdDtype, SimdWidth, TyKind};
+use mojito_dialect::display::known_space;
+use mojito_dialect::kgen::param::domain::{declared_struct, known, literal_slot, storage};
+use mojito_dialect::kgen::types::{
+    DTypeType, FuncType as KgenFuncType, GeneratorType, NeverType, NoneType, SimdType, StringType,
+    StructType as KgenStructType, VariantType,
+};
+use mojito_dialect::lit::types::{self as lit, RefPackType};
+use mojito_dialect::mojito::{IndexType, RuntimePackType};
+use mojito_dialect::pop::memory::address_space;
+use mojito_dialect::pop::types::ArrayType as PopArrayType;
+use mojito_types::types::ScalarKind;
+use pliron::printable::Printable;
 
 impl ScalarTy {
     /// A pointer in the generic address space: every runtime-owned address
@@ -77,8 +88,8 @@ impl ScalarTy {
     }
 }
 
-/// Classify a checked type for lowering, through the type LLVM translation
-/// sees ([`Declarations::translated_type`]): a vector classifies as its
+/// Classify a type for lowering, through the type LLVM translation
+/// sees ([`TypeDeclInfo::translated_type`]): a vector classifies as its
 /// `!kgen.simd` storage, and a one-field `TrivialRegisterPassable` struct as
 /// its field, as upstream's `LowerKGENToLLVM` type converter unwraps both;
 /// scalars (a one-lane storage) stay SSA; `None`, the field-less literals,
@@ -90,127 +101,114 @@ impl ScalarTy {
 /// aggregate as its storage and ABI form; the lane ops compute on it as an
 /// LLVM fixed vector between the loads and stores.
 pub fn lower_ty(
+    ctx: &Context,
     function: &str,
-    ty: &Ty,
-    layout: TyLayoutCx<'_>,
-    declarations: &Declarations,
-    location: Option<SourceSpan>,
+    ty: TypeHandle,
+    layout: LayoutCx<'_>,
+    info: &TypeDeclInfo,
 ) -> Result<LowerTy, PlironError> {
+    let refuse = |construct: String| PlironError {
+        function: Some(function.to_string()),
+        kind: PlironErrorKind::Unsupported { construct },
+        location: None,
+    };
     // A literal is upstream's field-less `IntLiteral[v]`,
     // `FloatLiteral[v]`, or `StringLiteral[v]`: its readers take the
     // number or text from the type.
-    if ty.is_numeric_literal() || ty.is_string_literal() {
+    if literal_slot(ctx, ty).is_some() {
         return Ok(LowerTy::ZeroSized);
     }
-    if matches!(ty.kind(), TyKind::Struct(..)) {
-        let translated = declarations.translated_type(ty);
-        if translated != *ty {
-            return lower_ty(function, &translated, layout, declarations, location);
+    if isa::<lit::StructType>(ctx, ty) {
+        let translated = info.translated_type(ctx, ty);
+        if translated != ty {
+            return lower_ty(ctx, function, translated, layout, info);
         }
     }
-    match ty.kind() {
-        // The MLIR builtin `i1` is `Bool`'s held `!kgen.scalar<bool>`.
-        TyKind::I1 => Ok(LowerTy::Scalar(ScalarTy::Bool)),
-        // A `!kgen.dtype` is the one-byte code a `DType` holds.
-        TyKind::KgenDtype => Ok(LowerTy::Scalar(ScalarTy::Dtype)),
-        // The MLIR builtin `ui8` is held as the `UInt8` it casts from.
-        TyKind::Ui8 => Ok(LowerTy::Scalar(ScalarTy::of_dtype(Dtype::UInt8))),
-        // The MLIR builtin `index` is held as the `Int` it casts from.
-        TyKind::Index => Ok(LowerTy::Scalar(ScalarTy::Int)),
-        // A one-lane storage is the scalar, so `Int` stays an SSA `i64`.
-        TyKind::KgenSimd {
-            dtype: SimdDtype::Known(dtype),
-            width: SimdWidth::Known(1),
-        } => Ok(LowerTy::Scalar(ScalarTy::of_dtype(*dtype))),
-        // Origins and ownership facts erase after validation; a pointer is
-        // one opaque target pointer in its address space, upstream's
-        // `ptr addrspace(N)`, regardless of its element type.
-        _ if let Some(space) = address_space_slot(ty) => Ok(LowerTy::Scalar(pointer_scalar(
-            function, ty, &space, location,
-        )?)),
-        // A `!kgen.generator` is a trivial register type that holds nothing,
-        // and a `Never` register is never written: its call ends the block.
-        TyKind::None | TyKind::Never | TyKind::Generator(_) => Ok(LowerTy::ZeroSized),
-        // A `!kgen.string`'s storage is the borrowed `MjStrDesc` descriptor.
-        // A retained callable is the two-word `{ invoke, env }` value. A
-        // vector of addresses is its `width` pointers.
-        TyKind::KgenSimd { .. }
-        | TyKind::KgenAddressSimd { .. }
-        | TyKind::Struct(..)
-        | TyKind::Tuple(_)
-        | TyKind::PopArray { .. }
-        | TyKind::RuntimePack(_)
-        | TyKind::LitRefPack { .. }
-        | TyKind::Variant(_)
-        | TyKind::KgenString
-        | TyKind::Func(_)
-            if !ty.is_simd() =>
-        {
-            match layout.layout_of(ty) {
-                // An empty register-passable `!kgen.struct` lowers to a type
-                // that holds nothing, so it has no runtime representation.
-                Ok(computed)
-                    if computed.size == 0
-                        && matches!(ty.kind(), TyKind::Struct(..) | TyKind::Tuple(_))
-                        && declarations.register_passable(ty) =>
-                {
-                    Ok(LowerTy::ZeroSized)
-                }
-                Ok(computed) => Ok(LowerTy::Aggregate {
-                    ty: ty.clone(),
-                    layout: computed,
-                }),
-                Err(error) => Err(PlironError {
-                    function: Some(function.to_string()),
-                    kind: PlironErrorKind::Unsupported {
-                        construct: format!("type `{ty:?}` ({error})"),
-                    },
-                    location,
-                }),
-            }
+    if let Some(scalar) = held_scalar(ctx, ty) {
+        return Ok(LowerTy::Scalar(scalar));
+    }
+    // Origins and ownership facts erase after validation; a pointer is
+    // one opaque target pointer in its address space, upstream's
+    // `ptr addrspace(N)`, regardless of its element type. A space
+    // elaboration left symbolic is a broken invariant, reported rather than
+    // guessed.
+    if let Some(space) = address_space(ctx, ty) {
+        let known = known_space(ctx, &space).ok_or_else(|| {
+            refuse(format!(
+                "a pointer in the unresolved address space {} (`{}`)",
+                source(ctx, &space),
+                source(ctx, ty)
+            ))
+        })?;
+        return Ok(LowerTy::Scalar(ScalarTy::Ptr(known)));
+    }
+    // A `!kgen.generator` is a trivial register type that holds nothing,
+    // and a `Never` register is never written: its call ends the block.
+    let held_by_nothing = dyn_cast::<GeneratorType>(ctx, ty)
+        .is_some_and(|generator| !isa::<KgenFuncType>(ctx, generator.body));
+    if held_by_nothing || isa::<NoneType>(ctx, ty) || isa::<NeverType>(ctx, ty) {
+        return Ok(LowerTy::ZeroSized);
+    }
+    let fields = isa::<KgenStructType>(ctx, ty) || declared_struct(ctx, ty).is_some();
+    // A `!kgen.string`'s storage is the borrowed `MjStrDesc` descriptor.
+    // A retained callable is the two-word `{ invoke, env }` value. A
+    // vector of addresses is its `width` pointers.
+    let laid_out = fields
+        || isa::<SimdType>(ctx, ty)
+        || isa::<PopArrayType>(ctx, ty)
+        || isa::<RuntimePackType>(ctx, ty)
+        || isa::<RefPackType>(ctx, ty)
+        || isa::<VariantType>(ctx, ty)
+        || isa::<StringType>(ctx, ty)
+        || isa::<KgenFuncType>(ctx, ty);
+    if !laid_out {
+        return Err(refuse(format!("type `{}`", source(ctx, ty))));
+    }
+    let computed = layout
+        .layout_of(ctx, ty)
+        .map_err(|error| refuse(format!("type `{}` ({error})", source(ctx, ty))))?;
+    // An empty register-passable `!kgen.struct` lowers to a type that holds
+    // nothing, so it has no runtime representation.
+    let empty = computed.size == 0
+        && fields
+        && info
+            .register_passable(ctx, ty)
+            .map_err(|error| refuse(error.disp(ctx).to_string()))?;
+    Ok(if empty {
+        LowerTy::ZeroSized
+    } else {
+        LowerTy::Aggregate {
+            ty,
+            layout: computed,
         }
-        other => Err(PlironError {
-            function: Some(function.to_string()),
-            kind: PlironErrorKind::Unsupported {
-                construct: format!("type `{other:?}`"),
-            },
-            location,
-        }),
-    }
-}
-
-/// The address-space slot of a `Pointer`, a `!kgen.pointer`, a `!lit.ref`,
-/// or a reference.
-pub fn address_space_slot(ty: &Ty) -> Option<AddressSpaceSlot> {
-    match ty.kind() {
-        TyKind::Ref(reference) => Some(reference.address_space.clone()),
-        kind => kind.pointer_address_space(),
-    }
-}
-
-/// The `Ptr` scalar of the pointer or reference type `ty` in `space`. A
-/// space elaboration left symbolic is a broken invariant, reported rather
-/// than guessed.
-pub(super) fn pointer_scalar(
-    function: &str,
-    ty: &Ty,
-    space: &AddressSpaceSlot,
-    location: Option<SourceSpan>,
-) -> Result<ScalarTy, PlironError> {
-    space.known().map(ScalarTy::Ptr).ok_or_else(|| PlironError {
-        function: Some(function.to_string()),
-        kind: PlironErrorKind::Unsupported {
-            construct: format!("a pointer in the unresolved address space {space} (`{ty}`)"),
-        },
-        location,
     })
 }
 
 /// The address space of the pointer value `value`.
 pub fn value_address_space(ctx: &Context, value: Value) -> u32 {
-    value
-        .get_type(ctx)
-        .deref(ctx)
-        .downcast_ref::<PointerType>()
-        .map_or(0, PointerType::address_space)
+    dyn_cast::<PointerType>(ctx, value.get_type(ctx)).map_or(0, |pointer| pointer.address_space())
+}
+
+/// The scalar a builtin or storage type `ty` is: the `Bool`, `UInt8`, or
+/// `Int` an MLIR `i1`, `ui8`, or `index` is held as, the one-byte code a
+/// `!kgen.dtype` is, and the lane of a one-lane `!kgen.simd`, so an `Int`
+/// stays an SSA `i64`.
+fn held_scalar(ctx: &Context, ty: TypeHandle) -> Option<ScalarTy> {
+    if isa::<DTypeType>(ctx, ty) {
+        return Some(ScalarTy::Dtype);
+    }
+    if isa::<IndexType>(ctx, ty) {
+        return Some(ScalarTy::Int);
+    }
+    if let Some(integer) = dyn_cast::<IntegerType>(ctx, ty) {
+        return match integer.width() {
+            1 => Some(ScalarTy::Bool),
+            8 => Some(ScalarTy::of_dtype(Dtype::UInt8)),
+            _ => None,
+        };
+    }
+    match known(ctx, &storage(ctx, ty)?)? {
+        (dtype, 1) => Some(ScalarTy::of_dtype(dtype)),
+        _ => None,
+    }
 }

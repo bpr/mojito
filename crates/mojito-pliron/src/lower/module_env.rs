@@ -5,14 +5,20 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::kgen_to_llvm::type_converter::TypeConverter;
 use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+use mojito_dialect::call_contract::owned_convention;
+use mojito_dialect::display::known_space;
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
+use mojito_dialect::kgen::types::{
+    FuncType as KgenFuncType, GeneratorType, NeverType, NoneType, PointerType as KgenPointerType,
+};
+use mojito_dialect::lit::signature::PayloadRefArg;
+use mojito_dialect::lit::types::StructType as LitStructType;
 use mojito_dialect::mangling::instance_symbol;
-use mojito_dialect::types::{import_ty_args, import_type};
-use mojito_types::ct::CtValue;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, TyArg, TyKind};
+use mojito_dialect::types::PayloadTyArg;
+use mojito_types::param_expr::ParamError;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::printable::Printable;
 use pliron_llvm::attributes::{AggregateAttr, SymbolAddrAttr};
@@ -67,31 +73,35 @@ pub fn thunk_function(
     func
 }
 
-/// The native signature of the function `name` of `signature`, its slots
+/// The native signature of the function `name`, whose operands bind as
+/// `operands` and whose call gives back `results`, none for a body no
+/// declaration types: the one classification every function takes
+/// (`docs/notes/dialect-lowering.md`, decision 4). Its slots are
 /// typed by `slot_tys` and bound as `bindings` says
-/// ([`mojito_dialect::call_bindings::parameter_bindings_of`]): the one
-/// classification every function takes
-/// (`docs/notes/dialect-lowering.md`, decision 4). `lower` gives
-/// each type's representation, as [`lower_ty`] does. A slot its entry types
+/// ([`mojito_dialect::call_bindings::parameter_bindings_of`]), and
+/// `converter` gives each type's representation. A slot its entry types
 /// by nothing is refused.
 pub fn native_signature(
     ctx: &Context,
     name: &str,
-    signature: mojito_checked::declarations::Signature<'_>,
-    (slot_tys, bindings): (&[Option<Ty>], Vec<ParameterBinding>),
-    layout: TyLayoutCx<'_>,
-    lower: &dyn Fn(&Ty) -> Result<LowerTy, PlironError>,
+    (operands, results): (&CalleeSignature, Option<CalleeResults>),
+    (slot_tys, bindings): (&[Option<TypeHandle>], Vec<ParameterBinding>),
+    converter: &TypeConverter,
 ) -> Result<FnSignature, PlironError> {
-    let ret_ty = &signature.ret_ty();
-    let (result, returns_value, ret, sret, outcome) = if signature.returns_reference() {
-        if signature.can_raise() {
-            let outcome = reference_outcome(layout, ret_ty).map_err(|error| PlironError {
-                function: Some(name.to_string()),
-                kind: PlironErrorKind::Unsupported {
-                    construct: format!("raising reference return ({error})"),
-                },
-                location: None,
-            })?;
+    let refuse = |construct: String| PlironError {
+        function: Some(name.to_string()),
+        kind: PlironErrorKind::Unsupported { construct },
+        location: None,
+    };
+    let layout = converter.layout();
+    let none: TypeHandle = NoneType::get(ctx).into();
+    let ret_ty = results.map_or(none, |results| results.returned);
+    let can_raise = results.is_some_and(|results| results.can_raise(ctx));
+    let returns_reference = results.is_some_and(|results| results.returns_reference);
+    let (result, returns_value, ret, sret, outcome) = if returns_reference {
+        if can_raise {
+            let outcome = reference_outcome(ctx, layout, ret_ty)
+                .map_err(|error| refuse(format!("raising reference return ({error})")))?;
             (
                 VoidType::get(ctx).to_handle(),
                 false,
@@ -110,23 +120,22 @@ pub fn native_signature(
                 None,
             )
         }
-    } else if signature.can_raise() {
+    } else if can_raise {
         // A raising function returns `void` through a prepended outcome
         // out-pointer; its ok payload (any kind) lives inline in the outcome.
         // A `raises -> Never` function's ok arm is never taken: it has the
         // `raises -> None` outcome.
-        let ret_ty = if *ret_ty == TyKind::Never {
-            &mojito_types::types::Ty::none()
+        let ret_ty = if isa::<NeverType>(ctx, ret_ty) {
+            none
         } else {
             ret_ty
         };
-        let ok = lower(ret_ty)?;
-        let composed = layout.outcome_layout(ret_ty).map_err(|error| PlironError {
-            function: Some(name.to_string()),
-            kind: PlironErrorKind::Unsupported {
-                construct: format!("raising return of `{ret_ty}` ({error})"),
-            },
-            location: None,
+        let ok = converter.lower_ty(ctx, name, ret_ty)?;
+        let composed = layout.outcome_layout(ctx, ret_ty).map_err(|error| {
+            refuse(format!(
+                "raising return of `{}` ({error})",
+                source(ctx, ret_ty)
+            ))
         })?;
         let outcome = OutcomeAbi {
             layout: composed.layout,
@@ -143,7 +152,7 @@ pub fn native_signature(
             Some(outcome),
         )
     } else {
-        match lower(ret_ty)? {
+        match converter.lower_ty(ctx, name, ret_ty)? {
             LowerTy::ZeroSized => (
                 VoidType::get(ctx).to_handle(),
                 false,
@@ -165,12 +174,10 @@ pub fn native_signature(
         .iter()
         .enumerate()
         .map(|(slot, ty)| {
-            ty.clone().ok_or_else(|| PlironError {
-                function: Some(name.to_string()),
-                kind: PlironErrorKind::Unsupported {
-                    construct: format!("parameter {slot}, which its entry types by nothing"),
-                },
-                location: None,
+            ty.ok_or_else(|| {
+                refuse(format!(
+                    "parameter {slot}, which its entry types by nothing"
+                ))
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -182,18 +189,19 @@ pub fn native_signature(
     // An owned parameter `lower-arg-conventions` keeps in memory passes as
     // the pointer to its caller's temporary, as a `mut` one passes its
     // caller's storage.
+    let convention = |slot: usize| operands.slot(slot).and_then(|(_, input)| input.convention);
     let mut ref_params: Vec<bool> = (0..param_types.len())
         .map(|slot| {
-            signature.is_ref(slot)
-                || (signature.is_owned(slot)
+            ArgConvention::is_reference(convention(slot))
+                || (convention(slot) == Some(ArgConvention::Var)
                     && bindings.get(slot) == Some(&ParameterBinding::Address))
         })
         .collect();
     // A `byref_result` held as a scalar is the caller's result storage, as
     // an aggregate one is: its writes reach the caller.
-    let result_slot = signature.result_slot();
+    let result_slot = operands.result.map(|_| operands.slot_count() - 1);
     for (index, ty) in param_types.iter().enumerate() {
-        let lowered = lower(ty)?;
+        let lowered = converter.lower_ty(ctx, name, *ty)?;
         if result_slot == Some(index)
             && matches!(lowered, LowerTy::Scalar(_))
             && let Some(result) = ref_params.get_mut(index)
@@ -228,13 +236,13 @@ pub fn native_signature(
         // the callee ends the value, so the register passed to it
         // transfers.
         owned_params: (0..param_types.len())
-            .map(|slot| signature.is_owned(slot) || signature.is_deinit(slot))
+            .map(|slot| owned_convention(convention(slot)))
             .collect(),
         ref_params,
         bindings,
-        deinit_receiver: signature.is_deinit(0),
+        deinit_receiver: convention(0) == Some(ArgConvention::Deinit),
         byref_result: result_slot.is_some(),
-        result_form: if signature.returns_reference() {
+        result_form: if returns_reference {
             ResultForm::Reference
         } else {
             ResultForm::Value
@@ -242,8 +250,8 @@ pub fn native_signature(
     })
 }
 
-/// The native ABI of a call through a callable value whose checked
-/// contract is `contract`, a `TyKind::Func`, in the function `name`, by the
+/// The native ABI of a call through a callable value whose contract is
+/// `contract`, a `!kgen.func`, in the function `name`, by the
 /// rules [`native_signature`] applies to a compiled callee: a raising
 /// contract returns through a prepended outcome out-pointer, an aggregate
 /// return through prepended sret storage, never both, and the
@@ -253,64 +261,67 @@ pub fn native_signature(
 pub fn contract_abi(
     ctx: &Context,
     name: &str,
-    contract: &Ty,
-    layout: TyLayoutCx<'_>,
-    (declarations, info): (&Declarations, &TypeDeclInfo),
+    contract: TypeHandle,
+    converter: &TypeConverter,
 ) -> Result<ContractAbi, PlironError> {
     let refuse = |construct: String| PlironError {
         function: Some(name.to_string()),
         kind: PlironErrorKind::Unsupported { construct },
         location: None,
     };
-    let Some(
-        signature @ FuncTy {
-            params,
-            ret,
-            variadic,
-            variadic_convention,
-            kw_variadic,
-            raises,
-            error,
-            conventions,
-            ref_params,
-            ref_return,
-            ..
-        },
-    ) = contract.as_func()
-    else {
-        let construct = match contract.kind() {
-            TyKind::GenericFunc(_) => "generic callable value invocation".to_string(),
-            other => format!("indirect call through `{other}`"),
-        };
-        return Err(refuse(construct));
+    let func = dyn_cast::<KgenFuncType>(ctx, contract);
+    let signature = func.as_ref().and_then(|func| {
+        Some((
+            CalleeSignature::of_value(ctx, func)?,
+            CalleeResults::of_value(ctx, func)?,
+            &func.metadata.origins,
+        ))
+    });
+    let Some((operands, results, origins)) = signature else {
+        let generic = dyn_cast::<GeneratorType>(ctx, contract)
+            .is_some_and(|generator| isa::<KgenFuncType>(ctx, generator.body));
+        return Err(refuse(if generic {
+            "generic callable value invocation".to_string()
+        } else {
+            format!("indirect call through `{}`", source(ctx, contract))
+        }));
     };
-    if let Some(space) = ref_params
+    if let Some(space) = origins
+        .ref_args
         .iter()
-        .flatten()
-        .chain(ref_return.as_deref())
-        .map(|sig| &sig.address_space)
-        .find(|space| !space.is_generic())
+        .chain([&origins.ref_result])
+        .filter_map(|contract| match contract {
+            PayloadRefArg::Ref(contract) => Some(&contract.address_space),
+            PayloadRefArg::Plain => None,
+        })
+        .find(|space| known_space(ctx, space) != Some(0))
     {
         return Err(refuse(format!(
-            "a `ref` in {space} in an indirect-call contract, whose native ABI records \
-                 no address space (R2432)"
+            "a `ref` in {} in an indirect-call contract, whose native ABI records \
+                 no address space (R2432)",
+            source(ctx, space)
         )));
     }
+    let layout = converter.layout();
+    let ret = results.returned;
     // A `raises Never` contract has the nonraising ABI, as a function
     // whose error type elaborates to `Never` does.
-    let raises = &(*raises && error.as_ref().is_none_or(|error| *error != TyKind::Never));
-    let returns_reference = ref_return.is_some();
-    let (result, returns_value, sret, outcome) = if returns_reference && *raises {
-        let outcome = reference_outcome(layout, ret)
+    let raises = results.can_raise(ctx);
+    let returns_reference = results.returns_reference;
+    let (result, returns_value, sret, outcome) = if returns_reference && raises {
+        let outcome = reference_outcome(ctx, layout, ret)
             .map_err(|error| refuse(format!("raising reference return ({error})")))?;
         (VoidType::get(ctx).to_handle(), false, None, Some(outcome))
     } else if returns_reference {
         (PointerType::get(ctx, 0).into(), true, None, None)
-    } else if *raises {
-        let ok = lower_ty(name, ret, layout, declarations, None)?;
-        let composed = layout
-            .outcome_layout(ret)
-            .map_err(|error| refuse(format!("raising indirect return of `{ret}` ({error})")))?;
+    } else if raises {
+        let ok = converter.lower_ty(ctx, name, ret)?;
+        let composed = layout.outcome_layout(ctx, ret).map_err(|error| {
+            refuse(format!(
+                "raising indirect return of `{}` ({error})",
+                source(ctx, ret)
+            ))
+        })?;
         let outcome = OutcomeAbi {
             layout: composed.layout,
             ok_offset: composed.offsets[1],
@@ -320,7 +331,7 @@ pub fn contract_abi(
         };
         (VoidType::get(ctx).to_handle(), false, None, Some(outcome))
     } else {
-        match lower_ty(name, ret, layout, declarations, None)? {
+        match converter.lower_ty(ctx, name, ret)? {
             LowerTy::ZeroSized => (VoidType::get(ctx).to_handle(), false, None, None),
             LowerTy::Scalar(scalar) => (scalar.handle(ctx), true, None, None),
             LowerTy::Aggregate { layout, .. } => {
@@ -336,53 +347,54 @@ pub fn contract_abi(
     // The environment pointer rides every indirect call (null for a
     // bare function value); the thunk unpacks it.
     param_handles.push(ptr_ty);
-    let mut lowered_params = Vec::with_capacity(params.len());
-    let mut owned_params = Vec::with_capacity(params.len());
-    let mut by_reference = Vec::with_capacity(params.len());
-    let unnamed = |error: pliron::result::Error| refuse(error.disp(ctx).to_string());
-    // The operands in the order a call passes them (`FuncTy::call_layout`):
-    // the regular parameters, each collector at its slot.
-    let call_layout = signature.call_layout();
+    let call_layout = operands.layout;
+    let mut lowered_params = Vec::with_capacity(call_layout.len());
+    let mut owned_params = Vec::with_capacity(call_layout.len());
+    let mut by_reference = Vec::with_capacity(call_layout.len());
+    let unnamed = |error: ParamError| refuse(error.to_string());
+    // The operands in the order a call passes them: the regular parameters,
+    // each collector at its slot.
     for slot in (0..call_layout.len()).filter_map(|index| call_layout.slot(index)) {
         let (ty, convention, addressed) = match slot {
-            LayoutSlot::Regular(index) => (
-                params[index].clone(),
-                conventions.get(index).copied().flatten(),
-                ref_params.get(index).is_some_and(Option::is_some)
-                    || matches!(
-                        conventions.get(index).copied().flatten(),
-                        Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
-                    ),
-            ),
-            LayoutSlot::Variadic => {
-                let Some(element) = variadic else { continue };
-                let owned = *variadic_convention == Some(ArgConvention::Var);
-                let mutable = owned || *variadic_convention == Some(ArgConvention::Mut);
-                let ty = collector_instance(
-                    ctx,
-                    LangItem::VariadicList,
-                    [
-                        TyArg::value(CtValue::Bool(mutable)),
-                        TyArg::Ty(element.clone()),
-                        TyArg::value(CtValue::Bool(owned)),
-                    ],
+            LayoutSlot::Regular(index) => {
+                let input = operands.parameters[index];
+                (
+                    input.ty,
+                    input.convention,
+                    input.reference || input.convention == Some(ArgConvention::Out),
                 )
-                .map_err(unnamed)?;
-                (ty, *variadic_convention, false)
+            }
+            LayoutSlot::Variadic => {
+                let Some(element) = operands.collector else {
+                    continue;
+                };
+                let owned = element.convention == Some(ArgConvention::Var);
+                let mutable = owned || element.convention == Some(ArgConvention::Mut);
+                let flag = |value: bool| {
+                    constant_of(ctx, PayloadValue::Bool(value))
+                        .map(PayloadTyArg::Val)
+                        .map_err(unnamed)
+                };
+                let arguments = vec![flag(mutable)?, PayloadTyArg::Ty(element.ty), flag(owned)?];
+                let ty = collector_instance(ctx, LangItem::VariadicList, arguments);
+                (ty, element.convention, false)
             }
             LayoutSlot::KwVariadic => {
-                let Some(element) = kw_variadic else { continue };
-                let element = [TyArg::Ty(element.clone())];
-                let ty = collector_instance(ctx, LangItem::StringDict, element).map_err(unnamed)?;
-                (ty, Some(ArgConvention::Var), false)
+                let Some(element) = operands.keyword_collector else {
+                    continue;
+                };
+                let arguments = vec![PayloadTyArg::Ty(element.ty)];
+                let ty = collector_instance(ctx, LangItem::StringDict, arguments);
+                (ty, element.convention, false)
             }
         };
-        let lowered = lower_ty(name, &ty, layout, declarations, None)?;
+        let lowered = converter.lower_ty(ctx, name, ty)?;
         // An owned parameter `lower-arg-conventions` keeps in memory
         // passes the pointer to the caller's temporary.
         let in_memory = || {
-            import_type(ctx, &ty)
-                .and_then(|ty| info.owned_in_memory(ctx, ty))
+            converter
+                .type_decl_info()
+                .owned_in_memory(ctx, ty)
                 .map_err(|error| refuse(error.disp(ctx).to_string()))
         };
         let by_ref = addressed || convention == Some(ArgConvention::Var) && in_memory()?;
@@ -393,10 +405,7 @@ pub fn contract_abi(
             LowerTy::ZeroSized => {}
         }
         lowered_params.push(lowered);
-        owned_params.push(matches!(
-            convention,
-            Some(ArgConvention::Var | ArgConvention::Deinit)
-        ));
+        owned_params.push(owned_convention(convention));
         by_reference.push(by_ref);
     }
     let func_ty = FuncType::get(ctx, result, param_handles, false);
@@ -614,16 +623,11 @@ pub fn string_global(ctx: &mut Context, name: Identifier, bytes: &[u8]) -> Globa
 /// tagged outcome carries a single place pointer as its ok payload. Compiled
 /// callees and indirect-call contracts classify by this one rule.
 pub(super) fn reference_outcome(
-    layout: TyLayoutCx<'_>,
-    referent: &Ty,
+    ctx: &Context,
+    layout: LayoutCx<'_>,
+    referent: TypeHandle,
 ) -> Result<OutcomeAbi, LayoutError> {
-    let pointer = Ty::pointer(
-        referent.clone(),
-        mojito_types::origin::Origin::Untracked { mutable: true },
-        &mojito_types::origin::Mutability::Mutable,
-        mojito_types::types::AddressSpaceSlot::GENERIC,
-    );
-    let composed = layout.outcome_layout(&pointer)?;
+    let composed = layout.outcome_layout(ctx, KgenPointerType::generic(ctx, referent))?;
     Ok(OutcomeAbi {
         layout: composed.layout,
         ok_offset: composed.offsets[1],
@@ -698,12 +702,7 @@ fn byte_run(ctx: &Context, bytes: &[u8]) -> Option<(TypeHandle, Box<dyn TypedAtt
 
 /// The elaborated instance of the collector struct `item` at `arguments`,
 /// its origins erased as an instance's symbol erases them.
-fn collector_instance<const N: usize>(
-    ctx: &Context,
-    item: LangItem,
-    arguments: [TyArg; N],
-) -> pliron::result::Result<Ty> {
-    let instance = instance_symbol(ctx, item.linked(), &import_ty_args(ctx, &arguments)?);
-    let instance = SymbolRef::new(instance);
-    Ok(Ty::new(TyKind::Struct(instance, arguments.into())))
+fn collector_instance(ctx: &Context, item: LangItem, arguments: Vec<PayloadTyArg>) -> TypeHandle {
+    let instance = instance_symbol(ctx, item.linked(), &arguments);
+    LitStructType::get(ctx, instance, arguments).into()
 }

@@ -26,11 +26,13 @@ use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::op_interfaces::CastOpWithNNegInterface;
 use pliron_llvm::ops::{CallOp, ICmpOp, LoadOp, StoreOp, ZExtOp};
 
+use mojito_dialect::display::source;
 use mojito_dialect::kgen::memory::{GepIndex, gep_index};
+use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use mojito_dialect::mojito::variant::{VariantCopyOp, VariantTagOp, VariantTakeOp, constructor};
+use mojito_dialect::types::dyn_cast;
 use mojito_native::native::layout::VariantLayout;
-use mojito_types::types::{Ty, TyKind};
 
 use super::super::llvm_lowering_utils::{
     byte_offset, copy_value, entry_storage, insert, integer, store_value, trap_if,
@@ -103,31 +105,32 @@ impl AggregateSite<'_, '_> {
         Ok(storage)
     }
 
-    /// `mojito.variant_copy` of the variant at `source`, holding the
+    /// `mojito.variant_copy` of the variant at `copied`, holding the
     /// alternative `selected` at `index`.
     fn variant_copy(
         &mut self,
         ctx: &mut Context,
-        source: Value,
-        (index, selected): (u32, &Ty),
+        copied: Value,
+        (index, selected): (u32, TypeHandle),
         layout: VariantLayout,
     ) -> Result<Value> {
         let storage = self.tagged_storage(ctx, index, layout);
-        let source = self.payload_address(ctx, source, layout);
+        let copied = self.payload_address(ctx, copied, layout);
         let address = self.payload_address(ctx, storage, layout);
         if let Some(member) = constructor(ctx, self.op) {
-            self.construct(ctx, &member.symbol, address, source)?;
+            self.construct(ctx, &member.symbol, address, copied)?;
             return Ok(storage);
         }
-        let payload = self.pass.converter.layout(ctx).layout_of(selected);
+        let payload = self.pass.converter.layout().layout_of(ctx, selected);
         let payload = payload.map_err(|error| {
+            let selected = source(ctx, selected);
             self.refuse(ctx, &format!("over `{selected}`, of no layout ({error})"))
         })?;
         copy_value(
             ctx,
             self.rewriter,
             &self.loc,
-            (address, source),
+            (address, copied),
             selected,
             payload,
         );
@@ -229,7 +232,7 @@ impl AggregateSite<'_, '_> {
 
     /// The alternative the op's index selects of `alternatives`, with its
     /// tag.
-    fn selected<'t>(&self, ctx: &Context, alternatives: &'t [Ty]) -> Result<(u32, &'t Ty)> {
+    fn selected(&self, ctx: &Context, alternatives: &[TypeHandle]) -> Result<(u32, TypeHandle)> {
         let Some(GepIndex::Known(index)) = gep_index(ctx, self.op) else {
             return Err(self.refuse(ctx, "of a symbolic alternative, which elaboration closes"));
         };
@@ -238,23 +241,28 @@ impl AggregateSite<'_, '_> {
             .and_then(|tag| {
                 alternatives
                     .get(tag as usize)
-                    .map(|selected| (tag, selected))
+                    .map(|selected| (tag, *selected))
             })
             .ok_or_else(|| self.refuse(ctx, &format!("of the absent alternative {index}")))
     }
 
     /// The alternatives and layout of the `!kgen.variant` dialect type
     /// `ty`.
-    fn variant_shape(&self, ctx: &Context, ty: TypeHandle) -> Result<(Vec<Ty>, VariantLayout)> {
-        let ty = self.pass.converter.ty(ctx, ty)?;
-        let TyKind::Variant(alternatives) = ty.kind() else {
+    fn variant_shape(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+    ) -> Result<(Vec<TypeHandle>, VariantLayout)> {
+        let Some(alternatives) = dyn_cast::<VariantType>(ctx, ty).map(|variant| variant.0.clone())
+        else {
+            let ty = source(ctx, ty);
             return Err(self.refuse(ctx, &format!("of `{ty}`, which is no `!kgen.variant`")));
         };
         self.pass
             .converter
-            .layout(ctx)
-            .variant_layout(alternatives)
-            .map(|layout| (alternatives.clone(), layout))
+            .layout()
+            .variant_layout(ctx, &alternatives)
+            .map(|layout| (alternatives, layout))
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))
     }
 }

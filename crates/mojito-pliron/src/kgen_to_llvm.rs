@@ -13,7 +13,7 @@
 //! Upstream runs seven passes, in order; the pipeline runs those that have
 //! content, and leaves each other out until the entry that gives it some.
 //! They share one type converter ([`type_converter::TypeConverter`]),
-//! built from the module's declarations before the first runs, and the
+//! which reads the module's declaration ops, and the
 //! `invoke` thunks of the module's function values ([`thunks::Thunks`]):
 //!
 //! 1. `lower-kgen-to-llvm` ([`lower_kgen_to_llvm`]): functions, their
@@ -44,8 +44,11 @@
 //!
 //! The fourth to the sixth are one group nested on each `llvm.func`
 //! ([`on_each_function`]), as upstream's pipeline nests them, so a function
-//! goes through all three before the next starts. None of them reads or
-//! changes the module around its function.
+//! goes through all three before the next starts. None of them
+//! changes the module around its function. Upstream's
+//! `lower-kgen-to-llvm` erases the module's type symbols at its end; here
+//! the converter still reads them, so [`erase_type_symbols`] does after the
+//! last pass that converts a type.
 //!
 //! A value a conversion gives an op's result reaches its readers through
 //! [`llvm_lowering_utils::replace_converted`]: one yet to convert reads a
@@ -79,6 +82,7 @@
 
 pub mod constants;
 pub mod debug_info_to_llvm;
+pub mod erase_type_symbols;
 pub mod guard_pointer_offsets;
 pub mod legality;
 pub mod llvm_lowering_utils;
@@ -115,6 +119,7 @@ use crate::{
     unsupported, verify_module,
 };
 use debug_info_to_llvm::DebugInfoToLlvmPass;
+use erase_type_symbols::EraseTypeSymbolsPass;
 use guard_pointer_offsets::GuardPointerOffsetsPass;
 use legality::{LeftoverOpFirst, LlvmLegality};
 use llvm_lowering_utils::declares;
@@ -190,6 +195,7 @@ fn lower_recording(
         LeftoverOpFirst(ReconcileUnrealizedCastsPass),
     ));
     passes.add_pass(on_each_function(function_passes));
+    passes.add_pass(timed(erase_type_symbols::PASS_NAME, EraseTypeSymbolsPass));
     passes.add_pass(timed(
         legality::PASS_NAME,
         LeftoverOpFirst(LegalityCheckPass::new(legality::PASS_NAME, LlvmLegality)),

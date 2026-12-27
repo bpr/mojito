@@ -25,7 +25,9 @@ use pliron_llvm::ops::ConstantOp;
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::display::source;
-use mojito_dialect::kgen::constant::{ConstantAttr, IsRunInComptimeInterpreterOp, ParamConstantOp};
+use mojito_dialect::kgen::constant::{
+    Constant, ConstantAttr, IsRunInComptimeInterpreterOp, ParamConstantOp,
+};
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::materialize::{Image, materialize};
@@ -122,13 +124,21 @@ pub fn materialized(
     value: &PayloadValue,
     ty: TypeHandle,
 ) -> Result<Image, String> {
-    materialize(ctx, converter.layout(ctx).layout, value, ty).map_err(|error| {
+    materialize(ctx, converter.layout(), value, ty).map_err(|error| {
         format!(
             "whose value `{}` at `{}` has no image ({error})",
             spelled_value(ctx, value),
             source(ctx, ty)
         )
     })
+}
+
+/// `constant` as a refusal spells it.
+pub fn spelled_constant(ctx: &Context, constant: &Constant) -> String {
+    match &constant.value {
+        ConstantAttr::Param(value) => source(ctx, value.0).to_string(),
+        ConstantAttr::UninitMem(_) => "#interp.uninitmem".to_string(),
+    }
 }
 
 /// The `llvm.constant` of `scalar` whose bytes are `bytes`.

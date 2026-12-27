@@ -461,8 +461,7 @@ impl Site<'_, '_> {
         let image = self.image(ctx, &value, element)?;
         let align = self
             .converter
-            .layout(ctx)
-            .layout
+            .layout()
             .layout_of(ctx, element)
             .map_err(|error| {
                 self.refuse(ctx, &format!("whose element does not lay out ({error})"))

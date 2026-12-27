@@ -22,20 +22,21 @@ use pliron_llvm::ops::{
     AtomicCmpxchgOp, AtomicLoadOp, AtomicRmwOp, AtomicStoreOp, ExtractValueOp, FenceOp, StoreOp,
 };
 
-use mojito_dialect::kgen::constant::export_constant;
+use mojito_dialect::display::source;
+use mojito_dialect::kgen::types::StructType;
 use mojito_dialect::pop::atomic::{
     AtomicCmpxchgOp as PopAtomicCmpxchgOp, AtomicRmwOp as PopAtomicRmwOp, FenceOp as PopFenceOp,
     Ordering, ordering, syncscope,
 };
 use mojito_dialect::pop::memory::{LoadOp as PopLoadOp, StoreOp as PopStoreOp};
+use mojito_dialect::types::dyn_cast;
 use mojito_types::mlir::AtomicOrdering;
-use mojito_types::types::TyKind;
 
+use super::super::constants::spelled_constant;
 use super::super::llvm_lowering_utils::{byte_offset, entry_storage, insert};
 use super::{Form, Result, Site};
 use crate::lower::{
-    LowerTy, ScalarTy, atomic_element, closed_ordering, llvm_ordering, rmw_kind, scalar_bytes,
-    sync_scope,
+    LowerTy, ScalarTy, atomic_element, llvm_ordering, rmw_kind, scalar_bytes, sync_scope,
 };
 
 impl Site<'_, '_> {
@@ -142,22 +143,26 @@ impl Site<'_, '_> {
         let Some(ordering) = ordering else {
             return Err(self.refuse(ctx, "of no ordering"));
         };
-        if let Some(known) = ordering.known() {
-            return Ok(known);
+        match ordering {
+            Ordering::Known(ordering) => Ok(ordering),
+            Ordering::Constant(constant) => {
+                let ordering = spelled_constant(ctx, &constant);
+                Err(self.refuse(ctx, &format!("at the open ordering `{ordering}`")))
+            }
         }
-        let constant = ordering.export(ctx, self.converter.params())?;
-        closed_ordering(&constant)
-            .ok_or_else(|| self.refuse(ctx, &format!("at the open ordering `{constant:?}`")))
     }
 
     /// The LLVM scope of the op's `syncscope`, the system's when it has
     /// none.
     fn scope(&self, ctx: &Context) -> Result<SyncScopeAttr> {
-        let constant = syncscope(ctx, self.op)
-            .map(|scope| export_constant(ctx, self.converter.params(), &scope))
-            .transpose()?;
-        sync_scope(constant.as_ref())
-            .ok_or_else(|| self.refuse(ctx, &format!("at the scope `{constant:?}`")))
+        let scope = syncscope(ctx, self.op);
+        sync_scope(ctx, scope.as_ref()).ok_or_else(|| {
+            let scope = scope.map(|scope| spelled_constant(ctx, &scope));
+            self.refuse(
+                ctx,
+                &format!("at the scope `{}`", scope.unwrap_or_default()),
+            )
+        })
     }
 
     /// The scalar an atomic op's element `value` lowers to, an element
@@ -166,7 +171,7 @@ impl Site<'_, '_> {
         match self.lowered(ctx, value.get_type(ctx))? {
             LowerTy::Scalar(scalar) if atomic_element(scalar) => Ok(scalar),
             _ => {
-                let ty = self.converter.ty(ctx, value.get_type(ctx))?;
+                let ty = source(ctx, value.get_type(ctx));
                 Err(self.refuse(ctx, &format!("of an atomic access to `{ty}`")))
             }
         }
@@ -176,14 +181,15 @@ impl Site<'_, '_> {
     /// the op's `!kgen.struct` of the value and its `!kgen.scalar<bool>`.
     fn store_pair(&mut self, ctx: &mut Context, pair: Value) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
-        let ty = self.converter.ty(ctx, result)?;
-        let TyKind::Tuple(elements) = ty.kind() else {
+        let elements = dyn_cast::<StructType>(ctx, result).map(|pair| pair.0.clone());
+        let Some(elements) = elements else {
+            let ty = source(ctx, result);
             return Err(self.refuse(ctx, &format!("whose result `{ty}` is no pair")));
         };
         let composed = self
             .converter
-            .layout(ctx)
-            .struct_layout(elements)
+            .layout()
+            .struct_layout(ctx, &elements)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);

@@ -48,6 +48,8 @@ use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::ops::{CallOp, FuncOp, ICmpOp, LoadOp, UndefOp};
 use pliron_llvm::types::{FuncType, PointerType};
 
+use mojito_ast::lang_items::LangItem;
+use mojito_dialect::display::source;
 use mojito_dialect::hlcf::ops::IfOp;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp as KgenCallOp, CallOpInterface, CallOperands, CallParamOp,
@@ -56,10 +58,12 @@ use mojito_dialect::kgen::call::{
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::StructType as LitStructType;
 use mojito_dialect::mojito::call::CallMethodOp;
+use mojito_dialect::mojito::slot::peeled;
+use mojito_dialect::types::{PayloadAddressSpace, dyn_cast, isa};
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::MJ_TAG_ERR;
-use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 
 use super::{HeldError, KgenToLlvm, enclosing_function};
 use crate::kgen_to_llvm::carried;
@@ -155,10 +159,7 @@ impl KgenToLlvm<'_> {
                 "`kgen.call_indirect` takes its callee first and carries its `mojito_call_indirect`"
             );
         };
-        let generic = gap
-            .param_decls
-            .deref(ctx)
-            .downcast_ref::<GeneratorType>()
+        let generic = dyn_cast::<GeneratorType>(ctx, gap.param_decls)
             .is_some_and(|declared| !declared.inputs.is_empty());
         if generic {
             return Err(site.refuse(
@@ -170,22 +171,9 @@ impl KgenToLlvm<'_> {
             OptionalType::Some(contract) => contract,
             OptionalType::Absent => callee.get_type(ctx),
         };
-        let mut contract = self.converter.ty(ctx, declared)?;
-        while let TyKind::Ref(reference) = contract.kind() {
-            contract = reference.referent.clone();
-        }
-        let layout = self.converter.layout(ctx);
-        let abi = contract_abi(
-            ctx,
-            &site.caller,
-            &contract,
-            layout,
-            (
-                self.converter.declarations(),
-                self.converter.type_decl_info(),
-            ),
-        )
-        .map_err(|error| carried(site.loc.clone(), error))?;
+        let contract = peeled(ctx, declared);
+        let abi = contract_abi(ctx, &site.caller, contract, self.converter)
+            .map_err(|error| carried(site.loc.clone(), error))?;
         rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.op));
         let ptr = pointer(ctx);
         let base = self.pass_at(ctx, rewriter, &site, callee, ptr, "callee")?;
@@ -407,7 +395,7 @@ impl KgenToLlvm<'_> {
                 return Err(site.refuse(format!(
                     "a `ref` or `mut` argument in {} as the {what} of a call in `{}`, whose \
                      native ABI records no address space (R2432)",
-                    AddressSpaceSlot::Known(space),
+                    source(ctx, &PayloadAddressSpace::Known(space)),
                     site.caller
                 )));
             }
@@ -490,9 +478,11 @@ impl KgenToLlvm<'_> {
         yielding_block(ctx, landing, 1, &site.loc);
         insert(ctx, rewriter, landing, &site.loc);
         rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(then_yield));
-        match slot {
-            Some((slot, size)) => mem_copy(ctx, rewriter, &site.loc, slot, error, size),
-            None => self.drop_value(ctx, rewriter, &site.loc, &site.caller, error, &Ty::error())?,
+        if let Some((slot, size)) = slot {
+            mem_copy(ctx, rewriter, &site.loc, slot, error, size);
+        } else {
+            let held = LitStructType::get(ctx, LangItem::Error.linked().into(), Vec::new());
+            self.drop_value(ctx, rewriter, &site.loc, &site.caller, error, held.into())?;
         }
         rewriter.set_insertion_point(OpInsertionPoint::BeforeOperation(site.op));
         Ok(())
@@ -614,11 +604,7 @@ fn physical(ctx: &Context, param: &LowerTy, by_reference: bool) -> TypeHandle {
 
 /// Whether `value` is a `!lit.ref`, a reference to a place.
 fn is_reference(ctx: &Context, value: Value) -> bool {
-    value
-        .get_type(ctx)
-        .deref(ctx)
-        .downcast_ref::<RefType>()
-        .is_some()
+    isa::<RefType>(ctx, value.get_type(ctx))
 }
 
 /// Fresh storage of `layout` for the call at `site`, at the start of its
@@ -641,7 +627,5 @@ fn entry_alloca(
 /// The address space of the LLVM pointer type `ty`, generic for any other
 /// type.
 fn pointer_space(ctx: &Context, ty: TypeHandle) -> u32 {
-    ty.deref(ctx)
-        .downcast_ref::<PointerType>()
-        .map_or(0, PointerType::address_space)
+    dyn_cast::<PointerType>(ctx, ty).map_or(0, |pointer| pointer.address_space())
 }

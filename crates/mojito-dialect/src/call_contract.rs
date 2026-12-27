@@ -28,7 +28,7 @@ use crate::kgen::module::KgenModule;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{ConstraintOwner, PassingKind, PogDefault, PogList, VariadicKind};
 use crate::kgen::types::{
-    FuncType, GeneratorType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
+    FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType, ParamTypeBody, TypeType,
 };
 use crate::kgen::utils::function;
 use crate::lit::origin::{OriginPayload, static_at};
@@ -329,6 +329,13 @@ impl CalleeResults {
             raises: func.metadata.effects.throws,
             returns_reference: func.metadata.effects.refresult,
         })
+    }
+
+    /// Whether a call can leave by a raise: the function raises, and its
+    /// error type is not `Never`, which elaborating a `raises E` at `E =
+    /// Never` leaves and which no raise produces.
+    pub fn can_raise(&self, ctx: &Context) -> bool {
+        self.raises && self.error.is_none_or(|error| !isa::<NeverType>(ctx, error))
     }
 
     /// Whether a call returns a value, a reference to a `None` among them,

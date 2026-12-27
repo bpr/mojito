@@ -2380,9 +2380,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `OptLevel`, `EmitKind`), `mojito-dialect/src/layout.rs` (the layout owner
   — `DataLayoutInterface`, which each type with a native layout implements,
   `LayoutCx`, `DeclaredFields` and its `StructFieldIndex`, which say a struct's
-  fields and their names, `VariantLayout`, `lane_layout`, and `TyLayoutCx`, the
-  same asked of a `Ty` for the LLVM lowering, over `Layout`, `StructLayout`, and
-  `compose` of `mojito-native-core/src/layout.rs`),
+  fields and their names, `VariantLayout`, and `lane_layout`, over `Layout`,
+  `StructLayout`, and `compose` of `mojito-native-core/src/layout.rs`),
   `mojito-dialect/src/materialize.rs` (the one constant
   materializer: `materialize` turns a closed `PayloadValue` at
   a type into an `Image`, its bytes at the native layout with their init mask,
@@ -3088,8 +3087,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `dialect_legality::{DialectLegality, AttrContainer, DialectLegalityErr,
   check_dialect_legality, LegalityCheckPass}` ports pliron#337's legality check
   until a release carries it (R3199), and `export::{export_type_declarations,
-  export_function_declaration}` read a concrete module's struct and trait
-  declarations, and one function's, for the lowering. Every export goes through
+  export_function_declaration}` read a module's struct and trait
+  declarations, and one function's, for the passes that still build the check's
+  table (R3564). Every export goes through
   a `types::ExportContext`: the `ParamContext` its expressions rebuild in, and
   each type and expression already exported from the one Pliron context it
   serves. `mojito-pliron`'s `kgen_to_llvm` is the lowering through the
@@ -3120,8 +3120,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `pop.global_constant` and the pointer and aggregate `kgen.param_constant` ops
   from interned globals (`lower::{string_global, image_global, StaticImage}`,
   `store_image`), over `constants::{ConstantData, lowers_to_data, is_constant,
-  materialized, scalar_constant}`, which read a constant op's closed value and
-  materialize it by `mojito_dialect::materialize`, and `pop.external_call`
+  materialized, scalar_constant, spelled_constant}`, which read a constant op's
+  closed value and materialize it by `mojito_dialect::materialize`, and `pop.external_call`
   as a C call of its libc callee, over `lower::{c_function_type,
   c_result_signed}` (`lower_global_pop_to_llvm/externs.rs`), declaring each
   callee once in the module by `llvm_lowering_utils::declare_function`, with
@@ -3136,8 +3136,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   the lane ops over multi-lane lanes as LLVM vectors loaded from and stored to
   the values' storage (`lower_pop_to_llvm/simd.rs`, beside
   `pop.call_llvm_intrinsic`, by `lower_llvm_intrinsic`), the atomic ops as
-  LLVM's atomics, over `lower::{closed_ordering, sync_scope, llvm_ordering,
-  rmw_kind, scalar_bytes, atomic_element}` (`lower_pop_to_llvm/atomics.rs`);
+  LLVM's atomics, over `lower::{sync_scope, llvm_ordering, rmw_kind,
+  scalar_bytes, atomic_element}` (`lower_pop_to_llvm/atomics.rs`);
   every pass loads and stores a value through an address by
   `llvm_lowering_utils::{load_value, store_value}`, which copy it by
   `llvm_lowering_utils::copy_value` (a multi-lane SIMD value by
@@ -3155,9 +3155,11 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   checks each address a `pop.offset` derives by `mjrt_pointer_status` before
   its first access. Its unit tests lower modules in dialect text
   (`kgen_to_llvm/tests/*.mlir`). They share one
-  `type_converter::{TypeConverter, is_empty, is_llvm_type}`, which
-  `lower_to_llvm` builds from the module's struct and trait declarations before
-  the first pass, and the builders of `llvm_lowering_utils` (upstream's
+  `type_converter::{TypeConverter, is_empty, is_llvm_type}`, which reads the
+  module's `lit.struct_decl` and `lit.trait_decl` ops through a `TypeDeclInfo`
+  as it converts a type's handle, so
+  `erase_type_symbols::{EraseTypeSymbolsPass, PASS_NAME}` erases them after the
+  last pass that converts one, and the builders of `llvm_lowering_utils` (upstream's
   `LLVMLoweringUtils`: `insert`, `cast`, `pointer`, `integer`, `byte_offset`,
   `entry_storage`, `mem_copy`, `load_value`, `store_value`, `entry_block`,
   `yielding_block`, `enclosing_function`, `symbol_name`, `runtime_type`,
@@ -3166,8 +3168,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   passes intern by `lower::thunk_function`; `lower::lane_suffix` names an
   intrinsic's lane; `legality::LlvmLegality` is the check of the finished
   module, and `legality::LeftoverOpFirst` has a refusing pass name the op no
-  pass converted. Its signatures come from `lower::native_signature`, which
-  `declare_function` shares, fed by
+  pass converted. Its signatures come from `lower::native_signature`, fed by
   `mojito_dialect::call_bindings::{parameter_bindings_of, slot_types}`. Its calls (`lower_kgen_to_llvm/calls.rs`) convert
   `kgen.call` by the callee's signature and `kgen.call_indirect` by
   `lower::contract_abi`, the callable-value ABI;
@@ -3195,7 +3196,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `awaits_setup_read::reads_uncast` says need it, by how much of an operand's
   type each op's lowering reads, and `erase_converted` erases a converted op
   with each cast it read last; and `type_converter::TypeConverter` caches each
-  type it converts, each `Ty` it lowers (`lower_ty`), and each struct's fields
+  type it converts or lowers (`lower_ty`) and each struct's fields
   (`struct_fields`, a `StructFields`). `CompiledProgram::source_point` places a
   span for the locations.
 - `machine/` owns the register VM, `backend::VmBackend`

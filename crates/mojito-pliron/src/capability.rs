@@ -733,7 +733,7 @@ const ELABORATED: &str =
     "the elaborator replaces it before the lowering; one that survives rejects";
 const LIT_LOWERED: &str =
     "`lower-lit` lowers or erases it before elaboration; one that survives rejects";
-const TYPE_SYMBOL: &str = "the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait";
+const TYPE_SYMBOL: &str = "the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait";
 const LANES: &str = "one LLVM op per scalar, or per fixed vector of a multi-lane `!kgen.simd`, VM-exact per lane; an operator the lane's type does not define, as arithmetic over `bool` lanes, rejects";
 const INTEGER_LANES: &str = "one LLVM op per integer or `bool` lane; float lanes reject";
 const SHIFT_LANES: &str = "integer lanes, the count masked to the lane width; other lanes reject";

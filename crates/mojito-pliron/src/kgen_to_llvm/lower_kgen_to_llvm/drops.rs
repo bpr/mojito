@@ -8,6 +8,8 @@
 //! of it; any other struct by destroying each field that needs it, in
 //! declaration order.
 
+use std::rc::Rc;
+
 use pliron::builtin::op_interfaces::{CallOpCallable, OneResultInterface};
 use pliron::context::Context;
 use pliron::identifier::Identifier;
@@ -15,13 +17,17 @@ use pliron::irbuild::dialect_conversion::DialectConversionRewriter;
 use pliron::location::Location;
 use pliron::op::Op;
 use pliron::result::Result;
+use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 use pliron_llvm::ops::{CallOp, LoadOp};
 
-use mojito_types::types::Ty;
+use mojito_ast::lang_items::LangItem;
+use mojito_dialect::display::source;
+use mojito_dialect::kgen::param::domain::{declared_struct, is_struct};
 
 use super::{FunctionAbi, KgenToLlvm, refusal};
 use crate::kgen_to_llvm::llvm_lowering_utils::{byte_offset, insert};
+use crate::kgen_to_llvm::type_converter::StructFields;
 use crate::lower::{FnSignature, LowerTy};
 
 impl KgenToLlvm<'_> {
@@ -35,38 +41,32 @@ impl KgenToLlvm<'_> {
         loc: &Location,
         function: &str,
         ptr: Value,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<()> {
-        let Some((name, _)) = ty.kind().as_non_simd_struct() else {
-            return Ok(());
-        };
-        if let Some(destructor) = self.destructor(ty) {
+        if let Some(destructor) = self.destructor(ctx, ty) {
             return call_destructor(ctx, rewriter, loc, function, destructor, ptr);
         }
-        let declarations = self.converter.declarations();
-        let Some(declaration) = declarations.structure(name.as_str()) else {
+        let Some(declared) = self.declared_fields(ctx, ty) else {
             return Ok(());
         };
-        let fields: Vec<Ty> = declaration
-            .fields
-            .iter()
-            .map(|(_, ty)| ty.clone())
-            .collect();
         let composed = self
             .converter
-            .layout(ctx)
-            .struct_layout(&fields)
+            .layout()
+            .struct_layout(ctx, &declared.tys)
             .map_err(|error| {
                 refusal(
                     loc,
                     function,
-                    format!("the drop of a `{ty}` in `{function}` ({error})"),
+                    format!(
+                        "the drop of a `{}` in `{function}` ({error})",
+                        source(ctx, ty)
+                    ),
                 )
             })?;
-        for (field, offset) in fields.iter().zip(composed.offsets) {
-            if self.needs_drop(field) {
+        for (field, offset) in declared.tys.iter().zip(composed.offsets) {
+            if self.needs_drop(ctx, *field) {
                 let address = byte_offset(ctx, rewriter, loc, ptr, offset);
-                self.drop_value(ctx, rewriter, loc, function, address, field)?;
+                self.drop_value(ctx, rewriter, loc, function, address, *field)?;
             }
         }
         Ok(())
@@ -74,32 +74,34 @@ impl KgenToLlvm<'_> {
 
     /// The ABI of the compiled `__deinit__` the member table of `ty`'s
     /// struct records, the first the module defines.
-    fn destructor(&self, ty: &Ty) -> Option<&FunctionAbi> {
-        let (name, _) = ty.kind().as_non_simd_struct()?;
-        self.converter
-            .declarations()
-            .structure(name.as_str())?
-            .members_of("__deinit__")
-            .find_map(|member| self.abis.get(&member.symbol))
+    fn destructor(&self, ctx: &Context, ty: TypeHandle) -> Option<&FunctionAbi> {
+        let name = declared_struct(ctx, ty)?.symbol.clone();
+        let info = self.converter.type_decl_info();
+        let members = info.module().lookup_struct(&name)?.members(ctx);
+        members
+            .iter()
+            .filter(|(member, _)| member.split('$').next() == Some("__deinit__"))
+            .find_map(|(_, symbol)| self.abis.get(symbol))
     }
 
     /// Whether dropping a value of `ty` does any work: a struct with a
     /// compiled `__deinit__`, the built-in error, whose message buffer
     /// frees on drop, or a struct one of whose fields does.
-    fn needs_drop(&self, ty: &Ty) -> bool {
-        self.destructor(ty).is_some()
-            || ty.kind().is_error()
-            || ty.kind().as_non_simd_struct().is_some_and(|(name, _)| {
-                self.converter
-                    .declarations()
-                    .structure(name.as_str())
-                    .is_some_and(|declaration| {
-                        declaration
-                            .fields
-                            .iter()
-                            .any(|(_, field)| self.needs_drop(field))
-                    })
+    fn needs_drop(&self, ctx: &Context, ty: TypeHandle) -> bool {
+        self.destructor(ctx, ty).is_some()
+            || is_struct(ctx, ty, LangItem::Error)
+            || self.declared_fields(ctx, ty).is_some_and(|declared| {
+                declared
+                    .tys
+                    .iter()
+                    .any(|field| self.needs_drop(ctx, *field))
             })
+    }
+
+    /// The fields of the declared struct `ty` applies, any but a `SIMD`'s.
+    fn declared_fields(&self, ctx: &Context, ty: TypeHandle) -> Option<Rc<StructFields>> {
+        declared_struct(ctx, ty)?;
+        self.converter.struct_fields(ctx, ty)
     }
 }
 

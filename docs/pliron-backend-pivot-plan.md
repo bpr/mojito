@@ -1278,7 +1278,7 @@ package's checked syntax.
 | W6.23 | R3560 (landed 2026-12-27, with R3729) | The elaborator exports the types of the ops it clones. The slices before it had ported every site, and R3729 removed the last reader. | `mojito-native` calls no `export_*`, but for a native layout. | W6.22c |
 | W6.24 | R3561 (landed 2026-12-27) | A type's native layout is computed from a `Ty`. Landed as the interface upstream's types implement: each dialect type answers for its own layout (`DataLayoutInterface`), and a constant's bytes are read off its attribute. What was measured is below. | `mojito-native-core` names no `Ty` and `mojito-ir` is gone from the workspace. | W6.3, W6.6, W6.11 |
 | W6.25 | R3562 (landed 2026-12-27) | The VM loads each type and constant through a Rust copy. Landed with the loader over type handles and attributes, declarations included, and a compile-time result returned as an attribute. What was measured is below. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
-| W6.26 | R3563 | The LLVM lowering converts a type by way of `Ty`. | The crate names no `Ty`. | W6.23, W6.24, W6.25 |
+| W6.26 | R3563 (landed 2026-12-27) | The LLVM lowering converts a type by way of `Ty`. Landed as a converter over type handles, which reads a struct's fields from its own `lit.struct_decl`, and a pass that erases those declarations once no pass converts a type. What was measured is below. | `mojito-pliron` names no `Ty`, and `layout::TyLayoutCx` is deleted. | W6.23, W6.24, W6.25 |
 | W6.27 | R3564 | The declarations are exported from the module for the readers left. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
 | W6.28 | R3565 | The export from Pliron types to Rust types has no reader left. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
 
@@ -2019,8 +2019,8 @@ package's checked syntax.
   - `TypeDeclInfo::owned_in_memory` reads a struct's fields as its declaration
     spells them, before any argument is put in.
   - The VM and the LLVM lowering still held a `Ty` where they ask, and asked
-    through `layout::TyLayoutCx`, which imports it. R3562 removed the VM's uses.
-    R3563 removes the lowering's and deletes it.
+    through `layout::TyLayoutCx`, which imported it. R3562 removed the VM's
+    uses, and R3563 the lowering's and the type itself.
   - `mojito run` prints the same as before, with the same exit code, for all
     2,433 programs of the `ok`, `runtime_error`, ownership, and extension
     folders, and natively for the 2,197 of the first two.
@@ -2041,6 +2041,15 @@ package's checked syntax.
     3,863 programs under `assets/`.
   - In a release build with a warm cache, `hello_world` takes 0.24 s, as
     before, and `writable_trait_library` 1.76 s, from 1.79.
+- What R3563 (W6.26) found, on 2026-12-27:
+  - The converter kept a table of the module's declarations, made before the
+    first pass erased them. It reads the ops now, so the erasure is a pass of
+    its own, `erase-type-symbols`, after the last pass that converts a type.
+    Upstream has no such pass, since its `!kgen.struct` holds its fields. The
+    gap is R3095's and R3096's.
+  - `mojito-pliron` exports no declaration either, so R3564 has no site there.
+  - The LLVM text of 59 fixtures is the same but for the names of blocks and
+    values, which Pliron numbers by its arenas.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -5,8 +5,8 @@
 //! read at the type's arguments through a
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
 //!
-//! `mojito_checked::declarations::Declarations` has the copies the check and the
-//! LLVM lowering ask over a `Ty`, and a change to one goes in both.
+//! `mojito_checked::declarations::Declarations` has the copies the check asks
+//! over a `Ty`, and a change to one goes in both.
 
 use std::borrow::Cow;
 use std::cell::RefCell;

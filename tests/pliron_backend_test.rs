@@ -1571,8 +1571,7 @@ def main() raises:
         let cx = LayoutCx {
             target: &target,
             structs: &index,
-        }
-        .over_ty(&ctx);
+        };
         let aggregate_cases: &[(&str, Vec<Ty>)] = &[
             ("bool_int_bool", vec![Ty::bool(), Ty::int(), Ty::bool()]),
             ("bool_bool_int", vec![Ty::bool(), Ty::bool(), Ty::int()]),
@@ -1600,7 +1599,11 @@ def main() raises:
             ),
         ];
         for (label, fields) in aggregate_cases {
-            let expected = cx.struct_layout(fields).expect("layout");
+            let types = fields
+                .iter()
+                .map(|field| import_type(&ctx, field).expect("the field has a dialect type"))
+                .collect::<Vec<_>>();
+            let expected = cx.struct_layout(&ctx, &types).expect("layout");
             let llvm_ty = td.ty(&structs, &Ty::new(TyKind::Tuple(fields.clone())));
             td.assert_agrees(label, llvm_ty, &expected);
         }
@@ -1619,7 +1622,8 @@ def main() raises:
             TyKind::Struct(SymbolRef::new("Outer"), vec![]).into(),
         ];
         for ty in scalar_cases {
-            let expected = cx.layout_of(&ty).expect("layout");
+            let imported = import_type(&ctx, &ty).expect("the type has a dialect type");
+            let expected = cx.layout_of(&ctx, imported).expect("layout");
             let llvm_ty = td.ty(&structs, &ty);
             unsafe {
                 assert_eq!(

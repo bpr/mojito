@@ -7,30 +7,25 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::ct::CtValue;
+use mojito_dialect::kgen::constant::Constant;
+use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOrdering};
 use pliron_llvm::attributes::{AtomicOrderingAttr, AtomicRmwKindAttr, SyncScopeAttr};
 
-/// The ordering a closed `ordering` constant names, `None` for any other.
-pub fn closed_ordering(ordering: &Const) -> Option<AtomicOrdering> {
-    match ordering {
-        Const::Value(CtValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
-        _ => None,
-    }
-}
-
 /// The LLVM scope of an atomic op's `syncscope`: the system's when it has
 /// none or an empty one, `None` for a scope no string names.
-pub fn sync_scope(syncscope: Option<&Const>) -> Option<SyncScopeAttr> {
-    match syncscope {
-        None => Some(SyncScopeAttr::System),
-        Some(Const::Value(CtValue::KgenString(scope))) => Some(match scope.as_str() {
-            "" => SyncScopeAttr::System,
-            "singlethread" => SyncScopeAttr::SingleThread,
-            named => SyncScopeAttr::NamedScope(StringAttr::new(named.to_string())),
-        }),
-        Some(_) => None,
-    }
+pub fn sync_scope(ctx: &Context, syncscope: Option<&Constant>) -> Option<SyncScopeAttr> {
+    let Some(syncscope) = syncscope else {
+        return Some(SyncScopeAttr::System);
+    };
+    let PayloadValue::KgenString(scope) = syncscope.closed(ctx)? else {
+        return None;
+    };
+    Some(match scope.as_str() {
+        "" => SyncScopeAttr::System,
+        "singlethread" => SyncScopeAttr::SingleThread,
+        named => SyncScopeAttr::NamedScope(StringAttr::new(named.to_string())),
+    })
 }
 
 /// The LLVM ordering of an atomic `ordering`: `unordered` strengthens to

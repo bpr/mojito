@@ -1,14 +1,29 @@
 use super::*;
-use crate::layout::{StructFieldIndex, TyLayoutCx};
-use crate::types::import_types;
+use crate::kgen::param::value::import_value;
+use crate::layout::StructFieldIndex;
+use crate::types::{import_type, import_types};
 use mojito_native_core::target::{NativeTarget, Triple};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind, kgen_simd_ty};
 
+/// The layout of a program beside the context its types are in.
+struct Program<'a> {
+    ctx: &'a Context,
+    layout: LayoutCx<'a>,
+}
+
+impl Program<'_> {
+    fn materialize(&self, value: &CtValue, ty: &Ty) -> Result<Image, MaterializeError> {
+        let value = import_value(self.ctx, value).expect("the value has a dialect value");
+        let ty = import_type(self.ctx, ty).expect("the type has a dialect type");
+        materialize(self.ctx, self.layout, &value, ty)
+    }
+}
+
 /// Run `run` over the layout of a program declaring `Bool` and `extra`.
-fn with_cx<R>(extra: &[(&str, Vec<Ty>)], run: impl FnOnce(TyLayoutCx<'_>) -> R) -> R {
+fn with_cx<R>(extra: &[(&str, Vec<Ty>)], run: impl FnOnce(Program<'_>) -> R) -> R {
     let ctx = Context::new();
     let mut structs = StructFieldIndex::default();
     let bool_fields = vec![kgen_simd_ty(Dtype::Bool, 1)];
@@ -21,7 +36,7 @@ fn with_cx<R>(extra: &[(&str, Vec<Ty>)], run: impl FnOnce(TyLayoutCx<'_>) -> R) 
         target: &target,
         structs: &structs,
     };
-    run(layout.over_ty(&ctx))
+    run(Program { ctx: &ctx, layout })
 }
 
 fn named(name: &str) -> Ty {

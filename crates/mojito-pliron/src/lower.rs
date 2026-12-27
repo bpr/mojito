@@ -33,13 +33,13 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{ArrayType, FuncType, PointerType, VoidType};
 
 use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
-use mojito_checked::declarations::Declarations;
-use mojito_common::token::SourceSpan;
-use mojito_types::types::Ty;
 
 use mojito_dialect::call_bindings::ParameterBinding;
-use mojito_dialect::layout::{Layout, LayoutError, TyLayoutCx};
-use mojito_dialect::value::Const;
+use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::display::source;
+use mojito_dialect::layout::{Layout, LayoutCx, LayoutError};
+use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+use mojito_dialect::types::{dyn_cast, isa};
 use mojito_native::native::mangle;
 
 use super::{PlironError, PlironErrorKind, RetKind};
@@ -78,7 +78,7 @@ pub struct FnSignature {
     /// like a `mut` receiver.
     pub deinit_receiver: bool,
     /// Whether the last parameter is the caller's result storage, upstream's
-    /// `byref_result` input ([`mojito_checked::declarations::Signature::result_slot`]):
+    /// `byref_result` input ([`CalleeSignature::result`]):
     /// a function value of the function returns through that slot.
     pub byref_result: bool,
     /// Whether the result is the value itself or a reference to it.
@@ -111,7 +111,7 @@ pub struct OutcomeAbi {
 }
 
 /// The physical ABI of an indirect call, derived from the callee register's
-/// checked `TyKind::Func` contract by the same classification rules
+/// `!kgen.func` contract by the same classification rules
 /// [`declare_function`] applies to a compiled callee. The `invoke` thunk a
 /// callable value carries has exactly this signature with the environment
 /// pointer prepended after the out-pointer: `[outcome*|sret*], env*,
@@ -140,9 +140,7 @@ mod release;
 mod support;
 mod types;
 
-pub use atomics::{
-    atomic_element, closed_ordering, llvm_ordering, rmw_kind, scalar_bytes, sync_scope,
-};
+pub use atomics::{atomic_element, llvm_ordering, rmw_kind, scalar_bytes, sync_scope};
 pub use calls::contract_target_disagreement;
 pub use externs::{c_function_type, c_result_signed};
 pub use module_env::*;
@@ -170,17 +168,16 @@ pub enum ScalarTy {
     Sized(Dtype),
 }
 
-/// The backend lowering of one checked type: scalars stay SSA values,
+/// The backend lowering of one type: scalars stay SSA values,
 /// aggregates are memory-resident — registers hold a pointer to storage laid
 /// out by the shared `native::layout` engine — and zero-sized values (a
 /// literal, `None`, an empty register-passable struct or tuple) have no
 /// runtime representation: a by-value slot of one is no physical parameter,
-/// though a by-address slot keeps its pointer. The aggregate's checked type
-/// is boxed to keep the enum scalar-cheap.
+/// though a by-address slot keeps its pointer.
 #[derive(Clone)]
 pub enum LowerTy {
     Scalar(ScalarTy),
-    Aggregate { ty: Ty, layout: Layout },
+    Aggregate { ty: TypeHandle, layout: Layout },
     ZeroSized,
 }
 

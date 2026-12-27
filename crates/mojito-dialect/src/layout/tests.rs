@@ -1,11 +1,12 @@
 use super::*;
-use crate::types::import_type;
+use crate::types::{import_type, import_types};
 use mojito_native_core::target::Triple;
 use mojito_types::origin::{Mutability, Origin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     AddressSpaceSlot, SimdDtype, SimdWidth, Ty, TyKind, canonical_simd_ty, kgen_simd_ty,
 };
+use pliron::printable::Printable;
 
 /// A context, a target, and the fields of the structs a test declares.
 struct Fixture {
@@ -28,24 +29,44 @@ impl Fixture {
     }
 
     fn declare(&mut self, name: &str, fields: &[Ty]) {
-        let fields = fields
-            .iter()
-            .map(|field| import_type(&self.ctx, field).expect("the field has a dialect type"))
-            .collect();
+        let fields = self.types(fields);
         self.structs.insert(name.to_string(), fields);
     }
 
-    fn cx(&self) -> TyLayoutCx<'_> {
+    fn types(&self, types: &[Ty]) -> Vec<TypeHandle> {
+        import_types(&self.ctx, types).expect("the types have dialect types")
+    }
+
+    fn cx(&self) -> LayoutCx<'_> {
         LayoutCx {
             target: &self.target,
             structs: &self.structs,
         }
-        .over_ty(&self.ctx)
+    }
+
+    fn layout_of(&self, ty: &Ty) -> Result<Layout, LayoutError> {
+        let ty = import_type(&self.ctx, ty)
+            .map_err(|error| LayoutError::Unsupported(error.disp(&self.ctx).to_string()))?;
+        self.cx().layout_of(&self.ctx, ty)
+    }
+
+    fn struct_layout(&self, fields: &[Ty]) -> Result<StructLayout, LayoutError> {
+        self.cx().struct_layout(&self.ctx, &self.types(fields))
+    }
+
+    fn outcome_layout(&self, ok: &Ty) -> Result<StructLayout, LayoutError> {
+        let ok = import_type(&self.ctx, ok).expect("the ok payload has a dialect type");
+        self.cx().outcome_layout(&self.ctx, ok)
+    }
+
+    fn variant_layout(&self, alternatives: &[Ty]) -> Result<VariantLayout, LayoutError> {
+        self.cx()
+            .variant_layout(&self.ctx, &self.types(alternatives))
     }
 }
 
 fn layout_of(ty: &Ty) -> Result<Layout, LayoutError> {
-    Fixture::new().cx().layout_of(ty)
+    Fixture::new().layout_of(ty)
 }
 
 #[test]
@@ -74,8 +95,7 @@ fn width_one_simd_scalars_store_at_lane_width() {
     assert_eq!(layout_of(&scalar(Dtype::Float64)), Ok(Layout::new(8, 8)));
     // Narrow fields pad C-style like any other member.
     let fixture = Fixture::new();
-    let cx = fixture.cx();
-    let mixed = cx
+    let mixed = fixture
         .struct_layout(&[scalar(Dtype::UInt8), scalar(Dtype::Int32), Ty::int()])
         .unwrap();
     assert_eq!(mixed.offsets, vec![0, 4, 8]);
@@ -146,15 +166,14 @@ fn descriptor_and_pointer_layouts() {
 fn tuples_pad_c_style_in_declaration_order() {
     // { i1, i64, i1 }: offsets 0, 8, 16; size pads to 24.
     let fixture = Fixture::new();
-    let cx = fixture.cx();
-    let layout = cx
+    let layout = fixture
         .struct_layout(&[Ty::bool(), Ty::int(), Ty::bool()])
         .unwrap();
     assert_eq!(layout.offsets, vec![0, 8, 16]);
     assert_eq!(layout.layout, Layout::new(24, 8));
     // Declaration order is preserved even when reordering would pack
     // tighter: { i1, i1, i64 } is 16 bytes, not 24.
-    let packed = cx
+    let packed = fixture
         .struct_layout(&[Ty::bool(), Ty::bool(), Ty::int()])
         .unwrap();
     assert_eq!(packed.offsets, vec![0, 1, 8]);
@@ -187,35 +206,33 @@ fn empty_and_zero_sized_aggregates() {
 fn nominal_structs_resolve_through_the_field_index() {
     let mut fixture = Fixture::new();
     fixture.declare("Pair", &[Ty::int(), Ty::bool()]);
-    let cx = fixture.cx();
     assert_eq!(
-        cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("Pair"), vec![]))),
+        fixture.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("Pair"), vec![]))),
         Ok(Layout::new(16, 8))
     );
-    let missing = cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("Absent"), vec![])));
+    let missing = fixture.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("Absent"), vec![])));
     assert!(matches!(missing, Err(LayoutError::Unsupported(_))));
 }
 
 #[test]
 fn outcome_is_tag_ok_err_by_ordinary_aggregate_rules() {
     let fixture = Fixture::new();
-    let cx = fixture.cx();
     // { tag: u32, ok: Int, err: MjError }: tag 0, ok 8, err 16; 40/8.
-    let int = cx.outcome_layout(&Ty::int()).unwrap();
+    let int = fixture.outcome_layout(&Ty::int()).unwrap();
     assert_eq!(int.offsets, vec![0, 8, 16]);
     assert_eq!(int.layout, Layout::new(40, 8));
     // A None return is a zero-sized ok payload: err right after the tag's
     // padding — { tag, err } at offsets 0 and 8; 32/8.
-    let none = cx.outcome_layout(&Ty::none()).unwrap();
+    let none = fixture.outcome_layout(&Ty::none()).unwrap();
     assert_eq!(none.offsets, vec![0, 4, 8]);
     assert_eq!(none.layout, Layout::new(32, 8));
     // Bool packs into the tag's padding.
-    let boolean = cx.outcome_layout(&Ty::bool()).unwrap();
+    let boolean = fixture.outcome_layout(&Ty::bool()).unwrap();
     assert_eq!(boolean.offsets, vec![0, 4, 8]);
     assert_eq!(boolean.layout, Layout::new(32, 8));
     // The ok payload of an unrepresentable type rejects like any layout.
     assert!(matches!(
-        cx.outcome_layout(&Ty::never()),
+        fixture.outcome_layout(&Ty::never()),
         Err(LayoutError::Unsupported(_))
     ));
 }
@@ -223,13 +240,12 @@ fn outcome_is_tag_ok_err_by_ordinary_aggregate_rules() {
 #[test]
 fn variant_is_tag_plus_aligned_payload_overlay() {
     let fixture = Fixture::new();
-    let cx = fixture.cx();
     // Variant[Int, Bool]: tag at 0, payload at 8, size 16, align 8.
-    let variant = cx.variant_layout(&[Ty::int(), Ty::bool()]).unwrap();
+    let variant = fixture.variant_layout(&[Ty::int(), Ty::bool()]).unwrap();
     assert_eq!(variant.payload_offset, 8);
     assert_eq!(variant.layout, Layout::new(16, 8));
     // Variant[Bool]: payload aligns 1, so it sits right after the tag.
-    let small = cx.variant_layout(&[Ty::bool()]).unwrap();
+    let small = fixture.variant_layout(&[Ty::bool()]).unwrap();
     assert_eq!(small.payload_offset, 4);
     assert_eq!(small.layout, Layout::new(8, 4));
 }

@@ -167,17 +167,6 @@ impl Const {
         }
     }
 
-    /// The LLVM intrinsic a closed `pop.call_llvm_intrinsic` name constant
-    /// names, when it is one in the table.
-    pub fn llvm_intrinsic(&self) -> Option<mojito_types::llvm_intrinsic::LlvmIntrinsic> {
-        match self {
-            Self::Value(mojito_types::ct::CtValue::KgenString(name)) => {
-                mojito_types::llvm_intrinsic::LlvmIntrinsic::parse(name)
-            }
-            _ => None,
-        }
-    }
-
     /// The constant a read of the parameter value `value` at `slot_ty` is: a
     /// scalar or `None`, a function named by a callable-typed slot, a string read at the
     /// nominal `String` or a vector, struct, or tuple as the typed constant a

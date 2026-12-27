@@ -51,10 +51,7 @@ use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::type_facts::{simd_storage, tuple_elements};
 use crate::types::{PayloadAddressSpace, dyn_cast};
 
-mod over_ty;
-
 pub use mojito_native_core::layout::{Layout, StructLayout, compose};
-pub use over_ty::TyLayoutCx;
 
 /// A tagged-union layout: `u32` tag at offset 0, every alternative's payload
 /// overlaid at `payload_offset`.

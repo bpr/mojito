@@ -34,7 +34,6 @@ use mojito_dialect::mojito::cast::UnrealizedConversionCastOp;
 use mojito_dialect::mojito::trap::TrapIfOp;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi;
-use mojito_types::types::Ty;
 
 use super::operand_reads::reads_uncast;
 use super::type_converter::TypeConverter;
@@ -293,7 +292,7 @@ pub fn load_value(
         }
         LowerTy::Aggregate { ty, layout } => {
             let storage = entry_storage(ctx, rewriter, entry, *layout);
-            copy_value(ctx, rewriter, loc, (storage, address), ty, *layout);
+            copy_value(ctx, rewriter, loc, (storage, address), *ty, *layout);
             storage
         }
         LowerTy::ZeroSized => {
@@ -322,7 +321,7 @@ pub fn store_value(
             insert(ctx, rewriter, store.get_operation(), loc);
         }
         LowerTy::Aggregate { ty, layout } => {
-            copy_value(ctx, rewriter, loc, (address, value), ty, *layout);
+            copy_value(ctx, rewriter, loc, (address, value), *ty, *layout);
         }
         LowerTy::ZeroSized => {}
     }
@@ -338,10 +337,10 @@ pub fn copy_value(
     rewriter: &mut impl Rewriter,
     loc: &Location,
     (dest, src): (Value, Value),
-    ty: &Ty,
+    ty: TypeHandle,
     layout: Layout,
 ) {
-    let Some((dtype, width)) = multi_lane_simd(ty) else {
+    let Some((dtype, width)) = multi_lane_simd(ctx, ty) else {
         mem_copy(ctx, rewriter, loc, dest, src, layout.size);
         return;
     };

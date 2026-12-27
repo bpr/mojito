@@ -34,12 +34,14 @@ use pliron::value::Value;
 use pliron_llvm::op_interfaces::CastOpInterface;
 use pliron_llvm::ops::{AddrSpaceCastOp, AddressOfOp, StoreOp, UndefOp, ZeroOp};
 
+use mojito_dialect::display::source;
 use mojito_dialect::hlcf::interfaces::op_name;
-use mojito_dialect::kgen::aggregate::{StructCreateOp, StructExtractOp};
+use mojito_dialect::kgen::aggregate::{StructCreateOp, StructExtractOp, value_elements};
 use mojito_dialect::kgen::memory::{GepIndex, StructGepOp};
 use mojito_dialect::mojito::aggregate::{ClosureMakeOp, FieldGetOp};
+use mojito_dialect::mojito::slot::peeled;
+use mojito_dialect::pop::memory::address_element;
 use mojito_native::native::layout::{Layout, StructLayout};
-use mojito_types::types::{Ty, TyKind, literal_struct_elements};
 
 use super::super::llvm_lowering_utils::{
     byte_offset, cast, entry_block, entry_storage, erase_converted, insert, load_value, pointer,
@@ -123,18 +125,18 @@ impl AggregateSite<'_, '_> {
     /// zero-sized struct.
     fn struct_create(&mut self, ctx: &mut Context, fields: &[Value]) -> Result<Value> {
         let result = self.result_type(ctx);
-        let ty = self.pass.converter.ty(ctx, result)?;
-        if let Some(elements) = literal_struct_elements(&ty) {
-            if matches!(self.lowered(ctx, &ty)?, LowerTy::ZeroSized) {
+        if let Some(elements) = value_elements(ctx, result) {
+            if matches!(self.lowered(ctx, result)?, LowerTy::ZeroSized) {
                 return self.undef(ctx, result);
             }
             let composed = self.struct_layout(ctx, &elements)?;
             return self.store_fields(ctx, &composed, &elements, fields);
         }
-        let Some(declared) = self.pass.converter.struct_fields(&ty) else {
+        let Some(declared) = self.pass.converter.struct_fields(ctx, result) else {
+            let ty = source(ctx, result);
             return Err(self.refuse(ctx, &format!("of `{ty}`, which declares no struct")));
         };
-        match self.lowered(ctx, &ty)? {
+        match self.lowered(ctx, result)? {
             LowerTy::Scalar(scalar) if declared.held => match fields {
                 [field] => {
                     let handle = scalar.handle(ctx);
@@ -147,7 +149,10 @@ impl AggregateSite<'_, '_> {
                 let composed = self.struct_layout(ctx, &declared.tys)?;
                 self.store_fields(ctx, &composed, &declared.tys, fields)
             }
-            LowerTy::Scalar(_) => Err(self.refuse(ctx, &format!("of `{ty}`, held as a scalar"))),
+            LowerTy::Scalar(_) => {
+                let ty = source(ctx, result);
+                Err(self.refuse(ctx, &format!("of `{ty}`, held as a scalar")))
+            }
         }
     }
 
@@ -156,8 +161,9 @@ impl AggregateSite<'_, '_> {
         let [base] = operands else {
             return Err(self.refuse(ctx, "which takes one struct"));
         };
-        let ty = self.pass.converter.ty(ctx, base.get_type(ctx))?;
-        let Some(elements) = literal_struct_elements(&ty) else {
+        let ty = base.get_type(ctx);
+        let Some(elements) = value_elements(ctx, ty) else {
+            let ty = source(ctx, ty);
             return Err(self.refuse(ctx, &format!("of `{ty}`, which is no literal struct")));
         };
         let index = Operation::get_op::<StructExtractOp>(self.op, ctx)
@@ -169,7 +175,7 @@ impl AggregateSite<'_, '_> {
             return Err(self.refuse(ctx, "whose element index names no element"));
         };
         let composed = self.struct_layout(ctx, &elements)?;
-        self.read_at(ctx, *base, composed.offsets[index], &elements[index])
+        self.read_at(ctx, *base, composed.offsets[index], elements[index])
     }
 
     /// `kgen.struct_gep`: the container's address advanced to the field's
@@ -186,9 +192,10 @@ impl AggregateSite<'_, '_> {
         let Some(fields) = self
             .pass
             .converter
-            .declarations()
-            .struct_gep_fields(&pointee)
+            .type_decl_info()
+            .struct_gep_fields(ctx, pointee)
         else {
+            let pointee = source(ctx, pointee);
             return Err(self.refuse(ctx, &format!("over `{pointee}`, which has no fields")));
         };
         let offsets = self.struct_layout(ctx, &fields)?.offsets;
@@ -196,6 +203,7 @@ impl AggregateSite<'_, '_> {
             .ok()
             .and_then(|index| offsets.get(index).copied());
         let Some(offset) = offset else {
+            let pointee = source(ctx, pointee);
             return Err(self.refuse(ctx, &format!("of `{pointee}`'s absent field {index}")));
         };
         let base = self.operand(ctx, *container)?;
@@ -224,13 +232,13 @@ impl AggregateSite<'_, '_> {
             return Err(self.refuse(ctx, "which names no field"));
         };
         let result = self.result_type(ctx);
-        let mut base_ty = self.pass.converter.ty(ctx, base.get_type(ctx))?;
+        let base_ty = base.get_type(ctx);
         let held = self
             .pass
             .converter
-            .struct_fields(&base_ty)
+            .struct_fields(ctx, base_ty)
             .is_some_and(|declared| declared.held);
-        match self.lowered(ctx, &base_ty)? {
+        match self.lowered(ctx, base_ty)? {
             LowerTy::Scalar(scalar) if held => {
                 let handle = scalar.handle(ctx);
                 return Ok(cast(ctx, self.rewriter, &self.loc, *base, handle));
@@ -238,17 +246,17 @@ impl AggregateSite<'_, '_> {
             LowerTy::ZeroSized => return self.undef(ctx, result),
             _ => {}
         }
-        while let TyKind::Ref(reference) = base_ty.kind() {
-            base_ty = reference.referent.clone();
-        }
-        let Some(declared) = self.pass.converter.struct_fields(&base_ty) else {
+        let base_ty = peeled(ctx, base_ty);
+        let Some(declared) = self.pass.converter.struct_fields(ctx, base_ty) else {
+            let base_ty = source(ctx, base_ty);
             return Err(self.refuse(ctx, &format!("of `{base_ty}`, which declares no struct")));
         };
         let Some(position) = declared.names.iter().position(|name| *name == field) else {
+            let base_ty = source(ctx, base_ty);
             return Err(self.refuse(ctx, &format!("of `{base_ty}`, which has no `{field}`")));
         };
         let offset = self.struct_layout(ctx, &declared.tys)?.offsets[position];
-        self.read_at(ctx, *base, offset, &declared.tys[position])
+        self.read_at(ctx, *base, offset, declared.tys[position])
     }
 
     /// `mojito.closure_make`: the `{ invoke, env }` callable of its callee
@@ -260,19 +268,8 @@ impl AggregateSite<'_, '_> {
             return Err(self.refuse(ctx, "which names no callee"));
         };
         let result = self.result_type(ctx);
-        let contract = self.pass.converter.ty(ctx, result)?;
-        let layout = self.pass.converter.layout(ctx);
-        let abi = contract_abi(
-            ctx,
-            &self.function,
-            &contract,
-            layout,
-            (
-                self.pass.converter.declarations(),
-                self.pass.converter.type_decl_info(),
-            ),
-        )
-        .map_err(|error| super::carried(self.loc.clone(), error))?;
+        let abi = contract_abi(ctx, &self.function, result, self.pass.converter)
+            .map_err(|error| super::carried(self.loc.clone(), error))?;
         let Some(target) = self.pass.abis.get(&callee.symbol) else {
             return Err(self.refuse(
                 ctx,
@@ -335,7 +332,7 @@ impl AggregateSite<'_, '_> {
         &mut self,
         ctx: &mut Context,
         composed: &StructLayout,
-        tys: &[Ty],
+        tys: &[TypeHandle],
         values: &[Value],
     ) -> Result<Value> {
         if values.len() != tys.len() {
@@ -343,7 +340,7 @@ impl AggregateSite<'_, '_> {
         }
         let storage = entry_storage(ctx, self.rewriter, self.entry, composed.layout);
         for ((value, ty), offset) in values.iter().zip(tys).zip(&composed.offsets) {
-            let lowered = self.lowered(ctx, ty)?;
+            let lowered = self.lowered(ctx, *ty)?;
             let value = self.operand(ctx, *value)?;
             let address = byte_offset(ctx, self.rewriter, &self.loc, storage, *offset);
             store_value(ctx, self.rewriter, &self.loc, value, address, &lowered);
@@ -358,7 +355,7 @@ impl AggregateSite<'_, '_> {
         ctx: &mut Context,
         base: Value,
         offset: u64,
-        ty: &Ty,
+        ty: TypeHandle,
     ) -> Result<Value> {
         let result = self.result_type(ctx);
         let lowered = self.lowered(ctx, ty)?;
@@ -408,8 +405,8 @@ impl AggregateSite<'_, '_> {
         self.op.deref(ctx).get_result(0).get_type(ctx)
     }
 
-    /// How the native ABI holds a value of the [`Ty`] `ty`.
-    pub(super) fn lowered(&self, ctx: &Context, ty: &Ty) -> Result<LowerTy> {
+    /// How the native ABI holds a value of the type `ty`.
+    pub(super) fn lowered(&self, ctx: &Context, ty: TypeHandle) -> Result<LowerTy> {
         self.pass
             .converter
             .lower_ty(ctx, &self.function, ty)
@@ -417,21 +414,20 @@ impl AggregateSite<'_, '_> {
     }
 
     /// The composed layout of fields of the types `fields`.
-    fn struct_layout(&self, ctx: &Context, fields: &[Ty]) -> Result<StructLayout> {
+    fn struct_layout(&self, ctx: &Context, fields: &[TypeHandle]) -> Result<StructLayout> {
         self.pass
             .converter
-            .layout(ctx)
-            .struct_layout(fields)
+            .layout()
+            .struct_layout(ctx, fields)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))
     }
 
     /// The element an address of the dialect type `ty` addresses.
-    fn pointee(&self, ctx: &Context, ty: TypeHandle) -> Result<Ty> {
-        let ty = self.pass.converter.ty(ctx, ty)?;
-        ty.kind()
-            .address_parts()
-            .map(|(element, _)| element.clone())
-            .ok_or_else(|| self.refuse(ctx, &format!("through `{ty}`, which is no address")))
+    fn pointee(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
+        address_element(ctx, ty).ok_or_else(|| {
+            let ty = source(ctx, ty);
+            self.refuse(ctx, &format!("through `{ty}`, which is no address"))
+        })
     }
 
     /// The `llvm.undef` of the zero-sized dialect type `ty`.

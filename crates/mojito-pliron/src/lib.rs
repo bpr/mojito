@@ -465,7 +465,7 @@ pub enum JitValue {
 /// checked return type. Drives the typed JIT harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetKind {
-    /// `TyKind::None` — no return value.
+    /// `!kgen.none` — no return value.
     Void,
     /// `Int` — signed i64.
     I64,

@@ -1366,27 +1366,12 @@ Track: `waist-w6d`.
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
 `waist-w6a` track's intro holds the stage's rules.
 
-- [ ] **R3563 The LLVM lowering converts a type by way of `Ty`**
-
-  Slice W6.26 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites in `mojito-pliron`: `type_converter.rs`, `lower_kgen_to_llvm.rs`,
-    its `aggregates.rs`, `lower_pop_to_llvm.rs` and its `simd.rs`,
-    `memory.rs`, and `atomics.rs`, `lower/types.rs` (22 matches), and
-    `lower/module_env.rs`.
-  - Ask `layout::LayoutCx` for a layout, and delete `layout::TyLayoutCx`, which
-    asks it of a `Ty`.
-  - Read a type with `types::{dyn_cast, isa}` in place of the 9 downcasts of a
-    borrowed one.
-  - Done when the crate names no `Ty`.
-  - Depends on R3560 (W6.23), R3561 (W6.24), R3562 (W6.25).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3564 The declarations are exported from the module for the readers
   left**
 
   Slice W6.27 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `link.rs`, `artifact.rs`, `package.rs`, `type_converter.rs`, and
-    the facade's `package.rs`, `compiler.rs`, and `main.rs`.
+  - Sites: `link.rs`, `artifact.rs`, `package.rs`, and the facade's
+    `package.rs`, `compiler.rs`, and `main.rs`.
   - Also the passes that still build the table: 11 files of `transforms/` call
     one of the three today. `check-lifetimes` and `verify-parameters` build it
     only to fill `TrivialTypes`, whose

@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The LLVM lowering converts each type from the dialects' own (R3563), as
+  upstream's `POPToLLVMTypeConverter` does, and reads a struct's fields from its
+  `lit.struct_decl`. It converted each type to the check's Rust form first, over
+  a copy of the module's declarations. The declarations are now erased by a pass
+  of their own, `erase-type-symbols`, after the last pass that converts a type.
+  No program's output changes.
+
 - The VM loads each type and constant from the dialects' own (R3562), and a
   compile-time application's result returns as an attribute, as upstream's
   interpreter returns one. The loader converted each type, constant, and

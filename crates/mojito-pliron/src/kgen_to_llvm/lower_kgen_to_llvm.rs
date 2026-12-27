@@ -3,11 +3,11 @@
 //!
 //! As upstream's `runOnOperation` does, the pass converts each `kgen.func`
 //! with the terminators and the calls in it by its type converter
-//! ([`TypeConverter`]), and then erases the module's type symbols, its
-//! `lit.struct_decl` and `lit.trait_decl` ops, whose declarations the
-//! converter already holds. The converter is the one the whole lowering
-//! shares, built from those declarations before the pass runs
-//! (`docs/notes/dialect-lowering.md`, decision 4).
+//! ([`TypeConverter`]). The converter is the one the whole lowering
+//! shares, and reads the module's `lit.struct_decl` and `lit.trait_decl`
+//! ops, which upstream's pass erases at its end and
+//! [`erase_type_symbols`](super::erase_type_symbols) does once the last
+//! pass has converted (`docs/notes/dialect-lowering.md`, decision 4).
 //!
 //! - A `kgen.func` becomes an `llvm.func` of the native ABI's signature
 //!   ([`native_signature`]). Its linkage is internal unless the compile
@@ -105,23 +105,25 @@ use pliron_llvm::ops::{
 };
 use pliron_llvm::types::{FuncType, VoidType};
 
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::declaration::InlineLevel;
-use mojito_checked::declarations::Signature;
 use mojito_dialect::call_bindings::{ParameterBinding, parameter_bindings_of, slot_types};
-use mojito_dialect::call_contract::CalleeSignature;
-use mojito_dialect::export::export_function_declaration;
+use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::display::source;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::constant::{SourceLocOp, resolve_source_loc};
-use mojito_dialect::kgen::module::ATTR_KEY_DEPENDENCIES;
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
+use mojito_dialect::kgen::param::domain::{declared_struct, is_struct};
+use mojito_dialect::kgen::types::{NeverType, NoneType};
 use mojito_dialect::lit::ops::ErrorReturnOp;
-use mojito_dialect::lit::structs::StructDeclOp;
-use mojito_dialect::lit::traits::TraitDeclOp;
 use mojito_dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use mojito_dialect::pop::memory::address_parts;
+use mojito_dialect::types::isa;
 use mojito_native::native::layout::Layout;
 use mojito_native::native::rt_abi::{MJ_TAG_ERR, MJ_TAG_OK};
-use mojito_types::types::{Ty, TyKind};
+
+use mojito_symbol::symbol::is_stdlib_string_struct;
 
 use super::carried;
 use super::llvm_lowering_utils::{
@@ -213,9 +215,8 @@ impl Pass for LowerKgenToLlvmPass {
             let global = string_global(ctx, string_name(index)?, bytes);
             module.append_operation(ctx, global.get_operation(), 0);
         }
-        let erased = erase_type_symbols(ctx, module);
         let mut result = PassResult::default();
-        result.ir_changed = converted | IRStatus::from(erased || declared || !strings.is_empty());
+        result.ir_changed = converted | IRStatus::from(declared || !strings.is_empty());
         Ok(result)
     }
 }
@@ -238,16 +239,11 @@ struct FunctionAbi {
 
 impl FunctionAbi {
     /// The ABI of `func`: its declaration's signature, the receiver and
-    /// collectors typed by its entry block's arguments, as
-    /// [`mojito_checked::declarations::Signature::param_ty`] types them by a body's
-    /// entry registers.
+    /// collectors typed by its entry block's arguments
+    /// ([`CalleeSignature::slot_ty`]).
     fn of(ctx: &Context, converter: &TypeConverter, func: KgenFuncOp) -> Result<Self> {
         let op = func.get_operation();
-        let carried_signature = KgenSignature::of(ctx, op)?;
-        let declaration =
-            export_function_declaration(ctx, converter.params(), op, &carried_signature)?;
-        let signature = Signature::of(declaration.as_ref());
-        let KgenSignature { symbol, inline, .. } = carried_signature;
+        let KgenSignature { symbol, inline, .. } = KgenSignature::of(ctx, op)?;
         let loc = op.deref(ctx).loc().clone();
         let info = converter.type_decl_info();
         let entries: Vec<TypeHandle> = func
@@ -261,28 +257,24 @@ impl FunctionAbi {
         let operands = callee.map_or(&undeclared, |callee| &callee.operands);
         let slot_tys = slot_types(ctx, operands, &entries);
         let bindings = parameter_bindings_of(ctx, operands, &slot_tys, info)?;
-        let slot_tys = slot_tys
-            .into_iter()
-            .map(|slot| slot.map(|ty| converter.ty(ctx, ty)).transpose())
-            .collect::<Result<Vec<_>>>()?;
-        let lower = |ty: &Ty| converter.lower_ty(ctx, &symbol, ty);
+        let results = callee.and_then(|callee| CalleeResults::of(ctx, callee.signature));
         let native = native_signature(
             ctx,
             &symbol,
-            signature,
+            (operands, results),
             (&slot_tys, bindings),
-            converter.layout(ctx),
-            &lower,
+            converter,
         )
         .map_err(|error| carried(loc.clone(), error))?;
-        let ret = if signature.returns_reference() {
-            Some(LowerTy::Scalar(ScalarTy::Ptr(0)))
-        } else {
-            let ty = signature.ret_ty();
-            (ty != TyKind::None && ty != TyKind::Never)
-                .then(|| lower(&ty))
-                .transpose()
-                .map_err(|error| carried(loc, error))?
+        let ret = match results {
+            Some(results) if results.returns_reference => Some(LowerTy::Scalar(ScalarTy::Ptr(0))),
+            Some(CalleeResults { returned, .. })
+                if !isa::<NoneType>(ctx, returned) && !isa::<NeverType>(ctx, returned) =>
+            {
+                let lowered = converter.lower_ty(ctx, &symbol, returned);
+                Some(lowered.map_err(|error| carried(loc, error))?)
+            }
+            _ => None,
         };
         Ok(Self {
             symbol,
@@ -750,19 +742,16 @@ impl KgenToLlvm<'_> {
         slot: Value,
         loc: &Location,
     ) -> Result<HeldError> {
-        let slot_ty = self.converter.ty(ctx, slot.get_type(ctx))?;
-        let Some((element, _)) = slot_ty.kind().address_parts() else {
+        let Some((element, _)) = address_parts(ctx, slot.get_type(ctx)) else {
             return input_err!(loc.clone(), "an error slot is an address");
         };
-        let holds_message = element.kind().is_error()
-            || element
-                .kind()
-                .as_non_simd_struct()
-                .is_some_and(|(name, _)| mojito_symbol::symbol::is_stdlib_string_struct(name));
+        let error = declared_struct(ctx, element).map(|applied| applied.symbol.clone());
+        let holds_message = is_struct(ctx, element, LangItem::Error)
+            || error.as_deref().is_some_and(is_stdlib_string_struct);
         let size = self
             .converter
-            .layout(ctx)
-            .layout_of(element)
+            .layout()
+            .layout_of(ctx, element)
             .map(|layout| layout.size)
             .map_err(|error| {
                 refusal(
@@ -774,13 +763,14 @@ impl KgenToLlvm<'_> {
         if holds_message {
             return Ok(HeldError::Message(size));
         }
-        match element.kind().as_non_simd_struct() {
-            Some((name, _)) if size == 0 => Ok(HeldError::Fieldless(name.to_string())),
+        match error {
+            Some(name) if size == 0 => Ok(HeldError::Fieldless(name)),
             _ => Err(refusal(
                 loc,
                 function,
                 format!(
-                    "an error slot in `{function}` of a typed error `{element}` with fields, which the outcome carries no value of ({TYPED_ERROR_FIELDS})"
+                    "an error slot in `{function}` of a typed error `{}` with fields, which the outcome carries no value of ({TYPED_ERROR_FIELDS})",
+                    source(ctx, element)
                 ),
             )),
         }
@@ -941,31 +931,4 @@ const fn inline_attribute(level: InlineLevel) -> Option<&'static str> {
         InlineLevel::Always | InlineLevel::NoDebug | InlineLevel::Builtin => Some("alwaysinline"),
         InlineLevel::Never => Some("noinline"),
     }
-}
-
-/// Erase the module's type symbols, its `lit.struct_decl` and
-/// `lit.trait_decl` ops with the ops they hold, as upstream erases its
-/// `kgen.struct_instance` symbols, and the package it links, which the
-/// elaborator declared each struct instance of, and return whether any
-/// were.
-fn erase_type_symbols(ctx: &mut Context, module: ModuleOp) -> bool {
-    let linked = module
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .0
-        .remove(&ATTR_KEY_DEPENDENCIES)
-        .is_some();
-    let symbols: Vec<Ptr<Operation>> = module
-        .get_body(ctx, 0)
-        .deref(ctx)
-        .iter(ctx)
-        .filter(|op| {
-            Operation::is_op::<StructDeclOp>(*op, ctx) || Operation::is_op::<TraitDeclOp>(*op, ctx)
-        })
-        .collect();
-    for op in &symbols {
-        Operation::erase(*op, ctx);
-    }
-    linked || !symbols.is_empty()
 }

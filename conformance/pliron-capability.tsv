@@ -13,13 +13,13 @@ op	kgen.generator	unsupported	the elaborator replaces it before the lowering; on
 op	kgen.func	supported	an `llvm.func` by the function's native signature
 op	kgen.extern_generator	unsupported	the elaborator replaces it before the lowering; one that survives rejects
 op	hlcf.return	supported	the native return: a scalar, an sret or outcome store, or nothing
-op	lit.trait_decl	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
-op	lit.fn	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
-op	lit.struct_decl	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
-op	lit.struct_field	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
-op	lit.alias_decl	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
-op	kgen.conformance	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
-op	kgen.witness	supported	the type converter reads it as a declaration, and `lower-kgen-to-llvm` erases it with its struct or trait
+op	lit.trait_decl	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
+op	lit.fn	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
+op	lit.struct_decl	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
+op	lit.struct_field	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
+op	lit.alias_decl	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
+op	kgen.conformance	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
+op	kgen.witness	supported	the type converter reads it as a declaration, and `erase-type-symbols` erases it with its struct or trait
 op	hlcf.if	supported	a conditional branch into its regions, its results arguments of the block after it
 op	hlcf.if_elifcond_yield	supported	a conditional branch to its arm or to the next condition
 op	hlcf.yield	supported	`lower-control-flow` makes it a branch to the target its region op resolves

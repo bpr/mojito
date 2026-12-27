@@ -50,19 +50,23 @@ use pliron_llvm::types::{
 };
 
 use mojito_ast::ast::{Dtype, InfixOp};
+use mojito_ast::lang_items::LangItem;
+use mojito_dialect::display::source;
 use mojito_dialect::hlcf::ops::IfOp;
-use mojito_dialect::kgen::constant::export_constant;
-use mojito_dialect::kgen::types::SimdWidthSlot;
+use mojito_dialect::kgen::constant::Constant;
+use mojito_dialect::kgen::param::domain::is_struct;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::types::{SimdWidthSlot, StructType};
+use mojito_dialect::layout::lane_layout;
 use mojito_dialect::pop::call::CallLlvmIntrinsicOp;
 use mojito_dialect::pop::scalar::{Lanes, simd_lanes};
-use mojito_dialect::pop::simd::{ShuffleOp, export_mask};
-use mojito_dialect::value::Const;
+use mojito_dialect::pop::simd::{ShuffleOp, known_lanes};
+use mojito_dialect::types::dyn_cast;
 use mojito_native::native::layout::Layout;
 use mojito_types::llvm_intrinsic::{LlvmIntrinsic, OverloadSlot};
-use mojito_types::types::{LaneMask, Ty, TyKind, canonical_simd_ty};
 use pliron::builtin::attributes::StringAttr;
 
-use super::super::constants::scalar_constant;
+use super::super::constants::{scalar_constant, spelled_constant};
 use super::super::llvm_lowering_utils::{
     byte_offset, cast, entry_storage, insert, integer, pointer, yielding_block,
 };
@@ -98,14 +102,16 @@ impl Site<'_, '_> {
         ctx: &mut Context,
         args: &[Value],
     ) -> Result<Option<Value>> {
-        let intrinsic = Operation::get_op::<CallLlvmIntrinsicOp>(self.op, ctx)
-            .and_then(|call| call.intrinsic(ctx))
-            .map(|name| export_constant(ctx, self.converter.params(), &name))
-            .transpose()?;
-        let Some(intrinsic) = intrinsic.as_ref().and_then(Const::llvm_intrinsic) else {
+        let name = Operation::get_op::<CallLlvmIntrinsicOp>(self.op, ctx)
+            .and_then(|call| call.intrinsic(ctx));
+        let Some(intrinsic) = name.as_ref().and_then(|name| closed_intrinsic(ctx, name)) else {
+            let name = name.map(|name| spelled_constant(ctx, &name));
             return Err(self.refuse(
                 ctx,
-                &format!("of the LLVM intrinsic `{intrinsic:?}` outside the subset"),
+                &format!(
+                    "of the LLVM intrinsic `{}` outside the subset",
+                    name.unwrap_or_default()
+                ),
             ));
         };
         let yields = self.op.deref(ctx).get_num_results() == 1;
@@ -125,19 +131,14 @@ impl Site<'_, '_> {
             _ => {}
         }
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
-        let result_ty = self.converter.ty(ctx, result)?;
-        let elements = match self
-            .converter
-            .declarations()
-            .translated_intrinsic_type(&result_ty)
-            .kind()
-        {
-            TyKind::Tuple(elements) => Some(elements.clone()),
-            _ => None,
-        };
+        let info = self.converter.type_decl_info();
+        let translated = info.translated_intrinsic_type(ctx, result);
+        let elements = dyn_cast::<StructType>(ctx, translated).map(|held| held.0.clone());
         let shape = match &elements {
-            Some(elements) => elements.first().and_then(intrinsic_shape),
-            None => intrinsic_shape(&result_ty),
+            Some(elements) => elements
+                .first()
+                .and_then(|element| intrinsic_shape(ctx, *element)),
+            None => intrinsic_shape(ctx, result),
         };
         let Some(shape) = shape else {
             return Err(self.refuse(ctx, "over values no `!kgen.simd` types"));
@@ -150,11 +151,10 @@ impl Site<'_, '_> {
                 shapes.push(None);
                 continue;
             }
-            let ty = self.converter.ty(ctx, arg.get_type(ctx))?;
-            let Some((dtype, width)) = intrinsic_shape(&ty) else {
+            let Some((dtype, width)) = intrinsic_shape(ctx, arg.get_type(ctx)) else {
                 return Err(self.refuse(ctx, "over values no `!kgen.simd` types"));
             };
-            values.push(self.vector_or_lane(ctx, *arg, dtype, width)?);
+            values.push(self.vector_or_lane(ctx, *arg, dtype, width));
             shapes.push(Some((dtype, width)));
         }
         let lane_ty = shape_ty(ctx, shape);
@@ -198,7 +198,7 @@ impl Site<'_, '_> {
         };
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, layout);
-        let align = self.lane_align(ctx, shape.0)?;
+        let align = lane_layout(shape.0).align;
         self.store_at(ctx, value, storage, align);
         Ok(Some(storage))
     }
@@ -227,7 +227,7 @@ impl Site<'_, '_> {
             return Ok(self.scalar(ctx, value, scalar));
         }
         let (dtype, width) = self.vector_shape(ctx, value.get_type(ctx))?;
-        self.load_vector(ctx, value, dtype, width)
+        Ok(self.load_vector(ctx, value, dtype, width))
     }
 
     /// The dtype and width of the `!kgen.simd` `ty`, both known and the
@@ -260,10 +260,7 @@ impl Site<'_, '_> {
     /// `llvm.vector.reduce.or`.
     pub(super) fn any_lane(&mut self, ctx: &mut Context, mask: Value) -> Result<Value> {
         let ty = mask.get_type(ctx);
-        let width = ty
-            .deref(ctx)
-            .downcast_ref::<VectorType>()
-            .map(VectorType::num_elements);
+        let width = dyn_cast::<VectorType>(ctx, ty).map(|vector| vector.num_elements());
         let Some(width) = width else {
             return Err(self.refuse(ctx, "whose condition is neither an `i1` nor a vector"));
         };
@@ -403,24 +400,18 @@ impl Site<'_, '_> {
         };
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, layout);
-        let align = self.lane_align(ctx, dtype)?;
+        let align = lane_layout(dtype).align;
         self.store_at(ctx, vector, storage, align);
         Ok(storage)
     }
 
     /// The vector of `width` `dtype` lanes the multi-lane `value`'s
     /// storage holds.
-    fn load_vector(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        dtype: Dtype,
-        width: u32,
-    ) -> Result<Value> {
+    fn load_vector(&mut self, ctx: &mut Context, value: Value, dtype: Dtype, width: u32) -> Value {
         let address = cast(ctx, self.rewriter, &self.loc, value, pointer(ctx));
         let ty = vector_ty(ctx, dtype, width);
-        let align = self.lane_align(ctx, dtype)?;
-        Ok(self.load_at(ctx, address, ty, align))
+        let align = lane_layout(dtype).align;
+        self.load_at(ctx, address, ty, align)
     }
 
     /// `lane` in every one of `width` lanes: an insert into lane 0 of a
@@ -449,21 +440,11 @@ impl Site<'_, '_> {
         value: Value,
         dtype: Dtype,
         width: u32,
-    ) -> Result<Value> {
+    ) -> Value {
         if width > 1 {
             return self.load_vector(ctx, value, dtype, width);
         }
-        Ok(self.scalar(ctx, value, ScalarTy::of_dtype(dtype)))
-    }
-
-    /// The alignment of one `dtype` lane, which every vector load and
-    /// store declares: the layout of a one-lane `SIMD` of it.
-    fn lane_align(&self, ctx: &Context, dtype: Dtype) -> Result<u64> {
-        self.converter
-            .layout(ctx)
-            .layout_of(&canonical_simd_ty(dtype, 1))
-            .map(|layout| layout.align)
-            .map_err(|error| self.refuse(ctx, &format!("over a lane of no layout ({error})")))
+        self.scalar(ctx, value, ScalarTy::of_dtype(dtype))
     }
 
     /// Store `value` at `address`, aligned to `align`.
@@ -522,18 +503,19 @@ impl Site<'_, '_> {
     fn store_elements(
         &mut self,
         ctx: &mut Context,
-        elements: &[Ty],
+        elements: &[TypeHandle],
         value: Value,
     ) -> Result<Value> {
         let composed = self
             .converter
-            .layout(ctx)
-            .struct_layout(elements)
+            .layout()
+            .struct_layout(ctx, elements)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);
         for (index, (element, offset)) in elements.iter().zip(&composed.offsets).enumerate() {
-            let Some((dtype, _)) = intrinsic_shape(element) else {
+            let Some((dtype, _)) = intrinsic_shape(ctx, *element) else {
+                let element = source(ctx, *element);
                 return Err(self.refuse(
                     ctx,
                     &format!("of a struct result element of type `{element}`"),
@@ -544,7 +526,7 @@ impl Site<'_, '_> {
                 .map_err(|error| self.refuse(ctx, &format!("of a struct result ({error})")))?;
             let lanes = self.push(ctx, extract.get_operation());
             let address = byte_offset(ctx, self.rewriter, &self.loc, storage, *offset);
-            let align = self.lane_align(ctx, dtype)?;
+            let align = lane_layout(dtype).align;
             self.store_at(ctx, lanes, address, align);
         }
         Ok(storage)
@@ -558,12 +540,12 @@ impl Site<'_, '_> {
         value: Value,
         dtype: Dtype,
         width: u32,
-    ) -> Result<Value> {
-        let lanes = self.vector_or_lane(ctx, value, dtype, width)?;
+    ) -> Value {
+        let lanes = self.vector_or_lane(ctx, value, dtype, width);
         if width > 1 {
-            return Ok(lanes);
+            return lanes;
         }
-        Ok(self.splat_value(ctx, lanes, 1))
+        self.splat_value(ctx, lanes, 1)
     }
 
     /// `pop.simd_splat`: the lane, or a vector of it in every lane.
@@ -584,7 +566,7 @@ impl Site<'_, '_> {
         let (source_dtype, source_width) = self.vector_shape(ctx, value.get_type(ctx))?;
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let (dtype, width) = self.vector_shape(ctx, result)?;
-        let source = self.vector_or_lane(ctx, value, source_dtype, source_width)?;
+        let source = self.vector_or_lane(ctx, value, source_dtype, source_width);
         let target = if width > 1 {
             vector_ty(ctx, dtype, width)
         } else {
@@ -607,7 +589,7 @@ impl Site<'_, '_> {
         let Some(mask) = mask else {
             return Err(self.refuse(ctx, "which carries no `mask`"));
         };
-        let LaneMask::Known(mask) = export_mask(ctx, self.converter.params(), &mask)? else {
+        let Some(mask) = known_lanes(ctx, &mask) else {
             return Err(self.refuse(ctx, "whose mask is a template's"));
         };
         let (dtype, width) = self.vector_shape(ctx, lhs.get_type(ctx))?;
@@ -615,8 +597,8 @@ impl Site<'_, '_> {
         if mask.iter().any(|index| *index >= 2 * lanes) {
             return Err(self.refuse(ctx, "whose mask names a lane past its operands'"));
         }
-        let first = self.vector_operand(ctx, lhs, dtype, width)?;
-        let second = self.vector_operand(ctx, rhs, dtype, width)?;
+        let first = self.vector_operand(ctx, lhs, dtype, width);
+        let second = self.vector_operand(ctx, rhs, dtype, width);
         if let [index] = mask.as_slice() {
             let (operand, lane) = match index.checked_sub(lanes) {
                 Some(lane) => (second, lane),
@@ -649,9 +631,9 @@ impl Site<'_, '_> {
     ) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let (dtype, width) = self.vector_shape(ctx, result)?;
-        let condition = self.vector_or_lane(ctx, condition, Dtype::Bool, width)?;
-        let yes = self.vector_or_lane(ctx, yes, dtype, width)?;
-        let no = self.vector_or_lane(ctx, no, dtype, width)?;
+        let condition = self.vector_or_lane(ctx, condition, Dtype::Bool, width);
+        let yes = self.vector_or_lane(ctx, yes, dtype, width);
+        let no = self.vector_or_lane(ctx, no, dtype, width);
         let selected = {
             let op = SelectOp::new(ctx, condition, yes, no).get_operation();
             self.push(ctx, op)
@@ -670,7 +652,7 @@ impl Site<'_, '_> {
         if width == 1 {
             return Ok(self.scalar(ctx, vector, ScalarTy::of_dtype(dtype)));
         }
-        let vector = self.load_vector(ctx, vector, dtype, width)?;
+        let vector = self.load_vector(ctx, vector, dtype, width);
         let op = ExtractElementOp::new(ctx, vector, position).get_operation();
         Ok(self.push(ctx, op))
     }
@@ -690,7 +672,7 @@ impl Site<'_, '_> {
         if width == 1 {
             return Ok(lane);
         }
-        let vector = self.load_vector(ctx, vector, dtype, width)?;
+        let vector = self.load_vector(ctx, vector, dtype, width);
         let inserted = {
             let op = InsertElementOp::new(ctx, vector, lane, position).get_operation();
             self.push(ctx, op)
@@ -706,7 +688,7 @@ impl Site<'_, '_> {
         if width == 1 {
             return Ok(self.scalar(ctx, vector, lane));
         }
-        let vector = self.load_vector(ctx, vector, dtype, width)?;
+        let vector = self.load_vector(ctx, vector, dtype, width);
         let reduction = match operator {
             InfixOp::BitAnd => "and",
             _ => "or",
@@ -751,10 +733,19 @@ pub(super) fn is_multi_lane(ctx: &Context, ty: TypeHandle) -> bool {
 /// The dtype and width of an intrinsic's operand or result of type `ty`,
 /// as `lower_llvm_intrinsic` reads a register's: a `!kgen.simd`, or a
 /// `Bool`, `llvm.expect`'s, as one `bool` lane.
-fn intrinsic_shape(ty: &Ty) -> Option<(Dtype, u32)> {
-    simd_dims(ty)
+fn intrinsic_shape(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, u32)> {
+    simd_dims(ctx, ty)
         .and_then(|(dtype, width)| Some((dtype, u32::try_from(width).ok()?)))
-        .or_else(|| ty.is_bool().then_some((Dtype::Bool, 1)))
+        .or_else(|| is_struct(ctx, ty, LangItem::Bool).then_some((Dtype::Bool, 1)))
+}
+
+/// The LLVM intrinsic the closed constant `name` names, when it is one in
+/// the table.
+fn closed_intrinsic(ctx: &Context, name: &Constant) -> Option<LlvmIntrinsic> {
+    match name.closed(ctx)? {
+        PayloadValue::KgenString(name) => LlvmIntrinsic::parse(name),
+        _ => None,
+    }
 }
 
 /// The LLVM type of an intrinsic's operand or result of `shape`: a vector

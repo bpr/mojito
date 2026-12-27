@@ -83,9 +83,7 @@ use mojito_dialect::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
     MulOp as IndexMulOp, ShrSOp as IndexShrSOp, SubOp as IndexSubOp,
 };
-use mojito_dialect::kgen::constant::{
-    IsRunInComptimeInterpreterOp, ParamConstantOp, export_constant,
-};
+use mojito_dialect::kgen::constant::{IsRunInComptimeInterpreterOp, ParamConstantOp};
 use mojito_dialect::lit::pointer::RefToPointerOp;
 use mojito_dialect::mojito::memory::PointerConvertOp;
 use mojito_dialect::mojito::scalar::{NotOp, OperatorCallOp};
@@ -512,7 +510,7 @@ impl Site<'_, '_> {
         match (form, operands) {
             (Form::Binary(operator), [lhs, rhs]) => {
                 let scalar = self.lane(ctx, *lhs)?;
-                let flags = self.fastmath(ctx)?;
+                let flags = self.fastmath(ctx);
                 let (lhs, rhs) = (
                     self.lanes_of(ctx, *lhs, scalar)?,
                     self.lanes_of(ctx, *rhs, scalar)?,
@@ -530,7 +528,7 @@ impl Site<'_, '_> {
             }
             (Form::Lane(op), [first, ..]) => {
                 let scalar = self.lane(ctx, *first)?;
-                let flags = self.fastmath(ctx)?;
+                let flags = self.fastmath(ctx);
                 let values = operands
                     .iter()
                     .map(|value| self.lanes_of(ctx, *value, scalar))
@@ -551,9 +549,8 @@ impl Site<'_, '_> {
                 })
             }
             (Form::Cast, [value]) => {
-                // Its fast-math flags are read and dropped: upstream's
-                // LLVM lowering writes no flags on a cast.
-                self.fastmath(ctx)?;
+                // Its fast-math flags are dropped: upstream's LLVM lowering
+                // writes no flags on a cast.
                 let source = self.lane(ctx, *value)?;
                 let result = self.op.deref(ctx).get_result(0);
                 let target = self.lane(ctx, result)?;
@@ -642,11 +639,8 @@ impl Site<'_, '_> {
     }
 
     /// The LLVM fast-math flags the op carries, none when it carries none.
-    fn fastmath(&self, ctx: &Context) -> Result<FastmathFlagsAttr> {
-        fastmath(ctx, self.op)
-            .map(|flags| export_constant(ctx, self.converter.params(), &flags))
-            .transpose()
-            .map(|flags| fastmath_attr(flags.as_ref()))
+    fn fastmath(&self, ctx: &Context) -> FastmathFlagsAttr {
+        fastmath_attr(ctx, fastmath(ctx, self.op).as_ref())
     }
 
     /// The compare's predicate, `pop.cmp`'s or `index.cmp`'s.

@@ -109,8 +109,10 @@ of the elaborator, and a constant's image (`materialize`) are asked of a handle.
 Mojito's struct types stay nominal in the concrete program, so the asker's
 `LayoutCx` says what a struct's fields are (`DeclaredFields`). The VM loads each
 register, constant, and callee from its handle or attribute, and an evaluation's
-result returns as an attribute. The LLVM lowering still holds a `Ty`, and asks
-through `TyLayoutCx` until it does not (R3563). A pass under
+result returns as an attribute. The LLVM lowering converts a type from its
+handle too, and reads a struct's fields from its `lit.struct_decl`, so
+`erase-type-symbols` erases those declarations only once every pass that
+converts a type has run. A pass under
 `mojito-dialect`'s `transforms` reads its ops alone and builds no op (R3388):
 what an op's attributes hold comes from `attr_type_walker::held_parts`,
 upstream's `AttrTypeWalker`, a replacement through them and the values' types

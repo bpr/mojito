@@ -13,13 +13,12 @@ use mojito_types::ct::CtValue;
 use super::{CallLlvmIntrinsicOp, ExternalCallOp};
 use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivially_dead};
 use crate::kgen::call::tests::first;
-use crate::kgen::constant::{Constant, export_constant, import_constant};
+use crate::kgen::constant::{Constant, import_constant};
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StringType;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::types::ExportContext;
 use crate::value::Const;
 
 /// An external call may do anything; an intrinsic call may only trap under a
@@ -61,14 +60,9 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
         &ctx,
         &Constant::of_value(&ctx, i1, PayloadValue::Bool(true)),
     );
-    let params = ExportContext::default();
     let name = call.intrinsic(&ctx).unwrap();
-    let exported = export_constant(&ctx, &params, &name).unwrap();
-    assert_eq!(
-        exported.llvm_intrinsic(),
-        named("llvm.cttz").llvm_intrinsic()
-    );
-    assert!(exported.llvm_intrinsic().is_some());
+    let held = PayloadValue::KgenString("llvm.cttz".to_string());
+    assert_eq!(name.closed(&ctx), Some(&held));
     assert_eq!(call.known_side_effect(&ctx), Some(true));
     verify_operation(module.get_operation(), &ctx).unwrap();
 }

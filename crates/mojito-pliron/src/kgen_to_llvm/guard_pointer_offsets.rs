@@ -55,9 +55,11 @@ use pliron_llvm::attributes::ICmpPredicateAttr;
 use pliron_llvm::op_interfaces::CastOpInterface;
 use pliron_llvm::ops::{AddrSpaceCastOp, CallOp, ICmpOp};
 
+use mojito_dialect::display::source;
 use mojito_dialect::effects::{Effects, lane_type, op_effects};
 use mojito_dialect::kgen::ops::{FuncOp as KgenFuncOp, Signature as KgenSignature};
 use mojito_dialect::pop::memory::StoreOp as PopStoreOp;
+use mojito_dialect::pop::memory::address_parts;
 use mojito_dialect::pop::scalar::OffsetOp;
 
 use super::carried;
@@ -227,14 +229,13 @@ impl Guards<'_> {
             return Ok(None);
         }
         let pointer = op.deref(ctx).get_operand(0);
-        let ty = self.converter.ty(ctx, pointer.get_type(ctx))?;
-        let Some((element, _)) = ty.kind().address_parts() else {
+        let Some((element, _)) = address_parts(ctx, pointer.get_type(ctx)) else {
             return Ok(None);
         };
         let size = self
             .converter
-            .layout(ctx)
-            .layout_of(element)
+            .layout()
+            .layout_of(ctx, element)
             .map_err(|error| {
                 carried(
                     op.deref(ctx).loc().clone(),
@@ -242,8 +243,9 @@ impl Guards<'_> {
                         function: Some(self.function.clone()),
                         kind: crate::PlironErrorKind::Unsupported {
                             construct: format!(
-                                "`pop.offset` in `{}` over `{element}`, of no layout ({error})",
-                                self.function
+                                "`pop.offset` in `{}` over `{}`, of no layout ({error})",
+                                self.function,
+                                source(ctx, element)
                             ),
                         },
                         location: None,

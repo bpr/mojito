@@ -3,7 +3,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{SimdDtype, SimdWidth, TyKind};
+use mojito_dialect::kgen::constant::Constant;
+use mojito_dialect::kgen::param::domain::{held_vector, known};
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::mojito::IndexType;
 
 /// Emit the body of an `invoke` thunk (see [`thunk_function`]):
 /// load the capture arguments out of the environment record, forward
@@ -146,30 +149,23 @@ pub fn c_abi_type(ctx: &Context, ty: mojito_native::native::rt_abi::CAbiTy) -> T
 }
 
 /// The concrete lane dtype and width of a register type as LLVM
-/// translation sees it: a `SIMD` struct is its `!kgen.simd` storage
-/// (`types::storage_ty`), and the builtin `index` is held as the `Int` it
-/// casts from. A symbolic slot never reaches lowering: the
-/// elaborator closes every type of an instance.
-pub fn simd_dims(ty: &Ty) -> Option<(Dtype, i64)> {
-    match mojito_types::types::storage_ty(ty).kind() {
-        TyKind::Index => Some((Dtype::Int, 1)),
-        kind => {
-            let (dtype, width) = mojito_types::types::kgen_simd_slots(kind)?;
-            Some((dtype.known()?, width.known()?))
-        }
+/// translation sees it: a `SIMD` struct is its `!kgen.simd` storage, and the
+/// builtin `index` is held as the `Int` it casts from. A symbolic slot never
+/// reaches lowering: the elaborator closes every type of an instance.
+pub fn simd_dims(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, i64)> {
+    if isa::<IndexType>(ctx, ty) {
+        return Some((Dtype::Int, 1));
     }
+    known(ctx, &held_vector(ctx, ty)?)
 }
 
 /// The lane type and width of a value that lowers to a whole LLVM vector,
 /// a `SIMD` read as its `!kgen.simd` storage as LLVM translation sees it:
 /// width-one aliases are scalars and never take the vector-storage path.
-pub fn multi_lane_simd(ty: &Ty) -> Option<(Dtype, usize)> {
-    match mojito_types::types::kgen_simd_slots(mojito_types::types::storage_ty(ty).kind()) {
-        Some((SimdDtype::Known(dtype), SimdWidth::Known(width))) if width > 1 => {
-            Some((dtype, width as usize))
-        }
-        _ => None,
-    }
+pub fn multi_lane_simd(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, usize)> {
+    let (dtype, width) = known(ctx, &held_vector(ctx, ty)?)?;
+    let width = usize::try_from(width).ok()?;
+    (width > 1).then_some((dtype, width))
 }
 
 pub fn signed_predicate(op: InfixOp) -> ICmpPredicateAttr {
@@ -199,12 +195,12 @@ pub fn unsigned_predicate(op: InfixOp) -> ICmpPredicateAttr {
 /// The LLVM fast-math flags of a `pop` op's closed `fastmathFlags`
 /// attribute (`#pop.fmf<nnan | ninf>`), as upstream's LLVM lowering copies
 /// the property onto the instruction; none when the op has no attribute.
-pub fn fastmath_attr(fastmath: Option<&Const>) -> FastmathFlagsAttr {
+pub fn fastmath_attr(ctx: &Context, fastmath: Option<&Constant>) -> FastmathFlagsAttr {
     use mojito_types::mlir::FastMathFlags as Flags;
     use pliron_llvm::attributes::FastmathFlags as Llvm;
     let set = fastmath
-        .and_then(|flag| match flag {
-            Const::Value(mojito_types::ct::CtValue::MlirAttr(attribute)) => Flags::parse(attribute),
+        .and_then(|flags| match flags.closed(ctx)? {
+            PayloadValue::MlirAttr(attribute) => Flags::parse(attribute),
             _ => None,
         })
         .unwrap_or_default();

@@ -34,11 +34,14 @@ use pliron_llvm::op_interfaces::{CastOpInterface, IntBinArithOpWithOverflowFlag}
 use pliron_llvm::ops::{AddrSpaceCastOp, GepIndex, GetElementPtrOp, MulOp, PtrToIntOp, UndefOp};
 use pliron_llvm::types::PointerType;
 
+use mojito_dialect::display::source;
+use mojito_dialect::kgen::types::{NeverType, VariantType};
 use mojito_dialect::pop::array::{ArrayGetOp, ArrayReplaceOp};
+use mojito_dialect::pop::memory::address_element;
+use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
+use mojito_dialect::types::{dyn_cast, isa};
 use mojito_native::native::layout::Layout;
-use mojito_types::types::{Ty, TyKind};
 
-use super::super::carried;
 use super::super::llvm_lowering_utils::{
     byte_offset, cast, entry_storage, integer, load_value, mem_copy, pointer, store_value,
 };
@@ -71,14 +74,16 @@ impl Site<'_, '_> {
             (Form::ArrayGep, [array, index]) => {
                 let element = self.array_of(ctx, *array)?.0;
                 let base = self.address(ctx, *array)?;
-                self.element_address(ctx, base, *index, &element)?
+                self.element_address(ctx, base, *index, element)?
             }
             (Form::VariantBitcast, [variant]) => {
                 let pointee = self.pointee(ctx, variant.get_type(ctx))?;
-                let TyKind::Variant(alternatives) = pointee.kind() else {
+                let alternatives =
+                    dyn_cast::<VariantType>(ctx, pointee).map(|variant| variant.0.clone());
+                let Some(alternatives) = alternatives else {
                     return Err(self.refuse(ctx, "over an address of no `!kgen.variant`"));
                 };
-                let layout = self.converter.layout(ctx).variant_layout(alternatives);
+                let layout = self.converter.layout().variant_layout(ctx, &alternatives);
                 let offset = layout
                     .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?
                     .payload_offset;
@@ -88,7 +93,7 @@ impl Site<'_, '_> {
             (Form::Offset, [pointer, index]) => {
                 let element = self.pointee(ctx, pointer.get_type(ctx))?;
                 let base = self.address(ctx, *pointer)?;
-                self.element_address(ctx, base, *index, &element)?
+                self.element_address(ctx, base, *index, element)?
             }
             (Form::PointerToIndex, [pointer]) => {
                 let address = self.address(ctx, *pointer)?;
@@ -122,12 +127,7 @@ impl Site<'_, '_> {
     /// The address `value` holds, cast to its `ptr`.
     pub(super) fn address(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let address = self.operand(ctx, value)?;
-        if address
-            .get_type(ctx)
-            .deref(ctx)
-            .downcast_ref::<PointerType>()
-            .is_none()
-        {
+        if !isa::<PointerType>(ctx, address.get_type(ctx)) {
             return Err(self.refuse(ctx, "through a value no address holds"));
         }
         Ok(address)
@@ -142,10 +142,10 @@ impl Site<'_, '_> {
     fn stack_allocation(&mut self, ctx: &mut Context) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
         let element = self.pointee(ctx, result)?;
-        let layout = if element == TyKind::Never {
+        let layout = if isa::<NeverType>(ctx, element) {
             Layout::ZERO
         } else {
-            self.layout_of(ctx, &element)?
+            self.layout_of(ctx, element)?
         };
         if self.convert(ctx, result)? != pointer(ctx) {
             return Err(self.refuse(ctx, "of storage outside the generic address space"));
@@ -176,7 +176,7 @@ impl Site<'_, '_> {
         ctx: &mut Context,
         base: Value,
         index: Value,
-        element: &Ty,
+        element: TypeHandle,
     ) -> Result<Value> {
         let size = self.layout_of(ctx, element)?.size;
         let index = self.scalar(ctx, index, ScalarTy::Int);
@@ -207,8 +207,7 @@ impl Site<'_, '_> {
                 _ => Ok(input),
             };
         }
-        let is_pointer = |ty: TypeHandle| ty.deref(ctx).downcast_ref::<PointerType>().is_some();
-        if !is_pointer(from) || !is_pointer(to) {
+        if !isa::<PointerType>(ctx, from) || !isa::<PointerType>(ctx, to) {
             return Err(self.refuse(ctx, "between two types that are not both addresses"));
         }
         let op = AddrSpaceCastOp::new(ctx, input, to).get_operation();
@@ -219,19 +218,19 @@ impl Site<'_, '_> {
     /// its offset, laid out as that many fields of the element type.
     fn array_create(&mut self, ctx: &mut Context, elements: &[Value]) -> Result<Value> {
         let result = self.op.deref(ctx).get_result(0).get_type(ctx);
-        let Some(element) = self.array_ty(ctx, result)?.map(|(element, _)| element) else {
+        let Some(element) = array_ty(ctx, result).map(|(element, _)| element) else {
             return Err(self.refuse(ctx, "of no `!pop.array`"));
         };
         if matches!(self.lowered(ctx, result)?, LowerTy::ZeroSized) {
             return self.undef(ctx, result);
         }
-        let fields = vec![element.clone(); elements.len()];
+        let fields = vec![element; elements.len()];
         let composed = self
             .converter
-            .layout(ctx)
-            .struct_layout(&fields)
+            .layout()
+            .struct_layout(ctx, &fields)
             .map_err(|error| self.refuse(ctx, &format!("of no layout ({error})")))?;
-        let lowered = self.lowered_ty(ctx, &element)?;
+        let lowered = self.lowered(ctx, element)?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, composed.layout);
         for (value, offset) in elements.iter().zip(&composed.offsets) {
@@ -250,7 +249,7 @@ impl Site<'_, '_> {
             return self.undef(ctx, result);
         };
         let (element, size, stride) = self.array_shape(ctx, result)?;
-        let lowered = self.lowered_ty(ctx, &element)?;
+        let lowered = self.lowered(ctx, element)?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let value = self.operand(ctx, value)?;
@@ -270,7 +269,7 @@ impl Site<'_, '_> {
         };
         let index = self.array_index(ctx)?;
         let (element, stride) = self.array_of_value(ctx, array)?;
-        let lowered = self.lowered_ty(ctx, &element)?;
+        let lowered = self.lowered(ctx, element)?;
         let entry = self.entry(ctx)?;
         let storage = entry_storage(ctx, self.rewriter, entry, layout);
         let source = self.operand(ctx, array)?;
@@ -281,64 +280,46 @@ impl Site<'_, '_> {
         Ok(storage)
     }
 
-    /// How the native ABI holds a value of the [`Ty`] `ty`.
-    fn lowered_ty(&self, ctx: &Context, ty: &Ty) -> Result<LowerTy> {
-        self.converter
-            .lower_ty(ctx, self.function, ty)
-            .map_err(|error| carried(self.loc.clone(), error))
-    }
-
-    /// The layout of the [`Ty`] `ty`.
-    fn layout_of(&self, ctx: &Context, ty: &Ty) -> Result<Layout> {
-        self.converter
-            .layout(ctx)
-            .layout_of(ty)
-            .map_err(|error| self.refuse(ctx, &format!("over `{ty}`, of no layout ({error})")))
+    /// The layout of the type `ty`.
+    fn layout_of(&self, ctx: &Context, ty: TypeHandle) -> Result<Layout> {
+        self.converter.layout().layout_of(ctx, ty).map_err(|error| {
+            let ty = source(ctx, ty);
+            self.refuse(ctx, &format!("over `{ty}`, of no layout ({error})"))
+        })
     }
 
     /// The element an address of the dialect type `ty` addresses.
-    fn pointee(&self, ctx: &Context, ty: TypeHandle) -> Result<Ty> {
-        let ty = self.converter.ty(ctx, ty)?;
-        ty.kind()
-            .address_parts()
-            .map(|(element, _)| element.clone())
-            .ok_or_else(|| self.refuse(ctx, &format!("through `{ty}`, which is no address")))
-    }
-
-    /// The element type and element count of the dialect type `ty`, when
-    /// it is a `!pop.array` of a known size.
-    fn array_ty(&self, ctx: &Context, ty: TypeHandle) -> Result<Option<(Ty, Option<u64>)>> {
-        let ty = self.converter.ty(ctx, ty)?;
-        Ok(match ty.kind() {
-            TyKind::PopArray { size, element } => Some((element.clone(), size.known())),
-            _ => None,
+    fn pointee(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
+        address_element(ctx, ty).ok_or_else(|| {
+            let ty = source(ctx, ty);
+            self.refuse(ctx, &format!("through `{ty}`, which is no address"))
         })
     }
 
     /// The element type, element count, and element stride of the
     /// `!pop.array` dialect type `ty`.
-    fn array_shape(&self, ctx: &Context, ty: TypeHandle) -> Result<(Ty, u64, u64)> {
-        let Some((element, Some(size))) = self.array_ty(ctx, ty)? else {
+    fn array_shape(&self, ctx: &Context, ty: TypeHandle) -> Result<(TypeHandle, u64, u64)> {
+        let Some((element, Some(size))) = array_ty(ctx, ty) else {
             return Err(self.refuse(ctx, "of no `!pop.array` of a known size"));
         };
-        let stride = self.layout_of(ctx, &element)?.size;
+        let stride = self.layout_of(ctx, element)?.size;
         Ok((element, size, stride))
     }
 
     /// The element type and stride of the `!pop.array` value `array`.
-    fn array_of_value(&self, ctx: &Context, array: Value) -> Result<(Ty, u64)> {
+    fn array_of_value(&self, ctx: &Context, array: Value) -> Result<(TypeHandle, u64)> {
         let (element, _, stride) = self.array_shape(ctx, array.get_type(ctx))?;
         Ok((element, stride))
     }
 
     /// The element type of the `!pop.array` the address `array` addresses.
-    fn array_of(&self, ctx: &Context, array: Value) -> Result<(Ty, u64)> {
+    fn array_of(&self, ctx: &Context, array: Value) -> Result<(TypeHandle, u64)> {
         let pointee = self.pointee(ctx, array.get_type(ctx))?;
-        let TyKind::PopArray { element, .. } = pointee.kind() else {
+        let Some((element, _)) = array_ty(ctx, pointee) else {
             return Err(self.refuse(ctx, "over an address of no `!pop.array`"));
         };
         let stride = self.layout_of(ctx, element)?.size;
-        Ok((element.clone(), stride))
+        Ok((element, stride))
     }
 
     /// The element a `pop.array_get` or `pop.array_replace` names.
@@ -361,4 +342,15 @@ impl Site<'_, '_> {
         let op = UndefOp::new(ctx, empty).get_operation();
         Ok(self.push(ctx, op))
     }
+}
+
+/// The element type of the `!pop.array` `ty`, beside its element count when
+/// it is known; `None` for any other type.
+fn array_ty(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Option<u64>)> {
+    let array = dyn_cast::<ArrayType>(ctx, ty)?;
+    let size = match array.size {
+        ArraySizeSlot::Known(size) => Some(size),
+        ArraySizeSlot::Expr(_) => None,
+    };
+    Some((array.element, size))
 }

@@ -8,6 +8,7 @@ use mojito::types::{Ty, TyKind};
 use std::mem::{align_of, offset_of, size_of};
 
 use mojito::dialect::pliron::context::Context;
+use mojito::dialect::pliron::r#type::TypeHandle;
 use mojito::dialect::types::import_type;
 use mojito::native::layout::{Layout, LayoutCx, StructFieldIndex};
 use mojito::native::rt_abi::{self, CAbiTy};
@@ -236,9 +237,8 @@ fn outcome_layout_matches_repr_c_composition() {
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
-    }
-    .over_ty(&ctx);
-    let outcome = cx.outcome_layout(&Ty::int()).unwrap();
+    };
+    let outcome = cx.outcome_layout(&ctx, imported(&ctx, &Ty::int())).unwrap();
     assert_eq!(
         (outcome.layout.size, outcome.layout.align),
         (
@@ -265,12 +265,11 @@ fn checked_types_with_specified_runtime_representations_agree() {
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
-    }
-    .over_ty(&ctx);
+    };
     // A `StringLiteral[v]` holds nothing at run time, as upstream's
     // field-less struct does: its text is its type's parameter.
     assert_eq!(
-        cx.layout_of(&Ty::string_literal_of("s")),
+        cx.layout_of(&ctx, imported(&ctx, &Ty::string_literal_of("s"))),
         Ok(Layout::new(0, 1))
     );
     // The nominal String struct ({ptr, Int, Int} fields) is MjString.
@@ -288,19 +287,24 @@ fn checked_types_with_specified_runtime_representations_agree() {
             Ty::int(),
         ]
         .iter()
-        .map(|field| import_type(&ctx, field).expect("the field has a dialect type"))
+        .map(|field| imported(&ctx, field))
         .collect(),
     );
+    let string = Ty::new(TyKind::Struct(SymbolRef::new("String"), vec![]));
     let cx = LayoutCx {
         target: &target,
         structs: &structs,
-    }
-    .over_ty(&ctx);
+    };
     assert_eq!(
-        cx.layout_of(&Ty::new(TyKind::Struct(SymbolRef::new("String"), vec![]))),
+        cx.layout_of(&ctx, imported(&ctx, &string)),
         Ok(Layout::new(
             size_of::<mojito_runtime::MjString>() as u64,
             align_of::<mojito_runtime::MjString>() as u64
         ))
     );
+}
+
+/// The dialect type `ty` is.
+fn imported(ctx: &Context, ty: &Ty) -> TypeHandle {
+    import_type(ctx, ty).expect("the type has a dialect type")
 }
