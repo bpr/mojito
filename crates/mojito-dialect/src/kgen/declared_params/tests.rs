@@ -9,7 +9,7 @@ use mojito_types::types::{FuncTy, OriginMutability, ParamDecl, TransferSet, Ty, 
 use super::*;
 use crate::kgen::func::import_generator;
 use crate::kgen::param::value::import_value;
-use crate::types::{ExportContext, export_type, import_ty_args, import_type};
+use crate::types::{import_ty_args, import_type};
 
 fn context() -> Context {
     let mut ctx = Context::new();
@@ -170,7 +170,7 @@ fn an_instance_binds_its_parameters() {
     let generator = generator(&ctx, &origin_list());
     let declared = DeclaredParams::new(&ctx, &generator);
     let own = params.decl_ref(id(0), "m", MetaTy::bool());
-    let bound = |mutability: TyArg, arguments: &[TyArg]| -> Option<Ty> {
+    let bound = |mutability: TyArg, arguments: &[TyArg]| -> Option<TypeHandle> {
         let arguments: Vec<_> = std::iter::once(mutability)
             .chain(arguments.iter().cloned())
             .collect();
@@ -186,8 +186,7 @@ fn an_instance_binds_its_parameters() {
         )
         .into();
         let read = import_type(&ctx, &read).expect("imports");
-        let ty = evaluator.rebound_type(&ctx, read).expect("replaces");
-        Some(export_type(&ctx, &ExportContext::default(), ty).expect("exports"))
+        Some(evaluator.rebound_type(&ctx, read).expect("replaces"))
     };
     let three = TyArg::value(CtValue::Int(3));
     let arguments = [
@@ -203,6 +202,7 @@ fn an_instance_binds_its_parameters() {
         ];
         let expected =
             TyKind::Struct(mojito_types::symbol_ref::SymbolRef::new("R"), expected).into();
+        let expected = import_type(&ctx, &expected).expect("imports");
         assert_eq!(bound(mutability, &arguments), Some(expected));
     }
     let known = || TyArg::value(CtValue::Bool(true));

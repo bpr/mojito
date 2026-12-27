@@ -93,7 +93,7 @@ use crate::types::{import_type, isa};
 ///
 /// A marker whose result is read, a death of a slot or a place naming its
 /// destructor, a destroy's destructor or witness no declaration declares,
-/// or a type that does not import or export.
+/// or a type that does not import.
 pub fn lower_lit_ops(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
     let types = TrivialTypes::of_module(ctx, module)?;
     let callees = Callees::default();

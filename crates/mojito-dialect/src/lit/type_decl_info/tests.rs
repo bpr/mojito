@@ -23,7 +23,6 @@ use super::*;
 use crate::import::GeneratorModule;
 use crate::type_facts::signature_type;
 use crate::types::import_type;
-use crate::types::{ExportContext, export_type};
 
 fn id(owner: &str, slot: usize) -> ParamId {
     ParamId::new(owner, slot)
@@ -171,28 +170,20 @@ impl Asked {
         }
     }
 
-    /// The field types of `ty`, which `Declarations` gives too.
+    /// The field types of `ty` as `Declarations` gives them, which the
+    /// declarations give too.
     fn fields(&self, ty: &Ty) -> Option<Vec<Ty>> {
-        let handle = import_type(&self.ctx, ty).expect("imports");
-        let params = ExportContext::default();
-        let fields: Option<Vec<(String, Ty)>> =
-            self.info.field_types(&self.ctx, handle).map(|fields| {
-                fields
-                    .into_iter()
-                    .map(|(name, field)| {
-                        (
-                            name,
-                            export_type(&self.ctx, &params, field).expect("exports"),
-                        )
-                    })
-                    .collect()
-            });
-        let checked = self
-            .declarations
-            .field_types(ty)
-            .map(|fields| fields.to_vec());
-        assert_eq!(fields, checked, "the fields of `{ty}`");
-        fields.map(|fields| fields.into_iter().map(|(_, field)| field).collect())
+        let import = |ty| import_type(&self.ctx, ty).expect("imports");
+        let checked = self.declarations.field_types(ty);
+        let expected = checked.as_ref().map(|fields| {
+            fields
+                .iter()
+                .map(|(name, field)| (name.clone(), import(field)))
+                .collect::<Vec<_>>()
+        });
+        let fields = self.info.field_types(&self.ctx, import(ty));
+        assert_eq!(fields, expected, "the fields of `{ty}`");
+        checked.map(|fields| fields.iter().map(|(_, field)| field.clone()).collect())
     }
 
     /// Each rule's answer for `ty`, which `Declarations` gives too: copied by
@@ -460,11 +451,9 @@ fn an_origin_and_its_mutability_are_the_application_s() {
     );
     let handle = import_type(&asked.ctx, &ty).expect("imports");
     let fields = asked.info.field_types(&asked.ctx, handle).expect("closed");
-    let field = export_type(&asked.ctx, &ExportContext::default(), fields[0].1);
-    assert_eq!(
-        field.expect("exports"),
-        data(Ty::int(), caller, &Mutability::Mutable)
-    );
+    let expected = data(Ty::int(), caller, &Mutability::Mutable);
+    let expected = import_type(&asked.ctx, &expected).expect("imports");
+    assert_eq!(fields[0].1, expected);
 }
 
 /// A closed `SIMD` is its declared instance, and an open one its template.

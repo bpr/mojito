@@ -523,8 +523,8 @@ fn run_program(file: Option<&str>, backend: BackendKind, cli: &CliArgs) -> Resul
     // exactly (a module-scope `comptime` value would otherwise leak an extra
     // `NAME = value` line into differential comparisons).
     if !matches!(file, Some(path) if path != "-") {
-        for (n, v) in execution.bindings {
-            println!("{n} = {v}");
+        for binding in execution.bindings {
+            println!("{binding}");
         }
     }
     Ok(())

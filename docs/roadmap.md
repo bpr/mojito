@@ -1346,14 +1346,14 @@ Track: `waist-w6a`.
 
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its first part. A type is a
 Pliron type once the emitter has built it, yet the passes, the verifiers, the
-elaborator, and the backends turn it back into a `Ty` to read it. Upstream
-has one type.
+elaborator, and the backends turned it back into a `Ty` to read it. Upstream
+has one type. The stage's last entry landed as R3565 (2026-12-27).
 
 - What everything else reads moves first: types, declarations, parameters,
   constants, and places. Then the rules (`waist-w6b`), then the passes and the
   elaborator that ask them (`waist-w6c`), then the backends (`waist-w6d`).
-- A reader not yet moved keeps its export, and a caller above the seam that
-  still holds a `Ty`, as the emitter does, imports it first.
+- A caller above the seam that still holds a `Ty`, as the emitter does,
+  imports it first.
 - A slice leaves the emitted module's text and the object files unchanged. The
   one exception is the order of a commutative operator's operands.
 - A slice records its cost and is never gated on it. Only a slowdown of
@@ -1385,32 +1385,8 @@ Stage W6 of `docs/pliron-backend-pivot-plan.md`, its third part. The
 Track: `waist-w6d`.
 
 Stage W6 of `docs/pliron-backend-pivot-plan.md`, its last part. The
-`waist-w6a` track's intro holds the stage's rules.
-
-- [ ] **R3565 The export from Pliron types to Rust types has no reader left**
-
-  Slice W6.28 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete `export_type`, `ExportContext`, and the other `export_*` of
-    `types.rs`, `kgen/`, `lit/`, and `export.rs`.
-  - A reader found on deletion moves here, not to a new entry.
-  - `crates/mojito-native/src/native/mono/tests.rs` builds its cases as `Ty` and
-    `CtValue` and compares an exported type. Build them as handles.
-  - `verify-parameters` words its refusal of an operator that is not canonical
-    by exporting the operator (`kgen::param::canonical_operator`). Spell it from
-    its own node with `mojito_dialect::display`, as `spelled_type`,
-    `spelled_param`, and `spelled_value` spell theirs.
-  - `generator_liveness.rs`, `eliminate_dead_symbols.rs`,
-    `eliminate_duplicate_functions.rs`, and `dead_argument_elimination.rs`
-    export each struct and trait to read the symbols it names
-    (`SymbolUses::{structure, trait_declaration}`). Read them off the op.
-  - `compiler::exported_bindings` exports a snippet's top-level variables for
-    the CLI's dump and for `tests/evaluator_test.rs`, which compares them as
-    `CtValue`. Read both off the constants.
-  - Record the compile time of `benchmarks/compile/hello.mojo` against the
-    plan's 0.306 s.
-  - Done when no function of the workspace builds a `Ty` from a handle.
-  - Depends on R3564 (W6.27).
-  - Model: Opus, Not Planned.
+`waist-w6a` track's intro holds the stage's rules. Its last entry landed as
+R3565 (2026-12-27).
 
 ### The Check Types With The Dialects' Types: Foundations
 
@@ -2656,8 +2632,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Upstream keeps the contract on the function type (`FnOriginMetadataAttr`).
   - Lever: a part of `FnOriginMetadata`
     (`crates/mojito-dialect/src/lit/signature.rs`) that the emitter's
-    declarations fill from the checked signature. `import_sig` and
-    `export_sig` already carry a `SigOrigin`.
+    declarations fill from the checked signature. `import_sig` already
+    carries a `SigOrigin`.
   - The part must print nothing at its default. About 1,700 files under
     `tests/` and `assets/` print this metadata inside a function type.
   - Test: a `tests/emission/` case over a `Pointer` comparison, and a

@@ -114,8 +114,7 @@ use crate::types::PayloadTyArg;
 /// # Errors
 ///
 /// An op that is no function op, a function the module's callees do not
-/// declare, a call op of another dialect, and a type or constant export
-/// refuses.
+/// declare, and a call op of another dialect.
 pub fn inline_cost(
     ctx: &Context,
     function: Ptr<Operation>,
@@ -199,8 +198,8 @@ pub struct SplicedCallee<'a> {
 ///
 /// # Errors
 ///
-/// A type, constant, or op that does not export, and a function the
-/// module's callees do not declare.
+/// An op that is no function op, and a function the module's callees do not
+/// declare.
 pub fn fresh_splice(
     ctx: &Context,
     spliced: &SplicedCallee<'_>,

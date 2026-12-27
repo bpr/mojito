@@ -186,7 +186,7 @@ pub struct InlinedScope {
 ///
 /// # Errors
 ///
-/// A declaration the module cannot export.
+/// A callee whose declaration the module does not hold.
 pub fn inline_region(
     ctx: &mut Context,
     (call, callee): (CallOp, Ptr<Operation>),

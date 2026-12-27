@@ -2,26 +2,29 @@
 use super::*;
 use mojito::CompiledProgram;
 use mojito_checked::declaration::TraitDeclaration;
-use mojito_checked::declarations::entry_parameter_ty;
 use mojito_dialect::export::{binary_operator, body_removals, ordered_ops};
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
-use mojito_dialect::kgen::constant::{ParamConstantOp, export_constant};
+use mojito_dialect::kgen::constant::ParamConstantOp;
 use mojito_dialect::kgen::decl::undeclared_signature;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::{Callee, KgenModule, struct_decls};
 use mojito_dialect::kgen::ops::{ExternGeneratorOp, FuncOp, Signature};
 use mojito_dialect::kgen::param::boolean::cond;
+use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::import_param;
 use mojito_dialect::kgen::param::struct_value::apply;
-use mojito_dialect::kgen::param::value::import_value;
+use mojito_dialect::kgen::param::value::{PayloadValue, import_value};
+use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintOwner, import_constraint};
-use mojito_dialect::kgen::types::GeneratorType;
+use mojito_dialect::kgen::types::{GeneratorType, PointerType};
 use mojito_dialect::lifecycle_rules::StructTable;
 use mojito_dialect::lit::ops::TryOp;
+use mojito_dialect::lit::origin::OriginPayload;
 use mojito_dialect::lit::structs::StructDeclOp;
-use mojito_dialect::lit::types::{MetaType, TraitType};
+use mojito_dialect::lit::types::{MetaType, StructType, TraitType};
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
+use mojito_dialect::mojito::slot::{peeled, referent};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Ptr;
 use mojito_dialect::pliron::location::Location;
@@ -32,15 +35,14 @@ use mojito_dialect::pliron::value::Value;
 use mojito_dialect::pop::memory::{StackAllocationOp, StoreOp};
 use mojito_dialect::transforms::ensure_no_parameters::ensure_no_parameters;
 use mojito_dialect::transforms::lower_lit_types::module_functions;
-use mojito_dialect::types::{ExportContext, dyn_cast, export_type, import_ty_args, import_type};
-use mojito_dialect::value::Const;
+use mojito_dialect::type_facts::{erases_an_argument, pointer_or_lit_ref};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};
 use mojito_types::param_expr::ParamContext;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     AddressSpaceSlot, ConstraintOperand, GenericConstraint, OriginKind, Ty, TyArg, TyKind,
-    peel_refs,
 };
 use std::path::Path;
 
@@ -211,12 +213,8 @@ impl Program {
     }
 
     /// The fields of the struct `name`.
-    fn fields(&self, name: &str) -> Vec<(String, Ty)> {
-        self.structure(name)
-            .fields(&self.ctx)
-            .into_iter()
-            .map(|(field, ty)| (field, self.exported(ty)))
-            .collect()
+    fn fields(&self, name: &str) -> Vec<(String, TypeHandle)> {
+        self.structure(name).fields(&self.ctx)
     }
 
     /// The symbols the struct `declaration` tables for the member `base`:
@@ -259,22 +257,20 @@ impl Program {
             .collect()
     }
 
-    /// Each constant the function `name` materializes, and its value.
-    fn constants(&self, name: &str) -> Vec<(Const, Value)> {
-        let params = ExportContext::default();
+    /// Each closed constant the function `name` materializes, and the value
+    /// that holds it.
+    fn constants(&self, name: &str) -> Vec<(PayloadValue, Value)> {
         self.ops::<ParamConstantOp>(name)
             .into_iter()
-            .map(|op| {
+            .filter_map(|op| {
                 let constant = op.constant(&self.ctx).expect("a constant holds its value");
-                let constant = export_constant(&self.ctx, &params, &constant)
-                    .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)));
                 let value = op.get_operation().deref(&self.ctx).get_result(0);
-                (constant, value)
+                Some((constant.closed(&self.ctx)?.clone(), value))
             })
             .collect()
     }
 
-    fn holds_constant(&self, name: &str, constant: &Const) -> bool {
+    fn holds_constant(&self, name: &str, constant: &PayloadValue) -> bool {
         self.constants(name)
             .iter()
             .any(|(known, _)| known == constant)
@@ -290,17 +286,32 @@ impl Program {
         added + self.method_callees(name, "__iadd__").len()
     }
 
-    fn ty(&self, value: Value) -> Ty {
-        self.exported(value.get_type(&self.ctx))
+    /// The type `ty` as a diagnostic spells it.
+    fn spelled(&self, ty: TypeHandle) -> String {
+        spelled_type(&self.ctx, ty)
     }
 
-    fn exported(&self, ty: TypeHandle) -> Ty {
-        export_type(&self.ctx, &ExportContext::default(), ty)
-            .unwrap_or_else(|error| panic!("{}", error.disp(&self.ctx)))
+    /// The type of the value the address or the value `value` holds: a
+    /// by-address argument is a `!kgen.pointer` to it.
+    fn value_ty(&self, value: Value) -> TypeHandle {
+        let ty = value.get_type(&self.ctx);
+        dyn_cast::<PointerType>(&self.ctx, ty).map_or(ty, |pointer| pointer.element)
+    }
+
+    /// Each of `types` as a diagnostic spells it.
+    fn all_spelled(&self, types: &[TypeHandle]) -> Vec<String> {
+        types.iter().map(|ty| self.spelled(*ty)).collect()
+    }
+
+    /// Whether `ty` is a struct whose template is `template`.
+    fn is_struct(&self, ty: TypeHandle, template: &str) -> bool {
+        dyn_cast::<StructType>(&self.ctx, ty).is_some_and(|applied| {
+            mojito_types::types::struct_template(&applied.symbol) == template
+        })
     }
 
     /// The type of the value each argument of the instance `name` passes.
-    fn param_tys(&self, name: &str) -> Vec<Ty> {
+    fn param_tys(&self, name: &str) -> Vec<TypeHandle> {
         let op = self.function(name);
         let function =
             Operation::get_op::<FuncOp>(op, &self.ctx).expect("an instance is a `kgen.func`");
@@ -308,28 +319,27 @@ impl Program {
             .body(&self.ctx)
             .deref(&self.ctx)
             .arguments()
-            .map(|argument| entry_parameter_ty(&self.ty(argument)).clone())
+            .map(|argument| self.value_ty(argument))
             .collect()
     }
 
     /// The type of each value the ops of the function `name` make.
-    fn value_tys(&self, name: &str) -> Vec<Ty> {
+    fn value_tys(&self, name: &str) -> Vec<TypeHandle> {
         ordered_ops(&self.ctx, self.function(name))
             .into_iter()
             .flat_map(|op| op.deref(&self.ctx).results().collect::<Vec<_>>())
-            .map(|value| self.ty(value))
+            .map(|value| value.get_type(&self.ctx))
             .collect()
     }
 
     /// The type of the value `allocation`, a `pop.stack_allocation`, holds.
-    fn allocated_ty(&self, allocation: StackAllocationOp) -> Ty {
-        let address = allocation.get_operation().deref(&self.ctx).get_result(0);
-        entry_parameter_ty(&self.ty(address)).clone()
+    fn allocated_ty(&self, allocation: StackAllocationOp) -> TypeHandle {
+        self.value_ty(allocation.get_operation().deref(&self.ctx).get_result(0))
     }
 
     /// The types of the values the function `name`'s allocations of the
     /// variable `variable` hold, one per allocation.
-    fn named_allocations(&self, name: &str, variable: &str) -> Vec<Ty> {
+    fn named_allocations(&self, name: &str, variable: &str) -> Vec<TypeHandle> {
         self.ops::<StackAllocationOp>(name)
             .into_iter()
             .filter(|op| {
@@ -354,7 +364,7 @@ impl Program {
     /// The type of the storage a `for` loop of the function `name` keeps
     /// its iterator in, apart from its iterable: the allocation whose
     /// address each `__next__` call receives.
-    fn iterator_storage(&self, name: &str) -> Ty {
+    fn iterator_storage(&self, name: &str) -> TypeHandle {
         self.ops::<CallOp>(name)
             .into_iter()
             .find(|call| {
@@ -379,6 +389,14 @@ fn held(ctx: &Context, ty: &Ty) -> TypeHandle {
     import_type(ctx, ty).expect("the type imports")
 }
 
+/// Whether `ty` names the parameter `binder`.
+fn names_param(ctx: &Context, ty: TypeHandle, binder: &ParamRef) -> bool {
+    parameter_references(ctx, &PayloadTyArg::Ty(ty))
+        .expect("the replacer lists the type")
+        .iter()
+        .any(|named| *binder.id.owner == *named.owner && binder.id.slot as u64 == named.slot)
+}
+
 /// The attribute a value binder takes of `value`.
 fn held_value(ctx: &Context, value: &CtValue) -> ParamKey {
     let value = import_value(ctx, value).expect("the value imports");
@@ -386,9 +404,8 @@ fn held_value(ctx: &Context, value: &CtValue) -> ParamKey {
 }
 
 /// The type `ty` closed under `bindings`.
-fn closed_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Result<Ty, MonoError> {
-    let closed = close_type(ctx, held(ctx, ty), bindings)?;
-    Ok(export_type(ctx, &ExportContext::default(), closed).expect("the type exports"))
+fn closed_ty(ctx: &Context, ty: &Ty, bindings: &Bindings) -> Result<TypeHandle, MonoError> {
+    close_type(ctx, held(ctx, ty), bindings)
 }
 
 /// The bindings of the struct `name` applied to `arguments`.
@@ -445,12 +462,6 @@ fn is_method(callee: &str, method: &str) -> bool {
         .is_some_and(|(_, member)| member.split('$').next() == Some(method))
 }
 
-/// Whether `ty` is a struct whose template is `template`.
-fn is_struct(ty: &Ty, template: &str) -> bool {
-    matches!(ty.kind(), TyKind::Struct(name, _)
-        if mojito_types::types::struct_template(name) == template)
-}
-
 fn test_binder(name: &str) -> ParamRef {
     ParamRef {
         id: mojito_types::param_expr::ParamId::new(&format!("$test:{name}"), 0),
@@ -487,8 +498,9 @@ fn raising_user_iterator_types_the_split_slot_and_retargets_its_operations() {
     let specialized = specialized_main(source);
     let iterator = specialized.iterator_storage("main");
     assert!(
-        is_struct(&iterator, "RangeIter"),
-        "the split iterator storage must be typed by its `__iter__`: {iterator}"
+        specialized.is_struct(iterator, "RangeIter"),
+        "the split iterator storage must be typed by its `__iter__`: {}",
+        specialized.spelled(iterator)
     );
     for method in ["__iter__", "__next__"] {
         let callees = specialized.method_callees("main", method);
@@ -507,8 +519,9 @@ fn raising_range_iteration_types_the_slot_and_reaches_its_operations() {
     let specialized = specialized_main("def main():\n    for x in range(3):\n        print(x)\n");
     let iterator = specialized.iterator_storage("main");
     assert!(
-        matches!(iterator.kind(), TyKind::Struct(..)),
-        "the range iterator storage must be struct-typed: {iterator}"
+        isa::<StructType>(&specialized.ctx, iterator),
+        "the range iterator storage must be struct-typed: {}",
+        specialized.spelled(iterator)
     );
     // A `__next__` call the loop's `try` holds names its instance.
     assert!(
@@ -542,8 +555,9 @@ fn generic_dispatch_iteration_resolves_a_typed_concrete_iter() {
     );
     let iterator = specialized.iterator_storage(&first_count);
     assert!(
-        is_struct(&iterator, "CountIter"),
-        "the dispatched iterator storage must be concretely typed: {iterator}"
+        specialized.is_struct(iterator, "CountIter"),
+        "the dispatched iterator storage must be concretely typed: {}",
+        specialized.spelled(iterator)
     );
 }
 
@@ -556,11 +570,13 @@ fn parameterized_associated_type_resolves_from_the_conformer_member() {
     let count = specialized.instance("count");
     let its = specialized.named_allocations(&count, "it");
     let [it] = its.as_slice() else {
-        panic!("`it` has one allocation: {its:?}");
+        panic!("`it` has one allocation, not {}", its.len());
     };
     assert!(
-        matches!(it.kind(), TyKind::Struct(name, _) if name.contains("_ListIter")),
-        "`C.IteratorType[o]` must resolve to the List iterator instance: {it}"
+        dyn_cast::<StructType>(&specialized.ctx, *it)
+            .is_some_and(|applied| applied.symbol.contains("_ListIter")),
+        "`C.IteratorType[o]` must resolve to the List iterator instance: {}",
+        specialized.spelled(*it)
     );
 }
 
@@ -614,11 +630,11 @@ fn same_spelled_binders_of_two_declarations_bind_apart() {
     .unwrap();
     assert_eq!(
         closed_ty(&ctx, &parameter("outer"), &bindings).unwrap(),
-        Ty::int()
+        held(&ctx, &Ty::int())
     );
     assert_eq!(
         closed_ty(&ctx, &parameter("contract"), &bindings).unwrap(),
-        Ty::bool().kind().clone()
+        held(&ctx, &Ty::bool())
     );
     assert!(closed_ty(&ctx, &parameter("unbound"), &bindings).is_err());
 }
@@ -748,7 +764,7 @@ fn owned_pack_len_folds_to_its_element_count() {
         "the pack's `__len__` must not stay a method call"
     );
     assert!(
-        finished.holds_constant(&count, &Const::Int(3)),
+        finished.holds_constant(&count, &PayloadValue::Int(3)),
         "the pack's length must be the constant 3: {:?}",
         finished.constants(&count)
     );
@@ -922,14 +938,10 @@ fn substitution_resolves_nested_type_and_value_arguments() {
         ],
     ));
     let substituted = closed_ty(ctx, &ty, &bindings).unwrap();
-    let TyKind::Struct(name, args) = substituted.kind() else {
-        panic!()
-    };
-    assert!(name.contains("$mono$"));
-    assert_eq!(
-        **args,
-        vec![TyArg::Ty(Ty::uint()), TyArg::value(CtValue::Int(4))]
-    );
+    let applied = dyn_cast::<StructType>(ctx, substituted).expect("a struct");
+    assert!(applied.symbol.contains("$mono$"));
+    let expected = [TyArg::Ty(Ty::uint()), TyArg::value(CtValue::Int(4))];
+    assert_eq!(applied.args, import_ty_args(ctx, &expected).unwrap());
 }
 
 #[test]
@@ -960,13 +972,9 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         vec![reference("Grid.resize"), reference("Grid")],
     ));
     let substituted = closed_ty(ctx, &ty, &bindings).unwrap();
-    let TyKind::Struct(_, args) = substituted.kind() else {
-        panic!()
-    };
-    assert_eq!(
-        **args,
-        vec![TyArg::value(CtValue::Int(9)), TyArg::value(CtValue::Int(4))]
-    );
+    let applied = dyn_cast::<StructType>(ctx, substituted).expect("a struct");
+    let expected = [TyArg::value(CtValue::Int(9)), TyArg::value(CtValue::Int(4))];
+    assert_eq!(applied.args, import_ty_args(ctx, &expected).unwrap());
 }
 
 #[test]
@@ -1013,9 +1021,13 @@ fn distinct_instantiations_split_into_owner_named_instances() {
             specialized.names(|_| true)
         );
     }
-    let field_ty = |instance: &str| specialized.fields(instance)[0].1.clone();
-    assert_eq!(field_ty("Pairing$mono$TInt"), Ty::int());
-    assert_eq!(field_ty("Pairing$mono$TBool"), Ty::bool());
+    let field_ty = |instance: &str| specialized.fields(instance)[0].1;
+    for (instance, ty) in [
+        ("Pairing$mono$TInt", Ty::int()),
+        ("Pairing$mono$TBool", Ty::bool()),
+    ] {
+        assert_eq!(field_ty(instance), held(&specialized.ctx, &ty));
+    }
     assert!(
         !specialized
             .struct_names()
@@ -1073,8 +1085,11 @@ fn a_homogeneous_variadic_has_one_instance_for_every_arity() {
     assert_eq!(counts.len(), 2, "one instance per element type: {counts:?}");
     let collector = specialized.named_allocations(&total, "values");
     assert!(
-        collector.iter().any(|ty| is_struct(ty, "VariadicList")),
-        "the collector stays the run-time `VariadicList`: {collector:?}"
+        collector
+            .iter()
+            .any(|ty| specialized.is_struct(*ty, "VariadicList")),
+        "the collector stays the run-time `VariadicList`: {:?}",
+        specialized.all_spelled(&collector)
     );
 }
 
@@ -1097,7 +1112,7 @@ fn a_reflected_field_name_list_spells_its_collector_by_the_instance() {
                 .param_tys(name)
                 .into_iter()
                 .chain(finished.value_tys(name))
-                .map(|ty| ty.to_string())
+                .map(|ty| finished.spelled(ty))
                 .filter(|ty| ty.contains("VariadicList["))
                 .map(move |ty| format!("{name}: {ty}"))
         })
@@ -1593,7 +1608,7 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
     );
     for index in 0..3 {
         assert!(
-            specialized.holds_constant(&instance, &Const::Int(index)),
+            specialized.holds_constant(&instance, &PayloadValue::Int(index)),
             "every read of the index folds to its value: {:?}",
             specialized.constants(&instance)
         );
@@ -1667,7 +1682,7 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
         template
             .named_allocations("total", "v")
             .iter()
-            .any(|ty| mojito_types::types::names_binder(ty, &index)),
+            .any(|ty| names_param(&template.ctx, *ty, &index)),
         "the template types `v` over the index"
     );
     let specialized = elaborated(&compiled, "main").expect("specialize the loop");
@@ -1680,10 +1695,10 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
         assert!(
             types
                 .iter()
-                .all(|ty| !mojito_types::types::names_binder(ty, &index)),
+                .all(|ty| !names_param(&specialized.ctx, *ty, &index)),
             "the template's allocation is retired"
         );
-        let mut types: Vec<String> = types.iter().map(ToString::to_string).collect();
+        let mut types: Vec<String> = specialized.all_spelled(&types);
         types.sort();
         types
     };
@@ -1729,7 +1744,7 @@ fn comptime_branch_selection_keeps_the_taken_arm() {
     let compiled = compiler
         .compile_source(source, Path::new("mono_test.mojo"))
         .expect("compile the region");
-    let printed = Const::Str("else".to_string());
+    let printed = PayloadValue::Str("else".to_string());
     let template = Program::generators(&compiled);
     assert_eq!(template.ops::<ComptimeIfOp>("f").len(), 1);
     assert!(template.holds_constant("f", &printed));
@@ -1764,7 +1779,7 @@ fn defaultable_pack_instance_builds_its_elements() {
         "each element construction is written as its type's default"
     );
     assert!(
-        specialized.holds_constant(&instance, &Const::Bool(false)),
+        specialized.holds_constant(&instance, &PayloadValue::Bool(false)),
         "the `Bool` element constructs as `False`: {:?}",
         specialized.constants(&instance)
     );
@@ -1785,7 +1800,7 @@ fn a_dispatched_copy_is_the_call_of_the_struct_s_own() {
     let instances = specialized.instances("ident");
     assert_eq!(instances.len(), 3, "one instance per argument type");
     for name in instances {
-        let owner = if specialized.param_tys(&name)[0].is_simd() {
+        let owner = if specialized.is_struct(specialized.param_tys(&name)[0], "SIMD") {
             "SIMD"
         } else {
             "String"
@@ -1935,7 +1950,7 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
         "the `Zero` field constructs through the `__init__` its `Defaultable` witness names"
     );
     assert!(
-        specialized.holds_constant(&instance, &Const::Float(0.0)),
+        specialized.holds_constant(&instance, &PayloadValue::Float(0.0_f64.to_bits())),
         "the `Float64` field constructs as `0.0`: {:?}",
         specialized.constants(&instance)
     );
@@ -2028,16 +2043,16 @@ def main():
     let value = constants
         .iter()
         .find_map(|(constant, value)| match constant {
-            Const::Value(CtValue::Tuple(elements))
+            PayloadValue::Tuple(elements)
                 if matches!(elements.as_slice(),
-                    [CtValue::Int(1), CtValue::Str(text)] if text == "a") =>
+                    [PayloadValue::Int(1), PayloadValue::Str(text)] if text == "a") =>
             {
                 Some(*value)
             }
             _ => None,
         })
         .unwrap_or_else(|| panic!("the parameter's value is one constant: {constants:?}"));
-    let stored: Vec<Ty> = specialized
+    let stored: Vec<TypeHandle> = specialized
         .ops::<StoreOp>(&instance)
         .into_iter()
         .filter_map(|store| {
@@ -2055,8 +2070,9 @@ def main():
         .map(|allocation| specialized.allocated_ty(allocation))
         .collect();
     assert!(
-        matches!(stored.as_slice(), [ty] if is_struct(ty, "Tuple")),
-        "the instance stores the value into the parameter's allocation: {stored:?}"
+        matches!(stored.as_slice(), [ty] if specialized.is_struct(*ty, "Tuple")),
+        "the instance stores the value into the parameter's allocation: {:?}",
+        specialized.all_spelled(&stored)
     );
 }
 
@@ -2145,33 +2161,41 @@ fn a_method_value_call_is_the_receiver_call_of_its_instance() {
                 .is_some_and(|callee| callee.symbol.starts_with("S.take"))
         })
         .expect("`S.take` is called directly");
-    let receiver = specialized.ty(take.arguments(&specialized.ctx)[0]);
+    let receiver = take.arguments(&specialized.ctx)[0].get_type(&specialized.ctx);
     assert!(
-        matches!(receiver.kind(), TyKind::Ref(_)),
-        "the `deinit` receiver is passed by its storage: {receiver}"
+        referent(&specialized.ctx, receiver).is_some(),
+        "the `deinit` receiver is passed by its storage: {}",
+        specialized.spelled(receiver)
     );
 }
 
-/// Every struct origin argument `ty` carries, at any depth.
-fn struct_origins(ty: &Ty) -> Vec<mojito_types::origin::Origin> {
-    match ty.kind() {
-        TyKind::Struct(_, arguments) => arguments
-            .iter()
-            .flat_map(|argument| match argument {
-                TyArg::Ty(inner) => struct_origins(inner),
-                TyArg::Origin(origin, ..) => vec![origin.clone()],
-                TyArg::Val(_) => Vec::new(),
+/// Every struct origin argument each of `types` carries, at any depth.
+fn struct_origins<'c>(ctx: &'c Context, types: &[TypeHandle]) -> Vec<&'c OriginPayload> {
+    types
+        .iter()
+        .flat_map(|&ty| {
+            let held = referent(ctx, ty).or_else(|| Some(pointer_or_lit_ref(ctx, ty)?.referent));
+            if let Some(held) = held {
+                return struct_origins(ctx, &[held]);
+            }
+            let applied = dyn_cast::<StructType>(ctx, ty);
+            applied.map_or_default(|applied| {
+                applied
+                    .args
+                    .iter()
+                    .flat_map(|argument| match argument {
+                        PayloadTyArg::Ty(inner) => struct_origins(ctx, &[*inner]),
+                        PayloadTyArg::Origin { origin, .. } => vec![origin.get(ctx)],
+                        PayloadTyArg::Val(_) => Vec::new(),
+                    })
+                    .collect()
             })
-            .collect(),
-        TyKind::Ref(reference) => struct_origins(&reference.referent),
-        pointer if let Some(element) = pointer.pointer_element() => struct_origins(element),
-        _ => Vec::new(),
-    }
+        })
+        .collect()
 }
 
 #[test]
 fn an_instance_binds_origin_erased_types() {
-    use mojito_types::origin::Origin;
     let source = "def keep[T: Copyable](value: T) -> T:\n\
          \x20   return value.copy()\n\
          def first[o: Origin](s: Span[Int, o]) -> Int:\n\
@@ -2184,38 +2208,45 @@ fn an_instance_binds_origin_erased_types() {
          \x20   return first(keep(Span(ys)))\n\
          def main():\n\
          \x20   print(left(), right())\n";
-    // Each type the one instance of `template` names, its parameters' first.
-    let types = |specialized: &Program, template: &str| {
-        let name = specialized.instance(template);
-        let params = specialized.param_tys(&name);
-        (params, specialized.value_tys(&name))
+    let param_tys = |specialized: &Program, template: &str| {
+        specialized.param_tys(&specialized.instance(template))
+    };
+    // The text of each type the one instance of `template` names, its
+    // parameters' first.
+    let types = |specialized: &Program, template: &str| -> Vec<String> {
+        param_tys(specialized, template)
+            .into_iter()
+            .chain(specialized.value_tys(&specialized.instance(template)))
+            .map(|ty| ty.disp(&specialized.ctx).to_string())
+            .collect()
     };
     let first_run = specialized_main(source);
-    let keep = types(&first_run, "keep");
-    let origins: Vec<Origin> = keep.0.iter().flat_map(struct_origins).collect();
+    let keep = param_tys(&first_run, "keep");
+    let origins = struct_origins(&first_run.ctx, &keep);
     assert!(
-        !origins.is_empty() && origins.iter().all(|origin| *origin == Origin::Unbound),
+        !origins.is_empty()
+            && origins
+                .iter()
+                .all(|origin| matches!(origin, OriginPayload::Unbound)),
         "`keep`'s bound `T` carries no caller origin: {:?}",
-        keep.0
+        first_run.all_spelled(&keep)
     );
-    let first = types(&first_run, "first");
+    let first = param_tys(&first_run, "first");
     assert!(
-        first
-            .0
+        struct_origins(&first_run.ctx, &first)
             .iter()
-            .flat_map(struct_origins)
-            .any(|origin| matches!(origin, Origin::Param(_))),
+            .any(|origin| matches!(origin, OriginPayload::Binder(_))),
         "`first` keeps its own origin binder: {:?}",
-        first.0
+        first_run.all_spelled(&first)
     );
     let second_run = specialized_main(source);
-    assert_eq!(keep, types(&second_run, "keep"));
-    assert_eq!(first, types(&second_run, "first"));
+    for template in ["keep", "first"] {
+        assert_eq!(types(&first_run, template), types(&second_run, template));
+    }
 }
 
 #[test]
 fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
-    use mojito_types::origin::Origin;
     let source = "struct View[T: Copyable, origin: Origin[mut=False]](Copyable):\n\
          \x20   var p: Pointer[Self.T, Self.origin]\n\
          \x20   def __init__(out self, p: Pointer[Self.T, Self.origin]):\n\
@@ -2231,17 +2262,14 @@ fn a_method_instance_s_self_keeps_its_owner_s_origin_binders() {
     let [name] = names.as_slice() else {
         panic!("one `same` instance: {names:?}");
     };
-    let origins = specialized
-        .param_tys(name)
-        .iter()
-        .chain([&specialized.exported(specialized.declaration(name).results.returned)])
-        .flat_map(struct_origins)
-        .collect::<Vec<_>>();
+    let mut types = specialized.param_tys(name);
+    types.push(specialized.declaration(name).results.returned);
+    let origins = struct_origins(&specialized.ctx, &types);
     assert!(
         !origins.is_empty()
             && origins
                 .iter()
-                .all(|origin| matches!(origin, Origin::Param(_))),
+                .all(|origin| matches!(origin, OriginPayload::Binder(_))),
         "`same`'s `Self` keeps `View`'s own origin binder: {origins:?}"
     );
 }
@@ -2319,9 +2347,10 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
         vec![TyArg::value(CtValue::RemovedArg)],
     )
     .into();
-    assert_eq!(specialized.param_tys("fb$mono"), [erased]);
+    let ctx = &specialized.ctx;
+    assert_eq!(specialized.param_tys("fb$mono"), [held(ctx, &erased)]);
     let fields = specialized.fields("Box$mono$V$5fREMOVED$5fARG");
-    assert_eq!(fields, [("v".to_string(), Ty::int())]);
+    assert_eq!(fields, [("v".to_string(), held(ctx, &Ty::int()))]);
 }
 
 #[test]
@@ -2378,14 +2407,24 @@ fn an_erased_pointer_field_points_to_none() {
             mojito_types::types::struct_template(name) == "PtrBox" && name.contains("REMOVED")
         })
         .expect("the erased instance is declared");
-    let fields = specialized.fields(&erased);
-    assert!(
-        matches!(
-            fields.as_slice(),
-            [(_, k), (_, p)] if *k == Ty::int()
-                && p.pointer_element() == Some(&Ty::none())
-        ),
-        "the pointer field points to `None`: {fields:?}"
+    let ctx = &specialized.ctx;
+    let fields: Vec<TypeHandle> = specialized
+        .fields(&erased)
+        .into_iter()
+        .map(|(_, ty)| ty)
+        .collect();
+    let [k, p] = fields.as_slice() else {
+        panic!(
+            "`PtrBox` has two fields: {:?}",
+            specialized.all_spelled(&fields)
+        );
+    };
+    assert_eq!(*k, held(ctx, &Ty::int()));
+    assert_eq!(
+        pointer_or_lit_ref(ctx, *p).map(|pointer| pointer.referent),
+        Some(held(ctx, &Ty::none())),
+        "the pointer field points to `None`: {}",
+        specialized.spelled(*p)
     );
 }
 
@@ -2467,18 +2506,20 @@ fn a_struct_type_argument_erases_its_own_arguments() {
     let [param] = params.as_slice() else {
         panic!("`fl` takes one parameter");
     };
-    let TyKind::Struct(name, arguments) = peel_refs(param).kind() else {
-        panic!("`fl` takes a list: {param}");
-    };
+    let ctx = &specialized.ctx;
+    let list = peeled(ctx, *param);
+    let element = dyn_cast::<StructType>(ctx, list).and_then(|list| match list.args.first() {
+        Some(PayloadTyArg::Ty(element)) => Some(*element),
+        _ => None,
+    });
     assert!(
-        mojito_types::types::struct_template(name) == "List"
-            && matches!(
-                arguments.first(),
-                Some(TyArg::Ty(element))
-                    if matches!(element.kind(), TyKind::Struct(element, _)
-                        if element == "Box$mono$V$5fREMOVED$5fARG")
-            ),
-        "the list keeps its element type and erases the box's argument: {param}"
+        specialized.is_struct(list, "List")
+            && element.is_some_and(|element| {
+                dyn_cast::<StructType>(ctx, element)
+                    .is_some_and(|element| element.symbol == "Box$mono$V$5fREMOVED$5fARG")
+            }),
+        "the list keeps its element type and erases the box's argument: {}",
+        specialized.spelled(*param)
     );
 }
 
@@ -2500,8 +2541,9 @@ fn a_receiver_method_that_reads_no_struct_parameter_is_one_instance() {
         panic!("`get` takes its receiver");
     };
     assert!(
-        mojito_types::types::erases_an_argument(peel_refs(receiver)),
-        "the receiver erases `n`: {receiver}"
+        erases_an_argument(&specialized.ctx, peeled(&specialized.ctx, *receiver)),
+        "the receiver erases `n`: {}",
+        specialized.spelled(*receiver)
     );
 }
 
@@ -2823,16 +2865,12 @@ fn a_displayed_simd_value_tables_its_display_members_in_its_instance() {
             panic!("`{name}` tables one `{member}`, got {table:?}");
         };
         let params = specialized.param_tys(instance);
-        let written = peel_refs(&params[1])
-            .kind()
-            .as_non_simd_struct()
-            .and_then(|(name, _)| {
-                mojito_types::types::struct_template(name)
-                    .rsplit('$')
-                    .next()
-            });
+        let written = peeled(&specialized.ctx, params[1]);
+        let written = dyn_cast::<StructType>(&specialized.ctx, written)
+            .map(|written| mojito_types::types::struct_template(&written.symbol).to_string())
+            .expect("the writer is a struct");
         assert_eq!(
-            written,
+            written.rsplit('$').next(),
             Some(writer),
             "`{instance}` writes to the `{writer}` writer"
         );
@@ -2894,7 +2932,10 @@ fn an_undisplayed_simd_type_declares_its_instance() {
         specialized.fields(&name),
         [(
             mojito_types::ct::MLIR_VALUE_FIELD.to_string(),
-            mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int32, 1)
+            held(
+                &specialized.ctx,
+                &mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Int32, 1)
+            )
         )]
     );
 }

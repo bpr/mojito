@@ -4,7 +4,6 @@ use crate::backend::BackendKind;
 use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
 use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
-use crate::ct::CtValue;
 use crate::dialect::kgen::module::{KgenModule, elaboration_roots};
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
@@ -22,13 +21,12 @@ use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
 use mojito_checked::declarations::Declarations;
-use mojito_dialect::kgen::param::value::export_value;
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
 use mojito_dialect::pliron::operation::verify_operation;
 use mojito_dialect::pliron::printable::Printable;
-use mojito_dialect::types::ExportContext;
 use std::fmt;
 
 use crate::locations::SourceTexts;
@@ -478,13 +476,31 @@ pub struct Execution {
     /// Captured standard error.
     pub stderr: String,
     /// Final named module-scope values exposed by the backend for inspection.
-    pub bindings: Vec<(String, CtValue)>,
+    pub bindings: Vec<Binding>,
     /// What the elaboration's compile-time applications wrote to standard
     /// output, which `mojo run` prints before the program's own.
     pub compile_time_output: String,
     /// What they wrote to standard error.
     pub compile_time_stderr: String,
 }
+
+/// A module-scope variable as a run leaves it, shown as `name = value`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub name: String,
+    /// The constant. A type or a parameter it names is of the run's own
+    /// context, which does not outlive the run, so only `text` reads one.
+    pub value: PayloadValue,
+    /// The constant as a diagnostic spells it.
+    pub text: String,
+}
+
+impl fmt::Display for Binding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} = {}", self.name, self.text)
+    }
+}
+
 /// A failed execution: the error, the standard output and standard error
 /// the program wrote before it stopped, and what the elaboration's
 /// compile-time applications wrote, when it got that far.
@@ -1054,8 +1070,7 @@ impl Compiler {
             backend.run_module(&ctx, module, &elaborated.entries)
         }
         .map_err(|error| compile_time.ran(backend, error))?;
-        let bindings = exported_bindings(&ctx, backend)
-            .map_err(|error| compile_time.failed(CompilerError::Verify(vec![error])))?;
+        let bindings = final_bindings(&ctx, backend);
         Ok(Execution {
             output: backend.output(),
             stderr: backend.stderr(),
@@ -1073,22 +1088,17 @@ impl Compiler {
 }
 
 /// The final top-level bindings of the run `backend` made of a module in
-/// `ctx`, as values that outlive the context.
-///
-/// # Errors
-///
-/// A binding whose constant stands for no compile-time value.
-pub(crate) fn exported_bindings(
-    ctx: &Context,
-    backend: &crate::backend::Backend,
-) -> Result<Vec<(String, CtValue)>, String> {
-    let params = ExportContext::default();
+/// `ctx`.
+pub(crate) fn final_bindings(ctx: &Context, backend: &crate::backend::Backend) -> Vec<Binding> {
     backend
         .bindings()
         .iter()
-        .map(|(name, value)| Ok((name.clone(), export_value(ctx, &params, value)?)))
-        .collect::<mojito_dialect::pliron::result::Result<_>>()
-        .map_err(|error| error.disp(ctx).to_string())
+        .map(|(name, value)| Binding {
+            name: name.clone(),
+            value: value.clone(),
+            text: spelled_value(ctx, value),
+        })
+        .collect()
 }
 
 /// Run the rest of `pipeline` over `module`, the elaborator's `kgen.func`

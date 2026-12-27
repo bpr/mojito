@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+`get`'s parameter `b`'s input type, pog, and declaration disagree on its kind

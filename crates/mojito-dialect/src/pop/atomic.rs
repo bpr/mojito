@@ -41,16 +41,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
 
 use super::memory::address_element;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::kgen::constant::{
-    Constant, ConstantAttr, constant_of, export_constant, import_constant, set_constant,
-};
+use crate::kgen::constant::{Constant, ConstantAttr, constant_of, import_constant, set_constant};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{
     DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, StructType as KgenStructType,
@@ -60,7 +57,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
 use crate::type_facts::atomic_holds;
-use crate::types::{ExportContext, PayloadDtype, dyn_cast};
+use crate::types::{PayloadDtype, dyn_cast};
 use crate::value::Const;
 
 pliron::dict_key!(
@@ -215,19 +212,6 @@ impl Ordering {
             return Self::Known(ordering);
         }
         Self::Constant(constant.retyped(ctx, DeferredType::get(ctx).into()))
-    }
-
-    /// The constant this ordering stands for, the inverse of
-    /// [`Ordering::import`].
-    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<Const> {
-        match self {
-            Self::Known(ordering) => Ok(Const::Value(CtValue::MlirAttr(format!(
-                "{}{}>",
-                mojito_types::mlir::ATOMIC_ORDERING_ATTRIBUTE_PREFIX,
-                ordering.mnemonic()
-            )))),
-            Self::Constant(constant) => export_constant(ctx, params, constant),
-        }
     }
 
     /// The closed ordering, if it is one.

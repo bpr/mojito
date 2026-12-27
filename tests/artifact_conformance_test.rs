@@ -82,13 +82,10 @@ fn artifact_contract(path: &Path) -> Result<(), Failed> {
             direct.output, artifact.output
         )));
     }
-    let display = |bindings: &[(String, mojito::CtValue)]| {
-        bindings
-            .iter()
-            .map(|(name, value)| format!("{name} = {value}"))
-            .collect::<Vec<_>>()
+    let shown = |bindings: &[mojito::Binding]| -> Vec<String> {
+        bindings.iter().map(ToString::to_string).collect()
     };
-    if display(&direct.bindings) != display(&artifact.bindings) {
+    if shown(&direct.bindings) != shown(&artifact.bindings) {
         return Err(fail("final bindings differ".to_string()));
     }
     Ok(())

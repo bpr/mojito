@@ -1,7 +1,8 @@
 //! What the signature of a declared function holds, which the verifier of
 //! each op carrying one checks: a `kgen.generator`, a
 //! `kgen.extern_generator`, a `kgen.func`'s source declaration, and a
-//! trait's `lit.fn`.
+//! trait's `lit.fn`; and what the parameters a struct, a trait, or an
+//! associated value declares hold.
 //!
 //! [`super::decl`] builds such a signature. A function *type* has the same
 //! form with contracts of its own, which no op declares.
@@ -87,6 +88,28 @@ pub fn verify_declared_signature(
     verify_arguments(loc, name, &func, regular)?;
     verify_implicit_arguments(ctx, loc, name, &func, regular, *returned)?;
     verify_contracts(loc, name, &func)
+}
+
+/// Check that `generator` is the parameters of the struct, trait, or
+/// associated value `name`, which has no constraint of its own beside each
+/// parameter's. `loc` is the op's that carries them.
+pub fn verify_declared_parameters(
+    ctx: &Context,
+    loc: &Location,
+    name: &str,
+    generator: &GeneratorType,
+) -> Result<()> {
+    let constraints = &generator.params.body_constraints;
+    if constraints
+        .iter()
+        .any(|constraint| constraint.decl == ConstraintOwner::Function)
+    {
+        return verify_err!(
+            loc.clone(),
+            "`{name}`'s body constraints each name one of its parameters"
+        );
+    }
+    verify_parameters(ctx, loc, name, generator)
 }
 
 /// Check the parameters `generator` declares for `name`: each one's input

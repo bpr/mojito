@@ -27,7 +27,7 @@ use mojito_types::types::{
     KGEN_DEFERRED_TYPE_SPELLING, KGEN_DTYPE_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING,
     KGEN_TARGET_TYPE_SPELLING, MLIR_I1_TYPE_SPELLING, MLIR_INDEX_TYPE_SPELLING,
     MLIR_UI8_TYPE_SPELLING, POP_FLOAT_LITERAL_TYPE_SPELLING, POP_INT_LITERAL_TYPE_SPELLING,
-    PackPredicateRef, TYPE_OF_ALL_TYPES, trivial_predicate_spelling,
+    TYPE_OF_ALL_TYPES, trivial_predicate_spelling,
 };
 
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
@@ -1062,11 +1062,12 @@ fn write_reduction(
     all: bool,
 ) -> fmt::Result {
     let reduction = if all { "all" } else { "any" };
-    match predicate.export() {
-        PackPredicateRef::Trivial(kind) => {
-            write!(f, ".{reduction}[{}]()", trivial_predicate_spelling(kind))
+    match predicate {
+        PayloadPackPredicate::Trivial(lifecycle) => {
+            let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
+            write!(f, ".{reduction}[{predicate}]()")
         }
-        PackPredicateRef::Alias(name) => write!(f, ".{reduction}[{name}]()"),
+        PayloadPackPredicate::Alias(name) => write!(f, ".{reduction}[{name}]()"),
     }
 }
 

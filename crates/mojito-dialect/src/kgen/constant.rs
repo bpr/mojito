@@ -51,8 +51,8 @@ use mojito_types::types::{Ty, is_nominal_instance};
 
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
-use super::param::value::{PayloadValue, export_value, import_value};
-use super::param::{ParamAttr, PayloadNode, export_param, import_param};
+use super::param::value::{PayloadValue, import_value};
+use super::param::{ParamAttr, PayloadNode, import_param};
 use super::pog::OptionalType;
 use super::types::{
     GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
@@ -71,9 +71,7 @@ use crate::mojito::constant::{
 };
 use crate::pop::memory::holds_reference;
 use crate::type_facts::has_no_llvm_type;
-use crate::types::{
-    ExportContext, PayloadDtype, PayloadTyArg, dyn_cast, export_type, import_type, isa,
-};
+use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_type, isa};
 use crate::value::Const;
 
 pliron::dict_key!(
@@ -417,58 +415,6 @@ pub fn import_constant(ctx: &Context, k: &Const, ty: TypeHandle) -> Result<Const
         value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
         form: form.map(ConstFormAttr),
     })
-}
-
-/// The constant `constant` stands for, the inverse of [`import_constant`].
-pub fn export_constant(
-    ctx: &Context,
-    params: &ExportContext,
-    constant: &Constant,
-) -> Result<Const> {
-    let form = constant.form.as_ref().map(|form| &form.0);
-    let attr = match &constant.value {
-        ConstantAttr::UninitMem(_) => {
-            return match form {
-                None => Ok(Const::UninitMem),
-                Some(_) => {
-                    input_err_noloc!("`#interp.uninitmem` stands for no other constant form")
-                }
-            };
-        }
-        ConstantAttr::Param(attr) => attr,
-    };
-    let value = match &attr.payload(ctx).node {
-        PayloadNode::Constant(value) => Some(value),
-        _ => None,
-    };
-    match (form, value) {
-        (Some(PayloadConstForm::NameList(meta)), _) => {
-            export_param(ctx, params, &attr.retyped(ctx, *meta)).map(Const::Param)
-        }
-        (Some(PayloadConstForm::Param), _) | (None, None) => {
-            export_param(ctx, params, attr).map(Const::Param)
-        }
-        (Some(_), None) => input_err_noloc!("a constant form gap rides on a constant node"),
-        (None, Some(value)) => export_value(ctx, params, value).map(read_closed),
-        (Some(PayloadConstForm::Value), Some(value)) => {
-            export_value(ctx, params, value).map(Const::Value)
-        }
-        (Some(PayloadConstForm::FunctionInstance(receiver)), Some(value)) => {
-            let CtValue::FuncSymbol(FuncSymbolRef { symbol, arguments }) =
-                export_value(ctx, params, value)?
-            else {
-                return input_err_noloc!("a function instance's value is a function symbol");
-            };
-            Ok(Const::FunctionInstance {
-                function: symbol,
-                arguments,
-                receiver: match receiver {
-                    OptionalType::Some(receiver) => Some(export_type(ctx, params, *receiver)?),
-                    OptionalType::Absent => None,
-                },
-            })
-        }
-    }
 }
 
 /// `kgen.param_constant`: upstream's `kgen.param.constant`, materializing
@@ -999,28 +945,6 @@ const fn closed_form(value: &PayloadValue) -> bool {
             | PayloadValue::Dtype(_)
             | PayloadValue::None
     )
-}
-
-/// The closed constant `value` reads as without a form gap: the form that
-/// spells it, else `Const::Value`.
-fn read_closed(value: CtValue) -> Const {
-    match value {
-        CtValue::Int(value) => Const::Int(value),
-        CtValue::Float(bits) => Const::Float(f64::from_bits(bits)),
-        CtValue::IntLiteral(value) => Const::IntLiteral(value),
-        CtValue::FloatLiteral(value) => Const::FloatLiteral(value),
-        CtValue::Bool(value) => Const::Bool(value),
-        CtValue::Str(value) => Const::Str(value),
-        CtValue::FuncSymbol(reference) if reference.is_bare() => Const::Function(reference.symbol),
-        CtValue::FuncSymbol(FuncSymbolRef { symbol, arguments }) => Const::FunctionInstance {
-            function: symbol,
-            arguments,
-            receiver: None,
-        },
-        CtValue::Dtype(dtype) => Const::Dtype(dtype),
-        CtValue::None => Const::None,
-        other => Const::Value(other),
-    }
 }
 
 /// Whether `meta` is a compile-time string list: a reflected

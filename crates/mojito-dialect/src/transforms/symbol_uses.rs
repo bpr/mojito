@@ -24,8 +24,6 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 use pliron::{input_err, input_error_noloc};
 
-use mojito_checked::declaration::{StructDeclaration, TraitDeclaration};
-
 use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, FuncSymbolAttr, callee_symbol};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
@@ -49,7 +47,7 @@ use crate::pop::memory::GlobalConstantOp;
 use crate::rewriter::{arguments, nested_ops, region_blocks};
 use crate::symbol_table::SymbolTable;
 use crate::transforms::callee_reads::op_values;
-use crate::types::{ExportContext, PayloadTyArg};
+use crate::types::PayloadTyArg;
 
 /// The symbols a module defines, by name, in its order, and the traits it
 /// declares.
@@ -122,8 +120,6 @@ pub fn replace_symbol_uses(
 /// so far. A reader takes what it has read from the lists.
 pub struct SymbolUses<'s, 'c> {
     ctx: &'c Context,
-    /// The expressions the declarations and types read hold.
-    pub params: ExportContext,
     table: SymbolTable<'s>,
     /// Each `kgen.call` read, with the symbol it calls.
     pub calls: Vec<(&'s str, CallOp)>,
@@ -149,7 +145,6 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
     pub fn new(ctx: &'c Context, names: impl IntoIterator<Item = &'s str>) -> Self {
         Self {
             ctx,
-            params: ExportContext::default(),
             table: SymbolTable::new(names),
             calls: Vec::new(),
             referenced: Vec::new(),
@@ -203,17 +198,20 @@ impl<'s, 'c> SymbolUses<'s, 'c> {
         Ok(())
     }
 
-    /// Read the struct `declaration` of `op`, its member table included.
-    pub fn structure(&mut self, op: StructDeclOp, declaration: &StructDeclaration) -> Result<()> {
-        let uses = self.table.struct_uses(self.ctx, op, declaration);
+    /// Read the struct declaration `op`.
+    pub fn structure(&mut self, op: StructDeclOp) -> Result<()> {
+        let uses = self.table.struct_uses(self.ctx, op);
         self.named
             .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
         Ok(())
     }
 
-    /// Read the trait `declaration`.
-    pub fn trait_declaration(&mut self, declaration: &TraitDeclaration) {
-        self.named.extend(self.table.uses(declaration));
+    /// Read the trait declaration `op`.
+    pub fn trait_declaration(&mut self, op: TraitDeclOp) -> Result<()> {
+        let uses = self.table.trait_uses(self.ctx, op);
+        self.named
+            .extend(uses.map_err(|error| input_error_noloc!("{error}"))?);
+        Ok(())
     }
 
     /// Read the declaration of `callee`.

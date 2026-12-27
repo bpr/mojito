@@ -6,14 +6,17 @@ use mojito::dialect::export::ordered_ops;
 use mojito::dialect::header::body_size;
 use mojito::dialect::kgen::memory::GepIndex;
 use mojito::dialect::kgen::module::struct_decls;
+use mojito::dialect::kgen::param::domain::spelled_type;
+use mojito::dialect::kgen::types::PointerType;
 use mojito::dialect::kgen::variant::VariantCreateOp;
 use mojito::dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use mojito::dialect::pliron::context::{Context, Ptr};
 use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::operation::Operation;
 use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::pliron::r#type::TypeHandle;
 use mojito::dialect::pliron::r#type::Typed;
-use mojito::dialect::types::{ExportContext, export_type};
+use mojito::dialect::types::isa;
 use mojito::native::elaborate::concrete_sizes;
 use mojito::native::mono::ElaborationCounts;
 use mojito::{CompiledProgram, Compiler, CompilerError, ModuleStage, ValueCategory};
@@ -2067,7 +2070,7 @@ fn hash_leaf_instantiates_the_hasher_template_per_vector_type() {
     let leaves: Vec<String> = module_ops::functions(&ctx, module)
         .into_iter()
         .filter(|(name, _)| name.contains("AHasher") && name.contains("._update_with_simd$"))
-        .map(|(_, function)| argument_type(&ctx, function, 1).to_string())
+        .map(|(_, function)| spelled_type(&ctx, argument_type(&ctx, function, 1)))
         .collect();
     assert!(
         leaves.iter().any(|leaf| leaf == "SIMD[DType.int32, 4]"),
@@ -4850,8 +4853,9 @@ fn an_owned_argument_is_the_callers_temporary() {
     let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
     let collector = argument_type(&ctx, module_ops::function(&ctx, module, "count"), 0);
     assert!(
-        matches!(collector.kind(), mojito::types::TyKind::KgenPointer { .. }),
-        "{collector}"
+        isa::<PointerType>(&ctx, collector),
+        "{}",
+        spelled_type(&ctx, collector)
     );
 }
 
@@ -4907,14 +4911,12 @@ fn an_export_is_a_root_of_the_elaboration() {
 }
 
 /// The type of `function`'s argument `index`.
-fn argument_type(ctx: &Context, function: Ptr<Operation>, index: usize) -> Ty {
+fn argument_type(ctx: &Context, function: Ptr<Operation>, index: usize) -> TypeHandle {
     let entry = function
         .deref(ctx)
         .get_region(0)
         .deref(ctx)
         .get_head()
         .expect("a function has a body");
-    let handle = entry.deref(ctx).get_argument(index).get_type(ctx);
-    export_type(ctx, &ExportContext::default(), handle)
-        .unwrap_or_else(|error| panic!("{}", error.disp(ctx)))
+    entry.deref(ctx).get_argument(index).get_type(ctx)
 }

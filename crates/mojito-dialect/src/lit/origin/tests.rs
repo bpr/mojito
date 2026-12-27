@@ -1,11 +1,12 @@
 use super::*;
-use mojito_types::origin::RefTy;
+use mojito_types::origin::{OriginParamId, OriginPlace, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
 use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 
-use crate::types::{ExportContext, export_type, import_type};
+use crate::kgen::param::domain::spelled_type;
+use crate::types::import_type;
 
 /// At least one origin of every form, each projection step and operand
 /// kind included.
@@ -101,25 +102,21 @@ fn samples_cover_every_form() {
     assert_eq!(forms.len(), FORMS, "{forms:?}");
 }
 
-/// Each sample exports to itself, and imports again to the key it was.
+/// Each sample imports to one key, which is spelled as the sample is.
 #[test]
-fn every_form_round_trips() {
+fn every_form_imports_to_one_key() {
     let params = ParamContext::new();
     let ctx = context();
     for origin in samples(&params) {
         let key =
             import_origin(&ctx, &origin).unwrap_or_else(|error| panic!("`{origin}`: {error}"));
         assert_eq!(import_origin(&ctx, &origin).expect("imports again"), key);
-        let exported =
-            export_origin(&ctx, &ExportContext::from(params.clone()), key).expect("exports");
-        assert_eq!(exported, origin);
-        assert_eq!(exported.to_string(), origin.to_string());
-        assert_eq!(import_origin(&ctx, &exported).expect("re-imports"), key);
+        assert_eq!(source(&ctx, key).to_string(), origin.to_string());
     }
 }
 
-/// Each sample, as a reference's origin at each permission, prints, parses
-/// back in a fresh context, and exports to itself.
+/// Each sample, as a reference's origin at each permission, prints to a text
+/// that parses, in a fresh context, to the handle it imports to there.
 #[test]
 fn references_round_trip_through_print_and_parse() {
     let params = ParamContext::new();
@@ -148,10 +145,8 @@ fn references_round_trip_through_print_and_parse() {
             let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
                 .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
             assert_eq!(parsed.disp(&target).to_string(), text);
-            let exported = export_type(&target, &ExportContext::from(params.clone()), parsed)
-                .expect("exports");
-            assert_eq!(exported, ty, "{text}");
-            assert_eq!(exported.to_string(), ty.to_string(), "{text}");
+            assert_eq!(import_type(&target, &ty).expect("re-imports"), parsed);
+            assert_eq!(spelled_type(&target, parsed), ty.to_string(), "{text}");
         }
     }
 }
@@ -166,13 +161,9 @@ fn a_reference_holds_its_mutability_as_the_origin_type() {
     let mutable = TypedOrigin::import(&ctx, &origin, &Mutability::Mutable).expect("imports");
     assert_eq!(imm.origin, mutable.origin);
     assert_ne!(imm.ty, mutable.ty);
-    let params = ParamContext::detached();
-    assert_eq!(
-        mutable
-            .export(&ctx, &ExportContext::from(params))
-            .expect("exports"),
-        (origin, Mutability::Mutable)
-    );
+    assert_eq!(imm.origin, import_origin(&ctx, &origin).expect("imports"));
+    let typed = |known| origin_type(&ctx, &LitOriginMut::Known(known)).expect("imports");
+    assert_eq!((imm.ty, mutable.ty), (typed(false), typed(true)));
 }
 
 /// Equal sub-origins share one key.
@@ -194,7 +185,7 @@ fn equal_sub_origins_share_one_key() {
     assert_eq!(base, import_origin(&ctx, &field).expect("imports"));
 }
 
-/// Shapes export would not give back are refused on import.
+/// An origin spelled a second way is refused on import.
 #[test]
 fn import_refuses_a_non_canonical_projection() {
     let ctx = context();
@@ -210,22 +201,4 @@ fn import_refuses_a_non_canonical_projection() {
     ] {
         assert!(import_origin(&ctx, &origin).is_err(), "`{origin}`");
     }
-}
-
-/// The static root alone, or any field of it but `__constants__`, is no
-/// origin.
-#[test]
-fn export_refuses_a_bare_static_root() {
-    let ctx = context();
-    let params = ParamContext::detached();
-    let root = Uniqued::new(&ctx, OriginPayload::StaticRoot);
-    let other = Uniqued::new(
-        &ctx,
-        OriginPayload::Field {
-            base: root,
-            name: "globals".to_string(),
-        },
-    );
-    assert!(export_origin(&ctx, &ExportContext::from(params.clone()), root).is_err());
-    assert!(export_origin(&ctx, &ExportContext::from(params), other).is_err());
 }

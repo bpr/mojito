@@ -37,8 +37,7 @@ use crate::kgen::module::struct_decls;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::param::domain::declared_struct;
 use crate::lifecycle_rules::relocated_types;
-use crate::lit::structs::{DeclaredStruct, StructDeclOp};
-use crate::lit::traits::export_trait;
+use crate::lit::structs::StructDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, StructDeclAttr};
 
 /// The pass's name, upstream's.
@@ -211,7 +210,7 @@ fn eliminate_dead_generators(
 struct Walk<'s, 'c> {
     ctx: &'c Context,
     functions: HashMap<&'s str, FuncOp>,
-    structs: HashMap<&'s str, DeclaredStruct>,
+    structs: HashMap<&'s str, StructDeclOp>,
     uses: SymbolUses<'s, 'c>,
 }
 
@@ -225,7 +224,7 @@ impl<'s, 'c> Walk<'s, 'c> {
         let structs: HashMap<_, _> = symbols
             .structs
             .iter()
-            .map(|(name, op)| (name.as_str(), DeclaredStruct::new(*op)))
+            .map(|(name, op)| (name.as_str(), *op))
             .collect();
         let uses = SymbolUses::new(ctx, functions.keys().chain(structs.keys()).copied());
         Self {
@@ -255,8 +254,7 @@ impl<'s, 'c> Walk<'s, 'c> {
                 self.name_copy_constructors();
             }
             if let Some(structure) = self.structs.get(name) {
-                let declaration = structure.declaration(self.ctx, &self.uses.params)?;
-                self.uses.structure(structure.op(), declaration)?;
+                self.uses.structure(*structure)?;
             }
             pending.append(&mut self.uses.referenced);
             pending.append(&mut self.uses.named);
@@ -280,14 +278,11 @@ impl<'s, 'c> Walk<'s, 'c> {
             let calls = self.uses.calls.drain(..).map(|(callee, _)| callee);
             callees.insert(name.as_str(), calls.collect());
         }
-        for (name, _) in &symbols.structs {
-            let structure = &self.structs[name.as_str()];
-            let declaration = structure.declaration(self.ctx, &self.uses.params)?;
-            self.uses.structure(structure.op(), declaration)?;
+        for (_, structure) in &symbols.structs {
+            self.uses.structure(*structure)?;
         }
         for declaration in &symbols.traits {
-            let declaration = export_trait(self.ctx, &self.uses.params, *declaration)?;
-            self.uses.trait_declaration(&declaration);
+            self.uses.trait_declaration(*declaration)?;
         }
         let named: HashSet<&str> = self
             .uses
@@ -331,7 +326,7 @@ impl<'s, 'c> Walk<'s, 'c> {
             return;
         }
         let (ctx, member) = (self.ctx, "__copyinit__");
-        let structure = |name: &str| self.structs.get(name).map(DeclaredStruct::op);
+        let structure = |name: &str| self.structs.get(name).copied();
         let (reached, _) = relocated_types(ctx, copied, member, &structure);
         let constructors: Vec<_> = reached
             .into_iter()

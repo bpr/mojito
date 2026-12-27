@@ -13,7 +13,6 @@ use pliron::context::{Context, Ptr};
 use pliron::operation::Operation;
 use pliron::result::Result;
 
-use mojito_checked::declaration::TraitDeclaration;
 use mojito_symbol::symbol::{MODULE_INITIALIZER, OV_SEP, split_method_symbol};
 
 use super::callee_reads::LifecycleRuns;
@@ -22,11 +21,10 @@ use super::symbol_uses::SymbolUses;
 use crate::kgen::module::{Callee, links_package, struct_decls, trait_decls};
 use crate::kgen::param::domain::declared_struct;
 use crate::lifecycle_rules::{close_over_fields, relocated_types};
-use crate::lit::structs::DeclaredStruct;
-use crate::lit::traits::export_trait;
+use crate::lit::structs::StructDeclOp;
+use crate::lit::traits::TraitDeclOp;
 use crate::rewriter::nested_ops;
 use crate::struct_reads::LIFECYCLE_MEMBERS;
-use crate::types::ExportContext;
 
 /// The functions and structs of `module` that its entry roots and
 /// `exports` reach.
@@ -40,9 +38,8 @@ use crate::types::ExportContext;
 ///
 /// # Errors
 ///
-/// A declaration, type, or attribute that does not export.
+/// A declaration missing a slot, or a type or attribute no walk lists.
 pub fn live_symbols(ctx: &Context, module: ModuleOp, exports: &[String]) -> Result<LiveSymbols> {
-    let params = ExportContext::default();
     let functions = function_ops(ctx, module)?;
     let mut declarations = HashMap::new();
     for (name, op) in &functions {
@@ -50,15 +47,12 @@ pub fn live_symbols(ctx: &Context, module: ModuleOp, exports: &[String]) -> Resu
             declarations.insert(name.as_str(), callee);
         }
     }
-    let traits = trait_decls(ctx, module)?
+    let traits: Vec<TraitDeclOp> = trait_decls(ctx, module)?
         .into_iter()
-        .map(|(_, declared)| export_trait(ctx, &params, declared))
-        .collect::<Result<Vec<_>>>()?;
-    let owned = |names: HashSet<&str>| names.into_iter().map(str::to_string).collect();
-    let structs: Vec<(String, DeclaredStruct)> = struct_decls(ctx, module)?
-        .into_iter()
-        .map(|(name, structure)| (name, DeclaredStruct::new(structure)))
+        .map(|(_, declared)| declared)
         .collect();
+    let owned = |names: HashSet<&str>| names.into_iter().map(str::to_string).collect();
+    let structs = struct_decls(ctx, module)?;
     let symbols = Symbols::of(ctx, module, &functions, &structs, (&declarations, &traits));
     let (functions, structs) = symbols.live(ctx, exports)?;
     Ok(LiveSymbols {
@@ -77,8 +71,8 @@ pub struct LiveSymbols {
 struct Symbols<'p> {
     functions: HashMap<&'p str, Ptr<Operation>>,
     declarations: &'p HashMap<&'p str, Callee>,
-    structs: HashMap<&'p str, &'p DeclaredStruct>,
-    traits: &'p [TraitDeclaration],
+    structs: HashMap<&'p str, StructDeclOp>,
+    traits: &'p [TraitDeclOp],
     /// Whether the module links a package, whose bodies the walk does not
     /// see.
     linked: bool,
@@ -101,18 +95,18 @@ impl<'p> Symbols<'p> {
         ctx: &Context,
         module: ModuleOp,
         ops: &'p [(String, Ptr<Operation>)],
-        structs: &'p [(String, DeclaredStruct)],
-        (declarations, traits): (&'p HashMap<&'p str, Callee>, &'p [TraitDeclaration]),
+        structs: &'p [(String, StructDeclOp)],
+        (declarations, traits): (&'p HashMap<&'p str, Callee>, &'p [TraitDeclOp]),
     ) -> Self {
         let functions: HashMap<_, _> = ops.iter().map(|(name, op)| (name.as_str(), *op)).collect();
         let structs: HashMap<_, _> = structs
             .iter()
-            .map(|(name, structure)| (name.as_str(), structure))
+            .map(|(name, structure)| (name.as_str(), *structure))
             .collect();
         let mut lifecycle = HashMap::new();
         for (&name, structure) in &structs {
             for member in LIFECYCLE_MEMBERS {
-                if let Some(symbol) = structure.op().member(ctx, member)
+                if let Some(symbol) = structure.member(ctx, member)
                     && let Some((&symbol, _)) = functions.get_key_value(symbol.as_str())
                 {
                     lifecycle.insert((name, member), symbol);
@@ -170,7 +164,7 @@ impl<'p> Symbols<'p> {
             .map(|(&name, _)| name)
             .collect();
         for declaration in self.traits {
-            uses.trait_declaration(declaration);
+            uses.trait_declaration(*declaration)?;
         }
         pending.append(&mut uses.named);
         let mut live = HashSet::new();
@@ -201,11 +195,10 @@ impl<'p> Symbols<'p> {
                 pending.extend(self.families.get(family(name)).into_iter().flatten());
                 pending.extend(self.nested.get(name).into_iter().flatten());
             }
-            if let Some(structure) = self.structs.get(name)
+            if let Some(&structure) = self.structs.get(name)
                 && live_structs.insert(name)
             {
-                let declaration = structure.declaration(ctx, &uses.params)?;
-                uses.structure(structure.op(), declaration)?;
+                uses.structure(structure)?;
                 pending.extend(self.methods.get(name).into_iter().flatten());
                 if every_member {
                     pending.extend(self.members(name));
@@ -228,7 +221,7 @@ impl<'p> Symbols<'p> {
     /// The destructor and constructors a body's `runs` reach with no op
     /// naming them, as its structs' member tables name them.
     fn run_members(&self, ctx: &Context, runs: LifecycleRuns) -> RunMembers<'p> {
-        let structs = |name: &str| self.structs.get(name).map(|structure| structure.op());
+        let structs = |name: &str| self.structs.get(name).copied();
         let destroyed = close_over_fields(ctx, runs.destroyed, &structs);
         let mut copies = runs.copied;
         copies.extend(runs.adapted);

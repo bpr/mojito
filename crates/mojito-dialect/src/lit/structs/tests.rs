@@ -1,4 +1,4 @@
-//! A struct declaration crosses between the checker's form and its op, and
+//! A struct declaration crosses from the checker's form into its op, and
 //! a declaration whose tables no op holds is refused. What each op accepts
 //! and refuses is a case under `tests/dialect_verifier/{lit,kgen}/`.
 
@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use pliron::builtin::ops::ModuleOp;
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
-use mojito_types::types::{GenericConstraint, Ty};
+use mojito_checked::declaration::{ExplicitDestroyObligation, StructMember};
+use mojito_types::origin::OriginParamId;
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
+use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
 
 use super::*;
 use crate::print::tests::verifier_case;
@@ -24,10 +27,114 @@ fn declared() -> (Context, ModuleOp, Vec<StructDeclOp>) {
     (ctx, module, structs)
 }
 
-/// The refusal of the first declaration of [`declared`] as `edit` leaves it.
+/// The declaration the first struct of [`declared`] stands for.
+fn written() -> StructDeclaration {
+    let strings = |names: &[(&str, &str)]| -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|(left, right)| (left.to_string(), right.to_string()))
+            .collect()
+    };
+    let conformance = |trait_name: &str, conditions| StructConformance {
+        trait_name: trait_name.to_string(),
+        conditions,
+    };
+    let table = |trait_name: &str, witnesses: &[(&str, &str)]| WitnessTable {
+        trait_name: trait_name.to_string(),
+        witnesses: strings(witnesses)
+            .into_iter()
+            .map(|(requirement, member)| Witness {
+                requirement,
+                member,
+            })
+            .collect(),
+    };
+    let own = |slot, name: &str| ParamRef {
+        id: ParamId::new("S.Iter", slot),
+        name: name.into(),
+    };
+    let n = ParamContext::detached().decl_ref(ParamId::new("S", 0), "n", MetaTy::int());
+    let holds = GenericConstraint::Bool(true);
+    StructDeclaration {
+        name: "S".to_string(),
+        module: "probe".to_string(),
+        fields: vec![("x".to_string(), Ty::int()), ("y".to_string(), Ty::bool())],
+        param_decls: vec![value_param("S", "n")],
+        explicit_destructors: HashMap::from([
+            ("close".to_string(), true),
+            ("abandon".to_string(), false),
+        ]),
+        provided_defaults: vec![("write_to".to_string(), 2)],
+        explicit_destroy: Some(ExplicitDestroyObligation {
+            message: "close it".to_string(),
+            declared: true,
+            fields: strings(&[("inner", "T"), ("other", "U")])
+                .into_iter()
+                .collect(),
+        }),
+        conformances: vec![
+            conformance("Copyable", vec![holds.clone()]),
+            conformance(
+                "Movable",
+                vec![
+                    GenericConstraint::Not(Box::new(GenericConstraint::Bool(false))),
+                    holds.clone(),
+                ],
+            ),
+        ],
+        declared: vec![
+            conformance("Writable", vec![holds]),
+            conformance("Copyable", Vec::new()),
+        ],
+        register_passable: true,
+        transparent_wrapper: true,
+        associated_types: vec![("Element".to_string(), Ty::int())],
+        parameterized_associated_types: vec![ParameterizedAssociatedType {
+            name: "Iter".to_string(),
+            params: vec![
+                AssociatedParameter::Value(own(0, "mut")),
+                AssociatedParameter::Origin(OriginParamId(3)),
+                AssociatedParameter::Type(own(2, "T")),
+            ],
+            template: Ty::bool(),
+        }],
+        associated_values: vec![("K".to_string(), n.clone())],
+        parameterized_associated_values: vec![ParameterizedAssociatedValue {
+            name: "get".to_string(),
+            params: vec![value_param("S.get", "idx")],
+            body: n,
+        }],
+        members: strings(&[("__del__", "S.__del__"), ("copy", "S.copy")])
+            .into_iter()
+            .map(|(member, symbol)| StructMember { member, symbol })
+            .collect(),
+        witness_tables: vec![
+            table("Copyable", &[("Copyable.copy", "S.copy")]),
+            table("Empty", &[]),
+            table("Writable", &[("Writable.write_to", "S.write_to")]),
+        ],
+    }
+}
+
+/// The first parameter of `owner`, `name: Int`.
+fn value_param(owner: &str, name: &str) -> ParamDecl {
+    ParamDecl::Value {
+        id: ParamId::new(owner, 0),
+        name: name.to_string(),
+        ty: Ty::int(),
+        default: None,
+        callable_default: None,
+        infer_only: false,
+        keyword_only: false,
+        variadic: false,
+        constraints: Vec::new(),
+    }
+}
+
+/// The refusal of [`written`] as `edit` leaves it.
 fn refusal(edit: impl FnOnce(&mut StructDeclaration)) -> String {
-    let (mut ctx, _, structs) = declared();
-    let mut declaration = export_struct(&ctx, &ExportContext::default(), structs[0]).unwrap();
+    let (mut ctx, _, _) = declared();
+    let mut declaration = written();
     edit(&mut declaration);
     match import_struct(&mut ctx, &mut Legaliser::default(), &declaration) {
         Ok(_) => panic!("`{}` is refused", declaration.name),
@@ -35,15 +142,20 @@ fn refusal(edit: impl FnOnce(&mut StructDeclaration)) -> String {
     }
 }
 
-/// Each declaration crosses back into the op it was read from: a
-/// conformance's witness table joins its row, and a table with no row
-/// follows them.
+/// Each declaration crosses into its op: a conformance's witness table joins
+/// its row, and a table with no row follows them.
 #[test]
 fn a_declaration_crosses_with_every_field() {
     let (mut ctx, _module, structs) = declared();
+    let plain = StructDeclaration {
+        name: "P".to_string(),
+        explicit_destroy: None,
+        register_passable: false,
+        transparent_wrapper: false,
+        ..written()
+    };
     assert_eq!(structs.len(), 2);
-    for structure in structs {
-        let declaration = export_struct(&ctx, &ExportContext::default(), structure).unwrap();
+    for (structure, declaration) in structs.into_iter().zip([written(), plain]) {
         let made = import_struct(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
         assert_eq!(
             operation_hash(&ctx, made.get_operation(), &IGNORE_LOC_NAMES),
@@ -61,10 +173,7 @@ fn a_declaration_crosses_with_every_field() {
 fn an_instance_is_the_op_of_its_closed_declaration() {
     let (mut ctx, _module, structs) = declared();
     let template = structs[0];
-    let params = ExportContext::default();
-    let whole = export_struct(&ctx, &params, template).unwrap();
-    assert!(!whole.param_decls.is_empty() && !whole.members.is_empty());
-    assert!(!whole.associated_types.is_empty() && !whole.witness_tables.is_empty());
+    let whole = written();
     let closed = import_type(&ctx, &Ty::int()).unwrap();
     let fields = vec![closed; whole.fields.len()];
     for verdict in [Some(true), Some(false), None] {
@@ -119,61 +228,22 @@ fn an_instance_is_the_op_of_its_closed_declaration() {
     }
 }
 
-/// What a value of the type needs exports as the whole declaration has it,
-/// and nothing else does.
+/// A lifecycle member read from the op is the one its declaration has.
 #[test]
-fn a_struct_s_type_exports_without_its_members() {
+fn a_member_read_from_the_op() {
     let (ctx, _module, structs) = declared();
-    let params = ExportContext::default();
-    let whole = export_struct(&ctx, &params, structs[0]).unwrap();
-    let held = StructDeclaration {
-        module: String::new(),
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        witness_tables: Vec::new(),
-        ..whole
-    };
-    let exported = export_struct_type(&ctx, &params, structs[0]).unwrap();
-    assert_eq!(format!("{exported:?}"), format!("{held:?}"));
-}
-
-/// A lifecycle member and the parameters read from the op alone are the
-/// ones its whole declaration has.
-#[test]
-fn a_member_and_the_parameters_read_from_the_op() {
-    let (ctx, _module, structs) = declared();
-    let params = ExportContext::default();
-    let whole = export_struct(&ctx, &params, structs[0]).unwrap();
-    assert!(!whole.members.is_empty() && !whole.param_decls.is_empty());
-    for entry in &whole.members {
-        assert_eq!(
-            structs[0].member(&ctx, &entry.member).as_deref(),
-            whole.member(&entry.member)
-        );
+    for StructMember { member, symbol } in written().members {
+        assert_eq!(structs[0].member(&ctx, &member), Some(symbol));
     }
     assert_eq!(structs[0].member(&ctx, "__deinit__"), None);
-    let read = structs[0].param_decls(&ctx, &params).unwrap();
-    assert_eq!(format!("{read:?}"), format!("{:?}", whole.param_decls));
 }
 
-/// A witness read from the op alone is the one its whole declaration
-/// records, and a requirement no table records has none.
+/// A witness read from the op is the one its declaration records, and a requirement no table records has none.
 #[test]
 fn a_witness_read_from_the_op() {
     let (ctx, _module, structs) = declared();
-    let whole = export_struct(&ctx, &ExportContext::default(), structs[0]).unwrap();
-    let recorded: Vec<_> = whole
-        .witness_tables
-        .iter()
-        .flat_map(|table| &table.witnesses)
-        .collect();
-    assert!(!recorded.is_empty());
-    for witness in recorded {
+    let tables = written().witness_tables;
+    for witness in tables.iter().flat_map(|table| &table.witnesses) {
         assert_eq!(
             structs[0].witness(&ctx, &witness.requirement).as_deref(),
             Some(witness.member.as_str())
@@ -188,7 +258,7 @@ fn a_witness_read_from_the_op() {
 fn a_callable_witness_read_from_the_op() {
     let (mut ctx, _module, structs) = declared();
     assert_eq!(structs[0].callable_witness(&ctx), None);
-    let mut declaration = export_struct(&ctx, &ExportContext::default(), structs[0]).unwrap();
+    let mut declaration = written();
     declaration.witness_tables.push(WitnessTable {
         trait_name: "def(Int) -> Int".to_string(),
         witnesses: vec![Witness {

@@ -14,23 +14,16 @@
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
-use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_checked::checked::CheckedConst;
-use mojito_types::ct::FuncSymbolRef;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{CallableDefault, ConstraintOperand, GenericConstraint};
 
-use super::param::value::{PayloadValue, export_value, float_literal, import_value, int_literal};
-use super::param::{
-    ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate, export_key, import_key,
-};
-use crate::types::{
-    ExportContext, PayloadTyArg, export_ty_args, export_type, import_ty_args, import_type,
-};
+use super::param::value::{PayloadValue, import_value};
+use super::param::{ParamKey, PayloadBinder, PayloadLifecycle, PayloadPackPredicate, import_key};
+use crate::types::{PayloadTyArg, import_ty_args, import_type};
 
 /// One constraint's node in a Pliron context.
 pub type ConstraintKey = Uniqued<ConstraintPayload>;
@@ -388,70 +381,6 @@ pub fn import_constraint(ctx: &Context, constraint: &GenericConstraint) -> Resul
     Ok(Uniqued::new(ctx, node))
 }
 
-/// Rebuild the constraint `key` names, its expressions into `params`.
-pub fn export_constraint(
-    ctx: &Context,
-    params: &ExportContext,
-    key: ConstraintKey,
-) -> Result<GenericConstraint> {
-    let operand = |operand: &PayloadOperand| export_operand(ctx, params, operand);
-    let child = |key: ConstraintKey| export_constraint(ctx, params, key).map(Box::new);
-    Ok(match key.get(ctx).clone() {
-        ConstraintPayload::WithMessage { condition, message } => {
-            GenericConstraint::WithMessage(child(condition)?, message)
-        }
-        ConstraintPayload::Conforms {
-            operand: subject,
-            trait_name,
-        } => GenericConstraint::Conforms {
-            operand: operand(&subject)?,
-            trait_name,
-        },
-        ConstraintPayload::PackPredicate {
-            operand: subject,
-            predicate,
-            all,
-        } => GenericConstraint::PackPredicate {
-            operand: operand(&subject)?,
-            predicate: predicate.export(),
-            all,
-        },
-        ConstraintPayload::PackContains {
-            operand: subject,
-            element,
-        } => GenericConstraint::PackContains {
-            operand: operand(&subject)?,
-            element: operand(&element)?,
-        },
-        ConstraintPayload::Trivial {
-            lifecycle,
-            operand: subject,
-        } => GenericConstraint::Trivial(lifecycle.lifecycle(), operand(&subject)?),
-        ConstraintPayload::Eq(left, right) => {
-            GenericConstraint::Eq(operand(&left)?, operand(&right)?)
-        }
-        ConstraintPayload::Ne(left, right) => {
-            GenericConstraint::Ne(operand(&left)?, operand(&right)?)
-        }
-        ConstraintPayload::Lt(left, right) => {
-            GenericConstraint::Lt(operand(&left)?, operand(&right)?)
-        }
-        ConstraintPayload::Le(left, right) => {
-            GenericConstraint::Le(operand(&left)?, operand(&right)?)
-        }
-        ConstraintPayload::Gt(left, right) => {
-            GenericConstraint::Gt(operand(&left)?, operand(&right)?)
-        }
-        ConstraintPayload::Ge(left, right) => {
-            GenericConstraint::Ge(operand(&left)?, operand(&right)?)
-        }
-        ConstraintPayload::And(left, right) => GenericConstraint::And(child(left)?, child(right)?),
-        ConstraintPayload::Or(left, right) => GenericConstraint::Or(child(left)?, child(right)?),
-        ConstraintPayload::Not(inner) => GenericConstraint::Not(child(inner)?),
-        ConstraintPayload::Bool(value) => GenericConstraint::Bool(value),
-    })
-}
-
 /// Save `default` in `ctx`, children first.
 pub fn import_callable_default(
     ctx: &Context,
@@ -476,35 +405,6 @@ pub fn import_callable_default(
         },
     };
     Ok(Uniqued::new(ctx, node))
-}
-
-/// Rebuild the callable default `key` names, its expressions into
-/// `params`.
-pub fn export_callable_default(
-    ctx: &Context,
-    params: &ExportContext,
-    key: CallableDefaultKey,
-) -> Result<CallableDefault> {
-    Ok(match key.get(ctx).clone() {
-        CallableDefaultPayload::Symbol { symbol, arguments } => {
-            CallableDefault::Symbol(FuncSymbolRef {
-                symbol: SymbolRef::new(symbol.as_str()),
-                arguments: export_ty_args(ctx, params, &arguments)?,
-            })
-        }
-        CallableDefaultPayload::Parameter(binder) => {
-            CallableDefault::Parameter(binder.reference()?)
-        }
-        CallableDefaultPayload::If {
-            condition,
-            then_value,
-            else_value,
-        } => CallableDefault::If {
-            condition: export_key(ctx, params, condition)?,
-            then_value: Box::new(export_callable_default(ctx, params, then_value)?),
-            else_value: Box::new(export_callable_default(ctx, params, else_value)?),
-        },
-    })
 }
 
 /// Save the argument default `default` in `ctx`, children first.
@@ -540,43 +440,6 @@ pub fn import_arg_default(ctx: &Context, default: &CheckedConst) -> Result<ArgDe
     Ok(Uniqued::new(ctx, node))
 }
 
-/// Rebuild the argument default `key` names, its expressions into
-/// `params`.
-pub fn export_arg_default(
-    ctx: &Context,
-    params: &ExportContext,
-    key: ArgDefaultKey,
-) -> Result<CheckedConst> {
-    Ok(match key.get(ctx).clone() {
-        ArgDefaultPayload::Int(digits) => CheckedConst::Int(int_literal(&digits)?),
-        ArgDefaultPayload::Float(text) => CheckedConst::Float(float_literal(&text)?),
-        ArgDefaultPayload::Bool(value) => CheckedConst::Bool(value),
-        ArgDefaultPayload::String(value) => CheckedConst::String(value),
-        ArgDefaultPayload::None => CheckedConst::None,
-        ArgDefaultPayload::Construct {
-            target,
-            arg,
-            parameter,
-            arguments,
-        } => CheckedConst::Construct {
-            target: SymbolRef::new(target),
-            arg: Box::new(export_arg_default(ctx, params, arg)?),
-            parameter: match parameter {
-                OptionalType::Some(ty) => Some(export_type(ctx, params, ty)?),
-                OptionalType::Absent => None,
-            },
-            instantiated_args: export_ty_args(ctx, params, &arguments)?,
-        },
-        ArgDefaultPayload::Evaluate {
-            function,
-            arguments,
-        } => CheckedConst::Evaluate {
-            function: SymbolRef::new(function),
-            arguments: export_ty_args(ctx, params, &arguments)?,
-        },
-    })
-}
-
 fn import_operand(ctx: &Context, operand: &ConstraintOperand) -> Result<PayloadOperand> {
     Ok(match operand {
         ConstraintOperand::Param(reference) => {
@@ -591,24 +454,5 @@ fn import_operand(ctx: &Context, operand: &ConstraintOperand) -> Result<PayloadO
             PayloadOperand::Values(vec![import_operand(ctx, inner)?])
         }
         ConstraintOperand::Expr(expr) => PayloadOperand::Expr(import_key(ctx, expr)?),
-    })
-}
-
-fn export_operand(
-    ctx: &Context,
-    params: &ExportContext,
-    operand: &PayloadOperand,
-) -> Result<ConstraintOperand> {
-    let inner = |operands: &[PayloadOperand]| match operands {
-        [inner] => export_operand(ctx, params, inner).map(Box::new),
-        _ => input_err_noloc!("a nested constraint operand holds one operand"),
-    };
-    Ok(match operand {
-        PayloadOperand::Param(binder) => ConstraintOperand::Param(binder.reference()?),
-        PayloadOperand::Value(value) => ConstraintOperand::Value(export_value(ctx, params, value)?),
-        PayloadOperand::Type(ty) => ConstraintOperand::Type(export_type(ctx, params, *ty)?),
-        PayloadOperand::PackLength(operands) => ConstraintOperand::PackLength(inner(operands)?),
-        PayloadOperand::Values(operands) => ConstraintOperand::Values(inner(operands)?),
-        PayloadOperand::Expr(key) => ConstraintOperand::Expr(export_key(ctx, params, *key)?),
     })
 }

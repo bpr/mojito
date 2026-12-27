@@ -11,13 +11,13 @@ use mojito_types::mlir::AtomicOrdering;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
 use mojito_types::types::{Ty, TyKind};
 
-use super::{AtomicCmpxchgOp, AtomicRmwOp, Ordering};
+use super::{AtomicCmpxchgOp, AtomicRmwOp, ConstantAttr, Ordering};
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
+use crate::kgen::param::import_param;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 use crate::transforms::translation_check::atomic_ordering;
-use crate::types::ExportContext;
 use crate::value::Const;
 
 /// Each atomic op reads and writes, as an atomic load and store do, so none is
@@ -29,31 +29,23 @@ fn each_op_declares_its_effects() {
 }
 
 /// A closed ordering is upstream's attribute, and a template's its own
-/// expression; each crosses back.
+/// expression.
 #[test]
-fn orderings_cross() {
+fn an_ordering_is_its_attribute_or_its_expression() {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
     let params = ParamContext::detached();
     let closed = order(AtomicOrdering::AcqRel);
     let ordering = Ordering::import(&ctx, &closed).unwrap();
     assert_eq!(ordering, Ordering::Known(AtomicOrdering::AcqRel));
-    assert_eq!(
-        spelled(
-            &ordering
-                .export(&ctx, &ExportContext::from(params.clone()))
-                .unwrap()
-        ),
-        spelled(&closed)
-    );
     let deferred = MetaTy::value(Ty::new(TyKind::KgenDeferred));
-    let template = Const::Param(params.decl_ref(ParamId::new("f", 0), "ordering", deferred));
-    let ordering = Ordering::import(&ctx, &template).unwrap();
-    assert!(ordering.known().is_none());
-    assert_eq!(
-        spelled(&ordering.export(&ctx, &ExportContext::from(params)).unwrap()),
-        spelled(&template)
-    );
+    let template = params.decl_ref(ParamId::new("f", 0), "ordering", deferred);
+    let expression = import_param(&ctx, &template).unwrap();
+    let ordering = Ordering::import(&ctx, &Const::Param(template)).unwrap();
+    let Ordering::Constant(constant) = ordering else {
+        panic!("a template's ordering is no closed one");
+    };
+    assert_eq!(constant.value, ConstantAttr::Param(expression));
 }
 
 /// LLVM's verifier refuses these orderings, not the op's: an rmw that is
@@ -86,9 +78,4 @@ fn order(ordering: AtomicOrdering) -> Const {
         "#pop.atomic_ordering<{}>",
         ordering.mnemonic()
     )))
-}
-
-/// `k`'s debug text, which compares constants: `Const` has no equality.
-fn spelled(k: &Const) -> String {
-    format!("{k:?}")
 }

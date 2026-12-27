@@ -8935,14 +8935,13 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   subscript or iterator target, a closure's function, a function constant, a
   compile-time application, a default's evaluator or conversion, a struct type
   or frozen struct value) encodes its spelling as a symbol reference
-  (`mojito_types::symbol_ref`, MLIR's `SymbolRefAttr`), a newtype every
-  encoding passes through, so package bytes are unchanged. Every such field
-  holds it as a typed `SymbolRef`, so none can encode a bare string, and
+  (`mojito_types::symbol_ref`, MLIR's `SymbolRefAttr`). Every such field
+  holds it as a typed `SymbolRef`, never a bare string, and
   `replace_symbol_uses` rewrites the references an op holds in place, as MLIR's
   `replaceAllSymbolUses` does. The walk over a module of `kgen.generator`s is
   the dialects' pass's (`transforms::generator_liveness`, R3259, R3388), over
-  its ops. The walk visits a value's serialized form and looks up only those
-  references (a type is walked once per table); a local, field, keyword,
+  its ops. The walk visits the handles an op's attributes hold and looks up
+  only those references (a type is walked once per table); a local, field, keyword,
   literal, or parameter binder that spells a symbol is no use (R835). The
   pass's `--timings` counters are `dead_functions`, `dead_instructions`, and
   `dead_structs`. `emit-mir` and `emit-dialect` therefore omit every dead
@@ -9538,9 +9537,9 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `mojito.body`, the function's own compile-time parameters (`ParamId::owner`
   is its lowered name) that nothing in its body or signature reads,
   `ReducedBody::unread_parameters`'s answer. A read is a binder identity
-  anywhere in the serialized blocks, slot and register types, signature,
+  anywhere in the body's ops, slot and register types, signature,
   runtime defaults, `where` clauses, and the other parameters' types and
-  constraints, found by a serde walk as `SymbolTable` finds symbols (MLIR's
+  constraints, found by a walk of the handles as `SymbolTable` finds symbols (MLIR's
   walk of every attribute and type); a struct type, though, reads only the
   arguments its lowered layout reads (R977), as upstream's walk runs after
   `LowerLIT` made each struct the structural type of its fields
@@ -10395,9 +10394,8 @@ generator body's types.
   so the pre-elaboration switch keeps them: with it off, `finish_concrete` runs
   the elaborator's symbol passes before `MANDATORY_PIPELINE`'s passes after
   `lower-memory`, and `eliminate-dead-symbols` alone after them (R2799). The
-  dialects' `eliminate-dead-symbols` (R3226) reads each type, constant, and
-  declaration as the value it stands for and searching it with the same
-  `SymbolTable`.
+  dialects' `eliminate-dead-symbols` (R3226) walks each type, constant, and
+  declaration op by its own handles with the same `SymbolTable`.
 
 - **Duplicate functions.** Before that first dead-symbol run, upstream's
   `EliminateDuplicateFunctions` keeps one of each set of identical functions,

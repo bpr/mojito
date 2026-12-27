@@ -23,10 +23,8 @@
 //! when it is a generic function's (`GenericFunc`): a `Generator` yielding
 //! a function type is refused, since the two would be one type.
 //!
-//! Import refuses a shape export would not give back, so a round trip is
-//! exact.
+//! Import refuses a shape the type does not keep.
 
-use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
@@ -35,23 +33,20 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
-use mojito_types::origin::{Mutability, OriginParamId};
-use mojito_types::param_expr::ParamId;
-use mojito_types::types::{
-    FuncTy, GenericConstraint, LitOriginMut, OriginMutability, ParamDecl, TyKind,
-};
+use mojito_types::origin::Mutability;
+use mojito_types::types::{FuncTy, LitOriginMut, OriginMutability, ParamDecl};
 
 use super::pog::{
     BodyConstraint, ConstraintOwner, DeclExtra, OptionalBinder, OptionalNumber, OptionalType,
-    PassingKind, PogDefault, PogList, PogMetadata, VariadicKind, export_callable_default,
-    export_constraint, import_callable_default, import_constraint,
+    PassingKind, PogDefault, PogList, PogMetadata, VariadicKind, import_callable_default,
+    import_constraint,
 };
 use super::types::{FuncType, GeneratorType};
-use crate::kgen::param::{PayloadBinder, export_key, import_key};
-use crate::lit::origin::{binder_slot, export_origin_type, origin_type};
+use crate::kgen::param::{PayloadBinder, import_key};
+use crate::lit::origin::origin_type;
 use crate::lit::signature::FnOriginMetadata;
-use crate::lit::types::{OriginSetType, OriginType, TraitType};
-use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
+use crate::lit::types::{OriginSetType, TraitType};
+use crate::types::import_type;
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -127,8 +122,8 @@ impl PayloadConvention {
     }
 }
 
-/// The `!kgen.func` standing for `func` in `ctx`. A signature export would
-/// not give back is refused by name.
+/// The `!kgen.func` standing for `func` in `ctx`. A shape the
+/// type does not keep is refused by name.
 pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
     let count = func.params.len();
     if [
@@ -255,142 +250,6 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
         body_constraints: Vec::new(),
     };
     Ok(FuncType::get(ctx, values, metadata, args).into())
-}
-
-/// The function type `func` stands for, its expressions into `params`.
-pub fn export_func(ctx: &Context, params: &ExportContext, func: &FuncType) -> Result<FuncTy> {
-    let (inputs, results) = {
-        let Some(values) = dyn_cast::<FunctionType>(ctx, func.values) else {
-            return input_err_noloc!("a `!kgen.func`'s values are a `builtin.function`");
-        };
-        (values.arg_types(), values.res_types())
-    };
-    let [ret] = results.as_slice() else {
-        return input_err_noloc!("a `!kgen.func`'s values have one result");
-    };
-    let FnMetadata {
-        conventions,
-        effects,
-        origins,
-    } = &func.metadata;
-    if conventions.len() != inputs.len() || func.args.pogs.len() != inputs.len() {
-        return input_err_noloc!("a `!kgen.func` holds one convention and one pog per input");
-    }
-    if !func.args.body_constraints.is_empty() {
-        return input_err_noloc!("a function's argument list holds no body constraints");
-    }
-    let mut out = FuncTy {
-        environment: origins.environment(ctx, params)?,
-        params: Vec::new(),
-        names: Vec::new(),
-        ret: export_type(ctx, params, *ret)?,
-        required: Vec::new(),
-        variadic: None,
-        variadic_convention: None,
-        kw_variadic: None,
-        positional_only: None,
-        keyword_only: None,
-        raises: effects.throws,
-        error: None,
-        conventions: Vec::new(),
-        ref_params: origins.ref_params(ctx, params)?,
-        ref_return: origins.ref_return(ctx, params)?.map(Box::new),
-        transfers: origins.transfers(ctx, params)?,
-        defaults: None,
-    };
-    let mut positional = 0;
-    let mut variadic_at = None;
-    for ((ty, pog), convention) in inputs.iter().zip(&func.args.pogs).zip(conventions) {
-        let ty = export_type(ctx, params, *ty)?;
-        if out.error.is_some() {
-            return input_err_noloc!("the implicit error argument is a function's last input");
-        }
-        let collector = pog.name.is_empty()
-            && pog.passing == PassingKind::PosOrKw
-            && pog.default == PogDefault::Absent;
-        match pog.variadic {
-            VariadicKind::NotVararg if pog.passing == PassingKind::Implicit => {
-                if pog.name != ERROR_ARG
-                    || pog.default != PogDefault::Absent
-                    || *convention != PayloadConvention::ByrefError
-                    || !out.raises
-                {
-                    return input_err_noloc!(
-                        "a function's one implicit argument is a raising function's `{ERROR_ARG}`"
-                    );
-                }
-                out.error = Some(ty);
-            }
-            VariadicKind::NotVararg => {
-                if out.kw_variadic.is_some() {
-                    return input_err_noloc!("the keyword collector follows every argument");
-                }
-                let index = out.params.len();
-                match pog.passing {
-                    PassingKind::Pos if positional == index => positional += 1,
-                    PassingKind::Kw => {
-                        out.keyword_only.get_or_insert(index);
-                    }
-                    PassingKind::PosOrKw if out.keyword_only.is_none() => {}
-                    passing => {
-                        return input_err_noloc!(
-                            "argument `{}` cannot be `{passing:?}` here: positional-only arguments lead, keyword-only ones trail",
-                            pog.name
-                        );
-                    }
-                }
-                out.required.push(match pog.default {
-                    PogDefault::Absent => true,
-                    PogDefault::Elided => false,
-                    _ => {
-                        return input_err_noloc!(
-                            "a function type keeps only whether argument `{}` has a default",
-                            pog.name
-                        );
-                    }
-                });
-                out.params.push(ty);
-                out.names.push(pog.name.clone());
-                out.conventions.push(convention.export()?);
-            }
-            VariadicKind::PosVararg
-                if collector && out.variadic.is_none() && out.kw_variadic.is_none() =>
-            {
-                variadic_at = Some(out.params.len());
-                out.variadic = Some(ty);
-                out.variadic_convention = convention.export()?;
-            }
-            VariadicKind::KwVararg
-                if collector
-                    && *convention == PayloadConvention::Unspelled
-                    && out.kw_variadic.is_none() =>
-            {
-                out.kw_variadic = Some(ty);
-            }
-            variadic => {
-                return input_err_noloc!(
-                    "a function type holds no `{variadic:?}` argument `{}` here",
-                    pog.name
-                );
-            }
-        }
-    }
-    let count = out.params.len();
-    out.positional_only = (positional > 0).then_some(positional);
-    if variadic_at.is_some_and(|at| Some(at) != out.keyword_only.or(Some(count))) {
-        return input_err_noloc!(
-            "the positional collector stands where keyword-only arguments start"
-        );
-    }
-    if out.ref_params.len() != count {
-        return input_err_noloc!("a function type holds one `ref` contract per regular argument");
-    }
-    if effects.refresult != out.ref_return.is_some() {
-        return input_err_noloc!(
-            "`refresult` marks exactly a function with a `ref` result's contract"
-        );
-    }
-    Ok(out)
 }
 
 /// The `!kgen.generator` of `decls` over `body`, which is a `!kgen.func`
@@ -540,71 +399,6 @@ pub fn import_generator(
     Ok(GeneratorType::get(ctx, inputs, body, params, extras).into())
 }
 
-/// The declarations `generator` holds, its expressions into `params`.
-pub fn export_generator(
-    ctx: &Context,
-    params: &ExportContext,
-    generator: &GeneratorType,
-) -> Result<Vec<ParamDecl>> {
-    let GeneratorType {
-        inputs,
-        params: list,
-        decls: extras,
-        ..
-    } = generator;
-    if list.pogs.len() != inputs.len() || extras.len() != inputs.len() {
-        return input_err_noloc!(
-            "a `!kgen.generator` holds one pog and one declaration per input type"
-        );
-    }
-    let mut constraints = vec![Vec::new(); inputs.len()];
-    let mut last = 0;
-    for BodyConstraint { decl, constraint } in &list.body_constraints {
-        let ConstraintOwner::Decl(decl) = decl else {
-            return input_err_noloc!(
-                "a function's own `where` clauses are its declaration's, not its parameters'"
-            );
-        };
-        let decl = binder_slot(*decl)?;
-        if decl < last || decl >= inputs.len() {
-            return input_err_noloc!(
-                "a body constraint names a declaration in order, of those the generator holds"
-            );
-        }
-        last = decl;
-        constraints[decl].push(export_constraint(ctx, params, *constraint)?);
-    }
-    inputs
-        .iter()
-        .zip(&list.pogs)
-        .zip(extras)
-        .zip(constraints)
-        .map(|(((input, pog), extra), constraints)| {
-            export_decl(ctx, params, *input, pog, extra, constraints)
-        })
-        .collect()
-}
-
-/// The [`Ty`] of a `!kgen.generator`: a generic function's over a `!kgen.func`
-/// body, a generator's over any other.
-pub fn export_generator_kind(
-    ctx: &Context,
-    params: &ExportContext,
-    generator: &GeneratorType,
-) -> Result<TyKind> {
-    let decls = export_generator(ctx, params, generator)?;
-    Ok(match dyn_cast::<FuncType>(ctx, generator.body) {
-        Some(func) => TyKind::GenericFunc(Box::new(mojito_types::types::GenericFuncTy {
-            decls,
-            func: export_func(ctx, params, &func)?,
-        })),
-        None => TyKind::Generator(Box::new(mojito_types::types::GeneratorTy {
-            params: decls,
-            result: export_type(ctx, params, generator.body)?,
-        })),
-    })
-}
-
 const fn decl_passing(decl: &ParamDecl) -> (bool, bool) {
     match decl {
         ParamDecl::Type {
@@ -623,144 +417,6 @@ const fn decl_passing(decl: &ParamDecl) -> (bool, bool) {
             ..
         } => (*infer_only, *keyword_only),
     }
-}
-
-fn export_decl(
-    ctx: &Context,
-    params: &ExportContext,
-    input: TypeHandle,
-    pog: &PogMetadata,
-    extra: &DeclExtra,
-    constraints: Vec<GenericConstraint>,
-) -> Result<ParamDecl> {
-    let name = pog.name.clone();
-    let (infer_only, keyword_only) = match pog.passing {
-        PassingKind::Inferred => (true, false),
-        PassingKind::Kw => (false, true),
-        PassingKind::PosOrKw => (false, false),
-        passing => {
-            return input_err_noloc!("parameter `{name}` cannot be passed `{passing:?}`");
-        }
-    };
-    let id = |owner: &str, slot: u64| binder_slot(slot).map(|slot| ParamId::new(owner, slot));
-    let refused = || {
-        input_err_noloc!(
-            "parameter `{}`'s input type, pog, and declaration disagree on its kind",
-            pog.name
-        )
-    };
-    Ok(match extra {
-        DeclExtra::Type {
-            owner,
-            slot,
-            trait_param,
-            callable_bound,
-        } => {
-            let Some(bounds) = dyn_cast::<TraitType>(ctx, input) else {
-                return refused();
-            };
-            let default = match &pog.default {
-                PogDefault::Absent => None,
-                PogDefault::Type(ty) => Some(export_type(ctx, params, *ty)?),
-                _ => return refused(),
-            };
-            ParamDecl::Type {
-                id: id(owner, *slot)?,
-                name,
-                bounds: bounds.0.clone(),
-                trait_param: match trait_param {
-                    OptionalBinder::Absent => None,
-                    OptionalBinder::Some(binder) => Some(binder.reference()?),
-                },
-                callable_bound: match callable_bound {
-                    OptionalType::Absent => None,
-                    OptionalType::Some(bound) => Some(export_type(ctx, params, *bound)?),
-                },
-                default,
-                infer_only,
-                keyword_only,
-                variadic: match pog.variadic {
-                    VariadicKind::NotVararg => false,
-                    VariadicKind::PackVararg => true,
-                    _ => return refused(),
-                },
-                constraints,
-            }
-        }
-        DeclExtra::Value { owner, slot } => {
-            let (default, callable_default) = match &pog.default {
-                PogDefault::Absent => (None, None),
-                PogDefault::Value(key) => (Some(export_key(ctx, params, *key)?), None),
-                PogDefault::Callable(key) => {
-                    (None, Some(export_callable_default(ctx, params, *key)?))
-                }
-                _ => return refused(),
-            };
-            ParamDecl::Value {
-                id: id(owner, *slot)?,
-                name,
-                ty: export_type(ctx, params, input)?,
-                default,
-                callable_default,
-                infer_only,
-                keyword_only,
-                variadic: match pog.variadic {
-                    VariadicKind::NotVararg => false,
-                    VariadicKind::PosVararg => true,
-                    _ => return refused(),
-                },
-                constraints,
-            }
-        }
-        DeclExtra::Origin {
-            owner,
-            slot,
-            origin,
-            lit,
-            mlir_origin,
-        } => {
-            if pog.default != PogDefault::Absent
-                || pog.variadic != VariadicKind::NotVararg
-                || !constraints.is_empty()
-            {
-                return refused();
-            }
-            let mutability = if isa::<OriginSetType>(ctx, input) {
-                OriginMutability::Set
-            } else if isa::<OriginType>(ctx, input) {
-                match export_origin_type(ctx, params, input)? {
-                    LitOriginMut::Known(mutable) => OriginMutability::Fixed(mutable),
-                    LitOriginMut::Expr(read) => match Mutability::of_mut_argument(&read) {
-                        Some(Mutability::Param(binder))
-                            if Mutability::Param(binder.clone()).mut_argument() == read =>
-                        {
-                            OriginMutability::Binder(*binder)
-                        }
-                        _ => {
-                            return input_err_noloc!(
-                                "origin parameter `{name}`'s type `!lit.origin<{read}>` reads no `Bool` binder"
-                            );
-                        }
-                    },
-                }
-            } else {
-                return refused();
-            };
-            ParamDecl::Origin {
-                id: id(owner, *slot)?,
-                name,
-                origin: OriginParamId(*origin),
-                mutability,
-                infer_only,
-                keyword_only,
-                lit: *lit,
-                mlir_origin: match mlir_origin {
-                    OptionalNumber::Absent => None,
-                    OptionalNumber::Some(id) => Some(OriginParamId(*id)),
-                },
-            }
-        }
-    })
 }
 
 #[cfg(test)]

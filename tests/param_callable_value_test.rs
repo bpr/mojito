@@ -1,13 +1,13 @@
 mod module_ops;
 
-use mojito::ct::CtValue;
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::kgen::call::{CallOp, CallOpInterface};
+use mojito::dialect::kgen::param::PayloadNode;
+use mojito::dialect::kgen::param::value::PayloadValue;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::operation::Operation;
-use mojito::dialect::pliron::printable::Printable;
-use mojito::dialect::types::{ExportContext, export_ty_args};
+use mojito::dialect::types::PayloadTyArg;
 use mojito::{BackendKind, Compiler, LinkOptions, ModuleStage};
 
 const PARAMETRIC_CAPTURE: &str = r"
@@ -54,24 +54,27 @@ fn nested_bodies_named(ctx: &Context, module: ModuleOp) -> usize {
         .filter_map(|op| Operation::get_op::<CallOp>(op, ctx)?.callee(ctx))
         .filter(|callee| callee.symbol == "g" || callee.symbol == "apply")
         .flat_map(|callee| {
-            let arguments = export_ty_args(ctx, &ExportContext::default(), &callee.arguments)
-                .unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
-            arguments
+            let symbol = callee.symbol;
+            callee
+                .arguments
                 .into_iter()
-                .map(move |argument| (callee.symbol.clone(), argument))
+                .map(move |argument| (symbol.clone(), argument))
         })
         .filter(|(callee, argument)| {
+            let PayloadTyArg::Val(value) = argument else {
+                return false;
+            };
+            let node = &value.get(ctx).node;
             assert!(
-                argument.as_decl_ref().is_none(),
+                !matches!(node, PayloadNode::DeclRef(_)),
                 "a nested body at `{callee}` stays undecided"
             );
-            let Some(CtValue::FuncSymbol(function)) = argument.as_value() else {
+            let PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, .. }) = node else {
                 return false;
             };
             assert!(
-                names.iter().any(|name| *name == function.symbol),
-                "`{}` names no function: {names:?}",
-                function.symbol
+                names.contains(symbol),
+                "`{symbol}` names no function: {names:?}"
             );
             true
         })

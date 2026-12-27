@@ -21,9 +21,9 @@
 //! - `inlineLevel`, upstream's `InlineLevel` number.
 //!
 //! What has no upstream slot is the `mojito.fn_decl` gap ([`FnDeclAttr`]).
-//! Derived fields are derived again on export, and import refuses a
-//! declaration whose fields break the derivation, by name, so a round trip is
-//! exact: `ref_params` is the `mut`/`ref` conventions, and `variadic_index`
+//! A field the signature decides is not stored a second time, and import
+//! refuses, by name, a declaration whose fields break the derivation:
+//! `ref_params` is the `mut`/`ref` conventions, and `variadic_index`
 //! the `keyword_only` a positional collector always sets (the parameter count
 //! when the collector trails every parameter, which the function type spells
 //! as no keyword-only argument).
@@ -35,23 +35,20 @@ use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_checked::checked::ResultConvention;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
 use mojito_common::slot::VarId;
 use mojito_types::origin::{CallableEnvironment, RefTy};
 use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
 
-use super::func::{
-    PayloadConvention, export_func, export_generator, import_func, import_generator,
-};
+use super::func::{PayloadConvention, import_func, import_generator};
 use super::ops::Signature;
 use super::pog::{
     BodyConstraint, ConstraintOwner, PassingKind, PogDefault, PogMetadata, VariadicKind,
-    export_arg_default, export_constraint, import_arg_default, import_constraint,
+    import_arg_default, import_constraint,
 };
 use super::types::{FuncType, GeneratorType, NoneType};
 use crate::mojito::{FnDeclAttr, OptionalName};
-use crate::types::{ExportContext, dyn_cast, isa};
+use crate::types::dyn_cast;
 
 /// The name of a method signature's receiver input.
 pub const RECEIVER: &str = "self";
@@ -77,7 +74,7 @@ pub fn passes_byref_result(ctx: &Context, signature: TypeHandle) -> bool {
 }
 
 /// The signature and the `mojito.fn_decl` gap `declaration` crosses as.
-/// A shape export would not give back is refused by name.
+/// A shape the signature does not keep is refused by name.
 pub fn import_declaration(
     ctx: &Context,
     declaration: &FunctionDeclaration,
@@ -368,191 +365,6 @@ pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
         func_type_generator: import_generator(ctx, &[], import_func(ctx, &func)?)?,
         inline: InlineLevel::default(),
     })
-}
-
-/// The declaration `signature` and `extra` stand for, its expressions into
-/// `params`.
-pub fn export_declaration(
-    ctx: &Context,
-    params: &ExportContext,
-    signature: &Signature,
-    extra: &FnDeclAttr,
-) -> Result<FunctionDeclaration> {
-    let Some(mut generator) =
-        dyn_cast::<GeneratorType>(ctx, signature.func_type_generator).map(|ty| ty.clone())
-    else {
-        return input_err_noloc!("a declaration's `funcTypeGenerator` is a `!kgen.generator`");
-    };
-    let (function_level, own): (Vec<_>, Vec<_>) =
-        std::mem::take(&mut generator.params.body_constraints)
-            .into_iter()
-            .partition(|constraint| constraint.decl == ConstraintOwner::Function);
-    generator.params.body_constraints = own;
-    let availability = function_level
-        .into_iter()
-        .map(|constraint| export_constraint(ctx, params, constraint.constraint))
-        .collect::<Result<Vec<_>>>()?;
-    let param_decls = export_generator(ctx, params, &generator)?;
-    let Some(mut body) = dyn_cast::<FuncType>(ctx, generator.body).map(|ty| ty.clone()) else {
-        return input_err_noloc!("a declaration's generator is over a `!kgen.func`");
-    };
-    let returns_reference = std::mem::replace(&mut body.metadata.effects.refresult, false);
-    let byref_result = body.args.pogs.last().is_some_and(|pog| {
-        pog.passing == PassingKind::Implicit
-            && pog.name == BYREF_RESULT
-            && pog.variadic == VariadicKind::NotVararg
-            && pog.default == PogDefault::Absent
-    }) && body.metadata.conventions.last()
-        == Some(&PayloadConvention::ByrefResult);
-    if byref_result {
-        body.args.pogs.pop();
-        body.metadata.conventions.pop();
-        let (mut inputs, results) = function_parts(ctx, body.values)?;
-        let none: TypeHandle = NoneType::get(ctx).into();
-        let (Some(result), [returned]) = (inputs.pop(), results.as_slice()) else {
-            return input_err_noloc!("a `!kgen.func` has one result and an input per pog");
-        };
-        if *returned != none || returns_reference {
-            return input_err_noloc!(
-                "declaration `{}` passing its result in memory returns `None`",
-                signature.symbol
-            );
-        }
-        body.values = FunctionType::get(ctx, inputs, vec![result]).into();
-    }
-    let mut defaults = Vec::new();
-    let mut kw_variadic_convention = None;
-    for (pog, convention) in body
-        .args
-        .pogs
-        .iter_mut()
-        .zip(body.metadata.conventions.iter_mut())
-    {
-        match pog.variadic {
-            VariadicKind::KwVararg => {
-                kw_variadic_convention =
-                    std::mem::replace(convention, PayloadConvention::Unspelled).export()?;
-            }
-            VariadicKind::NotVararg if pog.passing != PassingKind::Implicit => {
-                defaults.push(match &pog.default {
-                    PogDefault::Absent | PogDefault::Elided => None,
-                    PogDefault::Argument(key) => {
-                        let default = export_arg_default(ctx, params, *key)?;
-                        pog.default = PogDefault::Elided;
-                        Some(default)
-                    }
-                    _ => {
-                        return input_err_noloc!(
-                            "a declared argument's default is its value, `{}`'s is not",
-                            pog.name
-                        );
-                    }
-                });
-            }
-            VariadicKind::NotVararg | VariadicKind::PosVararg | VariadicKind::PackVararg => {}
-        }
-    }
-    let mut func = export_func(ctx, params, &body)?;
-    if func.environment != CallableEnvironment::default()
-        || func.ref_params.iter().any(Option::is_some)
-        || func.ref_return.is_some()
-        || !func.transfers.0.is_empty()
-    {
-        return input_err_noloc!(
-            "declaration `{}`'s signature holds no environment, `ref` contract, or transfer",
-            signature.symbol
-        );
-    }
-    let mut receiver_convention = None;
-    let mut receiver_ty = None;
-    let mut receiver_ref = None;
-    if extra.method {
-        let is_receiver = func.names.first().is_some_and(|name| name == RECEIVER)
-            && func.required.first() == Some(&true)
-            && func.keyword_only != Some(0);
-        if !is_receiver {
-            return input_err_noloc!(
-                "method `{}`'s first input is its receiver, `self`",
-                signature.symbol
-            );
-        }
-        let mut receiver = func.params.remove(0);
-        if let TyKind::Ref(reference) = receiver.kind() {
-            let referent = reference.referent.clone();
-            receiver_ref = Some(RefTy {
-                referent: Ty::new(TyKind::SelfType),
-                ..reference.clone()
-            });
-            receiver = referent;
-        }
-        receiver_ty = Some(receiver).filter(|ty| !matches!(ty.kind(), TyKind::SelfType));
-        func.names.remove(0);
-        func.required.remove(0);
-        defaults.remove(0);
-        receiver_convention = func.conventions.remove(0);
-        func.positional_only = func.positional_only.map(|at| at - 1);
-        func.keyword_only = func.keyword_only.map(|at| at - 1);
-    }
-    let count = func.params.len();
-    let keyword_only = if func.variadic.is_some() {
-        Some(func.keyword_only.unwrap_or(count))
-    } else {
-        func.keyword_only
-    };
-    let mut declaration = FunctionDeclaration {
-        lowered_name: signature.symbol.clone(),
-        param_names: func.names,
-        param_types: func.params,
-        required: func.required,
-        defaults,
-        variadic_index: func.variadic.as_ref().and(keyword_only),
-        variadic: func.variadic,
-        variadic_convention: func.variadic_convention,
-        kw_variadic: func.kw_variadic,
-        kw_variadic_convention,
-        positional_only: func.positional_only,
-        keyword_only,
-        param_decls,
-        has_receiver: extra.method,
-        receiver_convention,
-        result_convention: ResultConvention::slot_if(byref_result),
-        param_conventions: func.conventions,
-        ret_ty: func.ret,
-        returns_reference,
-        raises: func.raises,
-        error_ty: func.error,
-        ref_params: Vec::new(),
-        receiver_ty,
-        receiver_ref,
-        availability,
-        enclosing: match &extra.enclosing {
-            OptionalName::Some(name) => Some(name.clone()),
-            OptionalName::Absent => None,
-        },
-        region_binders: region_binders(ctx, params, extra.region_binders)?,
-        inline: signature.inline,
-        provenance: if extra.synthesized {
-            FunctionProvenance::Synthesized
-        } else {
-            FunctionProvenance::Source
-        },
-    };
-    declaration.ref_params = declaration.conventions_mask();
-    Ok(declaration)
-}
-
-fn region_binders(
-    ctx: &Context,
-    params: &ExportContext,
-    handle: TypeHandle,
-) -> Result<Vec<mojito_types::types::ParamDecl>> {
-    let Some(generator) = dyn_cast::<GeneratorType>(ctx, handle) else {
-        return input_err_noloc!("a declaration's region binders are a `!kgen.generator`");
-    };
-    if !isa::<NoneType>(ctx, generator.body) {
-        return input_err_noloc!("a declaration's region binders are over `kgen.none`");
-    }
-    export_generator(ctx, params, &generator)
 }
 
 /// `items`, one per input, without those of the slots not `kept`.

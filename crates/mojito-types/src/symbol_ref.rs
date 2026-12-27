@@ -5,18 +5,12 @@
 //! [`SymbolRef`]: a struct type, a frozen struct value, a compile-time
 //! application, a callee, a selected method or operator, a subscript or
 //! iterator target, a closure's function, a function constant, a lifecycle
-//! member, and a checked default's evaluator or conversion. It encodes as a
-//! newtype every encoding Mojito uses passes through, so a package's bytes are
-//! those of the bare string. A walk over a value's encoding tells a reference
-//! from a local, field, or literal spelling by the newtype's name, as MLIR's
-//! `getSymbolUses` visits only `SymbolRefAttr`s.
+//! member, and a checked default's evaluator or conversion. It encodes as the
+//! bare string.
 
 use mojito_ast::lang_items::LangItem;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
-
-/// The newtype name a symbol reference encodes under.
-pub const SYMBOL_REF: &str = "SymbolRef";
 
 /// A reference to a program symbol, by its name.
 ///
@@ -116,7 +110,7 @@ impl fmt::Debug for SymbolRef {
 
 impl Serialize for SymbolRef {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Tagged(&self.0).serialize(serializer)
+        self.0.serialize(serializer)
     }
 }
 
@@ -141,15 +135,6 @@ impl<'de> Deserialize<'de> for SymbolRef {
 pub fn member_owner<'s>(symbol: &'s str, member: &str) -> Option<&'s str> {
     let (owner, rest) = symbol.rsplit_once(&format!(".{member}"))?;
     (rest.is_empty() || rest.starts_with('$') && !rest.contains('.')).then_some(owner)
-}
-
-/// The symbol name `0`, encoded as the newtype [`SYMBOL_REF`].
-struct Tagged<'a>(&'a str);
-
-impl Serialize for Tagged<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_newtype_struct(SYMBOL_REF, self.0)
-    }
 }
 
 #[cfg(test)]

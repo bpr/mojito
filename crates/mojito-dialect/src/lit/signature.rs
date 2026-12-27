@@ -22,13 +22,12 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_types::origin::{
-    CallableEnvironment, CaptureAccess, CaptureOrigin, CaptureOriginSet, RefSig, SigMutability,
-    SigOrigin,
+    CallableEnvironment, CaptureAccess, CaptureOriginSet, RefSig, SigMutability, SigOrigin,
 };
 use mojito_types::types::{TransferEffect, TransferSet};
 
-use super::origin::{OriginKey, PayloadSeg, binder_slot as slot, export_origin, import_origin};
-use crate::types::{ExportContext, PayloadAddressSpace, export_type, import_type};
+use super::origin::{OriginKey, PayloadSeg, import_origin};
+use crate::types::{PayloadAddressSpace, import_type};
 
 /// One contract origin's node in a Pliron context.
 pub type SigKey = Uniqued<SigPayload>;
@@ -71,33 +70,6 @@ impl FnOriginMetadata {
                 .collect::<Result<_>>()?,
         })
     }
-
-    pub fn environment(
-        &self,
-        ctx: &Context,
-        params: &ExportContext,
-    ) -> Result<CallableEnvironment> {
-        self.environment.export(ctx, params)
-    }
-
-    pub fn ref_params(&self, ctx: &Context, params: &ExportContext) -> Result<Vec<Option<RefSig>>> {
-        self.ref_args
-            .iter()
-            .map(|sig| sig.export(ctx, params))
-            .collect()
-    }
-
-    pub fn ref_return(&self, ctx: &Context, params: &ExportContext) -> Result<Option<RefSig>> {
-        self.ref_result.export(ctx, params)
-    }
-
-    pub fn transfers(&self, ctx: &Context, params: &ExportContext) -> Result<TransferSet> {
-        self.transfers
-            .iter()
-            .map(|transfer| transfer.export(ctx, params))
-            .collect::<Result<_>>()
-            .map(TransferSet)
-    }
 }
 
 /// A callable's environment ([`CallableEnvironment`]).
@@ -132,28 +104,6 @@ impl PayloadEnvironment {
             ),
         })
     }
-
-    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<CallableEnvironment> {
-        Ok(match self {
-            Self::Default => CallableEnvironment::Default,
-            Self::Thin => CallableEnvironment::Thin,
-            Self::Capturing(captures) => CallableEnvironment::Capturing(CaptureOriginSet(
-                captures
-                    .iter()
-                    .map(|capture| {
-                        Ok(CaptureOrigin {
-                            origin: export_origin(ctx, params, capture.origin)?,
-                            access: if capture.write {
-                                CaptureAccess::Write
-                            } else {
-                                CaptureAccess::Read
-                            },
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-            )),
-        })
-    }
 }
 
 /// One captured origin, and whether the callable may write through it,
@@ -182,17 +132,6 @@ impl PayloadRefArg {
                 address_space: PayloadAddressSpace::import(ctx, &sig.address_space)?,
             }))
         })
-    }
-
-    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<Option<RefSig>> {
-        let Self::Ref(sig) = self else {
-            return Ok(None);
-        };
-        Ok(Some(RefSig {
-            origin: export_sig(ctx, params, sig.origin)?,
-            mutability: sig.mutability.export()?,
-            address_space: sig.address_space.export(ctx, params)?,
-        }))
     }
 }
 
@@ -226,15 +165,6 @@ impl PayloadSigMutability {
             SigMutability::Infer => Self::Infer,
         }
     }
-
-    fn export(&self) -> Result<SigMutability> {
-        Ok(match self {
-            Self::Immutable => SigMutability::Immutable,
-            Self::Mutable => SigMutability::Mutable,
-            Self::BoolParam(index) => SigMutability::BoolParam(slot(*index)?),
-            Self::Infer => SigMutability::Infer,
-        })
-    }
 }
 
 /// One inferred loan transfer ([`TransferEffect`]). No upstream attribute:
@@ -255,15 +185,6 @@ impl PayloadTransfer {
             src: import_sig(ctx, &transfer.src)?,
             src_is_place: transfer.src_is_place,
             mutable: transfer.mutable,
-        })
-    }
-
-    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<TransferEffect> {
-        Ok(TransferEffect {
-            dest: export_sig(ctx, params, self.dest)?,
-            src: export_sig(ctx, params, self.src)?,
-            src_is_place: self.src_is_place,
-            mutable: self.mutable,
         })
     }
 }
@@ -325,30 +246,4 @@ pub fn import_sig(ctx: &Context, origin: &SigOrigin) -> Result<SigKey> {
         SigOrigin::Carried(ty) => SigPayload::Carried(import_type(ctx, ty)?),
     };
     Ok(Uniqued::new(ctx, node))
-}
-
-/// Rebuild the contract origin `key` names, its expressions into `params`.
-pub fn export_sig(ctx: &Context, params: &ExportContext, key: SigKey) -> Result<SigOrigin> {
-    Ok(match key.get(ctx).clone() {
-        SigPayload::SelfArg => SigOrigin::Self_,
-        SigPayload::ArgSlot(index) => SigOrigin::Param(slot(index)?),
-        SigPayload::Bound(origin) => SigOrigin::Bound(export_origin(ctx, params, origin)?),
-        SigPayload::Static => SigOrigin::Static,
-        SigPayload::Untracked(mutable) => SigOrigin::Untracked { mutable },
-        SigPayload::Any(mutable) => SigOrigin::UnsafeAny { mutable },
-        SigPayload::Projected { base, path } => SigOrigin::Projected(
-            Box::new(export_sig(ctx, params, base)?),
-            path.iter()
-                .map(|segment| segment.export(ctx, params))
-                .collect::<Result<_>>()?,
-        ),
-        SigPayload::Union(members) => SigOrigin::Union(
-            members
-                .iter()
-                .map(|member| export_sig(ctx, params, *member))
-                .collect::<Result<_>>()?,
-        ),
-        SigPayload::Infer => SigOrigin::Infer,
-        SigPayload::Carried(ty) => SigOrigin::Carried(export_type(ctx, params, ty)?),
-    })
 }

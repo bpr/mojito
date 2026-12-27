@@ -47,9 +47,9 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::param::domain::{known, storage};
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::{PayloadValue, import_value};
-use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, export_param, import_param};
+use crate::kgen::param::{ParamAttr, ParamPayload, PayloadNode, import_param};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
-use crate::types::{ExportContext, PayloadDtype, dyn_cast, import_type, isa};
+use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.simd_shuffle`'s lane mask, a `kgen.param_expr`
@@ -515,8 +515,7 @@ impl Verify for InsertElementOp {
 ///
 /// A known mask is upstream's constant `!pop.array<n, index>` of its
 /// lanes, and a template's is its own expression. An expression that is
-/// itself a constant is refused, as export would read it back as a known
-/// mask.
+/// itself a constant is refused, since it would spell a known mask.
 pub fn import_mask(ctx: &Context, mask: &LaneMask) -> Result<ParamAttr> {
     match mask {
         LaneMask::Known(lanes) => {
@@ -561,14 +560,6 @@ pub fn known_lanes(ctx: &Context, attr: &ParamAttr) -> Option<Vec<usize>> {
             .collect(),
         _ => None,
     }
-}
-
-/// The lane mask `attr` stands for, the inverse of [`import_mask`].
-pub fn export_mask(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<LaneMask> {
-    if let Some(lanes) = known_lanes(ctx, attr) {
-        return Ok(LaneMask::Known(lanes));
-    }
-    export_param(ctx, params, attr).map(LaneMask::Attribute)
 }
 
 /// Declare a reduction op over a vector's lanes.

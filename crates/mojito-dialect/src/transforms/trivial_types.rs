@@ -17,7 +17,6 @@ use pliron::r#type::TypeHandle;
 
 use crate::kgen::module::KgenModule;
 use crate::lit::type_decl_info::TypeDeclInfo;
-use crate::types::ExportContext;
 
 /// The analysis of a `builtin.module`, whose struct declarations it reads.
 ///
@@ -28,7 +27,6 @@ use crate::types::ExportContext;
 #[derive(Default)]
 pub struct TrivialTypes {
     info: TypeDeclInfo,
-    params: ExportContext,
 }
 
 impl TrivialTypes {
@@ -40,7 +38,6 @@ impl TrivialTypes {
     pub fn of_module(ctx: &Context, module: ModuleOp) -> Result<Self> {
         Ok(Self {
             info: TypeDeclInfo::of(ctx, module)?,
-            ..Self::default()
         })
     }
 
@@ -52,11 +49,6 @@ impl TrivialTypes {
     /// What the module's declarations say of a type.
     pub const fn type_decl_info(&self) -> &TypeDeclInfo {
         &self.info
-    }
-
-    /// What exporting the module's types and constants interns into.
-    pub const fn params(&self) -> &ExportContext {
-        &self.params
     }
 
     /// The lifecycle member `member` of the struct `ty` names

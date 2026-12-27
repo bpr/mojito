@@ -1047,13 +1047,6 @@ pub fn field_types_in<'d>(
         .map(Cow::Owned)
 }
 
-/// The type of the value an entry register of type `entry` binds: a
-/// by-address parameter's entry is a `!kgen.pointer` to it, any other's
-/// the value itself.
-pub fn entry_parameter_ty(entry: &Ty) -> &Ty {
-    entry.kind().kgen_pointee().unwrap_or(entry)
-}
-
 /// The reference a receiver, or a bound's callee, operand of type
 /// `operand` passes.
 ///

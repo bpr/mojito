@@ -1,9 +1,13 @@
 use super::*;
+use crate::kgen::param::domain::spelled_type;
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin};
+use mojito_types::param_expr::ParamContext;
 use mojito_types::param_expr::{MetaTy, ParamExpr, ParamId, ParamRef};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::LitOriginMut;
 use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
 use pliron::parsable::{Parsable, parse_from_str};
+use pliron::printable::Printable;
 
 /// At least one type of every kind, each slot both known and symbolic
 /// where it has both.
@@ -229,9 +233,8 @@ fn samples_cover_every_kind() {
     assert_eq!(kinds.len(), KINDS, "{kinds:?}");
 }
 
-/// Each sample imports, prints, parses back in a fresh context, and exports
-/// to itself: equal, displayed the same, and re-imported to the handle it
-/// parsed as.
+/// Each sample imports to one handle, and prints to a text that parses, in a
+/// fresh context, to the handle the sample imports to there.
 #[test]
 fn every_kind_round_trips_through_print_and_parse() {
     let params = ParamContext::new();
@@ -247,11 +250,8 @@ fn every_kind_round_trips_through_print_and_parse() {
         let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
             .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
         assert_eq!(parsed.disp(&target).to_string(), text);
-        let exported =
-            export_type(&target, &ExportContext::from(params.clone()), parsed).expect("exports");
-        assert_eq!(exported, ty, "{text}");
-        assert_eq!(exported.to_string(), ty.to_string(), "{text}");
-        assert_eq!(import_type(&target, &exported).expect("re-imports"), parsed);
+        assert_eq!(import_type(&target, &ty).expect("re-imports"), parsed);
+        assert_eq!(spelled_type(&target, parsed), ty.to_string(), "{text}");
     }
 }
 
@@ -271,7 +271,6 @@ fn only_an_overload_set_is_refused() {
 #[test]
 fn binder_spellings_are_two_types() {
     let ctx = context();
-    let params = ParamContext::detached();
     let t = param(binder("g", 0, "T"), None, None);
     let u = param(binder("g", 0, "U"), None, None);
     assert_eq!(t, u);
@@ -280,12 +279,7 @@ fn binder_spellings_are_two_types() {
         import_type(&ctx, &u).expect("imports"),
     );
     assert_ne!(t, u);
-    assert_eq!(
-        export_type(&ctx, &ExportContext::from(params), u)
-            .expect("exports")
-            .to_string(),
-        "U"
-    );
+    assert_eq!(spelled_type(&ctx, u), "U");
 }
 
 #[test]
@@ -293,39 +287,6 @@ fn a_struct_metatype_of_a_trait_is_refused() {
     let ctx = context();
     let trait_ty: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
     assert!(import_type(&ctx, &TyKind::AnyStruct(trait_ty).into()).is_err());
-}
-
-#[test]
-fn export_refuses_a_foreign_type() {
-    let ctx = context();
-    let params = ParamContext::detached();
-    for foreign in [
-        IntegerType::get(&ctx, 32, Signedness::Signless).into(),
-        pliron::builtin::types::FP32Type::get(&ctx).into(),
-    ] {
-        assert!(export_type(&ctx, &ExportContext::from(params.clone()), foreign).is_err());
-    }
-}
-
-/// Every export of one handle is the one rebuilt type, whether asked for
-/// alone or under another.
-#[test]
-fn a_type_exports_once() {
-    let ctx = context();
-    let params = ExportContext::default();
-    let element: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
-    let outer: Ty = TyKind::ComptimeList(element.clone()).into();
-    let outer = import_type(&ctx, &outer).expect("imports");
-    let exported = export_type(&ctx, &params, outer).expect("exports");
-    let held = params.types.borrow().len();
-    let again = import_type(&ctx, &element).expect("imports");
-    assert_eq!(export_type(&ctx, &params, again).expect("exports"), element);
-    assert_eq!(
-        export_type(&ctx, &params, outer).expect("exports"),
-        exported
-    );
-    assert_eq!(held, 2);
-    assert_eq!(params.types.borrow().len(), held);
 }
 
 /// A cast borrows: a type's guard, its argument's guard, and an import live

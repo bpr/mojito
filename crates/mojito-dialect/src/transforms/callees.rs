@@ -68,8 +68,7 @@ impl Callees {
 /// A module's function ops as a pre-elaboration call-graph pass walks
 /// them, the program's own bodies alone.
 ///
-/// It holds a row per function op with a body, in the order the module
-/// exports them, the rows the pass follows, and its walk callees first
+/// It holds a row per function op with a body, in the module's order, the rows the pass follows, and its walk callees first
 /// along their calls (`followed_callees`).
 pub struct ProgramGraph {
     /// Each function op with a body, by row.

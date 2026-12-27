@@ -16,18 +16,19 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind, nominal_type};
 
 use super::{
-    IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, export_constant, import_constant,
-    resolve_source_loc,
+    IsRunInComptimeInterpreterOp, ParamConstantOp, SourceLocOp, import_constant, resolve_source_loc,
 };
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
 use crate::kgen::param::value::PayloadValue;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
-use crate::mojito::constant::{LiteralMaterializeOp, StoreToMemOp};
+use crate::mojito::constant::{
+    ConstFormAttr, LiteralMaterializeOp, PayloadConstForm, StoreToMemOp,
+};
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::types::{ExportContext, import_type};
+use crate::types::import_type;
 use crate::value::Const;
 
 /// The form gap rides on the constants whose value alone reads as another
@@ -98,7 +99,6 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
 #[test]
 fn a_value_a_closed_form_spells_keeps_its_form() {
     let ctx = registered();
-    let params = ParamContext::detached();
     for value in [
         CtValue::Int(9),
         CtValue::Bool(false),
@@ -109,9 +109,11 @@ fn a_value_a_closed_form_spells_keeps_its_form() {
         let k = Const::Value(value);
         let ty = import_type(&ctx, &Ty::int()).unwrap();
         let constant = import_constant(&ctx, &k, ty).unwrap();
-        assert!(constant.form.is_some(), "{k:?}");
-        let back = export_constant(&ctx, &ExportContext::from(params.clone()), &constant).unwrap();
-        assert_eq!(format!("{back:?}"), format!("{k:?}"));
+        assert_eq!(
+            constant.form,
+            Some(ConstFormAttr(PayloadConstForm::Value)),
+            "{k:?}"
+        );
     }
 }
 

@@ -1348,11 +1348,20 @@ mod native_abi_cross_checks {
     use llvm_sys::target_machine::LLVMGetHostCPUName;
     use mojito::ast::Dtype;
     use mojito::dialect::kgen::module::struct_decls;
-    use mojito::dialect::types::{ExportContext, export_type, import_type};
+    use mojito::dialect::kgen::types::PointerType;
+    use mojito::dialect::kgen::utils::positional_elements;
+    use mojito::dialect::lit::type_decl_info::is_string_literal;
+    use mojito::dialect::lit::types::{RefType, StructType};
+    use mojito::dialect::materialize::lane_shape;
+    use mojito::dialect::pliron::context::Context;
+    use mojito::dialect::pliron::printable::Printable;
+    use mojito::dialect::pliron::r#type::TypeHandle;
+    use mojito::dialect::type_facts::pointer_or_lit_ref;
+    use mojito::dialect::types::{dyn_cast, import_type, isa};
     use mojito::native::layout::{LayoutCx, StructFieldIndex, StructLayout};
     use mojito::native::rt_abi::{self, CAbiTy, RtFieldTy};
     use mojito::native::target::{NativeTarget, TargetCpu, Triple, host_cpu_name};
-    use mojito::types::{Ty, TyKind, canonical_simd_ty, simd_shape};
+    use mojito::types::{Ty, TyKind, canonical_simd_ty};
     use mojito::{Compiler, ModuleStage};
 
     use super::{EXE_MAIN, FIXTURE_NAME, host_target};
@@ -1407,80 +1416,83 @@ mod native_abi_cross_checks {
             self.strukt(&fields)
         }
 
-        /// The LLVM realization of a checked type under the shared layout
+        /// The LLVM realization of a dialect type under the shared layout
         /// rules (scalars, pointers, descriptor/error structs, tuples, and
         /// nominal structs; Variant's overlay is realized only in Stage 4).
-        fn ty(&self, structs: &HashMap<String, Vec<Ty>>, ty: &Ty) -> LLVMTypeRef {
+        fn ty(
+            &self,
+            ctx: &Context,
+            structs: &HashMap<String, Vec<TypeHandle>>,
+            ty: TypeHandle,
+        ) -> LLVMTypeRef {
+            let strukt = |fields: &[TypeHandle]| {
+                let fields: Vec<LLVMTypeRef> = fields
+                    .iter()
+                    .map(|field| self.ty(ctx, structs, *field))
+                    .collect();
+                self.strukt(&fields)
+            };
+            if let Some((dtype, width)) = lane_shape(ctx, ty) {
+                return self.vector(dtype, width as u64);
+            }
+            if isa::<RefType>(ctx, ty)
+                || isa::<PointerType>(ctx, ty)
+                || pointer_or_lit_ref(ctx, ty).is_some()
+            {
+                return unsafe { LLVMPointerTypeInContext(self.ctx, 0) };
+            }
+            // Upstream's `StringLiteral[v]` has no fields: the text is its
+            // `value` parameter.
+            if is_string_literal(ctx, ty) {
+                return self.strukt(&[]);
+            }
+            if let Some(elements) = positional_elements(ctx, ty) {
+                return strukt(&elements);
+            }
+            let applied = dyn_cast::<StructType>(ctx, ty)
+                .unwrap_or_else(|| panic!("no LLVM realization in this test for {}", ty.disp(ctx)));
+            strukt(structs.get(&applied.symbol).expect("struct in index"))
+        }
+
+        /// A `SIMD` of `width` lanes. Multi-lane storage is sized and aligned
+        /// as an *array* of lanes (lane alignment, a byte per Bool lane, whose
+        /// values pack as bits into the leading bytes), never an LLVM vector
+        /// type's own layout.
+        fn vector(&self, dtype: Dtype, width: u64) -> LLVMTypeRef {
             unsafe {
-                match ty.kind() {
-                    kind if kind.is_int() || kind.is_uint() => LLVMInt64TypeInContext(self.ctx),
-                    kind if kind.is_bool() => LLVMInt1TypeInContext(self.ctx),
-                    kind if kind.is_float64() => LLVMDoubleTypeInContext(self.ctx),
-                    TyKind::None => self.strukt(&[]),
-                    TyKind::Ref(_) => LLVMPointerTypeInContext(self.ctx, 0),
-                    pointer if pointer.is_pointer() => LLVMPointerTypeInContext(self.ctx, 0),
-                    // Upstream's `StringLiteral[v]` has no fields: the text
-                    // is its `value` parameter.
-                    kind if kind.is_string_literal() => self.strukt(&[]),
-                    TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => {
-                        let fields: Vec<LLVMTypeRef> = elements
-                            .iter()
-                            .map(|element| self.ty(structs, element))
-                            .collect();
-                        self.strukt(&fields)
+                let lane = match dtype {
+                    Dtype::Bool if width == 1 => LLVMInt1TypeInContext(self.ctx),
+                    Dtype::Int16 | Dtype::UInt16 => LLVMInt16TypeInContext(self.ctx),
+                    Dtype::Float16 => LLVMHalfTypeInContext(self.ctx),
+                    Dtype::Int32 | Dtype::UInt32 => LLVMInt32TypeInContext(self.ctx),
+                    Dtype::Float32 => LLVMFloatTypeInContext(self.ctx),
+                    Dtype::Int | Dtype::UInt | Dtype::Int64 | Dtype::UInt64 => {
+                        LLVMInt64TypeInContext(self.ctx)
                     }
-                    // Multi-lane SIMD storage is sized and aligned as an
-                    // *array* of lanes (lane alignment, a byte per Bool
-                    // lane, whose values pack as bits into the leading
-                    // bytes), never an LLVM vector type's own layout.
-                    kind if kind.is_simd() => {
-                        let (dtype, width) =
-                            simd_shape(ty).expect("a layout test names a concrete SIMD type");
-                        let lane = match dtype {
-                            Dtype::Bool if width == 1 => LLVMInt1TypeInContext(self.ctx),
-                            Dtype::Bool | Dtype::Int8 | Dtype::UInt8 => {
-                                LLVMInt8TypeInContext(self.ctx)
-                            }
-                            Dtype::Int16 | Dtype::UInt16 => LLVMInt16TypeInContext(self.ctx),
-                            Dtype::Float16 => LLVMHalfTypeInContext(self.ctx),
-                            Dtype::Int32 | Dtype::UInt32 => LLVMInt32TypeInContext(self.ctx),
-                            Dtype::Float32 => LLVMFloatTypeInContext(self.ctx),
-                            Dtype::Int | Dtype::UInt | Dtype::Int64 | Dtype::UInt64 => {
-                                LLVMInt64TypeInContext(self.ctx)
-                            }
-                            Dtype::Float64 => LLVMDoubleTypeInContext(self.ctx),
-                            Dtype::BFloat16 => LLVMBFloatTypeInContext(self.ctx),
-                            Dtype::Int128 | Dtype::UInt128 => LLVMInt128TypeInContext(self.ctx),
-                            Dtype::Int256 | Dtype::UInt256 => LLVMIntTypeInContext(self.ctx, 256),
-                            Dtype::UInt1
-                            | Dtype::UInt2
-                            | Dtype::UInt4
-                            | Dtype::Float4E2M1Fn
-                            | Dtype::Float6E2M3Fn
-                            | Dtype::Float6E3M2Fn
-                            | Dtype::Float8E8M0Fnu
-                            | Dtype::Float8E3M4
-                            | Dtype::Float8E4M3Fn
-                            | Dtype::Float8E4M3Fnuz
-                            | Dtype::Float8E5M2
-                            | Dtype::Float8E5M2Fnuz => LLVMInt8TypeInContext(self.ctx),
-                        };
-                        if width == 1 {
-                            lane
-                        } else {
-                            LLVMArrayType2(lane, width as u64)
-                        }
-                    }
-                    TyKind::Struct(name, _) => {
-                        let fields: Vec<LLVMTypeRef> = structs
-                            .get(name.as_str())
-                            .expect("struct in index")
-                            .iter()
-                            .map(|field| self.ty(structs, field))
-                            .collect();
-                        self.strukt(&fields)
-                    }
-                    other => panic!("no LLVM realization in this test for {other}"),
+                    Dtype::Float64 => LLVMDoubleTypeInContext(self.ctx),
+                    Dtype::BFloat16 => LLVMBFloatTypeInContext(self.ctx),
+                    Dtype::Int128 | Dtype::UInt128 => LLVMInt128TypeInContext(self.ctx),
+                    Dtype::Int256 | Dtype::UInt256 => LLVMIntTypeInContext(self.ctx, 256),
+                    Dtype::Bool
+                    | Dtype::Int8
+                    | Dtype::UInt8
+                    | Dtype::UInt1
+                    | Dtype::UInt2
+                    | Dtype::UInt4
+                    | Dtype::Float4E2M1Fn
+                    | Dtype::Float6E2M3Fn
+                    | Dtype::Float6E3M2Fn
+                    | Dtype::Float8E8M0Fnu
+                    | Dtype::Float8E3M4
+                    | Dtype::Float8E4M3Fn
+                    | Dtype::Float8E4M3Fnuz
+                    | Dtype::Float8E5M2
+                    | Dtype::Float8E5M2Fnuz => LLVMInt8TypeInContext(self.ctx),
+                };
+                if width == 1 {
+                    lane
+                } else {
+                    LLVMArrayType2(lane, width)
                 }
             }
         }
@@ -1546,28 +1558,23 @@ def main() raises:
         let (ctx, module) = compiled
             .module_at(ModuleStage::Concrete)
             .expect("elaborates");
-        let mut structs: HashMap<String, Vec<Ty>> = HashMap::new();
+        let import = |ty: &Ty| import_type(&ctx, ty).expect("the type has a dialect type");
+        let mut structs: HashMap<String, Vec<TypeHandle>> = HashMap::new();
         for (name, declaration) in struct_decls(&ctx, module).expect("the structs read") {
-            let fields = declaration.fields(&ctx).into_iter().map(|(_, ty)| {
-                export_type(&ctx, &ExportContext::default(), ty).expect("the field's type exports")
-            });
+            let fields = declaration.fields(&ctx).into_iter().map(|(_, ty)| ty);
             structs.insert(name, fields.collect());
         }
-        structs.insert("Pair".to_string(), vec![Ty::int(), Ty::bool()]);
-        structs.insert(
-            "Outer".to_string(),
-            vec![
-                TyKind::Struct(SymbolRef::new("Pair"), vec![]).into(),
-                Ty::bool(),
-                Ty::float64(),
-            ],
-        );
+        let pair = [Ty::int(), Ty::bool()];
+        structs.insert("Pair".to_string(), pair.iter().map(import).collect());
+        let outer = [
+            TyKind::Struct(SymbolRef::new("Pair"), vec![]).into(),
+            Ty::bool(),
+            Ty::float64(),
+        ];
+        structs.insert("Outer".to_string(), outer.iter().map(import).collect());
         let mut index = StructFieldIndex::default();
         for (name, fields) in &structs {
-            let fields = fields
-                .iter()
-                .map(|field| import_type(&ctx, field).expect("the field has a dialect type"));
-            index.insert(name.clone(), fields.collect());
+            index.insert(name.clone(), fields.clone());
         }
         let cx = LayoutCx {
             target: &target,
@@ -1600,12 +1607,10 @@ def main() raises:
             ),
         ];
         for (label, fields) in aggregate_cases {
-            let types = fields
-                .iter()
-                .map(|field| import_type(&ctx, field).expect("the field has a dialect type"))
-                .collect::<Vec<_>>();
+            let types = fields.iter().map(import).collect::<Vec<_>>();
             let expected = cx.struct_layout(&ctx, &types).expect("layout");
-            let llvm_ty = td.ty(&structs, &Ty::new(TyKind::Tuple(fields.clone())));
+            let tuple = import(&Ty::new(TyKind::Tuple(fields.clone())));
+            let llvm_ty = td.ty(&ctx, &structs, tuple);
             td.assert_agrees(label, llvm_ty, &expected);
         }
         let scalar_cases = [
@@ -1623,9 +1628,9 @@ def main() raises:
             TyKind::Struct(SymbolRef::new("Outer"), vec![]).into(),
         ];
         for ty in scalar_cases {
-            let imported = import_type(&ctx, &ty).expect("the type has a dialect type");
+            let imported = import(&ty);
             let expected = cx.layout_of(&ctx, imported).expect("layout");
-            let llvm_ty = td.ty(&structs, &ty);
+            let llvm_ty = td.ty(&ctx, &structs, imported);
             unsafe {
                 assert_eq!(
                     LLVMABISizeOfType(td.td, llvm_ty),

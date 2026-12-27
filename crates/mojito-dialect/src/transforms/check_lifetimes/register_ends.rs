@@ -120,8 +120,7 @@ impl RegisterEnds {
     ///
     /// # Errors
     ///
-    /// A type that does not export, a value not named after its register,
-    /// or a by-address operand whose place the readers do not read.
+    /// A value not named after its register, or a by-address operand whose place the readers do not read.
     pub(super) fn of(ctx: &Context, function: Ptr<Operation>, body: &Body<'_>) -> Result<Self> {
         let ends = Ends {
             ctx,

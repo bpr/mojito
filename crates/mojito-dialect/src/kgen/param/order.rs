@@ -570,7 +570,7 @@ fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Part {
     } else if crate::types::is_dataless(ctx, handle) {
         typed(name, [])
     } else {
-        // No parameter is of such a type: export refuses one by name.
+        // No parameter is of such a type.
         typed(name, [text(&handle.disp(ctx).to_string())])
     }
 }

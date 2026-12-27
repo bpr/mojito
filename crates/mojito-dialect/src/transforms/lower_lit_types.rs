@@ -134,8 +134,7 @@ pub type Bindings = HashMap<String, Vec<ParameterBinding>>;
 ///
 /// # Errors
 ///
-/// An access the phase cannot address, or a type that does not import or
-/// export.
+/// An access the phase cannot address, or a type that does not import.
 pub fn lower_lit_types(ctx: &mut Context, module: ModuleOp) -> Result<Vec<String>> {
     let types = TrivialTypes::of_module(ctx, module)?;
     let callees = Callees::default();
@@ -203,7 +202,7 @@ pub fn lower_function_types(
 ///
 /// # Errors
 ///
-/// A function op without its signature, or a type that does not export.
+/// A function op without its signature.
 pub fn function_bindings(
     ctx: &Context,
     functions: &[Ptr<Operation>],

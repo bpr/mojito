@@ -2,35 +2,27 @@
 //! `SymbolTable::getSymbolUses`, which walks every attribute and type an
 //! operation holds, nested, and visits its `SymbolRefAttr`s.
 //!
-//! Every field that refers to a function or a struct — a call's callee, a
-//! selected method or operator, a closure's function, a function constant,
-//! a compile-time application, a default's evaluator, a struct type —
-//! encodes its spelling as a symbol reference
-//! ([`mojito_types::symbol_ref`]). So the walk is structural: it visits a
-//! struct or trait declaration's serialized form, and a signature's, a
-//! type's, or a parameter's parts, and a symbol reference that spells a symbol of the
-//! table is a use of it. A local, a field, a keyword, or a literal that
-//! spells a symbol is not a reference, so it keeps nothing live. Neither is
-//! a parameter's binder, which names the declaration that owns it. A leaf
-//! whose encoding needs a compilation's context (a check-local binding
-//! owner, a source location) names no symbol and is skipped.
+//! Every field that refers to a function or a struct (a struct type, a
+//! function constant, a compile-time application, a default's evaluator, a
+//! witness's requirement) is one [`References`] visits as it walks a type, a
+//! parameter, or a value, so a spelling that is a symbol of the table is a use
+//! of it there alone. A local, a field, a keyword, or a literal that spells a
+//! symbol is no reference, so it keeps nothing live. Neither is a parameter's
+//! binder, which names the declaration that owns it.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::fmt;
 
 use pliron::context::Context;
+use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
-use serde::Serialize;
-use serde::ser;
 
-use mojito_checked::declaration::StructDeclaration;
 use mojito_types::param_expr::ParamError;
-use mojito_types::symbol_ref::SYMBOL_REF;
 
 use crate::attr_type_walker::HeldPart;
 use crate::kgen::module::Callee;
+use crate::kgen::ops::Signature;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -41,6 +33,7 @@ use crate::kgen::pog::{
 use crate::kgen::types::GeneratorType;
 use crate::kgen::utils::{function, mentions};
 use crate::lit::structs::StructDeclOp;
+use crate::lit::traits::TraitDeclOp;
 use crate::lit::type_decl_info::instance_symbol;
 use crate::lit::types::StructType;
 use crate::types::{PayloadTyArg, dyn_cast};
@@ -70,18 +63,6 @@ impl<'t> SymbolTable<'t> {
         }
     }
 
-    /// The symbols `value` names anywhere in its structure, each once per
-    /// occurrence.
-    pub fn uses<T: Serialize + ?Sized>(&self, value: &T) -> Vec<&'t str> {
-        let mut walker = Walker {
-            table: self,
-            uses: Vec::new(),
-            reference: false,
-        };
-        walker.visit(value);
-        walker.uses
-    }
-
     /// The symbols the part `part` of an op's attributes names: the one a
     /// symbol or a witness's requirement is, and those its types,
     /// parameters, and values refer to.
@@ -101,33 +82,75 @@ impl<'t> SymbolTable<'t> {
     /// the `comptime for` indices it is declared under refer to, and those
     /// its arguments' defaults run.
     pub fn callee_uses(&self, ctx: &Context, callee: &Callee) -> Result<Vec<&'t str>, ParamError> {
-        let uses = RefCell::new(Vec::new());
-        {
-            let references = self.references(&uses);
-            let mut walk = Replacing::new(ctx, &references);
-            walk.ty(callee.signature)?;
-            walk.ty(callee.region_binders)?;
-            for pog in function(ctx, callee.signature).map_or_default(|func| func.args.pogs) {
-                if let PogDefault::Argument(default) = pog.default {
-                    references.argument_default(&mut walk, default)?;
-                }
-            }
-        }
-        Ok(uses.into_inner())
+        let mut uses = self.signature_uses(ctx, callee.signature)?;
+        uses.extend(self.argument_uses(ctx, &PayloadTyArg::Ty(callee.region_binders))?);
+        Ok(uses)
     }
 
-    /// The symbols the struct `declaration`, whose op is `op`, names: in its
-    /// declaration, and in the types of its fields, as a body's register
-    /// types name theirs, so a field's closed `SIMD` keeps its member table.
+    /// The symbols the struct declaration `op` names: in its parameters, its
+    /// members of its own, and the conditions of its conformances, and in the
+    /// types of its fields, as a body's register types name theirs, so a
+    /// field's closed `SIMD` keeps its member table.
+    ///
+    /// Its member table and its witnesses name the functions it defines, which
+    /// are no uses.
     pub fn struct_uses(
         &mut self,
         ctx: &Context,
         op: StructDeclOp,
-        declaration: &StructDeclaration,
     ) -> Result<Vec<&'t str>, ParamError> {
-        let mut uses = self.uses(declaration);
+        let uses = RefCell::new(Vec::new());
+        {
+            let references = self.references(&uses);
+            let mut walk = Replacing::new(ctx, &references);
+            if let Some(params) = op.params(ctx) {
+                walk.ty(params)?;
+            }
+            for alias in op.aliases(ctx) {
+                if let Some(ty) = alias.type_value(ctx) {
+                    walk.ty(ty)?;
+                } else if let Some(value) = alias.param_value(ctx) {
+                    walk.param(value.0)?;
+                }
+            }
+            let (types, values) = op.parameterized_members(ctx);
+            for member in types {
+                walk.ty(member.template)?;
+            }
+            for member in values {
+                walk.ty(member.params)?;
+                walk.param(member.body)?;
+            }
+            let declared = op.declared_conformances(ctx).into_iter();
+            let synthesized = op.conformances(ctx).into_iter();
+            let conditions = declared
+                .map(|(_, conditions)| conditions)
+                .chain(synthesized.filter_map(|table| Some(table.conditions(ctx)?.0)));
+            for condition in conditions.flatten() {
+                walk.constraint(condition)?;
+            }
+        }
+        let mut uses = uses.into_inner();
         for (_, ty) in op.fields(ctx) {
             uses.extend(self.type_uses(ctx, ty)?);
+        }
+        Ok(uses)
+    }
+
+    /// The symbols the trait declaration `op` names: in its parameters, and in
+    /// each requirement's signature and defaults.
+    ///
+    /// Its parents and its requirements' dispatch symbols name no function or
+    /// struct.
+    pub fn trait_uses(&self, ctx: &Context, op: TraitDeclOp) -> Result<Vec<&'t str>, ParamError> {
+        let mut uses = Vec::new();
+        if let Some(params) = op.params(ctx) {
+            uses.extend(self.argument_uses(ctx, &PayloadTyArg::Ty(params))?);
+        }
+        for requirement in op.requirements(ctx) {
+            let signature = Signature::of(ctx, requirement.get_operation())
+                .map_err(|error| ParamError::Unsupported(error.to_string()))?;
+            uses.extend(self.signature_uses(ctx, signature.func_type_generator)?);
         }
         Ok(uses)
     }
@@ -161,6 +184,27 @@ impl<'t> SymbolTable<'t> {
             return None;
         }
         self.names.get(name).copied()
+    }
+
+    /// The symbols the function signature `signature` refers to, and those its
+    /// arguments' defaults run.
+    fn signature_uses(
+        &self,
+        ctx: &Context,
+        signature: TypeHandle,
+    ) -> Result<Vec<&'t str>, ParamError> {
+        let uses = RefCell::new(Vec::new());
+        {
+            let references = self.references(&uses);
+            let mut walk = Replacing::new(ctx, &references);
+            walk.ty(signature)?;
+            for pog in function(ctx, signature).map_or_default(|func| func.args.pogs) {
+                if let PogDefault::Argument(default) = pog.default {
+                    references.argument_default(&mut walk, default)?;
+                }
+            }
+        }
+        Ok(uses.into_inner())
     }
 
     /// The visitor that adds to `uses` each symbol of the table it meets.
@@ -300,318 +344,4 @@ impl<F: Fn(&str)> ParameterReplacer for References<F> {
 const fn length_bit(name: &str) -> u128 {
     let length = if name.len() < 127 { name.len() } else { 127 };
     1 << length
-}
-
-/// The serializer [`SymbolTable::uses`] walks a value with: the string of
-/// every symbol reference is looked up, everything else is passed over.
-struct Walker<'w, 't> {
-    table: &'w SymbolTable<'t>,
-    uses: Vec<&'t str>,
-    /// Whether the string being visited is a symbol reference's.
-    reference: bool,
-}
-
-impl Walker<'_, '_> {
-    /// Walk `value`, keeping the uses found before a leaf that cannot be
-    /// encoded outside its context stopped it.
-    fn visit<T: Serialize + ?Sized>(&mut self, value: &T) {
-        // A leaf that fails names no symbol; its siblings are still walked.
-        let _ = value.serialize(&mut *self);
-    }
-}
-
-/// A leaf that cannot be encoded outside its compilation's context.
-#[derive(Debug)]
-struct Skipped;
-
-impl fmt::Display for Skipped {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a leaf encoded only in context")
-    }
-}
-
-impl std::error::Error for Skipped {}
-
-impl ser::Error for Skipped {
-    fn custom<T: fmt::Display>(_: T) -> Self {
-        Self
-    }
-}
-
-impl ser::Serializer for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-    type SerializeSeq = Self;
-    type SerializeTuple = Self;
-    type SerializeTupleStruct = Self;
-    type SerializeTupleVariant = Self;
-    type SerializeMap = Self;
-    type SerializeStruct = Self;
-    type SerializeStructVariant = Self;
-
-    fn serialize_str(self, value: &str) -> Result<(), Skipped> {
-        if self.reference {
-            self.uses.extend(self.table.lookup(value));
-        }
-        Ok(())
-    }
-
-    fn serialize_bool(self, _: bool) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_i8(self, _: i8) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_i16(self, _: i16) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_i32(self, _: i32) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_i64(self, _: i64) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_i128(self, _: i128) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_u8(self, _: u8) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_u16(self, _: u16) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_u32(self, _: u32) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_u64(self, _: u64) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_u128(self, _: u128) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_f32(self, _: f32) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_f64(self, _: f64) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_char(self, _: char) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_bytes(self, _: &[u8]) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_none(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn serialize_unit(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_unit_struct(self, _: &'static str) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_unit_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-    ) -> Result<(), Skipped> {
-        Ok(())
-    }
-
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(
-        self,
-        name: &'static str,
-        value: &T,
-    ) -> Result<(), Skipped> {
-        let reference = std::mem::replace(&mut self.reference, name == SYMBOL_REF);
-        self.visit(value);
-        self.reference = reference;
-        Ok(())
-    }
-
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        value: &T,
-    ) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn serialize_seq(self, _: Option<usize>) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-
-    fn serialize_tuple(self, _: usize) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-
-    fn serialize_tuple_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-
-    fn serialize_map(self, _: Option<usize>) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-
-    fn serialize_struct_variant(
-        self,
-        _: &'static str,
-        _: u32,
-        _: &'static str,
-        _: usize,
-    ) -> Result<Self, Skipped> {
-        Ok(self)
-    }
-}
-
-impl ser::SerializeSeq for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-}
-
-impl ser::SerializeTuple for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-}
-
-impl ser::SerializeTupleStruct for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-}
-
-impl ser::SerializeTupleVariant for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-}
-
-impl ser::SerializeMap for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Skipped> {
-        self.visit(key);
-        Ok(())
-    }
-
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-}
-
-impl ser::SerializeStruct for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        _: &'static str,
-        value: &T,
-    ) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
-}
-
-impl ser::SerializeStructVariant for &mut Walker<'_, '_> {
-    type Ok = ();
-    type Error = Skipped;
-
-    fn serialize_field<T: Serialize + ?Sized>(
-        &mut self,
-        _: &'static str,
-        value: &T,
-    ) -> Result<(), Skipped> {
-        self.visit(value);
-        Ok(())
-    }
-
-    fn end(self) -> Result<(), Skipped> {
-        Ok(())
-    }
 }

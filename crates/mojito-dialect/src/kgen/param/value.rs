@@ -3,8 +3,8 @@
 //!
 //! A value is held inline rather than uniqued: the constant node holding it
 //! is itself uniqued, so equal constants already share one key. Recursion
-//! goes through `Vec`, as Pliron prints no `Box`; a form Rust spells with a
-//! `Box` or an `Option<Box>` checks its arity on export.
+//! goes through `Vec`, as Pliron prints no `Box`; a form that holds
+//! one value or none spells it as a `Vec` of that length.
 
 use core::fmt;
 
@@ -20,12 +20,11 @@ use pliron::uniqued_any::Uniqued;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
+use mojito_types::ct::{CtLane, CtValue, KgenTarget};
 use mojito_types::param_expr::ParamError;
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal_instance};
 
-use super::{ParamKey, ParamPayload, PayloadNode, domain, export_key, generator, import_key};
+use super::{ParamKey, ParamPayload, PayloadNode, domain, generator, import_key};
 use crate::display::source;
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
@@ -34,10 +33,7 @@ use crate::mojito::{
     IndexType, InferType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
 };
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{
-    ExportContext, PayloadDtype, PayloadTyArg, dyn_cast, export_ty_args, export_type,
-    import_ty_args, import_type, isa,
-};
+use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
 
 /// A closed compile-time value.
 #[format]
@@ -651,137 +647,6 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
             arguments: import_ty_args(ctx, &reference.arguments)?,
         },
         CtValue::RemovedArg => PayloadValue::RemovedArg,
-    })
-}
-
-/// The value `value` holds, its expressions rebuilt into `params`.
-pub fn export_value(
-    ctx: &Context,
-    params: &ExportContext,
-    value: &PayloadValue,
-) -> Result<CtValue> {
-    let list = |values: &[PayloadValue]| {
-        values
-            .iter()
-            .map(|value| export_value(ctx, params, value))
-            .collect::<Result<Vec<_>>>()
-    };
-    let ty = |handle: TypeHandle| export_type(ctx, params, handle);
-    let spelling = |handle: &Option<TypeHandle>| handle.map(ty).transpose();
-    Ok(match value {
-        PayloadValue::Int(value) => CtValue::Int(*value),
-        PayloadValue::UInt(value) => CtValue::UInt(*value),
-        PayloadValue::Index(value) => CtValue::Index(*value),
-        PayloadValue::Float(bits) => CtValue::Float(*bits),
-        PayloadValue::IntLiteral(digits) => CtValue::IntLiteral(int_literal(digits)?),
-        PayloadValue::FloatLiteral(text) => CtValue::FloatLiteral(float_literal(text)?),
-        PayloadValue::Bool(value) => CtValue::Bool(*value),
-        PayloadValue::None => CtValue::None,
-        PayloadValue::Str(text) => CtValue::Str(text.clone()),
-        PayloadValue::Tuple(values) => CtValue::Tuple(list(values)?),
-        PayloadValue::List(values) => CtValue::List(list(values)?),
-        PayloadValue::Dict {
-            spelling: handle,
-            entries,
-        } => CtValue::Dict {
-            spelling: spelling(handle)?,
-            entries: entries
-                .iter()
-                .map(|entry| {
-                    Ok((
-                        export_value(ctx, params, &entry.key)?,
-                        export_value(ctx, params, &entry.value)?,
-                    ))
-                })
-                .collect::<Result<_>>()?,
-        },
-        PayloadValue::Set {
-            spelling: handle,
-            elements,
-        } => CtValue::Set {
-            spelling: spelling(handle)?,
-            elements: list(elements)?,
-        },
-        PayloadValue::Dtype(dtype) => CtValue::Dtype(dtype.0),
-        PayloadValue::Simd { dtype, lanes } => CtValue::Simd {
-            dtype: dtype.0,
-            lanes: lanes.iter().map(PayloadLane::lane).collect(),
-        },
-        PayloadValue::Struct { name, fields } => CtValue::Struct {
-            name: SymbolRef::new(name.as_str()),
-            fields: fields
-                .iter()
-                .map(|field| Ok((field.name.clone(), export_value(ctx, params, &field.value)?)))
-                .collect::<Result<_>>()?,
-        },
-        PayloadValue::Variant {
-            alternatives,
-            index,
-            payload,
-        } => CtValue::Variant {
-            alternatives: alternatives
-                .iter()
-                .map(|handle| ty(*handle))
-                .collect::<Result<_>>()?,
-            index: match usize::try_from(*index) {
-                Ok(index) => index,
-                Err(_) => return input_err_noloc!("variant index {index} is beyond usize"),
-            },
-            payload: match payload.as_slice() {
-                [] => None,
-                [value] => Some(Box::new(export_value(ctx, params, value)?)),
-                _ => return input_err_noloc!("a variant holds at most one payload"),
-            },
-        },
-        PayloadValue::Pointer { memory, offset } => CtValue::Pointer {
-            memory: match memory {
-                PayloadMemory::Dangling => None,
-                PayloadMemory::Slots(cells) => Some(
-                    cells
-                        .iter()
-                        .map(|cell| match cell {
-                            PayloadCell::Written(value) => {
-                                export_value(ctx, params, value).map(Some)
-                            }
-                            PayloadCell::Empty => Ok(None),
-                        })
-                        .collect::<Result<_>>()?,
-                ),
-            },
-            offset: *offset,
-        },
-        PayloadValue::StoreToMem(referent) => match referent.as_slice() {
-            [referent] => CtValue::StoreToMem(Box::new(export_value(ctx, params, referent)?)),
-            _ => return input_err_noloc!("a stored reference holds exactly one referent"),
-        },
-        PayloadValue::Type(handle) => CtValue::Type(ty(*handle)?),
-        PayloadValue::Trait(traits) => CtValue::Trait(traits.clone()),
-        PayloadValue::KgenString(text) => CtValue::KgenString(text.clone()),
-        PayloadValue::PopIntLiteral(digits) => CtValue::PopIntLiteral(int_literal(digits)?),
-        PayloadValue::PopFloatLiteral(text) => CtValue::PopFloatLiteral(float_literal(text)?),
-        PayloadValue::MlirAttr(text) => CtValue::MlirAttr(text.clone()),
-        PayloadValue::KgenTarget(target) => CtValue::KgenTarget(Box::new(target.target())),
-        PayloadValue::PopArray { element, elements } => CtValue::PopArray {
-            element: ty(*element)?,
-            elements: list(elements)?,
-        },
-        PayloadValue::Generator { ty: handle, body } => {
-            let generator = ty(*handle)?;
-            let Some(generator) = generator.as_generator() else {
-                return input_err_noloc!(
-                    "a generator constant's type `{generator}` is no generator"
-                );
-            };
-            CtValue::Generator(Box::new(GeneratorValue {
-                params: generator.params.clone(),
-                body: export_key(ctx, params, *body)?,
-            }))
-        }
-        PayloadValue::FuncSymbol { symbol, arguments } => CtValue::FuncSymbol(FuncSymbolRef {
-            symbol: SymbolRef::new(symbol.as_str()),
-            arguments: export_ty_args(ctx, params, arguments)?,
-        }),
-        PayloadValue::RemovedArg => CtValue::RemovedArg,
     })
 }
 

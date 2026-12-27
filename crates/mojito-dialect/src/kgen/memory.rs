@@ -25,7 +25,7 @@ use pliron::verify_err;
 use mojito_types::types::FieldIndex;
 
 use super::param::scalar::integer_value;
-use super::param::{ParamAttr, export_param, import_param};
+use super::param::{ParamAttr, import_param};
 use super::types::{ParamType, PointerType, StructType};
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
@@ -33,7 +33,7 @@ use crate::kgen::utils::is_parametric;
 use crate::lit::types::StructType as NominalStructType;
 use crate::pop::memory::index_attr;
 use crate::type_facts::accessible_as;
-use crate::types::{ExportContext, dyn_cast, isa};
+use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `kgen.struct_gep`'s field index.
@@ -81,16 +81,6 @@ impl GepIndex {
         Ok(match index {
             FieldIndex::Known(index) => Self::Known(*index as u64),
             FieldIndex::Expr(expr) => Self::Expr(import_param(ctx, expr)?),
-        })
-    }
-
-    /// The field index the attribute stands for.
-    pub fn export(&self, ctx: &Context, params: &ExportContext) -> Result<FieldIndex> {
-        Ok(match self {
-            Self::Known(index) => FieldIndex::Known(usize::try_from(*index).map_err(|_| {
-                pliron::input_error_noloc!("field index {index} does not fit the host")
-            })?),
-            Self::Expr(attr) => FieldIndex::Expr(export_param(ctx, params, attr)?),
         })
     }
 }

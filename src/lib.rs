@@ -34,7 +34,7 @@ pub use checked::{
 };
 pub use checker::{Checker, check, check_program};
 pub use compiler::{
-    CheckedSource, CompiledProgram, Compiler, CompilerError, Execution, ExecutionFailure,
+    Binding, CheckedSource, CompiledProgram, Compiler, CompilerError, Execution, ExecutionFailure,
     ImportedSource, ModuleStage, finish_elaborated, validate_module_scope,
 };
 pub use comptime::{ComptimeError, elaborate};

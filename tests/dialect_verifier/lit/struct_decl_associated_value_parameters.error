@@ -1,0 +1,2 @@
+Compilation error: verification failed.
+associated value `get`'s parameters are a `!kgen.generator` over `kgen.none`

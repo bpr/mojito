@@ -9,6 +9,7 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, FuncSymbolRef, GeneratorValue, KgenTarget};
 use mojito_types::origin::{CallableEnvironment, Origin};
 use mojito_types::param_expr::{ParamContext, ParamError};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ConstraintOperand, DependentType, FuncTy, GENERATOR_BINDER_OWNER, GenericConstraint,
     GenericFuncTy, OriginKind, ParamDecl, SimdDtype, SimdWidth, TransferSet, Ty, TyArg, TyKind,
@@ -338,20 +339,13 @@ pub(crate) fn samples(params: &ParamContext) -> Vec<ParamExpr> {
     samples
 }
 
-fn round_trip(ctx: &Context, expr: &ParamExpr) -> ParamExpr {
-    let attr = import_param(ctx, expr).unwrap_or_else(|error| panic!("imports `{expr}`: {error}"));
-    export_param(ctx, &ExportContext::default(), &attr)
-        .unwrap_or_else(|error| panic!("exports `{expr}`: {error}"))
-}
-
-fn assert_same(exported: &ParamExpr, expr: &ParamExpr) {
-    assert_eq!(exported, expr);
-    assert_eq!(exported.to_string(), expr.to_string());
-    assert_eq!(
-        postcard::to_stdvec(exported).ok(),
-        postcard::to_stdvec(expr).ok(),
-        "`{expr}` encodes alike"
-    );
+/// Assert that `attr` is the parameter `expr` imports to in `ctx`, and that it
+/// is spelled as `expr` is.
+fn assert_imports_to(ctx: &Context, expr: &ParamExpr, attr: &ParamAttr) {
+    let imported =
+        import_param(ctx, expr).unwrap_or_else(|error| panic!("imports `{expr}`: {error}"));
+    assert_eq!(&imported, attr, "`{expr}`");
+    assert_eq!(spelled_param(ctx, attr.0), expr.to_string());
 }
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
@@ -361,7 +355,7 @@ fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
 }
 
 #[test]
-fn every_kind_round_trips() {
+fn every_kind_imports_to_one_key() {
     let params = ParamContext::new();
     let samples = samples(&params);
     let kinds: BTreeSet<_> = samples.iter().map(|expr| kind_name(expr.kind())).collect();
@@ -373,14 +367,16 @@ fn every_kind_round_trips() {
     assert_eq!(forms.len(), FORMS, "forms covered: {forms:?}");
     let ctx = context();
     for expr in &samples {
-        assert_same(&round_trip(&ctx, expr), expr);
+        let attr =
+            import_param(&ctx, expr).unwrap_or_else(|error| panic!("imports `{expr}`: {error}"));
+        assert_imports_to(&ctx, expr, &attr);
     }
 }
 
 /// Equal and identically spelled expressions share one key, across
 /// `ParamContext`s. Identity is deliberately finer than `ParamExpr`
 /// equality: two struct values equal by their fields but spelled by two
-/// constructions keep two keys, so each exports as it was spelled.
+/// constructions keep two keys, so each keeps its spelling.
 #[test]
 fn equal_expressions_share_one_key() {
     let ctx = context();
@@ -408,8 +404,7 @@ fn equal_expressions_share_one_key() {
     let value_key = import_param(&ctx, &value).expect("imports");
     let respelled_key = import_param(&ctx, &respelled).expect("imports");
     assert_ne!(value_key, respelled_key);
-    let exported = export_param(&ctx, &ExportContext::default(), &respelled_key).expect("exports");
-    assert_eq!(exported.to_string(), "L(n, 0)");
+    assert_eq!(spelled_param(&ctx, respelled_key.0), "L(n, 0)");
 }
 
 #[test]
@@ -441,8 +436,7 @@ fn cross_context_clone_reinterns() {
         );
         assert_ne!(original.0.key(), copy.0.key(), "`{expr}` re-interned");
         assert_eq!(stable_hash(&source, &attr), stable_hash(&target, &cloned));
-        let exported = export_param(&target, &ExportContext::default(), copy).expect("exports");
-        assert_same(&exported, expr);
+        assert_imports_to(&target, expr, copy);
     }
 }
 
@@ -460,15 +454,14 @@ fn print_and_parse_agree() {
         let parsed = parsed
             .downcast_ref::<ParamAttr>()
             .expect("a parameter attribute");
-        let exported = export_param(&target, &ExportContext::default(), parsed).expect("exports");
-        assert_same(&exported, expr);
+        assert_imports_to(&target, expr, parsed);
     }
 }
 
-/// `1 + 2` stored as an operator node is not what the front end builds:
-/// export refuses it rather than fold it to `3`.
+/// `1 + 2` stored as an operator node is not what the front end builds, which
+/// is `3`, and the finding spells both.
 #[test]
-fn export_refuses_a_non_canonical_operator() {
+fn a_non_canonical_operator_is_found() {
     let ctx = context();
     let params = ParamContext::new();
     let constant = |value| {
@@ -494,9 +487,13 @@ fn export_refuses_a_non_canonical_operator() {
             },
         },
     ));
-    let error =
-        export_param(&ctx, &ExportContext::from(params.clone()), &stored).expect_err("refused");
-    assert!(error.to_string().contains("is not canonical"), "{error}");
+    assert_eq!(
+        canonical_operator(&ctx, stored.0),
+        Err(
+            "the stored `add` node `1 + 2` is not canonical: the front end rebuilds it as `3`"
+                .to_string()
+        )
+    );
 }
 
 /// The attribute is typed by its node's meta-type, one type per meta-type:
@@ -530,7 +527,8 @@ fn the_attribute_is_typed_by_its_canonical_meta_type() {
         typed(trait_meta),
         crate::lit::types::TraitType::get(&ctx, any_type).into()
     );
-    assert_same(&round_trip(&ctx, &trait_typed), &trait_typed);
+    let attr = import_param(&ctx, &trait_typed).expect("imports");
+    assert_eq!(spelled_param(&ctx, attr.0), trait_typed.to_string());
     for spelled in [TyKind::TypeType, TyKind::ParamList(Ty::int())] {
         let expr = params.decode(MetaTy::Value(spelled.into()), ParamKind::Unsolved);
         let error = import_param(&ctx, &expr).expect_err("refused");

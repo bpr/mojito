@@ -45,8 +45,6 @@ use crate::effects::op_effects;
 use crate::kgen::call::{ATTR_KEY_CALLEE, CallOp, FuncSymbolAttr};
 use crate::kgen::decl::{passes_byref_result, without_arguments};
 use crate::kgen::ops::{FuncOp, Signature};
-use crate::lit::structs::export_struct;
-use crate::lit::traits::export_trait;
 use crate::mojito::FnDeclAttr;
 
 #[cfg(doc)]
@@ -202,12 +200,10 @@ fn call_graph<'s>(
         }
     }
     for (_, structure) in &symbols.structs {
-        let declaration = export_struct(ctx, &uses.params, *structure)?;
-        uses.structure(*structure, &declaration)?;
+        uses.structure(*structure)?;
     }
     for declaration in &symbols.traits {
-        let declaration = export_trait(ctx, &uses.params, *declaration)?;
-        uses.trait_declaration(&declaration);
+        uses.trait_declaration(*declaration)?;
     }
     kept.extend(uses.referenced);
     kept.extend(uses.named);

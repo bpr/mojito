@@ -2723,15 +2723,6 @@ pub fn struct_template(name: &str) -> &str {
         .map_or(name, |(template, _)| template)
 }
 
-/// The referent behind any number of reference layers.
-pub fn peel_refs(ty: &Ty) -> &Ty {
-    let mut ty = ty;
-    while let TyKind::Ref(reference) = ty.kind() {
-        ty = &reference.referent;
-    }
-    ty
-}
-
 /// `ty`, a requirement's type spelled over the abstract `Self`, with
 /// `Self` the type `replacement`: its trait's `_Self` where the
 /// requirement's defaults are lifted, a receiver's type at a call.

@@ -26,7 +26,7 @@
 //! array ops ([`pop::array`]), its rebinds and assertions `kgen` compile-time
 //! ops ([`kgen::comptime`]), and its SIMD instructions `pop` vector ops
 //! ([`pop::simd`]), with source spans as locations ([`location`]). [`export`]
-//! reads a module's declarations back. [`inventory`] lists every op with the
+//! holds the queries of an op that a pass or a backend reads. [`inventory`] lists every op with the
 //! tests of its rules, and [`print`] prints a module and reads one back.
 //! [`artifact`] writes and reads a program's serialized artifact, a module
 //! [`link`] has joined the package it names to. [`fold`] is what an op folds

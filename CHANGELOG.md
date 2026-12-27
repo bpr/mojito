@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Nothing below the emitter converts a dialect type, parameter, constant, or
+  declaration to the check's Rust form any more, and the conversions are deleted
+  (R3565). The dead-symbol, duplicate-function, and dead-argument passes read the
+  symbols a struct or a trait names from its op. `compiler::Execution::bindings`
+  is now a list of `compiler::Binding`, a name with its dialect constant and that
+  constant's text, where it was a list of `CtValue`s. `mojito opt` and `exec`
+  refuse a struct of an unknown convention, and a struct or a trait whose
+  parameters its declaration does not declare. No program's output changes.
+
 - Every pass, the elaborator, and the artifact reader now look a declaration up
   as an op of the program's module or of its package's (R3564), as upstream's
   passes do. Several rebuilt the check's Rust table of the whole module first.

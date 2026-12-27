@@ -110,7 +110,7 @@ pub fn record_selecting_bounds(
 ///
 /// # Errors
 ///
-/// A call that does not export, or a member no declaration types.
+/// A call without its contract, or a member no declaration types.
 pub fn fold_witnesses(
     ctx: &mut Context,
     instance: Ptr<Operation>,
@@ -145,7 +145,7 @@ pub fn fold_witnesses(
 ///
 /// # Errors
 ///
-/// A call that does not export.
+/// A call without its contract.
 pub fn settle_contracts(
     ctx: &Context,
     instance: Ptr<Operation>,

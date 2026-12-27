@@ -20,11 +20,9 @@
 //! its name, and its body one block ending in `hlcf.unreachable`, as
 //! upstream's bodiless trait method holds. What has no upstream slot, the
 //! arity the overload scan counts, is the `mojito.trait_fn` gap
-//! ([`TraitFnAttr`]). Export refuses a signature a requirement does not
-//! keep: one that raises, returns a reference, or carries the facts only
+//! ([`TraitFnAttr`]). Its verifier refuses a signature a requirement does not
+//! have: one that raises, returns a reference, or carries the facts only
 //! a function declaration holds.
-
-use std::cell::Ref;
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{StringAttr, TypeAttr};
@@ -39,7 +37,6 @@ use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
 use pliron::identifier::{Identifier, Legaliser};
-use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -53,17 +50,15 @@ use mojito_checked::declaration::{
 
 use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
-use crate::kgen::decl::{export_declaration, import_declaration};
-use crate::kgen::declared_signature::verify_declared_signature;
-use crate::kgen::func::{PayloadConvention, export_generator, import_generator};
+use crate::kgen::decl::import_declaration;
+use crate::kgen::declared_signature::{verify_declared_parameters, verify_declared_signature};
+use crate::kgen::func::{PayloadConvention, import_generator};
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
 use crate::kgen::pog::{ConstraintOwner, VariadicKind};
 use crate::kgen::types::{GeneratorType, NoneType};
 use crate::lit::structs::ATTR_KEY_PARAMS;
-use crate::mojito::{
-    ATTR_KEY_MOJITO_SYMBOL, ATTR_KEY_MOJITO_TRAIT_FN, FnDeclAttr, OptionalName, TraitFnAttr,
-};
-use crate::types::{ExportContext, dyn_cast, isa};
+use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, ATTR_KEY_MOJITO_TRAIT_FN, TraitFnAttr};
+use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `lit.trait_decl`'s parents ([`TraitSymbolsAttr`]).
@@ -137,17 +132,16 @@ impl TraitDeclOp {
 
     /// The `!kgen.generator` whose input list is the trait's parameters.
     pub fn generator(&self, ctx: &Context) -> Option<GeneratorType> {
-        self.params(ctx).map(|generator| generator.clone())
+        Some(dyn_cast::<GeneratorType>(ctx, self.params(ctx)?)?.clone())
     }
 
-    /// The `!kgen.generator` over `kgen.none` of its parameters.
-    fn params(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
+    /// [`Self::generator`]'s handle.
+    pub fn params(&self, ctx: &Context) -> Option<TypeHandle> {
         self.get_operation()
             .deref(ctx)
             .attributes
             .get::<TypeAttr>(&ATTR_KEY_PARAMS)
-            .and_then(|attr| dyn_cast::<GeneratorType>(ctx, attr.get_type(ctx)))
-            .filter(|generator| isa::<NoneType>(ctx, generator.body))
+            .map(|attr| attr.get_type(ctx))
     }
 }
 
@@ -160,15 +154,19 @@ impl Verify for TraitDeclOp {
                 "a `lit.trait_decl` sits in a `builtin.module`"
             );
         }
-        if self.symbol(ctx).is_none() {
+        let Some(name) = self.symbol(ctx) else {
             return verify_err!(self.loc(ctx), "a `lit.trait_decl` carries its symbol");
-        }
-        if self.params(ctx).is_none() {
+        };
+        let params = self
+            .generator(ctx)
+            .filter(|generator| isa::<NoneType>(ctx, generator.body));
+        let Some(params) = params else {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.trait_decl`'s `params` are a `!kgen.generator` over `kgen.none`"
             );
-        }
+        };
+        verify_declared_parameters(ctx, &self.loc(ctx), &name, &params)?;
         if self.parents(ctx).is_none() {
             return verify_err!(
                 self.loc(ctx),
@@ -347,46 +345,6 @@ pub fn import_trait(
     Ok(op)
 }
 
-/// The trait declaration `op` stands for, its expressions into `params`.
-pub fn export_trait(
-    ctx: &Context,
-    params: &ExportContext,
-    op: TraitDeclOp,
-) -> Result<TraitDeclaration> {
-    let Some(name) = op.symbol(ctx) else {
-        return input_err_noloc!("a `lit.trait_decl` carries its symbol");
-    };
-    let Some(generator) = op.params(ctx) else {
-        return input_err_noloc!("trait `{name}`'s `params` are a `!kgen.generator`");
-    };
-    let Some(refines) = op.parents(ctx) else {
-        return input_err_noloc!("trait `{name}`'s `immediateParents` are a `#kgen.trait_symbols`");
-    };
-    let requirement_extra = FnDeclAttr {
-        method: true,
-        synthesized: false,
-        enclosing: OptionalName::Absent,
-        region_binders: import_generator(ctx, &[], NoneType::get(ctx).into())?,
-    };
-    let requirements = op
-        .body(ctx)
-        .deref(ctx)
-        .iter(ctx)
-        .map(|inner| {
-            let Some(function) = Operation::get_op::<FnOp>(inner, ctx) else {
-                return input_err_noloc!("trait `{name}` holds its `lit.fn` requirements alone");
-            };
-            export_requirement(ctx, params, &name, function, &requirement_extra)
-        })
-        .collect::<Result<_>>()?;
-    Ok(TraitDeclaration {
-        param_decls: export_generator(ctx, params, &generator)?,
-        name,
-        refines,
-        requirements,
-    })
-}
-
 /// The function declaration whose signature stands for `requirement`: a
 /// method, its dispatch symbol its name, with none of the facts a
 /// requirement does not keep.
@@ -451,49 +409,6 @@ fn signs_requirement(ctx: &Context, signature: &Signature) -> Result<bool> {
         && !collector_convention
         && !clause
         && signature.inline == InlineLevel::default())
-}
-
-/// The requirement `function` of trait `name` stands for, its signature
-/// read as a method declaration carrying `extra`.
-fn export_requirement(
-    ctx: &Context,
-    params: &ExportContext,
-    name: &str,
-    function: FnOp,
-    extra: &FnDeclAttr,
-) -> Result<TraitRequirement> {
-    let op = function.get_operation();
-    let signature = Signature::of(ctx, op)?;
-    let (Some(source_name), Some(trait_fn)) = (function.source_name(ctx), function.extra(ctx))
-    else {
-        return input_err_noloc!(
-            "trait `{name}`'s requirement `{}` carries its `sourceName` and `mojito.trait_fn`",
-            signature.symbol
-        );
-    };
-    let declaration = export_declaration(ctx, params, &signature, extra)?;
-    let Ok(arity) = usize::try_from(trait_fn.arity) else {
-        return input_err_noloc!("{} is beyond this host's usize", trait_fn.arity);
-    };
-    Ok(TraitRequirement {
-        name: source_name,
-        arity,
-        dispatch: declaration.lowered_name,
-        param_names: declaration.param_names,
-        param_types: declaration.param_types,
-        defaults: declaration.defaults,
-        param_conventions: declaration.param_conventions,
-        variadic_index: declaration.variadic_index,
-        required: declaration.required,
-        positional_only: declaration.positional_only,
-        keyword_only: declaration.keyword_only,
-        variadic: declaration.variadic,
-        kw_variadic: declaration.kw_variadic,
-        variadic_convention: declaration.variadic_convention,
-        receiver_convention: declaration.receiver_convention,
-        param_decls: declaration.param_decls,
-        return_type: declaration.ret_ty,
-    })
 }
 
 /// The inputs of the `builtin.function` `ty`.

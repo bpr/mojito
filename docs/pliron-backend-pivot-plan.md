@@ -1280,7 +1280,7 @@ package's checked syntax.
 | W6.25 | R3562 (landed 2026-12-27) | The VM loads each type and constant through a Rust copy. Landed with the loader over type handles and attributes, declarations included, and a compile-time result returned as an attribute. What was measured is below. | `mojito-vm` exports nothing but declarations. | W6.23, W6.24 |
 | W6.26 | R3563 (landed 2026-12-27) | The LLVM lowering converts a type by way of `Ty`. Landed as a converter over type handles, which reads a struct's fields from its own `lit.struct_decl`, and a pass that erases those declarations once no pass converts a type. What was measured is below. | `mojito-pliron` names no `Ty`, and `layout::TyLayoutCx` is deleted. | W6.23, W6.24, W6.25 |
 | W6.27 | R3564 (landed 2026-12-27) | The declarations are exported from the module for the readers left. Landed with every reader on `KgenModule` or the op itself, and the rules only an export held given to the verifiers of the ops that carry a signature. What was measured is below. | `export_declarations`, `export_type_declarations`, and `export_function_declaration` are deleted. | W6.15, W6.16, W6.17, W6.18, W6.25, W6.26 |
-| W6.28 | R3565 | The export from Pliron types to Rust types has no reader left. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
+| W6.28 | R3565 (landed 2026-12-27) | The export from Pliron types to Rust types has no reader left. Landed with every `export_*` deleted, the passes that read a struct's or a trait's symbols reading its op, and a snippet's variables kept as the dialects' constants. What was measured is below. | No function of the workspace builds a `Ty` from a handle. | W6.27 |
 
 #### W7: the check types with the dialects' types
 
@@ -2069,6 +2069,25 @@ package's checked syntax.
     `assets/ok` among them.
   - In a release build with a warm cache, `hello_world` takes 0.21 s, from 0.23,
     and `writable_trait_library` 1.70 s, from 1.75.
+- What R3565 (W6.28) found, on 2026-12-27:
+  - The seam is one way now: `import_*` makes a handle of a `Ty`, and nothing
+    below the emitter makes a `Ty` of a handle.
+  - Two rules had only an export to hold them, and the declaration ops'
+    verifiers hold them now. A struct's convention is one of the two, and the
+    parameters of a struct, of its parameterized values, and of a trait are
+    each declared by the type that binds them, with no constraint that names a
+    function (`kgen::declared_signature::verify_declared_parameters`).
+  - Over 1,215 programs of `assets/`, the walk over a struct's or a trait's op
+    finds the symbols the walk over its export found, and on 7 traits `Bool`
+    beside them.
+  - The dialects' tests of a type's import compare its printed text and its
+    handle, where they compared a round trip.
+  - What `mojito run` prints is the same as before, with the same exit code, for
+    405 programs, one in three of those 1,215.
+  - In a release build with a warm cache, `benchmarks/compile/hello.mojo` takes
+    0.21 s, against the 0.306 s R3287 measured before W6, and `hello_world`
+    0.21 s, as after R3564. `writable_trait_library`, timed in turn with the
+    build before this slice on a busy machine, is no slower.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

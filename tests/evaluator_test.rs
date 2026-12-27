@@ -1,5 +1,7 @@
 use mojito::ct::CtLane;
-use mojito::{Compiler, CompilerError, CtValue, RuntimeError, TypeError, check_program, parse};
+use mojito::dialect::kgen::param::value::{PayloadLane, PayloadValue, PayloadValueField};
+use mojito::dialect::types::PayloadDtype;
+use mojito::{Binding, Compiler, CompilerError, RuntimeError, TypeError, check_program, parse};
 use std::path::Path;
 
 /// Compile a snippet program through the whole-program `Compiler`, which
@@ -16,13 +18,13 @@ fn execute(source: &str) -> Result<mojito::Execution, CompilerError> {
 /// Run a program, returning its global (top-level) bindings for value
 /// inspection. These tests exercise evaluation semantics; static errors are
 /// `checker_test`'s job.
-fn run(source: &str) -> Vec<(String, CtValue)> {
+fn run(source: &str) -> Vec<Binding> {
     execute(source).expect("runtime error").bindings
 }
 
 /// [`run`], under its historical name for the tests that construct public
 /// variadic Tuples.
-fn run_compiled(source: &str) -> Vec<(String, CtValue)> {
+fn run_compiled(source: &str) -> Vec<Binding> {
     run(source)
 }
 
@@ -62,22 +64,22 @@ fn nested_block_reassigns_an_outer_var() {
     );
 }
 
-fn binding(bindings: &[(String, CtValue)], name: &str) -> CtValue {
+fn find<'b>(bindings: &'b [Binding], name: &str) -> &'b Binding {
     bindings
         .iter()
-        .find(|(n, _)| n == name)
+        .find(|binding| binding.name == name)
         .unwrap_or_else(|| panic!("no binding named '{name}'"))
-        .1
-        .clone()
+}
+
+fn binding(bindings: &[Binding], name: &str) -> PayloadValue {
+    find(bindings, name).value.clone()
 }
 
 /// A binding's text as `print` shows it: a frozen `SIMD`'s lanes without
 /// their type, one lane bare.
-fn shown(bindings: &[(String, CtValue)], name: &str) -> String {
-    let text = binding(bindings, name).to_string();
-    let lanes = text
-        .split_once(" : SIMD[")
-        .map_or(text.as_str(), |(lanes, _)| lanes);
+fn shown(bindings: &[Binding], name: &str) -> String {
+    let text = find(bindings, name).text.as_str();
+    let lanes = text.split_once(" : SIMD[").map_or(text, |(lanes, _)| lanes);
     match lanes
         .strip_prefix('[')
         .and_then(|lanes| lanes.strip_suffix(']'))
@@ -88,22 +90,22 @@ fn shown(bindings: &[(String, CtValue)], name: &str) -> String {
 }
 
 /// A `Bool` binding, frozen as the scalar its one bit holds.
-const fn boolean(value: bool) -> CtValue {
-    CtValue::Bool(value)
+const fn boolean(value: bool) -> PayloadValue {
+    PayloadValue::Bool(value)
 }
 
 /// A `Float64` binding, frozen as its bits.
-const fn float(value: f64) -> CtValue {
-    CtValue::Float(value.to_bits())
+const fn float(value: f64) -> PayloadValue {
+    PayloadValue::Float(value.to_bits())
 }
 
 /// Assert `value` is a frozen instance of the struct `expected`: a
 /// `String` freezes as its text, and a nominal `Tuple` as its elements.
-fn assert_nominal(value: &CtValue, expected: &str) {
+fn assert_nominal(value: &PayloadValue, expected: &str) {
     match value {
-        CtValue::Str(_) if expected == "String" => {}
-        CtValue::Tuple(_) if expected == "Tuple" => {}
-        CtValue::Struct { name, .. }
+        PayloadValue::Str(_) if expected == "String" => {}
+        PayloadValue::Tuple(_) if expected == "Tuple" => {}
+        PayloadValue::Struct { name, .. }
             if name.as_str() == expected
                 || name.ends_with(&format!("${expected}"))
                 || name.starts_with(&format!("{expected}$"))
@@ -115,14 +117,14 @@ fn assert_nominal(value: &CtValue, expected: &str) {
 #[test]
 fn evaluates_operator_precedence() {
     let e = run("var a: Int = 1 + 2 * 3\nvar b: Int = (1 + 2) * 3\n");
-    assert_eq!(binding(&e, "a"), CtValue::Int(7));
-    assert_eq!(binding(&e, "b"), CtValue::Int(9));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(7));
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(9));
 }
 
 #[test]
 fn evaluates_unary_and_boolean_logic() {
     let e = run("var x: Int = -5\nvar y: Bool = not False\nvar z: Bool = 1 < 2 and 2 <= 2\n");
-    assert_eq!(binding(&e, "x"), CtValue::Int(-5));
+    assert_eq!(binding(&e, "x"), PayloadValue::Int(-5));
     assert_eq!(binding(&e, "y"), boolean(true));
     assert_eq!(binding(&e, "z"), boolean(true));
 }
@@ -135,9 +137,9 @@ fn string_concatenation_and_equality() {
     let e = run(
         "var s: String = \"foo\" + \"bar\"\nvar eq: Bool = s == \"foobar\"\nvar lit: String = \"foo\" + \"bar\"\n",
     );
-    assert_eq!(binding(&e, "s"), CtValue::Str("foobar".to_string()));
+    assert_eq!(binding(&e, "s"), PayloadValue::Str("foobar".to_string()));
     assert_eq!(binding(&e, "eq"), boolean(true));
-    assert_eq!(binding(&e, "lit"), CtValue::Str("foobar".to_string()));
+    assert_eq!(binding(&e, "lit"), PayloadValue::Str("foobar".to_string()));
     assert_eq!(
         output("var lit: String = \"foo\" + \"bar\"\nprint(lit)\n"),
         "foobar\n"
@@ -157,7 +159,7 @@ fn functions_and_nested_calls() {
     let e = run(
         "def add(x: Int, y: Int) -> Int:\n    return x + y\n\ndef square(n: Int) -> Int:\n    return n * n\n\nvar r: Int = square(add(1, 2))\n",
     );
-    assert_eq!(binding(&e, "r"), CtValue::Int(9));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(9));
 }
 
 #[test]
@@ -215,8 +217,8 @@ fn inner_scope_shadows_outer() {
     let e = run(
         "var x: Int = 1\ndef f() -> Int:\n    var x: Int = 99\n    return x\n\nvar outer: Int = x\nvar inner: Int = f()\n",
     );
-    assert_eq!(binding(&e, "outer"), CtValue::Int(1));
-    assert_eq!(binding(&e, "inner"), CtValue::Int(99));
+    assert_eq!(binding(&e, "outer"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "inner"), PayloadValue::Int(99));
 }
 
 #[test]
@@ -304,7 +306,7 @@ fn closure_captures_enclosing_local_downward() {
     let e = run(
         "def adder(n: Int) -> Int:\n    def add_n(x: Int) {n} -> Int:\n        return x + n\n    return add_n(100)\n\nvar c: Int = adder(42)\n",
     );
-    assert_eq!(binding(&e, "c"), CtValue::Int(142));
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(142));
 }
 
 #[test]
@@ -351,8 +353,8 @@ fn constructs_and_reads_fields() {
     let e = run(&format!(
         "{POINT}var p: Point = Point(3, 4)\nvar a: Int = p.x\nvar b: Int = p.y\n"
     ));
-    assert_eq!(binding(&e, "a"), CtValue::Int(3));
-    assert_eq!(binding(&e, "b"), CtValue::Int(4));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(4));
 }
 
 #[test]
@@ -460,8 +462,8 @@ fn method_reads_self_and_calls_sibling_method() {
     let e = run(&format!(
         "{POINT}var p: Point = Point(3, 4)\nvar s: Int = p.sum()\nvar sc: Int = p.scaled(10)\n"
     ));
-    assert_eq!(binding(&e, "s"), CtValue::Int(7));
-    assert_eq!(binding(&e, "sc"), CtValue::Int(70)); // (3+4) * 10
+    assert_eq!(binding(&e, "s"), PayloadValue::Int(7));
+    assert_eq!(binding(&e, "sc"), PayloadValue::Int(70)); // (3+4) * 10
 }
 
 #[test]
@@ -469,8 +471,8 @@ fn nested_struct_fields_and_chained_access() {
     let e = run(
         "@fieldwise_init\nstruct Inner:\n    var v: Int\n\n@fieldwise_init\nstruct Outer:\n    var inner: Inner\n    var tag: Int\n\nvar o: Outer = Outer(Inner(5), 9)\nvar v: Int = o.inner.v\nvar t: Int = o.tag\n",
     );
-    assert_eq!(binding(&e, "v"), CtValue::Int(5));
-    assert_eq!(binding(&e, "t"), CtValue::Int(9));
+    assert_eq!(binding(&e, "v"), PayloadValue::Int(5));
+    assert_eq!(binding(&e, "t"), PayloadValue::Int(9));
 }
 
 #[test]
@@ -479,7 +481,7 @@ fn struct_passed_to_a_function_is_copied() {
     let e = run(&format!(
         "{POINT}def first(q: Point) -> Int:\n    return q.x\n\nvar p: Point = Point(8, 9)\nvar r: Int = first(p)\n"
     ));
-    assert_eq!(binding(&e, "r"), CtValue::Int(8));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(8));
 }
 
 // --- Numbers: Float64, UInt, conversions ---
@@ -489,16 +491,16 @@ fn floor_division_and_modulo_floor_toward_negative_infinity() {
     let e = run(
         "var a: Int = -7 // 2\nvar b: Int = -7 % 2\nvar c: Int = 7 // -2\nvar d: Int = 7 % -2\n",
     );
-    assert_eq!(binding(&e, "a"), CtValue::Int(-4)); // floor(-3.5)
-    assert_eq!(binding(&e, "b"), CtValue::Int(1)); // remainder takes the divisor's sign
-    assert_eq!(binding(&e, "c"), CtValue::Int(-4));
-    assert_eq!(binding(&e, "d"), CtValue::Int(-1));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(-4)); // floor(-3.5)
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(1)); // remainder takes the divisor's sign
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(-4));
+    assert_eq!(binding(&e, "d"), PayloadValue::Int(-1));
 }
 
 #[test]
 fn power_and_true_division() {
     let e = run("var p: Int = 2 ** 10\nvar h: Float64 = 7 / 2\nvar r: Float64 = 2.0 ** 0.5\n");
-    assert_eq!(binding(&e, "p"), CtValue::Int(1024));
+    assert_eq!(binding(&e, "p"), PayloadValue::Int(1024));
     assert_eq!(binding(&e, "h"), float(3.5)); // true division of ints -> Float64
     // `Float64.__pow__` runs the pin's body, whose digits are the pin's.
     assert_eq!(binding(&e, "r"), float(std::f64::consts::SQRT_2));
@@ -509,8 +511,8 @@ fn arbitrary_precision_literals_stay_exact_until_scalar_materialization() {
     let e = run(
         "comptime huge = 2 ** 200\nvar reduced: Int = (huge + 1) - huge\nvar wrapped: Int = huge + 7\nvar byte: UInt8 = 256 + 255\nvar exact: Float64 = 3.0 * (4.0 / 3.0 - 1.0)\n",
     );
-    assert_eq!(binding(&e, "reduced"), CtValue::Int(1));
-    assert_eq!(binding(&e, "wrapped"), CtValue::Int(7));
+    assert_eq!(binding(&e, "reduced"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "wrapped"), PayloadValue::Int(7));
     assert_eq!(lane(&binding(&e, "byte"), 0), 255);
     assert_eq!(binding(&e, "exact"), float(1.0));
 }
@@ -523,7 +525,7 @@ fn exact_float_signed_zero_uses_numeric_equality_and_abs() {
     .expect("runtime error");
     assert_eq!(execution.output, "True\n");
     let e = execution.bindings;
-    let CtValue::Float(magnitude) = binding(&e, "magnitude") else {
+    let PayloadValue::Float(magnitude) = binding(&e, "magnitude") else {
         panic!("abs(-0.0) did not materialize as Float64");
     };
     assert_eq!(magnitude, 0.0f64.to_bits());
@@ -536,8 +538,8 @@ fn exact_literals_materialize_at_collection_and_range_boundaries() {
     );
     assert_nominal(&binding(&e, "xs"), "List");
     assert_nominal(&binding(&e, "unique"), "Set");
-    assert_eq!(binding(&e, "found"), CtValue::Int(2));
-    assert_eq!(binding(&e, "total"), CtValue::Int(1));
+    assert_eq!(binding(&e, "found"), PayloadValue::Int(2));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(1));
 }
 
 #[test]
@@ -545,8 +547,8 @@ fn integer_division_by_zero_is_zero() {
     // `SIMD.__floordiv__` and `__mod__` are upstream's bodies, which select
     // `0` for an integral zero divisor rather than trapping.
     let e = run("var x: Int = 1 // 0\nvar y: Int = 1 % 0\n");
-    assert_eq!(binding(&e, "x"), CtValue::Int(0));
-    assert_eq!(binding(&e, "y"), CtValue::Int(0));
+    assert_eq!(binding(&e, "x"), PayloadValue::Int(0));
+    assert_eq!(binding(&e, "y"), PayloadValue::Int(0));
 }
 
 #[test]
@@ -555,7 +557,7 @@ fn literals_coerce_at_runtime() {
     let e = run(
         "var u: UInt = 0\nu = u + 1\nu = u + 1\nvar f: Float64 = 3\nvar half: Float64 = 1 / 2\n",
     );
-    assert_eq!(binding(&e, "u"), CtValue::UInt(2));
+    assert_eq!(binding(&e, "u"), PayloadValue::UInt(2));
     assert_eq!(binding(&e, "f"), float(3.0));
     assert_eq!(binding(&e, "half"), float(0.5));
 }
@@ -563,7 +565,7 @@ fn literals_coerce_at_runtime() {
 #[test]
 fn uint_accumulates_with_literals_in_a_loop() {
     let e = run("var total: UInt = UInt(0)\nfor i in range(5):\n    total = total + 1\n");
-    assert_eq!(binding(&e, "total"), CtValue::UInt(5));
+    assert_eq!(binding(&e, "total"), PayloadValue::UInt(5));
 }
 
 #[test]
@@ -578,7 +580,7 @@ fn float_arithmetic_and_division() {
 #[test]
 fn uint_arithmetic_via_conversions() {
     let e = run("var u: UInt = UInt(10)\nu = u - UInt(3)\nvar t: Bool = u == UInt(7)\n");
-    assert_eq!(binding(&e, "u"), CtValue::UInt(7));
+    assert_eq!(binding(&e, "u"), PayloadValue::UInt(7));
     assert_eq!(binding(&e, "t"), boolean(true));
 }
 
@@ -587,10 +589,10 @@ fn numeric_conversions_follow_mojo() {
     let e = run(
         "var trunc: Int = Int(Float64(3.9))\nvar widen: Float64 = Float64(3)\nvar frombool: Int = Int(True)\nvar u: UInt = UInt(5)\n",
     );
-    assert_eq!(binding(&e, "trunc"), CtValue::Int(3)); // truncates toward zero
+    assert_eq!(binding(&e, "trunc"), PayloadValue::Int(3)); // truncates toward zero
     assert_eq!(binding(&e, "widen"), float(3.0));
-    assert_eq!(binding(&e, "frombool"), CtValue::Int(1));
-    assert_eq!(binding(&e, "u"), CtValue::UInt(5));
+    assert_eq!(binding(&e, "frombool"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "u"), PayloadValue::UInt(5));
 }
 
 #[test]
@@ -604,7 +606,7 @@ fn float_accumulation_in_a_loop() {
 #[test]
 fn reassignment_updates_the_variable() {
     let e = run("var x: Int = 1\nx = 42\nx = x + 1\n");
-    assert_eq!(binding(&e, "x"), CtValue::Int(43));
+    assert_eq!(binding(&e, "x"), PayloadValue::Int(43));
 }
 
 #[test]
@@ -614,7 +616,7 @@ fn for_loop_accumulates_into_an_outer_variable() {
     let e = run(
         "def sum_to(n: Int) -> Int:\n    var total: Int = 0\n    for i in range(n):\n        total = total + i\n    return total\n\nvar s: Int = sum_to(5)\n",
     );
-    assert_eq!(binding(&e, "s"), CtValue::Int(10)); // 0+1+2+3+4
+    assert_eq!(binding(&e, "s"), PayloadValue::Int(10)); // 0+1+2+3+4
 }
 
 #[test]
@@ -622,7 +624,7 @@ fn while_loop_terminates_via_mutation() {
     let e = run(
         "def count() -> Int:\n    var x: Int = 0\n    while x < 5:\n        x = x + 1\n    return x\n\nvar c: Int = count()\n",
     );
-    assert_eq!(binding(&e, "c"), CtValue::Int(5));
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(5));
 }
 
 #[test]
@@ -630,15 +632,15 @@ fn assignment_in_a_branch_updates_the_enclosing_variable() {
     let e = run(
         "def f(n: Int) -> Int:\n    var r: Int = 0\n    if n > 0:\n        r = 1\n    return r\n\nvar a: Int = f(5)\nvar b: Int = f(-5)\n",
     );
-    assert_eq!(binding(&e, "a"), CtValue::Int(1));
-    assert_eq!(binding(&e, "b"), CtValue::Int(0));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(0));
 }
 
 #[test]
 fn var_declaration_and_reassignment_bind_the_variable() {
     // `var x = 1` declares the variable; a bare `x = x + 4` reassigns it.
     let e = run("var x = 1\nx = x + 4\n");
-    assert_eq!(binding(&e, "x"), CtValue::Int(5));
+    assert_eq!(binding(&e, "x"), PayloadValue::Int(5));
 }
 
 // --- Control flow ---
@@ -648,9 +650,9 @@ fn if_elif_else_selects_the_right_branch() {
     let e = run(
         "def sign(n: Int) -> Int:\n    if n > 0:\n        return 1\n    elif n < 0:\n        return -1\n    else:\n        return 0\n\nvar pos: Int = sign(5)\nvar neg: Int = sign(-3)\nvar zero: Int = sign(0)\n",
     );
-    assert_eq!(binding(&e, "pos"), CtValue::Int(1));
-    assert_eq!(binding(&e, "neg"), CtValue::Int(-1));
-    assert_eq!(binding(&e, "zero"), CtValue::Int(0));
+    assert_eq!(binding(&e, "pos"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "neg"), PayloadValue::Int(-1));
+    assert_eq!(binding(&e, "zero"), PayloadValue::Int(0));
 }
 
 #[test]
@@ -660,10 +662,10 @@ fn for_over_range_is_half_open() {
     let e = run(&format!(
         "{prog}var a: Int = member(0, 5)\nvar b: Int = member(4, 5)\nvar c: Int = member(5, 5)\nvar d: Int = member(-1, 5)\n"
     ));
-    assert_eq!(binding(&e, "a"), CtValue::Int(1)); // 0 is in range(5)
-    assert_eq!(binding(&e, "b"), CtValue::Int(1)); // 4 is in range(5)
-    assert_eq!(binding(&e, "c"), CtValue::Int(0)); // 5 is NOT (upper bound exclusive)
-    assert_eq!(binding(&e, "d"), CtValue::Int(0)); // -1 is not
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(1)); // 0 is in range(5)
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(1)); // 4 is in range(5)
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(0)); // 5 is NOT (upper bound exclusive)
+    assert_eq!(binding(&e, "d"), PayloadValue::Int(0)); // -1 is not
 }
 
 #[test]
@@ -672,10 +674,10 @@ fn range_two_and_three_args_and_negative_step() {
     let e = run(&format!(
         "{prog}var asc: Int = member(4, 0, 10, 2)\nvar gap: Int = member(5, 0, 10, 2)\nvar desc: Int = member(3, 5, 0, -1)\nvar past: Int = member(0, 5, 0, -1)\n"
     ));
-    assert_eq!(binding(&e, "asc"), CtValue::Int(1)); // 4 in 0,2,4,6,8
-    assert_eq!(binding(&e, "gap"), CtValue::Int(0)); // 5 not in 0,2,4,6,8
-    assert_eq!(binding(&e, "desc"), CtValue::Int(1)); // 3 in 5,4,3,2,1
-    assert_eq!(binding(&e, "past"), CtValue::Int(0)); // 0 excluded (stop is exclusive)
+    assert_eq!(binding(&e, "asc"), PayloadValue::Int(1)); // 4 in 0,2,4,6,8
+    assert_eq!(binding(&e, "gap"), PayloadValue::Int(0)); // 5 not in 0,2,4,6,8
+    assert_eq!(binding(&e, "desc"), PayloadValue::Int(1)); // 3 in 5,4,3,2,1
+    assert_eq!(binding(&e, "past"), PayloadValue::Int(0)); // 0 excluded (stop is exclusive)
 }
 
 #[test]
@@ -684,7 +686,7 @@ fn continue_skips_to_next_iteration() {
     let e = run(
         "def first_from(start: Int, n: Int) -> Int:\n    for i in range(n):\n        if i < start:\n            continue\n        return i\n    return -1\n\nvar r: Int = first_from(3, 10)\n",
     );
-    assert_eq!(binding(&e, "r"), CtValue::Int(3));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(3));
 }
 
 #[test]
@@ -693,7 +695,7 @@ fn break_exits_the_loop_early() {
     let e = run(
         "def f(n: Int) -> Int:\n    for i in range(n):\n        if i == 2:\n            break\n        if i == 4:\n            return 99\n    return 7\n\nvar r: Int = f(10)\n",
     );
-    assert_eq!(binding(&e, "r"), CtValue::Int(7));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(7));
 }
 
 #[test]
@@ -701,7 +703,7 @@ fn break_only_exits_the_innermost_loop() {
     let e = run(
         "def f(n: Int) -> Int:\n    for i in range(n):\n        for j in range(n):\n            if j == 1:\n                break\n            if j == 2:\n                return 99\n    return 7\n\nvar r: Int = f(5)\n",
     );
-    assert_eq!(binding(&e, "r"), CtValue::Int(7));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(7));
 }
 
 #[test]
@@ -709,7 +711,7 @@ fn while_loop_runs_until_break() {
     // Without `break` this would loop forever; reaching 42 proves it terminated.
     let e =
         run("def f() -> Int:\n    while True:\n        break\n    return 42\n\nvar r: Int = f()\n");
-    assert_eq!(binding(&e, "r"), CtValue::Int(42));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(42));
 }
 
 #[test]
@@ -717,7 +719,7 @@ fn empty_range_runs_the_body_zero_times() {
     let e = run(
         "def f() -> Int:\n    for i in range(0):\n        return 1\n    return 0\n\nvar r: Int = f()\n",
     );
-    assert_eq!(binding(&e, "r"), CtValue::Int(0));
+    assert_eq!(binding(&e, "r"), PayloadValue::Int(0));
 }
 
 #[test]
@@ -725,13 +727,13 @@ fn loop_runs_the_body_each_iteration() {
     // A `for` accumulates across iterations (loop-var scoping is enforced by the
     // checker; the VM's flat frame is an internal detail, not observed here).
     let e = run("var total: Int = 0\nfor i in range(4):\n    total = total + i\n");
-    assert_eq!(binding(&e, "total"), CtValue::Int(6));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(6));
 }
 
 #[test]
 fn range_with_zero_step_is_empty() {
     let values = run("var count = 0\nfor i in range(0, 5, 0):\n    count += 1\n");
-    assert_eq!(binding(&values, "count"), CtValue::Int(0));
+    assert_eq!(binding(&values, "count"), PayloadValue::Int(0));
 }
 
 // --- Parameterization (generics): type-erased at runtime ---
@@ -743,8 +745,8 @@ fn generic_struct_constructs_and_reads_members() {
     let e = run(&format!(
         "{PAIR}var p: Pair[Int] = Pair(3, 4)\nvar a: Int = p.left\nvar b: Int = p.right\n"
     ));
-    assert_eq!(binding(&e, "a"), CtValue::Int(3));
-    assert_eq!(binding(&e, "b"), CtValue::Int(4));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(4));
 }
 
 #[test]
@@ -794,7 +796,7 @@ fn generic_function_identity_runs_from_its_template() {
     let e = run_compiled(
         "def id[T: Copyable & Movable](x: T) -> T:\n    return x.copy()\n\nvar n: Int = id(5)\nvar s: String = id(\"hi\")\nprint(s)\n",
     );
-    assert_eq!(binding(&e, "n"), CtValue::Int(5));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(5));
     assert_nominal(&binding(&e, "s"), "String");
 }
 
@@ -803,7 +805,7 @@ fn generic_function_over_generic_struct() {
     let e = run(&format!(
         "{PAIR}def first[T: Copyable & Movable & Deinitable](p: Pair[T]) -> T:\n    return p.left.copy()\n\nvar p: Pair[Int] = Pair(10, 20)\nvar x: Int = first(p)\n"
     ));
-    assert_eq!(binding(&e, "x"), CtValue::Int(10));
+    assert_eq!(binding(&e, "x"), PayloadValue::Int(10));
 }
 
 #[test]
@@ -811,7 +813,7 @@ fn generic_struct_method_dispatches() {
     let e = run(
         "@fieldwise_init\nstruct Box[T: Copyable & Movable & Deinitable]:\n    var val: Self.T\n\n    def get(self) -> Self.T:\n        return self.val.copy()\n\nvar b: Box[Int] = Box(7)\nvar g: Int = b.get()\n",
     );
-    assert_eq!(binding(&e, "g"), CtValue::Int(7));
+    assert_eq!(binding(&e, "g"), PayloadValue::Int(7));
 }
 
 // --- Traits (Phase 1b): type-erased; dispatch is on the conforming struct ---
@@ -831,7 +833,7 @@ fn trait_declaration_produces_no_binding() {
     // A trait is a pure compile-time construct — nothing at runtime.
     let e = run("trait Q:\n    def m(self) -> Int:\n        ...\n");
     assert!(
-        e.iter().all(|(n, _)| n != "Q"),
+        e.iter().all(|binding| binding.name != "Q"),
         "trait leaked a runtime binding"
     );
 }
@@ -854,7 +856,7 @@ fn value_parameter_is_reified_and_read_via_self() {
     let e = run(&format!(
         "{FIXEDBUF}var b: FixedBuffer[8] = FixedBuffer[8](3)\nvar c: Int = b.capacity()\n"
     ));
-    assert_eq!(binding(&e, "c"), CtValue::Int(8));
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(8));
 }
 
 #[test]
@@ -868,19 +870,19 @@ fn comptime_arithmetic_argument_evaluates() {
     let e = run(&format!(
         "{FIXEDBUF}var b: FixedBuffer[2 + 3] = FixedBuffer[2 + 3](0)\nvar c: Int = b.capacity()\n"
     ));
-    assert_eq!(binding(&e, "c"), CtValue::Int(5));
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(5));
 }
 
 #[test]
 fn value_parameter_function_binds_the_value() {
     let e = run("def doubled[n: Int]() -> Int:\n    return n * 2\n\nvar d: Int = doubled[21]()\n");
-    assert_eq!(binding(&e, "d"), CtValue::Int(42));
+    assert_eq!(binding(&e, "d"), PayloadValue::Int(42));
 }
 
 #[test]
 fn comptime_constant_is_a_runtime_int() {
     let e = run("comptime N = 6 * 7\nvar n: Int = N\n");
-    assert_eq!(binding(&e, "n"), CtValue::Int(42));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(42));
 }
 
 // --- SIMD (bit-accurate) ---
@@ -992,7 +994,7 @@ fn simd_negation_select_and_reductions_execute() {
     assert_eq!(binding(&e, "all_set"), boolean(false));
     assert_eq!(binding(&e, "any_set"), boolean(true));
     // A DType.int reduction is the canonical native Int.
-    assert_eq!(binding(&e, "canon"), CtValue::Int(11));
+    assert_eq!(binding(&e, "canon"), PayloadValue::Int(11));
 }
 
 #[test]
@@ -1018,7 +1020,7 @@ fn scalar_dtype_construction_wraps_and_canonicalizes() {
     );
     assert_eq!(shown(&e, "b"), "44");
     assert_eq!(binding(&e, "f"), float(3.0));
-    assert_eq!(binding(&e, "i"), CtValue::Int(42));
+    assert_eq!(binding(&e, "i"), PayloadValue::Int(42));
 }
 
 #[test]
@@ -1355,16 +1357,16 @@ fn string_builtin_stringifies_and_concatenates() {
 #[test]
 fn abs_of_numbers() {
     let e = run("var a: Int = abs(-7)\nvar b: Float64 = abs(-2.5)\nvar c: UInt = abs(UInt(4))\n");
-    assert_eq!(binding(&e, "a"), CtValue::Int(7));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(7));
     assert_eq!(binding(&e, "b"), float(2.5));
-    assert_eq!(binding(&e, "c"), CtValue::UInt(4));
+    assert_eq!(binding(&e, "c"), PayloadValue::UInt(4));
 }
 
 #[test]
 fn min_max_promote_and_compare() {
     let e = run("var lo: Int = min(8, 3)\nvar hi: Int = max(8, 3)\nvar f: Float64 = max(1.0, 2)\n");
-    assert_eq!(binding(&e, "lo"), CtValue::Int(3));
-    assert_eq!(binding(&e, "hi"), CtValue::Int(8));
+    assert_eq!(binding(&e, "lo"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "hi"), PayloadValue::Int(8));
     assert_eq!(binding(&e, "f"), float(2.0));
 }
 
@@ -1383,8 +1385,8 @@ fn byte_length_of_string() {
     let e = run(
         "var n: Int = String(\"hello\").byte_length()\nvar z: Int = String(\"\").byte_length()\n",
     );
-    assert_eq!(binding(&e, "n"), CtValue::Int(5));
-    assert_eq!(binding(&e, "z"), CtValue::Int(0));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(5));
+    assert_eq!(binding(&e, "z"), PayloadValue::Int(0));
 }
 
 // --- List (Step 1: construction / read / iterate / len) ---
@@ -1394,9 +1396,9 @@ fn list_len_and_index() {
     let e = run(
         "var xs: List[Int] = [10, 20, 30]\nvar n: Int = len(xs)\nvar a: Int = xs[0]\nvar b: Int = xs[2]\n",
     );
-    assert_eq!(binding(&e, "n"), CtValue::Int(3));
-    assert_eq!(binding(&e, "a"), CtValue::Int(10));
-    assert_eq!(binding(&e, "b"), CtValue::Int(30));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(10));
+    assert_eq!(binding(&e, "b"), PayloadValue::Int(30));
 }
 
 #[test]
@@ -1404,7 +1406,7 @@ fn list_iteration_accumulates() {
     let e = run(
         "var xs: List[Int] = [1, 2, 3, 4]\nvar sum: Int = 0\nfor x in xs:\n    sum = sum + x\n",
     );
-    assert_eq!(binding(&e, "sum"), CtValue::Int(10));
+    assert_eq!(binding(&e, "sum"), PayloadValue::Int(10));
 }
 
 #[test]
@@ -1447,14 +1449,14 @@ fn append_builds_a_list_in_a_loop() {
         "var xs: List[Int] = List[Int]()\nfor i in range(5):\n    xs.append(i * i)\nvar total: Int = 0\nfor x in xs:\n    total = total + x\n",
     );
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "total"), CtValue::Int(30));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(30));
 }
 
 #[test]
 fn index_assignment_mutates_in_place() {
     let e = run("var xs: List[Int] = [10, 20, 30]\nxs[1] = 99\nvar observed = xs[1]\n");
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "observed"), CtValue::Int(99));
+    assert_eq!(binding(&e, "observed"), PayloadValue::Int(99));
 }
 
 #[test]
@@ -1462,11 +1464,11 @@ fn pop_returns_and_shrinks() {
     let e = run(
         "var xs: List[Int] = [1, 2, 3]\nvar last: Int = xs.pop()\nvar remaining = len(xs)\nvar first = xs[0]\nvar second = xs[1]\n",
     );
-    assert_eq!(binding(&e, "last"), CtValue::Int(3));
+    assert_eq!(binding(&e, "last"), PayloadValue::Int(3));
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "remaining"), CtValue::Int(2));
-    assert_eq!(binding(&e, "first"), CtValue::Int(1));
-    assert_eq!(binding(&e, "second"), CtValue::Int(2));
+    assert_eq!(binding(&e, "remaining"), PayloadValue::Int(2));
+    assert_eq!(binding(&e, "first"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "second"), PayloadValue::Int(2));
 }
 
 #[test]
@@ -1477,9 +1479,9 @@ fn list_copy_is_independent_under_mutation() {
     );
     assert_nominal(&binding(&e, "a"), "List");
     assert_nominal(&binding(&e, "b"), "List");
-    assert_eq!(binding(&e, "an"), CtValue::Int(3));
-    assert_eq!(binding(&e, "bn"), CtValue::Int(4));
-    assert_eq!(binding(&e, "blast"), CtValue::Int(4));
+    assert_eq!(binding(&e, "an"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "bn"), PayloadValue::Int(4));
+    assert_eq!(binding(&e, "blast"), PayloadValue::Int(4));
 }
 
 #[test]
@@ -1495,11 +1497,11 @@ fn insert_and_remove_and_pop_index() {
     let e = run(
         "var xs: List[Int] = [1, 2, 3]\nxs.insert(1, 99)\nvar mid: Int = xs.pop(2)\nxs.remove(99)\nvar remaining = len(xs)\nvar first = xs[0]\nvar second = xs[1]\n",
     );
-    assert_eq!(binding(&e, "mid"), CtValue::Int(2)); // [1,99,2,3], pop(2) -> 2
+    assert_eq!(binding(&e, "mid"), PayloadValue::Int(2)); // [1,99,2,3], pop(2) -> 2
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "remaining"), CtValue::Int(2));
-    assert_eq!(binding(&e, "first"), CtValue::Int(1));
-    assert_eq!(binding(&e, "second"), CtValue::Int(3));
+    assert_eq!(binding(&e, "remaining"), PayloadValue::Int(2));
+    assert_eq!(binding(&e, "first"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "second"), PayloadValue::Int(3));
 }
 
 #[test]
@@ -1507,9 +1509,9 @@ fn reverse_clear_extend() {
     let e = run(
         "var a: List[Int] = [1, 2, 3]\na.reverse()\nvar b: List[Int] = [4, 5]\na.extend(b^)\nvar n: Int = len(a)\nvar last: Int = a.pop()\na.clear()\nvar empty: Int = len(a)\n",
     );
-    assert_eq!(binding(&e, "n"), CtValue::Int(5)); // [3,2,1,4,5]
-    assert_eq!(binding(&e, "last"), CtValue::Int(5));
-    assert_eq!(binding(&e, "empty"), CtValue::Int(0));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(5)); // [3,2,1,4,5]
+    assert_eq!(binding(&e, "last"), PayloadValue::Int(5));
+    assert_eq!(binding(&e, "empty"), PayloadValue::Int(0));
 }
 
 #[test]
@@ -1517,8 +1519,8 @@ fn count_and_index() {
     let e = run(
         "var xs: List[Int] = [5, 7, 5, 9, 5]\nvar c: Int = xs.count(5)\nvar i: Int = xs.try_index(9).or_else(-1)\n",
     );
-    assert_eq!(binding(&e, "c"), CtValue::Int(3));
-    assert_eq!(binding(&e, "i"), CtValue::Int(3));
+    assert_eq!(binding(&e, "c"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "i"), PayloadValue::Int(3));
 }
 
 #[test]
@@ -1528,7 +1530,7 @@ fn remove_coerces_the_search_value() {
         "var xs: List[Float64] = [1.0, 2.0, 3.0]\nxs.remove(2)\nvar n = len(xs)\nvar last = xs[1]\n",
     );
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "n"), CtValue::Int(2));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(2));
     assert_eq!(binding(&e, "last"), float(3.0));
 }
 
@@ -1537,7 +1539,7 @@ fn bundled_list_remove_absent_value_is_a_noop() {
     // Mojito's bundled List currently provides this convenience extension;
     // current Mojo's List has no `remove` member, so this is not a parity claim.
     let values = run("var xs: List[Int] = [1, 2]\nxs.remove(9)\nvar count = len(xs)\n");
-    assert_eq!(binding(&values, "count"), CtValue::Int(2));
+    assert_eq!(binding(&values, "count"), PayloadValue::Int(2));
 }
 
 // --- Membership: in / not in ---
@@ -1573,12 +1575,12 @@ fn not_in_drives_a_dedup_loop() {
         "var xs: List[Int] = [3, 1, 4, 1, 5, 9, 4]\nvar seen: List[Int] = List[Int]()\nfor x in xs:\n    if x not in seen:\n        seen.append(x)\nvar count = len(seen)\nvar first = seen[0]\nvar second = seen[1]\nvar third = seen[2]\nvar fourth = seen[3]\nvar fifth = seen[4]\n",
     );
     assert_nominal(&binding(&e, "seen"), "List");
-    assert_eq!(binding(&e, "count"), CtValue::Int(5));
-    assert_eq!(binding(&e, "first"), CtValue::Int(3));
-    assert_eq!(binding(&e, "second"), CtValue::Int(1));
-    assert_eq!(binding(&e, "third"), CtValue::Int(4));
-    assert_eq!(binding(&e, "fourth"), CtValue::Int(5));
-    assert_eq!(binding(&e, "fifth"), CtValue::Int(9));
+    assert_eq!(binding(&e, "count"), PayloadValue::Int(5));
+    assert_eq!(binding(&e, "first"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "second"), PayloadValue::Int(1));
+    assert_eq!(binding(&e, "third"), PayloadValue::Int(4));
+    assert_eq!(binding(&e, "fourth"), PayloadValue::Int(5));
+    assert_eq!(binding(&e, "fifth"), PayloadValue::Int(9));
 }
 
 // --- Member-write: place assignment + mut self ---
@@ -1592,12 +1594,14 @@ fn field_write_mutates_in_place() {
     ));
     assert_eq!(
         binding(&e, "p"),
-        CtValue::Struct {
-            name: mojito::symbol_ref::SymbolRef::new("Point".to_string()),
-            fields: vec![
-                ("x".into(), CtValue::Int(10)),
-                ("y".into(), CtValue::Int(15))
-            ],
+        PayloadValue::Struct {
+            name: "Point".to_string(),
+            fields: [("x", 10), ("y", 15)]
+                .map(|(name, value)| PayloadValueField {
+                    name: name.to_string(),
+                    value: PayloadValue::Int(value),
+                })
+                .to_vec(),
         }
     );
 }
@@ -1609,15 +1613,15 @@ fn field_write_is_independent_across_copies() {
         "{EPT}var p: Point = Point(1, 2)\nvar q: Point = p.copy()\nq.x = 100\n"
     ));
     let px = match binding(&e, "p") {
-        CtValue::Struct { fields, .. } => fields[0].1.clone(),
+        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
         _ => panic!(),
     };
     let qx = match binding(&e, "q") {
-        CtValue::Struct { fields, .. } => fields[0].1.clone(),
+        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
         _ => panic!(),
     };
-    assert_eq!(px, CtValue::Int(1));
-    assert_eq!(qx, CtValue::Int(100));
+    assert_eq!(px, PayloadValue::Int(1));
+    assert_eq!(qx, PayloadValue::Int(100));
 }
 
 #[test]
@@ -1626,7 +1630,7 @@ fn write_to_a_field_of_a_copied_list_element_then_store_it_back() {
         "{EPT}var ps: List[Point] = [Point(1, 1), Point(2, 2)]\nvar updated: Point = ps[1].copy()\nupdated.x = 99\nps[1] = updated^\nvar observed = ps[1].x\n"
     ));
     assert_nominal(&binding(&e, "ps"), "List");
-    assert_eq!(binding(&e, "observed"), CtValue::Int(99));
+    assert_eq!(binding(&e, "observed"), PayloadValue::Int(99));
 }
 
 #[test]
@@ -1634,7 +1638,7 @@ fn mut_self_method_persists_mutation() {
     let e = run(
         "@fieldwise_init\nstruct Counter:\n    var n: Int\n\n    def inc(mut self):\n        self.n = self.n + 1\n\n    def add(mut self, k: Int):\n        self.n = self.n + k\n\nvar c: Counter = Counter(0)\nc.inc()\nc.inc()\nc.add(10)\nvar total: Int = c.n\n",
     );
-    assert_eq!(binding(&e, "total"), CtValue::Int(12));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(12));
 }
 
 #[test]
@@ -1644,7 +1648,7 @@ fn method_mut_param_writes_back_to_caller() {
     let e = run(
         "@fieldwise_init\nstruct C:\n    var n: Int\n\n    def add_into(self, mut dest: C):\n        dest.n = dest.n + self.n\n\nvar a: C = C(3)\nvar b: C = C(10)\na.add_into(b)\na.add_into(b)\nvar total: Int = b.n\n",
     );
-    assert_eq!(binding(&e, "total"), CtValue::Int(16));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(16));
 }
 
 #[test]
@@ -1652,11 +1656,11 @@ fn list_method_through_a_field() {
     let e = run(
         "@fieldwise_init\nstruct Bag:\n    var items: List[Int]\n\nvar b: Bag = Bag([1, 2])\nb.items.append(3)\nb.items[0] = 9\nvar n: Int = len(b.items)\nvar first = b.items[0]\nvar last = b.items[2]\n",
     );
-    assert_eq!(binding(&e, "n"), CtValue::Int(3));
-    assert_eq!(binding(&e, "first"), CtValue::Int(9));
-    assert_eq!(binding(&e, "last"), CtValue::Int(3));
+    assert_eq!(binding(&e, "n"), PayloadValue::Int(3));
+    assert_eq!(binding(&e, "first"), PayloadValue::Int(9));
+    assert_eq!(binding(&e, "last"), PayloadValue::Int(3));
     let items = match binding(&e, "b") {
-        CtValue::Struct { fields, .. } => fields[0].1.clone(),
+        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
         _ => panic!(),
     };
     assert_nominal(&items, "List");
@@ -1667,7 +1671,7 @@ fn list_method_through_a_field() {
 #[test]
 fn augmented_assignment_arithmetic() {
     let e = run("var i: Int = 10\ni += 5\ni -= 2\ni *= 3\ni //= 4\ni %= 7\ni **= 2\n");
-    assert_eq!(binding(&e, "i"), CtValue::Int(4));
+    assert_eq!(binding(&e, "i"), PayloadValue::Int(4));
     assert_eq!(
         output("var s: String = \"a\"\ns += \"bc\"\nprint(s)\n"),
         "abc\n"
@@ -1680,12 +1684,12 @@ fn augmented_assignment_on_field_and_mut_self_with_explicit_list_writeback() {
         "@fieldwise_init\nstruct Counter:\n    var n: Int\n\n    def bump(mut self, k: Int):\n        self.n += k\n\nvar c: Counter = Counter(0)\nc.n += 100\nc.bump(5)\nvar xs: List[Int] = [1, 2, 3]\nvar middle = xs[1]\nmiddle += 10\nxs[1] = middle\nvar observed = xs[1]\n",
     );
     let n = match binding(&e, "c") {
-        CtValue::Struct { fields, .. } => fields[0].1.clone(),
+        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
         _ => panic!(),
     };
-    assert_eq!(n, CtValue::Int(105));
+    assert_eq!(n, PayloadValue::Int(105));
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "observed"), CtValue::Int(12));
+    assert_eq!(binding(&e, "observed"), PayloadValue::Int(12));
 }
 
 #[test]
@@ -1700,9 +1704,9 @@ fn augmented_assignment_evaluates_the_place_once() {
 
 // --- SIMD lane writes ---
 
-fn lane(v: &CtValue, i: usize) -> i128 {
-    match v {
-        CtValue::Simd { lanes, .. } if let CtLane::Int(lane) = lanes[i] => lane,
+fn lane(v: &PayloadValue, i: usize) -> i128 {
+    match v.lanes() {
+        Some((_, lanes)) if let CtLane::Int(lane) = lanes[i] => lane,
         _ => panic!("not an int SIMD"),
     }
 }
@@ -1732,7 +1736,7 @@ fn simd_lane_write_through_a_struct_field() {
         "@fieldwise_init\nstruct V:\n    var data: SIMD[DType.int32, 4]\n\nvar s: V = V(SIMD[DType.int32, 4](5, 6, 7, 8))\ns.data[3] = 99\n",
     );
     let data = match binding(&e, "s") {
-        CtValue::Struct { fields, .. } => fields[0].1.clone(),
+        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
         _ => panic!(),
     };
     assert_eq!(lane(&data, 3), 99);
@@ -1783,9 +1787,9 @@ fn float64_keeps_full_precision_unlike_float32() {
     // The float32 lane is rounded, so it differs from the exact f64 0.1.
     assert_ne!(
         binding(&f32, "s"),
-        CtValue::Simd {
-            dtype: mojito::Dtype::Float32,
-            lanes: vec![CtLane::Float(0.1f64.to_bits())]
+        PayloadValue::Simd {
+            dtype: PayloadDtype(mojito::Dtype::Float32),
+            lanes: vec![PayloadLane::Float(0.1f64.to_bits())]
         }
     );
 }
@@ -1918,12 +1922,12 @@ fn unsafe_pointer_provenance_arithmetic_and_deallocation() {
 #[test]
 fn inferred_var_takes_the_values_natural_type() {
     let e = run("var i = 5\nvar f = 3.5\nvar s = \"hi\"\nvar b = True\nvar g = 1 + 2\n");
-    assert_eq!(binding(&e, "i"), CtValue::Int(5));
+    assert_eq!(binding(&e, "i"), PayloadValue::Int(5));
     assert_eq!(binding(&e, "f"), float(3.5));
     // An un-annotated string binding materializes the nominal String.
     assert_nominal(&binding(&e, "s"), "String");
     assert_eq!(binding(&e, "b"), boolean(true));
-    assert_eq!(binding(&e, "g"), CtValue::Int(3));
+    assert_eq!(binding(&e, "g"), PayloadValue::Int(3));
 }
 
 #[test]
@@ -1932,7 +1936,7 @@ fn inferred_var_list_is_mutable_and_reassignable() {
         "var xs: List[Int] = [1, 2]\nxs.append(3)\nvar total = 0\nfor x in xs:\n    total += x\n",
     );
     assert_nominal(&binding(&e, "xs"), "List");
-    assert_eq!(binding(&e, "total"), CtValue::Int(6));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(6));
 }
 
 // --- Tuples ---
@@ -1942,7 +1946,7 @@ fn tuple_construction_indexing_and_value_semantics() {
     let e = run_compiled(
         "var t: Tuple[Int, Float64, String] = (1, 2.5, \"hi\")\nvar a: Int = t[0]\nvar b: Float64 = t[1]\nvar c: String = t[2]\n",
     );
-    assert_eq!(binding(&e, "a"), CtValue::Int(1));
+    assert_eq!(binding(&e, "a"), PayloadValue::Int(1));
     assert_eq!(binding(&e, "b"), float(2.5));
     assert_nominal(&binding(&e, "c"), "String");
     assert_nominal(&binding(&e, "t"), "Tuple");
@@ -1966,8 +1970,8 @@ fn consuming_list_extend_self_overload_runs() {
          for x in a:\n\
          \x20   total += x\n",
     );
-    assert_eq!(binding(&e, "count"), CtValue::Int(5));
-    assert_eq!(binding(&e, "total"), CtValue::Int(15));
+    assert_eq!(binding(&e, "count"), PayloadValue::Int(5));
+    assert_eq!(binding(&e, "total"), PayloadValue::Int(15));
 }
 
 #[test]
@@ -1987,12 +1991,12 @@ fn list_operators_route_consuming_calls_through_the_extend_overload() {
          var repeated_len = len(repeated)\n\
          var repeated_last = repeated[7]\n",
     );
-    assert_eq!(binding(&e, "combined_len"), CtValue::Int(4));
-    assert_eq!(binding(&e, "combined_last"), CtValue::Int(4));
-    assert_eq!(binding(&e, "left_len"), CtValue::Int(4));
-    assert_eq!(binding(&e, "left_last"), CtValue::Int(6));
-    assert_eq!(binding(&e, "repeated_len"), CtValue::Int(8));
-    assert_eq!(binding(&e, "repeated_last"), CtValue::Int(6));
+    assert_eq!(binding(&e, "combined_len"), PayloadValue::Int(4));
+    assert_eq!(binding(&e, "combined_last"), PayloadValue::Int(4));
+    assert_eq!(binding(&e, "left_len"), PayloadValue::Int(4));
+    assert_eq!(binding(&e, "left_last"), PayloadValue::Int(6));
+    assert_eq!(binding(&e, "repeated_len"), PayloadValue::Int(8));
+    assert_eq!(binding(&e, "repeated_last"), PayloadValue::Int(6));
 }
 
 #[test]
@@ -2002,7 +2006,7 @@ fn tuple_element_coercion_at_runtime() {
     // A nominal `Tuple` freezes as its elements.
     assert_eq!(
         binding(&e, "t"),
-        CtValue::Tuple(vec![float(1.0), float(2.0)])
+        PayloadValue::Tuple(vec![float(1.0), float(2.0)])
     );
 }
 
@@ -2021,8 +2025,8 @@ fn function_returns_a_tuple() {
         "def stats() -> Tuple[Int, Int]:\n    return (512, 4)\n\nvar s = stats()\nvar points: Int = s[0]\nvar scans: Int = s[1]\n",
     );
     assert_nominal(&binding(&e, "s"), "Tuple");
-    assert_eq!(binding(&e, "points"), CtValue::Int(512));
-    assert_eq!(binding(&e, "scans"), CtValue::Int(4));
+    assert_eq!(binding(&e, "points"), PayloadValue::Int(512));
+    assert_eq!(binding(&e, "scans"), PayloadValue::Int(4));
 }
 
 #[test]

@@ -57,7 +57,7 @@ use crate::transforms::trivial_types::TrivialTypes;
 ///
 /// # Errors
 ///
-/// A type the module cannot export.
+/// A value not named after its register.
 pub fn erase_unread(
     ctx: &mut Context,
     (callee, function): (&Callee, Ptr<Operation>),

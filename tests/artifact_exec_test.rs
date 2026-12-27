@@ -62,15 +62,12 @@ fn artifact_execution_matches_direct_execution() {
         let via_artifact =
             run_artifact(text.as_bytes(), fixture, BackendKind::Vm).expect("execute artifact");
         assert_eq!(via_artifact.output, direct.output, "{fixture}");
-        let display = |bindings: &[(String, mojito::CtValue)]| {
-            bindings
-                .iter()
-                .map(|(name, value)| format!("{name} = {value}"))
-                .collect::<Vec<_>>()
+        let shown = |bindings: &[mojito::Binding]| -> Vec<String> {
+            bindings.iter().map(ToString::to_string).collect()
         };
         assert_eq!(
-            display(&via_artifact.bindings),
-            display(&direct.bindings),
+            shown(&via_artifact.bindings),
+            shown(&direct.bindings),
             "{fixture}"
         );
     }

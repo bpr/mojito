@@ -9,21 +9,20 @@ use mojito_types::types::{OriginMutability, Ty, TyArg, TyKind};
 use super::*;
 use crate::types::import_ty_args;
 
-/// What the member `name` of `declaration` at `arguments` names, applied to
-/// `args`.
-fn associated_type(
-    declaration: &StructDeclaration,
-    arguments: &[TyArg],
-    name: &str,
-    args: &[TyArg],
-) -> Option<Ty> {
+/// Assert that the member `name` of `declaration` at `arguments`, applied to
+/// `args`, names `expected`.
+fn assert_associated_type(
+    (declaration, arguments, name, args): (&StructDeclaration, &[TyArg], &str, &[TyArg]),
+    expected: Option<Ty>,
+) {
     let mut ctx = Context::new();
     crate::register(&mut ctx).expect("registers");
     let op = import_struct(&mut ctx, &mut Legaliser::default(), declaration).expect("imports");
     let arguments = import_ty_args(&ctx, arguments).expect("imports");
     let args = import_ty_args(&ctx, args).expect("imports");
-    let ty = op.associated_type(&ctx, &arguments, name, &args, None)?;
-    Some(export_type(&ctx, &ExportContext::default(), ty).expect("exports"))
+    let expected = expected.map(|ty| import_type(&ctx, &ty).expect("imports"));
+    let named = op.associated_type(&ctx, &arguments, name, &args, None);
+    assert_eq!(named, expected);
 }
 
 fn over(name: &str, origin: Origin) -> Ty {
@@ -177,8 +176,8 @@ fn an_associated_type_binds_the_struct_s_own_origin() {
     );
     let instance = [TyArg::origin(Origin::Static)];
     let member = applied(false, Origin::Unbound);
-    assert_eq!(
-        associated_type(&bag, &instance, "IteratorType", &member),
+    assert_associated_type(
+        (&bag, &instance, "IteratorType", &member),
         Some(over("BagIter", Origin::Static)),
     );
 }
@@ -191,8 +190,8 @@ fn a_self_iterator_binds_its_own_origin() {
     );
     let instance = [TyArg::origin(Origin::Static)];
     let member = applied(false, Origin::Static);
-    assert_eq!(
-        associated_type(&walk, &instance, "IteratorType", &member),
+    assert_associated_type(
+        (&walk, &instance, "IteratorType", &member),
         Some(over("Bag", Origin::Static)),
     );
     let unparameterized = declaration(
@@ -200,8 +199,8 @@ fn a_self_iterator_binds_its_own_origin() {
         vec![("Walk".into(), over("Bag", Origin::Param(OriginParamId(1))))],
         Vec::new(),
     );
-    assert_eq!(
-        associated_type(&unparameterized, &instance, "Walk", &[]),
+    assert_associated_type(
+        (&unparameterized, &instance, "Walk", &[]),
         Some(over("Bag", Origin::Static)),
     );
 }
@@ -209,19 +208,19 @@ fn a_self_iterator_binds_its_own_origin() {
 #[test]
 fn a_member_s_type_parameter_is_bound() {
     let boxed = boxed(false);
-    assert_eq!(
-        associated_type(
+    assert_associated_type(
+        (
             &boxed,
             &[TyArg::Ty(Ty::bool())],
             "Wrap",
-            &[TyArg::Ty(Ty::int())]
+            &[TyArg::Ty(Ty::int())],
         ),
         Some(
             TyKind::Struct(
                 SymbolRef::new("Pair"),
-                vec![TyArg::Ty(Ty::bool()), TyArg::Ty(Ty::int())]
+                vec![TyArg::Ty(Ty::bool()), TyArg::Ty(Ty::int())],
             )
-            .into()
+            .into(),
         ),
     );
 }
@@ -229,19 +228,19 @@ fn a_member_s_type_parameter_is_bound() {
 #[test]
 fn a_member_s_value_parameter_is_bound() {
     let boxed = boxed(true);
-    assert_eq!(
-        associated_type(
+    assert_associated_type(
+        (
             &boxed,
             &[TyArg::Ty(Ty::bool())],
             "Wrap",
-            &[TyArg::value(CtValue::Int(3))]
+            &[TyArg::value(CtValue::Int(3))],
         ),
         Some(
             TyKind::Struct(
                 SymbolRef::new("Pair"),
-                vec![TyArg::Ty(Ty::bool()), TyArg::value(CtValue::Int(3))]
+                vec![TyArg::Ty(Ty::bool()), TyArg::value(CtValue::Int(3))],
             )
-            .into()
+            .into(),
         ),
     );
 }
@@ -264,12 +263,12 @@ fn a_member_s_own_mutability_is_bound() {
         .into()
     };
     for mutable in [true, false] {
-        assert_eq!(
-            associated_type(
+        assert_associated_type(
+            (
                 &bag,
                 &instance,
                 "IteratorType",
-                &applied(mutable, Origin::Static)
+                &applied(mutable, Origin::Static),
             ),
             Some(closed(mutable)),
         );
@@ -279,27 +278,27 @@ fn a_member_s_own_mutability_is_bound() {
         "iterable_mut",
         MetaTy::Value(Ty::bool()),
     ));
-    assert_eq!(
-        associated_type(
+    assert_associated_type(
+        (
             &bag,
             &instance,
             "IteratorType",
-            &[deferred.clone(), TyArg::origin(Origin::Unbound)]
+            &[deferred.clone(), TyArg::origin(Origin::Unbound)],
         ),
         Some(
             TyKind::Struct(
                 SymbolRef::new("BagIter"),
                 vec![deferred, TyArg::origin(Origin::Unbound)],
             )
-            .into()
+            .into(),
         ),
     );
-    assert_eq!(
-        associated_type(
+    assert_associated_type(
+        (
             &bag,
             &instance,
             "IteratorType",
-            &[TyArg::origin(Origin::Static)]
+            &[TyArg::origin(Origin::Static)],
         ),
         None,
     );
@@ -313,9 +312,9 @@ fn an_instance_over_its_own_origin_keeps_the_binder() {
     );
     let own = [TyArg::origin(Origin::Param(OriginParamId(1)))];
     let member = applied(false, Origin::Static);
-    assert_eq!(
-        associated_type(&bag, &own, "IteratorType", &member),
+    assert_associated_type(
+        (&bag, &own, "IteratorType", &member),
         Some(over("BagIter", Origin::Param(OriginParamId(1)))),
     );
-    assert_eq!(associated_type(&bag, &[], "IteratorType", &member), None);
+    assert_associated_type((&bag, &[], "IteratorType", &member), None);
 }

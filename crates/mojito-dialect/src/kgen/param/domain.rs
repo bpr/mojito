@@ -18,7 +18,7 @@ use mojito_types::param_expr::{ParamError, ParamOp};
 use mojito_types::types::{Ty, is_stdlib_string_struct, laneless_simd_message, struct_template};
 
 use super::value::PayloadValue;
-use super::{ParamKey, PayloadNode, export_meta};
+use super::{ParamKey, PayloadNode};
 use crate::display::{ParameterType, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
@@ -30,7 +30,7 @@ use crate::mojito::{
     IndexType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
 };
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
 
 /// The kinds of literal whose type carries its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,7 +329,27 @@ pub fn is_simd_length(ctx: &Context, ty: TypeHandle) -> bool {
 /// [`MetaTy::has_free_parameters`](mojito_types::param_expr::MetaTy::has_free_parameters)
 /// asks it.
 pub fn typed_by_binder(ctx: &Context, ty: TypeHandle) -> bool {
-    export_meta(ctx, &ExportContext::default(), ty).is_ok_and(|meta| meta.has_free_parameters())
+    let any = |held: &[TypeHandle]| held.iter().any(|ty| typed_by_binder(ctx, *ty));
+    if is_trait(ctx, ty) {
+        return false;
+    }
+    if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
+        return typed_by_binder(ctx, list.0);
+    }
+    if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
+        any(&held.0)
+    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
+        any(&held.0)
+    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
+        any(&held.0)
+    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
+        held.0.iter().any(|entry| any(&[entry.key, entry.value]))
+    } else {
+        mentions(ctx, ty, &|held| {
+            dyn_cast::<ParamType>(ctx, held)
+                .is_some_and(|held| matches!(held.0, ParamTypeBody::Binder { .. }))
+        })
+    }
 }
 
 /// The type of a value `ty` types: `!kgen.type` for a trait, whose values

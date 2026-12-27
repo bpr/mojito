@@ -22,17 +22,13 @@
 //!   associated value (its value a `kgen.param_expr`), each sorted by
 //!   member; and a `kgen.conformance` per synthesized answer, in its
 //!   order, holding its trait's witness table, then one per remaining
-//!   witness table ([`crate::kgen::conformance`]). Export sorts the witness
-//!   tables by trait, as the checker does.
+//!   witness table ([`crate::kgen::conformance`]).
 //!
 //! What has no upstream slot is the `mojito.struct_decl` gap
 //! ([`StructDeclAttr`]). Import refuses, by name, a declaration that
 //! answers a trait twice, whose witness tables are not sorted strictly by
 //! trait, or that synthesizes an answer for a trait whose witness table is
-//! empty, since export would not give any of them back.
-
-use std::cell::OnceCell;
-use std::collections::HashMap;
+//! empty, since the body tells none of them apart.
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::attributes::{StringAttr, TypeAttr, UnitAttr};
@@ -57,35 +53,31 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
-use pliron::{input_err, input_err_noloc, verify_err};
+use pliron::{input_err_noloc, verify_err};
 
 use mojito_checked::checked::StructConformance;
 use mojito_checked::declaration::{
-    AssociatedParameter, ExplicitDestroyObligation, ParameterizedAssociatedType,
-    ParameterizedAssociatedValue, StructDeclaration, StructMember, Witness, WitnessTable,
-    spells_function_type,
+    AssociatedParameter, ParameterizedAssociatedType, ParameterizedAssociatedValue,
+    StructDeclaration, Witness, WitnessTable, spells_function_type,
 };
-use mojito_types::origin::OriginParamId;
-use mojito_types::types::ParamDecl;
 
 use super::types::{StructType, TraitType};
 use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
-use crate::kgen::func::{export_generator, import_generator};
-use crate::kgen::param::{
-    ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, export_param, import_param,
-};
+use crate::kgen::declared_signature::verify_declared_parameters;
+use crate::kgen::func::import_generator;
+use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, import_param};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
-use crate::kgen::pog::{ConstraintKey, ConstraintPayload, export_constraint, import_constraint};
+use crate::kgen::pog::{ConstraintKey, ConstraintPayload, import_constraint};
 use crate::kgen::types::{GeneratorType, NoneType, TypeType};
 use crate::mojito::{
     ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, Conditions, ConditionsAttr,
     PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor,
     PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
 };
-use crate::types::{ExportContext, PayloadTyArg, dyn_cast, export_type, import_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
 
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
@@ -212,23 +204,6 @@ impl StructDeclOp {
             })
             .find_map(|conformance| conformance.witnesses(ctx).first()?.entry(ctx))
             .map(|(_, member)| member)
-    }
-
-    /// The compile-time parameters the struct declares, their expressions
-    /// into `params`.
-    ///
-    /// # Errors
-    ///
-    /// `params` that are no `!kgen.generator`, or a parameter that does not
-    /// export.
-    pub fn param_decls(&self, ctx: &Context, params: &ExportContext) -> Result<Vec<ParamDecl>> {
-        let Some(generator) = self.generator(ctx) else {
-            return input_err!(
-                self.loc(ctx),
-                "a `lit.struct_decl`'s `params` are a `!kgen.generator`"
-            );
-        };
-        export_generator(ctx, params, &generator)
     }
 
     /// The type the associated type `name` of the struct at `arguments`
@@ -575,19 +550,20 @@ impl Verify for StructDeclOp {
                 "a `lit.struct_decl` sits in a `builtin.module`"
             );
         }
-        if self.symbol(ctx).is_none() {
+        let Some(name) = self.symbol(ctx) else {
             return verify_err!(self.loc(ctx), "a `lit.struct_decl` carries its symbol");
-        }
+        };
         let attributes = &op.deref(ctx).attributes;
         let params = type_attr(ctx, op, &ATTR_KEY_PARAMS)
             .and_then(|handle| dyn_cast::<GeneratorType>(ctx, handle))
             .filter(|generator| isa::<NoneType>(ctx, generator.body));
-        if params.is_none() {
+        let Some(params) = params else {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.struct_decl`'s `params` are a `!kgen.generator` over `kgen.none`"
             );
-        }
+        };
+        verify_declared_parameters(ctx, &self.loc(ctx), &name, &params)?;
         let Some(declared) = type_attr(ctx, op, &ATTR_KEY_CANONICAL_TRAIT)
             .and_then(|handle| dyn_cast::<TraitType>(ctx, handle))
         else {
@@ -596,13 +572,19 @@ impl Verify for StructDeclOp {
                 "a `lit.struct_decl`'s `canonicalTrait` is a `!lit.trait`"
             );
         };
-        if attributes
-            .get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION)
-            .is_none()
-        {
+        let Some(convention) = attributes.get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION) else {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.struct_decl` carries its `convention`"
+            );
+        };
+        if !matches!(
+            convention.0,
+            TypeConvention::MemoryOnly | TypeConvention::RegisterPassable
+        ) {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.struct_decl`'s `convention` is `memory_only` or `register_passable`"
             );
         }
         let Some(extra) = attributes.get::<StructDeclAttr>(&ATTR_KEY_MOJITO_STRUCT_DECL) else {
@@ -616,6 +598,18 @@ impl Verify for StructDeclOp {
                 self.loc(ctx),
                 "a `lit.struct_decl` holds one condition list per `canonicalTrait` symbol"
             );
+        }
+        for member in &extra.parameterized_associated_values {
+            let params = dyn_cast::<GeneratorType>(ctx, member.params)
+                .filter(|generator| isa::<NoneType>(ctx, generator.body));
+            let Some(params) = params else {
+                return verify_err!(
+                    self.loc(ctx),
+                    "associated value `{}`'s parameters are a `!kgen.generator` over `kgen.none`",
+                    member.name
+                );
+            };
+            verify_declared_parameters(ctx, &self.loc(ctx), &member.name, &params)?;
         }
         let has_message = attributes
             .get::<StringAttr>(&ATTR_KEY_LINEAR_TYPE_ERROR_MSG)
@@ -775,7 +769,8 @@ pub enum TypeConvention {
 }
 
 /// The `lit.struct_decl` standing for `declaration`, its symbol legalized
-/// by `legalizer`. A shape export would not give back is refused by name.
+/// by `legalizer`. A trait answered twice, or witness
+/// tables out of order, are refused by name.
 pub fn import_struct(
     ctx: &mut Context,
     legalizer: &mut Legaliser,
@@ -865,205 +860,6 @@ pub fn import_struct(
         inner.insert_at_back(block, ctx);
     }
     Ok(op)
-}
-
-/// A struct's op, and the declaration it stands for once a walk reads it.
-pub(crate) struct DeclaredStruct {
-    op: StructDeclOp,
-    declaration: OnceCell<StructDeclaration>,
-}
-
-impl DeclaredStruct {
-    pub(crate) const fn new(op: StructDeclOp) -> Self {
-        Self {
-            op,
-            declaration: OnceCell::new(),
-        }
-    }
-
-    pub(crate) const fn op(&self) -> StructDeclOp {
-        self.op
-    }
-
-    /// The declaration, exported on first use with its expressions into
-    /// `params`.
-    pub(crate) fn declaration(
-        &self,
-        ctx: &Context,
-        params: &ExportContext,
-    ) -> Result<&StructDeclaration> {
-        if let Some(declaration) = self.declaration.get() {
-            return Ok(declaration);
-        }
-        let declaration = export_struct(ctx, params, self.op)?;
-        Ok(self.declaration.get_or_init(|| declaration))
-    }
-}
-
-/// The struct declaration `op` stands for, its expressions into `params`.
-pub fn export_struct(
-    ctx: &Context,
-    params: &ExportContext,
-    op: StructDeclOp,
-) -> Result<StructDeclaration> {
-    let mut declaration = export_struct_type(ctx, params, op)?;
-    let name = declaration.name.clone();
-    let operation = op.get_operation().deref(ctx);
-    let extra = struct_decl(&operation, &name)?;
-    declaration.module.clone_from(&extra.module);
-    declaration.explicit_destructors = extra
-        .explicit_destructors
-        .iter()
-        .map(|destructor| (destructor.name.clone(), destructor.raises))
-        .collect();
-    declaration.provided_defaults = extra
-        .provided_defaults
-        .iter()
-        .map(|default| Ok((default.name.clone(), usize_of(default.arity)?)))
-        .collect::<Result<_>>()?;
-    declaration.explicit_destroy =
-        match string(ctx, op.get_operation(), &ATTR_KEY_LINEAR_TYPE_ERROR_MSG) {
-            Some(message) => Some(ExplicitDestroyObligation {
-                message,
-                declared: extra.explicit_destroy_declared,
-                fields: extra
-                    .explicit_destroy_fields
-                    .iter()
-                    .map(|field| (field.field.clone(), field.owner.clone()))
-                    .collect(),
-            }),
-            None if extra.explicit_destroy_declared
-                || !extra.explicit_destroy_fields.is_empty() =>
-            {
-                return input_err_noloc!(
-                    "struct `{name}` has explicit-destroy facts without a `linearTypeErrorMsg`"
-                );
-            }
-            None => None,
-        };
-    declaration.parameterized_associated_types = extra
-        .parameterized_associated_types
-        .iter()
-        .map(|member| export_associated_type(ctx, params, member))
-        .collect::<Result<_>>()?;
-    declaration.parameterized_associated_values = extra
-        .parameterized_associated_values
-        .iter()
-        .map(|member| export_associated_value(ctx, params, member))
-        .collect::<Result<_>>()?;
-    for inner in op.body(ctx).deref(ctx).iter(ctx) {
-        if let Some(alias) = Operation::get_op::<AliasDeclOp>(inner, ctx) {
-            export_alias(ctx, params, &name, alias, &mut declaration)?;
-        } else if let Some(conformance) = Operation::get_op::<ConformanceOp>(inner, ctx) {
-            declaration
-                .witness_tables
-                .extend(export_witness_table(ctx, &name, conformance)?);
-        }
-    }
-    declaration
-        .witness_tables
-        .sort_by(|left, right| left.trait_name.cmp(&right.trait_name));
-    Ok(declaration)
-}
-
-/// What `op` declares of a value of its type: its parameters and fields,
-/// the traits it conforms to, whether it is register-passable or a
-/// transparent wrapper, and its lifecycle members.
-///
-/// Its module, explicit-destroy facts, associated members, and witness
-/// tables, which no lowered value needs, are left empty
-/// ([`export_struct`]).
-pub fn export_struct_type(
-    ctx: &Context,
-    params: &ExportContext,
-    op: StructDeclOp,
-) -> Result<StructDeclaration> {
-    let operation = op.get_operation();
-    let Some(name) = op.symbol(ctx) else {
-        return input_err_noloc!("a `lit.struct_decl` carries its symbol");
-    };
-    let held = operation.deref(ctx);
-    let extra = struct_decl(&held, &name)?;
-    let param_decls = op.param_decls(ctx, params)?;
-    let Some(traits) = type_attr(ctx, operation, &ATTR_KEY_CANONICAL_TRAIT)
-        .and_then(|handle| dyn_cast::<TraitType>(ctx, handle))
-    else {
-        return input_err_noloc!("struct `{name}`'s `canonicalTrait` is a `!lit.trait`");
-    };
-    let TraitType(traits) = &*traits;
-    if traits.len() != extra.declared.len() {
-        return input_err_noloc!(
-            "struct `{name}` holds one condition list per `canonicalTrait` symbol"
-        );
-    }
-    let declared = traits
-        .iter()
-        .zip(&extra.declared)
-        .map(|(trait_name, conditions)| {
-            Ok(StructConformance {
-                trait_name: trait_name.clone(),
-                conditions: export_conditions(ctx, params, &conditions.conditions)?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    let register_passable = match held
-        .attributes
-        .get::<TypeConventionAttr>(&ATTR_KEY_CONVENTION)
-    {
-        Some(TypeConventionAttr(TypeConvention::MemoryOnly)) => false,
-        Some(TypeConventionAttr(TypeConvention::RegisterPassable)) => true,
-        _ => {
-            return input_err_noloc!(
-                "struct `{name}`'s `convention` is `memory_only` or `register_passable`"
-            );
-        }
-    };
-    let transparent_wrapper = held
-        .attributes
-        .get::<UnitAttr>(&ATTR_KEY_TRANSPARENT_WRAPPER)
-        .is_some();
-    let mut fields = Vec::new();
-    let mut conformances = Vec::new();
-    for inner in op.body(ctx).deref(ctx).iter(ctx) {
-        if let Some(field) = Operation::get_op::<StructFieldOp>(inner, ctx) {
-            let Some((field, ty)) = field.field(ctx) else {
-                return input_err_noloc!("struct `{name}`'s field has a name and a type");
-            };
-            fields.push((field, export_type(ctx, params, ty)?));
-        } else if let Some(conformance) = Operation::get_op::<ConformanceOp>(inner, ctx) {
-            conformances.extend(export_conformance(ctx, params, &name, conformance)?);
-        } else if !Operation::is_op::<AliasDeclOp>(inner, ctx) {
-            return input_err_noloc!(
-                "struct `{name}` holds fields, alias declarations, and conformance tables alone"
-            );
-        }
-    }
-    Ok(StructDeclaration {
-        name,
-        module: String::new(),
-        fields,
-        param_decls,
-        explicit_destructors: HashMap::new(),
-        provided_defaults: Vec::new(),
-        explicit_destroy: None,
-        conformances,
-        declared,
-        register_passable,
-        transparent_wrapper,
-        associated_types: Vec::new(),
-        parameterized_associated_types: Vec::new(),
-        associated_values: Vec::new(),
-        parameterized_associated_values: Vec::new(),
-        members: extra
-            .members
-            .iter()
-            .map(|entry| StructMember {
-                member: entry.member.clone(),
-                symbol: entry.symbol.clone(),
-            })
-            .collect(),
-        witness_tables: Vec::new(),
-    })
 }
 
 /// A `lit.alias_decl`'s value.
@@ -1162,7 +958,7 @@ fn conformance_tables<'d>(
     if !unique || !sorted {
         return input_err_noloc!(
             "struct `{name}` answers a trait twice or its witness tables are not sorted \
-             strictly by trait, which export would not give back"
+             strictly by trait"
         );
     }
     let mut tables: Vec<Table<'d>> = conformances
@@ -1182,7 +978,7 @@ fn conformance_tables<'d>(
             Some(entry) if table.witnesses.is_empty() => {
                 return input_err_noloc!(
                     "struct `{name}`'s empty witness table for `{}` shares its trait with a \
-                     synthesized answer, which export would read as no table",
+                     synthesized answer, whose table would read as no witness table",
                     entry.trait_name
                 );
             }
@@ -1279,102 +1075,6 @@ fn import_conditions(
         .collect()
 }
 
-fn export_conditions(
-    ctx: &Context,
-    params: &ExportContext,
-    conditions: &[ConstraintKey],
-) -> Result<Vec<mojito_types::types::GenericConstraint>> {
-    conditions
-        .iter()
-        .map(|key| export_constraint(ctx, params, *key))
-        .collect()
-}
-
-/// Add the associated member `alias` declares to `declaration`.
-fn export_alias(
-    ctx: &Context,
-    params: &ExportContext,
-    name: &str,
-    alias: AliasDeclOp,
-    declaration: &mut StructDeclaration,
-) -> Result<()> {
-    let Some(decl) = alias.param_decl(ctx) else {
-        return input_err_noloc!("struct `{name}`'s alias declaration carries its `paramDecl`");
-    };
-    let member = decl.binder.name;
-    if let Some(ty) = alias.type_value(ctx) {
-        let ty = export_type(ctx, params, ty)?;
-        declaration.associated_types.push((member, ty));
-    } else if let Some(value) = alias.param_value(ctx) {
-        let value = export_param(ctx, params, &value)?;
-        declaration.associated_values.push((member, value));
-    } else {
-        return input_err_noloc!(
-            "struct `{name}`'s alias `{member}` is a type or a parameter expression"
-        );
-    }
-    Ok(())
-}
-
-/// The trait `conformance`, of the struct `name`, is the table of.
-fn conformed_trait(ctx: &Context, name: &str, conformance: ConformanceOp) -> Result<String> {
-    conformance.trait_name(ctx).map_or_else(
-        || input_err_noloc!("struct `{name}`'s conformance table names its trait"),
-        Ok,
-    )
-}
-
-/// The synthesized answer `conformance`, of the struct `name`, holds, if it
-/// holds one.
-fn export_conformance(
-    ctx: &Context,
-    params: &ExportContext,
-    name: &str,
-    conformance: ConformanceOp,
-) -> Result<Option<StructConformance>> {
-    let trait_name = conformed_trait(ctx, name, conformance)?;
-    conformance
-        .conditions(ctx)
-        .map(|ConditionsAttr(conditions)| {
-            Ok(StructConformance {
-                trait_name: trait_name.clone(),
-                conditions: export_conditions(ctx, params, &conditions)?,
-            })
-        })
-        .transpose()
-}
-
-/// The witness table `conformance`, of the struct `name`, holds. An empty
-/// one beside a synthesized answer is none.
-fn export_witness_table(
-    ctx: &Context,
-    name: &str,
-    conformance: ConformanceOp,
-) -> Result<Option<WitnessTable>> {
-    let witnesses = conformance
-        .witnesses(ctx)
-        .into_iter()
-        .map(|witness| {
-            witness.entry(ctx).map_or_else(
-                || input_err_noloc!("struct `{name}`'s witness names its requirement and member"),
-                |(requirement, member)| {
-                    Ok(Witness {
-                        requirement,
-                        member,
-                    })
-                },
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if witnesses.is_empty() && conformance.conditions(ctx).is_some() {
-        return Ok(None);
-    }
-    Ok(Some(WitnessTable {
-        trait_name: conformed_trait(ctx, name, conformance)?,
-        witnesses,
-    }))
-}
-
 fn import_associated_type(
     ctx: &Context,
     member: &ParameterizedAssociatedType,
@@ -1398,34 +1098,6 @@ fn import_associated_type(
     })
 }
 
-fn export_associated_type(
-    ctx: &Context,
-    params: &ExportContext,
-    member: &PayloadAssociatedType,
-) -> Result<ParameterizedAssociatedType> {
-    Ok(ParameterizedAssociatedType {
-        name: member.name.clone(),
-        params: member
-            .params
-            .iter()
-            .map(|param| {
-                Ok(match param {
-                    PayloadAssociatedParameter::Type(binder) => {
-                        AssociatedParameter::Type(binder.reference()?)
-                    }
-                    PayloadAssociatedParameter::Value(binder) => {
-                        AssociatedParameter::Value(binder.reference()?)
-                    }
-                    PayloadAssociatedParameter::Origin(id) => {
-                        AssociatedParameter::Origin(OriginParamId(*id))
-                    }
-                })
-            })
-            .collect::<Result<_>>()?,
-        template: export_type(ctx, params, member.template)?,
-    })
-}
-
 fn import_associated_value(
     ctx: &Context,
     member: &ParameterizedAssociatedValue,
@@ -1435,32 +1107,6 @@ fn import_associated_value(
         params: import_generator(ctx, &member.params, NoneType::get(ctx).into())?,
         body: import_param(ctx, &member.body)?.0,
     })
-}
-
-fn export_associated_value(
-    ctx: &Context,
-    params: &ExportContext,
-    member: &PayloadAssociatedValue,
-) -> Result<ParameterizedAssociatedValue> {
-    let Some(generator) = dyn_cast::<GeneratorType>(ctx, member.params) else {
-        return input_err_noloc!(
-            "associated value `{}`'s parameters are a `!kgen.generator`",
-            member.name
-        );
-    };
-    let decls: Vec<ParamDecl> = export_generator(ctx, params, &generator)?;
-    Ok(ParameterizedAssociatedValue {
-        name: member.name.clone(),
-        params: decls,
-        body: export_param(ctx, params, &ParamAttr(member.body))?,
-    })
-}
-
-fn usize_of(value: u64) -> Result<usize> {
-    usize::try_from(value).map_or_else(
-        |_| input_err_noloc!("{value} is beyond this host's usize"),
-        Ok,
-    )
 }
 
 #[cfg(test)]

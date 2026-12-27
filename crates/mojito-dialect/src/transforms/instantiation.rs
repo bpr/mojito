@@ -111,8 +111,8 @@ pub enum Instanced {
 ///
 /// # Errors
 ///
-/// A type, expression, or body that does not export or import, and an
-/// attribute of a kind the replacer does not list.
+/// A type or expression that does not fold, and an attribute of a kind the
+/// replacer does not list.
 pub fn instance(
     ctx: &mut Context,
     (callee, registers): (Ptr<Operation>, u32),

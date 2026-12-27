@@ -35,8 +35,7 @@ use mojito_common::timing;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses, replace_symbol_uses};
 use crate::kgen::ops::FuncOp;
-use crate::lit::structs::{StructDeclOp, export_struct};
-use crate::lit::traits::export_trait;
+use crate::lit::structs::StructDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, StructDeclAttr};
 
 /// The pass's name, upstream's.
@@ -155,12 +154,10 @@ fn pinned(ctx: &Context, symbols: &ModuleSymbols, exports: &[String]) -> Result<
         uses.function(*func)?;
     }
     for (_, structure) in &symbols.structs {
-        let declaration = export_struct(ctx, &uses.params, *structure)?;
-        uses.structure(*structure, &declaration)?;
+        uses.structure(*structure)?;
     }
     for declaration in &symbols.traits {
-        let declaration = export_trait(ctx, &uses.params, *declaration)?;
-        uses.trait_declaration(&declaration);
+        uses.trait_declaration(*declaration)?;
     }
     Ok(["main", MODULE_INITIALIZER]
         .into_iter()

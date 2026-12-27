@@ -10,8 +10,8 @@
 //! (step 5 of `docs/pliron-future.md`).
 //!
 //! Identity is finer than `ParamExpr` equality: a struct value's spelling,
-//! a binder's name, and a type's decorations are all kept, so an export is
-//! the node imported, spelled as it was.
+//! a binder's name, and a type's decorations are all kept, so a node
+//! is spelled as it was imported.
 //!
 //! Each node is built and folded over keys by the constructor of its kind:
 //! [`operator`] an operator, [`struct_value`] a struct's field and a struct
@@ -23,9 +23,7 @@
 //! [`parameter_evaluator`](crate::kgen::parameter_evaluator), which asks a
 //! [`parameter_evaluation_context`](crate::kgen::parameter_evaluation_context)
 //! the queries the elaborator answers.
-//! Import saves the node as it is; export rebuilds it raw
-//! ([`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode), upstream's builder for its generated parser)
-//! and folds nothing.
+//! Import saves the node as it is and folds nothing.
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;
@@ -33,25 +31,23 @@ use pliron::derive::{
     CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
     pliron_attr,
 };
-use pliron::printable::Printable;
+use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
-use pliron::{input_err_noloc, input_error_noloc};
 
 use mojito_types::param_expr::{
     HoleKind, MetaTy, PackQuery, ParamExpr, ParamId, ParamKind, ParamOp, ParamRef, ReflectQuery,
-    Spelling, TypeNameForm,
+    TypeNameForm,
 };
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 
 use crate::display::source;
 use crate::kgen::types::{ParamListType, TypeType};
-use crate::lit::origin::{OriginKey, export_origin, import_origin};
+use crate::lit::origin::{OriginKey, import_origin};
 use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType};
 use crate::spelled::spelled_leaf;
-use crate::types::{ExportContext, dyn_cast, export_type, import_type, isa};
+use crate::types::import_type;
 
 pub mod boolean;
 pub mod comparison;
@@ -73,7 +69,7 @@ pub mod target;
 pub mod type_value;
 pub mod value;
 
-use value::{PayloadValue, export_value, import_value};
+use value::{PayloadValue, import_value};
 
 /// One parameter expression's node in a Pliron context. Equal keys of one
 /// context are one payload; keys of two contexts never compare, and a
@@ -490,19 +486,6 @@ impl PayloadPackQuery {
             PackQuery::IndexOf(element) => Self::IndexOf(import_key(ctx, element)?),
         })
     }
-
-    fn export(&self, ctx: &Context, params: &ExportContext) -> Result<PackQuery> {
-        Ok(match self {
-            Self::Length => PackQuery::Length,
-            Self::Conforms(name) => PackQuery::Conforms(name.clone()),
-            Self::Predicate { predicate, all } => PackQuery::Predicate {
-                predicate: predicate.export(),
-                all: *all,
-            },
-            Self::Contains(element) => PackQuery::Contains(export_key(ctx, params, *element)?),
-            Self::IndexOf(element) => PackQuery::IndexOf(export_key(ctx, params, *element)?),
-        })
-    }
 }
 
 /// A [`PackPredicateRef`].
@@ -522,13 +505,6 @@ impl PayloadPackPredicate {
             PackPredicateRef::Alias(name) => Self::Alias(name.clone()),
         }
     }
-
-    pub(crate) fn export(&self) -> PackPredicateRef {
-        match self {
-            Self::Trivial(lifecycle) => PackPredicateRef::Trivial(lifecycle.lifecycle()),
-            Self::Alias(name) => PackPredicateRef::Alias(name.clone()),
-        }
-    }
 }
 
 /// A [`HoleKind`].
@@ -544,13 +520,6 @@ impl PayloadHole {
         match kind {
             HoleKind::Unknown => Self::Unknown,
             HoleKind::Unbound => Self::Unbound,
-        }
-    }
-
-    const fn kind(self) -> HoleKind {
-        match self {
-            Self::Unknown => HoleKind::Unknown,
-            Self::Unbound => HoleKind::Unbound,
         }
     }
 }
@@ -615,17 +584,6 @@ pub fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
         )
         .into(),
     })
-}
-
-/// Rebuild the expression `attr` names into `params`, raw.
-///
-/// Export goes through [`ParamContext::decode`](mojito_types::param_expr::ParamContext::decode): every spelling, binder
-/// name, and decoration survives, and nothing folds. An operator node must be
-/// a fixed point of [`operator::rebuild`], over its own operands, as every
-/// node the canonical constructors built is. One that is not is refused
-/// rather than given another identity.
-pub fn export_param(ctx: &Context, params: &ExportContext, attr: &ParamAttr) -> Result<ParamExpr> {
-    export_key(ctx, params, attr.0)
 }
 
 /// `key` as a diagnostic spells it.
@@ -740,20 +698,6 @@ pub(crate) fn import_key(ctx: &Context, expr: &ParamExpr) -> Result<ParamKey> {
     Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
 }
 
-pub(crate) fn export_key(
-    ctx: &Context,
-    params: &ExportContext,
-    key: ParamKey,
-) -> Result<ParamExpr> {
-    if let Some(exported) = params.exprs.borrow().get(&key) {
-        return Ok(exported.clone());
-    }
-    let decoded = decode_key(ctx, params, key)?;
-    canonical_operator(ctx, key).map_err(|finding| input_error_noloc!("{finding}"))?;
-    params.exprs.borrow_mut().insert(key, decoded.clone());
-    Ok(decoded)
-}
-
 /// Whether the operator `key` stores, when it stores one, is the one its
 /// constructor builds: the finding that it is not, in words. Any other node
 /// is.
@@ -761,12 +705,7 @@ pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::R
     let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
         return Ok(());
     };
-    let stored = || {
-        decode_key(ctx, &ExportContext::default(), key).map_or_else(
-            |_| ParamAttr(key).disp(ctx).to_string(),
-            |stored| stored.to_string(),
-        )
-    };
+    let stored = || spelled_param(ctx, key);
     let rebuilt = operator::rebuild(ctx, op.0, operands)
         .map_err(|error| format!("`{}` does not rebuild: {error}", stored()))?;
     if order::same(ctx, rebuilt, key) {
@@ -780,158 +719,8 @@ pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::R
     ))
 }
 
-/// The expression `key` holds, whether or not its operator is canonical
-/// ([`canonical_operator`]), over exported operands.
-fn decode_key(ctx: &Context, params: &ExportContext, key: ParamKey) -> Result<ParamExpr> {
-    let payload = key.get(ctx);
-    let meta = export_meta(ctx, params, payload.ty)?;
-    let child = |key: &ParamKey| export_key(ctx, params, *key);
-    let kind = match &payload.node {
-        PayloadNode::Constant(value) => ParamKind::Constant(export_value(ctx, params, value)?),
-        PayloadNode::DeclRef(binder) => ParamKind::DeclRef(binder.reference()?),
-        PayloadNode::IndexRef { depth, index } => ParamKind::IndexRef {
-            depth: *depth,
-            index: *index,
-        },
-        PayloadNode::Op { op, operands } => ParamKind::Op {
-            op: op.0,
-            operands: export_keys(ctx, params, operands)?,
-        },
-        PayloadNode::Identical(left, right) => ParamKind::Identical(child(left)?, child(right)?),
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } => ParamKind::Conforms {
-            subject: child(subject)?,
-            trait_name: trait_name.clone(),
-        },
-        PayloadNode::Trivial { lifecycle, subject } => ParamKind::Trivial {
-            lifecycle: lifecycle.lifecycle(),
-            subject: child(subject)?,
-        },
-        PayloadNode::TypeShape(ty) => ParamKind::TypeShape(export_type(ctx, params, *ty)?),
-        PayloadNode::Origin(origin) => ParamKind::Origin(export_origin(ctx, params, *origin)?),
-        PayloadNode::Select { elements, index } => ParamKind::Select {
-            elements: elements
-                .iter()
-                .map(|ty| export_type(ctx, params, *ty))
-                .collect::<Result<_>>()?,
-            index: child(index)?,
-        },
-        PayloadNode::ListGet { list, index } => ParamKind::ListGet {
-            list: child(list)?,
-            index: child(index)?,
-        },
-        PayloadNode::Field { base, name } => ParamKind::Field {
-            base: child(base)?,
-            name: name.clone(),
-        },
-        PayloadNode::Reflect { subject, query } => ParamKind::Reflect {
-            subject: child(subject)?,
-            query: query.query(),
-        },
-        PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        } => ParamKind::TypeMember {
-            subject: child(subject)?,
-            name: name.clone(),
-            args: export_keys(ctx, params, args)?,
-        },
-        PayloadNode::PackQuery { pack, query } => ParamKind::PackQuery {
-            pack: child(pack)?,
-            query: query.export(ctx, params)?,
-        },
-        PayloadNode::Apply { function, args } => ParamKind::Apply {
-            function: SymbolRef::new(function.as_str()),
-            args: export_keys(ctx, params, args)?,
-        },
-        PayloadNode::ListTabulate { count, element } => ParamKind::ListTabulate {
-            count: child(count)?,
-            element: child(element)?,
-        },
-        PayloadNode::ListConcat { lists } => ParamKind::ListConcat {
-            lists: export_keys(ctx, params, lists)?,
-        },
-        PayloadNode::ListLiteral { elements } => ParamKind::ListLiteral {
-            elements: export_keys(ctx, params, elements)?,
-        },
-        PayloadNode::BindParams { generator, args } => ParamKind::BindParams {
-            generator: child(generator)?,
-            args: args
-                .iter()
-                .map(|slot| match slot {
-                    PayloadSlot::Bound(arg) => child(arg).map(Some),
-                    PayloadSlot::Unbound => Ok(None),
-                })
-                .collect::<Result<_>>()?,
-        },
-        PayloadNode::StructValue { fields, spelling } => ParamKind::StructValue {
-            fields: fields
-                .iter()
-                .map(|field| Ok((field.name.clone(), child(&field.value)?)))
-                .collect::<Result<_>>()?,
-            spelling: Spelling(child(spelling)?),
-        },
-        PayloadNode::Unsolved => ParamKind::Unsolved,
-        PayloadNode::Hole { kind, token } => ParamKind::Hole {
-            kind: kind.kind(),
-            token: *token,
-        },
-    };
-    Ok(params.params.decode(meta, kind))
-}
-
 fn import_keys(ctx: &Context, exprs: &[ParamExpr]) -> Result<Vec<ParamKey>> {
     exprs.iter().map(|expr| import_key(ctx, expr)).collect()
-}
-
-fn export_keys(ctx: &Context, params: &ExportContext, keys: &[ParamKey]) -> Result<Vec<ParamExpr>> {
-    keys.iter()
-        .map(|key| export_key(ctx, params, *key))
-        .collect()
-}
-
-/// The meta-type `ty` is: the inverse of [`import_meta`], every other type
-/// a value domain.
-pub(crate) fn export_meta(ctx: &Context, params: &ExportContext, ty: TypeHandle) -> Result<MetaTy> {
-    let list = |tys: &[TypeHandle]| {
-        tys.iter()
-            .map(|ty| export_meta(ctx, params, *ty))
-            .collect::<Result<Vec<_>>>()
-    };
-    let meta = if isa::<TypeType>(ctx, ty) {
-        MetaTy::Type
-    } else if isa::<crate::lit::types::TraitType>(ctx, ty) {
-        MetaTy::Trait(export_type(ctx, params, ty)?)
-    } else if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {
-        MetaTy::ParamList(Box::new(export_meta(ctx, params, held.0)?))
-    } else if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
-        MetaTy::Tuple(list(&held.0)?)
-    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
-        MetaTy::List(list(&held.0)?)
-    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
-        MetaTy::Set(list(&held.0)?)
-    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
-        MetaTy::Dict(
-            held.0
-                .iter()
-                .map(|entry| {
-                    Ok((
-                        export_meta(ctx, params, entry.key)?,
-                        export_meta(ctx, params, entry.value)?,
-                    ))
-                })
-                .collect::<Result<_>>()?,
-        )
-    } else {
-        // A trait-valued binder's type (`+Self.Trait`) types a selected
-        // type, which no canonical `Value` holds.
-        let exported = export_type(ctx, params, ty)?;
-        MetaTy::trait_typed(exported.clone()).unwrap_or(MetaTy::Value(exported))
-    };
-    Ok(meta)
 }
 
 #[cfg(test)]

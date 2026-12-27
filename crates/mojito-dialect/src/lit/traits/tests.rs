@@ -1,7 +1,12 @@
-//! A trait declaration crosses between the checker's form and its op, and a
+//! A trait declaration crosses from the checker's form into its op, and a
 //! requirement is a method named by its dispatch symbol. What each op
 //! accepts and refuses is a case under `tests/dialect_verifier/lit/`.
 
+use mojito_ast::ast::ArgConvention;
+use mojito_checked::checked::CheckedConst;
+use mojito_common::literal::IntLiteral;
+use mojito_types::param_expr::ParamId;
+use mojito_types::types::{ParamDecl, Ty};
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
 use super::*;
@@ -10,10 +15,71 @@ use crate::kgen::module::KgenModule;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
 
-/// Each declaration crosses back into the op it was read from: a parent,
-/// overloads sharing a name, a default value, an optional parameter whose
-/// value a body declares, a `mut` receiver, a convention, a collector, and
-/// a requirement's own parameter; and one with no requirement.
+/// The declarations of the clean case `lit/trait_decl`: a parent, overloads
+/// sharing a name, a default value, an optional parameter whose value a body
+/// declares, a `mut` receiver, a convention, a collector, and a requirement's
+/// own parameter; and one with no requirement.
+fn written() -> [TraitDeclaration; 2] {
+    let requirement = |name: &str, dispatch: &str, arity, params: &[&str]| TraitRequirement {
+        name: name.to_string(),
+        arity,
+        dispatch: format!("__trait_dispatch.{dispatch}"),
+        param_names: params.iter().map(ToString::to_string).collect(),
+        param_types: vec![Ty::int(); params.len()],
+        defaults: vec![None; params.len()],
+        param_conventions: vec![None; params.len()],
+        variadic_index: None,
+        required: vec![true; params.len()],
+        positional_only: None,
+        keyword_only: None,
+        variadic: None,
+        kw_variadic: None,
+        variadic_convention: None,
+        receiver_convention: None,
+        param_decls: Vec::new(),
+        return_type: Ty::self_type(),
+    };
+    let declaration = |name: &str, refines: &[&str], requirements| TraitDeclaration {
+        name: name.to_string(),
+        param_decls: vec![TraitDeclaration::self_binder(name)],
+        refines: refines.iter().map(ToString::to_string).collect(),
+        requirements,
+    };
+    let get = TraitRequirement {
+        defaults: vec![None, Some(CheckedConst::Int(IntLiteral::from(3_i64)))],
+        param_conventions: vec![Some(ArgConvention::Var), None],
+        required: vec![true, false],
+        receiver_convention: Some(ArgConvention::Mut),
+        ..requirement("get", "get$ov$Int", 2, &["at", "fill"])
+    };
+    let elided = TraitRequirement {
+        required: vec![false],
+        ..requirement("get", "get", 0, &["fill"])
+    };
+    let each = TraitRequirement {
+        variadic: Some(Ty::int()),
+        variadic_index: Some(1),
+        keyword_only: Some(1),
+        param_decls: vec![ParamDecl::Value {
+            id: ParamId::new("__trait_dispatch.each", 0),
+            name: "n".to_string(),
+            ty: Ty::int(),
+            default: None,
+            callable_default: None,
+            infer_only: false,
+            keyword_only: false,
+            variadic: false,
+            constraints: Vec::new(),
+        }],
+        ..requirement("each", "each", 1, &["first"])
+    };
+    [
+        declaration("T", &["Movable", "Copyable"], vec![get, elided, each]),
+        declaration("U", &[], Vec::new()),
+    ]
+}
+
+/// Each declaration crosses into its op.
 #[test]
 fn a_declaration_crosses_with_every_field() {
     let (mut ctx, module) = verifier_case("lit/trait_decl");
@@ -22,8 +88,7 @@ fn a_declaration_crosses_with_every_field() {
         .filter_map(|op| Operation::get_op::<TraitDeclOp>(op, &ctx))
         .collect();
     assert_eq!(traits.len(), 2);
-    for op in traits {
-        let declaration = export_trait(&ctx, &ExportContext::default(), op).unwrap();
+    for (op, declaration) in traits.into_iter().zip(written()) {
         let made = import_trait(&mut ctx, &mut Legaliser::default(), &declaration).unwrap();
         assert_eq!(
             operation_hash(&ctx, made.get_operation(), &IGNORE_LOC_NAMES),

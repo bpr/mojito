@@ -16,7 +16,11 @@ use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
-use crate::types::{ExportContext, export_type, import_type};
+use crate::kgen::param::domain::spelled_type;
+use crate::kgen::types::FuncType;
+use crate::kgen::utils::function;
+use crate::lit::type_decl_info::is_parametric_function;
+use crate::types::{dyn_cast, import_type};
 
 pub(crate) fn samples(params: &ParamContext) -> Vec<Ty> {
     let bare = |mutate: fn(&mut FuncTy)| -> Ty {
@@ -335,13 +339,8 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
     ]
 }
 
-fn bytes(ty: &Ty) -> Option<Vec<u8>> {
-    mojito_types::origin::encoding_packaged_owners(|| postcard::to_stdvec(ty)).ok()
-}
-
-/// Each sample imports, prints, parses back in a fresh context, and exports
-/// to itself: equal, displayed and encoded the same, and re-imported to
-/// the handle it parsed as.
+/// Each sample imports to one handle, and prints to a text that parses, in a
+/// fresh context, to the handle the sample imports to there.
 #[test]
 fn callable_types_round_trip_through_print_and_parse() {
     let params = ParamContext::new();
@@ -354,12 +353,8 @@ fn callable_types_round_trip_through_print_and_parse() {
         let parsed = parse_from_str(TypeHandle::parser(()), &mut target, &text)
             .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
         assert_eq!(parsed.disp(&target).to_string(), text);
-        let exported = export_type(&target, &ExportContext::from(params.clone()), parsed)
-            .unwrap_or_else(|error| panic!("`{text}` does not export: {error}"));
-        assert_eq!(exported, ty, "{text}");
-        assert_eq!(exported.to_string(), ty.to_string(), "{text}");
-        assert_eq!(bytes(&exported), bytes(&ty), "{text}");
-        assert_eq!(import_type(&target, &exported).expect("re-imports"), parsed);
+        assert_eq!(import_type(&target, &ty).expect("re-imports"), parsed);
+        assert_eq!(spelled_type(&target, parsed), ty.to_string(), "{text}");
     }
 }
 
@@ -374,18 +369,13 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
     }))
     .into();
     let handle = import_type(&ctx, &ty).expect("imports");
-    assert!(
-        export_type(&ctx, &ExportContext::from(params), handle)
-            .expect("exports")
-            .is_runtime_function()
-    );
+    assert!(function(&ctx, handle).is_some() && !is_parametric_function(&ctx, handle));
 }
 
 /// Two function types differing only in transfers, which `Ty` equality
 /// leaves out, are two Pliron types.
 #[test]
 fn transfers_keep_types_apart() {
-    let params = ParamContext::new();
     let ctx = context();
     let plain = func(1);
     let decorated = FuncTy {
@@ -401,19 +391,16 @@ fn transfers_keep_types_apart() {
     let [plain, decorated] = [plain, decorated]
         .map(|func| import_type(&ctx, &TyKind::Func(Box::new(func)).into()).expect("imports"));
     assert_ne!(plain, decorated);
-    let transfers = |handle| match export_type(&ctx, &ExportContext::from(params.clone()), handle)
-        .expect("exports")
-        .kind()
-    {
-        TyKind::Func(func) => func.transfers.0.len(),
-        _ => unreachable!("a function type"),
+    let transfers = |handle| {
+        let func = dyn_cast::<FuncType>(&ctx, handle).expect("a function type");
+        func.metadata.origins.transfers.len()
     };
     assert_eq!((transfers(plain), transfers(decorated)), (0, 1));
 }
 
-/// Each shape export would not give back is refused by name.
+/// Each shape the type does not keep is refused by name.
 #[test]
-fn shapes_export_would_not_give_back_are_refused() {
+fn shapes_the_type_does_not_keep_are_refused() {
     let params = ParamContext::new();
     let ctx = context();
     let refused = |ty: Ty| assert!(import_type(&ctx, &ty).is_err(), "`{ty}` imported");

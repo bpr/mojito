@@ -6,8 +6,7 @@
 //! (`<in-memory>` for none) at the line and byte column the caller's `locate`
 //! places the span's start at (`0:0`, the pin's unplaced site, when nothing
 //! places it), and the metadata ([`SpanAttr`]) keeps what upstream's location
-//! does not: the byte offsets and the variable the span originates in. Export
-//! reads the offsets, the origin, and the file; never the line and column.
+//! does not: the byte offsets and the variable the span originates in.
 //!
 //! Pliron gives a block one location where MLIR gives each argument its
 //! own, so a block's location fuses one location per argument, without

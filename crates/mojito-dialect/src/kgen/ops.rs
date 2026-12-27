@@ -747,9 +747,9 @@ mod tests {
 
     use mojito_types::types::{FuncTy, Ty};
 
-    fn signature(ctx: &Context, params: Vec<Ty>) -> Signature {
+    fn func_ty(params: Vec<Ty>) -> FuncTy {
         let count = params.len();
-        let func = FuncTy {
+        FuncTy {
             environment: mojito_types::origin::CallableEnvironment::default(),
             params,
             names: vec!["x".into(); count],
@@ -767,7 +767,11 @@ mod tests {
             ref_return: None,
             transfers: mojito_types::types::TransferSet::default(),
             defaults: None,
-        };
+        }
+    }
+
+    fn signature(ctx: &Context, params: Vec<Ty>) -> Signature {
+        let func = func_ty(params);
         Signature {
             symbol: "Foo.bar$ov".into(),
             func_type_generator: import_generator(ctx, &[], import_func(ctx, &func).unwrap())
@@ -1127,7 +1131,7 @@ mod tests {
         let func = mojito_types::types::FuncTy {
             raises: true,
             error: Some(Ty::int()),
-            ..export_func_ty(&ctx, raising.func_type_generator)
+            ..func_ty(vec![Ty::int()])
         };
         raising.func_type_generator =
             import_generator(&ctx, &[], import_func(&ctx, &func).unwrap()).unwrap();
@@ -1139,10 +1143,5 @@ mod tests {
         let plain = signature(&ctx, vec![Ty::int()]).func_type_generator;
         let error = concrete_signature(&ctx, "f", Some(plain), values, true).unwrap_err();
         assert!(error.err.to_string().contains("no `byref_error` input"));
-    }
-
-    fn export_func_ty(ctx: &Context, generator: TypeHandle) -> mojito_types::types::FuncTy {
-        let func = signature_func(ctx, generator).unwrap();
-        crate::kgen::func::export_func(ctx, &crate::types::ExportContext::default(), &func).unwrap()
     }
 }
