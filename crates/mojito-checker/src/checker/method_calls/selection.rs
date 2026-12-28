@@ -219,10 +219,10 @@ impl Checker<'_> {
             let Some(info) = self.structs.get(name) else {
                 return arguments;
             };
-            if arguments.len() != info.params.len() {
+            if arguments.len() != info.params.decls().len() {
                 return arguments;
             }
-            for (index, decl) in info.params.iter().enumerate() {
+            for (index, decl) in info.params.decls().iter().enumerate() {
                 let (ParamDecl::Origin { origin: id, .. }, TyArg::Origin(origin, ..)) =
                     (decl, &arguments[index])
                 else {
@@ -232,9 +232,11 @@ impl Checker<'_> {
                     continue;
                 }
                 let bound = crate::checker::origins::rebase_self_origin(origin, receiver);
-                if let Some(binder) = ParamDecl::governing_mutability_binder(&info.params, *id)
+                if let Some(binder) =
+                    ParamDecl::governing_mutability_binder(info.params.decls(), *id)
                     && let Some(slot) = info
                         .params
+                        .decls()
                         .iter()
                         .position(|candidate| candidate.id() == binder.id())
                     && arguments[slot].is_unsolved()
@@ -726,6 +728,7 @@ impl Checker<'_> {
         let baked = baked_decl_count(&signature.decls())
             + signature
                 .declared
+                .decls()
                 .iter()
                 .filter(|decl| {
                     decl.is_origin() && mojito_ast::ast::ref_binder_display(decl.name()).is_none()

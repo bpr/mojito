@@ -1400,7 +1400,7 @@ impl Checker<'_> {
             .and_then(|info| info.parameterized_associated.get(name))
             .map(|member| match &member.template {
                 MemberTemplate::Type { decls, .. } | MemberTemplate::Value { decls, .. } => {
-                    decls.clone()
+                    decls.decls().to_vec()
                 }
             });
         // Carry the application arguments in the checked type. The base here is
@@ -1557,6 +1557,7 @@ impl Checker<'_> {
             && let MemberTemplate::Type { decls, .. } | MemberTemplate::Value { decls, .. } =
                 &member.template
         {
+            let decls = decls.decls();
             // Every parameter binds, an infer-only one (`Trait` of
             // `TypeList.of`) from its keyword or the arguments it types.
             let slots: Option<Vec<usize>> = member
@@ -1801,7 +1802,7 @@ impl Checker<'_> {
             // leaves its parameters to inference.
             if args.is_empty()
                 && self.application_strictness() == super::StorageStrictness::Full
-                && let Some(shown) = unbound_struct_spelling(name, &info.params)
+                && let Some(shown) = unbound_struct_spelling(name, info.params.decls())
             {
                 return Err(TypeError::NotConcrete(shown));
             }
@@ -2382,7 +2383,7 @@ impl Checker<'_> {
             ..
         } = self.resolve_explicit_use_params(
             name,
-            &info.params,
+            info.params.decls(),
             (args, &bracket.explicit),
             patterns,
             actuals,
@@ -2480,7 +2481,7 @@ impl Checker<'_> {
         bracket: &StructBracket,
     ) -> Vec<TyArg> {
         self.place_struct_origins(
-            &info.params,
+            info.params.decls(),
             view,
             super::StructInfo::instance_origins_or(instance, &bracket.origins),
             &bracket.mutabilities,
@@ -2539,7 +2540,7 @@ impl Checker<'_> {
     fn struct_params(&self, name: &str) -> &[ParamDecl] {
         self.structs
             .get(name)
-            .map_or(&[], |info| info.params.as_slice())
+            .map_or(&[], |info| info.params.decls())
     }
 
     /// Resolve a return annotation: explicit origin slots must be applied
@@ -2616,7 +2617,7 @@ impl Checker<'_> {
             return None;
         };
         let info = self.structs.get(name)?;
-        unbound_struct_spelling(name, &info.params)
+        unbound_struct_spelling(name, info.params.decls())
     }
 
     /// Accept one resolved origin argument against its declared slot: a slot
@@ -2763,12 +2764,12 @@ impl Checker<'_> {
         let element = self
             .structs
             .get(struct_name)
-            .and_then(
-                |info| match ParamDecl::type_pack_list(&info.params, name)?.binder_meta() {
+            .and_then(|info| {
+                match ParamDecl::type_pack_list(info.params.decls(), name)?.binder_meta() {
                     MetaTy::ParamList(element) if element.type_traits().is_some() => Some(*element),
                     _ => None,
-                },
-            )
+                }
+            })
             .unwrap_or(MetaTy::Type);
         if name == "Ts"
             && let Some(elements) = tuple_elements(&base_ty)
@@ -2793,7 +2794,7 @@ impl Checker<'_> {
                 member: name.clone(),
             });
         };
-        let substitution = struct_subst(&info.params, arguments);
+        let substitution = struct_subst(info.params.decls(), arguments);
         let elements = values
             .iter()
             .map(|value| match value {
@@ -3206,11 +3207,11 @@ impl Checker<'_> {
             attributes,
             origins,
             ..
-        } = self.resolve_use_params(name, &alias.decls, args, &[], &[])?;
+        } = self.resolve_use_params(name, alias.params.decls(), args, &[], &[])?;
         let mut types = HashMap::new();
         let mut values = HashMap::new();
         let mut ids = mojito_types::param_expr::ParamBindings::new();
-        for (decl, argument) in ParamDecl::aligned_pairs(&alias.decls, &tyargs) {
+        for (decl, argument) in ParamDecl::aligned_pairs(alias.params.decls(), &tyargs) {
             if let Some(list) = self.forwarded_type_pack(decl, argument) {
                 ids.bind(decl.id().clone(), list);
             }
@@ -3231,7 +3232,8 @@ impl Checker<'_> {
             }
         }
         // A spread of a type pack (`Tuple[*Ts]`) expands to its elements.
-        let template = super::generics::expand_solved_packs(template.ty(), &alias.decls, &tyargs);
+        let template =
+            super::generics::expand_solved_packs(template.ty(), alias.params.decls(), &tyargs);
         let bindings = AssocBindings {
             types,
             values,
@@ -3250,7 +3252,7 @@ impl Checker<'_> {
             &tails,
             &|_, origin| self.bound_origin_mutability(origin),
         );
-        let substituted = bind_alias_origin_placeholders(&substituted, &alias.decls, args);
+        let substituted = bind_alias_origin_placeholders(&substituted, alias.params.decls(), args);
         // The symbolic template keeps canonical `Tuple[T, ...]`; a substituted
         // application must re-select the executable nominal implementation so
         // discovery can materialize it.
@@ -3270,11 +3272,11 @@ impl Checker<'_> {
     ) -> Option<(&'a str, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
         use mojito_ast::call::CompileTimeParam as _;
-        if !alias.decls.is_empty() || args.is_empty() {
+        if !alias.params.decls().is_empty() || args.is_empty() {
             return None;
         }
         let (head, written) = alias.value.bracket_application()?;
-        let params = &self.structs.get(head)?.params;
+        let params = self.structs.get(head)?.params.decls();
         let bound = |keyword: &str| {
             written
                 .iter()
@@ -3315,7 +3317,7 @@ impl Checker<'_> {
                 decls,
                 declared,
                 template,
-            } => (decls, declared, template),
+            } => (decls.decls(), declared.decls(), template),
             MemberTemplate::Value { .. } => {
                 return Err(TypeError::TypeMismatch {
                     expected: "a type".to_string(),
@@ -3368,7 +3370,7 @@ impl Checker<'_> {
         let struct_names: HashSet<&str> = self
             .nominal_struct(base)
             .and_then(|(struct_name, _)| self.structs.get(struct_name))
-            .map_or_default(|info| info.params.iter().map(ParamDecl::name).collect());
+            .map_or_default(|info| info.params.decls().iter().map(ParamDecl::name).collect());
         let mut origins = HashMap::new();
         let mut supplied = HashSet::new();
         for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {
@@ -4180,6 +4182,7 @@ impl Checker<'_> {
             return Ok(());
         };
         info.params
+            .decls()
             .iter()
             .zip(arguments)
             .try_for_each(|(decl, argument)| match (decl, argument) {

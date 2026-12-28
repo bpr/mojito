@@ -821,7 +821,7 @@ impl Checker<'_> {
         if !signature.has_self || !signature.params.is_empty() {
             return None;
         }
-        let receiver_subst = struct_subst(&info.params, receiver_arguments);
+        let receiver_subst = struct_subst(info.params.decls(), receiver_arguments);
         let params = signature
             .params
             .iter()
@@ -866,7 +866,7 @@ impl Checker<'_> {
         if !self.method_constraints_apply(
             signature,
             method_arguments,
-            &info.params,
+            info.params.decls(),
             receiver_arguments,
         ) {
             return None;
@@ -1039,7 +1039,7 @@ impl Checker<'_> {
         receiver: Option<&Expr>,
     ) -> (Ty, Vec<TyArg>) {
         let declared = || self.resolve_assoc_ty(&substitute_self(iter.ret.ty(), ty));
-        let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty()) else {
+        let Some(receiver) = receiver.filter(|_| !iter.declared.decls().is_empty()) else {
             return (declared(), Vec::new());
         };
         let Ok(instantiated) = self.instantiate_method_generics(
@@ -1154,7 +1154,7 @@ fn recorded_selecting_bound(receiver: &Ty, bound: Vec<String>) -> Option<Vec<Str
 /// arguments are erased from checked identity, so the declaration decides: an
 /// `Origin`/`OriginSet` parameter, or a reference or pointer field.
 fn struct_may_refer_elsewhere(info: &StructInfo) -> bool {
-    info.params.iter().any(ParamDecl::is_origin)
+    info.params.decls().iter().any(ParamDecl::is_origin)
         || info
             .fields
             .iter()
@@ -1232,6 +1232,6 @@ fn declared_call_list(signature: &MethodSig, arguments: &[TyArg]) -> Vec<ParamDe
     if arguments.is_empty() {
         Vec::new()
     } else {
-        signature.declared.clone()
+        signature.declared.decls().to_vec()
     }
 }

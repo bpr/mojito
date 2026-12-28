@@ -250,7 +250,7 @@ fn functions() -> Vec<FuncTy> {
     functions
 }
 
-fn type_decl(owner: &str, slot: usize, name: &str) -> ParamDecl {
+pub(super) fn type_decl(owner: &str, slot: usize, name: &str) -> ParamDecl {
     ParamDecl::Type {
         id: id(owner, slot),
         name: name.to_string(),
@@ -265,7 +265,7 @@ fn type_decl(owner: &str, slot: usize, name: &str) -> ParamDecl {
     }
 }
 
-fn value_decl(owner: &str, slot: usize, name: &str, ty: Ty) -> ParamDecl {
+pub(super) fn value_decl(owner: &str, slot: usize, name: &str, ty: Ty) -> ParamDecl {
     ParamDecl::Value {
         id: id(owner, slot),
         name: name.to_string(),
@@ -280,7 +280,7 @@ fn value_decl(owner: &str, slot: usize, name: &str, ty: Ty) -> ParamDecl {
 }
 
 /// The type parameter `owner` declares at `slot`.
-fn declared(owner: &str, slot: usize, name: &str) -> Ty {
+pub(super) fn declared(owner: &str, slot: usize, name: &str) -> Ty {
     TyKind::Param {
         binder: ParamRef {
             id: id(owner, slot),

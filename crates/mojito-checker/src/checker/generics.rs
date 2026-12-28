@@ -1154,7 +1154,7 @@ impl Checker<'_> {
         let TyKind::Param { binder, .. } = ty.kind() else {
             return self.substitute_at(ty, info, targs);
         };
-        let Some(declared) = info.params.iter().find_map(|decl| match decl {
+        let Some(declared) = info.params.decls().iter().find_map(|decl| match decl {
             ParamDecl::Type {
                 id,
                 bounds,
@@ -1239,8 +1239,8 @@ impl Checker<'_> {
         substitute_assoc(
             &bound,
             &AssocBindings {
-                types: struct_subst(&info.params, &view),
-                values: solved_value_bindings(&info.params, targs),
+                types: struct_subst(info.params.decls(), &view),
+                values: solved_value_bindings(info.params.decls(), targs),
                 ids: forwarded_pack_lists(&info.decls(), &view),
                 origins: HashMap::new(),
             },
@@ -1279,7 +1279,7 @@ impl Checker<'_> {
         targs: &[TyArg],
         bindings: &mut mojito_types::param_expr::ParamBindings,
     ) -> Vec<mojito_types::param_expr::ParamId> {
-        let params = &info.params;
+        let params = info.params.decls();
         let whole = targs.len() == params.len();
         let origins: Vec<_> = ParamDecl::instance_origins(params, targs).collect();
         let mut open = Vec::new();
@@ -2095,7 +2095,7 @@ impl Checker<'_> {
         // signature; the call's one solve then binds the origin binders it
         // left open from the arguments' places, beside its type and value
         // binders.
-        let explicit = self.explicit_type_args(name, &signature.declared, param_args)?;
+        let explicit = self.explicit_type_args(name, signature.declared.decls(), param_args)?;
         let bracket_origins: HashMap<_, _> = explicit
             .origins()
             .iter()
@@ -2121,13 +2121,13 @@ impl Checker<'_> {
                 .unwrap_or_else(|| declared.ty().clone());
             Some((bind(&self.resolve_assoc_ty(&at_receiver)), receiver_ty))
         });
-        if signature.declared.is_empty() {
+        if signature.declared.decls().is_empty() {
             if let Some((declared, actual)) = &custom_receiver {
                 check_custom_receiver(name, declared, actual)?;
             }
             let BoundParameters { attributes, .. } = self.resolve_explicit_use_params(
                 name,
-                &signature.declared,
+                signature.declared.decls(),
                 (param_args, &explicit),
                 &[],
                 &[],
@@ -2199,7 +2199,7 @@ impl Checker<'_> {
                 Some(self_ref),
                 (&receiver_pattern, receiver_ty),
                 receiver,
-                &signature.declared,
+                signature.declared.decls(),
             );
             pattern_names.push("self".to_string());
             patterns.push(pattern);
@@ -2246,7 +2246,7 @@ impl Checker<'_> {
                 signature.ref_params.get(index).and_then(Option::as_ref),
                 (&params[index], &actual),
                 expression,
-                &signature.declared,
+                signature.declared.decls(),
             );
             patterns.push(pattern);
             pattern_arguments.push(Some(expression));
@@ -2303,7 +2303,7 @@ impl Checker<'_> {
             origins: origin_bindings,
         } = self.resolve_call_params(
             name,
-            &signature.declared,
+            signature.declared.decls(),
             (param_args, &explicit),
             (&pattern_names, &patterns),
             (&actuals, &pattern_arguments),
@@ -2318,13 +2318,13 @@ impl Checker<'_> {
         let bound_variadic = variadic.map(bound);
         let variadic = bound_variadic.as_ref();
         let declared = self.declared_call_arguments(
-            &signature.declared,
+            signature.declared.decls(),
             &tyargs,
             &bracket_origins,
             origin_bindings.as_ref(),
         );
         let values = Self::call_values(
-            (&signature.declared, &declared),
+            (signature.declared.decls(), &declared),
             &signature.decls(),
             &tyargs,
         );
@@ -2364,7 +2364,7 @@ impl Checker<'_> {
             attributes,
             origin_bindings,
             bracket_origins,
-            implicit_origins: super::origins::implicit_ref_origins(&signature.declared),
+            implicit_origins: super::origins::implicit_ref_origins(signature.declared.decls()),
         })
     }
 
@@ -2397,7 +2397,7 @@ impl Checker<'_> {
         signature: &MethodSig,
         info: &StructInfo,
         targs: &[TyArg],
-    ) -> Option<MethodSig> {
+    ) -> Result<Option<MethodSig>, TypeError> {
         struct CloseElements<'a> {
             checker: &'a Checker<'a>,
             decls: &'a [ParamDecl],
@@ -2427,7 +2427,7 @@ impl Checker<'_> {
         }
 
         if targs.is_empty()
-            || !signature.declared.iter().any(|decl| {
+            || !signature.declared.decls().iter().any(|decl| {
                 matches!(
                     decl,
                     ParamDecl::Value { .. }
@@ -2450,7 +2450,7 @@ impl Checker<'_> {
                 )
             })
         {
-            return None;
+            return Ok(None);
         }
         let view = info.view_arguments(targs);
         let owner_values = owner_value_bindings(&info.decls(), &view);
@@ -2461,9 +2461,9 @@ impl Checker<'_> {
             pack: &pack,
             closed: false,
         };
-        let mut closed = signature.clone();
+        let mut declared = signature.declared.decls().to_vec();
         let mut retyped = false;
-        for decl in &mut closed.declared {
+        for decl in &mut declared {
             match decl {
                 ParamDecl::Value { ty, default, .. } => {
                     let rewritten = mojito_types::types::rewrite_ty(ty, &mut rewrite)
@@ -2497,6 +2497,7 @@ impl Checker<'_> {
                     if let Some(binder) = trait_param
                         && let Some(CtValue::Trait(traits)) = info
                             .params
+                            .decls()
                             .iter()
                             .position(|decl| decl.id() == &binder.id)
                             .and_then(|slot| targs.get(slot))
@@ -2532,6 +2533,7 @@ impl Checker<'_> {
                     };
                     let argument = info
                         .params
+                        .decls()
                         .iter()
                         .position(|decl| decl.id() == &binder.id)
                         .and_then(|slot| targs.get(slot));
@@ -2548,7 +2550,14 @@ impl Checker<'_> {
                 }
             }
         }
-        (rewrite.closed || retyped).then_some(closed)
+        (rewrite.closed || retyped)
+            .then(|| {
+                Ok(MethodSig {
+                    declared: self.table_params(declared)?,
+                    ..signature.clone()
+                })
+            })
+            .transpose()
     }
 
     /// `ty` with its member reads on concrete subjects
@@ -2629,8 +2638,8 @@ impl Checker<'_> {
         struct_arguments: &[TyArg],
     ) -> Result<(), ConstraintFailure<'signature>> {
         let struct_arguments = positional_pack_arguments(struct_decls, struct_arguments);
-        let mut environment = if arguments.len() == signature.declared.len() {
-            ConstraintEnvironment::declared(&signature.declared, arguments)
+        let mut environment = if arguments.len() == signature.declared.decls().len() {
+            ConstraintEnvironment::declared(signature.declared.decls(), arguments)
         } else {
             ConstraintEnvironment::declared(&signature.decls(), arguments)
         };
@@ -3238,11 +3247,11 @@ fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
     } else if sig.has_self {
         func = with_receiver_parameter(func, sig.self_convention, sig.self_ref.as_ref(), owner);
     }
-    if sig.declared.is_empty() {
+    if sig.declared.decls().is_empty() {
         return TyKind::Func(Box::new(func)).into();
     }
     Ty::func_generator(GenericFuncTy {
-        decls: sig.declared.clone(),
+        decls: sig.declared.decls().to_vec(),
         func,
     })
 }
@@ -3311,7 +3320,7 @@ pub(super) fn method_instantiation_arguments(
     signature: &MethodSig,
     arguments: &[TyArg],
 ) -> Option<Vec<TyArg>> {
-    (!signature.declared.is_empty() && arguments.len() == signature.decls().len())
+    (!signature.declared.decls().is_empty() && arguments.len() == signature.decls().len())
         .then(|| arguments.to_vec())
 }
 
@@ -3325,7 +3334,7 @@ pub(super) fn method_declared_arguments(
 ) -> Option<Vec<TyArg>> {
     method_instantiation_arguments(signature, arguments)
         .map(|_| declared.to_vec())
-        .filter(|declared| declared.len() == signature.declared.len())
+        .filter(|declared| declared.len() == signature.declared.decls().len())
 }
 
 /// `callable` with each `ref` contract over a bound origin binder rebound to

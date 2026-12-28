@@ -3184,7 +3184,7 @@ impl Checker<'_> {
         if !super::origins::names_origin_binder_in(parameter, own) {
             return None;
         }
-        let params = &self.structs.get(name)?.params;
+        let params = self.structs.get(name)?.params.decls();
         if params.len() != arguments.len() {
             return None;
         }
@@ -3242,7 +3242,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         use mojito_types::origin::Origin;
         let (name, _) = target.kind().as_non_pointer_struct()?;
-        let params = &self.structs.get(name)?.params;
+        let params = self.structs.get(name)?.params.decls();
         let selected = self
             .probe(|| self.source_conversion_constructor((actual, Some(argument)), target))
             .ok()??;

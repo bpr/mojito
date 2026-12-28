@@ -1295,7 +1295,7 @@ package's checked syntax.
 | W7.5 | R3570 (landed 2026-12-28) | Coercions and callable contracts are decided over `Ty`. Landed as `ast_type/conversions.rs` and `ast_type/conformance.rs`, over origin rules in `mojito-dialect`. What was found is below. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
 | W7.6 | R3571 (landed 2026-12-28) | A package's types decode to `Ty`, which each use then copies. Landed as `mojito_dialect::bytecode`, a section of the dialects' own beside the one of `Ty`s, which the package's ops are made from. What was found is below. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` or `waist-w7c` has yet to move. | W7.3a |
 | W7.7 | R3572 (landed 2026-12-28) | The checker's declaration tables hold `Ty`. Landed as `mojito_checked::ast_type::TableType`, a type's handle beside its `Ty`, in every row but a parameter list (W7.7a), and an overload set as a scope's own value. What was found is below. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
-| W7.7a | R3747 | A declaration's parameter list in the checker is a list of `ParamDecl`s. | No table holds a `ParamDecl` without its handle. | W7.7 |
+| W7.7a | R3747 (landed 2026-12-28) | A declaration's parameter list in the checker is a list of `ParamDecl`s. Landed as `mojito_checked::ast_type::TableParams`, a list's generator beside its `ParamDecl`s, in every row, and with two declarations' lists compared by `contract_identity`. What was found is below. | No table holds a `ParamDecl` without its handle. | W7.7 |
 | W7.8 | R3573 (landed 2026-12-28) | An annotation resolves to a `Ty`. Landed with `TableType` as what an annotation resolves to, its `Ty` still what the resolver builds (W7.14a), and the checker's three printers over a declaration in the dialects' one. What was found is below. | Resolving an annotation gives an `AstType`. | W7.7 |
 | W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.7a, W7.8 |
 | W7.10 | R3575 | Trait conformance is decided over `Ty`. | The three files name no `TyKind`. | W7.9 |
@@ -1305,10 +1305,11 @@ package's checked syntax.
 | W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13 |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
+| W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
-| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14a |
+| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14b |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.20 |
@@ -2252,6 +2253,26 @@ package's checked syntax.
     each now naming the argument of an interior origin
     (`origin_of(xs)._get_owned_interior["element"]`, not `origin#1`). The
     lowered text of 454 programs is unchanged.
+- What R3747 (W7.7a) found, on 2026-12-28:
+  - A row's list is a pair too, for the reason R3572 gives, and its handle is
+    the generator over nothing that `StructForm::params` holds. Every list of
+    the library and of 3,878 fixtures imports.
+  - A list was edited in place in four spots: a `where` clause of the header, a
+    requirement's origins numbered past its conformer's, a method's list at a
+    receiver, and a default's wrapper. Each makes a new list now.
+  - Two overloads, and a requirement and its witness, are compared as one
+    function type over each one's own parameters by position
+    (`SignatureTypes::are_same_over`). It answered as
+    `canonical_generic_signature` did in each of 8,084 questions, 1,315 of them
+    "no", and the old rule is deleted.
+  - A contract's origin and `mut=` binders are still renamed over `Ty` first
+    (`canonical_own_binder_reads`), which R3582 ends.
+  - The lists of the declaration being checked, and the function that builds a
+    list, are a slice of their own (R3750, W7.14b), as an annotation's resolver
+    is (W7.14a).
+  - `check` and `run` print what they did over the 3,878 fixtures. The library
+    is checked and packaged in the same 7.8 s. The package format is 366, at the
+    same 6.00 MB.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

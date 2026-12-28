@@ -805,7 +805,7 @@ impl Checker<'_> {
             .or_else(|| self.infer(receiver).ok())?;
         let (name, arguments) = receiver.kind().as_non_pointer_struct()?;
         let info = self.structs.get(name)?;
-        Some(struct_subst(&info.params, arguments))
+        Some(struct_subst(info.params.decls(), arguments))
     }
 }
 

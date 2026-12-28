@@ -472,7 +472,7 @@ impl Checker<'_> {
                 }
                 if declared
                     .iter()
-                    .any(|candidate| same_callable_signature(candidate.ty(), added.ty()))
+                    .any(|candidate| same_callable_signature(self.ctx, candidate, added))
                 {
                     return Err(TypeError::Redeclaration(name.to_string()));
                 }

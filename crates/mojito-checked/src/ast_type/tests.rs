@@ -3,6 +3,7 @@
 
 use super::*;
 use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
+use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
 use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
@@ -878,4 +879,119 @@ fn a_table_type_pairs_a_handle_with_its_ty() {
 
     let set: Ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
     assert!(TableType::new(&source, set).is_err());
+}
+
+/// A row's list pairs with the generator that declares it, reads back whole
+/// into another context, and is refused when no generator declares it.
+#[test]
+fn a_table_list_pairs_a_generator_with_its_decls() {
+    let source = registered_context();
+    let count = conversions::value_decl("S", 0, "n", Ty::int());
+    let decls = vec![count.clone(), conversions::type_decl("S", 1, "T")];
+    let row = TableParams::new(&source, decls.clone()).expect("the list imports");
+    assert_eq!(row.decls(), decls);
+    let names = |row: &TableParams, ctx: &Context| -> Vec<String> {
+        let generator = row.generator(ctx);
+        let params = DeclaredParams::new(ctx, &generator);
+        let ids = params.params().iter().map(|param| param.id().0.to_string());
+        ids.zip(generator.params.pogs.iter())
+            .map(|(owner, pog)| format!("{owner}.{}", pog.name))
+            .collect()
+    };
+    assert_eq!(names(&row, &source), ["S.n", "S.T"]);
+
+    let mut section = SectionWriter::default();
+    let record =
+        encoding(&source, &mut section, || postcard::to_stdvec(&row)).expect("the row encodes");
+    let section = section.finish();
+    let length = section.len();
+    let section =
+        Arc::new(Section::new(Arc::new(section), 0..length, None).expect("a well-formed section"));
+    let mut ctx = registered_context();
+    section.attach(&mut ctx);
+    let read = decoding(&ctx, &section, || {
+        postcard::from_bytes::<TableParams>(&record)
+    })
+    .expect("the row decodes");
+    assert_eq!(read, row);
+    assert_eq!(names(&read, &ctx), ["S.n", "S.T"]);
+
+    let mut refused = count;
+    if let ParamDecl::Value { ty, .. } = &mut refused {
+        *ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
+    }
+    let refusal = TableParams::new(&source, vec![refused]).expect_err("an overload set is no type");
+    assert!(refusal.contains("`[n]`"), "{refusal}");
+}
+
+/// Two declarations' signatures are one when each parameter of one stands
+/// where the other's does, whatever owns and names it.
+#[test]
+fn a_signature_is_the_same_over_another_declarations_parameters() {
+    fn pack(owner: &str) -> ParamDecl {
+        let mut pack = conversions::type_decl(owner, 0, "*Us");
+        if let ParamDecl::Type { variadic, .. } = &mut pack {
+            *variadic = true;
+        }
+        pack
+    }
+    fn element(owner: &str, index: i64) -> Ty {
+        let context = ParamContext::shared();
+        let element = context
+            .list_get(
+                &context.decl_ref(ParamId::new(owner, 0), "Us", pack(owner).binder_meta()),
+                &context.constant(CtValue::Int(index)).expect("a constant"),
+            )
+            .expect("an element");
+        TyKind::Dependent(DependentType::Parameter(element)).into()
+    }
+    let ctx = registered_context();
+    let same = |(left, left_types): (Vec<ParamDecl>, SignatureTypes),
+                (right, right_types): (Vec<ParamDecl>, SignatureTypes)| {
+        let list = |decls| TableParams::new(&ctx, decls).expect("the list imports");
+        left_types.are_same_over(
+            &ctx,
+            &list(left).generator(&ctx),
+            (&right_types, &list(right).generator(&ctx)),
+        )
+    };
+    let takes = |ty: &Ty| SignatureTypes {
+        arguments: vec![handle(&ctx, ty)],
+        ..SignatureTypes::default()
+    };
+
+    let get = |owner: &str, index| (vec![pack(owner)], takes(&element(owner, index)));
+    assert!(same(get("Getter.get", 1), get("S.get", 1)));
+    assert!(!same(get("Getter.get", 1), get("S.get", 0)));
+
+    let push = |owner: &str, name: &str| {
+        let decl = conversions::type_decl(owner, 0, name);
+        (vec![decl], takes(&conversions::declared(owner, 0, name)))
+    };
+    assert!(same(push("Sink.push", "H"), push("S.push", "X")));
+    assert!(!same(
+        push("Sink.push", "H"),
+        (Vec::new(), takes(&Ty::int()))
+    ));
+
+    let int = Some(handle(&ctx, &Ty::int()));
+    let collects = SignatureTypes {
+        collector: int,
+        ..SignatureTypes::default()
+    };
+    let keywords = SignatureTypes {
+        keywords: int,
+        ..SignatureTypes::default()
+    };
+    let raises = SignatureTypes {
+        error: int,
+        ..SignatureTypes::default()
+    };
+    let roles = [takes(&Ty::int()), collects, keywords, raises];
+    for (at, left) in roles.iter().enumerate() {
+        for (other, right) in roles.iter().enumerate() {
+            let (left, right) = ((Vec::new(), left.clone()), (Vec::new(), right.clone()));
+            assert_eq!(same(left, right), at == other, "roles {at} and {other}");
+        }
+    }
 }

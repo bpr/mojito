@@ -345,7 +345,7 @@ impl Checker<'_> {
             match ty.kind() {
                 struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                     self.structs.get(name).is_some_and(|info| {
-                        let subst = struct_subst(&info.params, arguments);
+                        let subst = struct_subst(info.params.decls(), arguments);
                         info.fields.iter().any(|(_, field)| {
                             contains_type_parameter(&substitute(field.ty(), &subst))
                         })
@@ -412,7 +412,7 @@ impl Checker<'_> {
                     let Some(info) = checker.structs.get(name) else {
                         return;
                     };
-                    let subst = struct_subst(&info.params, arguments);
+                    let subst = struct_subst(info.params.decls(), arguments);
                     let own: Bindings = info
                         .instance_origin_bindings(arguments)
                         .into_iter()
@@ -521,7 +521,7 @@ impl Checker<'_> {
                         return false;
                     }
                     let result = checker.structs.get(name).is_some_and(|info| {
-                        let subst = struct_subst(&info.params, args);
+                        let subst = struct_subst(info.params.decls(), args);
                         info.fields.iter().any(|(_, field)| {
                             contains(
                                 checker,

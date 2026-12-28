@@ -329,7 +329,7 @@ impl Checker<'_> {
             }
             None => (info.associated.get(field)?, Vec::new()),
         };
-        let own = info.params.iter().find_map(|decl| match decl {
+        let own = info.params.decls().iter().find_map(|decl| match decl {
             ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
             _ => None,
         })?;
@@ -531,9 +531,14 @@ impl Checker<'_> {
             return None;
         }
         let info = self.structs.get(head)?;
-        let mut_slot = info.params.iter().position(|decl| decl.name() == "mut")?;
+        let mut_slot = info
+            .params
+            .decls()
+            .iter()
+            .position(|decl| decl.name() == "mut")?;
         let origin_slot = info
             .params
+            .decls()
             .iter()
             .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;
         let conversions: Vec<&MethodSig> = info
@@ -547,16 +552,16 @@ impl Checker<'_> {
         };
         let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?.ty())?.1;
         let declared_mut =
-            ParamDecl::source_argument(&info.params, &refinement, mut_slot)?.as_bool()?;
+            ParamDecl::source_argument(info.params.decls(), &refinement, mut_slot)?.as_bool()?;
         let Some(TyArg::Origin(template, ..)) =
-            ParamDecl::source_argument(&info.params, &refinement, origin_slot)
+            ParamDecl::source_argument(info.params.decls(), &refinement, origin_slot)
         else {
             return None;
         };
         let own: Vec<mojito_types::origin::OriginParamId> =
-            super::declared_origin_binders(&sig.declared).collect();
-        let callee_mut =
-            ParamDecl::source_argument(&info.params, arguments, mut_slot).and_then(TyArg::as_bool);
+            super::declared_origin_binders(sig.declared.decls()).collect();
+        let callee_mut = ParamDecl::source_argument(info.params.decls(), arguments, mut_slot)
+            .and_then(TyArg::as_bool);
         Some((|| {
             if callee_mut.is_some_and(|mutable| mutable != declared_mut) {
                 return Err(crate::checker::declarations::no_constructor_match(head));
@@ -837,7 +842,7 @@ impl Checker<'_> {
     )> {
         let ty = self.lookup(name)?;
         let (head, arguments) = ty.kind().as_non_pointer_struct()?;
-        let params = &self.structs.get(head)?.params;
+        let params = self.structs.get(head)?.params.decls();
         let slot = params
             .iter()
             .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;
@@ -1258,7 +1263,7 @@ impl Checker<'_> {
             ExprKind::Identifier(name) => {
                 let alias = self.comptime_aliases.get(name)?;
                 match &alias.body {
-                    AliasBody::Value(body) => (alias.decls.clone(), body),
+                    AliasBody::Value(body) => (&alias.params, body),
                     _ => return None,
                 }
             }
@@ -1271,7 +1276,7 @@ impl Checker<'_> {
                     .parameterized_associated
                     .get(field)?;
                 match &member.template {
-                    MemberTemplate::Value { decls, body } => (decls.clone(), body),
+                    MemberTemplate::Value { decls, body } => (decls, body),
                     MemberTemplate::Type { .. } => return None,
                 }
             }
@@ -1281,7 +1286,7 @@ impl Checker<'_> {
             .as_value()
             .and_then(|ty| ty.kind().as_non_pointer_struct())
             .is_some_and(|(head, _)| self.is_library_origin(head))
-            .then(|| (decls, body.clone()))
+            .then(|| (decls.decls().to_vec(), body.clone()))
     }
 
     /// [`Self::named_origin_value`] under `bindings`, the arguments an
@@ -1383,7 +1388,7 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        let own = info.params.iter().find_map(|decl| match decl {
+        let own = info.params.decls().iter().find_map(|decl| match decl {
             ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
             _ => None,
         })?;
@@ -1394,6 +1399,7 @@ impl Checker<'_> {
             ))?;
             let binders: Vec<&ParamDecl> = sig
                 .declared
+                .decls()
                 .iter()
                 .filter(|decl| matches!(decl, ParamDecl::Value { .. }))
                 .collect();

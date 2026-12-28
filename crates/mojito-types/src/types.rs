@@ -3868,7 +3868,7 @@ pub enum GenericConstraint {
     /// A function type's clause and where it is written, as upstream's
     /// `#kgen.constraint` holds it. Type equality reads the location, so two
     /// spellings of one constrained function type are two types, while a
-    /// conformance between them does not ([`canonical_generic_signature`]).
+    /// conformance between them does not ([`erase_generic_callable_binders`]).
     /// A declaration's clause has no location, as no type holds it.
     Located(Box<Self>, SourceSpan),
     /// `conforms_to(operand, Trait)`, upstream's `type_conforms_to_trait`,
@@ -7850,20 +7850,6 @@ pub fn canonical_generic_callable(callable: &Ty) -> Ty {
     )
 }
 
-/// The binders `decls` as the slots of one signature, and `params`, the types
-/// it holds, over them: what two signatures' identities compare by.
-pub fn canonical_generic_signature(
-    decls: &[ParamDecl],
-    params: &[Ty],
-) -> (Vec<ParamDecl>, Vec<Ty>) {
-    let (decls, bindings) = positional_slots(decls);
-    let params = params
-        .iter()
-        .map(|ty| bind_signature_slots(ty, &bindings))
-        .collect();
-    (decls, params)
-}
-
 /// `decls` owned by the declaration `owner` instead.
 ///
 /// Each binder keeps its slot and spelling, and the bindings returned move a
@@ -11801,53 +11787,6 @@ mod parameter_replacement_tests {
         assert_ne!(
             referenced_binders(&element("callee")),
             referenced_binders(&element("caller"))
-        );
-    }
-}
-
-#[cfg(test)]
-mod canonical_signature_tests {
-    use super::*;
-    use crate::param_expr::ParamId;
-
-    /// The canonical parameter type of `def get[*Us](x: Us[index])` whose
-    /// pack `Us` the declaration `owner` declares.
-    fn pack_element_signature(owner: &str, index: i64) -> Ty {
-        let context = ParamContext::shared();
-        let pack = ParamDecl::Type {
-            id: ParamId::new(owner, 0),
-            name: "*Us".to_string(),
-            bounds: vec!["AnyType".to_string()],
-            trait_param: None,
-            callable_bound: None,
-            default: None,
-            infer_only: false,
-            keyword_only: false,
-            variadic: true,
-            constraints: Vec::new(),
-        };
-        let element = context
-            .list_get(
-                &context.decl_ref(ParamId::new(owner, 0), "Us", pack.binder_meta()),
-                &context.constant(CtValue::Int(index)).expect("a constant"),
-            )
-            .expect("an element");
-        let (_, params) = canonical_generic_signature(
-            &[pack],
-            &[TyKind::Dependent(DependentType::Parameter(element)).into()],
-        );
-        params.into_iter().next().expect("one parameter")
-    }
-
-    #[test]
-    fn a_pack_read_by_a_dependent_type_is_its_signature_slot() {
-        assert_eq!(
-            pack_element_signature("Getter.get", 1),
-            pack_element_signature("S.get", 1)
-        );
-        assert_ne!(
-            pack_element_signature("Getter.get", 1),
-            pack_element_signature("S.get", 0)
         );
     }
 }

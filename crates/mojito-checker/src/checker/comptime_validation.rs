@@ -600,7 +600,7 @@ pub(in crate::checker) struct NestedScope {
     /// The signatures of the nested `def`s bound so far in any block of
     /// the body, by name: a nested `def`'s identity is scoped to its
     /// enclosing function, though its name is looked up in its block.
-    signatures: HashMap<String, Vec<Ty>>,
+    signatures: HashMap<String, Vec<TableType>>,
     /// The index binders of the body's own `comptime for` loops around
     /// the statement being checked, outermost first.
     loops: Vec<ParamDecl>,
@@ -663,6 +663,7 @@ impl Checker<'_> {
         name: &str,
         ty: &Ty,
     ) -> Result<(), TypeError> {
+        let ty = self.table_type(ty.clone())?;
         let depth = self.function_bases.len();
         let Some(scope) = self
             .nested_scopes
@@ -674,11 +675,11 @@ impl Checker<'_> {
         let declared = scope.signatures.entry(name.to_string()).or_default();
         if declared
             .iter()
-            .any(|earlier| same_callable_signature(earlier, ty))
+            .any(|earlier| same_callable_signature(self.ctx, earlier, &ty))
         {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
-        declared.push(ty.clone());
+        declared.push(ty);
         Ok(())
     }
 
@@ -2724,7 +2725,7 @@ impl Checker<'_> {
                 |info| {
                     let origin = mojito_types::origin::Origin::Static;
                     super::instance_with_origin(
-                        &info.params,
+                        info.params.decls(),
                         &conversion.constructed,
                         id,
                         &origin,
@@ -3423,7 +3424,7 @@ impl Checker<'_> {
             let declaration = interfaces.function_declaration(symbol)?;
             let method = mojito_symbol::symbol::split_method_symbol(overload_base(symbol))
                 .and_then(|(owner, method)| {
-                    Some((method, !self.structs.get(owner)?.params.is_empty()))
+                    Some((method, !self.structs.get(owner)?.params.decls().is_empty()))
                 });
             ApplicableFunction::imported(declaration, method, self.folded_builtins.get(symbol))
         });
@@ -3623,13 +3624,13 @@ impl Checker<'_> {
     ) -> Option<Result<Vec<ParamExpr>, ()>> {
         // An origin's `mut=` binder, which an application binds, takes its
         // value from a place no display lends.
-        if ParamDecl::mutability_binders(&signature.declared)
+        if ParamDecl::mutability_binders(signature.declared.decls())
             .next()
             .is_some()
         {
             return None;
         }
-        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(&signature.declared)
+        let decls: Vec<ParamDecl> = ParamDecl::argument_binders(signature.declared.decls())
             .cloned()
             .collect();
         if decls.is_empty() {

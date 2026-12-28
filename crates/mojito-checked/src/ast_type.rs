@@ -46,10 +46,12 @@ use pliron::r#type::{Type, TypeHandle};
 
 mod conformance;
 mod conversions;
+mod signature;
 mod table;
 
 pub use conformance::ElementAnswer;
-pub use table::TableType;
+pub use signature::SignatureTypes;
+pub use table::{TableParams, TableType};
 
 /// A type of the program, a node of the compile's one context.
 ///

@@ -370,7 +370,7 @@ impl Checker<'_> {
                     Some(info) => (
                         {
                             let mut bindings = info.instance_substitution(targs);
-                            bindings.govern(&info.params);
+                            bindings.govern(info.params.decls());
                             bindings.infer_mutabilities(&|_, origin| {
                                 self.rooted_binder_mutability(origin)
                             });
@@ -585,6 +585,7 @@ impl Checker<'_> {
             .structs
             .get(name)?
             .params
+            .decls()
             .iter()
             .enumerate()
             .filter(|(_, decl)| !decl.is_pack_list())

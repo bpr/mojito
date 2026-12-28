@@ -1414,14 +1414,14 @@ impl Checker<'_> {
             return ty;
         };
         let mut arguments = arguments.clone();
-        let whole = arguments.len() == info.params.len();
+        let whole = arguments.len() == info.params.decls().len();
         if let Some((&step, rest)) = path.split_first() {
             let position = if whole {
                 Some(step)
             } else {
                 // An application that leaves out a binder spells its type
                 // arguments in declared order.
-                let nth = info.params[..step.min(info.params.len())]
+                let nth = info.params.decls()[..step.min(info.params.decls().len())]
                     .iter()
                     .filter(|decl| matches!(decl, ParamDecl::Type { .. }))
                     .count();
@@ -1450,10 +1450,11 @@ impl Checker<'_> {
             *argument = argument.with_origin(origin.clone());
         }
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
-        ParamDecl::place_raw_origins(&info.params, &mut arguments);
-        if let Some(index) = ParamDecl::governing_mutability_binder(&info.params, slot)
+        ParamDecl::place_raw_origins(info.params.decls(), &mut arguments);
+        if let Some(index) = ParamDecl::governing_mutability_binder(info.params.decls(), slot)
             .and_then(|decl| {
                 info.params
+                    .decls()
                     .iter()
                     .position(|candidate| candidate.id() == decl.id())
             })
@@ -1461,7 +1462,7 @@ impl Checker<'_> {
             && arguments[index].is_unsolved()
         {
             arguments[index] = TyArg::expr(self.origin_mutability_slot(
-                &info.params[index],
+                &info.params.decls()[index],
                 origin,
                 mutability.as_ref(),
             ));

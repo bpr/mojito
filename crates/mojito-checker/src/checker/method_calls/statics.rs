@@ -124,7 +124,7 @@ impl Checker<'_> {
             let bracket = self.struct_bracket(sname, struct_targs)?;
             self.resolve_explicit_use_params(
                 sname,
-                &info.params,
+                info.params.decls(),
                 (struct_targs, &bracket.explicit),
                 &[],
                 &[],
@@ -373,7 +373,7 @@ impl Checker<'_> {
             // A default reading the struct's own binder (`[m: Int =
             // Self.n + 1]`) reads the receiver's argument, as a method
             // call's does.
-            let at_receiver = self.method_decls_at_receiver(sig, info, tyargs);
+            let at_receiver = self.method_decls_at_receiver(sig, info, tyargs)?;
             // The sole candidate's failed instantiation is the call's
             // diagnostic, as at the pin.
             let instantiated = match self.instantiate_method_generics(
@@ -392,7 +392,7 @@ impl Checker<'_> {
                 Err(_) => continue,
             };
             let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(sig, &info.params, reference);
+                let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
             let declared_ret = instantiated.bound_result(
@@ -420,7 +420,7 @@ impl Checker<'_> {
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
-                &info.params,
+                info.params.decls(),
                 tyargs,
             ) {
                 if single_candidate
@@ -496,7 +496,7 @@ impl Checker<'_> {
                     ref_params: sig.ref_params.clone(),
                     ref_return,
                     param_types: params,
-                    param_decls: sig.declared.clone(),
+                    param_decls: sig.declared.decls().to_vec(),
                     instantiation,
                     declared_instantiation,
                     parameter_names: sig.names.clone(),
@@ -567,7 +567,7 @@ impl Checker<'_> {
             method,
             selected,
             &candidate_sigs,
-            &info.params,
+            info.params.decls(),
             &bracket.bound,
             (param_args, args, kwargs),
         )
@@ -634,7 +634,7 @@ impl Checker<'_> {
                 .collect();
             // An own binder is bound already, to an origin whose ids are the
             // caller's; a refinement whose binder stays open refines nothing.
-            if super::super::origins::declared_origin_binders(&sig.declared)
+            if super::super::origins::declared_origin_binders(sig.declared.decls())
                 .next()
                 .is_none()
             {
@@ -851,7 +851,10 @@ impl Checker<'_> {
         // as a construction's instance does.
         let (patterns, actuals) =
             self.constructed_unification(sname, receiver, &patterns, &actuals);
-        let params = self.structs.get(sname).map_or(&[][..], |info| &info.params);
+        let params = self
+            .structs
+            .get(sname)
+            .map_or(&[][..], |info| info.params.decls());
         self.resolve_explicit_use_params(
             sname,
             params,
@@ -901,7 +904,7 @@ impl Checker<'_> {
                     .any(|(binder, _)| *binder == id)
         };
         crate::checker::origins::uninferred_origin_parameter(
-            &info.params,
+            info.params.decls(),
             &origin_bound,
             &|binder| bracket.mutabilities.iter().any(|(id, _)| id == binder),
         )

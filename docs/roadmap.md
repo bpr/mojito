@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3750**.
+Next free ID: **R3751**.
 
 ## Ordered Work
 
@@ -1442,28 +1442,11 @@ Track: `waist-w7b`.
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
 checker's 967 mentions of `TyKind`, by file. The `waist-w7a` track's
 intro holds the stage's rules. A table's row holds each type as a `TableType`,
-the type's `AstType` beside its `Ty`, and an annotation resolves to one. A
-slice moves its files' readers from `.ty()` to `.handle()`. The stage's next
-four entries are in `waist-w7b2`.
-
-- [ ] **R3747 A declaration's parameter list in the checker is a list of
-  `ParamDecl`s**
-
-  Slice W7.7a of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's list is part of the declaration's generator type. In the
-    dialects it is `import_generator(ctx, decls, NoneType)`, as
-    `StructForm::params` holds it, read through
-    `kgen::declared_params::DeclaredParams`.
-  - Sites: `StructInfo::params`, `MethodSig::declared`, `ComptimeAlias::decls`,
-    and the lists of `MemberTemplate`. Their readers are 341 places in 28
-    files, most in `declarations.rs` (67), `generics.rs` (38), `checker.rs`
-    (36), and `type_resolution.rs` (31).
-  - `canonical_generic_signature` (`mojito-types/src/types.rs`), which compares
-    two declarations' lists, becomes `contract_identity`
-    (`kgen/param/generator.rs`).
-  - Done when no table holds a `ParamDecl` without its handle.
-  - Depends on R3572 (W7.7).
-  - Model: Opus, Not Planned.
+the type's `AstType` beside its `Ty`, and an annotation resolves to one. It
+holds a parameter list as a `TableParams`, the list's generator beside its
+`ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`, and
+from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. The stage's
+next five entries are in `waist-w7b2`.
 
 - [ ] **R3574 Generic inference unifies `Ty`s**
 
@@ -1485,6 +1468,8 @@ four entries are in `waist-w7b2`.
   Slice W7.10 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `traits.rs` (73 matches), `traits_support.rs`, and
     `trait_defaults.rs`.
+  - `generic_callable_shapes_match` (`traits_support.rs`) compares two generic
+    callables over `Ty` (`erase_generic_callable_binders`).
   - Done when the three files name no `TyKind`.
   - Depends on R3574 (W7.9).
   - Model: Opus, Not Planned.
@@ -1576,6 +1561,27 @@ table's row holds.
   - Depends on R3579 (W7.14).
   - Model: Opus, Planned.
 
+- [ ] **R3750 A declaration's parameter list is built as `ParamDecl`s and then
+  imported**
+
+  Slice W7.14b of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's parser builds the generator type's inputs as it reads each
+    parameter. `Checker::classify_param_list` builds `ParamDecl`s, and the row
+    that holds them imports the list.
+  - The lists of the declaration being checked have no handle: `self_decls`,
+    `enclosing_param_decls`, and `classifying_param_decls` of `Checker`, with
+    the `generic_parameters` fact.
+  - Readers the slices before this one leave on `TableParams::decls`: a list
+    passed on as `&[ParamDecl]`, most in `declarations.rs`, `generics.rs`,
+    `constraints.rs`, and `origins/construct.rs`. The checker names `ParamDecl`
+    787 times in 38 files at R3747.
+  - A default and a `where` clause are imported where they enter a list until
+    R3583.
+  - `TableParams` becomes its handle with its last `.decls()`.
+  - Done when no file of `mojito-checker` names `ParamDecl`.
+  - Depends on R3749 (W7.14a).
+  - Model: Opus, Planned.
+
 ### The Check Types With The Dialects' Types: Origins And Parameters
 
 Track: `waist-w7c`.
@@ -1623,7 +1629,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - Most are in `constraints.rs`, `comptime_validation.rs`, `generics.rs`, and
     `type_resolution.rs`.
   - Done when no file of `mojito-checker` names either type.
-  - Depends on R3749 (W7.14a).
+  - Depends on R3750 (W7.14b).
   - Model: Opus, Planned.
 
 - [ ] **R3584 The checker holds a compile-time value as a `CtValue`**

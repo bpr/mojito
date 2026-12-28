@@ -388,10 +388,13 @@ impl Checker<'_> {
                         &member.params,
                         &member.value,
                     )
-                    .map(|template| MemberTemplate::Type {
-                        decls,
-                        declared,
-                        template,
+                    .and_then(|template| {
+                        let row = |decls| self.table_params(decls).map_err(MemberBodyError::Failed);
+                        Ok(MemberTemplate::Type {
+                            decls: row(decls)?,
+                            declared: row(declared)?,
+                            template,
+                        })
                     })
                 });
                 let template = match as_type {
@@ -419,7 +422,10 @@ impl Checker<'_> {
                         // binds an origin binder in its slot.
                         let decls = self.classify_param_list(&member_owner, &member.params)?;
                         match self.lower_parametric_value(&decls, &member.value, declared) {
-                            Ok(body) => MemberTemplate::Value { decls, body },
+                            Ok(body) => MemberTemplate::Value {
+                                decls: self.table_params(decls)?,
+                                body,
+                            },
                             // A body that evaluated neither to a type nor
                             // to a value reports why it did not evaluate.
                             Err(value_error) => {
@@ -574,7 +580,7 @@ impl Checker<'_> {
         for (index, keeps_default, _) in &open {
             let param = explicit[*index];
             let erased = info.explicit_params().nth(*index).is_none_or(|decl| {
-                decl.is_origin() || decl.is_origin_mutability_binder(&info.params)
+                decl.is_origin() || decl.is_origin_mutability_binder(info.params.decls())
             });
             if param.name.starts_with('*') || erased {
                 return Ok(None);
@@ -1091,7 +1097,7 @@ impl Checker<'_> {
                 ));
             }
             AliasBody::Type(ty)
-                if mojito_ast::call::bracket_unbound_slots(&alias.decls, args)
+                if mojito_ast::call::bracket_unbound_slots(alias.params.decls(), args)
                     .is_ok_and(|unbound| unbound.any_open()) =>
             {
                 self.param_context.type_shape(ty.ty().clone())
@@ -1101,7 +1107,7 @@ impl Checker<'_> {
         Some(
             self.apply_parametric_value(
                 name,
-                &alias.decls,
+                alias.params.decls(),
                 &body,
                 args,
                 mojito_types::param_expr::ParamBindings::new(),
@@ -1119,7 +1125,7 @@ impl Checker<'_> {
             return None;
         }
         let alias = self.comptime_aliases.get(name)?;
-        if alias.decls.is_empty() {
+        if alias.params.decls().is_empty() {
             return None;
         }
         let body = match &alias.body {
@@ -1128,7 +1134,8 @@ impl Checker<'_> {
             AliasBody::Type(ty) => self.param_context.type_shape(ty.ty().clone()),
             AliasBody::Generator | AliasBody::OriginValue => return None,
         };
-        self.generator_constant(alias.decls.clone(), body).ok()
+        self.generator_constant(alias.params.decls().to_vec(), body)
+            .ok()
     }
 
     /// Whether `expr` applies a value-bodied generic alias (`First[5, 6]`).
@@ -1198,10 +1205,11 @@ impl Checker<'_> {
                     .map(|ty| self.param_context.type_shape(ty)),
             );
         };
+        let decls = decls.decls();
         let label = format!("{subject}.{field}");
         Some((|| {
             let mut outer = mojito_types::param_expr::ParamBindings::new();
-            self.bind_declared(&mut outer, &info.params, &arguments)?;
+            self.bind_declared(&mut outer, info.params.decls(), &arguments)?;
             let (value, bound) = self.apply_parametric_value(&label, decls, body, args, outer)?;
             let value = self
                 .param_context
@@ -4844,7 +4852,7 @@ impl Checker<'_> {
         let (owner, arguments) = mojito_types::types::nominal_parts(base.meta().as_value()?)?;
         let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
         let info = self.structs.get(owner)?;
-        let (_, argument) = ParamDecl::aligned_pairs(&info.params, &arguments)
+        let (_, argument) = ParamDecl::aligned_pairs(info.params.decls(), &arguments)
             .find(|(decl, _)| decl.name() == field)?;
         match argument {
             TyArg::Val(_) => argument.value_expr(),
@@ -5056,7 +5064,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let member = info.associated_value_types.get(field).map(TableType::ty);
         let declared = member.or_else(|| {
-            info.params.iter().find_map(|decl| match decl {
+            info.params.decls().iter().find_map(|decl| match decl {
                 ParamDecl::Value { name, ty, .. } if name == field => Some(ty),
                 _ => None,
             })
@@ -6107,7 +6115,7 @@ impl Checker<'_> {
     pub(super) fn predicate_alias(&self, name: &str) -> Option<(&[ParamDecl], &GenericConstraint)> {
         let alias = self.comptime_aliases.get(name)?;
         match &alias.body {
-            AliasBody::Predicate(constraint) => Some((&alias.decls, constraint)),
+            AliasBody::Predicate(constraint) => Some((alias.params.decls(), constraint)),
             AliasBody::Type(_)
             | AliasBody::Value(_)
             | AliasBody::Generator
@@ -7550,7 +7558,7 @@ impl Checker<'_> {
         field: &str,
     ) -> Option<Result<ParamExpr, TypeError>> {
         let (decl, argument) =
-            ParamDecl::aligned_pairs(&info.params, arguments).find(|(decl, _)| {
+            ParamDecl::aligned_pairs(info.params.decls(), arguments).find(|(decl, _)| {
                 matches!(decl, ParamDecl::Value { .. } | ParamDecl::Origin { .. })
                     && decl.name().trim_start_matches('*') == field
             })?;
@@ -7563,7 +7571,7 @@ impl Checker<'_> {
             return None;
         }
         let value = if argument.is_unsolved() {
-            self.deferred_mutability_value(&info.params, arguments, decl)
+            self.deferred_mutability_value(info.params.decls(), arguments, decl)
                 .map_or_else(|| argument.clone(), TyArg::expr)
         } else {
             argument.clone()
@@ -7595,7 +7603,7 @@ impl Checker<'_> {
         let subject = self.member_subject(object)?;
         let (name, arguments) = self.nominal_struct(&subject)?;
         let info = self.structs.get(name)?;
-        ParamDecl::aligned_pairs(&info.params, &arguments).find_map(|(decl, argument)| {
+        ParamDecl::aligned_pairs(info.params.decls(), &arguments).find_map(|(decl, argument)| {
             match argument {
                 TyArg::Origin(origin, ..) if decl.name() == field => Some(origin.clone()),
                 _ => None,
@@ -8001,7 +8009,7 @@ fn struct_origin_bindings(
     info: &StructInfo,
     arguments: &[TyArg],
 ) -> HashMap<u32, mojito_types::origin::Origin> {
-    declared_origin_bindings(&info.params, arguments)
+    declared_origin_bindings(info.params.decls(), arguments)
 }
 
 /// The origin each origin binder of `decls` is bound to by `arguments`,

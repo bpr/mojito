@@ -512,7 +512,7 @@ impl Checker<'_> {
             .into_iter()
             .zip(default_overloads)
             .map(|(shape, (overload, member, declared))| {
-                shape.at_requirement(overload, member, &declared)
+                shape.at_requirement(overload, member, declared.decls())
             })
             .collect();
         self.traits.insert(
@@ -783,7 +783,7 @@ impl Checker<'_> {
             )?;
         }
         let sig = MethodSig {
-            declared,
+            declared: self.table_params(declared)?,
             availability: Vec::new(),
             has_self: true,
             params: self.table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
@@ -908,6 +908,7 @@ impl Checker<'_> {
             },
             decls.clone(),
         );
+        let params = self.table_params(decls)?;
 
         let explicit_destroy_message = self
             .check_decorators(
@@ -934,7 +935,7 @@ impl Checker<'_> {
         self.structs.insert(
             name.to_string(),
             StructInfo {
-                params: decls,
+                params,
                 source_params: type_params.to_vec(),
                 module: mojito_module::module::declaring_module_path(
                     name,
@@ -1112,8 +1113,9 @@ impl Checker<'_> {
                 },
                 decls.clone(),
             );
+            let params = self.table_params(decls)?;
             if let Some(info) = self.structs.get_mut(&name) {
-                info.params = decls;
+                info.params = params;
             }
         }
         Ok(())
@@ -1135,7 +1137,7 @@ impl Checker<'_> {
             ))
         })?;
         let decls = info.decls().into_owned();
-        let param_decls = info.params.clone();
+        let param_decls = info.params.decls().to_vec();
         let self_ty = Self::struct_instance_type(name, info.self_arguments());
         let self_row = self.table_type(self_ty.clone())?;
         let saved = SavedStructScope {
@@ -1287,8 +1289,10 @@ impl Checker<'_> {
                 .structs
                 .get_mut(name)
                 .expect("struct existence checked above");
-            if let Some(constraints) = ParamDecl::clause_constraints(&mut info.params) {
+            let mut params = info.params.decls().to_vec();
+            if let Some(constraints) = ParamDecl::clause_constraints(&mut params) {
                 constraints.push(constraint);
+                info.params = super::table_params(self.ctx, params)?;
             }
         }
         let updated_decls = self
@@ -1296,7 +1300,8 @@ impl Checker<'_> {
             .get(name)
             .expect("struct existence checked above")
             .params
-            .clone();
+            .decls()
+            .to_vec();
         self.generic_parameters.borrow_mut().insert(
             mojito_checked::checked::GenericSite::Struct {
                 module: declaration.module.clone(),
@@ -1765,7 +1770,7 @@ impl Checker<'_> {
                 declaration: name.to_string(),
                 method: method_index,
             },
-            sig.declared.clone(),
+            sig.declared.decls().to_vec(),
         );
         let mut types = self.declaration_types.borrow_mut();
         for (param, ty) in all_types.iter().enumerate() {
@@ -1803,7 +1808,7 @@ impl Checker<'_> {
             &sig.ref_params,
             &sig.origin_binders,
             &sig.param_tys(),
-            &sig.declared,
+            sig.declared.decls(),
         )?;
         self.declaration_effects.borrow_mut().insert(
             result,
@@ -2152,7 +2157,7 @@ impl Checker<'_> {
             let Some(info) = checker.structs.get(current_name) else {
                 return Ok(());
             };
-            let subst = struct_subst(&info.params, args);
+            let subst = struct_subst(info.params.decls(), args);
             for (_, field_ty) in &info.fields {
                 visit_field(checker, root, &substitute(field_ty.ty(), &subst), visiting)?;
             }
@@ -2239,7 +2244,7 @@ impl Checker<'_> {
                     })?;
             for req_sig in req_sigs {
                 let want = self.requirement_at(
-                    &own_origins_past(self.ctx, req_sig, struct_info.params.len())?,
+                    &own_origins_past(self.ctx, req_sig, struct_info.params.decls().len())?,
                     self_ty,
                 )?;
                 let satisfies = |got: &MethodSig| {
@@ -2299,7 +2304,7 @@ impl Checker<'_> {
             let witness_decls = struct_info.parameterized_associated.get(member).map(
                 |definition| match &definition.template {
                     MemberTemplate::Value { decls, .. } | MemberTemplate::Type { decls, .. } => {
-                        decls.as_slice()
+                        decls.decls()
                     }
                 },
             );
@@ -2349,7 +2354,7 @@ impl Checker<'_> {
                 if let (CtMemberReq::Value(expected), MemberTemplate::Value { decls, body }) =
                     (req, &parameterized.template)
                 {
-                    if !generator_witnesses(decls, body, expected.ty()) {
+                    if !generator_witnesses(decls.decls(), body, expected.ty()) {
                         return Err(TypeError::TraitComptimeMemberMismatch {
                             struct_name: name.to_string(),
                             trait_name: tr.to_string(),
@@ -3088,7 +3093,7 @@ impl Checker<'_> {
                                 kw_variadic: sig.kw_variadic.clone().map(TableType::into_ty),
                                 variadic_convention: sig.variadic_convention,
                                 receiver_convention: sig.self_convention,
-                                param_decls: sig.declared.clone(),
+                                param_decls: sig.declared.decls().to_vec(),
                                 return_type: sig.ret.ty().clone(),
                             }
                         })

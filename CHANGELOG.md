@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A declaration's parameter list is held in the checker's tables as the
+  dialects hold it (R3747), as upstream's is part of the declaration's
+  generator type: a struct's, a method's, an alias's, and a `comptime`
+  member's. Each keeps its `ParamDecl`s beside it until the rules that read one
+  move. Two overloads, and a method and the requirement it witnesses, are
+  compared by the dialects' one rule for a signature's identity. The package
+  format is 366, and no program's output changes.
+
 - An annotation resolves to a type as the dialects hold it (R3573), as
   upstream's gives an `ASTType`, with its `Ty` beside it until the rules that
   read one move. A diagnostic's one printer now reads which arguments are

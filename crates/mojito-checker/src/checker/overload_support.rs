@@ -1,12 +1,10 @@
-//! Overload and signature support: canonical generic signatures,
-//! callable identity/equivalence, lowered names, transfer-effect
-//! wrapping, ranking, and overload selection.
+//! Overload and signature support: callable identity/equivalence, lowered
+//! names, transfer-effect wrapping, ranking, and overload selection.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangMethod;
 use mojito_types::types::FuncTy;
-pub use mojito_types::types::canonical_generic_signature;
 
 /// Whether control can leave the owned iterator before exhaustion. A `break`
 /// belongs to the nearest loop, while return/raise escape through every nested
@@ -199,33 +197,6 @@ pub(super) fn fold_constraint_conjunction(constraints: &[GenericConstraint]) -> 
     folded.unwrap_or(GenericConstraint::Bool(true))
 }
 
-pub(super) fn canonical_generic_parameter_shape(
-    decls: &[ParamDecl],
-    params: &[Ty],
-    variadic: Option<&Ty>,
-    kw_variadic: Option<&Ty>,
-) -> (Vec<ParamDecl>, Vec<Ty>, Option<Ty>, Option<Ty>) {
-    let mut signature = params.to_vec();
-    let variadic_index = variadic.map(|parameter| {
-        let index = signature.len();
-        signature.push(parameter.clone());
-        index
-    });
-    let kw_variadic_index = kw_variadic.map(|parameter| {
-        let index = signature.len();
-        signature.push(parameter.clone());
-        index
-    });
-    let (decls, signature) =
-        canonical_generic_signature(&ParamDecl::argument_view(decls), &signature);
-    (
-        decls,
-        signature[..params.len()].to_vec(),
-        variadic_index.map(|index| signature[index].clone()),
-        kw_variadic_index.map(|index| signature[index].clone()),
-    )
-}
-
 pub(super) fn callable_parameter_count(ty: &Ty) -> Option<usize> {
     ty.callable().map(|func| func.params.len())
 }
@@ -245,31 +216,26 @@ pub(super) fn symbol_equivalent_params(a: &[Ty], b: &[Ty]) -> bool {
 
 /// Current Mojo overloads a free function on a read versus an owned (`var`)
 /// parameter of the same type, so ownership is part of callable identity.
-pub(super) fn same_callable_signature(a: &Ty, b: &Ty) -> bool {
-    owned_parameters(a) == owned_parameters(b)
-        && mojito_symbol::symbol::VariadicKey::from_callable(a)
-            .map(|collector| collector.position())
-            == mojito_symbol::symbol::VariadicKey::from_callable(b)
-                .map(|collector| collector.position())
-        && match (a.as_generic_func(), b.as_generic_func()) {
-            (Some(a), Some(b)) => {
-                canonical_generic_parameter_shape(
-                    a.decls,
-                    &a.params,
-                    a.variadic.as_ref(),
-                    a.kw_variadic.as_ref(),
-                ) == canonical_generic_parameter_shape(
-                    b.decls,
-                    &b.params,
-                    b.variadic.as_ref(),
-                    b.kw_variadic.as_ref(),
-                )
-            }
-            (None, None) => a.callable().zip(b.callable()).is_some_and(|(a, b)| {
-                symbol_equivalent_params(&a.params, &b.params)
-                    && a.variadic == b.variadic
-                    && a.kw_variadic == b.kw_variadic
-            }),
+///
+/// Two generic functions' arguments are compared with each one's parameters
+/// its own by position ([`takes_same_arguments`](mojito_checked::ast_type::AstType::takes_same_arguments)).
+pub(super) fn same_callable_signature(ctx: &Context, a: &TableType, b: &TableType) -> bool {
+    let (left, right) = (a.ty(), b.ty());
+    let collector_position = |ty| {
+        mojito_symbol::symbol::VariadicKey::from_callable(ty).map(|collector| collector.position())
+    };
+    owned_parameters(left) == owned_parameters(right)
+        && collector_position(left) == collector_position(right)
+        && match (left.as_generic_func(), right.as_generic_func()) {
+            (Some(_), Some(_)) => a.handle().takes_same_arguments(ctx, b.handle()),
+            (None, None) => left
+                .callable()
+                .zip(right.callable())
+                .is_some_and(|(left, right)| {
+                    symbol_equivalent_params(&left.params, &right.params)
+                        && left.variadic == right.variadic
+                        && left.kw_variadic == right.kw_variadic
+                }),
             _ => false,
         }
 }

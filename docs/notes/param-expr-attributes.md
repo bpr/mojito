@@ -214,7 +214,7 @@ environment (`substitute_at`), which is what closes `S[Int, 3].Alias`.
 A generic callable contract's own binders are `$contract` slots, numbered by
 position (`ParamId::signature_slot`), so two contracts spelled alike are one
 type by construction. `def[w: Int](…)` and `def[n: Int](…)` are two types, as
-at the pin, and one conformance identity (`canonical_generic_signature`).
+at the pin, and one conformance identity (`contract_identity`).
 
 The checker opens a declaration's value parameters as a scope level beside its
 type parameters (`push_param_scope`; `tparams.pop()` closes both), which is
@@ -241,7 +241,7 @@ contract lost its binder and a call through `f` could not infer it
 own `type_params`); and trait conformance compared method shapes with their
 binders' spellings, rejecting a witness spelled `push[X: Hasher]` for a
 requirement spelled `push[H: Hasher]` (`method_satisfies_requirement` now
-canonicalizes both shapes through `canonical_generic_signature`, whose
+compares both shapes through `contract_identity`, whose
 binders are `CONTRACT_BINDER_OWNER` slots).
 `assets/ok/trait_method_binder_spelling.mojo`,
 `assets/ok/same_spelled_type_params.mojo`, and the `comptime_test`

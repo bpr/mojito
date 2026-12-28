@@ -1219,14 +1219,14 @@ impl Checker<'_> {
             let receiver = Self::lent_receiver_origins(name, accessor, vt, source)?;
             for (index, element) in plan.iter_mut().enumerate() {
                 element.accessor = Some(format!("{name}.__getitem_param__"));
-                element.param_decls.clone_from(&accessor.declared);
+                element.param_decls = accessor.declared.decls().to_vec();
                 // The element's index is the accessor's one argument
                 // binder's value, as the call `t[index]` applies it.
                 let index = i64::try_from(index).map_err(|_| {
                     TypeError::InvariantViolation("tuple element index overflows Int".into())
                 })?;
                 element.instantiated_args = self.declared_call_arguments(
-                    &accessor.declared,
+                    accessor.declared.decls(),
                     &[TyArg::value(CtValue::Int(index))],
                     &HashMap::new(),
                     receiver.as_ref(),
@@ -4642,7 +4642,7 @@ impl Checker<'_> {
             }
         }
         mojito_types::closure_trait::declare_closure_trait(&name, &contract);
-        let params = storage.origin_parameters(&name, 0);
+        let params = self.table_params(storage.origin_parameters(&name, 0))?;
         let fields = storage
             .fields
             .iter()
@@ -4729,9 +4729,10 @@ impl Checker<'_> {
             variadic: false,
             constraints: Vec::new(),
         };
+        let params = self.table_params(vec![callee])?;
         let conformance = self.table_type(signature.clone())?;
         self.structs.synthesize(&name, || super::StructInfo {
-            params: vec![callee],
+            params,
             source_params: Vec::new(),
             module: String::new(),
             conforms: mojito_symbol::symbol::INFLATED_FUNCTION_CONFORMANCES
@@ -5024,10 +5025,11 @@ impl Checker<'_> {
                 })
             })
             .flatten();
+        let params = self.table_params(decls)?;
         self.comptime_aliases.insert(
             name.to_string(),
             ComptimeAlias {
-                decls,
+                params,
                 body,
                 value: value.clone(),
                 source_defaults: type_params
@@ -5060,7 +5062,7 @@ impl Checker<'_> {
             && self
                 .structs
                 .get(name)
-                .is_some_and(|info| !info.params.is_empty()))
+                .is_some_and(|info| !info.params.decls().is_empty()))
         .then(|| name.clone())
     }
 
@@ -5083,7 +5085,7 @@ impl Checker<'_> {
                 .as_ref()
                 .and_then(|signature| match signature.origin {
                     SigOrigin::Bound(Origin::Param(id))
-                        if super::origins::declared_origin_binders(&accessor.declared)
+                        if super::origins::declared_origin_binders(accessor.declared.decls())
                             .any(|own| own == id) =>
                     {
                         Some((signature, id))
@@ -5094,7 +5096,7 @@ impl Checker<'_> {
             return Ok(None);
         };
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
-            (signature, &accessor.declared),
+            (signature, accessor.declared.decls()),
             id,
             (vt, vt),
             (source.origin.clone(), source.mutability.clone()),
@@ -5106,7 +5108,7 @@ impl Checker<'_> {
             &[pattern],
             &[(0, &actual)],
             super::origins::CalleeBinders::Declared(
-                super::origins::declared_origin_binders(&accessor.declared).collect(),
+                super::origins::declared_origin_binders(accessor.declared.decls()).collect(),
             ),
         )
         .map(Some)
@@ -5363,10 +5365,13 @@ fn closure_call_method(
         .as_ref()
         .map(|_| func.keyword_only.unwrap_or(func.params.len()));
     Ok(Some(MethodSig {
-        declared: contract
-            .kind()
-            .as_generic_func()
-            .map_or_default(|generic| generic.decls.to_vec()),
+        declared: super::table_params(
+            ctx,
+            contract
+                .kind()
+                .as_generic_func()
+                .map_or_default(|generic| generic.decls.to_vec()),
+        )?,
         names: func.names.clone(),
         required: func.required.clone(),
         defaults: func

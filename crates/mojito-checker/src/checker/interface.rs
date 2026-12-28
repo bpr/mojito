@@ -294,7 +294,7 @@ impl<'c> InstalledInterfaces<'c> {
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.decls.is_empty() => Some(ty.ty()),
+            AliasBody::Type(ty) if alias.params.decls().is_empty() => Some(ty.ty()),
             _ => None,
         }
     }
@@ -336,7 +336,7 @@ impl<'c> InstalledInterfaces<'c> {
                     .iter()
                     .find(|(struct_name, _)| struct_name == name)
             })
-            .map_or_default(|(_, info)| info.params.as_slice());
+            .map_or_default(|(_, info)| info.params.decls());
         let defaulted_as_struct = |argument: &mojito_ast::ast::ParamArg| {
             let mojito_ast::ast::ParamArg::Named {
                 name: keyword,
@@ -352,10 +352,10 @@ impl<'c> InstalledInterfaces<'c> {
             else {
                 return false;
             };
-            let alias_default = value_default(&alias.decls, binder);
+            let alias_default = value_default(alias.params.decls(), binder);
             alias_default.is_some() && alias_default == value_default(struct_params, keyword)
         };
-        let binders: Vec<&str> = alias.decls.iter().map(ParamDecl::name).collect();
+        let binders: Vec<&str> = alias.params.decls().iter().map(ParamDecl::name).collect();
         let args = args
             .iter()
             .filter(|argument| !defaulted_as_struct(argument))
@@ -382,7 +382,7 @@ impl<'c> InstalledInterfaces<'c> {
             .structs
             .iter()
             .find(|(struct_name, _)| struct_name == name)
-            .map(|(_, info)| info.params.as_slice())
+            .map(|(_, info)| info.params.decls())
     }
 
     /// The compile-time parameters the reached module alias `name`
@@ -394,7 +394,7 @@ impl<'c> InstalledInterfaces<'c> {
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
-        let parameters = aliases[position].1.decls.as_slice();
+        let parameters = aliases[position].1.params.decls();
         (!parameters.is_empty()).then_some(parameters)
     }
 
@@ -1226,7 +1226,7 @@ impl DeclarationInterface {
             if methods.is_some() {
                 info.methods = MethodTable::default();
             }
-            info.params = Vec::new();
+            info.params = TableParams::new(ctx, Vec::new())?;
             info.fields.replace(Vec::new());
             info.explicit_destroy_message = None;
             info.explicit_destructors = HashMap::new();
@@ -1305,7 +1305,7 @@ impl DeclarationInterface {
                 .iter_mut()
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
-            info.params.clone_from(&declaration.param_decls);
+            info.params = TableParams::new(ctx, declaration.param_decls.clone())?;
             info.fields.replace(table_fields(ctx, &declaration.fields)?);
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
@@ -1329,7 +1329,8 @@ impl DeclarationInterface {
                                 function.lowered_name
                             )
                         })?;
-                let sig = residue.sig(ctx, method, qualifier, info.params.len(), function)?;
+                let sig =
+                    residue.sig(ctx, method, qualifier, info.params.decls().len(), function)?;
                 info.methods
                     .entry(method.to_string())
                     .or_default()
@@ -1503,7 +1504,7 @@ fn struct_projection_differs(
     [
         (
             "parameters",
-            same_bytes(&info.params, &declaration.param_decls),
+            same_bytes(&info.params.decls(), &declaration.param_decls),
         ),
         (
             "fields",
@@ -1550,7 +1551,7 @@ fn method_projection_differs(
         (
             "parameters",
             own_decls(method, owner_decls.len(), declaration)
-                .is_some_and(|own| same_bytes(&sig.declared, &own))
+                .is_some_and(|own| same_bytes(&sig.declared.decls(), &own))
                 && (!mojito_symbol::symbol::is_initializer_member(method)
                     || declaration
                         .param_decls
@@ -1690,7 +1691,9 @@ fn project_methods(
                 return Ok(None);
             };
             let declaration = &lowered.functions[function];
-            if let Some(fact) = method_projection_differs(method, &info.params, sig, declaration) {
+            if let Some(fact) =
+                method_projection_differs(method, info.params.decls(), sig, declaration)
+            {
                 return Err(format!(
                     "the lowered declaration of method `{lowered_name}` says other than its \
                      check of its {fact}"
@@ -1749,9 +1752,12 @@ impl MethodResidue {
     ) -> Result<MethodSig, String> {
         let ty = |ty: &Ty| TableType::new(ctx, ty.clone());
         Ok(MethodSig {
-            declared: own_decls(method, owner_decls, declaration)
-                .unwrap_or_default()
-                .to_vec(),
+            declared: TableParams::new(
+                ctx,
+                own_decls(method, owner_decls, declaration)
+                    .unwrap_or_default()
+                    .to_vec(),
+            )?,
             availability: declaration.availability.clone(),
             has_self: declaration.has_receiver || out_self_result(method, declaration),
             params: declaration
@@ -2150,7 +2156,7 @@ mod tests {
         }
         functions.sort_by(|left, right| left.lowered_name.cmp(&right.lowered_name));
         let info = StructInfo {
-            params: Vec::new(),
+            params: table_params(ctx, Vec::new()).expect("an empty list"),
             source_params: Vec::new(),
             module: String::new(),
             conforms: Vec::new(),
@@ -2209,7 +2215,7 @@ mod tests {
     }
 
     /// `interface` written to a package and read back.
-    fn reread(ctx: &Context, interface: &DeclarationInterface) -> DeclarationInterface {
+    fn reread(ctx: &mut Context, interface: &DeclarationInterface) -> DeclarationInterface {
         let mut types = SectionWriter::default();
         let bytes = encoding(ctx, &mut types, || postcard::to_stdvec(interface)).expect("encodes");
         let section = types.finish();
@@ -2217,6 +2223,7 @@ mod tests {
         let section = Arc::new(
             Section::new(Arc::new(section), 0..length, None).expect("a well-formed section"),
         );
+        section.attach(ctx);
         decoding(ctx, &section, || postcard::from_bytes(&bytes)).expect("decodes")
     }
 
@@ -2236,7 +2243,7 @@ mod tests {
 
     #[test]
     fn a_method_residue_names_its_function_and_joins_back_its_name_and_qualifier() {
-        let ctx = Context::new();
+        let mut ctx = Context::new();
         use mojito_symbol::symbol::OV_SEP;
         let (b, a) = (format!("{OV_SEP}b"), format!("{OV_SEP}a"));
         let methods = [
@@ -2249,7 +2256,7 @@ mod tests {
         let expected = qualifiers(&residue);
         residue.project(&ctx, &lowered).expect("the rows agree");
         assert!(residue.structs[0].1.methods.is_empty());
-        let mut decoded = reread(&ctx, &residue);
+        let mut decoded = reread(&mut ctx, &residue);
         decoded
             .join(&ctx, &[(Table::Structs, "S")], &lowered)
             .expect("joins");
@@ -2268,7 +2275,7 @@ mod tests {
 
     #[test]
     fn a_constant_value_is_held_once_and_joined_back() {
-        let ctx = Context::new();
+        let mut ctx = Context::new();
         let lowered = constant_n(3);
         let mut residue = residue_of_n(3);
         residue.project(&ctx, &lowered).expect("the rows agree");
@@ -2276,7 +2283,7 @@ mod tests {
             residue.comptimes,
             [] as [(std::string::String, mojito_common::literal::IntLiteral); 0]
         );
-        let mut decoded = reread(&ctx, &residue);
+        let mut decoded = reread(&mut ctx, &residue);
         decoded.join(&ctx, &KEYS, &lowered).expect("joins");
         assert!(same_bytes(&decoded.comptimes, &residue_of_n(3).comptimes));
     }

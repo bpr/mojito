@@ -832,6 +832,7 @@ impl Checker<'_> {
                 ParamDecl::Type { .. } => {
                     let Some(position) = info
                         .params
+                        .decls()
                         .iter()
                         .position(|candidate| candidate.id() == decl.id())
                     else {

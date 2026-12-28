@@ -1335,7 +1335,7 @@ impl Checker<'_> {
                     && self.conforms_to(ty, LangItem::Indexer.linked()) =>
             {
                 let info = self.structs.get(name)?;
-                let substitution = struct_subst(&info.params, arguments);
+                let substitution = struct_subst(info.params.decls(), arguments);
                 let methods = info.methods.get("__mlir_index__")?;
                 let selected = methods.iter().find(|method| {
                     method.has_self
@@ -1850,7 +1850,7 @@ impl Checker<'_> {
             _ => match ty.kind() {
                 struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
                     self.structs.get(name).is_some_and(|info| {
-                        info.params.iter().any(|decl| decl.name() == field)
+                        info.params.decls().iter().any(|decl| decl.name() == field)
                             && !info.fields.iter().any(|(name, _)| name == field)
                     })
                 }
@@ -2223,7 +2223,7 @@ impl Checker<'_> {
         let Some(constructors) = info.methods.get("__init__") else {
             return Ok(false);
         };
-        let substitution = struct_subst(&info.params, arguments);
+        let substitution = struct_subst(info.params.decls(), arguments);
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
             &info.decls(),
             &info.view_arguments(arguments),

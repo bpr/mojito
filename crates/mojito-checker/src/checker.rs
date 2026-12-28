@@ -30,7 +30,7 @@ use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::TableType;
+use mojito_checked::ast_type::{SignatureTypes, TableParams, TableType};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
 use mojito_dialect::lit::origin::import_origin;
@@ -1134,6 +1134,11 @@ impl<'c> Checker<'c> {
         table_types(self.ctx, types)
     }
 
+    /// [`table_params`] in the check's context.
+    fn table_params(&self, decls: Vec<ParamDecl>) -> Result<TableParams, TypeError> {
+        table_params(self.ctx, decls)
+    }
+
     /// [`Self::table_type`] of a type there may be none of.
     fn table_option(&self, ty: Option<Ty>) -> Result<Option<TableType>, TypeError> {
         ty.map(|ty| self.table_type(ty)).transpose()
@@ -1963,7 +1968,7 @@ impl<'c> Checker<'c> {
         {
             return (from.clone(), to.clone());
         }
-        let decls = self.structs.get(name).map(|info| info.params.as_slice());
+        let decls = self.structs.get(name).map(|info| info.params.decls());
         let deferred = |arguments: &[TyArg]| {
             decls.map_or_else(
                 || arguments.to_vec(),
@@ -2184,7 +2189,7 @@ impl<'c> Checker<'c> {
                 let contract = info.callable_conformance.as_ref()?;
                 Some(substitute(
                     contract.ty(),
-                    &struct_subst(&info.params, arguments),
+                    &struct_subst(info.params.decls(), arguments),
                 ))
             }
             _ => None,
@@ -2460,7 +2465,7 @@ impl<'c> Checker<'c> {
             (Some(id), Some(source)) => self.reference_argument(source).map_or_else(
                 || constructed.clone(),
                 |(origin, lent)| {
-                    instance_with_origin(&info.params, constructed, id, &origin, |decl| {
+                    instance_with_origin(info.params.decls(), constructed, id, &origin, |decl| {
                         self.origin_mutability_slot(decl, &origin, lent.as_ref())
                     })
                 },
@@ -2486,6 +2491,7 @@ impl<'c> Checker<'c> {
         );
         for (decl, argument) in info
             .params
+            .decls()
             .iter()
             .chain(&selected.own_decls)
             .zip(&mut instantiated)
@@ -2555,7 +2561,7 @@ impl<'c> Checker<'c> {
             let params = self
                 .structs
                 .get(name)
-                .map_or_default(|info| info.params.as_slice());
+                .map_or_default(|info| info.params.decls());
             for (decl, argument) in params.iter().zip(&mut arguments) {
                 if argument.is_unsolved() && decl.is_origin_mutability_binder(params) {
                     *argument =
@@ -2591,7 +2597,7 @@ impl<'c> Checker<'c> {
         let decls = self
             .structs
             .get(name)
-            .map_or_default(|info| info.params.as_slice());
+            .map_or_default(|info| info.params.decls());
         // The `mut=` value `to` holds beside its origin at `index`: an
         // origin at an immutable slot is that origin's `ImmOrigin` cast.
         let slot_mutability = |index: usize| match decls.get(index) {
@@ -2657,11 +2663,14 @@ impl<'c> Checker<'c> {
         if args.len() < info.decls().len() {
             return Ok(None);
         }
-        let subst = struct_subst(&info.params, args);
+        let subst = struct_subst(info.params.decls(), args);
         // The value binders (`SIMD`'s `dtype` and `length`) bind too, so a
         // parameter spelled over them (`Scalar[Self.dtype]`) is the target's.
-        let bindings =
-            mojito_types::types::struct_argument_bindings(&self.param_context, &info.params, args);
+        let bindings = mojito_types::types::struct_argument_bindings(
+            &self.param_context,
+            info.params.decls(),
+            args,
+        );
         let Some(constructors) = info.methods.get("__init__") else {
             return Ok(None);
         };
@@ -2682,8 +2691,8 @@ impl<'c> Checker<'c> {
                             declarations::refinement_admits(
                                 refined.ty(),
                                 &instance,
-                                &sig.declared,
-                                &origins::declared_origin_binders(&sig.declared)
+                                sig.declared.decls(),
+                                &origins::declared_origin_binders(sig.declared.decls())
                                     .collect::<Vec<_>>(),
                                 to,
                             )
@@ -2709,7 +2718,7 @@ impl<'c> Checker<'c> {
                         std::slice::from_ref(&parameter),
                         &[(0, from)],
                         origins::CalleeBinders::Declared(
-                            origins::declared_origin_binders(&sig.declared).collect(),
+                            origins::declared_origin_binders(sig.declared.decls()).collect(),
                         ),
                     )
                     .ok()?,
@@ -2721,8 +2730,8 @@ impl<'c> Checker<'c> {
                 if judged && !self.solved_refinement_is(name, sig, &origins, to) {
                     return None;
                 }
-                let own_mutabilities = self.own_origin_mutabilities(&sig.declared, &origins);
-                let own_origins = origins::declared_origin_binders(&sig.declared)
+                let own_mutabilities = self.own_origin_mutabilities(sig.declared.decls(), &origins);
+                let own_origins = origins::declared_origin_binders(sig.declared.decls())
                     .filter_map(|id| origins.tail(id).map(|origin| (id, origin)))
                     .collect::<HashMap<_, _>>();
                 let constructed = self.conversion_constructed(name, sig, &origins, to);
@@ -2738,7 +2747,7 @@ impl<'c> Checker<'c> {
                 // An own binder at a `mut=` the target fixes at `True` takes
                 // no place that lends less than a mutable reference.
                 let own_mutable =
-                    declarations::own_reference_binder_is_mutable(sig, &info.params, args);
+                    declarations::own_reference_binder_is_mutable(sig, info.params.decls(), args);
                 if own_mutable && lent_mutable == Some(false) {
                     return None;
                 }
@@ -2845,7 +2854,7 @@ impl<'c> Checker<'c> {
                     parameter: parameter.clone(),
                     declared_by_address,
                     own_arguments: own_arguments.clone(),
-                    own_decls: sig.declared.clone(),
+                    own_decls: sig.declared.decls().to_vec(),
                     own_mutabilities: own_mutabilities.clone(),
                     own_origins: own_origins.clone(),
                     constructed: constructed.clone(),
@@ -2853,7 +2862,7 @@ impl<'c> Checker<'c> {
                         .and_then(|_| sig.origin_binders.first())
                         .and_then(Option::as_ref)
                         .map(|(id, _)| *id)
-                        .filter(|id| struct_origin_decl(&info.params, *id).is_some()),
+                        .filter(|id| struct_origin_decl(info.params.decls(), *id).is_some()),
                     materialization: None,
                 }))
             }
@@ -3369,7 +3378,7 @@ impl<'c> Checker<'c> {
         let params = |item: LangItem| {
             self.structs
                 .get(item.linked())
-                .map_or(&[][..], |info| info.params.as_slice())
+                .map_or(&[][..], |info| info.params.decls())
         };
         mojito_types::types::variadic_collector_type(
             mojito_types::types::CollectorDecls {
@@ -3543,7 +3552,7 @@ impl PrinterDeclarations for Checker<'_> {
 
     fn infer_only_parameters(&self, symbol: &str) -> Option<Vec<bool>> {
         use mojito_ast::call::CompileTimeParam;
-        let params = &self.structs.get(symbol)?.params;
+        let params = self.structs.get(symbol)?.params.decls();
         (!params.iter().any(CompileTimeParam::variadic))
             .then(|| params.iter().map(CompileTimeParam::infer_only).collect())
     }
@@ -3610,7 +3619,7 @@ struct MethodSig {
     /// declares it: each `Origin`/`OriginSet` parameter a
     /// [`ParamDecl::Origin`] and the `Bool` binding one's `mut=` an
     /// infer-only value binder ([`Checker::classify_param_list`]).
-    declared: Vec<ParamDecl>,
+    declared: TableParams,
     availability: Vec<GenericConstraint>,
     has_self: bool,
     /// Regular parameters only; variadic element type is stored separately.
@@ -3717,7 +3726,7 @@ impl MethodSig {
     /// ([`ParamDecl::argument_binders`]): a call infers the origins from
     /// places instead.
     fn decls(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
-        ParamDecl::argument_view(&self.declared)
+        ParamDecl::argument_view(self.declared.decls())
     }
 
     /// The type of each regular parameter.
@@ -3725,20 +3734,19 @@ impl MethodSig {
         self.params.iter().map(|ty| ty.ty().clone()).collect()
     }
 
-    /// The types the signature spells, in the order [`Self::with_types`]
-    /// rewrites them: its parameters', its result, its collectors', and its
-    /// error.
-    fn types(&self) -> impl Iterator<Item = &Ty> {
-        self.params
-            .iter()
-            .chain([&self.ret])
-            .chain(&self.variadic)
-            .chain(&self.kw_variadic)
-            .chain(&self.error)
-            .map(TableType::ty)
+    /// The types the signature spells, by what each types.
+    fn signature_types(&self) -> SignatureTypes {
+        let handle = |ty: &Option<TableType>| ty.as_ref().map(TableType::handle);
+        SignatureTypes {
+            arguments: self.params.iter().map(TableType::handle).collect(),
+            collector: handle(&self.variadic),
+            keywords: handle(&self.kw_variadic),
+            error: handle(&self.error),
+            result: Some(self.ret.handle()),
+        }
     }
 
-    /// The signature with each type it spells ([`Self::types`]) what
+    /// The signature with each type it spells ([`Self::signature_types`]) what
     /// `rewrite` makes of it.
     ///
     /// # Errors
@@ -3773,7 +3781,7 @@ impl MethodSig {
         let ret = table_type(ctx, ret)?;
         let len = params.len();
         Ok(Self {
-            declared: Vec::new(),
+            declared: table_params(ctx, Vec::new())?,
             availability: Vec::new(),
             has_self: true,
             params,
@@ -3838,7 +3846,7 @@ impl SignatureDefault {
 struct StructInfo {
     /// Compile-time parameters in declared order, origin binders and their
     /// mutability binders among them; empty for a non-generic struct.
-    params: Vec<ParamDecl>,
+    params: TableParams,
     /// The declared parameter spelling, read only where new AST is cloned
     /// from it: a partially bound alias's generator
     /// ([`Checker::partially_bound_generator`]). Every semantic question,
@@ -3946,7 +3954,7 @@ impl StructInfo {
                 .registered()
                 .iter()
                 .any(|(field, _)| field == name)
-            || self.params.iter().any(|decl| decl.name() == name)
+            || self.params.decls().iter().any(|decl| decl.name() == name)
             || self.associated.registered(name)
             || self.associated_value_types.registered(name)
             || self.parameterized_associated.registered(name)
@@ -3957,19 +3965,19 @@ impl StructInfo {
     /// ([`ParamDecl::argument_binders`]): an instance carries its origins
     /// as a tail after them instead.
     fn decls(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
-        ParamDecl::argument_view(&self.params)
+        ParamDecl::argument_view(self.params.decls())
     }
 
     /// The arguments `arguments`, an instance of the struct, give its
     /// argument binders ([`Self::decls`]), position by position
     /// ([`ParamDecl::instance_argument_view`]).
     fn view_arguments<'a>(&self, arguments: &'a [TyArg]) -> std::borrow::Cow<'a, [TyArg]> {
-        ParamDecl::instance_argument_view(&self.params, arguments)
+        ParamDecl::instance_argument_view(self.params.decls(), arguments)
     }
 
     /// [`Self::decls`], borrowed binder by binder.
     fn argument_binders(&self) -> impl Iterator<Item = &ParamDecl> {
-        ParamDecl::argument_binders(&self.params)
+        ParamDecl::argument_binders(self.params.decls())
     }
 
     /// Whether the typed `fields` have arrived: a struct's members resolve
@@ -3987,18 +3995,19 @@ impl StructInfo {
     fn origin_decls(
         &self,
     ) -> impl Iterator<Item = (mojito_types::origin::OriginParamId, &ParamDecl)> {
-        struct_origin_decls(&self.params)
+        struct_origin_decls(self.params.decls())
     }
 
     /// The origin binder the struct declares as `id`.
     fn origin_decl(&self, id: mojito_types::origin::OriginParamId) -> Option<&ParamDecl> {
-        struct_origin_decl(&self.params, id)
+        struct_origin_decl(self.params.decls(), id)
     }
 
     /// The binders an application's bracket spells, in declared order: each
     /// but the infer-only ones, a pack's implicit list binder among them.
     fn explicit_params(&self) -> impl Iterator<Item = &ParamDecl> {
         self.params
+            .decls()
             .iter()
             .filter(|decl| !mojito_ast::call::CompileTimeParam::infer_only(*decl))
     }
@@ -4007,7 +4016,7 @@ impl StructInfo {
     /// parameter as itself, in place, as upstream spells `Self` over the
     /// struct's own parameters, an origin's `mut=` binder among them.
     fn self_arguments(&self) -> Vec<TyArg> {
-        ParamDecl::self_arguments(&self.params)
+        ParamDecl::self_arguments(self.params.decls())
     }
 
     /// The binder-to-origin map an instance's arguments bind, each origin
@@ -4017,7 +4026,7 @@ impl StructInfo {
         &self,
         arguments: &[TyArg],
     ) -> HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin> {
-        ParamDecl::instance_origins(&self.params, arguments)
+        ParamDecl::instance_origins(self.params.decls(), arguments)
             .map(|(id, origin)| (id, origin.clone()))
             .collect()
     }
@@ -4030,7 +4039,7 @@ impl StructInfo {
     /// decides the rest ([`origins::OriginBindings::infer_mutabilities`]).
     fn instance_substitution(&self, arguments: &[TyArg]) -> origins::OriginBindings {
         use mojito_types::types::OriginMutability;
-        let values: Vec<_> = ParamDecl::aligned_pairs(&self.params, arguments)
+        let values: Vec<_> = ParamDecl::aligned_pairs(self.params.decls(), arguments)
             .filter(|(decl, _)| matches!(decl, ParamDecl::Value { .. }))
             .filter_map(|(decl, argument)| {
                 argument
@@ -4038,7 +4047,7 @@ impl StructInfo {
                     .filter(|value| {
                         value.as_bool().is_some()
                             || value.as_decl_ref().is_some_and(|binder| {
-                                !self.params.iter().any(|own| *own.id() == binder.id)
+                                !self.params.decls().iter().any(|own| *own.id() == binder.id)
                             })
                     })
                     .map(|value| (decl.binder().id, value.clone()))
@@ -4046,7 +4055,7 @@ impl StructInfo {
             .collect();
         let mut bindings =
             origins::OriginBindings::of_origins(self.instance_origin_bindings(arguments));
-        for decl in &self.params {
+        for decl in self.params.decls() {
             if let ParamDecl::Origin {
                 origin,
                 mutability: OriginMutability::Binder(binder),
@@ -4091,6 +4100,16 @@ fn table_types<C: FromIterator<TableType>>(
     types: impl IntoIterator<Item = Ty>,
 ) -> Result<C, TypeError> {
     types.into_iter().map(|ty| table_type(ctx, ty)).collect()
+}
+
+/// `decls` as a declaration table holds them, a node of `ctx`.
+///
+/// # Errors
+///
+/// A list no generator declares, one holding a type [`table_type`] refuses
+/// among them.
+fn table_params(ctx: &Context, decls: Vec<ParamDecl>) -> Result<TableParams, TypeError> {
+    TableParams::new(ctx, decls).map_err(TypeError::InvariantViolation)
 }
 
 /// The value expressions among `param_args` that binding left as runtime
@@ -4410,7 +4429,7 @@ enum BodyResult {
 /// bindings exist.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ComptimeAlias {
-    decls: Vec<ParamDecl>,
+    params: TableParams,
     body: AliasBody,
     /// The declaration's parameter expression as written: the value a read
     /// through a zero-parameter type alias is spelled over
@@ -4517,17 +4536,14 @@ enum MemberTemplate {
     /// (`Origin::Param(param_base + k)`), over which the member read
     /// unapplied is a generator.
     Type {
-        decls: Vec<ParamDecl>,
-        declared: Vec<ParamDecl>,
+        decls: TableParams,
+        declared: TableParams,
         template: TableType,
     },
     /// A value body (`comptime get[idx: Int]: Int = Self.values[idx]`) over
     /// the member's classified binders, which an application binds like a
     /// module alias's.
-    Value {
-        decls: Vec<ParamDecl>,
-        body: ParamExpr,
-    },
+    Value { decls: TableParams, body: ParamExpr },
 }
 
 /// A parameterized `comptime` member a struct defines: a type
@@ -4562,11 +4578,11 @@ impl ParameterizedMember {
     /// member's body, or a type member's template as a type-valued body.
     fn generator_view(&self) -> (&[ParamDecl], ParamExpr) {
         match &self.template {
-            MemberTemplate::Value { decls, body } => (decls, body.clone()),
+            MemberTemplate::Value { decls, body } => (decls.decls(), body.clone()),
             MemberTemplate::Type {
                 declared, template, ..
             } => (
-                declared,
+                declared.decls(),
                 ParamContext::shared().type_shape(template.ty().clone()),
             ),
         }
@@ -4594,7 +4610,7 @@ impl ParameterizedMember {
         };
         let is_value = |param: &mojito_ast::ast::TypeParam| {
             type_resolution::is_value_parameter(param)
-                || declared.iter().any(|decl| {
+                || declared.decls().iter().any(|decl| {
                     matches!(decl, ParamDecl::Value { name, variadic: false, .. } if *name == param.name)
                 })
         };
@@ -5114,7 +5130,7 @@ impl MethodInstantiation {
         let offset = enclosing.iter().filter(|decl| !decl.is_pack_list()).count();
         origins::bind_ref_sig_operands(reference, &|index| {
             origins::declared_projection_operand(
-                &sig.declared,
+                sig.declared.decls(),
                 &self.declared,
                 index.checked_sub(offset)?,
             )
@@ -5392,8 +5408,17 @@ mod dependent_callable_signature_tests {
         })
     }
 
+    fn same(a: &Ty, b: &Ty) -> bool {
+        let ctx = mojito_dialect::registered_context();
+        let [a, b] = [a, b].map(|ty| table_type(&ctx, ty.clone()).expect("the type imports"));
+        same_callable_signature(&ctx, &a, &b)
+    }
+
     fn callable_with_parameter_role(role: mojito_ast::ast::ParamKind) -> Ty {
         let mut callable = indexed_callable("index", 0);
+        if role == mojito_ast::ast::ParamKind::Regular {
+            return callable;
+        }
         callable.update_callable(|func| {
             let FuncTy {
                 params,
@@ -5410,10 +5435,10 @@ mod dependent_callable_signature_tests {
             required.clear();
             conventions.clear();
             ref_params.clear();
-            match role {
-                mojito_ast::ast::ParamKind::Regular => params.push(parameter),
-                mojito_ast::ast::ParamKind::Variadic => *variadic = Some(parameter),
-                mojito_ast::ast::ParamKind::KwVariadic => *kw_variadic = Some(parameter),
+            if role == mojito_ast::ast::ParamKind::Variadic {
+                *variadic = Some(parameter);
+            } else {
+                *kw_variadic = Some(parameter);
             }
         });
         callable
@@ -5421,11 +5446,11 @@ mod dependent_callable_signature_tests {
 
     #[test]
     fn dependent_callable_binders_are_alpha_equivalent() {
-        assert!(same_callable_signature(
+        assert!(same(
             &indexed_callable("index", 0),
             &indexed_callable("i", 0),
         ));
-        assert!(!same_callable_signature(
+        assert!(!same(
             &indexed_callable("index", 0),
             &indexed_callable("i", 1),
         ));
@@ -5436,8 +5461,8 @@ mod dependent_callable_signature_tests {
         let regular = callable_with_parameter_role(mojito_ast::ast::ParamKind::Regular);
         let variadic = callable_with_parameter_role(mojito_ast::ast::ParamKind::Variadic);
         let kw_variadic = callable_with_parameter_role(mojito_ast::ast::ParamKind::KwVariadic);
-        assert!(!same_callable_signature(&regular, &variadic));
-        assert!(!same_callable_signature(&regular, &kw_variadic));
-        assert!(!same_callable_signature(&variadic, &kw_variadic));
+        assert!(!same(&regular, &variadic));
+        assert!(!same(&regular, &kw_variadic));
+        assert!(!same(&variadic, &kw_variadic));
     }
 }

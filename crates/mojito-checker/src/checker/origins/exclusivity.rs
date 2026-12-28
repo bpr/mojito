@@ -679,7 +679,7 @@ impl Checker<'_> {
                 // `False` is only read (`Span[False, T, o]`), whatever its
                 // place lends; any other is judged by its place.
                 let read_through = |binder: &mojito_types::param_expr::ParamId| {
-                    ParamDecl::aligned_pairs(&info.params, arguments).any(
+                    ParamDecl::aligned_pairs(info.params.decls(), arguments).any(
                         |(candidate, argument)| {
                             candidate.id() == binder && argument.as_bool() == Some(false)
                         },

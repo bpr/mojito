@@ -130,14 +130,11 @@ pub(super) fn ty_args_equal(left: &TyArg, right: &TyArg) -> bool {
 /// ([`Checker::param_tys`]), so a conformer's `[W: Writer](mut writer: W)`
 /// provides a default's `(mut writer: Some[Writer])`. This is how an
 /// inherited default's stub is filtered against the struct's own members.
-pub(super) fn same_resolved_shape(a: &MethodSig, b: &MethodSig) -> bool {
-    let canonical = |sig: &MethodSig| {
-        super::overload_support::canonical_generic_parameter_shape(
-            &sig.declared,
-            &sig.param_tys(),
-            sig.variadic.as_ref().map(TableType::ty),
-            sig.kw_variadic.as_ref().map(TableType::ty),
-        )
+pub(super) fn same_resolved_shape(ctx: &Context, a: &MethodSig, b: &MethodSig) -> bool {
+    let taken = |sig: &MethodSig| SignatureTypes {
+        result: None,
+        error: None,
+        ..sig.signature_types()
     };
     let keyword_names = |sig: &MethodSig| match sig.keyword_only {
         Some(index) => sig.names[index..].to_vec(),
@@ -145,7 +142,7 @@ pub(super) fn same_resolved_shape(a: &MethodSig, b: &MethodSig) -> bool {
     };
     method_arity_range(a) == method_arity_range(b)
         && keyword_names(a) == keyword_names(b)
-        && canonical(a) == canonical(b)
+        && same_signature(ctx, (a, &taken(a)), (b, &taken(b)))
 }
 
 pub(super) fn same_method_shape(a: &MethodSig, b: &MethodSig) -> bool {
@@ -172,7 +169,7 @@ pub(super) fn same_method_shape(a: &MethodSig, b: &MethodSig) -> bool {
 /// symbol (`SignatureKey`'s `packs`): `shuffle[*mask: SIMDLength]` overloads
 /// `shuffle[mask: Array[SIMDLength, Self.length]]`.
 fn parameter_packs(sig: &MethodSig) -> impl Iterator<Item = bool> + '_ {
-    explicit_parameter_names(&sig.declared).map(|name| name.starts_with('*'))
+    explicit_parameter_names(sig.declared.decls()).map(|name| name.starts_with('*'))
 }
 
 /// A conforming method may promise no error where its trait requirement raises,
@@ -195,10 +192,35 @@ pub(super) fn method_satisfies_requirement(
     got: &MethodSig,
     required: &MethodSig,
 ) -> Result<bool, TypeError> {
+    if got.raises && !required.raises {
+        return Ok(false);
+    }
     let mut got_shape = canonical_method_shape(ctx, got)?;
-    let got_error = got_shape.error.take();
-    got_shape.raises = false;
-    got_shape.overload = None;
+    let mut required_shape = canonical_method_shape(ctx, required)?;
+    // A witness that raises nothing promises no error of the requirement's.
+    // One naming the method's own type parameter (`raises E`) compares by
+    // that parameter's position, as the other signature types do.
+    let compared = |shape: &MethodSig| SignatureTypes {
+        error: got.raises.then(|| shape.signature_types().error).flatten(),
+        ..shape.signature_types()
+    };
+    if !same_signature(
+        ctx,
+        (&got_shape, &compared(&got_shape)),
+        (&required_shape, &compared(&required_shape)),
+    ) {
+        return Ok(false);
+    }
+    for shape in [&mut got_shape, &mut required_shape] {
+        shape.declared.clone_from(&required.declared);
+        shape.params.clone_from(&required.params);
+        shape.variadic.clone_from(&required.variadic);
+        shape.kw_variadic.clone_from(&required.kw_variadic);
+        shape.ret.clone_from(&required.ret);
+        shape.error = None;
+        shape.raises = false;
+        shape.overload = None;
+    }
     got_shape.required.clone_from(&required.required);
     got_shape.defaults.clone_from(&required.defaults);
     got_shape
@@ -219,23 +241,7 @@ pub(super) fn method_satisfies_requirement(
     if got_shape.names.len() == required.names.len() {
         got_shape.names[..positional].clone_from_slice(&required.names[..positional]);
     }
-    let mut required_shape = canonical_method_shape(ctx, required)?;
-    let required_error = required_shape.error.take();
-    required_shape.raises = false;
-    required_shape.overload = None;
-    if got_shape != required_shape {
-        return Ok(false);
-    }
-    if !got.raises {
-        return Ok(true);
-    }
-    if !required.raises {
-        return Ok(false);
-    }
-    // A typed error naming the method's own type parameter (`raises E`)
-    // compares by that parameter's canonical slot, as the other signature
-    // types do.
-    Ok(got_error == required_error)
+    Ok(got_shape == required_shape)
 }
 
 /// `requirement`, a trait method's signature, with each of its own origin
@@ -286,6 +292,7 @@ pub(super) fn own_origins_past(
         |id: OriginParamId| OriginParamId(id.0 + u32::try_from(offset).unwrap_or(u32::MAX - id.0));
     let origins: HashMap<u32, Origin> = requirement
         .declared
+        .decls()
         .iter()
         .filter_map(|decl| match decl {
             ParamDecl::Origin { origin, .. } => Some((origin.0, Origin::Param(shifted(*origin)))),
@@ -306,7 +313,8 @@ pub(super) fn own_origins_past(
     let mut shifted_sig = requirement.clone().with_types(ctx, |ty| {
         mojito_types::types::bind_origin_params(ty, &origins)
     })?;
-    for decl in &mut shifted_sig.declared {
+    let mut declared = shifted_sig.declared.decls().to_vec();
+    for decl in &mut declared {
         if let ParamDecl::Origin {
             origin,
             mlir_origin,
@@ -317,6 +325,7 @@ pub(super) fn own_origins_past(
             *mlir_origin = mlir_origin.map(shifted);
         }
     }
+    shifted_sig.declared = super::table_params(ctx, declared)?;
     shifted_sig.self_ref = requirement.self_ref.as_ref().map(sig);
     shifted_sig.ref_params = requirement
         .ref_params
@@ -428,7 +437,7 @@ pub(super) fn call_method_matches_contract(method: &MethodSig, contract: &Ty) ->
         return generic_callable_shapes_match(&method_generic_callable_ty(method), contract);
     }
     let mut method = method.clone();
-    let implicit = super::origins::implicit_ref_origins(&method.declared);
+    let implicit = super::origins::implicit_ref_origins(method.declared.decls());
     for sig in method.ref_params.iter_mut().flatten() {
         if matches!(
             &sig.origin,
@@ -474,47 +483,47 @@ pub(super) fn method_func_ty(
 /// reference-mutability, and pack binder id.
 const CANONICAL_ORIGIN_BASE: u32 = 1 << 24;
 
-/// A method's contract with its own binders canonicalized to signature slots
-/// (`canonical_generic_signature`): a witness spelled `def push[X: Hasher]`
-/// satisfies a requirement spelled `def push[H: Hasher]`, since a binder's
-/// identity is its declaration's and its spelling is not part of the shape.
+/// `method` with its own origin binders and their `mut=` binders named by
+/// their place in the own list, in its signature types and its `ref`
+/// contracts alike.
+///
+/// [`same_signature`] takes its argument binders by position, and neither of
+/// these is one.
 fn canonical_method_shape(ctx: &Context, method: &MethodSig) -> Result<MethodSig, TypeError> {
-    let decls = method.decls();
     let mut shape = canonical_own_binder_reads(ctx, method)?;
-    if decls.is_empty() {
-        // Own origin and `mut=` binders compare through the types naming
-        // them, by the slots `canonical_own_binder_reads` gave them, as they
-        // do beside argument binders below.
-        shape.declared = decls.into_owned();
-        canonicalize_ref_sigs(method, &mut shape);
-        return Ok(shape);
-    }
-    let types: Vec<Ty> = shape.types().cloned().collect();
-    let (decls, types) = mojito_types::types::canonical_generic_signature(&decls, &types);
-    let mut types = types.into_iter();
-    let mut shape = shape.with_types(ctx, |_| {
-        types
-            .next()
-            .expect("the canonical signature has each of its types")
-    })?;
-    shape.declared = decls;
     canonicalize_ref_sigs(method, &mut shape);
     Ok(shape)
+}
+
+/// Whether the types of two methods, each over its method's own parameters,
+/// are one signature's: a witness spelled `def push[X: Hasher]` satisfies a
+/// requirement spelled `def push[H: Hasher]`, since a binder's identity is
+/// its declaration's and its spelling is not part of the shape.
+fn same_signature(
+    ctx: &Context,
+    (left, left_types): (&MethodSig, &SignatureTypes),
+    (right, right_types): (&MethodSig, &SignatureTypes),
+) -> bool {
+    left_types.are_same_over(
+        ctx,
+        &left.declared.generator(ctx),
+        (right_types, &right.declared.generator(ctx)),
+    )
 }
 
 /// `method` with its own origin binders and their `mut=` binders named by
 /// their place in the own list wherever its signature types read them
 /// (`V[m, Int, o]` for `v: V[Int, o]` over `m: Bool, //, o:
 /// Origin[mut=m]`), as [`canonicalize_ref_sigs`] names them in a `ref`
-/// contract. Neither is an argument binder, so
-/// `canonical_generic_signature` leaves both out; each declaration's own
+/// contract. Neither is an argument binder, so [`same_signature`] leaves both
+/// where a type names them; each declaration's own
 /// binder ids name its owner, and a method numbers its own origin ids past
 /// every origin its owner declares.
 fn canonical_own_binder_reads(ctx: &Context, method: &MethodSig) -> Result<MethodSig, TypeError> {
     let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
-    for (slot, decl) in method.declared.iter().enumerate() {
-        if decl.is_origin_mutability_binder(&method.declared) {
+    for (slot, decl) in method.declared.decls().iter().enumerate() {
+        if decl.is_origin_mutability_binder(method.declared.decls()) {
             renamed.bind(
                 decl.id().clone(),
                 context.decl_ref(
@@ -553,6 +562,7 @@ fn own_origin_slots(
 > + '_ {
     method
         .declared
+        .decls()
         .iter()
         .filter_map(|decl| match decl {
             ParamDecl::Origin { origin, .. } => Some(*origin),
@@ -634,6 +644,7 @@ fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
     let declared = || {
         method
             .declared
+            .decls()
             .iter()
             .enumerate()
             .filter(|(_, decl)| !decl.is_pack_list())
@@ -726,11 +737,11 @@ fn requirement_type(requirement: &CtMemberReq) -> String {
 /// the generic function type a `def[...]` contract's `__call__` must match.
 fn method_generic_callable_ty(method: &MethodSig) -> Ty {
     let func = method_func_ty(method, mojito_types::origin::CallableEnvironment::Default);
-    if method.declared.is_empty() {
+    if method.declared.decls().is_empty() {
         return TyKind::Func(Box::new(func)).into();
     }
     Ty::func_generator(GenericFuncTy {
-        decls: method.declared.clone(),
+        decls: method.declared.decls().to_vec(),
         func,
     })
 }

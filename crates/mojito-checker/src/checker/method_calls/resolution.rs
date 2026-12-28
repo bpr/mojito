@@ -285,7 +285,7 @@ impl Checker<'_> {
             // A value parameter typed over the struct's pack (a handler
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
-            let at_receiver = self.method_decls_at_receiver(sig, info, targs);
+            let at_receiver = self.method_decls_at_receiver(sig, info, targs)?;
             let instantiate = move || {
                 self.instantiate_method_generics(
                     &format!("{sname}.{method}"),
@@ -331,7 +331,7 @@ impl Checker<'_> {
                 }
             };
             let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(sig, &info.params, reference);
+                let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
             let self_ref = sig
@@ -363,7 +363,7 @@ impl Checker<'_> {
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
-                &info.params,
+                info.params.decls(),
                 targs,
             ) {
                 // A candidate the arguments would have
@@ -492,7 +492,7 @@ impl Checker<'_> {
                     bracket_attributes,
                     refined_bound: None,
                     param_types: params,
-                    param_decls: sig.declared.clone(),
+                    param_decls: sig.declared.decls().to_vec(),
                 });
                 matched.push(instantiate);
             }
@@ -710,7 +710,7 @@ impl Checker<'_> {
                     super::super::call_inference::close_ref_space(signature, &close_space)
                 }),
                 param_types: params,
-                param_decls: sig.declared.clone(),
+                param_decls: sig.declared.decls().to_vec(),
                 instantiation,
                 declared_instantiation,
                 parameter_names: Vec::new(),

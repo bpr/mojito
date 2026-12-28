@@ -658,7 +658,7 @@ impl Checker<'_> {
         open: &[mojito_types::param_expr::ParamId],
     ) -> Ty {
         mojito_types::types::defer_mutability_reads(ty, open, &|name| {
-            self.structs.get(name).map(|info| info.params.as_slice())
+            self.structs.get(name).map(|info| info.params.decls())
         })
     }
 
@@ -735,7 +735,7 @@ impl Checker<'_> {
         let (owner, _) = self
             .self_type()
             .and_then(mojito_types::types::nominal_parts)?;
-        self.structs.get(owner).map(|info| info.params.as_slice())
+        self.structs.get(owner).map(|info| info.params.decls())
     }
 
     /// [`Self::own_origin_mutabilities`] keyed by binder name, for a
@@ -811,11 +811,12 @@ impl Checker<'_> {
                         .any(|(origin, (slot, _))| slot == id && !matches!(origin, Origin::Unbound))
                 };
                 if let Some((_, decl)) = info.origin_decls().find(|(id, _)| !origin_bound(*id)) {
-                    let parameter =
-                        uninferred_origin_parameter(&info.params, &origin_bound, &|binder| {
-                            bracket.mutabilities.iter().any(|(id, _)| id == binder)
-                        })
-                        .unwrap_or_else(|| decl.name().to_string());
+                    let parameter = uninferred_origin_parameter(
+                        info.params.decls(),
+                        &origin_bound,
+                        &|binder| bracket.mutabilities.iter().any(|(id, _)| id == binder),
+                    )
+                    .unwrap_or_else(|| decl.name().to_string());
                     return Err(TypeError::BadCall {
                         func: name.to_string(),
                         reason: format!(
@@ -829,7 +830,7 @@ impl Checker<'_> {
                     .map(|(origin, (_, decl))| self.slot_converted_origin(decl, origin))
                     .collect::<Vec<_>>();
                 ParamDecl::place_origins_with(
-                    &info.params,
+                    info.params.decls(),
                     view.into_iter()
                         .filter(|argument| !matches!(argument, TyArg::Origin(..))),
                     origins,
@@ -839,8 +840,8 @@ impl Checker<'_> {
                         {
                             return TyArg::expr(value.clone());
                         }
-                        let bound =
-                            ParamDecl::governing_origin(&info.params, decl.id()).and_then(|id| {
+                        let bound = ParamDecl::governing_origin(info.params.decls(), decl.id())
+                            .and_then(|id| {
                                 bindings.bound_mutability(id, &|owner| {
                                     self.owner_reference_mutability(owner)
                                 })
@@ -915,7 +916,7 @@ impl Checker<'_> {
                     mojito_types::origin::SigOrigin::Bound(Origin::Param(id)) => Some(id),
                     _ => None,
                 })
-                .filter(|id| declared_origin_binders(&sig.declared).any(|own| own == *id))
+                .filter(|id| declared_origin_binders(sig.declared.decls()).any(|own| own == *id))
                 && let Some((actual, _)) = self.reference_argument(expression)
             {
                 bindings
@@ -1018,8 +1019,8 @@ impl Checker<'_> {
         };
         let refined = mojito_types::types::nominal_parts(refined.ty())
             .map_or_default(|(_, arguments)| arguments.into_owned());
-        let own: Vec<OriginParamId> = declared_origin_binders(&sig.declared).collect();
-        for (defined, decl) in refined.iter().zip(&info.params) {
+        let own: Vec<OriginParamId> = declared_origin_binders(sig.declared.decls()).collect();
+        for (defined, decl) in refined.iter().zip(info.params.decls()) {
             let (
                 TyArg::Origin(origin, ..),
                 ParamDecl::Origin {
@@ -1054,6 +1055,7 @@ impl Checker<'_> {
             if let mojito_types::types::OriginMutability::Binder(binder) = mutability
                 && let Some(mutable) = info
                     .params
+                    .decls()
                     .iter()
                     .position(|candidate| *candidate.id() == binder.id)
                     .and_then(|slot| refined.get(slot))
@@ -1124,7 +1126,7 @@ impl Checker<'_> {
             checker: self,
         };
         let mut bindings = ConstructorOriginBindings::default();
-        let params = &info.params;
+        let params = info.params.decls();
         for ((field, pattern), actual) in info.fields.iter().zip(arg_tys) {
             let context = || format!("field '{field}' of '{struct_name}'");
             Self::bind_origin_pattern(

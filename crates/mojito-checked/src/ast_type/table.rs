@@ -1,12 +1,18 @@
-//! A type as a declaration table holds it, and as an annotation resolves to
-//! it: the dialects' handle, beside the `Ty` it was imported from.
+//! A type and a parameter list as a declaration table holds them, the type as
+//! an annotation resolves to it too: the dialects' handle, beside the `Ty` or
+//! the `ParamDecl`s it was imported from.
 //!
-//! No rule makes a `Ty` of a handle, so it keeps both until its last
-//! reader asks the handle. A reader still on the `Ty` says so with
-//! [`TableType::ty`]; there is no `Deref` that would hide one.
+//! No rule makes a `Ty` or a `ParamDecl` of a handle, so each keeps both until
+//! its last reader asks the handle. A reader still on the other half says so
+//! with [`TableType::ty`] or [`TableParams::decls`]; there is no `Deref` that
+//! would hide one.
 
+use std::cell::Ref;
+
+use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::types::{GeneratorType, NoneType};
 use mojito_dialect::types::import_type;
-use mojito_types::types::Ty;
+use mojito_types::types::{ParamDecl, Ty};
 use pliron::context::Context;
 use pliron::printable::Printable;
 
@@ -60,5 +66,80 @@ impl TableType {
 impl PartialEq for TableType {
     fn eq(&self, other: &Self) -> bool {
         self.ty == other.ty
+    }
+}
+
+/// A declaration's parameter list, a node of the check's context.
+///
+/// Upstream's list is part of the declaration's generator type. The handle is
+/// that generator over nothing, as `lit.struct` holds its own
+/// (`StructForm::params`).
+///
+/// Two are equal when their `ParamDecl`s are, and it encodes as [`TableType`]
+/// does.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TableParams {
+    handle: AstType,
+    decls: Vec<ParamDecl>,
+}
+
+impl TableParams {
+    /// `decls` with their handle in `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// A list no generator declares, one of a type no dialect has among them,
+    /// naming its parameters.
+    pub fn new(ctx: &Context, decls: Vec<ParamDecl>) -> Result<Self, String> {
+        let handle = import_generator(ctx, &decls, NoneType::get(ctx).into()).map_err(|error| {
+            let names: Vec<&str> = decls.iter().map(ParamDecl::name).collect();
+            format!(
+                "no generator declares `[{}]`: {}",
+                names.join(", "),
+                error.disp(ctx)
+            )
+        })?;
+        Ok(Self {
+            handle: AstType(handle),
+            decls,
+        })
+    }
+
+    /// The list as the dialects hold it, a [`GeneratorType`].
+    #[must_use]
+    pub const fn handle(&self) -> AstType {
+        self.handle
+    }
+
+    /// The generator [`Self::handle`] is, whose parameters
+    /// [`DeclaredParams`](mojito_dialect::kgen::declared_params::DeclaredParams)
+    /// reads.
+    ///
+    /// # Panics
+    ///
+    /// Never: the handle is made a generator.
+    #[must_use]
+    pub fn generator<'c>(&self, ctx: &'c Context) -> Ref<'c, GeneratorType> {
+        self.handle
+            .dyn_cast(ctx)
+            .expect("a parameter list's handle is a generator")
+    }
+
+    /// The list as the check's rules over a `ParamDecl` read it.
+    #[must_use]
+    pub fn decls(&self) -> &[ParamDecl] {
+        &self.decls
+    }
+
+    /// The list as the check's rules over a `ParamDecl` read it, alone.
+    #[must_use]
+    pub fn into_decls(self) -> Vec<ParamDecl> {
+        self.decls
+    }
+}
+
+impl PartialEq for TableParams {
+    fn eq(&self, other: &Self) -> bool {
+        self.decls == other.decls
     }
 }

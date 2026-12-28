@@ -512,7 +512,7 @@ impl Checker<'_> {
                 }
             };
             let ref_return = sig.call_ref_return().map(|reference| {
-                let reference = instantiated.bound_ref_tags(sig, &info.params, reference);
+                let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
             let declared_ret = instantiated.bound_result(self, sig.ret.clone().ty());
@@ -612,7 +612,7 @@ impl Checker<'_> {
                     ref_params: sig.ref_params.clone(),
                     ref_return,
                     param_types: params,
-                    param_decls: sig.declared.clone(),
+                    param_decls: sig.declared.decls().to_vec(),
                     instantiation: method_instantiation_arguments(sig, &method_arguments),
                     declared_instantiation,
                     parameter_names: sig.names.clone(),
@@ -670,7 +670,7 @@ impl Checker<'_> {
                     method,
                     selected,
                     &candidate_sigs,
-                    &info.params,
+                    info.params.decls(),
                     &[],
                     (param_args, args, kwargs),
                 )

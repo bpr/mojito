@@ -641,7 +641,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|scope| scope.contains_key(name))
             && self.comptime_aliases.get(name).is_some_and(|alias| {
-                !alias.decls.is_empty() && matches!(alias.body, AliasBody::Type(_))
+                !alias.params.decls().is_empty() && matches!(alias.body, AliasBody::Type(_))
             })
     }
 
@@ -687,7 +687,7 @@ impl Checker<'_> {
             return self
                 .comptime_aliases
                 .get(name)
-                .filter(|alias| alias.decls.is_empty())
+                .filter(|alias| alias.params.decls().is_empty())
                 .and_then(|alias| match &alias.body {
                     AliasBody::Type(ty) => Some((ty.ty(), &alias.value)),
                     AliasBody::Predicate(_)
@@ -761,10 +761,12 @@ impl Checker<'_> {
         use mojito_ast::call::CompileTimeParam;
         let alias = self.comptime_aliases.get(name)?;
         let (callee, applied) = alias.value.bracket_application()?;
-        let unbound = mojito_ast::call::bracket_unbound_slots(&alias.decls, param_args).ok()?;
+        let unbound =
+            mojito_ast::call::bracket_unbound_slots(alias.params.decls(), param_args).ok()?;
         let keywords = mojito_ast::call::bracket_keywords(&param_args[..unbound.listed]);
-        let slots = mojito_ast::call::match_parameter_slots(&alias.decls, &keywords).ok()?;
-        let mut fills: Vec<Option<ParamArg>> = vec![None; alias.decls.len()];
+        let slots =
+            mojito_ast::call::match_parameter_slots(alias.params.decls(), &keywords).ok()?;
+        let mut fills: Vec<Option<ParamArg>> = vec![None; alias.params.decls().len()];
         for (position, (argument, slot)) in param_args.iter().zip(slots).enumerate() {
             if unbound.kept.contains(&position) {
                 fills[slot] = Some(match argument {
@@ -775,7 +777,7 @@ impl Checker<'_> {
         }
         let span = alias.value.span;
         let mut open = false;
-        for (fill, decl) in fills.iter_mut().zip(&alias.decls) {
+        for (fill, decl) in fills.iter_mut().zip(alias.params.decls()) {
             if fill.is_some() || decl.infer_only() {
                 continue;
             }
@@ -812,7 +814,8 @@ impl Checker<'_> {
                 kind: ExprKind::Identifier(binder),
                 ..
             }) => alias
-                .decls
+                .params
+                .decls()
                 .iter()
                 .position(|decl| decl.name() == binder)
                 .and_then(|index| fills[index].clone()),
@@ -841,7 +844,12 @@ impl Checker<'_> {
                 ),
             })
             .collect();
-        let slotted = alias.decls.iter().filter(|decl| !decl.infer_only()).count();
+        let slotted = alias
+            .params
+            .decls()
+            .iter()
+            .filter(|decl| !decl.infer_only())
+            .count();
         (applied_binders == slotted).then(|| (callee.to_string(), param_args))
     }
 

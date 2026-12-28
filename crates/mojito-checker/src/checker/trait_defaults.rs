@@ -419,10 +419,9 @@ impl Checker<'_> {
                 continue;
             }
             let method = wrapper.shape.method.as_str();
-            if let Some((original, ..)) = survivors
-                .iter()
-                .find(|(_, seen, resolved)| seen == method && same_resolved_shape(resolved, &sig))
-            {
+            if let Some((original, ..)) = survivors.iter().find(|(_, seen, resolved)| {
+                seen == method && same_resolved_shape(self.ctx, resolved, &sig)
+            }) {
                 return Err(TypeError::ConflictingTraitDefaults {
                     method: wrapper.shape.method,
                     original: original.clone(),
@@ -660,7 +659,7 @@ impl Checker<'_> {
             &own_origins_past(
                 self.ctx,
                 &self.default_requirement(wrapper)?,
-                info.params.len(),
+                info.params.decls().len(),
             )?,
             self_ty,
         )?;
@@ -737,7 +736,7 @@ impl Checker<'_> {
             source
         };
         let (decls, bindings) = mojito_types::types::reown_generic_signature(
-            &sig.declared,
+            sig.declared.decls(),
             &super::annotations::binder_owner(&lowered),
         );
         sig = sig.with_types(self.ctx, |ty| {
@@ -749,7 +748,7 @@ impl Checker<'_> {
             )
             .unwrap_or_else(|_| ty.clone())
         })?;
-        sig.declared = decls;
+        sig.declared = self.table_params(decls)?;
         if let Some(gate) = &wrapper.gate {
             sig.availability
                 .extend(self.conformance_availability(name, gate)?);
@@ -765,7 +764,7 @@ impl Checker<'_> {
                 declaration: name.to_string(),
                 method: index,
             },
-            sig.declared.clone(),
+            sig.declared.decls().to_vec(),
         );
         let mut regular = sig.params.iter();
         for (param, declared) in wrapper.shape.params.iter().enumerate() {
@@ -804,7 +803,7 @@ impl Checker<'_> {
             &sig.ref_params,
             &sig.origin_binders,
             &sig.param_tys(),
-            &sig.declared,
+            sig.declared.decls(),
         )?;
         self.declaration_effects.borrow_mut().insert(
             return_site,

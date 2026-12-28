@@ -260,7 +260,14 @@ is, with the `Ty` that the rules still over a `Ty` read. No rule makes a `Ty`
 of a handle, so a row keeps both until stage W7 of
 `docs/pliron-backend-pivot-plan.md` moves the last such rule. An annotation
 resolves to a `TableType` as well, which the row it declares keeps. A
-declaration's parameter list is `ParamDecl`s alone until R3747.
+declaration's parameter list is a `TableParams`, the same pair: its handle is
+the generator that declares the list over nothing, as a struct's op holds its
+own, with the `ParamDecl`s beside it.
+
+Two overloads are one, and a method witnesses a requirement, when their
+signatures' types are the same with each one's parameters its own by position
+(`SignatureTypes`, `ast_type/signature.rs`, over the dialects'
+`contract_identity`).
 
 ## Big Picture
 
@@ -2425,8 +2432,8 @@ second expression tree.
   over the slots, so two contracts spelled alike are one type wherever they
   are written. A binder's name, default, and passing kind stay part of the
   type, and so does the location of a `where` clause, as at the pin;
-  `canonical_generic_signature` drops them for a conformance, by which
-  contracts differing only in spelling are
+  `contract_identity` (`kgen/param/generator.rs`) drops them for a conformance,
+  by which contracts differing only in spelling are
   one identity and a trait witness may spell its binder as it likes. A `where`
   operand and a callable default's parameter are `ParamRef`s as well:
   `compile_where_clause` reads an operand through the one builder, so a binder

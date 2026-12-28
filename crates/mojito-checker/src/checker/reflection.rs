@@ -931,7 +931,7 @@ fn static_string_ty(checker: &Checker) -> Ty {
     let params = checker
         .structs
         .get(LangItem::StringSpan.linked())
-        .map_or(&[][..], |info| info.params.as_slice());
+        .map_or(&[][..], |info| info.params.decls());
     let origins = params
         .iter()
         .filter(|decl| decl.is_origin())
