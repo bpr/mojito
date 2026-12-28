@@ -475,20 +475,21 @@ impl Checker<'_> {
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     return_type: self.close_method_values(
-                        &substitute(
+                        &method_subst.rebound(
+                            &self.seam,
                             &super::super::generics::expand_solved_packs(
                                 &declared_ret,
                                 &sig.decls(),
                                 &method_arguments,
                             ),
-                            &method_subst,
                         ),
                         &call_values,
                     ),
                     result_adapter: None,
                     raises: sig.raises,
                     error: sig.error.as_ref().map(|error| {
-                        substitute(&self.substitute_at(error.ty(), info, tyargs), &method_subst)
+                        method_subst
+                            .rebound(&self.seam, &self.substitute_at(error.ty(), info, tyargs))
                     }),
                     mutates_receiver: false,
                     consumes_receiver: false,
@@ -837,8 +838,8 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            patterns.push(sig.params[index].ty().clone());
-            actuals.push(self.infer(expression)?);
+            patterns.push(sig.params[index].handle());
+            actuals.push(self.type_handle(&self.infer(expression)?)?);
         }
         // A forwarded pack that is still a parameter (`*args`) solves no
         // struct parameter: the collector binds it whole.
@@ -847,14 +848,14 @@ impl Checker<'_> {
                 if self.forwarded_pack(&args[position]).is_some() {
                     continue;
                 }
-                patterns.push(element.ty().clone());
-                actuals.push(self.infer(&args[position])?);
+                patterns.push(element.handle());
+                actuals.push(self.type_handle(&self.infer(&args[position])?)?);
             }
         }
         if let Some(element) = sig.kw_variadic.as_ref() {
             for position in matched.keyword_overflow {
-                patterns.push(element.ty().clone());
-                actuals.push(self.infer(&kwargs[position].value)?);
+                patterns.push(element.handle());
+                actuals.push(self.type_handle(&self.infer(&kwargs[position].value)?)?);
             }
         }
         if receiver.is_none() {
@@ -863,7 +864,7 @@ impl Checker<'_> {
         // A receiver bound to its instance solves the struct's parameters
         // as a construction's instance does.
         let (patterns, actuals) =
-            self.constructed_unification(sname, receiver, &patterns, &actuals);
+            self.constructed_unification(sname, receiver, &patterns, &actuals)?;
         let params = self
             .structs
             .get(sname)
@@ -889,7 +890,7 @@ impl Checker<'_> {
         sname: &str,
         method: &str,
         bracket: &crate::checker::type_resolution::StructBracket,
-        (patterns, sig): (&[Ty], &MethodSig),
+        (patterns, sig): (&[AstType], &MethodSig),
     ) -> Result<(), TypeError> {
         let Some(info) = self.structs.get(sname) else {
             return Ok(());
@@ -908,7 +909,7 @@ impl Checker<'_> {
                         slot == id && !matches!(origin, mojito_types::origin::Origin::Unbound)
                     })
                 || patterns.iter().any(|pattern| {
-                    crate::checker::origins::names_origin_binder_in(&self.seam, pattern, &|named| {
+                    crate::checker::origins::names_origin_binder_in(self.ctx, *pattern, &|named| {
                         named == id
                     })
                 })

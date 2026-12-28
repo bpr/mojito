@@ -25,7 +25,7 @@ impl Checker<'_> {
             let Some((sname, targs)) = self.nominal_struct(site.obj_ty) else {
                 return Ok(Ok(None));
             };
-            let bound = member_at_receiver(self.ctx, member, trait_name, site.obj_ty)?;
+            let bound = member_at_receiver(&self.seam, member, trait_name, site.obj_ty)?;
             // The member's declared signature, over its trait's binder,
             // decides each argument's convention, as upstream's generic
             // signature does before any substitution.
@@ -387,7 +387,8 @@ impl Checker<'_> {
             }
             let close_space = |ty: &Ty| {
                 self.close_method_values(
-                    &substitute(&self.substitute_at_instance(ty, info, targs), &method_subst),
+                    &method_subst
+                        .rebound(&self.seam, &self.substitute_at_instance(ty, info, targs)),
                     &call_values,
                 )
             };
@@ -418,19 +419,19 @@ impl Checker<'_> {
                     // struct), which the receiver's must not rewrite.
                     return_type: self.close_method_values(
                         &self.close_pack_elements(
-                            substitute(
+                            method_subst.rebound(
+                                &self.seam,
                                 &super::super::generics::expand_solved_packs(
                                     &declared_ret,
                                     &sig.decls(),
                                     &method_arguments,
                                 ),
-                                &method_subst,
                             ),
                             &[
                                 (&sig.decls(), &method_arguments),
                                 (
                                     &info.decls(),
-                                    &positional_pack_arguments(
+                                    &elementwise_pack_arguments(
                                         &info.decls(),
                                         &info.view_arguments(targs),
                                     ),
@@ -442,7 +443,8 @@ impl Checker<'_> {
                     result_adapter: None,
                     raises: sig.raises,
                     error: sig.error.as_ref().map(|error| {
-                        substitute(&self.substitute_at(error.ty(), info, targs), &method_subst)
+                        method_subst
+                            .rebound(&self.seam, &self.substitute_at(error.ty(), info, targs))
                     }),
                     mutates_receiver: matches!(
                         sig.self_convention,
@@ -638,11 +640,13 @@ impl Checker<'_> {
             ) else {
                 continue;
             };
-            let return_type =
-                self.close_method_values(&substitute(&declared_ret, &method_subst), &call_values);
+            let return_type = self.close_method_values(
+                &method_subst.rebound(&self.seam, &declared_ret),
+                &call_values,
+            );
             let close_space = |ty: &Ty| {
                 self.close_method_values(
-                    &substitute(&self.substitute_self_members(ty, obj_ty), &method_subst),
+                    &method_subst.rebound(&self.seam, &self.substitute_self_members(ty, obj_ty)),
                     &call_values,
                 )
             };
@@ -676,9 +680,9 @@ impl Checker<'_> {
                 raises: sig.raises,
                 error: sig.error.as_ref().map(|error| {
                     self.close_method_values(
-                        &substitute(
+                        &method_subst.rebound(
+                            &self.seam,
                             &self.substitute_self_members(error.ty(), obj_ty),
-                            &method_subst,
                         ),
                         &call_values,
                     )
@@ -921,14 +925,15 @@ fn collector_element_failure(sig: &MethodSig, failure: &TypeError) -> Option<Str
 /// Trait member signature `member` of trait `trait_name` with the trait's
 /// `_Self` binder bound to `receiver`.
 fn member_at_receiver(
-    ctx: &Context,
+    seam: &Seam<'_>,
     member: &MethodSig,
     trait_name: &str,
     receiver: &Ty,
 ) -> Result<MethodSig, TypeError> {
     let binder = mojito_dialect::declaration::TraitDeclaration::self_binder(trait_name);
-    let subst = mojito_types::types::TySubst::from([(binder.id().clone(), receiver.clone())]);
+    let mut subst = SolvedTypes::default();
+    subst.bind(binder.id().clone(), held(seam.handle(receiver))?);
     member
         .clone()
-        .with_types(ctx, |ty| mojito_types::types::substitute(ty, &subst))
+        .with_types(seam.ctx(), |ty| subst.rebound(seam, ty))
 }

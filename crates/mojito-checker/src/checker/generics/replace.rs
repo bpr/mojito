@@ -4,6 +4,7 @@
 use crate::checker::*;
 use mojito_checked::ast_type::{AstType, Seam};
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, spread_list};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::origin::OriginKey;
@@ -11,6 +12,116 @@ use mojito_dialect::lit::types::MetaType;
 use mojito_dialect::type_facts::is_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::param_expr::ParamBindings;
+
+/// What inference solved each type parameter to, by its declaration.
+///
+/// These are the bindings of upstream's `InferenceState`, which holds them in
+/// its `ParameterEvaluator`. Values and origins are solved apart, so each use
+/// puts these into an evaluator of its own.
+#[derive(Clone, Default)]
+pub(in crate::checker) struct SolvedTypes(HashMap<ParamId, AstType>);
+
+impl SolvedTypes {
+    /// The type parameters among `decls`, a struct's, at an instance's
+    /// `arguments`. A value parameter binds no type.
+    ///
+    /// # Errors
+    ///
+    /// A type argument no dialect has.
+    pub fn of_instance(
+        seam: &Seam<'_>,
+        decls: &[ParamDecl],
+        arguments: &[TyArg],
+    ) -> Result<Self, TypeError> {
+        ParamDecl::aligned_pairs(decls, arguments)
+            .filter_map(|(decl, argument)| match (decl, argument) {
+                (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
+                    Some(held(seam.handle(ty)).map(|ty| (id.clone(), ty)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Bind `id` to `ty`, whatever it was bound to.
+    pub fn bind(&mut self, id: ParamId, ty: AstType) {
+        self.0.insert(id, ty);
+    }
+
+    /// Bind `id` to `ty` unless it is already bound.
+    pub fn bind_open(&mut self, id: ParamId, ty: AstType) {
+        self.0.entry(id).or_insert(ty);
+    }
+
+    /// Bind each parameter `other` binds as it does.
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
+    /// Keep the bindings of the parameters `keep` holds of.
+    pub fn retain(&mut self, keep: impl Fn(&ParamId) -> bool) {
+        self.0.retain(|id, _| keep(id));
+    }
+
+    pub fn get(&self, id: &ParamId) -> Option<AstType> {
+        self.0.get(id).copied()
+    }
+
+    pub fn contains(&self, id: &ParamId) -> bool {
+        self.0.contains_key(id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&ParamId, AstType)> {
+        self.0.iter().map(|(id, ty)| (id, *ty))
+    }
+
+    /// `ty` with each reference to a solved parameter replaced by its
+    /// solution, upstream's `getReboundType`.
+    ///
+    /// It is `ty` itself where nothing is solved, and where the evaluator
+    /// refuses: a pack an instance's elements bind one by one is no list, so a
+    /// read of one of its elements (`Ts[i]`) stays open.
+    pub fn rebound_type(&self, ctx: &Context, ty: AstType) -> AstType {
+        if self.is_empty() {
+            return ty;
+        }
+        self.evaluator(ctx)
+            .rebound_type(ctx, ty.0)
+            .map_or(ty, AstType)
+    }
+
+    /// [`Self::rebound_type`] of a `Ty`.
+    pub fn rebound(&self, seam: &Seam<'_>, ty: &Ty) -> Ty {
+        if self.is_empty() {
+            return ty.clone();
+        }
+        rewritten(seam, ty, |ty| Ok(self.rebound_type(seam.ctx(), ty)))
+    }
+
+    /// The evaluator that binds each solution: a pack's to the list it
+    /// spreads, any other to its type.
+    fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'static> {
+        let mut evaluator = ParameterEvaluator::new();
+        for (id, ty) in self.iter() {
+            let slot = id.slot as u64;
+            match spread_list(ctx, ty.0).or_else(|| ty.list_spread(ctx)) {
+                Some(list) => evaluator.set_decl_binding(&id.owner, slot, list),
+                None => evaluator.set_type_binding(ctx, (&*id.owner, slot), ty.0),
+            }
+        }
+        evaluator
+    }
+}
+
+impl FromIterator<(ParamId, AstType)> for SolvedTypes {
+    fn from_iter<I: IntoIterator<Item = (ParamId, AstType)>>(solutions: I) -> Self {
+        Self(solutions.into_iter().collect())
+    }
+}
 
 impl Checker<'_> {
     /// `ty`, a type a trait spells over its abstract `Self`, with `Self` the

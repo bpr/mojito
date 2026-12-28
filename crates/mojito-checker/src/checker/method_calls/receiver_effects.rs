@@ -26,12 +26,13 @@ impl Checker<'_> {
             param_args, args, ..
         } = call;
         // The method's own binders, at the types this call solved for them.
-        let bindings = resolved
-            .instantiation
-            .as_deref()
-            .map_or_default(|arguments| {
-                struct_subst(&ParamDecl::argument_view(&resolved.param_decls), arguments)
-            });
+        let bindings = resolved.instantiation.as_deref().map_or_else(
+            || Ok(SolvedTypes::default()),
+            |arguments| {
+                let decls = ParamDecl::argument_view(&resolved.param_decls);
+                SolvedTypes::of_instance(&self.seam, &decls, arguments)
+            },
+        )?;
         if let Some((struct_name, _)) = obj_ty.kind().as_non_pointer_struct() {
             let method_key = format!("{struct_name}.{method}");
             let effect_key = selected_target.unwrap_or(&method_key);

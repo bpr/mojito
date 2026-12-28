@@ -1452,23 +1452,6 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
 one's answer through `Checker::held_type`.
 
-- [ ] **R3752 What a call's inference solves is a `Ty`**
-
-  Slice W7.13b of `docs/pliron-backend-pivot-plan.md`.
-  - The solver unifies handles (`generics/unify.rs`), but takes its patterns and
-    its actuals as `Ty`s, and gives a `TySubst` back.
-  - Pairs built over a `Ty`: `reference_solve_pair` and
-    `lent_reference_solve_pair` (`call_inference.rs`), `reference_solve_pairs`
-    and `solve_binders_from_values` (`declarations.rs`).
-  - Most readers of a `TySubst` are in `declarations.rs` (19) and
-    `origins/transfer.rs` (5).
-  - A solved type goes into a declared one through `generics/replace.rs`, not
-    `mojito_types::types::substitute`.
-  - Done when no file of `mojito-checker` but the resolver's two (R3749) names
-    `TySubst`.
-  - Depends on R3748 (W7.12a).
-  - Model: Opus, Planned.
-
 - [ ] **R3753 A rule that takes any expression's type takes a `Ty`**
 
   Slice W7.13c of `docs/pliron-backend-pivot-plan.md`.
@@ -1481,6 +1464,9 @@ one's answer through `Checker::held_type`.
   - `origins/ref_params.rs`: `type_storage_contains`, `type_may_carry_loans`,
     and `capture_origins_in_type`, which put a struct's arguments into its
     fields' types over `Ty`s.
+  - Probe: `Tuple[Int]` binds its pack to `Int`, not to a list of one, so
+    `Ts[idx]` stays open and `Checker::close_pack_elements` closes it apart.
+    `DeclaredParams::application` binds the list, as upstream does.
   - Done when `coerces_by_origins` is gone and none of the others takes a `Ty`.
   - Depends on R3751 (W7.13a), R3752 (W7.13b).
   - Model: Opus, Not Planned.

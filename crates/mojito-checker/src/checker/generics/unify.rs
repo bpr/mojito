@@ -2,10 +2,11 @@
 //! upstream unifies the type an argument is declared with against the one it
 //! has.
 //!
-//! Both walks read the dialects' types and bind what the callers hold, a `Ty`
-//! and a `ParamExpr`, through the check's [`Seam`].
+//! Both walks read the dialects' types. A type parameter binds one of them,
+//! and a value parameter the `ParamExpr` the callers hold, through the check's
+//! [`Seam`].
 
-use super::solve_applied_args;
+use super::{SolvedTypes, solve_applied_args};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use crate::checker::*;
 use mojito_checked::ast_type::{AstType, Seam};
@@ -31,7 +32,7 @@ pub(in crate::checker) type Deduce<'a> = &'a dyn Fn(AstType) -> AstType;
 /// The walk that solves type parameters.
 pub(in crate::checker) struct TypeSolver<'a, 'c> {
     pub seam: &'a Seam<'c>,
-    pub subst: &'a mut TySubst,
+    pub subst: &'a mut SolvedTypes,
     pub deduce: Deduce<'a>,
 }
 
@@ -141,11 +142,10 @@ impl TypeSolver<'_, '_> {
                 .map_err(|error| error.disp(ctx).to_string()),
         )?
         .id;
-        let Some(existing) = self.subst.get(&id) else {
-            self.subst.insert(id, held(self.seam.ty(solved))?);
+        let Some(bound) = self.subst.get(&id) else {
+            self.subst.bind(id, solved);
             return Ok(());
         };
-        let bound = held(self.seam.handle(existing))?;
         // A literal argument against an already-bound parameter
         // (`Pair[Float64](0.5, 1)`) materializes to the binding, as it does
         // against a concrete parameter type.
@@ -155,7 +155,7 @@ impl TypeSolver<'_, '_> {
             return Ok(());
         }
         Err(TypeError::TypeMismatch {
-            expected: existing.to_string(),
+            expected: held(self.seam.ty(bound))?.to_string(),
             found: held(self.seam.ty(solved))?.to_string(),
             context: format!("type parameter '{}'", binder.name),
         })
@@ -519,14 +519,10 @@ impl Checker<'_> {
     /// the argument materializes to.
     pub(in crate::checker) fn unify(
         &self,
-        pattern: &Ty,
-        actual: &Ty,
-        subst: &mut TySubst,
+        pattern: AstType,
+        actual: AstType,
+        subst: &mut SolvedTypes,
     ) -> Result<(), TypeError> {
-        let (pattern, actual) = (
-            held(self.seam.handle(pattern))?,
-            held(self.seam.handle(actual))?,
-        );
         TypeSolver {
             seam: &self.seam,
             subst,
@@ -536,17 +532,16 @@ impl Checker<'_> {
     }
 }
 
-/// [`ValueSolver::solve`] of two `Ty`s. A type no dialect has solves nothing.
+/// Solve the value parameters `pattern` names from `actual`, by name
+/// ([`ValueSolver::solve`]).
 pub(in crate::checker) fn solve_value_args(
     seam: &Seam<'_>,
-    pattern: &Ty,
-    actual: &Ty,
+    pattern: AstType,
+    actual: AstType,
     out: &mut HashMap<String, ParamExpr>,
 ) {
-    if let (Ok(pattern), Ok(actual)) = (seam.handle(pattern), seam.handle(actual)) {
-        // Every part of a type the dialects have has its `Ty`.
-        let _ = ValueSolver { seam, out }.solve(pattern, actual);
-    }
+    // Every part of a type the dialects have has its `Ty`.
+    let _ = ValueSolver { seam, out }.solve(pattern, actual);
 }
 
 /// `result`, with what [`Seam`] refused reported as the check's own fault: a

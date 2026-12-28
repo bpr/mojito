@@ -314,7 +314,7 @@ impl Checker<'_> {
                 // materialized type, its segment's element.
                 if mojito_types::types::list_spread(element).is_some() {
                     let actual = self.infer(expression)?;
-                    let materialized = self.materialize_pack_element(&actual);
+                    let materialized = self.materialize_pack_element(self.type_handle(&actual)?)?;
                     self.record_implicit_conversion(expression, &actual, &materialized)?;
                     continue;
                 }
@@ -633,7 +633,8 @@ impl Checker<'_> {
                 if mojito_types::types::list_spread(element).is_some() {
                     if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
                         let actual = self.infer(&args[position])?;
-                        score += self.conversions(&actual, &self.materialize_pack_element(&actual));
+                        let element = self.materialize_pack_element(self.type_handle(&actual)?)?;
+                        score += self.conversions(&actual, &element);
                     }
                     continue;
                 }
@@ -645,7 +646,7 @@ impl Checker<'_> {
                         "method",
                         &args[position],
                         unpacked,
-                        expected,
+                        self.type_handle(expected)?,
                         Some(matches!(
                             signature.variadic_convention,
                             Some(ArgConvention::Var)

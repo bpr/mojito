@@ -56,7 +56,7 @@ pub(super) type BracketAttributes = Vec<Option<TyArg>>;
 /// declaration: a struct application's over the struct's whole declared
 /// list, each origin argument in its declared slot.
 pub(super) struct BoundParameters {
-    pub(super) subst: TySubst,
+    pub(super) subst: SolvedTypes,
     pub(super) arguments: Vec<TyArg>,
     pub(super) attributes: DeclaredAttributes,
     /// The origin arguments the bracket bound, each in its binder's
@@ -101,7 +101,7 @@ pub(super) struct BoundMutability {
 /// it again, as upstream binds each bracket argument once.
 #[derive(Default)]
 pub(super) struct ExplicitTypes {
-    pub(super) subst: TySubst,
+    pub(super) subst: SolvedTypes,
     /// Each resolved argument with its declared slot and its source
     /// position in the bracket.
     resolved: Vec<(usize, usize, BoundArgument)>,
@@ -2369,8 +2369,8 @@ impl Checker<'_> {
         name: &str,
         decls: &[ParamDecl],
         args: &[mojito_ast::ast::ParamArg],
-        patterns: &[Ty],
-        actuals: &[Ty],
+        patterns: &[AstType],
+        actuals: &[AstType],
     ) -> Result<BoundParameters, TypeError> {
         let Some(info) = self.structs.get(name) else {
             return self.resolve_use_params(name, decls, args, patterns, actuals);
@@ -2794,11 +2794,13 @@ impl Checker<'_> {
                 member: name.clone(),
             });
         };
-        let substitution = struct_subst(info.params.decls(), arguments);
+        let substitution = SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments)?;
         let elements = values
             .iter()
             .map(|value| match value {
-                CtValue::Type(ty) => Ok(self.resolve_assoc_ty(&substitute(ty, &substitution))),
+                CtValue::Type(ty) => {
+                    Ok(self.resolve_assoc_ty(&substitution.rebound(&self.seam, ty)))
+                }
                 _ => Err(TypeError::NotComptime(format!(
                     "{base_ty}.{name} contains a non-type value"
                 ))),
@@ -3201,7 +3203,7 @@ impl Checker<'_> {
             origins,
             ..
         } = self.resolve_use_params(name, alias.params.decls(), args, &[], &[])?;
-        let mut types = HashMap::new();
+        let mut types = SolvedTypes::default();
         let mut values = HashMap::new();
         let mut ids = mojito_types::param_expr::ParamBindings::new();
         for (decl, argument) in ParamDecl::aligned_pairs(alias.params.decls(), &tyargs) {
@@ -3210,7 +3212,7 @@ impl Checker<'_> {
             }
             match (decl, argument) {
                 (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
-                    types.insert(id.clone(), ty.clone());
+                    types.bind(id.clone(), self.type_handle(ty)?);
                 }
                 // A type pack binds its element list: `Ts.values` reads it.
                 (ParamDecl::Type { id, .. } | ParamDecl::Value { id, .. }, TyArg::Val(value)) => {
@@ -3339,7 +3341,7 @@ impl Checker<'_> {
         // The struct's own type and value parameters concretize `Self.T` / `Self.n`
         // references in the template, and its type pack binds by identity to
         // the element list the instance closed it at (`Self.Ts[id]`).
-        let mut types = struct_subst(struct_decls, struct_targs);
+        let mut types = SolvedTypes::of_instance(&self.seam, struct_decls, struct_targs)?;
         let mut values = HashMap::new();
         for (index, decl) in struct_decls.iter().enumerate() {
             if let (ParamDecl::Value { name, .. }, Some(TyArg::Val(value))) = (
@@ -3371,9 +3373,9 @@ impl Checker<'_> {
         for (index, (param, arg)) in member.params.iter().zip(args).enumerate() {
             match arg {
                 TyArg::Ty(ty) => {
-                    types.insert(
+                    types.bind(
                         member_binder(&member.binder_owner, index, &param.name).id,
-                        ty.clone(),
+                        self.type_handle(ty)?,
                     );
                 }
                 argument @ TyArg::Val(_) => {
@@ -3827,7 +3829,8 @@ impl Checker<'_> {
                         .or_else(|| {
                             value
                                 .as_expr()
-                                .and_then(|value| self.argument_value_ty(value, ty))
+                                .and_then(|value| self.argument_value_ty(value, self.asked(ty)))
+                                .and_then(|actual| self.held_type(actual).ok())
                         })
                         .ok_or_else(|| TypeError::TypeMismatch {
                             expected: self.printed_type(ty),
@@ -5396,14 +5399,16 @@ impl Checker<'_> {
     }
 
     /// The type of the parameter expression `argument` bound at a
-    /// parameter of type `ty`.
-    pub(super) fn argument_value_ty(&self, argument: &ParamExpr, ty: &Ty) -> Option<Ty> {
-        let position = self.asked(ty);
-        let found = match argument.spelled_value() {
+    /// parameter of the type `position`.
+    pub(super) fn argument_value_ty(
+        &self,
+        argument: &ParamExpr,
+        position: AstType,
+    ) -> Option<AstType> {
+        match argument.spelled_value() {
             Some(value) => self.ct_value_ty(&value, position),
             None => self.param_expr_ty(argument, position),
-        };
-        self.seam.ty(found?).ok()
+        }
     }
 
     /// The type an argument `expr`, valued `value` of type `actual`,

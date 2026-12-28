@@ -2150,9 +2150,9 @@ impl Checker<'_> {
                 return Ok(());
             };
             let arguments = held(checker.seam.arguments(&applied.args))?;
-            let subst = struct_subst(info.params.decls(), &arguments);
+            let subst = SolvedTypes::of_instance(&checker.seam, info.params.decls(), &arguments)?;
             for (_, field_ty) in &info.fields {
-                let field_ty = checker.asked(&substitute(field_ty.ty(), &subst));
+                let field_ty = subst.rebound_type(checker.ctx, field_ty.handle());
                 visit_field(checker, root, field_ty, visiting)?;
             }
             Ok(())

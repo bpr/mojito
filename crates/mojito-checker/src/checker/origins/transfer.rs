@@ -54,7 +54,7 @@ impl Checker<'_> {
         receiver: Option<&Expr>,
         args: &[Expr],
         span: &SourceSpan,
-        bindings: &TySubst,
+        bindings: &SolvedTypes,
     ) -> Result<(), TypeError> {
         let effects = self.callee_transfer_effects(callee);
         // First-seen observation (including "none"): the two-phase pass
@@ -241,7 +241,13 @@ impl Checker<'_> {
             }
             let translated = translate_call_through(&effects, through)?;
             if !translated.is_empty() {
-                self.replay_transfer_effects(&translated, receiver, args, span, &TySubst::new())?;
+                self.replay_transfer_effects(
+                    &translated,
+                    receiver,
+                    args,
+                    span,
+                    &SolvedTypes::default(),
+                )?;
             }
         }
         Ok(())
@@ -373,7 +379,7 @@ impl Checker<'_> {
         receiver: Option<&Expr>,
         args: &[Expr],
         span: &SourceSpan,
-        bindings: &TySubst,
+        bindings: &SolvedTypes,
     ) -> Result<(), TypeError> {
         use mojito_checked::checked::{CheckedCallTransfer, CheckedTransferDest};
         use mojito_types::origin::SigOrigin;
@@ -781,7 +787,12 @@ impl Checker<'_> {
     /// binders bound to the arguments of the struct instance `receiver` is,
     /// and its own binders to `bindings`. `None` where a binder of the callee
     /// stays unbound.
-    fn call_closed(&self, stored: &Ty, receiver: Option<&Expr>, bindings: &TySubst) -> Option<Ty> {
+    fn call_closed(
+        &self,
+        stored: &Ty,
+        receiver: Option<&Expr>,
+        bindings: &SolvedTypes,
+    ) -> Option<Ty> {
         let mut subst = bindings.clone();
         subst.extend(
             receiver
@@ -789,22 +800,25 @@ impl Checker<'_> {
                 .unwrap_or_default(),
         );
         let unbound = self.asked(stored).mentions(self.ctx, &|ty| {
-            ty.type_binder(self.ctx)
-                .is_some_and(|binder| !subst.keys().any(|bound| is_declared_by(&binder, bound)))
+            ty.type_binder(self.ctx).is_some_and(|binder| {
+                !subst
+                    .iter()
+                    .any(|(bound, _)| is_declared_by(&binder, bound))
+            })
         });
-        (!unbound).then(|| substitute(stored, &subst))
+        (!unbound).then(|| subst.rebound(&self.seam, stored))
     }
 
     /// The struct binders of the instance `receiver` is, bound to its
     /// arguments. `None` where the receiver is no declared struct instance.
-    fn receiver_bindings(&self, receiver: &Expr) -> Option<TySubst> {
+    fn receiver_bindings(&self, receiver: &Expr) -> Option<SolvedTypes> {
         let receiver = self
             .infer_reference_value(receiver)
             .map(|reference| reference.referent)
             .or_else(|| self.infer(receiver).ok())?;
         let (name, arguments) = receiver.kind().as_non_pointer_struct()?;
         let info = self.structs.get(name)?;
-        Some(struct_subst(info.params.decls(), arguments))
+        SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments).ok()
     }
 }
 

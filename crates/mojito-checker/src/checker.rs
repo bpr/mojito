@@ -77,7 +77,7 @@ use mojito_types::param_expr::{
 };
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, GenericConstraint, OriginMutability,
-    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TySubst, array_element, array_parts, array_type,
+    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, array_element, array_parts, array_type,
     contains_infer, dict_elements, dict_type, is_scalar_simd, list_element, list_type,
     scalar_simd_dtype, set_element, set_type, simd_slots, tuple_elements,
     tuple_type as nominal_tuple_type,
@@ -865,7 +865,7 @@ pub struct Checker<'c> {
     trait_bounded_binders: RefCell<HashMap<mojito_types::param_expr::ParamId, ParamRef>>,
     /// The types a generic `def` call solved for the callee's binders, held
     /// from the call's typing until its transfer replay takes them.
-    call_bindings: RefCell<FactMap<SourceSpan, TySubst>>,
+    call_bindings: RefCell<FactMap<SourceSpan, SolvedTypes>>,
     /// The contract a direct call's typing bound
     /// ([`Self::bound_call_contract`]), held from that typing until
     /// [`Self::infer_call`] names its target and records it.
@@ -1139,6 +1139,20 @@ impl<'c> Checker<'c> {
     /// `ty` as the check's rules still over a `Ty` read it ([`Seam::ty`]).
     fn held_type(&self, ty: impl Into<TypeHandle>) -> Result<Ty, TypeError> {
         held(self.seam.ty(AstType(ty.into())))
+    }
+
+    /// `ty`, a type a value or a declaration has, as the dialects hold it
+    /// ([`Seam::handle`]).
+    fn type_handle(&self, ty: &Ty) -> Result<AstType, TypeError> {
+        held(self.seam.handle(ty))
+    }
+
+    /// [`Self::type_handle`] of each of `types`.
+    fn type_handles<'t>(
+        &self,
+        types: impl IntoIterator<Item = &'t Ty>,
+    ) -> Result<Vec<AstType>, TypeError> {
+        types.into_iter().map(|ty| self.type_handle(ty)).collect()
     }
 
     /// [`Self::held_type`] of each of `types`.
@@ -2174,10 +2188,12 @@ impl<'c> Checker<'c> {
         else {
             return false;
         };
-        let mut patterns = func.params.clone();
-        patterns.push(func.ret.clone());
-        let mut actuals = expected_params.clone();
-        actuals.push((*expected_ret).clone());
+        let (Ok(patterns), Ok(actuals)) = (
+            self.type_handles(func.params.iter().chain([&func.ret])),
+            self.type_handles(expected_params.iter().chain([expected_ret])),
+        ) else {
+            return false;
+        };
         let Ok(BoundParameters { subst, .. }) =
             self.resolve_use_params("<generic callable>", decls, &[], &patterns, &actuals)
         else {
@@ -2188,7 +2204,7 @@ impl<'c> Checker<'c> {
                 .map(|index| format!("arg{index}"))
                 .collect(),
             defaults: None,
-            ..func.map_types(|ty| substitute(ty, &subst))
+            ..func.map_types(|ty| subst.rebound(&self.seam, ty))
         });
         self.coerces_by_origins(&instantiated, to)
     }
@@ -2230,11 +2246,9 @@ impl<'c> Checker<'c> {
         let info = self.structs.get(applied.symbol.as_str())?;
         let contract = info.callable_conformance.as_ref()?;
         let arguments = self.seam.arguments(&applied.args).ok()?;
-        let contract = substitute(
-            contract.ty(),
-            &struct_subst(info.params.decls(), &arguments),
-        );
-        self.seam.handle(&contract).ok()
+        SolvedTypes::of_instance(&self.seam, info.params.decls(), &arguments)
+            .map(|subst| subst.rebound_type(self.ctx, contract.handle()))
+            .ok()
     }
 
     fn validate_callable_parameter_bounds(
@@ -2243,7 +2257,7 @@ impl<'c> Checker<'c> {
         decls: &[ParamDecl],
         arguments: &[TyArg],
     ) -> Result<(), TypeError> {
-        let subst = struct_subst(decls, arguments);
+        let subst = SolvedTypes::of_instance(&self.seam, decls, arguments)?;
         for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
             let ParamDecl::Type {
                 name,
@@ -2259,7 +2273,7 @@ impl<'c> Checker<'c> {
                     name.trim_start_matches('*')
                 )));
             };
-            let contract = substitute(bound, &subst);
+            let contract = subst.rebound(&self.seam, bound);
             // A contract naming the call's value arguments (`def[w:
             // SIMDLength](SIMD[d, w])` after `d: DType`) reads them; its own
             // binders stay its own.
@@ -2757,7 +2771,7 @@ impl<'c> Checker<'c> {
         if args.len() < info.decls().len() {
             return Ok(None);
         }
-        let subst = struct_subst(info.params.decls(), args);
+        let subst = SolvedTypes::of_instance(&self.seam, info.params.decls(), args)?;
         // The value binders (`SIMD`'s `dtype` and `length`) bind too, so a
         // parameter spelled over them (`Scalar[Self.dtype]`) is the target's.
         let bindings = mojito_types::types::struct_argument_bindings(
@@ -5173,7 +5187,7 @@ struct MethodInstantiation {
     params: Vec<Ty>,
     variadic: Option<Ty>,
     kw_variadic: Option<Ty>,
-    subst: TySubst,
+    subst: SolvedTypes,
     /// The method's own type and value arguments.
     arguments: Vec<TyArg>,
     /// The method's whole declared list's arguments, origins in place

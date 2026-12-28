@@ -912,7 +912,7 @@ impl Checker<'_> {
                         Some(callee),
                         args,
                         &expr.source_span(),
-                        &TySubst::new(),
+                        &SolvedTypes::default(),
                     )?;
                 }
                 self.record_call_environment_effects(
@@ -2126,13 +2126,13 @@ impl Checker<'_> {
                 name,
                 own,
                 &[],
-                std::slice::from_ref(&refined),
-                std::slice::from_ref(target),
+                &[self.seam.handle(&refined).ok()?],
+                &[self.seam.handle(target).ok()?],
             )
             .ok()?;
         let values = super::type_resolution::DependentValues::own(own, &bound.arguments);
         let constructed = self
-            .resolve_dependent_ty(&substitute(&refined, &bound.subst), &values)
+            .resolve_dependent_ty(&bound.subst.rebound(&self.seam, &refined), &values)
             .ok()?;
         (constructed == *target).then_some(bound)
     }

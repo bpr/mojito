@@ -1506,8 +1506,14 @@ impl Checker<'_> {
                             let converted = mojito_types::types::nominal_parts(&found)
                                 .zip(mojito_types::types::nominal_parts(&expected))
                                 .is_none_or(|((source, _), (target, _))| source != target)
-                                .then(|| self.converted_instance(&expected, &found, value))
-                                .flatten();
+                                .then(|| {
+                                    let (target, source) =
+                                        (self.asked(&expected), self.asked(&found));
+                                    self.converted_instance(target, source, value)
+                                })
+                                .flatten()
+                                .map(|converted| self.held_type(converted))
+                                .transpose()?;
                             let bound = Self::bind_unbound_tails(
                                 &expected,
                                 converted.as_ref().unwrap_or(&found),
@@ -5099,19 +5105,20 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
+        let receiver = self.type_handle(vt)?;
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
             &self.seam,
             (signature, accessor.declared.decls()),
             id,
-            (vt, vt),
-            (source.origin.clone(), source.mutability.clone()),
-            source.address_space.clone(),
+            (receiver, receiver),
+            (&source.origin, &source.mutability),
+            &source.address_space,
         )?;
         self.bind_callee_origins(
             &format!("{tuple}.__getitem_param__"),
             &["self".to_string()],
-            &[pattern],
-            &[(0, &actual)],
+            &[self.held_type(pattern)?],
+            &[(0, &self.held_type(actual)?)],
             super::origins::CalleeBinders::Declared(
                 super::origins::declared_origin_binders(accessor.declared.decls()).collect(),
             ),

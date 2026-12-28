@@ -459,12 +459,6 @@ impl Checker<'_> {
     }
 
     /// The type a type parameter deduced from an argument of type `actual`
-    /// binds, as [`Self::deduced_type`] decides it.
-    pub(super) fn deduced_ty(&self, actual: &Ty) -> Ty {
-        rewritten(&self.seam, actual, |actual| Ok(self.deduced_type(actual)))
-    }
-
-    /// The type a type parameter deduced from an argument of type `actual`
     /// binds: the type its struct materializes to by a constructor, else
     /// `actual` with its literal arguments defaulted.
     pub(super) fn deduced_type(&self, actual: AstType) -> AstType {
@@ -1279,7 +1273,7 @@ impl Checker<'_> {
                 Some(&callee_value),
                 args,
                 &span,
-                &TySubst::new(),
+                &SolvedTypes::default(),
             )?;
         }
         self.record_call_environment_effects(
@@ -1913,7 +1907,7 @@ impl Checker<'_> {
         // What the one solve reads: a `ref` argument whose clause names an
         // `AddressSpace` binder solves as the reference it lends.
         let (mut solve_params, mut solve_actuals) = (Vec::new(), Vec::new());
-        let solving = |arg: &Expr, parameter: &Ty, earlier: (&[Ty], &[Ty])| {
+        let solving = |arg: &Expr, parameter: AstType, earlier: (&[AstType], &[AstType])| {
             self.solving_argument_ty(arg, parameter, decls, &explicit.subst, earlier)
         };
         for (i, slot) in slots.iter().enumerate() {
@@ -1925,11 +1919,12 @@ impl Checker<'_> {
             let parameter = &func.params[i];
             use_params.push(parameter.clone());
             use_names.push(names[i].clone());
-            let actual = solving(arg, parameter, (&solve_params, &solve_actuals))?;
+            let pattern = self.type_handle(parameter)?;
+            let actual = solving(arg, pattern, (&solve_params, &solve_actuals))?;
             let actual = self.callable_bound_argument(name, &names[i], arg, actual, parameter)?;
             let (solve_param, solve_actual) = self.reference_solve_pair(
                 ref_params.get(i).and_then(Option::as_ref),
-                (parameter, &actual),
+                (pattern, self.type_handle(&actual)?),
                 arg,
                 binders,
             )?;
@@ -1939,18 +1934,19 @@ impl Checker<'_> {
             arg_exprs.push(arg);
         }
         if let Some(elem) = variadic.as_ref() {
+            let pattern = self.type_handle(elem)?;
             for &p in &overflow {
                 use_params.push(elem.clone());
                 use_names.push(self.collector_name(name).to_string());
                 let actual = match Self::unpacked_at(&forwards, spread_binding, p) {
-                    Some(unpacked) => self.bind_unpacked_pack(
+                    Some(unpacked) => self.held_type(self.bind_unpacked_pack(
                         name,
                         &args[p],
                         unpacked,
-                        elem,
+                        pattern,
                         Some(*variadic_convention == Some(ArgConvention::Var)),
-                    )?,
-                    None => solving(&args[p], elem, (&solve_params, &solve_actuals))?,
+                    )?)?,
+                    None => solving(&args[p], pattern, (&solve_params, &solve_actuals))?,
                 };
                 arg_tys.push(actual);
                 arg_exprs.push(&args[p]);
@@ -2008,7 +2004,7 @@ impl Checker<'_> {
         let CallValues { values, open } = Self::call_values((binders, &declared), decls, &tyargs);
         let resolve = |ty: &Ty| {
             let expanded = super::generics::expand_solved_packs(ty, decls, &tyargs);
-            let substituted = self.resolve_assoc_ty(&substitute(&expanded, &subst));
+            let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
             self.resolve_dependent_ty(&substituted, &values)
                 .map(|resolved| self.defer_mutability_reads(&resolved, &open))
         };
@@ -2110,12 +2106,7 @@ impl Checker<'_> {
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
         let view_return = signature.map_or(&[][..], |signature| &signature.view_return);
         let ret = self.bind_member_result_origins(&ret, view_return, &slots, args, kwargs);
-        let mut referent = resolve(&ret)?;
-        if !forwards.is_empty() {
-            // A result naming the callee's pack elements (`Us[i]`) closes
-            // over the caller's own pack.
-            referent = self.close_pack_elements(referent, &[(decls, &tyargs)]);
-        }
+        let referent = resolve(&ret)?;
         let error = error.as_ref().map(resolve).transpose()?;
         self.stash_direct_call(
             (span, name),
@@ -2128,9 +2119,7 @@ impl Checker<'_> {
             (&referent, return_ref.as_ref(), error.as_ref()),
         );
         let result = self.free_call_result(span, return_ref, referent)?;
-        self.call_bindings
-            .borrow_mut()
-            .insert(span.clone(), subst.clone());
+        self.call_bindings.borrow_mut().insert(span.clone(), subst);
         attributes.merge(folded_parameter_attributes(binders, param_args, &tyargs));
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
@@ -2480,8 +2469,8 @@ impl Checker<'_> {
         name: &str,
         decls: &[ParamDecl],
         bracket: (&[mojito_ast::ast::ParamArg], &ExplicitTypes),
-        (names, patterns): (&[String], &[Ty]),
-        (actuals, arguments): (&[Ty], &[Option<&Expr>]),
+        (names, patterns): (&[String], &[AstType]),
+        (actuals, arguments): (&[AstType], &[Option<&Expr>]),
     ) -> Result<SolvedCall, TypeError> {
         let open: Vec<_> = super::origins::declared_origin_binders(decls)
             .filter(|id| !bracket.1.origins().iter().any(|bound| bound.id == *id))
@@ -2512,7 +2501,8 @@ impl Checker<'_> {
             (patterns, actuals, arguments),
             (&open, &solved),
         );
-        let converted = converted_compile_time_places(decls, &compile_time, &solved.bound);
+        let converted =
+            converted_compile_time_places(&self.seam, decls, &compile_time, &solved.bound);
         let solved = if run_time.is_none() && converted.is_none() {
             solved
         } else {
@@ -2525,7 +2515,14 @@ impl Checker<'_> {
                 (&open, converted.as_deref().unwrap_or(&compile_time)),
             )?
         };
-        reject_unresolved_conversions(name, decls, (names, patterns), actuals, &open, &solved)?;
+        reject_unresolved_conversions(
+            &self.seam,
+            (name, decls),
+            (names, patterns),
+            actuals,
+            &open,
+            &solved,
+        )?;
         Ok(solved)
     }
 
@@ -2537,9 +2534,9 @@ impl Checker<'_> {
     fn converted_run_time_actuals(
         &self,
         decls: &[ParamDecl],
-        (patterns, actuals, arguments): (&[Ty], &[Ty], &[Option<&Expr>]),
+        (patterns, actuals, arguments): (&[AstType], &[AstType], &[Option<&Expr>]),
         (open, solved): (&[mojito_types::origin::OriginParamId], &SolvedCall),
-    ) -> Option<Vec<Ty>> {
+    ) -> Option<Vec<AstType>> {
         let unsolved = |id| {
             open.contains(&id)
                 && solved
@@ -2554,16 +2551,17 @@ impl Checker<'_> {
             .map(|(index, actual)| {
                 let conversion = patterns
                     .get(index)
+                    .copied()
                     .zip(arguments.get(index).copied().flatten())
                     .filter(|(pattern, _)| {
-                        super::origins::names_origin_binder_in(&self.seam, pattern, &unsolved)
+                        super::origins::names_origin_binder_in(self.ctx, *pattern, &unsolved)
                     })
                     .and_then(|(pattern, argument)| {
-                        let pattern = substitute(pattern, &solved.bound.subst);
-                        self.view_conversion_actual((&pattern, actual), argument, decls)
+                        let pattern = solved.bound.subst.rebound_type(self.ctx, pattern);
+                        self.view_conversion_actual((pattern, *actual), argument, decls)
                     });
                 converted |= conversion.is_some();
-                conversion.unwrap_or_else(|| actual.clone())
+                conversion.unwrap_or(*actual)
             })
             .collect();
         converted.then_some(actuals)
@@ -2578,21 +2576,24 @@ impl Checker<'_> {
         name: &str,
         decls: &[ParamDecl],
         bracket: (&[mojito_ast::ast::ParamArg], &ExplicitTypes),
-        (names, patterns): (&[String], &[Ty]),
-        actuals: &[Ty],
-        (open, compile_time): (&[mojito_types::origin::OriginParamId], &[(String, Ty, Ty)]),
+        (names, patterns): (&[String], &[AstType]),
+        actuals: &[AstType],
+        (open, compile_time): (&[mojito_types::origin::OriginParamId], &[CompileTimePlace]),
     ) -> Result<SolvedCall, TypeError> {
         let lent_names: Vec<String> = names
             .iter()
             .cloned()
             .chain(compile_time.iter().map(|(name, _, _)| name.clone()))
             .collect();
-        let lent: Vec<Ty> = patterns
+        let lent: Vec<AstType> = patterns
             .iter()
-            .cloned()
-            .chain(compile_time.iter().map(|(_, declared, _)| declared.clone()))
+            .copied()
+            .chain(compile_time.iter().map(|(_, declared, _)| *declared))
             .collect();
-        let places: Vec<(usize, &Ty)> = lent
+        // The solve of the origins reads a `Ty`.
+        let lent_tys = self.held_types(lent.clone())?;
+        let patterns = &lent_tys[..patterns.len()];
+        let lent_places: Vec<(usize, Ty)> = lent
             .iter()
             .zip(
                 actuals
@@ -2600,8 +2601,12 @@ impl Checker<'_> {
                     .chain(compile_time.iter().map(|(_, _, actual)| actual)),
             )
             .enumerate()
-            .filter(|(_, (pattern, _))| super::origins::names_origin_binder(&self.seam, pattern))
-            .map(|(index, (_, actual))| (index, actual))
+            .filter(|(_, (pattern, _))| super::origins::names_origin_binder(self.ctx, **pattern))
+            .map(|(index, (_, actual))| Ok((index, self.held_type(*actual)?)))
+            .collect::<Result<_, TypeError>>()?;
+        let places: Vec<(usize, &Ty)> = lent_places
+            .iter()
+            .map(|(index, actual)| (*index, actual))
             .collect();
         let origins = if open.is_empty() || places.is_empty() {
             None
@@ -2609,7 +2614,7 @@ impl Checker<'_> {
             Some(self.bind_callee_origins(
                 name,
                 &lent_names,
-                &lent,
+                &lent_tys,
                 &places,
                 super::origins::CalleeBinders::Declared(open.to_vec()),
             )?)
@@ -2625,7 +2630,7 @@ impl Checker<'_> {
                 name,
                 decls,
                 bracket.1,
-                (&lent_names, &lent),
+                (&lent_names, &lent_tys),
                 (&places, origins),
             )?;
         }
@@ -2635,18 +2640,20 @@ impl Checker<'_> {
         // its place does not (a `List` passed as `Span[Int, o]`).
         let named = |id: mojito_types::origin::OriginParamId| {
             lent.iter().any(|pattern| {
-                super::origins::names_origin_binder_in(&self.seam, pattern, &|named| named == id)
+                super::origins::names_origin_binder_in(self.ctx, *pattern, &|named| named == id)
             })
         };
         reject_uninferred_origins(name, decls, bracket.1, origins.as_ref(), &named)?;
         let substituted = origins.as_ref().map_or_else(
-            || patterns.to_vec(),
+            || Ok(lent[..patterns.len()].to_vec()),
             |origins| {
-                origins.substitute_result_all(&self.seam, patterns, &|_, origin| {
-                    self.bound_origin_mutability(origin)
-                })
+                self.type_handles(&origins.substitute_result_all(
+                    &self.seam,
+                    patterns,
+                    &|_, origin| self.bound_origin_mutability(origin),
+                ))
             },
-        );
+        )?;
         // A compile-time argument is checked against its parameter's type
         // with the origins the call bound, as a run-time one is, and one
         // still open is the conversion's to bind, as the run-time view
@@ -2662,10 +2669,11 @@ impl Checker<'_> {
                 .iter()
                 .map(|decl| match decl {
                     ParamDecl::Value { ty, .. }
-                        if super::origins::names_origin_binder(&self.seam, ty) =>
+                        if super::origins::names_origin_binder(self.ctx, self.asked(ty)) =>
                     {
                         let ty = self
-                            .view_target(ty, &unsolved)
+                            .view_target(self.asked(ty), &unsolved)
+                            .and_then(|target| self.held_type(target).ok())
                             .unwrap_or_else(|| ty.clone());
                         // The `mut=` binder its type reads binds with the
                         // origin, as a result's does.
@@ -2748,8 +2756,12 @@ impl Checker<'_> {
         if binders.is_empty() {
             return None;
         }
+        let pair = (
+            self.seam.handle(pattern).ok()?,
+            self.seam.handle(found).ok()?,
+        );
         let (solve_pattern, actual) =
-            (self.reference_solve_pair(None, (pattern, found), default, &binders)).ok()?;
+            (self.reference_solve_pair(None, pair, default, &binders)).ok()?;
         let SolvedCall {
             bound: BoundParameters {
                 subst, arguments, ..
@@ -2775,7 +2787,7 @@ impl Checker<'_> {
         let expanded = super::generics::expand_solved_packs(&pattern, &view, &arguments);
         let solved = self
             .resolve_dependent_ty(
-                &self.resolve_assoc_ty(&substitute(&expanded, &subst)),
+                &self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded)),
                 &values,
             )
             .ok()?;
@@ -2801,13 +2813,15 @@ impl Checker<'_> {
     ) -> Result<SolvedCall, TypeError> {
         let (use_names, (solve_params, use_params), (solve_actuals, arg_tys, arguments)) = supplied;
         let mut solve_names = use_names.to_vec();
-        let mut patterns = [solve_params, &use_params[solve_params.len()..]].concat();
-        let mut actuals = [solve_actuals, &arg_tys[solve_actuals.len()..]].concat();
+        let mut patterns = solve_params.to_vec();
+        patterns.extend(self.type_handles(&use_params[solve_params.len()..])?);
+        let mut actuals = solve_actuals.to_vec();
+        actuals.extend(self.type_handles(&arg_tys[solve_actuals.len()..])?);
         for (index, slot) in slots.iter().enumerate() {
             if let (ArgSlot::Default, Some(Some(solved))) = (slot, default_solves.get(index)) {
                 solve_names.push(names[index].clone());
-                patterns.push(params[index].clone());
-                actuals.push(solved.ty().clone());
+                patterns.push(self.type_handle(&params[index])?);
+                actuals.push(solved.handle());
             }
         }
         self.resolve_call_params(
@@ -2862,7 +2876,7 @@ impl Checker<'_> {
             let Some(pattern) = patterns.get(index) else {
                 continue;
             };
-            if super::origins::names_origin_binder_in(&self.seam, pattern, &|id| {
+            if super::origins::names_origin_binder_in(self.ctx, self.asked(pattern), &|id| {
                 immutable.contains(&id)
             }) {
                 let parameter = names.get(index).map_or("?", String::as_str);
@@ -2912,7 +2926,7 @@ impl Checker<'_> {
         if concatenated {
             for ((_, found), expression) in pack_arguments {
                 if mojito_types::types::pack_spread(std::slice::from_ref(found)).is_none() {
-                    let element = self.materialize_pack_element(found);
+                    let element = self.materialize_pack_element(self.type_handle(found)?)?;
                     self.record_implicit_conversion(expression, found, &element)?;
                 }
             }
@@ -3117,10 +3131,10 @@ impl Checker<'_> {
     pub(super) fn reference_solve_pair(
         &self,
         signature: Option<&mojito_types::origin::RefSig>,
-        (parameter, actual): (&Ty, &Ty),
+        (parameter, actual): (AstType, AstType),
         argument: &Expr,
         decls: &[ParamDecl],
-    ) -> Result<(Ty, Ty), TypeError> {
+    ) -> Result<(AstType, AstType), TypeError> {
         use mojito_types::origin::{Mutability, Origin, SigOrigin};
         let binder = signature.and_then(|signature| match signature.origin {
             SigOrigin::Bound(Origin::Param(id))
@@ -3137,10 +3151,7 @@ impl Checker<'_> {
             signature.filter(|signature| signature.address_space.is_symbolic() || lent.is_some())
         else {
             let converted = self.view_conversion_actual((parameter, actual), argument, decls);
-            return Ok((
-                parameter.clone(),
-                converted.unwrap_or_else(|| actual.clone()),
-            ));
+            return Ok((parameter, converted.unwrap_or(actual)));
         };
         let address_space = self.place_address_space(argument);
         match (binder, lent) {
@@ -3149,22 +3160,20 @@ impl Checker<'_> {
                 (signature, decls),
                 id,
                 (parameter, actual),
-                (lent.origin, lent.mutability),
-                address_space,
+                (&lent.origin, &lent.mutability),
+                &address_space,
             ),
             _ => Ok((
-                reference_ty(
-                    &self.seam,
+                held(self.seam.reference_to(
                     parameter,
-                    (Origin::Static, Mutability::Immutable),
-                    signature.address_space.clone(),
-                )?,
-                reference_ty(
-                    &self.seam,
+                    (&Origin::Static, &Mutability::Immutable),
+                    &signature.address_space,
+                ))?,
+                held(self.seam.reference_to(
                     actual,
-                    (Origin::Static, Mutability::Immutable),
-                    address_space,
-                )?,
+                    (&Origin::Static, &Mutability::Immutable),
+                    &address_space,
+                ))?,
             )),
         }
     }
@@ -3183,21 +3192,20 @@ impl Checker<'_> {
     /// static origin of `out self: StaticString`).
     pub(super) fn view_conversion_actual(
         &self,
-        (parameter, actual): (&Ty, &Ty),
+        (parameter, actual): (AstType, AstType),
         argument: &Expr,
         decls: &[ParamDecl],
-    ) -> Option<Ty> {
-        let (name, _) = parameter.kind().as_non_pointer_struct()?;
+    ) -> Option<AstType> {
+        let view = parameter.non_pointer_struct(self.ctx)?;
         if actual
-            .kind()
-            .as_non_pointer_struct()
-            .is_some_and(|(source, _)| source == name)
+            .non_pointer_struct(self.ctx)
+            .is_some_and(|source| source.symbol == view.symbol)
         {
             return None;
         }
         let own = |id| super::origins::declared_origin_binders(decls).any(|own| own == id);
         let target = self.view_target(parameter, &own)?;
-        self.converted_instance(&target, actual, argument)
+        self.converted_instance(target, actual, argument)
     }
 
     /// The target a conversion to `parameter` builds before the call binds
@@ -3206,22 +3214,23 @@ impl Checker<'_> {
     /// `None` for a parameter naming none.
     fn view_target(
         &self,
-        parameter: &Ty,
+        parameter: AstType,
         own: &dyn Fn(mojito_types::origin::OriginParamId) -> bool,
-    ) -> Option<Ty> {
+    ) -> Option<AstType> {
         use mojito_types::origin::Origin;
         use mojito_types::types::OriginMutability;
-        let (name, arguments) = parameter.kind().as_non_pointer_struct()?;
-        if !super::origins::names_origin_binder_in(&self.seam, parameter, own) {
+        let view = parameter.non_pointer_struct(self.ctx)?;
+        if !super::origins::names_origin_binder_in(self.ctx, parameter, own) {
             return None;
         }
-        let params = self.structs.get(name)?.params.decls();
+        let params = self.structs.get(view.symbol.as_str())?.params.decls();
+        let arguments = self.seam.arguments(&view.args).ok()?;
         if params.len() != arguments.len() {
             return None;
         }
         let open: Vec<_> = params
             .iter()
-            .zip(arguments)
+            .zip(&arguments)
             .filter_map(|(decl, argument)| match (decl, argument) {
                 (
                     ParamDecl::Origin {
@@ -3235,7 +3244,7 @@ impl Checker<'_> {
             .collect();
         let target: Vec<TyArg> = params
             .iter()
-            .zip(arguments)
+            .zip(&arguments)
             .map(|(decl, argument)| match argument {
                 TyArg::Origin(Origin::Param(id), ..) if own(*id) => {
                     argument.with_origin(Origin::Unbound)
@@ -3249,10 +3258,7 @@ impl Checker<'_> {
                 argument => argument.clone(),
             })
             .collect();
-        self.seam
-            .applied(name, &target)
-            .and_then(|target| self.seam.ty(target))
-            .ok()
+        self.seam.applied(&view.symbol, &target).ok()
     }
 
     /// The instance the implicit conversion of `argument`, of type
@@ -3265,24 +3271,27 @@ impl Checker<'_> {
     /// when no conversion applies or it leaves an origin open.
     pub(super) fn converted_instance(
         &self,
-        target: &Ty,
-        actual: &Ty,
+        target: AstType,
+        actual: AstType,
         argument: &Expr,
-    ) -> Option<Ty> {
+    ) -> Option<AstType> {
         use mojito_types::origin::Origin;
-        let (name, _) = target.kind().as_non_pointer_struct()?;
-        let params = self.structs.get(name)?.params.decls();
+        let view = target.non_pointer_struct(self.ctx)?;
+        let params = self.structs.get(view.symbol.as_str())?.params.decls();
+        let (target, actual) = (self.held_type(target).ok()?, self.held_type(actual).ok()?);
         let selected = self
-            .probe(|| self.source_conversion_constructor((actual, Some(argument)), target))
+            .probe(|| self.source_conversion_constructor((&actual, Some(argument)), &target))
             .ok()??;
         let Some(id) = selected.borrowed_origin else {
-            return Some(selected.constructed).filter(|constructed| {
-                mojito_types::types::nominal_parts(constructed).is_some_and(|(_, arguments)| {
-                    !arguments
-                        .iter()
-                        .any(|argument| matches!(argument, TyArg::Origin(Origin::Unbound, ..)))
+            return Some(selected.constructed)
+                .filter(|constructed| {
+                    mojito_types::types::nominal_parts(constructed).is_some_and(|(_, arguments)| {
+                        !arguments
+                            .iter()
+                            .any(|argument| matches!(argument, TyArg::Origin(Origin::Unbound, ..)))
+                    })
                 })
-            });
+                .and_then(|constructed| self.seam.handle(&constructed).ok());
         };
         let (origin, lent) = self.probe(|| self.reference_argument(argument))?;
         // The instance unifies with `target`: one fixing the borrowed
@@ -3300,6 +3309,7 @@ impl Checker<'_> {
         self.instance_with_origin(params, &selected.constructed, (id, &origin), |decl| {
             self.origin_mutability_slot(decl, &origin, lent.as_ref())
         })
+        .and_then(|instance| self.type_handle(&instance))
         .ok()
     }
 
@@ -3438,13 +3448,13 @@ pub(super) fn lent_reference_solve_pair(
     seam: &Seam<'_>,
     (signature, decls): (&mojito_types::origin::RefSig, &[ParamDecl]),
     id: mojito_types::origin::OriginParamId,
-    (parameter, actual): (&Ty, &Ty),
+    (parameter, actual): (AstType, AstType),
     lent: (
-        mojito_types::origin::Origin,
-        mojito_types::origin::Mutability,
+        &mojito_types::origin::Origin,
+        &mojito_types::origin::Mutability,
     ),
-    address_space: mojito_types::types::AddressSpaceSlot,
-) -> Result<(Ty, Ty), TypeError> {
+    address_space: &mojito_types::types::AddressSpaceSlot,
+) -> Result<(AstType, AstType), TypeError> {
     use mojito_types::origin::{Mutability, Origin, SigMutability};
     let declared = match signature.mutability {
         SigMutability::BoolParam(_) => {
@@ -3453,13 +3463,12 @@ pub(super) fn lent_reference_solve_pair(
         _ => Mutability::Immutable,
     };
     Ok((
-        reference_ty(
-            seam,
+        held(seam.reference_to(
             parameter,
-            (Origin::Param(id), declared),
-            signature.address_space.clone(),
-        )?,
-        reference_ty(seam, actual, lent, address_space)?,
+            (&Origin::Param(id), &declared),
+            &signature.address_space,
+        ))?,
+        held(seam.reference_to(actual, lent, address_space))?,
     ))
 }
 
@@ -3657,25 +3666,6 @@ fn without_constraints(ctx: &Context, candidate: AstType) -> AstType {
     AstType(declared_type(ctx, generator))
 }
 
-/// The `ref` type over `referent` at `(origin, mutability)` in
-/// `address_space`.
-fn reference_ty(
-    seam: &Seam<'_>,
-    referent: &Ty,
-    (origin, mutability): (
-        mojito_types::origin::Origin,
-        mojito_types::origin::Mutability,
-    ),
-    address_space: mojito_types::types::AddressSpaceSlot,
-) -> Result<Ty, TypeError> {
-    held(seam.reference_ty(&mojito_types::origin::RefTy {
-        referent: referent.clone(),
-        origin,
-        mutability,
-        address_space,
-    }))
-}
-
 /// Whether origin binder `id` of the declared list `binders` is one a call
 /// binds from its arguments: one its bracket (`explicit`) left open.
 fn binds_from_arguments(
@@ -3820,10 +3810,10 @@ fn bind_unbound_origin_attributes(
 /// MutOrigin](s: Span[Byte, o])` with `bs` a read parameter, whose
 /// conversion builds a `Span` at `mut=False` that cannot bind `o`.
 fn reject_unresolved_conversions(
-    name: &str,
-    decls: &[ParamDecl],
-    (names, patterns): (&[String], &[Ty]),
-    actuals: &[Ty],
+    seam: &Seam<'_>,
+    (name, decls): (&str, &[ParamDecl]),
+    (names, patterns): (&[String], &[AstType]),
+    actuals: &[AstType],
     open: &[mojito_types::origin::OriginParamId],
     solved: &SolvedCall,
 ) -> Result<(), TypeError> {
@@ -3834,23 +3824,23 @@ fn reject_unresolved_conversions(
             .is_some_and(|origins| origins.tail(id).is_some())
     };
     let unresolved = |id| open.contains(&id) && !bound(id);
+    let ctx = seam.ctx();
     let Some((index, id)) =
         patterns
             .iter()
             .zip(actuals)
             .enumerate()
             .find_map(|(index, (pattern, actual))| {
-                let (view, arguments) = pattern.kind().as_non_pointer_struct()?;
+                let view = pattern.non_pointer_struct(ctx)?;
                 let converts = actual
-                    .kind()
-                    .as_non_pointer_struct()
-                    .is_none_or(|(source, _)| source != view);
-                let id = arguments.iter().find_map(|argument| match argument {
-                    TyArg::Origin(mojito_types::origin::Origin::Param(id), ..)
-                        if unresolved(*id) =>
-                    {
-                        Some(*id)
-                    }
+                    .non_pointer_struct(ctx)
+                    .is_none_or(|source| source.symbol != view.symbol);
+                let id = view.args.iter().find_map(|argument| match argument {
+                    PayloadTyArg::Origin { origin, .. } => match origin.get(ctx) {
+                        OriginPayload::Binder(id) => Some(mojito_types::origin::OriginParamId(*id))
+                            .filter(|id| unresolved(*id)),
+                        _ => None,
+                    },
                     _ => None,
                 })?;
                 converts.then_some((index, id))
@@ -3867,8 +3857,8 @@ fn reject_unresolved_conversions(
             "value passed to '{}' cannot be converted from '{}' to '{}', it depends on an \
              unresolved parameter '{binder}'",
             names.get(index).map_or("?", String::as_str),
-            actuals[index],
-            spelled_with_binders(decls, &patterns[index]),
+            held(seam.ty(actuals[index]))?,
+            spelled_with_binders(decls, &held(seam.ty(patterns[index]))?),
         ),
     })
 }
@@ -3928,7 +3918,7 @@ fn reject_uninferred_origins(
 fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
     match decl {
         ParamDecl::Origin { origin, .. } => {
-            super::origins::names_origin_binder_in(seam, ty, &|id| id == *origin)
+            super::origins::names_origin_binder_in(seam.ctx(), seam.asked(ty), &|id| id == *origin)
         }
         decl => seam
             .handle(ty)
@@ -3941,8 +3931,8 @@ fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
 /// actuals leading the argument types, beside each argument's expression.
 type SuppliedSolve<'a> = (
     &'a [String],
-    (&'a [Ty], &'a [Ty]),
-    (&'a [Ty], &'a [Ty], &'a [&'a Expr]),
+    (&'a [AstType], &'a [Ty]),
+    (&'a [AstType], &'a [Ty], &'a [&'a Expr]),
 );
 
 /// A generic call's slots, with its callee's parameter names, types, and
@@ -3954,17 +3944,24 @@ type OmittedSolve<'a> = (
     &'a [Option<TableType>],
 );
 
+/// A compile-time value parameter whose type names an origin binder: its
+/// name, that type, and the type of the argument its bracket binds.
+pub(super) type CompileTimePlace = (String, AstType, AstType);
+
 /// `compile_time` ([`Checker::bracket_origin_places`]) with each argument
 /// its check converted to its parameter's struct at the type of the value
 /// `bound` holds for it (`Span[False, Float64, ImmStaticOrigin]` for a list
 /// display at `Span[Float64, _]`), or `None` when the check converted none.
 fn converted_compile_time_places(
+    seam: &Seam<'_>,
     decls: &[ParamDecl],
-    compile_time: &[(String, Ty, Ty)],
+    compile_time: &[CompileTimePlace],
     bound: &BoundParameters,
-) -> Option<Vec<(String, Ty, Ty)>> {
-    let template =
-        |ty: &Ty| mojito_types::types::nominal_parts(ty).map(|(name, _)| name.to_string());
+) -> Option<Vec<CompileTimePlace>> {
+    let template = |ty: AstType| {
+        ty.dyn_cast::<StructType>(seam.ctx())
+            .map(|applied| applied.symbol.clone())
+    };
     let view = ParamDecl::argument_view(decls);
     let mut converted = false;
     let places = compile_time
@@ -3974,16 +3971,13 @@ fn converted_compile_time_places(
                 .iter()
                 .position(|decl| decl.name() == name)
                 .and_then(|index| bound.arguments.get(index)?.as_residual())
-                .and_then(|value| value.meta().as_value().cloned())
+                .and_then(|value| seam.handle(value.meta().as_value()?).ok())
                 .filter(|value| {
-                    template(actual) != template(declared) && template(value) == template(declared)
+                    template(*actual) != template(*declared)
+                        && template(*value) == template(*declared)
                 });
             converted |= value.is_some();
-            (
-                name.clone(),
-                declared.clone(),
-                value.unwrap_or_else(|| actual.clone()),
-            )
+            (name.clone(), *declared, value.unwrap_or(*actual))
         })
         .collect();
     converted.then_some(places)

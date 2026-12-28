@@ -6,6 +6,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::mojito::IndexType;
 use mojito_types::origin::RefTy;
 
 /// A nominal subscript as an assignment target, as upstream's
@@ -1317,12 +1318,15 @@ impl Checker<'_> {
                     && self.conforms_to(self.asked(ty), LangItem::Indexer.linked()) =>
             {
                 let info = self.structs.get(name)?;
-                let substitution = struct_subst(info.params.decls(), arguments);
+                let substitution =
+                    SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments).ok()?;
                 let methods = info.methods.get("__mlir_index__")?;
                 let selected = methods.iter().find(|method| {
                     method.has_self
                         && method.params.is_empty()
-                        && substitute(method.ret.ty(), &substitution) == Ty::index()
+                        && substitution
+                            .rebound_type(self.ctx, method.ret.handle())
+                            .isa::<IndexType>(self.ctx)
                 })?;
                 Some(if methods.len() == 1 {
                     format!("{name}.__mlir_index__")
@@ -2207,7 +2211,7 @@ impl Checker<'_> {
         let Some(constructors) = info.methods.get("__init__") else {
             return Ok(false);
         };
-        let substitution = struct_subst(info.params.decls(), arguments);
+        let substitution = SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments)?;
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
             &info.decls(),
             &info.view_arguments(arguments),
@@ -2240,7 +2244,7 @@ impl Checker<'_> {
                 .params
                 .iter()
                 .take(3)
-                .map(|parameter| substitute(parameter.ty(), &substitution))
+                .map(|parameter| substitution.rebound(&self.seam, parameter.ty()))
                 .collect();
             let mut cost = Some(0);
             for (operand, parameter) in operands.iter().zip(&parameters) {

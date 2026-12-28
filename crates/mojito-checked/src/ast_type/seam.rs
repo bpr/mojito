@@ -157,14 +157,33 @@ impl<'c> Seam<'c> {
     ///
     /// Those of [`Self::handle`].
     pub fn reference_ty(&self, reference: &RefTy) -> Result<Ty, String> {
-        let space = match &reference.address_space {
+        self.reference_to(
+            self.handle(&reference.referent)?,
+            (&reference.origin, &reference.mutability),
+            &reference.address_space,
+        )
+        .and_then(|reference| self.ty(reference))
+    }
+
+    /// The type of a reference to `referent` at `origin`, of the permission
+    /// `mutability`, in `address_space`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn reference_to(
+        &self,
+        referent: AstType,
+        (origin, mutability): (&Origin, &Mutability),
+        address_space: &AddressSpaceSlot,
+    ) -> Result<AstType, String> {
+        let space = match address_space {
             AddressSpaceSlot::Known(space) => PayloadAddressSpace::Known(*space),
             AddressSpaceSlot::Expr(space) => PayloadAddressSpace::Expr(self.key(space)?),
         };
-        let referent = self.handle(&reference.referent)?.0;
-        let origin = self.typed(&reference.origin, &reference.mutability)?;
-        self.ty(AstType(
-            lit::RefType::get(self.ctx, referent, origin, space).into(),
+        let origin = self.typed(origin, mutability)?;
+        Ok(AstType(
+            lit::RefType::get(self.ctx, referent.0, origin, space).into(),
         ))
     }
 

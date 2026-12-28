@@ -485,13 +485,6 @@ pub(super) fn value_scope(decls: &[ParamDecl]) -> HashMap<String, ParamExpr> {
         .collect()
 }
 
-/// The substitution mapping a struct's type binders to a value's type
-/// arguments (`[T] @ [Int]` ⟹ `{T: Int}`). Value parameters/arguments are
-/// skipped (they never appear in a type). Empty for a non-generic struct.
-pub(super) fn struct_subst(decls: &[ParamDecl], targs: &[TyArg]) -> TySubst {
-    mojito_types::types::struct_argument_substitution(decls, targs)
-}
-
 /// The owner spelling every [`synthetic_binder`] starts with.
 const SYNTHETIC_BINDER_PREFIX: &str = "$synthetic:";
 

@@ -9,7 +9,6 @@ use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam};
-use mojito_dialect::kgen::parameter_evaluator::spread_list;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginPayload, is_symbolic_cast, uncast};
 use mojito_dialect::pop::memory::pointer_struct;
@@ -20,12 +19,12 @@ use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
-pub(super) use replace::rewritten;
 use replace::spread_bounded_by;
+pub(super) use replace::{SolvedTypes, rewritten};
 use unify::ValueSolver;
 pub(super) use unify::{TypeSolver, held, is_declared_by, solve_value_args};
 
-pub use mojito_types::types::{map_tyargs, substitute};
+pub use mojito_types::types::map_tyargs;
 
 /// The declaration the binder `id` belongs to, as a diagnostic names its
 /// callee; `None` for a function type's slot, which no declaration owns.
@@ -136,7 +135,7 @@ pub(super) enum CallableValueSource<'n> {
 /// enclosing struct's and the member's), value parameters by binder identity
 /// (`ids`) or else by name, and origin parameters by `OriginParamId`.
 pub(super) struct AssocBindings {
-    pub types: TySubst,
+    pub types: SolvedTypes,
     pub values: HashMap<String, ParamExpr>,
     pub ids: mojito_types::param_expr::ParamBindings,
     pub origins: HashMap<u32, mojito_types::origin::Origin>,
@@ -155,10 +154,9 @@ pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: &Ty, bindings: &AssocBinding
     let bound = mojito_types::types::bind_origin_params(ty, &bindings.origins);
     let mut values = bindings.ids.clone();
     values.bind_named_values(&bindings.values);
-    substitute(
-        &replace::substitute_values(seam, &bound, &values),
-        &bindings.types,
-    )
+    bindings
+        .types
+        .rebound(seam, &replace::substitute_values(seam, &bound, &values))
 }
 
 /// `ty` with every origin argument naming an explicitly bound origin
@@ -177,28 +175,6 @@ pub(super) fn bind_struct_origins(
         ty,
         &super::origins::OriginBindings::inferred(tails.clone(), binder_mutability),
     )
-}
-
-/// The struct's type pack lists a receiver binds to a caller's pack still
-/// open (`VariadicPack[..., *Ts]`), each bound to that pack's own list, so a
-/// member type computed from the list (`variadic_ptr_map` of `Self.Ts`)
-/// names the caller's pack.
-fn forwarded_pack_lists(
-    seam: &Seam<'_>,
-    decls: &[ParamDecl],
-    targs: &[TyArg],
-) -> mojito_types::param_expr::ParamBindings {
-    let mut bindings = mojito_types::param_expr::ParamBindings::new();
-    for (decl, argument) in ParamDecl::aligned_pairs(decls, targs) {
-        if let (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(spread)) = (decl, argument)
-            && let Ok(spread) = seam.handle(spread)
-            && let Some(list) = spread_list(seam.ctx(), spread.0)
-            && let Ok(list) = seam.param(list)
-        {
-            bindings.bind(decl.id().clone(), list);
-        }
-    }
-    bindings
 }
 
 /// Solve value parameters from the arguments of one function's application
@@ -576,13 +552,16 @@ impl Checker<'_> {
         tails.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
         let bound = substitute_struct_origins(&self.seam, &expanded, &tails);
         let bound = self.bind_instance_mutabilities(&bound, info, targs);
+        // Each argument of an instance has a type the dialects hold, so a
+        // refused one leaves the member type as its declaration spells it.
+        let types = SolvedTypes::of_instance(&self.seam, info.params.decls(), &view);
         substitute_assoc(
             &self.seam,
             &bound,
             &AssocBindings {
-                types: struct_subst(info.params.decls(), &view),
+                types: types.unwrap_or_default(),
                 values: solved_value_bindings(info.params.decls(), targs),
-                ids: forwarded_pack_lists(&self.seam, &info.decls(), &view),
+                ids: mojito_types::param_expr::ParamBindings::new(),
                 origins: HashMap::new(),
             },
         )
@@ -593,7 +572,7 @@ impl Checker<'_> {
     /// binds it ([`Self::instance_mutability_bindings`]) and each one it
     /// leaves unsolved kept unsolved in every slot that reads it: the
     /// value-binding companion of a receiver's
-    /// type substitution (`struct_subst`), as upstream substitutes every
+    /// type arguments ([`SolvedTypes::of_instance`]), as upstream substitutes every
     /// parameter of the instance at once.
     pub(super) fn bind_instance_mutabilities(
         &self,
@@ -931,7 +910,7 @@ impl Checker<'_> {
         let decls = ParamDecl::argument_view(decls);
         let resolve = |ty: &Ty| {
             let expanded = expand_solved_packs(ty, &decls, &tyargs);
-            let substituted = self.resolve_assoc_ty(&substitute(&expanded, &subst));
+            let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
             self.resolve_call_dependent_ty(&substituted, &values)
         };
         let mut func = func.try_map_types(resolve)?;
@@ -1353,43 +1332,38 @@ impl Checker<'_> {
     pub(super) fn solving_argument_ty(
         &self,
         expression: &Expr,
-        pattern: &Ty,
+        pattern: AstType,
         decls: &[ParamDecl],
-        explicit: &TySubst,
-        earlier: (&[Ty], &[Ty]),
+        explicit: &SolvedTypes,
+        earlier: (&[AstType], &[AstType]),
     ) -> Result<Ty, TypeError> {
-        let pattern = substitute(pattern, explicit);
+        let pattern = explicit.rebound_type(self.ctx, pattern);
+        let names_own = |ty: AstType| {
+            decls
+                .iter()
+                .any(|decl| ty.names_binder(self.ctx, decl.id()))
+        };
         if let ExprKind::Identifier(name) = &expression.kind
             && self.lookup_overloads(name).is_some()
         {
-            let mut solved = TySubst::new();
+            let mut solved = SolvedTypes::default();
             for (pattern, actual) in earlier.0.iter().zip(earlier.1) {
-                self.unify(pattern, actual, &mut solved)?;
+                self.unify(*pattern, *actual, &mut solved)?;
             }
-            let pattern = substitute(&pattern, &solved);
-            let open = (self.seam.handle(&pattern)).is_ok_and(|ty| {
-                decls
-                    .iter()
-                    .any(|decl| ty.names_binder(self.ctx, decl.id()))
-            });
-            return if open {
+            let pattern = solved.rebound_type(self.ctx, pattern);
+            return if names_own(pattern) {
                 Err(TypeError::OverloadedReference(name.clone()))
             } else {
-                self.infer_with_expected(expression, &pattern, false)
+                self.infer_with_expected(expression, &self.held_type(pattern)?, false)
             };
         }
         let contextual = matches!(
             expression.kind,
             ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
         ) || super::inference::contextual_root_span(expression).is_some();
-        let names_own = |ty: AstType| {
-            decls
-                .iter()
-                .any(|decl| ty.names_binder(self.ctx, decl.id()))
-        };
-        if contextual && !self.seam.handle(&pattern).is_ok_and(names_own) {
+        if contextual && !names_own(pattern) {
             return self
-                .infer_with_expected(expression, &pattern, false)
+                .infer_with_expected(expression, &self.held_type(pattern)?, false)
                 .or_else(|_| self.infer(expression));
         }
         let holes = match &expression.kind {
@@ -1403,46 +1377,40 @@ impl Checker<'_> {
             _ => return self.infer(expression),
         };
         let shaped = match holes {
-            2 => dict_elements(&pattern).is_some(),
+            2 => pattern.dict_elements(self.ctx).is_some(),
             _ => match &expression.kind {
-                ExprKind::ListLit(_) => list_element(&pattern).is_some(),
-                _ => set_element(&pattern).is_some(),
+                ExprKind::ListLit(_) => pattern.list_element(self.ctx).is_some(),
+                _ => pattern.set_element(self.ctx).is_some(),
             },
         };
-        let Some((name, arguments)) = pattern.kind().as_non_pointer_struct() else {
+        let Some(applied) = pattern.non_pointer_struct(self.ctx).filter(|_| shaped) else {
             return self.infer(expression);
         };
-        if !shaped {
-            return self.infer(expression);
-        }
-        let open = |ty: &Ty| {
-            let binder = (self.seam.handle(ty).ok()).and_then(|ty| ty.type_binder(self.ctx));
-            binder.is_some_and(|binder| {
+        let open = |ty: TypeHandle| {
+            AstType(ty).type_binder(self.ctx).is_some_and(|binder| {
                 decls.iter().any(|decl| {
                     matches!(decl, ParamDecl::Type { id, variadic: false, .. }
                         if is_declared_by(&binder, id))
                 })
             })
         };
-        let holed: Vec<TyArg> = arguments
+        let hole = held(self.seam.handle(&Ty::infer()))?.0;
+        let holed = applied
+            .args
             .iter()
             .enumerate()
             .map(|(index, argument)| match argument {
-                TyArg::Ty(ty) if index < holes && open(ty) => TyArg::Ty(Ty::infer()),
+                PayloadTyArg::Ty(ty) if index < holes && open(*ty) => PayloadTyArg::Ty(hole),
                 argument => argument.clone(),
             })
             .collect();
-        let holed = held(
-            self.seam
-                .applied(name, &holed)
-                .and_then(|ty| self.seam.ty(ty)),
-        )?;
-        if holed == pattern {
+        let holed = AstType(application(self.ctx, &applied.symbol, holed));
+        if holed.is_equal_canon(self.ctx, pattern) {
             return self.infer(expression);
         }
         // A display the hole rule cannot type is left to the solved
         // parameter's check, which reports it.
-        self.infer_with_expected(expression, &holed, false)
+        self.infer_with_expected(expression, &self.held_type(holed)?, false)
             .or_else(|_| self.infer(expression))
     }
 
@@ -1506,7 +1474,7 @@ impl Checker<'_> {
                 params: params.to_vec(),
                 variadic: variadic.cloned(),
                 kw_variadic: kw_variadic.cloned(),
-                subst: HashMap::new(),
+                subst: SolvedTypes::default(),
                 arguments: Vec::new(),
                 declared: Vec::new(),
                 values: CallValues::default(),
@@ -1567,7 +1535,10 @@ impl Checker<'_> {
             });
             let (pattern, actual) = self.reference_solve_pair(
                 Some(self_ref),
-                (&receiver_pattern, receiver_ty),
+                (
+                    self.type_handle(&receiver_pattern)?,
+                    self.type_handle(receiver_ty)?,
+                ),
                 receiver,
                 signature.declared.decls(),
             )?;
@@ -1578,11 +1549,12 @@ impl Checker<'_> {
         }
         if let Some((declared, actual)) = &custom_receiver {
             pattern_names.push("self".to_string());
-            patterns.push(declared.clone());
+            patterns.push(self.type_handle(declared)?);
             pattern_arguments.push(None);
-            actuals.push((*actual).clone());
+            actuals.push(self.type_handle(actual)?);
         }
         for (index, slot) in matched.slots.iter().enumerate() {
+            let parameter = self.type_handle(&params[index])?;
             let expression = match slot {
                 ArgSlot::Positional(position) => &args[*position],
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
@@ -1591,9 +1563,9 @@ impl Checker<'_> {
                 ArgSlot::Default => {
                     if let Some(Some(solved)) = signature.default_solves.get(index) {
                         pattern_names.push(signature.names[index].clone());
-                        patterns.push(params[index].clone());
+                        patterns.push(parameter);
                         pattern_arguments.push(None);
-                        actuals.push(solved.ty().clone());
+                        actuals.push(solved.handle());
                     }
                     continue;
                 }
@@ -1601,7 +1573,7 @@ impl Checker<'_> {
             pattern_names.push(signature.names[index].clone());
             let actual = self.solving_argument_ty(
                 expression,
-                &params[index],
+                parameter,
                 &signature.decls(),
                 &explicit.subst,
                 (&patterns, &actuals),
@@ -1615,7 +1587,7 @@ impl Checker<'_> {
             )?;
             let (pattern, actual) = self.reference_solve_pair(
                 signature.ref_params.get(index).and_then(Option::as_ref),
-                (&params[index], &actual),
+                (parameter, self.type_handle(&actual)?),
                 expression,
                 signature.declared.decls(),
             )?;
@@ -1624,8 +1596,9 @@ impl Checker<'_> {
             actuals.push(actual);
         }
         if let Some(element) = variadic {
+            let element = self.type_handle(element)?;
             for position in matched.positional_overflow {
-                patterns.push(element.clone());
+                patterns.push(element);
                 pattern_arguments.push(Some(&args[position]));
                 pattern_names.push(collector());
                 let actual = match Self::unpacked_at(&forwards, spread_binding, position) {
@@ -1639,29 +1612,30 @@ impl Checker<'_> {
                             Some(ArgConvention::Var)
                         )),
                     )?,
-                    None => self.solving_argument_ty(
+                    None => self.type_handle(&self.solving_argument_ty(
                         &args[position],
                         element,
                         &signature.decls(),
                         &explicit.subst,
                         (&patterns[..patterns.len() - 1], &actuals),
-                    )?,
+                    )?)?,
                 };
                 actuals.push(actual);
             }
         }
         if let Some(element) = kw_variadic {
+            let element = self.type_handle(element)?;
             for position in matched.keyword_overflow {
-                patterns.push(element.clone());
+                patterns.push(element);
                 pattern_arguments.push(Some(&kwargs[position].value));
                 pattern_names.push(kwargs[position].name.clone());
-                actuals.push(self.infer(&kwargs[position].value)?);
+                actuals.push(self.type_handle(&self.infer(&kwargs[position].value)?)?);
             }
             if let Some(actual) = forwarded_element {
-                patterns.push(element.clone());
+                patterns.push(element);
                 pattern_arguments.push(None);
                 pattern_names.push("kwargs".to_string());
-                actuals.push(actual);
+                actuals.push(self.type_handle(&actual)?);
             }
         }
         let super::call_inference::SolvedCall {
@@ -1747,11 +1721,11 @@ impl Checker<'_> {
     pub(super) fn instantiated_ty(
         &self,
         signature: &MethodSig,
-        (tyargs, subst, values): (&[TyArg], &TySubst, &super::origins::CallValues),
+        (tyargs, subst, values): (&[TyArg], &SolvedTypes, &super::origins::CallValues),
         ty: &Ty,
     ) -> Result<Ty, TypeError> {
         let expanded = expand_solved_packs(ty, &signature.decls(), tyargs);
-        let substituted = self.resolve_assoc_ty(&substitute(&expanded, subst));
+        let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
         self.resolve_call_dependent_ty(&substituted, values)
     }
 
@@ -1823,7 +1797,7 @@ impl Checker<'_> {
         }
         let view = info.view_arguments(targs);
         let owner_values = owner_value_bindings(&info.decls(), &view);
-        let pack = positional_pack_arguments(&info.decls(), &view);
+        let pack = elementwise_pack_arguments(&info.decls(), &view);
         let mut rewrite = CloseElements {
             checker: self,
             decls: &info.decls(),

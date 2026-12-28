@@ -1304,7 +1304,7 @@ package's checked syntax.
 | W7.12a | R3748 (landed 2026-12-28) | Registering a declaration matches on `TyKind`. Landed with what registration asks of a type over its handle, and three more rules' copies over `Ty` deleted. What was found is below. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
 | W7.13 | R3578 (landed 2026-12-28) | Statements and expressions are typed over `Ty`. Landed with every question a rule asks of a type's shape over its handle. The types an expression and a call hold are still `Ty`s (W7.13a to W7.13e). What was found is below. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
 | W7.13a | R3751 (landed 2026-12-28) | An expression that names an overload set has a type. Landed with the kind gone, `Checker::lookup` answering a typed value alone, and a set selected by the type of its destination. What was found is below. | `Ty::overload_set` is gone. | W7.12a |
-| W7.13b | R3752 | What a call's inference solves is a `Ty`. | No file of `mojito-checker` but the resolver's two names `TySubst`. | W7.12a |
+| W7.13b | R3752 (landed 2026-12-28) | What a call's inference solves is a `Ty`. Landed with a solution a map to handles (`SolvedTypes`), put into a type by the dialects' `ParameterEvaluator`, in the resolver's two files as well. What was found is below. | No file of `mojito-checker` names `TySubst`. | W7.12a |
 | W7.13c | R3753 | A rule that takes any expression's type takes a `Ty`. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
 | W7.13d | R3754 | A resolved call holds its types as `Ty`s. | None of the four rows holds a `Ty`. | W7.13c |
 | W7.13e | R3755 | Inferring an expression gives a `Ty`. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
@@ -2286,8 +2286,8 @@ package's checked syntax.
   - A node holds all its `Ty` does. The 1,360,732 types that the check of 3,811
     fixtures held came back equal, but for a constraint's syntax id, which no
     rule reads. Only an overload set has no node.
-  - The solves still bind `Ty`s and `ParamExpr`s, since the maps they fill are
-    their callers' (`TySubst`, R3752, and R3583). An origin is still computed as
+  - The solves still bound `Ty`s and `ParamExpr`s, since the maps they fill are
+    their callers'. R3752 moved the types, and R3583 moves the values. An origin is still computed as
     a Rust `Origin` (R3580).
   - Each walk that puts a use's bindings into a type was a recursion of its own
     over `TyKind`. Each is a `ParameterReplacer` now, as upstream's
@@ -2404,6 +2404,22 @@ package's checked syntax.
   - This changes what programs do, where the slices before it did not: some 20
     forms the pin runs are no longer rejected
     (`assets/ok/overloaded_function_value_destinations.mojo`).
+- What R3752 (W7.13b) found, on 2026-12-28:
+  - The resolver's results are the inference's own (`BoundParameters`,
+    `ExplicitTypes`), and how a type expression is built does not bear on them,
+    so they moved here and not with R3749.
+  - `ParameterEvaluator` answers as `substitute` did, but for a pack bound to a
+    computed list (`Tuple[*Ts.reverse()]`). `substitute` left `Ts[i]` as it was,
+    and the evaluator reads the list, as upstream's does.
+  - Two passes over the result had made up for that, and put the list in once
+    more: `reverse` of a `Tuple` read its elements unreversed. A pack bound to a
+    list is in the type once the solution is, so one pass is gone
+    (`forwarded_pack_lists`), and `Checker::close_pack_elements` closes only the
+    packs of a struct applied element by element (R3753).
+  - Values and origins are still put in apart from the types. One evaluator for
+    all three, as `InferenceState` holds, waits for R3580, R3581, and R3583.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
+    programs.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

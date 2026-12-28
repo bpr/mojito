@@ -473,7 +473,7 @@ pub(super) fn binder_slots(
     let binder =
         |slot: usize, name: &str| super::annotations::builtin_body_binder(owner, slot, name);
     let own: Vec<&ParamDecl> = ParamDecl::instance_binders(decls).collect();
-    let mut subst = TySubst::default();
+    let mut subst = SolvedTypes::default();
     for (slot, decl) in own.iter().enumerate() {
         let ParamDecl::Type {
             id,
@@ -494,8 +494,7 @@ pub(super) fn binder_slots(
             callable_bound,
             trait_param: None,
         };
-        let ty = AstType(ParamType::get(seam.ctx(), body).into());
-        subst.insert(id.clone(), seam.ty(ty)?);
+        subst.bind(id.clone(), AstType(ParamType::get(seam.ctx(), body).into()));
     }
     let context = mojito_types::param_expr::ParamContext::shared();
     let mut values = mojito_types::param_expr::ParamBindings::new();
@@ -506,13 +505,13 @@ pub(super) fn binder_slots(
                 context.decl_ref(
                     binder(slot, name).id,
                     name.trim_start_matches('*'),
-                    mojito_types::param_expr::MetaTy::value(substitute(ty, &subst)),
+                    mojito_types::param_expr::MetaTy::value(subst.rebound(seam, ty)),
                 ),
             );
         }
     }
     let slot_ty = |ty: &Ty| {
-        let ty = substitute(ty, &subst);
+        let ty = subst.rebound(seam, ty);
         mojito_types::types::replace_parameters(&context, &ty, &values, 0).unwrap_or(ty)
     };
     let runtime = own.len() + usize::from(receiver.is_some());
@@ -2681,15 +2680,15 @@ impl Checker<'_> {
         let Some((decls, own_arguments)) = conversion_own_arguments(&conversion) else {
             return Ok(None);
         };
-        let own = (!own_arguments.is_empty()).then(|| {
-            (
-                struct_subst(&decls, &own_arguments),
-                DependentValues::own(&decls, &own_arguments),
-            )
-        });
+        let own = (!own_arguments.is_empty())
+            .then(|| {
+                SolvedTypes::of_instance(&self.seam, &decls, &own_arguments)
+                    .map(|subst| (subst, DependentValues::own(&decls, &own_arguments)))
+            })
+            .transpose()?;
         let resolve = |declared: &Ty| match &own {
             Some((subst, values)) => self
-                .resolve_dependent_ty(&substitute(declared, subst), values)
+                .resolve_dependent_ty(&subst.rebound(&self.seam, declared), values)
                 .ok(),
             None => Some(declared.clone()),
         };
@@ -3254,10 +3253,10 @@ impl Checker<'_> {
             ),
             None => ty.clone(),
         };
-        let subst = mojito_types::types::struct_argument_substitution(&decls, &own);
+        let subst = SolvedTypes::of_instance(&self.seam, &decls, &own).ok()?;
         let values = DependentValues::own(&decls, &own);
         let resolve = |ty: &Ty| {
-            self.resolve_dependent_ty(&substitute(&at_owner(ty), &subst), &values)
+            self.resolve_dependent_ty(&subst.rebound(&self.seam, &at_owner(ty)), &values)
                 .ok()
         };
         let mut arguments = self.own_parameter_arguments(&decls, &own, resolve)?;
@@ -3636,7 +3635,7 @@ impl Checker<'_> {
         };
         let values = DependentValues::own(&decls, &bound.arguments);
         let resolve = |ty: &Ty| {
-            self.resolve_dependent_ty(&substitute(ty, &bound.subst), &values)
+            self.resolve_dependent_ty(&bound.subst.rebound(&self.seam, ty), &values)
                 .ok()
         };
         Some(
@@ -6298,6 +6297,7 @@ impl Checker<'_> {
             return Ok(());
         };
         let binding = Self::bind_spreads(callee, matched, forwards)?;
+        let collector = self.type_handle(collector)?;
         for (position, forwarded) in forwards {
             self.bind_unpacked_pack(
                 callee,
@@ -6442,9 +6442,9 @@ impl Checker<'_> {
         callee: &str,
         argument: &Expr,
         (forwarded, binding): (&ForwardedPack, Option<SpreadBinding>),
-        collector: &Ty,
+        collector: AstType,
         collector_owned: Option<bool>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         if binding == Some(SpreadBinding::Concatenated) {
             self.bind_unpacked_segment(callee, argument, forwarded, collector, collector_owned)
         } else {
@@ -6465,14 +6465,14 @@ impl Checker<'_> {
         callee: &str,
         argument: &Expr,
         forwarded: &ForwardedPack,
-        collector: &Ty,
+        collector: AstType,
         collector_owned: Option<bool>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let bad_call = |reason: String| TypeError::BadCall {
             func: callee.to_string(),
             reason,
         };
-        let Some(expected) = self.asked(collector).type_binder_bounds(self.ctx) else {
+        let Some(expected) = collector.type_binder_bounds(self.ctx) else {
             return Err(bad_call(
                 "cannot unpack a value into a variadic argument".to_string(),
             ));
@@ -6490,7 +6490,7 @@ impl Checker<'_> {
             return Err(bad_call(format!(
                 "cannot unpack a pack of '{}' into a pack of '{}'",
                 self.pack_bound(forwarded.pack),
-                self.pack_bound(self.asked(collector)),
+                self.pack_bound(collector),
             )));
         }
         self.record_unpacked(argument, forwarded)
@@ -6506,10 +6506,13 @@ impl Checker<'_> {
     /// Type the unpack `argument` as the pack `forwarded` it spreads, its
     /// answer, and record the binding its name reads, as any other read of a name
     /// does: a nested function reading an outer pack captures it.
-    fn record_unpacked(&self, argument: &Expr, forwarded: &ForwardedPack) -> Result<Ty, TypeError> {
+    fn record_unpacked(
+        &self,
+        argument: &Expr,
+        forwarded: &ForwardedPack,
+    ) -> Result<AstType, TypeError> {
         self.check_capture_access(&forwarded.binding, false)?;
-        let pack = self.held_type(forwarded.pack)?;
-        self.record_at(argument.source_span()).ty = Some(pack.clone());
+        self.record_at(argument.source_span()).ty = Some(self.held_type(forwarded.pack)?);
         if let ExprKind::Spread(spread) = &argument.kind {
             let source = match &spread.kind {
                 ExprKind::Transfer(inner) => inner,
@@ -6517,7 +6520,7 @@ impl Checker<'_> {
             };
             self.record_at(source.source_span()).binding = self.lookup_owner(&forwarded.binding);
         }
-        Ok(pack)
+        Ok(forwarded.pack)
     }
 
     /// What an unpacked pack must share with the collector it goes to,
@@ -6582,13 +6585,16 @@ impl Checker<'_> {
         callee: &str,
         argument: &Expr,
         forwarded: &ForwardedPack,
-        collector: &Ty,
+        collector: AstType,
         collector_owned: Option<bool>,
-    ) -> Result<Ty, TypeError> {
-        let collected = self.asked(collector);
-        let Some(expected) = collected.type_binder_bounds(self.ctx) else {
+    ) -> Result<AstType, TypeError> {
+        let Some(expected) = collector.type_binder_bounds(self.ctx) else {
             return Err(TypeError::TypeMismatch {
-                expected: format!("{}[{collector}]", LangItem::VariadicList.name()),
+                expected: format!(
+                    "{}[{}]",
+                    LangItem::VariadicList.name(),
+                    self.held_type(collector)?
+                ),
                 found: format!("a variadic pack ('{}')", forwarded.binding),
                 context: format!("argument to '{callee}'"),
             });
@@ -6597,7 +6603,7 @@ impl Checker<'_> {
         // The collector is the forwarded pack itself retyped by a struct's
         // pack (`*b: *Self.Ts` on `V[*Ts]`): pack types are invariant in
         // their bounds.
-        let retyped = self.type_binder(collected).map(|binder| binder.id)
+        let retyped = self.type_binder(collector).map(|binder| binder.id)
             == self.type_binder(forwarded.pack).map(|binder| binder.id)
             && forwarded
                 .pack
@@ -6844,11 +6850,11 @@ impl Checker<'_> {
         if views.is_empty() {
             return ty;
         }
-        let elements: TySubst = views
+        views
             .iter()
-            .map(|(name, element)| (pack_element_view_binder(name).id, element.ty().clone()))
-            .collect();
-        substitute(&ty, &elements)
+            .map(|(name, element)| (pack_element_view_binder(name).id, element.handle()))
+            .collect::<SolvedTypes>()
+            .rebound(&self.seam, &ty)
     }
 
     /// Whether a nominal type has no checkable declaration here: unregistered
@@ -7231,6 +7237,16 @@ pub(super) fn positional_pack_arguments<'a>(
         }
         None => std::borrow::Cow::Borrowed(arguments),
     }
+}
+
+/// The arguments of a struct whose pack a member type still names once its
+/// instance's arguments are in it ([`Checker::substitute_at_instance`]): those
+/// of a variadic struct applied element by element, as its declarations bind
+/// them, and none of any other. A pack bound to a list is in the type already.
+pub(super) fn elementwise_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Vec<TyArg> {
+    positional_pack_binding(decls, arguments).map_or_else(Vec::new, |_| {
+        positional_pack_arguments(decls, arguments).into_owned()
+    })
 }
 
 /// The pack binding of a variadic struct applied element by element

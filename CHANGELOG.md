@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- What a call's inference solves its type parameters to is held in the dialects'
+  types (R3752), and goes into a declared type through the evaluator the
+  elaborator uses, as upstream's `InferenceState` puts it. The patterns and
+  arguments a solve pairs are in that form too. The type an expression has is
+  still converted where a solve takes it (R3755). No program's output changes.
+
 - The name of an overloaded function has no type of its own (R3751), as
   upstream's `OverloadSet` has none. The destination's type selects one
   function, now also for an argument of a function, method, or constructor, a

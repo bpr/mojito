@@ -900,13 +900,14 @@ impl Checker<'_> {
         for ((index, expression, pattern), actual) in bound.iter().zip(arg_tys) {
             let parameter = sig.names.get(*index).map_or("?", String::as_str);
             let context = || format!("argument '{parameter}' to '{struct_name}.{callee}'");
+            let (pattern, actual) = (self.asked(pattern), self.asked(actual));
             let converted = self.view_conversion_actual((pattern, actual), expression, params);
             Self::bind_origin_pattern(
                 struct_name,
                 &context,
                 params,
-                self.asked(pattern),
-                self.asked(converted.as_ref().unwrap_or(actual)),
+                pattern,
+                converted.unwrap_or(actual),
                 explicit,
                 &mut bindings,
             )?;
@@ -1651,19 +1652,18 @@ impl Checker<'_> {
 
 /// Whether a parameter type names a callee origin binder: a `Pointer[T, o]`,
 /// a `ref[o]` referent, or a struct carrying `o` in its origin tail.
-pub(in crate::checker) fn names_origin_binder(seam: &Seam<'_>, parameter: &Ty) -> bool {
-    names_origin_binder_in(seam, parameter, &|_| true)
+pub(in crate::checker) fn names_origin_binder(ctx: &Context, parameter: AstType) -> bool {
+    names_origin_binder_in(ctx, parameter, &|_| true)
 }
 
 /// [`names_origin_binder`] for the binders `among` admits.
 pub(in crate::checker) fn names_origin_binder_in(
-    seam: &Seam<'_>,
-    parameter: &Ty,
+    ctx: &Context,
+    parameter: AstType,
     among: &dyn Fn(OriginParamId) -> bool,
 ) -> bool {
-    let ctx = seam.ctx();
     let binds = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Binder(id) if among(OriginParamId(*id)));
-    seam.asked(parameter).mentions(ctx, &|candidate| {
+    parameter.mentions(ctx, &|candidate| {
         if let Some(reference) = candidate.pointer_or_lit_ref(ctx) {
             return projected_binder(ctx, uncast(ctx, reference.origin.origin)).is_some_and(among);
         }

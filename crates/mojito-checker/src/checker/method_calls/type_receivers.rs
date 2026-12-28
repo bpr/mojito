@@ -475,7 +475,7 @@ impl Checker<'_> {
                     sname,
                     method,
                     bracket,
-                    (&sig.param_tys(), sig),
+                    (&sig.signature_types().arguments, sig),
                 )
             }) {
                 if single_candidate {
@@ -568,13 +568,13 @@ impl Checker<'_> {
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     return_type: self.close_method_values(
-                        &substitute(
+                        &method_subst.rebound(
+                            &self.seam,
                             &super::super::generics::expand_solved_packs(
                                 &declared_ret,
                                 &sig.decls(),
                                 &method_arguments,
                             ),
-                            &method_subst,
                         ),
                         &call_values,
                     ),
@@ -583,7 +583,7 @@ impl Checker<'_> {
                     error: sig
                         .error
                         .as_ref()
-                        .map(|error| substitute(error.ty(), &method_subst)),
+                        .map(|error| method_subst.rebound(&self.seam, error.ty())),
                     mutates_receiver: false,
                     consumes_receiver: false,
                     lowered_name: if sig.overload.is_some() {

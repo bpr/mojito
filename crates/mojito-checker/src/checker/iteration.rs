@@ -827,20 +827,21 @@ impl Checker<'_> {
         if !signature.has_self || !signature.params.is_empty() {
             return None;
         }
-        let receiver_subst = struct_subst(info.params.decls(), receiver_arguments);
+        let receiver_subst =
+            SolvedTypes::of_instance(&self.seam, info.params.decls(), receiver_arguments).ok()?;
         let params = signature
             .params
             .iter()
-            .map(|ty| substitute(ty.ty(), &receiver_subst))
+            .map(|ty| receiver_subst.rebound(&self.seam, ty.ty()))
             .collect::<Vec<_>>();
         let receiver_variadic = signature
             .variadic
             .as_ref()
-            .map(|ty| substitute(ty.ty(), &receiver_subst));
+            .map(|ty| receiver_subst.rebound(&self.seam, ty.ty()));
         let receiver_kw_variadic = signature
             .kw_variadic
             .as_ref()
-            .map(|ty| substitute(ty.ty(), &receiver_subst));
+            .map(|ty| receiver_subst.rebound(&self.seam, ty.ty()));
         let instantiated = self
             .instantiate_method_generics(
                 &format!("{owner} iterator protocol"),
@@ -882,12 +883,12 @@ impl Checker<'_> {
         // value environment, exactly as an ordinary call's result does.
         let values = DependentValues::own(&info.decls(), &info.view_arguments(receiver_arguments));
         let instantiate = |ty: &Ty| {
-            let substituted = substitute(
+            let substituted = method_subst.rebound(
+                &self.seam,
                 &instantiated.bound_result(
                     self,
                     &self.substitute_at_instance(ty, info, receiver_arguments),
                 ),
-                method_subst,
             );
             self.resolve_dependent_ty(&substituted, &values)
                 .and_then(|closed| self.resolve_call_dependent_ty(&closed, call_values))
@@ -1076,7 +1077,7 @@ impl Checker<'_> {
         let result =
             instantiated.bound_result(self, &self.substitute_self_members(iter.ret.ty(), ty));
         let result = self.close_method_values(
-            &substitute(&result, &instantiated.subst),
+            &instantiated.subst.rebound(&self.seam, &result),
             &instantiated.values,
         );
         let arguments = super::generics::method_declared_arguments(

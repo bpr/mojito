@@ -336,10 +336,13 @@ impl Checker<'_> {
                 .as_non_pointer_struct()
                 .and_then(|(name, arguments)| self.structs.get(name).zip(Some(arguments)))
                 .is_some_and(|(info, arguments)| {
-                    let subst = struct_subst(info.params.decls(), arguments);
-                    info.fields
-                        .iter()
-                        .any(|(_, field)| open(&substitute(field.ty(), &subst)))
+                    let subst = field_arguments(&self.seam, info, arguments);
+                    info.fields.iter().any(|(_, field)| {
+                        contains_type_parameter(
+                            self.ctx,
+                            subst.rebound_type(self.ctx, field.handle()),
+                        )
+                    })
                 })
     }
 
@@ -392,14 +395,19 @@ impl Checker<'_> {
                     let Some(info) = checker.structs.get(name) else {
                         return;
                     };
-                    let subst = struct_subst(info.params.decls(), arguments);
+                    let subst = field_arguments(&checker.seam, info, arguments);
                     let own: Bindings = info
                         .instance_origin_bindings(arguments)
                         .into_iter()
                         .map(|(id, origin)| (id, bound(origin, origins)))
                         .collect();
                     for (_, field) in &info.fields {
-                        collect(checker, &substitute(field.ty(), &subst), &own, out);
+                        collect(
+                            checker,
+                            &subst.rebound(&checker.seam, field.ty()),
+                            &own,
+                            out,
+                        );
                     }
                 }
                 _ if let Some(CaptureOriginSet(captures)) =
@@ -501,11 +509,11 @@ impl Checker<'_> {
                         return false;
                     }
                     let result = checker.structs.get(name).is_some_and(|info| {
-                        let subst = struct_subst(info.params.decls(), args);
+                        let subst = field_arguments(&checker.seam, info, args);
                         info.fields.iter().any(|(_, field)| {
                             contains(
                                 checker,
-                                &substitute(field.ty(), &subst),
+                                &subst.rebound(&checker.seam, field.ty()),
                                 pointer_loans,
                                 seen,
                             )
@@ -990,6 +998,12 @@ impl Checker<'_> {
         ty.pointer_lit_ref()
             .map(|pointer| pointer.origin.pointer_loan_origin().into_iter().collect())
     }
+}
+
+/// What a field's type is read under in the instance of the struct `info` at
+/// `arguments`. A type argument no dialect has leaves each field as declared.
+fn field_arguments(seam: &Seam<'_>, info: &StructInfo, arguments: &[TyArg]) -> SolvedTypes {
+    SolvedTypes::of_instance(seam, info.params.decls(), arguments).unwrap_or_default()
 }
 
 /// Whether a value of `ty` stores one of a type parameter, whatever origins

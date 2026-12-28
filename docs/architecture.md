@@ -264,9 +264,11 @@ the generator that declares the list over nothing, as a struct's op holds its
 own, with the `ParamDecl`s beside it.
 
 Inference solves a declaration's parameters over handles
-(`checker/generics/unify.rs`), and a use's bindings go into a declared type
-through the dialects' one `ParameterReplacer` (`checker/generics/replace.rs`,
-`checker/origins/subst.rs`). A caller still over a `Ty` asks such a rule through
+(`checker/generics/unify.rs`). What it solves for the type parameters is a
+`SolvedTypes`, each parameter's handle, which goes into a declared type through
+the dialects' `ParameterEvaluator`, as upstream's `getReboundType` puts it.
+Values, origins, and `Self` go in through `ParameterReplacer`s of the check's
+own (`checker/generics/replace.rs`, `checker/origins/subst.rs`). A caller still over a `Ty` asks such a rule through
 the check's `Seam` (`ast_type/seam.rs`), which makes a `Ty`'s node, and a node's
 `Ty`, exactly. It is the one place that makes a `Ty` of a handle: the dialects
 have none, and nothing below the check asks for one.
@@ -2445,7 +2447,8 @@ second expression tree.
   entry is named when its signature classifies, from that signature, and
   recorded for its registration to read. A type binder is the same identity:
   `ParamDecl` carries its `id`, `TyKind::Param { binder: ParamRef }` compares
-  by it, and every type substitution is a `TySubst` keyed by it; an anonymous
+  by it, and what a use binds types to (`SolvedTypes`, and the `TySubst` of
+  `mojito-types`' own rules) is keyed by it; an anonymous
   callable contract owns its binders by position, as upstream's signature holds
   its `#kgen.param.index.ref<depth, index>`: a binder is the slot
   `ParamId::signature_slot(0, index)`, and a type nested in the contract names
