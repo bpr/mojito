@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3741**.
+Next free ID: **R3742**.
 
 ## Ordered Work
 
@@ -9623,6 +9623,26 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R3741 Two spellings of a function type that declares a parameter pack
+  are one type, where the pin may tell them apart**
+
+  The pin's error names the same type on both sides. Upstream spells a
+  pack's hidden list parameter with a counter of the scope it is written in
+  (`ASTDecl::mangleParamName`), and a function type's equality reads that
+  name. Mojito's equality has no such counter, so it accepts the program.
+  - Probe: `ap[body]()` over `def body[g: def[*ws: Int]() thin -> Int]() ->
+    Int` and `def ap[f: def[g: def[*ws: Int]() thin -> Int]() thin ->
+    Int]()` is rejected at the pin and runs in Mojito.
+  - Probe: `Box[C]()` passed to `def show[n: Int](b: Box[def[*ws: Int]()
+    thin -> Int])`, for a module-level `comptime C` spelled the same, is
+    rejected at the pin and runs in Mojito.
+  - Two spellings written in like scopes are one type on both sides.
+  - Check first whether a re-pin accepts the probes. If it does, delete this
+    entry.
+  - Found while landing R1768 (2026-12-27).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3655 `enum` and `union` are still ordinary names**
 
   Upstream made both declarations official on 2026-12-11 (`d96cf4d82b3`,
@@ -14385,33 +14405,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1768 An anonymous callable contract's own binders are named
-  references, where upstream's are signature slots**
-
-  `GenericFuncTy.decls` holds a contract's binders as `DeclRef`s under a
-  per-contract `$callable:…` owner; upstream stores a function type's
-  parameters as signature index refs and renames them into a declaration's
-  named refs where one is opened (`replaceIndexRefsWithNamedRefs`).
-  - `canonical_generic_signature` (`checker/traits_support.rs`) rebuilds the
-    slot form for every comparison instead of reading it.
-  - `instantiate_generic_callable_value` (`checker/generics.rs`) binds a
-    contract's arguments by spelling, not by slot.
-  - The consumers that move with the representation: that function, call
-    inference over `GenericFunc` (`call_inference.rs`), the emission of
-    callable-binder calls, and `native::mono` substitution; split the entry
-    on planning if they outgrow one session.
-  - Probe: two aliases with identical bodies, `comptime _B = def[d: DType,
-    w: SIMDLength, //](SIMD[d, w]) thin -> SIMD[d, w]` and `_C` spelled
-    the same, are different types: assigning an `OptionalReg[_B]` to an
-    `OptionalReg[_C]` reports "type mismatch", where the pin prints
-    `False`. Each contract's binders are owned by its alias (an inline
-    spelling's by its nesting level), so identity follows the owner, not
-    the spelling. A renamed binder (`e, v`) stays a different type, as at
-    the pin.
-  - Found while landing R1763 (2026-10-31).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2144 A generic function's type is apart from the generator type,
   where upstream has one**
 
@@ -15935,9 +15928,11 @@ follow-ups the landed producer stages filed come last.
   upstream's `#kgen.constraint`**
 
   Upstream's `#kgen.constraint` holds an `i1` parameter expression, a
-  location, and an optional message, but MIR keeps the proposition's
-  structure and no location, so `kgen.generator`'s body constraints hold a
+  location, and an optional message, but Mojito keeps the proposition's
+  structure, so `kgen.generator`'s body constraints hold a
   `ConstraintPayload` (`crates/mojito-dialect/src/kgen/pog.rs`).
+  - Probe: only a function type's own clause carries its location, since
+    its type's equality reads it. A declaration's clause has none.
   - Probe: each body constraint carries the index of its declaration
     (`BodyConstraint::decl`), where upstream's list holds the constraints
     alone.
@@ -15968,6 +15963,11 @@ follow-ups the landed producer stages filed come last.
     `elaborate.mlir`), but `FuncSymbolRef` keeps no signature.
   - Probe: `_REMOVED_ARG` is typed by the slot it stands in, but
     `RemovedArg` stands in value and type slots alike.
+  - Probe: `var g = f[Int]` then `g(1)`, in a function over `f: def[T:
+    AnyType](T) thin -> None`, stops with "stays open in the instance",
+    where the pin runs it. The function bound to `f` has no generator type
+    for the bracket to bind. `comptime g = f[Int]` stops alike, and
+    `f[Int](1)` runs.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -161,6 +161,7 @@ assets/ok/callable_bound_inflated_function.mojo	main	exe-differential	sanitized
 assets/ok/callable_bound_overload_pair.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_forwarded_pack_element.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_names_other_parameters.mojo	main	exe-differential	sanitized
+assets/ok/callable_contract_slot_identity.mojo	main	exe-differential	sanitized
 assets/ok/callable_element_call_dispatch.mojo	main	exe-differential	sanitized
 assets/ok/callable_error_type_inference.mojo	main	exe-differential	sanitized
 assets/ok/callable_pack_cases.mojo	main	exe-differential	sanitized
@@ -949,6 +950,7 @@ assets/ok/named_result_transferred.mojo	main	exe-differential	sanitized
 assets/ok/named_shared_views.mojo	main	exe-differential	sanitized
 assets/ok/native_borrowed_reads.mojo	main	exe-differential	sanitized
 assets/ok/nested.mojo	main	exe-differential	sanitized
+assets/ok/nested_callable_contract_binders.mojo	main	exe-differential	sanitized
 assets/ok/nested_callable_parameter_symbol.mojo	main	exe-differential	sanitized
 assets/ok/nested_callable_symbol_enclosing_binders.mojo	main	exe-differential	sanitized
 assets/ok/nested_callable_symbol_scopes.mojo	main	exe-differential	sanitized

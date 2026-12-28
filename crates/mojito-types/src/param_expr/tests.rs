@@ -1908,7 +1908,7 @@ fn an_index_is_raised_inside_a_type_and_a_proposition() {
     };
     let raised = build(&context.index_ref(1, 0, MetaTy::int()));
     for (expr, raised) in build(&context.tabulate_index()).iter().zip(raised) {
-        assert_eq!(context.shift(expr, 0, 1), Ok(raised), "{expr}");
+        assert_eq!(context.shift(expr, Raise::indices(1)), Ok(raised), "{expr}");
     }
 }
 

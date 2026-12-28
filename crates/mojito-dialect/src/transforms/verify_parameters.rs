@@ -355,8 +355,8 @@ fn misnamed_raw_origin(generator: &GeneratorType) -> Option<String> {
 }
 
 /// Whether a callable contract or a witness request spells a binder of `owner`
-/// (`$contract`, `$callable:…`, `$synthetic:…`), which the construct holding
-/// it binds and no declaration does. A `comptime for`'s binder is no such
+/// (`$contract`, `$synthetic:…`), which the construct holding it binds and
+/// no declaration does. A `comptime for`'s binder is no such
 /// one: its loop declares it.
 fn is_contract_binder(owner: &str) -> bool {
     owner.starts_with('$') && !owner.starts_with(COMPTIME_FOR_OWNER)
@@ -718,7 +718,10 @@ impl<'a> ParameterCollector<'a> {
     /// The operands of a `where` clause's or a conformance's `constraint`.
     fn constraint(&mut self, constraint: ConstraintKey) -> Held {
         match constraint.get(self.ctx) {
-            ConstraintPayload::WithMessage { condition, .. } => self.constraint(*condition),
+            ConstraintPayload::WithMessage { condition, .. }
+            | ConstraintPayload::Located {
+                clause: condition, ..
+            } => self.constraint(*condition),
             ConstraintPayload::Conforms { operand, .. }
             | ConstraintPayload::PackPredicate { operand, .. }
             | ConstraintPayload::Trivial { operand, .. } => self.operand(operand),

@@ -2249,7 +2249,7 @@ impl<'c> Checker<'c> {
                 .find(|ty| !traits.iter().all(|required| self.conforms_to(ty, required)))
             {
                 return Err(TypeError::ParamValueType {
-                    callee: generic_name.to_string(),
+                    callee: Some(generic_name.to_string()),
                     param: decl.spelling().to_string(),
                     expected: traits.join(" & "),
                     found: format!("AnyStruct[{ty}]"),

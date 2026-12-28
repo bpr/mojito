@@ -2682,7 +2682,7 @@ fn overloaded_generic_parameter_error_names_its_declaration() {
     );
     assert!(
         matches!(&e, TypeError::ParamValueType { callee, param, .. }
-            if callee == "g" && param == "Tr"),
+            if callee.as_deref() == Some("g") && param == "Tr"),
         "got {e:?}"
     );
 }

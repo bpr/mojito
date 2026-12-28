@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A function type owns its own parameters by position (R1768), as upstream's
+  signature does: `ParamId::signature_slot` is upstream's
+  `#kgen.param.index.ref<depth, index>`. Two aliases, or an alias and an inline
+  spelling, with one body are one type, so an `OptionalReg[_B]` assigns to an
+  `OptionalReg[_C]`. A renamed parameter is still a different type, as at the
+  pin. A function type nested in another's parameter list may name the outer
+  one's parameters. A function type's `where` clause holds where it is written,
+  so two spellings of one constrained type stay two types, as at the pin. A
+  wrong argument in a function value's bracket is reported as the pin words it,
+  "parameter 'n' has 'Int' type, but value has type 'AnyStruct[Int]'". The
+  artifact format is 2.2, and 2.0 and 2.1 are still read.
+
 - A function type says whose defaults its arguments take in the dialects too
   (R3736), as upstream's `#kgen.pog_metadata` holds each default:
   `PogDefault::Declared`. Two function types are now one handle exactly when the

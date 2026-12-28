@@ -160,6 +160,7 @@ assets/ok/callable_bound_inflated_function.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/callable_bound_overload_pair.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_contract_forwarded_pack_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_contract_names_other_parameters.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/callable_contract_slot_identity.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_element_call_dispatch.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_error_type_inference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_pack_cases.mojo	-	ineligible	no-scalar-entry-shape
@@ -948,6 +949,7 @@ assets/ok/named_result_transferred.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/named_shared_views.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/native_borrowed_reads.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/nested_callable_contract_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_callable_parameter_symbol.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_callable_symbol_enclosing_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_callable_symbol_scopes.mojo	-	ineligible	no-scalar-entry-shape

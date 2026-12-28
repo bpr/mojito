@@ -186,14 +186,17 @@ impl Specializer<'_> {
         visiting: &Visiting,
     ) -> Option<bool> {
         use ConstraintPayload::{
-            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
-            Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains,
+            PackPredicate, Trivial, WithMessage,
         };
         let holds = |constraint| self.constraint_holds(ctx, constraint, bindings, visiting);
         let operand = |operand| self.operand_value(ctx, operand, bindings, visiting);
         let types = |list| self.pack_operand_types(ctx, list, bindings, visiting);
         match constraint.get(ctx) {
-            WithMessage { condition, .. } => holds(*condition),
+            WithMessage { condition, .. }
+            | Located {
+                clause: condition, ..
+            } => holds(*condition),
             Bool(value) => Some(*value),
             Not(condition) => holds(*condition).map(|holds| !holds),
             And(left, right) => every([holds(*left), holds(*right)]),

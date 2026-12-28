@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1605
+# swept-count	1607
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -61,6 +61,8 @@ assets/type_error/call_raw_origin_binder_uninferred.mojo	compile-reject	agree	er
 assets/type_error/call_refined_conversion_origin_mutability.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 's' cannot be converted from 'StringLiteral["xy"]' to 'StringSpan[origin_of(origin_of(o))]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/call_sibling_origin_binder_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agree	error: invalid call to 'both': value passed to 'b' cannot be converted from 'List[UInt8]' to 'Span[UInt8, origin_of(xs["element"])]'
+assets/type_error/callable_contract_renamed_binder.mojo	compile-reject	agree	error: cannot implicitly convert 'OptionalReg[def[d: DType, w: SIMDLength, //](SIMD[d, w]) thin -> SIMD[d, w]]' value to 'OptionalReg[def[e: DType, v: SIMDLength, //](SIMD[e, v]) thin -> SIMD[e, v]]'
+assets/type_error/callable_contract_where_clause_location.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[def[w: Int](Int) thin -> None where (w > Int(0))]' value to 'Tag[def[w: Int](Int) thin -> None where (w > Int(0))]': no implicit constructor found
 assets/type_error/capture_move_of_read_value.mojo	compile-reject	agree	error: Cannot captures by move because the value is read only
 assets/type_error/codepoint_literal_two_characters.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/comprehension_target_aliases_mut_source.mojo	compile-reject	agree	error: aliasing values passed mutably to 'd' argument and passed immutably to 'key' argument in 'grow' call

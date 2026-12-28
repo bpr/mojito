@@ -1179,7 +1179,9 @@ impl Judge<'_> {
                 };
                 (self.conforms)(ty, mojito_types::types::trivial_predicate_spelling(*kind))
             }
-            GenericConstraint::WithMessage(inner, _) => holds(inner),
+            GenericConstraint::WithMessage(inner, _) | GenericConstraint::Located(inner, _) => {
+                holds(inner)
+            }
             GenericConstraint::Bool(value) => Some(*value),
             GenericConstraint::Not(inner) => holds(inner).map(|value| !value),
             GenericConstraint::And(left, right) => match (holds(left), holds(right)) {

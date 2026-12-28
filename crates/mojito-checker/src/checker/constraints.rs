@@ -6111,8 +6111,8 @@ impl Checker<'_> {
         bindings: &HashMap<ParamId, ConstraintOperand>,
     ) -> Result<GenericConstraint, TypeError> {
         use GenericConstraint::{
-            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
-            Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains,
+            PackPredicate, Trivial, WithMessage,
         };
         let operand = |operand: &ConstraintOperand| match operand {
             ConstraintOperand::Param(param) => bindings.get(&param.id).cloned().ok_or_else(|| {
@@ -6127,6 +6127,10 @@ impl Checker<'_> {
             WithMessage(inner, message) => WithMessage(
                 Box::new(self.substitute_predicate(inner, bindings)?),
                 message.clone(),
+            ),
+            Located(inner, location) => Located(
+                Box::new(self.substitute_predicate(inner, bindings)?),
+                location.clone(),
             ),
             Bool(value) => Bool(*value),
             Not(inner) => Not(Box::new(self.substitute_predicate(inner, bindings)?)),
@@ -6420,7 +6424,8 @@ impl Checker<'_> {
             )
         };
         match constraint {
-            GenericConstraint::WithMessage(condition, _) => {
+            GenericConstraint::WithMessage(condition, _)
+            | GenericConstraint::Located(condition, _) => {
                 self.guaranteed_facts(condition, facts);
             }
             GenericConstraint::And(left, right) => {
@@ -6677,11 +6682,9 @@ impl Checker<'_> {
             ConstraintVerdict::Residual(_) => {
                 format!("{LACKING_EVIDENCE}cannot prove constraint '{constraint}'")
             }
-            ConstraintVerdict::Disproven => match constraint {
-                GenericConstraint::WithMessage(_, message) => {
-                    format!("constraint failed: {message}")
-                }
-                violated => super::generics::violated_constraint_reason(violated),
+            ConstraintVerdict::Disproven => match constraint.condition_and_message() {
+                (_, Some(message)) => format!("constraint failed: {message}"),
+                (violated, None) => super::generics::violated_constraint_reason(violated),
             },
         };
         Err(TypeError::BadCall {
@@ -6706,10 +6709,7 @@ impl Checker<'_> {
         };
         for clause in clauses.into_iter().flatten() {
             let constraint = self.compile_where_clause(clause)?;
-            let condition = match &constraint {
-                GenericConstraint::WithMessage(condition, _) => condition.as_ref(),
-                condition => condition,
-            };
+            let (condition, _) = constraint.condition_and_message();
             let residual =
                 match self.constraint_verdict(&constraint, &ConstraintEnvironment::default())? {
                     ConstraintVerdict::Proven => continue,
@@ -6779,8 +6779,8 @@ impl Checker<'_> {
         environment: &ConstraintEnvironment<'_>,
     ) -> Result<ParamExpr, ParamError> {
         use GenericConstraint::{
-            And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate,
-            Trivial, WithMessage,
+            And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains,
+            PackPredicate, Trivial, WithMessage,
         };
         let context = &self.param_context;
         let unknown = || context.hole(HoleKind::Unknown, MetaTy::bool());
@@ -6820,7 +6820,9 @@ impl Checker<'_> {
             },
         };
         Ok(match constraint {
-            WithMessage(condition, _) => self.constraint_proposition(condition, environment)?,
+            WithMessage(condition, _) | Located(condition, _) => {
+                self.constraint_proposition(condition, environment)?
+            }
             Bool(value) => context.boolean(*value),
             Not(value) => context.not(&self.constraint_proposition(value, environment)?)?,
             And(left, right) => context.op(
@@ -8177,8 +8179,8 @@ fn validate_predicate_params(
     declared: &HashSet<&ParamId>,
 ) -> Result<(), TypeError> {
     use GenericConstraint::{
-        And, Bool, Conforms, Eq, Ge, Gt, Le, Lt, Ne, Not, Or, PackContains, PackPredicate, Trivial,
-        WithMessage,
+        And, Bool, Conforms, Eq, Ge, Gt, Le, Located, Lt, Ne, Not, Or, PackContains, PackPredicate,
+        Trivial, WithMessage,
     };
     let check_param = |param: &ParamRef| {
         if declared.contains(&param.id) {
@@ -8201,7 +8203,9 @@ fn validate_predicate_params(
         )),
     };
     match constraint {
-        WithMessage(inner, _) | Not(inner) => validate_predicate_params(inner, declared),
+        WithMessage(inner, _) | Located(inner, _) | Not(inner) => {
+            validate_predicate_params(inner, declared)
+        }
         And(left, right) | Or(left, right) => {
             validate_predicate_params(left, declared)?;
             validate_predicate_params(right, declared)

@@ -231,9 +231,8 @@ impl StorageReplacement {
         binder: &PayloadBinder,
         held: &'t HashMap<ScopedId, T>,
     ) -> Option<&'t T> {
-        let (owner, slot) = (binder.owner.clone(), binder.slot);
-        let bound = held.get(&(owner.clone(), slot))?;
-        (!walk.hides(&ScopedBinder::Param { owner, slot })).then_some(bound)
+        let binder = walk.outside(binder)?;
+        held.get(&(binder.owner, binder.slot))
     }
 }
 

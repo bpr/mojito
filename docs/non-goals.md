@@ -513,23 +513,6 @@ the replaced element's codepoints.
 - Revisit when a re-pin rejects the store, and move the probe to
   `assets/ownership_error/` then.
 
-### A nested callable contract's binders are not told from its enclosing contract's
-
-Every anonymous callable contract declares its binders under its own
-owner, `$callable:<declaration>:<parameter>` (a nested contract's owner
-extends its enclosing contract's), and canonicalizes them to `$contract`
-slots for alpha-equivalence. A nested contract's binders therefore keep an
-identity distinct from the enclosing contract's; what remains unsupported is
-the shape itself, which the pin rejects.
-
-- The pinned Mojo rejects every shape that reaches it (2026-09-26): a runtime
-  `f: def[U: Writable](U, T) -> None` fails with "value cannot be converted
-  from type value '$0' to an instance of '$0'", and the compile-time
-  `f: def[U: Writable](U, T) -> None` parameter with "missing required
-  argument: 'move'".
-- Revisit when the pin accepts a nested generic contract that names an
-  enclosing binder.
-
 ### MIR text artifacts (format 1) are not read
 
 `mojito exec` and `mojito opt` refuse an artifact in MIR text, which

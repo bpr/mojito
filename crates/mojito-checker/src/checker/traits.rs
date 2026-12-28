@@ -2308,10 +2308,8 @@ impl Checker<'_> {
                         .as_ref()
                         .is_some_and(|premise| self.constraint_implies(premise, constraint));
                 if !covered {
-                    let reason = match constraint {
-                        GenericConstraint::WithMessage(_, message) => {
-                            format!("constraint failed: {message}")
-                        }
+                    let reason = match constraint.condition_and_message() {
+                        (_, Some(message)) => format!("constraint failed: {message}"),
                         _ => {
                             format!("associated member constraint is not satisfied: {constraint}")
                         }
@@ -2777,9 +2775,9 @@ impl Checker<'_> {
         assumption: Option<&GenericConstraint>,
         visiting: &mut HashSet<(String, String)>,
     ) -> bool {
-        use GenericConstraint::{And, Conforms, Not, Or, WithMessage};
+        use GenericConstraint::{And, Conforms, Located, Not, Or, WithMessage};
         match constraint {
-            WithMessage(condition, _) => {
+            WithMessage(condition, _) | Located(condition, _) => {
                 self.eval_constraint_under_assumption(condition, environment, assumption, visiting)
             }
             Conforms {
@@ -3708,8 +3706,10 @@ impl Checker<'_> {
             {
                 continue;
             }
-            if let Ok(GenericConstraint::WithMessage(_, message)) = condition.compiled() {
-                return Some(message.clone());
+            if let Ok(compiled) = condition.compiled()
+                && let (_, Some(message)) = compiled.condition_and_message()
+            {
+                return Some(message.to_string());
             }
         }
         let field_failure = |predicate: &dyn Fn(&Ty) -> bool| {

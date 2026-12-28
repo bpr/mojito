@@ -575,6 +575,7 @@ impl Display for Source<'_, ConstraintKey> {
             ConstraintPayload::WithMessage { condition, message } => {
                 write!(f, "({}, {message:?})", child(condition))
             }
+            ConstraintPayload::Located { clause, .. } => write!(f, "{}", child(clause)),
             ConstraintPayload::Conforms {
                 operand,
                 trait_name,

@@ -133,9 +133,11 @@ pub enum ConstraintOwner {
     Function,
 }
 
-/// A structured `where` constraint ([`GenericConstraint`]). Upstream's
-/// `#kgen.constraint` holds an `i1` parameter expression, a location, and an
-/// optional message; Mojito keeps the proposition's structure.
+/// A structured `where` constraint ([`GenericConstraint`]).
+///
+/// Upstream's `#kgen.constraint` holds an `i1` parameter expression, a location, and an
+/// optional message; Mojito keeps the proposition's structure, and a location
+/// where a function type states the clause.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum ConstraintPayload {
@@ -144,6 +146,15 @@ pub enum ConstraintPayload {
     WithMessage {
         condition: ConstraintKey,
         message: String,
+    },
+    /// `#kgen.constraint`'s location: the file and byte range a function
+    /// type's clause is written at.
+    #[format("`<` $clause `, ` $file `, ` $start `, ` $end `>`")]
+    Located {
+        clause: ConstraintKey,
+        file: String,
+        start: u64,
+        end: u64,
     },
     /// `#kgen.type_conforms_to_trait`.
     #[format("`<` $operand `, ` $trait_name `>`")]
@@ -334,6 +345,12 @@ pub fn import_constraint(ctx: &Context, constraint: &GenericConstraint) -> Resul
         GenericConstraint::WithMessage(condition, message) => ConstraintPayload::WithMessage {
             condition: child(condition)?,
             message: message.clone(),
+        },
+        GenericConstraint::Located(clause, location) => ConstraintPayload::Located {
+            clause: child(clause)?,
+            file: location.source.clone().unwrap_or_default(),
+            start: location.span.0 as u64,
+            end: location.span.1 as u64,
         },
         GenericConstraint::Conforms {
             operand: subject,

@@ -902,6 +902,15 @@ fn constraint_term(constraint: &GenericConstraint) -> Part {
         GenericConstraint::WithMessage(condition, message) => {
             form(0, [constraint_term(condition), text(message)])
         }
+        GenericConstraint::Located(clause, location) => form(
+            16,
+            [
+                constraint_term(clause),
+                text(location.source.as_deref().unwrap_or_default()),
+                number(location.span.0 as u64),
+                number(location.span.1 as u64),
+            ],
+        ),
         GenericConstraint::Conforms {
             operand,
             trait_name,

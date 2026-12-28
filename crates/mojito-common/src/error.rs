@@ -591,9 +591,10 @@ pub enum TypeError {
     },
     /// A compile-time argument whose type is not its parameter's: a trait
     /// that does not refine a trait-valued parameter's bound (`g[Movable]()`
-    /// for `Tr: type_of(Copyable)`), or a type or value given for one.
+    /// for `Tr: type_of(Copyable)`), or a type or value given for one. The
+    /// bracket of a function value has no declaration to name as its callee.
     ParamValueType {
-        callee: String,
+        callee: Option<String>,
         param: String,
         expected: String,
         found: String,
@@ -1341,11 +1342,18 @@ impl fmt::Display for TypeError {
                 param,
                 expected,
                 found,
-            } => write!(
-                f,
-                "invalid call to '{callee}': '{callee}' parameter '{param}' has '{expected}' \
-                 type, but value has type '{found}'"
-            ),
+            } => {
+                match callee {
+                    Some(callee) => {
+                        write!(f, "invalid call to '{callee}': '{callee}' parameter")?;
+                    }
+                    None => f.write_str("parameter")?,
+                }
+                write!(
+                    f,
+                    " '{param}' has '{expected}' type, but value has type '{found}'"
+                )
+            }
             Self::TypeParamValueType {
                 owner,
                 param,

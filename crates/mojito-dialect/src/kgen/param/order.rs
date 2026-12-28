@@ -932,6 +932,15 @@ fn constraint_term(ctx: &Context, constraint: ConstraintKey) -> Part {
         ConstraintPayload::WithMessage { condition, message } => {
             form(0, [child(condition), text(message)])
         }
+        ConstraintPayload::Located {
+            clause,
+            file,
+            start,
+            end,
+        } => form(
+            16,
+            [child(clause), text(file), number(*start), number(*end)],
+        ),
         ConstraintPayload::Conforms {
             operand: subject,
             trait_name,

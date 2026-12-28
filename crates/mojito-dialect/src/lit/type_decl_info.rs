@@ -1016,7 +1016,10 @@ impl<'a> Judge<'a> {
                 };
                 (self.conforms)(ty, trivial_predicate_spelling(lifecycle.lifecycle()))?
             }
-            ConstraintPayload::WithMessage { condition, .. } => self.holds(*condition)?,
+            ConstraintPayload::WithMessage { condition, .. }
+            | ConstraintPayload::Located {
+                clause: condition, ..
+            } => self.holds(*condition)?,
             ConstraintPayload::Bool(value) => Some(*value),
             ConstraintPayload::Not(inner) => self.holds(*inner)?.map(|value| !value),
             ConstraintPayload::And(left, right) => {

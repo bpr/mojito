@@ -24,7 +24,7 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::{ParamError, ParamOp};
+use mojito_types::param_expr::{ParamError, ParamOp, signature_depth, signature_owner};
 use mojito_types::types::trait_set;
 
 use super::param::boolean::{cond, truth};
@@ -141,10 +141,8 @@ impl<'c> ParameterEvaluator<'c> {
     /// The value of the binder a part names, unless a signature around the
     /// part redeclares it.
     fn declared(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) -> Option<ParamKey> {
-        let id = (binder.owner.clone(), binder.slot);
-        let value = *self.decls.get(&id)?;
-        let (owner, slot) = id;
-        (!walk.hides(&ScopedBinder::Param { owner, slot })).then_some(value)
+        let binder = walk.outside(binder)?;
+        self.decls.get(&(binder.owner, binder.slot)).copied()
     }
 
     /// The value of slot `index` of the signature `outer` scopes out of the
@@ -180,7 +178,7 @@ impl<'c> ParameterEvaluator<'c> {
         let Some(value) = value else {
             return Ok(None);
         };
-        let value = raised(ctx, value, walk.depth())?;
+        let value = raised_into(walk, value)?;
         let held = value.get(ctx).ty;
         if holds_value(ctx, held) || is_type(ctx, held) {
             return Ok(Some(resolve(ctx, value)));
@@ -247,13 +245,13 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
             OriginPayload::OriginOf(id) => (*id, true),
             _ => return Ok(None),
         };
-        if walk.hides(&ScopedBinder::Origin(id)) {
+        if walk.hides_origin(id) {
             return Ok(None);
         }
         self.origins
             .get(&id)
             .map(|bound| {
-                let bound = raised_by(walk.depth()).map_or(Ok(*bound), |adjuster| {
+                let bound = adjuster_into(walk).map_or(Ok(*bound), |adjuster| {
                     Replacing::new(ctx, &adjuster).origin(*bound)
                 })?;
                 Ok(if place { origin_of(ctx, bound) } else { bound })
@@ -267,7 +265,7 @@ impl ParameterReplacer for ParameterEvaluator<'_> {
         binder: &PayloadBinder,
     ) -> Replaced<ParamKey> {
         self.declared(walk, binder)
-            .map(|value| raised(walk.context(), value, walk.depth()))
+            .map(|value| raised_into(walk, value))
             .transpose()
     }
 
@@ -369,10 +367,7 @@ struct References(RefCell<Vec<PayloadBinder>>);
 
 impl References {
     fn note(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) {
-        let (owner, slot) = (binder.owner.clone(), binder.slot);
-        if !walk.hides(&ScopedBinder::Param { owner, slot }) {
-            self.0.borrow_mut().push(binder.clone());
-        }
+        self.0.borrow_mut().extend(walk.outside(binder));
     }
 }
 
@@ -415,10 +410,24 @@ impl ParameterReplacer for References {
     }
 }
 
-/// Upstream's `IndexDepthAdjuster`: raises the depth of each index reference
-/// free in what it walks.
+/// Upstream's `IndexDepthAdjuster`: raises the depth of each reference by
+/// position free in what it walks.
 struct IndexDepthAdjuster {
+    /// By how many scopes an index reference is raised.
     by: u32,
+    /// By how many signatures a function type's slot is.
+    signatures: u32,
+}
+
+impl IndexDepthAdjuster {
+    /// The slot `binder` raised, `None` where it stays.
+    fn slot(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) -> Option<PayloadBinder> {
+        let depth = signature_depth(&binder.owner)?;
+        (self.signatures > 0 && depth >= walk.signatures()).then(|| PayloadBinder {
+            owner: signature_owner(depth + self.signatures).into_owned(),
+            ..binder.clone()
+        })
+    }
 }
 
 impl ParameterReplacer for IndexDepthAdjuster {
@@ -429,18 +438,61 @@ impl ParameterReplacer for IndexDepthAdjuster {
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
         let payload = key.get(ctx);
-        let PayloadNode::IndexRef { depth, index } = payload.node else {
+        let node = match &payload.node {
+            PayloadNode::IndexRef { depth, .. } if *depth < walk.depth() => return Ok(Some(key)),
+            PayloadNode::IndexRef { depth, index } => PayloadNode::IndexRef {
+                depth: depth + self.by,
+                index: *index,
+            },
+            PayloadNode::DeclRef(binder) => match self.slot(walk, binder) {
+                Some(slot) => PayloadNode::DeclRef(slot),
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let ty = walk.declared(payload.ty)?;
+        Ok(Some(Uniqued::new(ctx, ParamPayload { ty, node })))
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        let Some(ParamTypeBody::Binder {
+            binder,
+            bounds,
+            callable_bound,
+            trait_param,
+        }) = dyn_cast::<ParamType>(ctx, ty).map(|held| held.0.clone())
+        else {
             return Ok(None);
         };
-        if depth < walk.depth() {
-            return Ok(Some(key));
-        }
-        let ty = walk.declared(payload.ty)?;
-        let node = PayloadNode::IndexRef {
-            depth: depth + self.by,
-            index,
+        let Some(slot) = self.slot(walk, &binder) else {
+            return Ok(None);
         };
-        Ok(Some(Uniqued::new(ctx, ParamPayload { ty, node })))
+        let body = ParamTypeBody::Binder {
+            binder: slot,
+            bounds,
+            callable_bound: callable_bound.map(|bound| walk.ty(bound)).transpose()?,
+            trait_param: trait_param.map(|binder| self.slot(walk, &binder).unwrap_or(binder)),
+        };
+        Ok(Some(ParamType::get(ctx, body).into()))
+    }
+
+    fn try_replace_binder(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        binder: &PayloadBinder,
+    ) -> Replaced<ParamKey> {
+        let ctx = walk.context();
+        Ok(self.slot(walk, binder).map(|slot| {
+            // The constraint reads the binder alone, whatever types it.
+            let ty = TypeType::get(ctx).into();
+            let node = PayloadNode::DeclRef(slot);
+            Uniqued::new(ctx, ParamPayload { ty, node })
+        }))
     }
 }
 
@@ -529,7 +581,27 @@ fn constructed<R: ParameterReplacer>(
 
 /// The adjuster raising by `by` scopes, `None` for none.
 fn raised_by(by: u32) -> Option<IndexDepthAdjuster> {
-    (by > 0).then_some(IndexDepthAdjuster { by })
+    (by > 0).then_some(IndexDepthAdjuster { by, signatures: 0 })
+}
+
+/// The raise that moves a parameter from outside `walk` to the part it is at.
+fn adjuster_into<R: ParameterReplacer + ?Sized>(
+    walk: &Replacing<'_, R>,
+) -> Option<IndexDepthAdjuster> {
+    (walk.depth() > 0).then(|| IndexDepthAdjuster {
+        by: walk.depth(),
+        signatures: walk.signatures(),
+    })
+}
+
+/// `key`, a parameter from outside `walk`, as the part `walk` is at names it.
+fn raised_into<R: ParameterReplacer + ?Sized>(
+    walk: &Replacing<'_, R>,
+    key: ParamKey,
+) -> Result<ParamKey, ParamError> {
+    adjuster_into(walk).map_or(Ok(key), |adjuster| {
+        Replacing::new(walk.context(), &adjuster).param(key)
+    })
 }
 
 /// The spread of the pack whose list `list` names, which a forwarded pack
@@ -581,7 +653,7 @@ fn bound(
     } else {
         typed(ctx, key, value, declared)?
     };
-    raised(ctx, value, walk.depth())
+    raised_into(walk, value)
 }
 
 /// `value` as a value of the type `declared` of the reference `key`.

@@ -2385,10 +2385,16 @@ second expression tree.
   recorded for its registration to read. A type binder is the same identity:
   `ParamDecl` carries its `id`, `TyKind::Param { binder: ParamRef }` compares
   by it, and every type substitution is a `TySubst` keyed by it; an anonymous
-  callable contract declares its binders under its own owner
-  (`$callable:<declaration>:<parameter>`, or `$callable:<alias>` for an alias
-  body), so no two contracts share a binder, and a canonicalized contract's
-  binders are `$contract` slots, so contracts differing only in spelling are
+  callable contract owns its binders by position, as upstream's signature holds
+  its `#kgen.param.index.ref<depth, index>`: a binder is the slot
+  `ParamId::signature_slot(0, index)`, and a type nested in the contract names
+  it a depth further out for each signature between. The list opens under an
+  owner of its own while it is read, and `GenericFuncTy::contract` closes it
+  over the slots, so two contracts spelled alike are one type wherever they
+  are written. A binder's name, default, and passing kind stay part of the
+  type, and so does the location of a `where` clause, as at the pin;
+  `canonical_generic_signature` drops them for a conformance, by which
+  contracts differing only in spelling are
   one identity and a trait witness may spell its binder as it likes. A `where`
   operand and a callable default's parameter are `ParamRef`s as well:
   `compile_where_clause` reads an operand through the one builder, so a binder
@@ -5224,7 +5230,8 @@ the slot and destroys nothing. The checker's `Uninitialized` marker has no
 value: lowering it as an expression is an explicit `Unsupported`.
 
 Trailing `where` clauses compile once into the checked `GenericConstraint`
-algebra. The `(condition, "message")` form becomes a `WithMessage` wrapper:
+algebra. The `(condition, "message")` form becomes a `WithMessage` wrapper, and
+a function type's clause a `Located` one over it, which type equality reads:
 evaluation, implication, conformance assumptions, and specialization-closure
 checks recurse through the semantic condition, while a failed call reports the
 retained message. This keeps diagnostics attached without making message text

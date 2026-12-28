@@ -292,8 +292,7 @@ impl KeyForm for HandleForm<'_> {
     }
 }
 
-/// Each type pack of a contract, by its identity, beside the type that stands
-/// for its slot.
+/// Each type pack of a contract, by its slot, beside the type that spells it.
 #[derive(Default)]
 struct PackSlots(HMap<(String, u64), TypeHandle>);
 
@@ -309,9 +308,9 @@ impl ParameterReplacer for PackSlots {
         let ParamTypeBody::Binder { binder, .. } = &held.0 else {
             return Ok(None);
         };
-        let (owner, slot) = (binder.owner.clone(), binder.slot);
-        let bound = self.0.get(&(owner.clone(), slot)).copied();
-        Ok(bound.filter(|_| !walk.hides(&ScopedBinder::Param { owner, slot })))
+        Ok(walk
+            .outside(binder)
+            .and_then(|binder| self.0.get(&(binder.owner, binder.slot)).copied()))
     }
 
     fn binds(&self, binder: &ScopedBinder) -> bool {
@@ -352,15 +351,15 @@ fn over_slots(ctx: &Context, contract: &GeneratorType) -> TypeHandle {
     let mut packs = PackSlots::default();
     let mut evaluator = ParameterEvaluator::new();
     let rebound = |packs: &PackSlots, evaluator: &ParameterEvaluator<'_>, ty| {
-        Replacing::new(ctx, packs)
-            .ty(ty)
-            .and_then(|ty| evaluator.rebound_type(ctx, ty))
+        evaluator
+            .rebound_type(ctx, ty)
+            .and_then(|ty| Replacing::new(ctx, packs).ty(ty))
             .unwrap_or(ty)
     };
-    for (index, param) in (0..).zip(DeclaredParams::new(ctx, contract).params()) {
+    for (index, param) in (0u64..).zip(DeclaredParams::new(ctx, contract).params()) {
         let slot = PayloadBinder {
             owner: CONTRACT_BINDER_OWNER.to_string(),
-            slot: u64::from(index),
+            slot: index,
             name: format!("${index}"),
         };
         let read = |node| {
@@ -383,15 +382,14 @@ fn over_slots(ctx: &Context, contract: &GeneratorType) -> TypeHandle {
                 };
                 let ty = ParamType::get(ctx, body).into();
                 if param.is_variadic() {
-                    packs.0.insert((owner.to_string(), place), ty);
+                    packs.0.insert((slot.owner.clone(), slot.slot), ty);
                     evaluator.set_decl_binding(owner, place, read(PayloadNode::DeclRef(slot)));
                 } else {
                     evaluator.set_type_binding(ctx, (owner, place), ty);
                 }
             }
             DeclExtra::Value { .. } => {
-                let node = PayloadNode::IndexRef { depth: 0, index };
-                evaluator.set_decl_binding(owner, place, read(node));
+                evaluator.set_decl_binding(owner, place, read(PayloadNode::DeclRef(slot)));
             }
             DeclExtra::Origin { .. } => {}
         }

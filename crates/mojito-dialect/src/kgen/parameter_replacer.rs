@@ -9,8 +9,10 @@
 //!
 //! A generator type, and the element of a tabulation, is a parameter scope:
 //! the walk is one deeper inside it, as upstream counts the depth of a
-//! `#kgen.param.index.ref`. A generator type's declarations also hide the
-//! bindings of the binders they redeclare.
+//! `#kgen.param.index.ref`. A generator type is a signature too, which the
+//! depth of a function type's slots counts
+//! (`mojito_types::param_expr::ParamId::signature_slot`), and its other
+//! declarations hide the bindings of the binders they redeclare.
 //!
 //! `mojito_types::types::rewrite_ty` and
 //! `mojito_types::param_expr::ParamContext::replace` are the check's copies,
@@ -25,8 +27,8 @@ use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_types::param_expr::ParamError;
 use mojito_types::param_expr::domain::BoolDomain;
+use mojito_types::param_expr::{ParamError, signature_depth, signature_owner};
 use mojito_types::types::binds_pack_elementwise;
 
 use super::func::FnMetadata;
@@ -145,6 +147,7 @@ pub struct Replacing<'a, R: ?Sized> {
     ctx: &'a Context,
     replacer: &'a R,
     depth: u32,
+    signatures: u32,
     hidden: Vec<ScopedBinder>,
     memo: Memo,
 }
@@ -155,6 +158,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             ctx,
             replacer,
             depth: 0,
+            signatures: 0,
             hidden: Vec::new(),
             memo: Memo::default(),
         }
@@ -169,14 +173,33 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         self.depth
     }
 
-    /// Whether a signature around the part redeclares `binder`.
-    pub fn hides(&self, binder: &ScopedBinder) -> bool {
-        self.hidden.contains(binder)
+    /// The number of signatures among the scopes around the part.
+    pub const fn signatures(&self) -> u32 {
+        self.signatures
+    }
+
+    /// Whether a signature around the part redeclares the origin binder `id`.
+    pub fn hides_origin(&self, id: u32) -> bool {
+        self.hidden.contains(&ScopedBinder::Origin(id))
+    }
+
+    /// The binder the part names as `binder`, as it is named outside the
+    /// walk: a signature's slot a depth nearer for each signature between.
+    /// `None` for one a signature around the part declares.
+    pub fn outside(&self, binder: &PayloadBinder) -> Option<PayloadBinder> {
+        if let Some(depth) = signature_depth(&binder.owner) {
+            return Some(PayloadBinder {
+                owner: signature_owner(depth.checked_sub(self.signatures)?).into_owned(),
+                ..binder.clone()
+            });
+        }
+        let (owner, slot) = (binder.owner.clone(), binder.slot);
+        (!self.hidden.contains(&ScopedBinder::Param { owner, slot })).then(|| binder.clone())
     }
 
     /// The parameter `key` with its parts replaced.
     pub fn param(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        let at = (key, self.depth);
+        let at = (key, self.depth, self.signatures);
         if let Some(done) = self.memo.params.get(&at) {
             return Ok(*done);
         }
@@ -191,7 +214,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
 
     /// The type `ty` with its parts replaced.
     pub fn ty(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
-        let at = (ty, self.depth);
+        let at = (ty, self.depth, self.signatures);
         if let Some(done) = self.memo.types.get(&at) {
             return Ok(*done);
         }
@@ -423,6 +446,17 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     message: message.clone(),
                 }
             }
+            ConstraintPayload::Located {
+                clause,
+                file,
+                start,
+                end,
+            } => ConstraintPayload::Located {
+                clause: self.constraint(*clause)?,
+                file: file.clone(),
+                start: *start,
+                end: *end,
+            },
             ConstraintPayload::Conforms {
                 operand,
                 trait_name,
@@ -1347,13 +1381,17 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 self.hidden.push(binder);
             }
         }
-        if self.hidden.len() == outer {
-            return self.deeper(walk);
-        }
-        let memo = std::mem::take(&mut self.memo);
-        let walked = self.deeper(walk);
-        self.memo = memo;
-        self.hidden.truncate(outer);
+        self.signatures += 1;
+        let walked = if self.hidden.len() == outer {
+            self.deeper(walk)
+        } else {
+            let memo = std::mem::take(&mut self.memo);
+            let walked = self.deeper(walk);
+            self.memo = memo;
+            self.hidden.truncate(outer);
+            walked
+        };
+        self.signatures -= 1;
         walked
     }
 
@@ -1369,22 +1407,28 @@ pub fn spreads_pack(ctx: &Context, ty: TypeHandle) -> bool {
     )
 }
 
-/// What a walk replaced, by handle and depth.
+/// What a walk replaced, by handle, depth, and the signatures around it.
 #[derive(Default)]
 struct Memo {
-    params: HMap<(ParamKey, u32), ParamKey>,
-    types: HMap<(TypeHandle, u32), TypeHandle>,
+    params: HMap<(ParamKey, u32, u32), ParamKey>,
+    types: HMap<(TypeHandle, u32, u32), TypeHandle>,
 }
 
-/// The binders a declaration binds: its own, and an origin's number.
-fn declared_binders(decl: &DeclExtra) -> Vec<ScopedBinder> {
+/// The binders a declaration hides: its own, unless its depth tells it, and
+/// an origin's number.
+fn declared_binders(decl: &DeclExtra) -> impl Iterator<Item = ScopedBinder> {
     let (owner, slot) = decl.id();
-    let owner = owner.to_string();
-    let own = ScopedBinder::Param { owner, slot };
-    match decl {
-        DeclExtra::Origin { origin, .. } => vec![own, ScopedBinder::Origin(*origin)],
-        _ => vec![own],
-    }
+    let own = signature_depth(owner)
+        .is_none()
+        .then(|| ScopedBinder::Param {
+            owner: owner.to_string(),
+            slot,
+        });
+    let origin = match decl {
+        DeclExtra::Origin { origin, .. } => Some(ScopedBinder::Origin(*origin)),
+        _ => None,
+    };
+    own.into_iter().chain(origin)
 }
 
 /// Whether `argument` is a pack's visible binder's value, the field-less

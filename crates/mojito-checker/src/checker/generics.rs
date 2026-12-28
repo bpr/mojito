@@ -246,6 +246,16 @@ fn check_custom_receiver(func: &str, declared: &Ty, actual: &Ty) -> Result<(), T
     })
 }
 
+/// The declaration the binder `id` belongs to, as a diagnostic names its
+/// callee; `None` for a function type's slot, which no declaration owns.
+pub(super) fn binder_callee(id: &ParamId) -> Option<String> {
+    id.signature_depth().is_none().then(|| {
+        mojito_symbol::symbol::declaration_owner_name(&id.owner)
+            .unwrap_or(&id.owner)
+            .to_string()
+    })
+}
+
 /// Expand every spread of a variadic struct's pack in a member template type
 /// (`Tuple[*Self.Ts]`, `other: Self`) to the elements a closed application
 /// binds it to, whether the application spells the pack element by element
@@ -270,7 +280,7 @@ pub(super) fn expand_solved_packs(ty: &Ty, decls: &[ParamDecl], tyargs: &[TyArg]
         .filter_map(|(decl, argument)| match (decl, argument) {
             (ParamDecl::Type { variadic: true, .. }, argument) => argument
                 .type_list_elements()
-                .map(|elements| (decl.spelling(), elements)),
+                .map(|elements| (decl.id(), elements)),
             _ => None,
         })
         .fold(ty.clone(), |ty, (pack, elements)| {
@@ -286,13 +296,13 @@ pub(super) fn expand_solved_packs(ty: &Ty, decls: &[ParamDecl], tyargs: &[TyArg]
 pub(super) fn bound_pack_elements(
     decls: &[ParamDecl],
     targs: &[TyArg],
-) -> Option<(String, Vec<Ty>)> {
+) -> Option<(ParamId, Vec<Ty>)> {
     (decls.len() == targs.len())
         .then(|| {
             ParamDecl::aligned_pairs(decls, targs).find_map(|(decl, argument)| match decl {
                 ParamDecl::Type { variadic: true, .. } => argument
                     .type_list_elements()
-                    .map(|elements| (decl.spelling().to_string(), elements)),
+                    .map(|elements| (decl.id().clone(), elements)),
                 _ => None,
             })
         })
@@ -2626,11 +2636,9 @@ impl Checker<'_> {
                     return Err(ConstraintFailure::Unproven(constraint));
                 }
                 Ok(ConstraintVerdict::Disproven) | Err(_) => {
-                    return Err(match constraint {
-                        GenericConstraint::WithMessage(_, message) => {
-                            ConstraintFailure::Message(message.as_str())
-                        }
-                        violated => ConstraintFailure::Violated(violated),
+                    return Err(match constraint.condition_and_message() {
+                        (_, Some(message)) => ConstraintFailure::Message(message),
+                        (violated, None) => ConstraintFailure::Violated(violated),
                     });
                 }
             }
@@ -2956,7 +2964,7 @@ impl Checker<'_> {
         let found = super::origin_value_type(fixed, false);
         match use_ {
             BracketUse::Call => TypeError::ParamValueType {
-                callee: name.to_string(),
+                callee: Some(name.to_string()),
                 param,
                 expected,
                 found,

@@ -7074,12 +7074,12 @@ pub(super) fn positional_pack_arguments<'a>(
 
 /// The pack binding of a variadic struct applied element by element
 /// (`Tuple[Int, String]`, whose arguments are its element types): the pack's
-/// name and the list of those types. A pack bound whole — a list value, or a
+/// list binder and the list of those types. A pack bound whole — a list value, or a
 /// spread of another pack — is its own argument already.
 pub(super) fn positional_pack_binding(
     decls: &[ParamDecl],
     arguments: &[TyArg],
-) -> Option<(String, TyArg)> {
+) -> Option<(ParamId, TyArg)> {
     let list = ParamDecl::sole_type_pack(decls)?;
     if mojito_types::types::pack_spread_argument(arguments).is_some()
         || mojito_types::types::list_spread_argument(arguments).is_some()
@@ -7093,7 +7093,7 @@ pub(super) fn positional_pack_binding(
             TyArg::Val(_) | TyArg::Origin(..) => None,
         })
         .collect::<Option<Vec<_>>>()
-        .map(|types| (list.spelling().to_string(), TyArg::type_list(types)))
+        .map(|types| (list.id().clone(), TyArg::type_list(types)))
 }
 
 /// The owner of a `comptime for`'s own binder, named by the loop's

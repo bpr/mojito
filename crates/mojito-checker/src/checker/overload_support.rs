@@ -115,12 +115,8 @@ pub(super) fn constraint_implies_by(
     consequence: &GenericConstraint,
     implies: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
-    if let GenericConstraint::WithMessage(condition, _) = premise {
-        return constraint_implies_by(condition, consequence, implies);
-    }
-    if let GenericConstraint::WithMessage(condition, _) = consequence {
-        return constraint_implies_by(premise, condition, implies);
-    }
+    let (premise, _) = premise.condition_and_message();
+    let (consequence, _) = consequence.condition_and_message();
     if same_proposition(premise, consequence)
         || matches!(consequence, GenericConstraint::Bool(true))
     {
@@ -160,7 +156,7 @@ pub(super) fn binder_conformance_assumed(
     implies: &dyn Fn(&str, &str) -> bool,
 ) -> bool {
     match premise {
-        GenericConstraint::WithMessage(condition, _) => {
+        GenericConstraint::WithMessage(condition, _) | GenericConstraint::Located(condition, _) => {
             binder_conformance_assumed(binder, required, condition, implies)
         }
         GenericConstraint::Conforms {

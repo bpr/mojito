@@ -1,4 +1,5 @@
 use mojito_ast::ast::ArgConvention;
+use mojito_common::token::SourceSpan;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::{
     CallableEnvironment, CaptureOrigin, CaptureOriginSet, ElementIndex, InteriorTag, Origin,
@@ -250,6 +251,10 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
                         trait_name: "Copyable".to_string(),
                     }),
                     "copy it".to_string(),
+                ),
+                GenericConstraint::Located(
+                    Box::new(GenericConstraint::Bool(true)),
+                    SourceSpan::new(Some("m.mojo".to_string()), (4, 9)),
                 ),
                 GenericConstraint::PackPredicate {
                     operand: pack.clone(),

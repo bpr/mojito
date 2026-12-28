@@ -33,7 +33,7 @@ use self::domain::{BoolDomain, IntDomain};
 use crate::ct::CtValue;
 use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
-use crate::types::{PackPredicateRef, TrivialLifecycle, Ty};
+use crate::types::{CONTRACT_BINDER_OWNER, PackPredicateRef, ParamDecl, TrivialLifecycle, Ty};
 use crate::uniquer::{Interned, Unique, Uniquer, comparing_nodes};
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::IntLiteral;
@@ -711,7 +711,7 @@ impl ParamContext {
     /// origin, as upstream's `#kgen.bind_params` binds a `!lit.origin`.
     pub fn argument_expr(
         &self,
-        decl: &crate::types::ParamDecl,
+        decl: &ParamDecl,
         argument: &crate::types::TyArg,
     ) -> Result<ParamExpr, ParamError> {
         match argument {
@@ -1023,7 +1023,9 @@ impl ParamContext {
         // `tabulate(length(L), L[i])` is `L` itself.
         if let ParamKind::ListGet { list, index } = element.kind()
             && *index == self.tabulate_index()
-            && self.shift(list, 0, 1).is_ok_and(|shifted| shifted == *list)
+            && self
+                .shift(list, Raise::indices(1))
+                .is_ok_and(|shifted| shifted == *list)
             && self.list_length(list).is_ok_and(|length| length == count)
         {
             return Ok(list.clone());
@@ -1109,12 +1111,12 @@ impl ParamContext {
         let index = self.op(
             ParamOp::Add,
             &[
-                self.shift(&length, 0, 1)?,
+                self.shift(&length, Raise::indices(1))?,
                 minus_one.clone(),
                 self.op(ParamOp::Mul, &[self.tabulate_index(), minus_one])?,
             ],
         )?;
-        let element = self.list_get(&self.shift(list, 0, 1)?, &index)?;
+        let element = self.list_get(&self.shift(list, Raise::indices(1))?, &index)?;
         self.list_tabulate(&length, &element)
     }
 
@@ -1127,7 +1129,10 @@ impl ParamContext {
         address_space: crate::types::AddressSpaceSlot,
     ) -> Result<ParamExpr, ParamError> {
         let length = self.list_length(list)?;
-        let element = self.list_get(&self.shift(list, 0, 1)?, &self.tabulate_index())?;
+        let element = self.list_get(
+            &self.shift(list, Raise::indices(1))?,
+            &self.tabulate_index(),
+        )?;
         let pointer =
             Ty::kgen_pointer(crate::types::DependentType::resolve(element), address_space);
         self.list_tabulate(&length, &self.type_shape(pointer))
@@ -4124,7 +4129,7 @@ impl ParamContext {
             return if depth == 0 {
                 Ok(value.clone())
             } else {
-                self.shift(value, 0, depth)
+                self.shift(value, Raise::indices(depth))
             };
         }
         // A `Bool` bound to a raw `!kgen.scalar<bool>` binder (a `ref`
@@ -4143,7 +4148,7 @@ impl ParamContext {
                 return if depth == 0 {
                     Ok(value.clone())
                 } else {
-                    self.shift(value, 0, depth)
+                    self.shift(value, Raise::indices(depth))
                 };
             }
             // A numeric literal bound to an `IntLiteral[v]` or
@@ -4156,7 +4161,7 @@ impl ParamContext {
                 return if depth == 0 {
                     Ok(value.clone())
                 } else {
-                    self.shift(value, 0, depth)
+                    self.shift(value, Raise::indices(depth))
                 };
             }
             (MetaTy::Value(ty), Some(constant)) if *value.meta() != declared => {
@@ -4191,78 +4196,88 @@ impl ParamContext {
         if depth == 0 {
             Ok(value)
         } else {
-            self.shift(&value, 0, depth)
+            self.shift(&value, Raise::indices(depth))
         }
     }
 
-    /// Raise every signature index free at `cutoff` by `by`.
-    pub(crate) fn shift(
-        &self,
-        expr: &ParamExpr,
-        cutoff: u32,
-        by: u32,
-    ) -> Result<ParamExpr, ParamError> {
+    /// `value` within one more signature: each signature slot free in it
+    /// named a depth further out.
+    fn deepened(&self, value: &ParamExpr) -> ParamExpr {
+        self.shift(value, Raise::SLOTS)
+            .unwrap_or_else(|_| value.clone())
+    }
+
+    /// `expr` with its free references by position raised by `raise`.
+    pub(crate) fn shift(&self, expr: &ParamExpr, raise: Raise) -> Result<ParamExpr, ParamError> {
         Ok(match expr.kind() {
-            ParamKind::IndexRef { depth, index } if *depth >= cutoff => {
-                self.index_ref(depth + by, *index, expr.meta().clone())
-            }
+            ParamKind::IndexRef { depth, index } => match raise.indices.depth(*depth) {
+                Some(depth) => self.index_ref(depth, *index, expr.meta().clone()),
+                None => expr.clone(),
+            },
+            ParamKind::DeclRef(reference) => match raise.slot(reference) {
+                Some(slot) => {
+                    let meta = expr
+                        .meta()
+                        .try_map_types(&mut |ty| crate::types::shift_indices(self, ty, raise))?;
+                    self.decl_ref(slot.id, &slot.name, meta)
+                }
+                None => expr.clone(),
+            },
             ParamKind::Op { op, operands } => {
                 let operands: Vec<ParamExpr> = operands
                     .iter()
-                    .map(|operand| self.shift(operand, cutoff, by))
+                    .map(|operand| self.shift(operand, raise))
                     .collect::<Result<_, _>>()?;
                 self.op(*op, &operands)?
             }
-            ParamKind::Identical(left, right) => self.identical(
-                &self.shift(left, cutoff, by)?,
-                &self.shift(right, cutoff, by)?,
-            ),
+            ParamKind::Identical(left, right) => {
+                self.identical(&self.shift(left, raise)?, &self.shift(right, raise)?)
+            }
             ParamKind::Conforms {
                 subject,
                 trait_name,
-            } => self.conforms(&self.shift(subject, cutoff, by)?, trait_name)?,
+            } => self.conforms(&self.shift(subject, raise)?, trait_name)?,
             ParamKind::Trivial { lifecycle, subject } => {
-                self.trivial(*lifecycle, &self.shift(subject, cutoff, by)?)?
+                self.trivial(*lifecycle, &self.shift(subject, raise)?)?
             }
-            ParamKind::TypeShape(ty) => self.type_shape_as(
-                crate::types::shift_indices(self, ty, cutoff, by)?,
-                expr.meta(),
-            ),
+            ParamKind::TypeShape(ty) => {
+                self.type_shape_as(crate::types::shift_indices(self, ty, raise)?, expr.meta())
+            }
             ParamKind::Select { elements, index } => self.select_as(
                 elements
                     .iter()
-                    .map(|ty| crate::types::shift_indices(self, ty, cutoff, by))
+                    .map(|ty| crate::types::shift_indices(self, ty, raise))
                     .collect::<Result<_, _>>()?,
-                &self.shift(index, cutoff, by)?,
+                &self.shift(index, raise)?,
                 expr.meta(),
             )?,
             ParamKind::ListGet { list, index } => self.list_get_as(
-                &self.shift(list, cutoff, by)?,
-                &self.shift(index, cutoff, by)?,
+                &self.shift(list, raise)?,
+                &self.shift(index, raise)?,
                 Some(expr.meta()),
             )?,
             ParamKind::Field { base, name } => {
-                self.field(&self.shift(base, cutoff, by)?, name, expr.meta().clone())?
+                self.field(&self.shift(base, raise)?, name, expr.meta().clone())?
             }
             ParamKind::ListTabulate { count, element } => self.list_tabulate(
-                &self.shift(count, cutoff, by)?,
-                &self.shift(element, cutoff + 1, by)?,
+                &self.shift(count, raise)?,
+                &self.shift(element, raise.in_tabulation())?,
             )?,
             ParamKind::ListConcat { lists } => {
                 let lists: Vec<ParamExpr> = lists
                     .iter()
-                    .map(|list| self.shift(list, cutoff, by))
+                    .map(|list| self.shift(list, raise))
                     .collect::<Result<_, _>>()?;
                 self.list_concat(&lists)?
             }
             ParamKind::ListLiteral { elements } => self.value_list(
                 &elements
                     .iter()
-                    .map(|element| self.shift(element, cutoff, by))
+                    .map(|element| self.shift(element, raise))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             ParamKind::Reflect { subject, query } => {
-                self.reflect_query(&self.shift(subject, cutoff, by)?, query.clone())
+                self.reflect_query(&self.shift(subject, raise)?, query.clone())
             }
             ParamKind::TypeMember {
                 subject,
@@ -4271,10 +4286,10 @@ impl ParamContext {
             } => {
                 let args: Vec<ParamExpr> = args
                     .iter()
-                    .map(|arg| self.shift(arg, cutoff, by))
+                    .map(|arg| self.shift(arg, raise))
                     .collect::<Result<_, _>>()?;
                 self.type_member(
-                    &self.shift(subject, cutoff, by)?,
+                    &self.shift(subject, raise)?,
                     name,
                     &args,
                     expr.meta().clone(),
@@ -4283,29 +4298,23 @@ impl ParamContext {
             ParamKind::Apply { function, args } => {
                 let args: Vec<ParamExpr> = args
                     .iter()
-                    .map(|arg| self.shift(arg, cutoff, by))
+                    .map(|arg| self.shift(arg, raise))
                     .collect::<Result<_, _>>()?;
                 self.apply(function, &args, expr.meta().clone())
             }
             ParamKind::BindParams { generator, args } => {
                 let args: Vec<Option<ParamExpr>> = args
                     .iter()
-                    .map(|arg| {
-                        arg.as_ref()
-                            .map(|arg| self.shift(arg, cutoff, by))
-                            .transpose()
-                    })
+                    .map(|arg| arg.as_ref().map(|arg| self.shift(arg, raise)).transpose())
                     .collect::<Result<_, _>>()?;
-                self.bind_params(&self.shift(generator, cutoff, by)?, &args)?
+                self.bind_params(&self.shift(generator, raise)?, &args)?
             }
             ParamKind::StructValue { fields, spelling } => self.struct_value(
-                &rebuilt_fields(fields, |value| self.shift(value, cutoff, by))?,
-                &self.shift(&spelling.0, cutoff, by)?,
+                &rebuilt_fields(fields, |value| self.shift(value, raise))?,
+                &self.shift(&spelling.0, raise)?,
             ),
             ParamKind::PackQuery { pack, query } => {
-                self.rewrite_pack_query(pack, query, &mut |operand| {
-                    self.shift(operand, cutoff, by)
-                })?
+                self.rewrite_pack_query(pack, query, &mut |operand| self.shift(operand, raise))?
             }
             _ => expr.clone(),
         })
@@ -5007,7 +5016,7 @@ pub enum ParamKind {
     /// A compile-time application of the callable symbol `function` to `args`,
     /// in argument order: its compile-time parameters but its origins first,
     /// in declared order, an origin's `mut=` binder among them
-    /// ([`crate::types::ParamDecl::instance_binders`]), as upstream's
+    /// ([`ParamDecl::instance_binders`]), as upstream's
     /// application binds the whole list and origins are erased. It is never
     /// folded: two applications are one node by structure, as the pin keeps
     /// `f(Int(7))` symbolic through the check, so a type over one never
@@ -5689,6 +5698,55 @@ impl ParamId {
             owner: Arc::from(owner),
             slot,
         }
+    }
+
+    /// The slot `index` of the function type `depth` signatures out from a
+    /// reference to it, upstream's `#kgen.param.index.ref<depth, index>`.
+    ///
+    /// A function type declares its parameters as the slots of depth 0, so
+    /// two types spelled alike are one type wherever they are written, and a
+    /// type within it names one of them a depth further out for each
+    /// signature between.
+    pub fn signature_slot(depth: u32, index: usize) -> Self {
+        Self::new(&signature_owner(depth), index)
+    }
+
+    /// The depth of the signature slot this is ([`Self::signature_slot`]),
+    /// or `None` for a parameter a declaration names.
+    pub fn signature_depth(&self) -> Option<u32> {
+        signature_depth(&self.owner)
+    }
+
+    /// This parameter as it is named outside the `signatures` innermost
+    /// signatures around the reference: a slot that many signatures nearer,
+    /// `None` for a slot one of them declares, and a named parameter as it
+    /// is.
+    pub fn outside(&self, signatures: u32) -> Option<Self> {
+        match self.signature_depth() {
+            None => Some(self.clone()),
+            Some(depth) => Some(Self::signature_slot(
+                depth.checked_sub(signatures)?,
+                self.slot,
+            )),
+        }
+    }
+}
+
+/// The owner of the slots of the signature `depth` signatures out
+/// ([`ParamId::signature_slot`]).
+pub fn signature_owner(depth: u32) -> Cow<'static, str> {
+    match depth {
+        0 => Cow::Borrowed(CONTRACT_BINDER_OWNER),
+        depth => Cow::Owned(format!("{CONTRACT_BINDER_OWNER}^{depth}")),
+    }
+}
+
+/// The depth of the signature slots `owner` owns ([`signature_owner`]), or
+/// `None` for a declaration.
+pub fn signature_depth(owner: &str) -> Option<u32> {
+    match owner.strip_prefix(CONTRACT_BINDER_OWNER)? {
+        "" => Some(0),
+        depth => depth.strip_prefix('^')?.parse().ok(),
     }
 }
 
@@ -6458,13 +6516,9 @@ impl ParamBindings {
     /// Bind each value parameter of `decls` to its positional argument, as
     /// its residual expression or its constant. A type, origin, or deferred
     /// argument binds nothing.
-    pub fn bind_value_arguments(
-        &mut self,
-        decls: &[crate::types::ParamDecl],
-        arguments: &[crate::types::TyArg],
-    ) {
-        for (decl, argument) in crate::types::ParamDecl::aligned_pairs(decls, arguments) {
-            if let crate::types::ParamDecl::Value { id, .. } = decl
+    pub fn bind_value_arguments(&mut self, decls: &[ParamDecl], arguments: &[crate::types::TyArg]) {
+        for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
+            if let ParamDecl::Value { id, .. } = decl
                 && let Some(value) = argument.value_expr()
             {
                 self.bind(id.clone(), value);
@@ -6500,13 +6554,24 @@ impl ParamBindings {
         }
     }
 
-    /// Drop the entries of a nested signature's own binders, which a generator
-    /// type inside another declares at the same slots.
-    pub fn mask_ids<'a>(&mut self, ids: impl IntoIterator<Item = &'a ParamId>) {
-        for id in ids {
-            self.by_id.remove(id);
-            self.types.remove(id);
+    /// These bindings within a signature declaring `decls`: a signature slot
+    /// is named a depth further out there ([`ParamId::signature_slot`]), and
+    /// any other binder the signature redeclares, as a generator type inside
+    /// another does, hides the entry it shares an identity or a name with.
+    #[must_use]
+    pub fn within_signature(&self, context: &ParamContext, decls: &[ParamDecl]) -> Self {
+        let mut inner = Self {
+            by_id: within_signature(&self.by_id, |value| context.deepened(value)),
+            by_name: self.by_name.clone(),
+            frames: self.frames.clone(),
+            types: within_signature(&self.types, |ty| crate::types::deepened(context, ty)),
+        };
+        inner.mask(decls.iter().map(ParamDecl::name));
+        for decl in decls {
+            inner.by_id.remove(decl.id());
+            inner.types.remove(decl.id());
         }
+        inner
     }
 
     pub const fn types(&self) -> &HashMap<ParamId, Ty> {
@@ -6527,6 +6592,117 @@ impl ParamBindings {
     fn lookup_index(&self, depth: u32, index: u32) -> Option<&ParamExpr> {
         let frame = self.frames.len().checked_sub(1 + depth as usize)?;
         self.frames[frame].get(index as usize)?.as_ref()
+    }
+}
+
+/// `bindings` within one more signature: each signature slot named or held a
+/// depth further out, `deepen` rewriting what is held.
+pub(crate) fn within_signature<T>(
+    bindings: &HashMap<ParamId, T>,
+    deepen: impl Fn(&T) -> T,
+) -> HashMap<ParamId, T> {
+    bindings
+        .iter()
+        .map(|(id, bound)| {
+            let id = match id.signature_depth() {
+                Some(depth) => ParamId::signature_slot(depth + 1, id.slot),
+                None => id.clone(),
+            };
+            (id, deepen(bound))
+        })
+        .collect()
+}
+
+/// How far each free reference by position is raised as what holds it moves
+/// under more binders, upstream's `IndexDepthAdjuster`.
+///
+/// `cutoff` counts the binders walked into, whose own references stay.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Raise {
+    /// For an index reference, which counts signatures and tabulations.
+    pub indices: Raised,
+    /// For a signature slot ([`ParamId::signature_slot`]), which counts
+    /// signatures alone.
+    pub slots: Raised,
+}
+
+/// The depth from which references of one form are raised, and how far.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Raised {
+    pub cutoff: u32,
+    pub by: u32,
+}
+
+impl Raised {
+    const fn depth(self, depth: u32) -> Option<u32> {
+        if self.by == 0 || depth < self.cutoff {
+            None
+        } else {
+            Some(depth + self.by)
+        }
+    }
+
+    const fn deeper(self) -> Self {
+        Self {
+            cutoff: self.cutoff + 1,
+            by: self.by,
+        }
+    }
+
+    const fn shallower(self) -> Self {
+        Self {
+            cutoff: self.cutoff.saturating_sub(1),
+            by: self.by,
+        }
+    }
+}
+
+impl Raise {
+    /// Each free index reference raised by `by`.
+    pub const fn indices(by: u32) -> Self {
+        Self {
+            indices: Raised { cutoff: 0, by },
+            slots: Raised { cutoff: 0, by: 0 },
+        }
+    }
+
+    /// Each free signature slot raised by one.
+    pub const SLOTS: Self = Self {
+        indices: Raised { cutoff: 0, by: 0 },
+        slots: Raised { cutoff: 0, by: 1 },
+    };
+
+    /// This raise within one more signature.
+    pub const fn in_signature(self) -> Self {
+        Self {
+            indices: self.indices.deeper(),
+            slots: self.slots.deeper(),
+        }
+    }
+
+    /// This raise outside the signature last walked into.
+    pub const fn out_of_signature(self) -> Self {
+        Self {
+            indices: self.indices.shallower(),
+            slots: self.slots.shallower(),
+        }
+    }
+
+    /// This raise within one more tabulation.
+    const fn in_tabulation(self) -> Self {
+        Self {
+            indices: self.indices.deeper(),
+            slots: self.slots,
+        }
+    }
+
+    /// The binder `reference` raised, `None` where it stays.
+    pub fn slot(self, reference: &ParamRef) -> Option<ParamRef> {
+        let depth = self.slots.depth(reference.id.signature_depth()?)?;
+        Some(ParamRef {
+            id: ParamId::signature_slot(depth, reference.id.slot),
+            name: reference.name.clone(),
+        })
     }
 }
 
@@ -7375,10 +7551,7 @@ fn write_expr(f: &mut fmt::Formatter<'_>, expr: &ParamExpr, parent: u8) -> fmt::
             // `TypeList`, which its list beside it spells.
             let (mut types, values): (Vec<_>, Vec<_>) = args
                 .iter()
-                .filter(|arg| {
-                    !arg.as_constant()
-                        .is_some_and(crate::types::ParamDecl::is_pack_value)
-                })
+                .filter(|arg| !arg.as_constant().is_some_and(ParamDecl::is_pack_value))
                 .partition(|arg| arg.meta().is_type());
             if write_operator_application(f, function, &values)? {
                 return Ok(());
@@ -7666,14 +7839,14 @@ fn generator_shape(ty: &Ty) -> Option<(Cow<'_, crate::types::GeneratorTy>, bool)
 /// The origin each origin binder among `params` is bound to by `args`,
 /// keyed by its binder's slot.
 fn generator_origins(
-    params: &[crate::types::ParamDecl],
+    params: &[ParamDecl],
     args: &[Option<ParamExpr>],
 ) -> HashMap<u32, crate::origin::Origin> {
     params
         .iter()
         .zip(args)
         .filter_map(|(decl, arg)| match (decl, arg.as_ref()?.kind()) {
-            (crate::types::ParamDecl::Origin { origin: id, .. }, ParamKind::Origin(origin)) => {
+            (ParamDecl::Origin { origin: id, .. }, ParamKind::Origin(origin)) => {
                 Some((id.0, origin.clone()))
             }
             _ => None,
@@ -7681,16 +7854,13 @@ fn generator_origins(
         .collect()
 }
 
-fn generator_bindings(
-    params: &[crate::types::ParamDecl],
-    args: &[Option<ParamExpr>],
-) -> ParamBindings {
+fn generator_bindings(params: &[ParamDecl], args: &[Option<ParamExpr>]) -> ParamBindings {
     let mut bindings = ParamBindings::new();
     for (decl, arg) in params.iter().zip(args) {
         let Some(arg) = arg else {
             continue;
         };
-        if matches!(decl, crate::types::ParamDecl::Type { .. }) && arg.meta().is_type() {
+        if matches!(decl, ParamDecl::Type { .. }) && arg.meta().is_type() {
             bindings.bind_type(
                 decl.id().clone(),
                 crate::types::DependentType::resolve(arg.clone()),
@@ -7698,7 +7868,7 @@ fn generator_bindings(
         }
         // A type pack's list binder bound to its element types is the pack
         // a spread of it (`Tuple[*Ts]`) expands to.
-        if let crate::types::ParamDecl::Type { variadic: true, .. } = decl
+        if let ParamDecl::Type { variadic: true, .. } = decl
             && let Some(CtValue::Tuple(values)) = arg.as_constant()
             && let Some(elements) = values
                 .iter()
@@ -7719,10 +7889,10 @@ fn generator_bindings(
 /// at the bound slots' arguments.
 fn bound_generator_params(
     context: &ParamContext,
-    params: &[crate::types::ParamDecl],
+    params: &[ParamDecl],
     bindings: &ParamBindings,
     origins: &HashMap<u32, crate::origin::Origin>,
-) -> Result<Vec<crate::types::ParamDecl>, ParamError> {
+) -> Result<Vec<ParamDecl>, ParamError> {
     let bound = |ty: &Ty| -> Result<Ty, ParamError> {
         let ty = crate::types::replace_parameters(context, ty, bindings, 0)?;
         Ok(crate::types::bind_origin_params(&ty, origins))
@@ -7732,7 +7902,7 @@ fn bound_generator_params(
         .map(|decl| {
             let mut decl = decl.clone();
             match &mut decl {
-                crate::types::ParamDecl::Type {
+                ParamDecl::Type {
                     callable_bound,
                     default,
                     ..
@@ -7741,13 +7911,13 @@ fn bound_generator_params(
                         *ty = bound(ty)?;
                     }
                 }
-                crate::types::ParamDecl::Value { ty, default, .. } => {
+                ParamDecl::Value { ty, default, .. } => {
                     *ty = bound(ty)?;
                     if let Some(default) = default {
                         *default = context.replace(default, bindings)?;
                     }
                 }
-                crate::types::ParamDecl::Origin { .. } => {}
+                ParamDecl::Origin { .. } => {}
             }
             Ok(decl)
         })

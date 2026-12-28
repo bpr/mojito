@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 2.1
+# Mojito Artifact Format, Version 2.2
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <2, 1>]
+  [mojito_artifact_version: mojito.artifact_version <2, 2>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -27,7 +27,12 @@ text, so the module format starts at 2. A reader refuses a module without
 the attribute ("not an artifact"), another major, or a newer minor. Minor 1
 adds the function whose default a function type's argument takes
 (`Declared<"use" []>`, `PogDefault::Declared`), where 2.0 held only that it has
-one (`Elided`), which this reader still reads. A module without the attribute is
+one (`Elided`), which this reader still reads. Minor 2 adds where a function
+type's `where` clause is written (`Located<clause, file, start, end>`,
+`ConstraintPayload::Located`), and names a function type's own parameters by
+position (`$contract`, and `$contract^1` a signature further out) where 2.1
+gave each function type an owner of its own (`$callable:…`), which this reader
+still reads. A module without the attribute is
 plain dialect text, the form `mojito emit-dialect` and `mojito import-mojo`
 print and the pass goldens under `tests/dialect_passes` hold. `import-mojo`
 prints what the emitter built, linking `std`, its drops not elaborated and

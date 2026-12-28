@@ -15,12 +15,13 @@ use std::sync::LazyLock;
 use crate::ct::CtValue;
 use crate::param_expr::{
     HoleKind, MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind,
-    ParamRef,
+    ParamRef, Raise, within_signature,
 };
 use crate::symbol_ref::SymbolRef;
 use crate::uniquer::{Interned, Unique, Uniquer, is_one_node};
 use mojito_ast::ast::{ArgConvention, Dtype};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_common::token::SourceSpan;
 
 /// A checked type expression denoted by a Type-meta-type parameter
 /// expression.
@@ -2129,6 +2130,13 @@ impl FuncTy {
         func
     }
 
+    /// This signature with declared parameters replaced as `bindings` binds
+    /// them ([`replace_parameters`]).
+    fn replace_parameters(&self, bindings: &ParamBindings) -> Result<Self, ParamError> {
+        let context = ParamContext::shared();
+        rewrite_func(self, &mut Replacer::new(&context, bindings))
+    }
+
     /// [`FuncTy::map_types`] with a rewrite that may fail. The type
     /// arguments of [`Self::defaults`] are rewritten with them.
     pub fn try_map_types<E>(&self, mut f: impl FnMut(&Ty) -> Result<Ty, E>) -> Result<Self, E> {
@@ -2180,6 +2188,32 @@ pub struct GenericFuncTy {
 }
 
 impl GenericFuncTy {
+    /// The function type `def[decls](…)` an anonymous contract spells, over
+    /// signature slots.
+    ///
+    /// The contract's list opened `decls` to resolve `func`, and closing it
+    /// makes each a slot of the type ([`ParamId::signature_slot`]), as
+    /// upstream's signature names its parameters by
+    /// `#kgen.param.index.ref`. The binders keep their spellings, which
+    /// `decls` holds as part of the type.
+    ///
+    /// # Errors
+    ///
+    /// A part of the signature its own binders do not type.
+    pub fn contract(decls: &[ParamDecl], func: &FuncTy) -> Result<Self, ParamError> {
+        let (decls, bindings) = reown_as_own_parameters(decls, CONTRACT_BINDER_OWNER);
+        Ok(Self {
+            decls,
+            func: func.replace_parameters(&bindings)?,
+        })
+    }
+
+    /// Whether the binders are signature slots, which an anonymous contract's
+    /// are ([`Self::contract`]) and a declared function's are not.
+    fn declares_slots(&self) -> bool {
+        declares_slots(&self.decls)
+    }
+
     /// The binders a call binds by position ([`ParamDecl::argument_view`]).
     pub fn argument_view(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
         ParamDecl::argument_view(&self.decls)
@@ -2256,9 +2290,9 @@ pub const ARRAY_LITERAL_SIZE_PARAM: &str = "__literal_size__";
 /// slot `i` is the generator's `i`th input parameter.
 pub const GENERATOR_BINDER_OWNER: &str = "$generator";
 
-/// The owner of a canonicalized generic contract's own binders
-/// ([`canonical_generic_signature`]): slot `i` of every contract is one
-/// identity, so contracts differing only in binder spelling compare equal.
+/// The owner of a generic function type's own binders, its signature slots
+/// ([`ParamId::signature_slot`]): slot `i` of every contract is one identity,
+/// so where a contract was spelled is no part of it.
 pub const CONTRACT_BINDER_OWNER: &str = "$contract";
 
 /// The one field of an `AddressSpace`, the `SIMDLength` index its raw
@@ -3049,17 +3083,18 @@ pub fn pack_spread(elements: &[Ty]) -> Option<&Ty> {
     }
 }
 
-/// `ty` with every spread of the pack `pack` replaced by `elements`.
+/// `ty` with every spread of the pack `pack` replaced by `elements`,
+/// where `pack` is the pack's list binder.
 ///
 /// A spread is a whole argument list (see [`pack_spread`]), so this is the
 /// one place a single type becomes several: `Tuple[*Ts]` at `Ts = [Int,
 /// Bool]` is `Tuple[Int, Bool]`. Any other struct binds its pack as one
 /// list, the spelling its annotation resolves to: `Variant[*Ts]` becomes
 /// `Variant[(Int, Bool)]`.
-pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
+pub fn expand_pack_spread(ty: &Ty, pack: &ParamId, elements: &[Ty]) -> Ty {
     let spreads = |list: &[Ty]| {
         matches!(pack_spread(list).map(Ty::kind), Some(TyKind::Param { binder, .. })
-            if binder.name.trim_start_matches('*') == pack)
+            if binder.id == *pack)
     };
     let expand = |list: &[Ty]| -> Vec<Ty> {
         if spreads(list) {
@@ -3082,7 +3117,7 @@ pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
         TyKind::Struct(name, arguments) if let Some(list) = list_spread_argument(arguments) => {
             let context = ParamContext::shared();
             let mut bindings = ParamBindings::new();
-            bindings.bind_name(pack, context.type_list(elements.to_vec()));
+            bindings.bind(pack.clone(), context.type_list(elements.to_vec()));
             context
                 .replace(list, &bindings)
                 .and_then(|list| spread_arguments(name, &list))
@@ -3735,6 +3770,12 @@ pub enum GenericConstraint {
     /// only the failed-specialization diagnostic; semantic operations recurse
     /// through the wrapped condition.
     WithMessage(Box<Self>, String),
+    /// A function type's clause and where it is written, as upstream's
+    /// `#kgen.constraint` holds it. Type equality reads the location, so two
+    /// spellings of one constrained function type are two types, while a
+    /// conformance between them does not ([`canonical_generic_signature`]).
+    /// A declaration's clause has no location, as no type holds it.
+    Located(Box<Self>, SourceSpan),
     /// `conforms_to(operand, Trait)`, upstream's `type_conforms_to_trait`,
     /// which tests a type or a type list. The operand is a type binder, or
     /// once inlined at a concrete binding the bound type; or a
@@ -3774,6 +3815,15 @@ pub enum GenericConstraint {
 }
 
 impl GenericConstraint {
+    /// The clause's condition and its message, if it carries one.
+    pub fn condition_and_message(&self) -> (&Self, Option<&str>) {
+        match self {
+            Self::Located(clause, _) => clause.condition_and_message(),
+            Self::WithMessage(condition, message) => (condition, Some(message)),
+            condition => (condition, None),
+        }
+    }
+
     /// `conforms_to(operand, trait_name)` normalized as upstream's
     /// `TypeConformsToTraitAttr::get` normalizes it: a type list of known
     /// elements is the `and` of one test per element, so an empty list is
@@ -3825,7 +3875,7 @@ impl GenericConstraint {
                 .unwrap_or(Self::Bool(true))
         };
         match self {
-            Self::WithMessage(inner, _) => inner.canonical(),
+            Self::WithMessage(inner, _) | Self::Located(inner, _) => inner.canonical(),
             Self::Lt(a, b) => Self::Gt(b.clone(), a.clone()),
             Self::Le(a, b) => Self::Ge(b.clone(), a.clone()),
             Self::Eq(a, b) => {
@@ -3888,6 +3938,7 @@ impl GenericConstraint {
             Self::WithMessage(inner, message) => {
                 Self::WithMessage(recurse(inner)?, message.clone())
             }
+            Self::Located(inner, location) => Self::Located(recurse(inner)?, location.clone()),
             Self::Conforms {
                 operand,
                 trait_name,
@@ -3938,6 +3989,7 @@ impl fmt::Display for GenericConstraint {
             Self::WithMessage(inner, message) => {
                 write!(f, "({inner}, {message:?})")
             }
+            Self::Located(inner, _) => inner.fmt(f),
             Self::Conforms {
                 operand,
                 trait_name,
@@ -5511,6 +5563,7 @@ impl TyArg {
         }
         let mut finder = BinderFinder {
             binder,
+            signatures: 0,
             found: false,
         };
         // The finder never fails; the rebuilt argument is discarded.
@@ -7687,82 +7740,23 @@ pub fn callable_bound_accepts(actual: &Ty, contract: &Ty) -> bool {
         }
 }
 
-/// Alpha-normalize a generic anonymous callable into its declaration list and
-/// a monomorphic callable shape whose parameter occurrences use canonical `$N`
-/// names.
+/// A generic callable as its declaration list and a monomorphic callable
+/// shape, both over signature slots ([`ParamId::signature_slot`]).
 ///
 /// Generic callable compatibility can then reuse the ordinary directional
 /// callable-contract rules without making source binder spelling part of the
-/// type identity.
+/// type identity. An anonymous contract is over its slots already; a declared
+/// function's binders are renamed to them.
 pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, Ty)> {
     let TyKind::GenericFunc(generic) = callable.kind() else {
         return None;
     };
-    let GenericFuncTy {
-        decls,
-        func:
-            FuncTy {
-                environment,
-                params,
-                names,
-                ret,
-                required,
-                variadic,
-                variadic_convention,
-                kw_variadic,
-                positional_only,
-                keyword_only,
-                raises,
-                error,
-                conventions,
-                ref_params,
-                ref_return,
-                defaults,
-            },
-    } = &**generic;
-
-    let mut signature = params.clone();
-    let variadic_index = variadic.as_ref().map(|parameter| {
-        let index = signature.len();
-        signature.push((*parameter).clone());
-        index
-    });
-    let kw_variadic_index = kw_variadic.as_ref().map(|parameter| {
-        let index = signature.len();
-        signature.push((*parameter).clone());
-        index
-    });
-    let return_index = signature.len();
-    signature.push((*ret).clone());
-    let error_index = error.as_ref().map(|error| {
-        let index = signature.len();
-        signature.push((*error).clone());
-        index
-    });
-    let (decls, signature) = canonical_generic_signature(decls, &signature);
-
-    Some((
-        decls,
-        TyKind::Func(Box::new(FuncTy {
-            environment: environment.clone(),
-            params: signature[..params.len()].to_vec(),
-            names: names.clone(),
-            ret: signature[return_index].clone(),
-            required: required.clone(),
-            variadic: variadic_index.map(|index| signature[index].clone()),
-            variadic_convention: *variadic_convention,
-            kw_variadic: kw_variadic_index.map(|index| signature[index].clone()),
-            positional_only: *positional_only,
-            keyword_only: *keyword_only,
-            raises: *raises,
-            error: error_index.map(|index| signature[index].clone()),
-            conventions: conventions.clone(),
-            ref_params: ref_params.clone(),
-            ref_return: ref_return.clone(),
-            defaults: defaults.clone(),
-        }))
-        .into(),
-    ))
+    let (decls, func) = if generic.declares_slots() {
+        (contract_identity(&generic.decls), generic.func.clone())
+    } else {
+        over_slots(generic)
+    };
+    Some((decls, TyKind::Func(Box::new(func)).into()))
 }
 
 /// Whether two generic callables are one signature up to their own binders.
@@ -7777,225 +7771,33 @@ pub fn same_generic_callable(left: &Ty, right: &Ty) -> bool {
         .is_some_and(|(left, right)| left == right)
 }
 
-/// A generic callable with its own binders alpha-normalized; any other
+/// A generic callable with its own binders spelled by position; any other
 /// type unchanged.
 ///
-/// The canonical form ([`erase_generic_callable_binders`]) spells one
-/// signature the same whichever declaration owns its binders.
+/// One signature has one spelling, `$0` its first binder, whichever
+/// declaration owns and names its binders.
 pub fn canonical_generic_callable(callable: &Ty) -> Ty {
-    erase_generic_callable_binders(callable)
-        .and_then(|(decls, erased)| match erased.kind() {
-            TyKind::Func(func) => Some(
-                TyKind::GenericFunc(Box::new(GenericFuncTy {
-                    decls,
-                    func: (**func).clone(),
-                }))
-                .into(),
-            ),
-            _ => None,
-        })
-        .unwrap_or_else(|| callable.clone())
+    match callable.kind() {
+        TyKind::GenericFunc(generic) => {
+            let (decls, func) = over_slots(generic);
+            TyKind::GenericFunc(Box::new(GenericFuncTy { decls, func })).into()
+        }
+        _ => callable.clone(),
+    }
 }
 
+/// The binders `decls` as the slots of one signature, and `params`, the types
+/// it holds, over them: what two signatures' identities compare by.
 pub fn canonical_generic_signature(
     decls: &[ParamDecl],
     params: &[Ty],
 ) -> (Vec<ParamDecl>, Vec<Ty>) {
-    let identity_constraints = |constraints: &[GenericConstraint]| {
-        constraints
-            .iter()
-            .map(|constraint| match constraint {
-                GenericConstraint::WithMessage(condition, _) => (**condition).clone(),
-                constraint => constraint.clone(),
-            })
-            .collect()
-    };
-    let mut subst = TySubst::new();
-    let mut binders: HashMap<ParamId, ParamRef> = HashMap::new();
-    // A binder's references become signature slots — a type binder the
-    // contract-owned identity `($contract, index)`, a value binder an index
-    // reference — so two contracts that differ only in their binders'
-    // spelling are one identity.
-    let mut value_slots = ParamBindings::new();
-    let canonical_decls = decls
+    let (decls, bindings) = positional_slots(decls);
+    let params = params
         .iter()
-        .enumerate()
-        .map(|(index, decl)| match decl {
-            ParamDecl::Type {
-                id,
-                name: _,
-                bounds,
-                trait_param,
-                callable_bound,
-                default: _,
-                infer_only: _,
-                keyword_only: _,
-                variadic,
-                constraints,
-            } => {
-                let canonical_name = format!("${index}");
-                let canonical_id = ParamId::new(CONTRACT_BINDER_OWNER, index);
-                let canonical_callable_bound = callable_bound
-                    .as_ref()
-                    .map(|bound| bind_signature_slots(&substitute(bound, &subst), &value_slots));
-                subst.insert(
-                    id.clone(),
-                    TyKind::Param {
-                        binder: ParamRef {
-                            id: canonical_id.clone(),
-                            name: canonical_name.as_str().into(),
-                        },
-                        bounds: bounds.clone(),
-                        callable_bound: canonical_callable_bound.clone(),
-                        trait_param: None,
-                    }
-                    .into(),
-                );
-                // A pack is a parameter list a dependent type reads
-                // (`Us[1]`), so its references there become the slot too.
-                if *variadic {
-                    value_slots.bind(
-                        id.clone(),
-                        ParamContext::shared().decl_ref(
-                            canonical_id.clone(),
-                            &canonical_name,
-                            decl.binder_meta(),
-                        ),
-                    );
-                }
-                binders.insert(
-                    id.clone(),
-                    ParamRef {
-                        id: canonical_id.clone(),
-                        name: canonical_name.as_str().into(),
-                    },
-                );
-                ParamDecl::Type {
-                    id: canonical_id,
-                    name: canonical_name,
-                    bounds: bounds.clone(),
-                    trait_param: trait_param.as_ref().map(|binder| {
-                        binders
-                            .get(&binder.id)
-                            .cloned()
-                            .unwrap_or_else(|| binder.clone())
-                    }),
-                    callable_bound: canonical_callable_bound,
-                    // Binder defaults and the `//` inference marker govern a
-                    // call through the contract; current Mojo does not make
-                    // either part of generic callable conformance identity.
-                    default: None,
-                    infer_only: false,
-                    keyword_only: false,
-                    variadic: *variadic,
-                    constraints: identity_constraints(constraints),
-                }
-            }
-            ParamDecl::Value {
-                id,
-                name,
-                ty,
-                default: _,
-                callable_default: _,
-                infer_only: _,
-                keyword_only: _,
-                variadic,
-                constraints,
-            } => {
-                let canonical_name = format!("${index}");
-                let canonical_id = ParamId::new(CONTRACT_BINDER_OWNER, index);
-                let canonical_ty = bind_signature_slots(&substitute(ty, &subst), &value_slots);
-                value_slots.bind_name(
-                    name,
-                    ParamContext::shared().index_ref(
-                        0,
-                        u32::try_from(index).unwrap_or(u32::MAX),
-                        MetaTy::value((*ty).clone()),
-                    ),
-                );
-                binders.insert(
-                    id.clone(),
-                    ParamRef {
-                        id: canonical_id.clone(),
-                        name: canonical_name.as_str().into(),
-                    },
-                );
-                ParamDecl::Value {
-                    id: canonical_id,
-                    name: canonical_name,
-                    ty: canonical_ty,
-                    default: None,
-                    callable_default: None,
-                    infer_only: false,
-                    keyword_only: false,
-                    variadic: *variadic,
-                    constraints: identity_constraints(constraints),
-                }
-            }
-            ParamDecl::Origin {
-                id,
-                name: _,
-                origin,
-                mutability,
-                infer_only: _,
-                keyword_only: _,
-                lit,
-                mlir_origin,
-            } => {
-                let canonical_name = format!("${index}");
-                let canonical_id = ParamId::new(CONTRACT_BINDER_OWNER, index);
-                binders.insert(
-                    id.clone(),
-                    ParamRef {
-                        id: canonical_id.clone(),
-                        name: canonical_name.as_str().into(),
-                    },
-                );
-                let mutability = match mutability {
-                    OriginMutability::Binder(binder) => OriginMutability::Binder(
-                        binders
-                            .get(&binder.id)
-                            .cloned()
-                            .unwrap_or_else(|| binder.clone()),
-                    ),
-                    fixed => fixed.clone(),
-                };
-                ParamDecl::Origin {
-                    id: canonical_id,
-                    name: canonical_name,
-                    origin: *origin,
-                    mutability,
-                    infer_only: false,
-                    keyword_only: false,
-                    lit: *lit,
-                    mlir_origin: *mlir_origin,
-                }
-            }
-        })
+        .map(|ty| bind_signature_slots(ty, &bindings))
         .collect();
-    let canonical_params = params
-        .iter()
-        .map(|ty| bind_signature_slots(&substitute(ty, &subst), &value_slots))
-        .collect();
-    // Second pass: alpha-rename binder references INSIDE the retained
-    // constraints, so `def[w: Int](…) where w > 0` and `def[n: Int](…) where
-    // n > 0` share one canonical identity. The maps are complete only after
-    // the fold above (a clause on the last binder may reference any of them);
-    // names the contract does not bind (an enclosing declaration's
-    // parameters) stay as-is and correctly distinguish contracts.
-    let mut canonical_decls: Vec<ParamDecl> = canonical_decls;
-    for constraints in canonical_decls
-        .iter_mut()
-        .filter_map(ParamDecl::constraints_mut)
-    {
-        *constraints = constraints
-            .iter()
-            .map(|constraint| {
-                rename_constraint_parameters(constraint, &binders, &subst, &value_slots)
-            })
-            .collect();
-    }
-    (canonical_decls, canonical_params)
+    (decls, params)
 }
 
 /// `decls` owned by the declaration `owner` instead.
@@ -8008,7 +7810,10 @@ pub fn reown_generic_signature(
     decls: &[ParamDecl],
     owner: &str,
 ) -> (Vec<ParamDecl>, ParamBindings) {
-    reown_parameters(decls, owner, |_, decl| decl.id().slot)
+    reown_parameters(decls, |_, decl| ParamRef {
+        id: ParamId::new(owner, decl.id().slot),
+        name: decl.binder().name,
+    })
 }
 
 /// `decls` declared as `owner`'s own, each at its position in `decls`.
@@ -8022,7 +7827,10 @@ pub fn reown_as_own_parameters(
     decls: &[ParamDecl],
     owner: &str,
 ) -> (Vec<ParamDecl>, ParamBindings) {
-    reown_parameters(decls, owner, |position, _| position)
+    reown_parameters(decls, |position, decl| ParamRef {
+        id: ParamId::new(owner, position),
+        name: decl.binder().name,
+    })
 }
 
 /// The bindings moving a reference to each of `decls` to the binder of the
@@ -8617,10 +8425,17 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
     })
 }
 
-/// [`rewrite_ty`] over a function signature: its types, and the function
-/// its defaults are declared by.
+/// [`rewrite_ty`] over a function signature: its types, its `ref` contracts,
+/// and the function its defaults are declared by.
 fn rewrite_func(func: &FuncTy, rewrite: &mut dyn TyRewrite) -> Result<FuncTy, ParamError> {
     let mut rebuilt = func.try_map_types(|ty| rewrite_ty(ty, rewrite))?;
+    let contracts = rebuilt.ref_params.iter_mut().flatten();
+    for contract in contracts.chain(rebuilt.ref_return.as_deref_mut()) {
+        contract.origin = rewrite_sig_origin(&contract.origin, rewrite)?;
+        contract.address_space = contract
+            .address_space
+            .try_map(|space| rewrite.expr(space))?;
+    }
     rebuilt.defaults = func
         .defaults
         .as_deref()
@@ -8662,6 +8477,28 @@ fn rewrite_origin(
     rewrite: &mut dyn TyRewrite,
 ) -> Result<crate::origin::Origin, ParamError> {
     origin.try_map_symbolic_exprs(&mut |expr| rewrite.expr(expr))
+}
+
+/// [`rewrite_origin`] over the origin a `ref` contract names.
+fn rewrite_sig_origin(
+    origin: &crate::origin::SigOrigin,
+    rewrite: &mut dyn TyRewrite,
+) -> Result<crate::origin::SigOrigin, ParamError> {
+    use crate::origin::SigOrigin;
+    Ok(match origin {
+        SigOrigin::Bound(bound) => SigOrigin::Bound(rewrite_origin(bound, rewrite)?),
+        SigOrigin::Projected(base, path) => SigOrigin::Projected(
+            Box::new(rewrite_sig_origin(base, rewrite)?),
+            crate::origin::try_map_path_exprs(path, &mut |expr| rewrite.expr(expr))?,
+        ),
+        SigOrigin::Union(members) => SigOrigin::Union(
+            members
+                .iter()
+                .map(|member| rewrite_sig_origin(member, rewrite))
+                .collect::<Result<_, _>>()?,
+        ),
+        other => other.clone(),
+    })
 }
 
 /// [`rewrite_ty`] over a parameter-argument list.
@@ -8797,20 +8634,24 @@ pub fn replace_parameters(
     rewrite_ty(ty, &mut replacer)
 }
 
-/// `ty` with every signature index free at `cutoff` raised by `by`, upstream's
+/// `ty` with its free references by position raised by `raise`, upstream's
 /// `IndexDepthAdjuster` over a type.
 pub(crate) fn shift_indices(
     context: &ParamContext,
     ty: &Ty,
-    cutoff: u32,
-    by: u32,
+    raise: Raise,
 ) -> Result<Ty, ParamError> {
-    let mut adjuster = IndexAdjuster {
-        context,
-        cutoff,
-        by,
-    };
+    let mut adjuster = IndexAdjuster { context, raise };
     rewrite_ty(ty, &mut adjuster)
+}
+
+/// `ty` within one more signature: each signature slot free in it
+/// ([`ParamId::signature_slot`]) named a depth further out.
+pub(crate) fn deepened(context: &ParamContext, ty: &Ty) -> Ty {
+    if ty.is_closed() {
+        return ty.clone();
+    }
+    shift_indices(context, ty, Raise::SLOTS).unwrap_or_else(|_| ty.clone())
 }
 
 /// [`replace_parameters`] over one compile-time value.
@@ -8819,11 +8660,7 @@ pub fn replace_value_parameters(
     value: &CtValue,
     bindings: &ParamBindings,
 ) -> Result<CtValue, ParamError> {
-    let mut replacer = Replacer {
-        context,
-        scopes: vec![bindings.clone()],
-        depth: 0,
-    };
+    let mut replacer = Replacer::new(context, bindings);
     rewrite_value(value, &mut replacer)
 }
 
@@ -8833,11 +8670,7 @@ pub fn replace_argument_parameters(
     argument: &TyArg,
     bindings: &ParamBindings,
 ) -> Result<TyArg, ParamError> {
-    let mut replacer = Replacer {
-        context,
-        scopes: vec![bindings.clone()],
-        depth: 0,
-    };
+    let mut replacer = Replacer::new(context, bindings);
     rewrite_tyargs(std::slice::from_ref(argument), &mut replacer)
         .map(|mut arguments| arguments.remove(0))
 }
@@ -8853,11 +8686,7 @@ pub fn replace_constraint_parameters(
     cond: &GenericConstraint,
     bindings: &ParamBindings,
 ) -> Result<GenericConstraint, ParamError> {
-    let mut replacer = Replacer {
-        context,
-        scopes: vec![bindings.clone()],
-        depth: 0,
-    };
+    let mut replacer = Replacer::new(context, bindings);
     rewrite_constraint(cond, &mut replacer)
 }
 
@@ -8925,8 +8754,11 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
     }
     impl Collector {
         fn note(&mut self, id: &ParamId) {
-            if !self.bound.contains(id) && !self.output.contains(id) {
-                self.output.push(id.clone());
+            if let Some(id) = id.outside(scopes_len(&self.marks))
+                && !self.bound.contains(&id)
+                && !self.output.contains(&id)
+            {
+                self.output.push(id);
             }
         }
     }
@@ -8955,8 +8787,7 @@ pub fn referenced_binders(ty: &Ty) -> Vec<ParamId> {
 
         fn enter_signature(&mut self, decls: &[ParamDecl]) {
             self.marks.push(self.bound.len());
-            self.bound
-                .extend(decls.iter().map(|decl| decl.id().clone()));
+            self.bound.extend(named_binders(decls));
         }
 
         fn exit_signature(&mut self) {
@@ -9027,39 +8858,6 @@ pub fn bind_reference(reference: &ParamRef, scopes: &[&[ParamDecl]]) -> ParamRef
                 name: reference.name.clone(),
             },
         )
-}
-
-/// Alpha-rename the binder references inside one canonicalized constraint.
-///
-/// A reference to one of the contract's own binders takes that binder's
-/// canonical identity from `binders`, and embedded types canonicalize exactly
-/// like signature types.
-#[allow(clippy::implicit_hasher, reason = "TODO: generalize over BuildHasher")]
-pub fn rename_constraint_parameters(
-    constraint: &GenericConstraint,
-    binders: &HashMap<ParamId, ParamRef>,
-    subst: &TySubst,
-    value_slots: &ParamBindings,
-) -> GenericConstraint {
-    constraint.map(
-        &|reference| {
-            binders
-                .get(&reference.id)
-                .cloned()
-                .unwrap_or_else(|| reference.clone())
-        },
-        &|operand| match operand {
-            ConstraintOperand::Expr(expr) => ConstraintOperand::Expr(
-                ParamContext::shared()
-                    .replace(expr, value_slots)
-                    .unwrap_or_else(|_| expr.clone()),
-            ),
-            ConstraintOperand::Type(ty) => {
-                ConstraintOperand::Type(bind_signature_slots(&substitute(ty, subst), value_slots))
-            }
-            other => other.clone(),
-        },
-    )
 }
 
 pub fn callable_convention_accepts(
@@ -9169,6 +8967,7 @@ pub fn is_elaborated_symbolic(ty: &Ty) -> bool {
 pub fn names_binder(ty: &Ty, binder: &ParamRef) -> bool {
     let mut finder = BinderFinder {
         binder,
+        signatures: 0,
         found: false,
     };
     // The finder never fails; the rebuilt type is discarded.
@@ -9313,7 +9112,9 @@ fn has_free_binders(ty: &Ty) -> bool {
     }
     impl Finder {
         fn note(&mut self, id: &ParamId) {
-            self.free |= !self.bound.contains(id);
+            self.free |= id
+                .outside(scopes_len(&self.marks))
+                .is_some_and(|id| !self.bound.contains(&id));
         }
 
         /// Whether `expr`, `inner` list binders below the signatures walked,
@@ -9366,8 +9167,7 @@ fn has_free_binders(ty: &Ty) -> bool {
 
         fn enter_signature(&mut self, decls: &[ParamDecl]) {
             self.marks.push(self.bound.len());
-            self.bound
-                .extend(decls.iter().map(|decl| decl.id().clone()));
+            self.bound.extend(named_binders(decls));
         }
 
         fn exit_signature(&mut self) {
@@ -9384,6 +9184,51 @@ fn has_free_binders(ty: &Ty) -> bool {
     // The finder never fails; the rebuilt type is discarded.
     let _ = rewrite_ty(ty, &mut finder);
     finder.free
+}
+
+/// `ty` as it is named outside the signature it occurs in: a parameter that
+/// is a slot a depth nearer, `None` for one the signature declares
+/// ([`ParamId::outside`]).
+fn shallower(ty: &Ty) -> Option<std::borrow::Cow<'_, Ty>> {
+    let TyKind::Param {
+        binder,
+        bounds,
+        callable_bound,
+        trait_param,
+    } = ty.kind()
+    else {
+        return Some(std::borrow::Cow::Borrowed(ty));
+    };
+    if binder.id.signature_depth().is_none() {
+        return Some(std::borrow::Cow::Borrowed(ty));
+    }
+    Some(std::borrow::Cow::Owned(
+        TyKind::Param {
+            binder: ParamRef {
+                id: binder.id.outside(1)?,
+                name: binder.name.clone(),
+            },
+            bounds: bounds.clone(),
+            callable_bound: callable_bound.clone(),
+            trait_param: trait_param.clone(),
+        }
+        .into(),
+    ))
+}
+
+/// The parameters `decls` declares by name, a signature slot being told by its
+/// depth instead ([`ParamId::outside`]).
+fn named_binders(decls: &[ParamDecl]) -> impl Iterator<Item = ParamId> + '_ {
+    decls
+        .iter()
+        .map(ParamDecl::id)
+        .filter(|id| id.signature_depth().is_none())
+        .cloned()
+}
+
+/// How many signatures a walk marked its way into.
+fn scopes_len(marks: &[usize]) -> u32 {
+    u32::try_from(marks.len()).unwrap_or(u32::MAX)
 }
 
 /// The element types of the open type list `expr` is
@@ -9492,7 +9337,15 @@ struct Replacer<'a> {
     depth: u32,
 }
 
-impl Replacer<'_> {
+impl<'a> Replacer<'a> {
+    fn new(context: &'a ParamContext, bindings: &ParamBindings) -> Self {
+        Self {
+            context,
+            scopes: vec![bindings.clone()],
+            depth: 0,
+        }
+    }
+
     fn bindings(&self) -> &ParamBindings {
         self.scopes
             .last()
@@ -9537,9 +9390,9 @@ impl TyRewrite for Replacer<'_> {
                     })
                 }
                 (_, Some(expr)) if self.depth == 0 => Some(constraint_operand(expr.clone())),
-                (_, Some(expr)) => {
-                    Some(constraint_operand(self.context.shift(expr, 0, self.depth)?))
-                }
+                (_, Some(expr)) => Some(constraint_operand(
+                    self.context.shift(expr, Raise::indices(self.depth))?,
+                )),
                 (_, None) => None,
             },
         )
@@ -9551,9 +9404,7 @@ impl TyRewrite for Replacer<'_> {
     }
 
     fn enter_signature(&mut self, decls: &[ParamDecl]) {
-        let mut inner = self.bindings().clone();
-        inner.mask(decls.iter().map(ParamDecl::name));
-        inner.mask_ids(decls.iter().map(ParamDecl::id));
+        let inner = self.bindings().within_signature(self.context, decls);
         self.scopes.push(inner);
         self.depth += 1;
     }
@@ -9564,24 +9415,56 @@ impl TyRewrite for Replacer<'_> {
     }
 }
 
-/// The [`TyRewrite`] raising each signature index free in a type.
+/// The [`TyRewrite`] raising each reference by position free in a type.
 struct IndexAdjuster<'a> {
     context: &'a ParamContext,
-    cutoff: u32,
-    by: u32,
+    raise: Raise,
 }
 
 impl TyRewrite for IndexAdjuster<'_> {
+    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
+        let TyKind::Param {
+            binder,
+            bounds,
+            callable_bound,
+            trait_param,
+        } = ty.kind()
+        else {
+            return None;
+        };
+        let slot = self.raise.slot(binder)?;
+        let raised = |ty: &Ty| shift_indices(self.context, ty, self.raise);
+        Some(
+            TyKind::Param {
+                binder: slot,
+                bounds: bounds.clone(),
+                callable_bound: callable_bound
+                    .as_ref()
+                    .map(|bound| raised(bound).unwrap_or_else(|_| bound.clone())),
+                trait_param: trait_param.as_ref().map(|binder| {
+                    self.raise
+                        .slot(binder)
+                        .map_or_else(|| binder.clone(), Box::new)
+                }),
+            }
+            .into(),
+        )
+    }
+
+    fn binder(&mut self, binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
+        Ok(self.raise.slot(binder).map(ConstraintOperand::Param))
+    }
+
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        self.context.shift(expr, self.cutoff, self.by)
+        self.context.shift(expr, self.raise)
     }
 
     fn enter_signature(&mut self, _decls: &[ParamDecl]) {
-        self.cutoff += 1;
+        self.raise = self.raise.in_signature();
     }
 
     fn exit_signature(&mut self) {
-        self.cutoff -= 1;
+        self.raise = self.raise.out_of_signature();
     }
 }
 
@@ -9671,14 +9554,18 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
         TyKind::Assoc { base, args, .. } => {
             mentions(base, predicate) || args.iter().any(argument_mentions)
         }
-        TyKind::Func(_) | TyKind::GenericFunc(_) if let Some(func) = ty.callable() => {
+        TyKind::GenericFunc(generic) => mentions(
+            &TyKind::Func(Box::new(generic.func.clone())).into(),
+            &|ty| shallower(ty).is_some_and(|ty| predicate(&ty)),
+        ),
+        TyKind::Func(func) => {
             let FuncTy {
                 params,
                 ret,
                 variadic,
                 kw_variadic,
                 ..
-            } = func;
+            } = &**func;
             params.iter().any(|param| mentions(param, predicate))
                 || mentions(ret, predicate)
                 || variadic
@@ -10196,14 +10083,14 @@ fn expand_packs<S: std::hash::BuildHasher>(
 /// surrounding substitution, while outer parameters may still occur in its
 /// bounds, defaults, constraints, and types.
 fn substitute_decls(decls: &[ParamDecl], subst: &TySubst) -> (Vec<ParamDecl>, TySubst) {
-    let mut nested = subst.clone();
+    let context = ParamContext::shared();
+    let mut nested = within_signature(subst, |ty| deepened(&context, ty));
     for declaration in decls {
         nested.remove(declaration.id());
     }
     if nested.is_empty() {
         return (decls.to_vec(), nested);
     }
-    let context = ParamContext::shared();
     let bindings = type_bindings(&nested);
     let constrained = |constraints: &[GenericConstraint]| {
         constraints
@@ -10758,7 +10645,7 @@ fn insert_pack(
     let list_name = format!("{}.values", pack.name().trim_start_matches('*'));
     let mut ordered = decls.clone();
     ordered.insert(at, pack);
-    let (mut moved, bindings) = reown_parameters(&ordered, &owner, |slot, _| {
+    let moved_slot = |slot: usize| {
         if slot < position {
             slot
         } else if type_pack && slot == at {
@@ -10766,6 +10653,10 @@ fn insert_pack(
         } else {
             slot + 1
         }
+    };
+    let (mut moved, bindings) = reown_parameters(&ordered, |slot, decl| ParamRef {
+        id: ParamId::new(&owner, moved_slot(slot)),
+        name: decl.binder().name,
     });
     let renumbered = ordered
         .iter()
@@ -10840,44 +10731,131 @@ fn insert_pack(
     renumbered
 }
 
+/// Whether each of `decls` is the signature slot at its position.
+fn declares_slots(decls: &[ParamDecl]) -> bool {
+    decls.iter().enumerate().all(|(position, decl)| {
+        decl.id().signature_depth() == Some(0) && decl.id().slot == position
+    })
+}
+
+/// `generic`'s binders and signature over the slots its binders take by
+/// position, each spelled by it (`$0`).
+fn over_slots(generic: &GenericFuncTy) -> (Vec<ParamDecl>, FuncTy) {
+    let (decls, bindings) = positional_slots(&generic.decls);
+    let func = generic
+        .func
+        .replace_parameters(&bindings)
+        .unwrap_or_else(|_| {
+            generic
+                .func
+                .map_types(|ty| bind_signature_slots(ty, &bindings))
+        });
+    (decls, func)
+}
+
+/// `decls` as the slots of one signature, each spelled by its position, and
+/// the bindings moving a reference to one of them.
+fn positional_slots(decls: &[ParamDecl]) -> (Vec<ParamDecl>, ParamBindings) {
+    let (slots, bindings) = reown_parameters(decls, |position, _| ParamRef {
+        id: ParamId::signature_slot(0, position),
+        name: format!("${position}").into(),
+    });
+    (contract_identity(&slots), bindings)
+}
+
+/// What a contract's own binders `decls` add to its identity: each a slot of
+/// its kind, type, and constraints.
+///
+/// A binder's spelling, default, and `//` inference marker govern a call
+/// through the contract, and a clause's message its diagnostic; current Mojo
+/// makes none of them part of generic callable conformance.
+fn contract_identity(decls: &[ParamDecl]) -> Vec<ParamDecl> {
+    decls
+        .iter()
+        .enumerate()
+        .map(|(position, decl)| {
+            let mut decl = decl.clone();
+            match &mut decl {
+                ParamDecl::Type {
+                    name,
+                    default,
+                    infer_only,
+                    keyword_only,
+                    ..
+                } => {
+                    *name = format!("${position}");
+                    *default = None;
+                    (*infer_only, *keyword_only) = (false, false);
+                }
+                ParamDecl::Value {
+                    name,
+                    default,
+                    callable_default,
+                    infer_only,
+                    keyword_only,
+                    ..
+                } => {
+                    *name = format!("${position}");
+                    *default = None;
+                    *callable_default = None;
+                    (*infer_only, *keyword_only) = (false, false);
+                }
+                ParamDecl::Origin {
+                    name,
+                    infer_only,
+                    keyword_only,
+                    ..
+                } => {
+                    *name = format!("${position}");
+                    (*infer_only, *keyword_only) = (false, false);
+                }
+            }
+            for constraint in decl.constraints_mut().into_iter().flatten() {
+                *constraint = constraint.condition_and_message().0.clone();
+            }
+            decl
+        })
+        .collect()
+}
+
+/// `decls` each declared as the binder `reown` gives it at its position, and
+/// the bindings moving a reference to one of them.
 fn reown_parameters(
     decls: &[ParamDecl],
-    owner: &str,
-    slot: impl Fn(usize, &ParamDecl) -> usize,
+    reown: impl Fn(usize, &ParamDecl) -> ParamRef,
 ) -> (Vec<ParamDecl>, ParamBindings) {
     let mut bindings = ParamBindings::new();
     let mut binders: HashMap<ParamId, ParamRef> = HashMap::new();
-    let mut subst = TySubst::new();
     for (position, decl) in decls.iter().enumerate() {
         let declared = decl.binder();
-        let reowned = ParamRef {
-            id: ParamId::new(owner, slot(position, decl)),
-            name: declared.name.clone(),
-        };
-        if let Some(ty) = bind_reowned(&mut bindings, decl, &reowned) {
-            subst.insert(declared.id.clone(), ty);
-        }
+        let reowned = reown(position, decl);
+        bind_reowned(&mut bindings, decl, &reowned);
         binders.insert(declared.id, reowned);
     }
-    // A callable binder's contract may name an earlier binder (`F: def() ->
-    // T`): the parameter type it is bound to carries the contract over the
+    // A binder's contract or trait may name an earlier binder (`F: def() ->
+    // T`, `T: Tr`): the parameter type it is bound to carries it over the
     // reowned binders.
     for decl in decls {
         if let ParamDecl::Type {
             id,
             bounds,
-            callable_bound: Some(contract),
+            callable_bound,
+            trait_param,
             ..
         } = decl
+            && (callable_bound.is_some() || trait_param.is_some())
         {
             let ty = Ty::new(TyKind::Param {
                 binder: binders[id].clone(),
                 bounds: bounds.clone(),
-                callable_bound: Some(bind_signature_slots(contract, &bindings)),
-                trait_param: None,
+                callable_bound: callable_bound
+                    .as_ref()
+                    .map(|contract| bind_signature_slots(contract, &bindings)),
+                trait_param: trait_param
+                    .as_ref()
+                    .map(|binder| Box::new(binders.get(&binder.id).unwrap_or(binder).clone())),
             });
-            bindings.bind_type(id.clone(), ty.clone());
-            subst.insert(id.clone(), ty);
+            bindings.bind_type(id.clone(), ty);
         }
     }
     let moved = |ty: &Ty| bind_signature_slots(ty, &bindings);
@@ -10932,9 +10910,7 @@ fn reown_parameters(
             *id = binders[id].id.clone();
             *constraints = constraints
                 .iter()
-                .map(|constraint| {
-                    rename_constraint_parameters(constraint, &binders, &subst, &bindings)
-                })
+                .map(|constraint| rename_constraint_parameters(constraint, &binders, &bindings))
                 .collect();
             decl
         })
@@ -10942,44 +10918,70 @@ fn reown_parameters(
     (reowned, bindings)
 }
 
+/// `constraint` with its references to the binders of one declared list moved:
+/// one it names to the binder `binders` gives it, and one a type or an
+/// expression it holds names as `bindings` binds it.
+fn rename_constraint_parameters(
+    constraint: &GenericConstraint,
+    binders: &HashMap<ParamId, ParamRef>,
+    bindings: &ParamBindings,
+) -> GenericConstraint {
+    constraint.map(
+        &|reference| {
+            binders
+                .get(&reference.id)
+                .cloned()
+                .unwrap_or_else(|| reference.clone())
+        },
+        &|operand| match operand {
+            ConstraintOperand::Expr(expr) => ConstraintOperand::Expr(
+                ParamContext::shared()
+                    .replace(expr, bindings)
+                    .unwrap_or_else(|_| expr.clone()),
+            ),
+            ConstraintOperand::Type(ty) => {
+                ConstraintOperand::Type(bind_signature_slots(ty, bindings))
+            }
+            other => other.clone(),
+        },
+    )
+}
+
 /// Bind `decl`'s binder to `reowned`, the binder declaring it as another
 /// declaration's own, in `bindings`: a type binder to the parameter type
-/// over `reowned` (returned), and a type pack's list binder or a value
-/// binder to a reference to it.
-fn bind_reowned(bindings: &mut ParamBindings, decl: &ParamDecl, reowned: &ParamRef) -> Option<Ty> {
+/// over `reowned`, and a type pack's list binder or a value binder to a
+/// reference to it, typed over the earlier binders `bindings` moved.
+fn bind_reowned(bindings: &mut ParamBindings, decl: &ParamDecl, reowned: &ParamRef) {
     let declared = decl.binder();
+    let reference = |meta: MetaTy| {
+        let name = reowned.name.trim_start_matches('*');
+        ParamContext::shared().decl_ref(reowned.id.clone(), name, meta)
+    };
     match decl {
         ParamDecl::Type {
             bounds,
             callable_bound,
+            variadic,
             ..
         } => {
+            // A type pack's list binder is read as a list too
+            // (`TypeList[Tr, Ts.values]`).
+            if *variadic {
+                bindings.bind(declared.id.clone(), reference(decl.binder_meta()));
+            }
             let ty = Ty::new(TyKind::Param {
                 binder: reowned.clone(),
                 bounds: bounds.clone(),
                 callable_bound: callable_bound.clone(),
                 trait_param: None,
             });
-            bindings.bind_type(declared.id.clone(), ty.clone());
-            // A type pack's list binder is read as a list too
-            // (`TypeList[Tr, Ts.values]`).
-            if let ParamDecl::Type { variadic: true, .. } = decl {
-                bindings.bind(declared.id, decl.list_reference(&reowned.id));
-            }
-            Some(ty)
+            bindings.bind_type(declared.id, ty);
         }
-        ParamDecl::Value { name, ty, .. } => {
-            bindings.bind(
-                declared.id,
-                ParamContext::shared().decl_ref(
-                    reowned.id.clone(),
-                    name.trim_start_matches('*'),
-                    crate::param_expr::MetaTy::value((*ty).clone()),
-                ),
-            );
-            None
+        ParamDecl::Value { ty, .. } => {
+            let meta = MetaTy::value(bind_signature_slots(ty, bindings));
+            bindings.bind(declared.id, reference(meta));
         }
-        ParamDecl::Origin { .. } => None,
+        ParamDecl::Origin { .. } => {}
     }
 }
 
@@ -11181,29 +11183,47 @@ fn origin_struct_ty(mutable: TyArg, origin: crate::origin::Origin) -> Ty {
 /// The [`TyRewrite`] [`names_binder`] and [`TyArg::names_binder`] walk with.
 struct BinderFinder<'a> {
     binder: &'a ParamRef,
+    /// The signatures walked into, which a slot's depth counts.
+    signatures: u32,
     found: bool,
+}
+
+impl BinderFinder<'_> {
+    fn is_binder(&self, reference: &ParamRef) -> bool {
+        reference.id.outside(self.signatures).as_ref() == Some(&self.binder.id)
+    }
 }
 
 impl TyRewrite for BinderFinder<'_> {
     fn param(&mut self, binder: &ParamRef) -> Option<Ty> {
-        self.found |= self.binder == binder;
+        self.found |= self.is_binder(binder);
         None
     }
 
     fn binder(&mut self, binder: &ParamRef) -> Result<Option<ConstraintOperand>, ParamError> {
-        self.found |= self.binder == binder;
+        self.found |= self.is_binder(binder);
         Ok(None)
     }
 
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
+        let mut nested = Vec::new();
         expr.visit(&mut |node| {
-            self.found |= matches!(node.kind(), ParamKind::DeclRef(reference) if reference == self.binder)
-                || node
-                    .embedded_types()
-                    .into_iter()
-                    .any(|ty| names_binder(ty, self.binder));
+            self.found |=
+                matches!(node.kind(), ParamKind::DeclRef(reference) if self.is_binder(reference));
+            nested.extend(node.embedded_types().into_iter().cloned());
         });
+        for ty in &nested {
+            rewrite_ty(ty, self)?;
+        }
         Ok(expr.clone())
+    }
+
+    fn enter_signature(&mut self, _decls: &[ParamDecl]) {
+        self.signatures += 1;
+    }
+
+    fn exit_signature(&mut self) {
+        self.signatures -= 1;
     }
 }
 
@@ -12709,6 +12729,53 @@ mod generic_callable_identity_tests {
         let bool_result = signature("max_fn", "width", Ty::int(), Ty::bool());
         assert!(!same_generic_callable(&add, &bool_result));
         assert!(!same_generic_callable(&Ty::int(), &Ty::int()));
+    }
+
+    /// `callable` as the function type a program spells it as.
+    fn contract(callable: &Ty) -> Ty {
+        let generic = callable.as_generic_func().expect("a generic callable");
+        GenericFuncTy::contract(&generic.decls, &generic.func)
+            .map(|contract| TyKind::GenericFunc(Box::new(contract)).into())
+            .expect("a contract")
+    }
+
+    #[test]
+    fn a_contract_owns_its_binders_by_position() {
+        let spelled = |owner| contract(&signature(owner, "n", Ty::int(), Ty::int()));
+        assert_eq!(spelled("$callable:A"), spelled("$callable:B"));
+        // A binder's name is part of the type, as at the pin.
+        let renamed = contract(&signature("$callable:A", "m", Ty::int(), Ty::int()));
+        assert_ne!(spelled("$callable:A"), renamed);
+        assert!(same_generic_callable(&spelled("$callable:A"), &renamed));
+    }
+
+    #[test]
+    fn a_nested_contract_names_the_enclosing_slot_a_signature_out() {
+        let context = ParamContext::shared();
+        let slot = |depth| {
+            let owner = crate::param_expr::signature_owner(depth);
+            Ty::from(TyKind::Param {
+                binder: ParamRef {
+                    id: ParamId::new(&owner, 0),
+                    name: "T".into(),
+                },
+                bounds: vec!["AnyType".to_string()],
+                callable_bound: None,
+                trait_param: None,
+            })
+        };
+        let nested = |result| contract(&signature("$callable:inner", "n", Ty::int(), result));
+        // The enclosing contract's `T`, held by a function type it declares.
+        let raised = deepened(&context, &slot(0));
+        assert_eq!(raised, slot(1));
+        let inner = contract(&signature("$callable:inner", "n", Ty::int(), slot(1)));
+        let bind = |value: Ty| {
+            let subst = TySubst::from_iter([(ParamId::signature_slot(0, 0), value)]);
+            substitute(&inner, &subst)
+        };
+        assert_eq!(bind(Ty::bool()), nested(Ty::bool()));
+        // A value naming another contract's slot is not captured.
+        assert_eq!(bind(slot(0)), inner);
     }
 }
 

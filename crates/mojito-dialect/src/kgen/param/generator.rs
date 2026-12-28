@@ -408,15 +408,12 @@ struct Reowned {
 
 impl Reowned {
     fn renamed(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) -> Option<PayloadBinder> {
-        let slot = *self.slots.get(&(binder.owner.clone(), binder.slot))?;
-        let own = ScopedBinder::Param {
-            owner: binder.owner.clone(),
-            slot: binder.slot,
-        };
-        (!walk.hides(&own)).then(|| PayloadBinder {
+        let named = walk.outside(binder)?;
+        let slot = *self.slots.get(&(named.owner, named.slot))?;
+        Some(PayloadBinder {
             owner: GENERATOR_BINDER_OWNER.to_string(),
             slot,
-            name: binder.name.clone(),
+            name: named.name,
         })
     }
 }

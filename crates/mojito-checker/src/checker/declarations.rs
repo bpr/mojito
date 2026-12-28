@@ -1715,9 +1715,7 @@ impl Checker<'_> {
     ) -> Result<ParamExpr, TypeError> {
         let expected = TyKind::AnyTrait(bound.to_vec());
         let mismatch = |found: String| TypeError::ParamValueType {
-            callee: mojito_symbol::symbol::declaration_owner_name(&id.owner)
-                .unwrap_or(&id.owner)
-                .to_string(),
+            callee: super::generics::binder_callee(id),
             param: tp.name.clone(),
             expected: expected.to_string(),
             found,
@@ -1735,11 +1733,11 @@ impl Checker<'_> {
             .map_err(param_error)
     }
 
-    /// Lower a callable contract with its own `def[...]` binders, declared
-    /// under `owner`, which names this contract alone, so no two contracts'
-    /// binders share an identity. The anonymous scope is nested inside the
-    /// surrounding declaration's scope, so alpha-renamed binders retain their
-    /// own identity while a signature may still depend on an outer type. Its
+    /// Lower a callable contract with its own `def[...]` binders. They open
+    /// under `owner`, which names this contract alone, so the anonymous scope
+    /// is nested inside the surrounding declaration's and a signature may
+    /// still depend on an outer type; the finished type holds them as its
+    /// signature slots ([`GenericFuncTy::contract`]). Its
     /// `GenericFuncTy::decls` is the whole declared list, origin binders in
     /// place, as a named def's is; with only origin binders it stays a
     /// non-generic `Func`.
@@ -1800,7 +1798,12 @@ impl Checker<'_> {
         // binders resolve, exactly like a named def's trailing clauses.
         let compiled: Result<Vec<_>, TypeError> = where_clauses
             .iter()
-            .map(|condition| self.compile_where_clause(condition))
+            .map(|condition| {
+                self.compile_where_clause(condition).map(|clause| {
+                    let location = condition.source_span().without_syntax();
+                    GenericConstraint::Located(Box::new(clause), location)
+                })
+            })
             .collect();
         self.pop_param_scope();
         let checked = checked?;
@@ -1825,11 +1828,11 @@ impl Checker<'_> {
                 "anonymous callable signature did not lower to a function type".to_string(),
             ));
         };
-        Ok(TyKind::GenericFunc(Box::new(GenericFuncTy {
-            decls,
-            func: (**func).clone(),
-        }))
-        .into())
+        // The list closes: the type names its binders by slot, as upstream's
+        // signature does, and no declaration's.
+        GenericFuncTy::contract(&decls, func)
+            .map(|contract| TyKind::GenericFunc(Box::new(contract)).into())
+            .map_err(param_error)
     }
 
     pub(super) fn type_default_from_expr(&self, value: &Expr) -> Result<Ty, TypeError> {
@@ -7082,7 +7085,7 @@ type BoundConstructorParams = Result<(Vec<Ty>, ConstructorOriginBindings), Optio
 /// is given.
 fn collector_takes_bound_pack(
     sig: &MethodSig,
-    pack_elements: Option<&(String, Vec<Ty>)>,
+    pack_elements: Option<&(ParamId, Vec<Ty>)>,
     overflow: usize,
 ) -> bool {
     let spreads_pack = sig.variadic.as_ref().is_some_and(|element| {

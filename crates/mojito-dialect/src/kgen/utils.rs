@@ -282,8 +282,7 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
     struct Finder(Cell<bool>);
     impl Finder {
         fn found(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) {
-            let (owner, slot) = (binder.owner.clone(), binder.slot);
-            if !walk.hides(&ScopedBinder::Param { owner, slot }) {
+            if walk.outside(binder).is_some() {
                 self.0.set(true);
             }
         }

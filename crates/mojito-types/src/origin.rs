@@ -616,17 +616,7 @@ impl Origin {
         if !self.any_symbolic_expr(&mut |_| true) {
             return Ok(self.clone());
         }
-        let mut path = |path: &[OriginSeg]| {
-            path.iter()
-                .map(|segment| match segment {
-                    OriginSeg::Interior(tag) => tag.try_map(&mut *rewrite).map(OriginSeg::Interior),
-                    OriginSeg::Element(index) => {
-                        index.try_map(&mut *rewrite).map(OriginSeg::Element)
-                    }
-                    other => Ok(other.clone()),
-                })
-                .collect::<Result<Vec<_>, _>>()
-        };
+        let mut path = |path: &[OriginSeg]| try_map_path_exprs(path, &mut *rewrite);
         Ok(match self {
             Self::MutCast(base, mutability) => Self::mut_cast(
                 base.try_map_symbolic_exprs(rewrite)?,
@@ -1590,6 +1580,24 @@ impl SigOrigin {
             _ => Self::Union(members),
         }
     }
+}
+
+/// `path` with the operand of each interior and element segment rewritten by
+/// `rewrite`.
+pub(crate) fn try_map_path_exprs(
+    path: &[OriginSeg],
+    rewrite: &mut dyn FnMut(
+        &crate::param_expr::ParamExpr,
+    )
+        -> Result<crate::param_expr::ParamExpr, crate::param_expr::ParamError>,
+) -> Result<Vec<OriginSeg>, crate::param_expr::ParamError> {
+    path.iter()
+        .map(|segment| match segment {
+            OriginSeg::Interior(tag) => tag.try_map(&mut *rewrite).map(OriginSeg::Interior),
+            OriginSeg::Element(index) => index.try_map(&mut *rewrite).map(OriginSeg::Element),
+            other => Ok(other.clone()),
+        })
+        .collect()
 }
 
 /// Whether two projected owner places may designate overlapping storage in

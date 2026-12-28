@@ -211,9 +211,10 @@ fieldwise construction now binds the struct's value parameters into its field
 types, and a non-parameterized associated alias binds the full instance
 environment (`substitute_at`), which is what closes `S[Int, 3].Alias`.
 
-A generic callable contract's own value binders become `IndexRef` slots in
-`canonical_generic_signature`, so `def[w: Int](…)` and `def[n: Int](…)` are
-one identity by construction rather than by renaming.
+A generic callable contract's own binders are `$contract` slots, numbered by
+position (`ParamId::signature_slot`), so two contracts spelled alike are one
+type by construction. `def[w: Int](…)` and `def[n: Int](…)` are two types, as
+at the pin, and one conformance identity (`canonical_generic_signature`).
 
 The checker opens a declaration's value parameters as a scope level beside its
 type parameters (`push_param_scope`; `tparams.pop()` closes both), which is
@@ -636,9 +637,9 @@ body names is declared by the function's own declaration
 name is prefixed with (`MirStructDeclaration.param_decls`, since a method's
 declaration carries only its own binders), by a generic callable signature
 enclosing the occurrence (`Ty::GenericFunc.decls`), or it is a *contract
-binder*: one whose owner starts with `$` — `$contract`, a contract's own
-`$callable:…` owner, a `$synthetic:Some[Trait]` witness request — bound by
-the construct that spells it. A reference's recorded kind is the binder's declared kind. A
+binder*: one whose owner starts with `$` — a `$contract` slot (`$contract^1`
+for the contract a signature further out), a `$synthetic:Some[Trait]` witness
+request — bound by the construct that spells it. A reference's recorded kind is the binder's declared kind. A
 hole is a finding; a signature index is checked by the callable-contract
 rules as before.
 

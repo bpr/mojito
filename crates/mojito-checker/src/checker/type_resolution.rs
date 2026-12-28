@@ -779,9 +779,7 @@ impl Checker<'_> {
         // specialization from the slot.
         if matches!(ty.kind(), TyKind::Func(_)) && super::is_unbound_parametric_function(&actual) {
             return Err(TypeError::ParamValueType {
-                callee: mojito_symbol::symbol::declaration_owner_name(&decl.id().owner)
-                    .unwrap_or(&decl.id().owner)
-                    .to_string(),
+                callee: super::generics::binder_callee(decl.id()),
                 param: name.to_string(),
                 expected: ty.to_string(),
                 found: actual.to_string(),
@@ -838,9 +836,7 @@ impl Checker<'_> {
             .is_generator_of(&mojito_types::param_expr::MetaTy::value(expected.clone()))
         {
             return Err(TypeError::ParamValueType {
-                callee: mojito_symbol::symbol::declaration_owner_name(&decl.id().owner)
-                    .unwrap_or(&decl.id().owner)
-                    .to_string(),
+                callee: super::generics::binder_callee(decl.id()),
                 param: decl.name().to_string(),
                 expected: expected.to_string(),
                 found: generator.meta().to_string(),
@@ -1049,11 +1045,10 @@ impl Checker<'_> {
     /// The parametric function type `callable` spells inline, in a type
     /// argument or an annotation (`OptionalReg[def[d: DType](Scalar[d])
     /// thin -> Scalar[d]]`): its own list opened over the enclosing
-    /// declaration's, as an alias body or a callable bound opens it. The
-    /// binders are owned by the nesting level of inline spellings, so two
-    /// identical spellings are one type, as upstream identifies a function
-    /// type by its spelling, and a spelling nested in another's signature
-    /// never shares the outer list's binders.
+    /// declaration's, as an alias body or a callable bound opens it. While
+    /// the list is open its binders are owned by the nesting level of inline
+    /// spellings, so a spelling nested in another's signature never shares
+    /// the outer list's binders. The type it closes to names them by slot.
     fn inline_callable_type(&self, callable: &FunctionTypeExpr) -> Result<Ty, TypeError> {
         let level = self.inline_callable_depth.get();
         self.inline_callable_depth.set(level + 1);
@@ -3336,11 +3331,8 @@ impl Checker<'_> {
         let mut ids = mojito_types::param_expr::ParamBindings::new();
         if let Some((pack, elements)) =
             super::generics::bound_pack_elements(struct_decls, struct_targs)
-            && let Some(decl) = struct_decls
-                .iter()
-                .find(|decl| !decl.is_type_pack() && decl.spelling() == pack)
         {
-            ids.bind(decl.id().clone(), self.param_context.type_list(elements));
+            ids.bind(pack, self.param_context.type_list(elements));
         }
         // The member's own explicit parameters concretize from the application:
         // a value binder by its identity, converted at its declared type as a
@@ -3809,9 +3801,7 @@ impl Checker<'_> {
                             error => return Err(error),
                         };
                         return Err(TypeError::ParamValueType {
-                            callee: mojito_symbol::symbol::declaration_owner_name(&decl.id().owner)
-                                .unwrap_or(&decl.id().owner)
-                                .to_string(),
+                            callee: super::generics::binder_callee(decl.id()),
                             param: name.clone(),
                             expected,
                             found,
@@ -4226,21 +4216,20 @@ impl Checker<'_> {
                 to: ty.to_string(),
             };
         }
-        let owner = &decl.binder().id.owner;
-        let spelled = mojito_symbol::symbol::declaration_owner_name(owner)
-            .unwrap_or(owner)
-            .to_string();
+        let callee = super::generics::binder_callee(decl.id());
         let (expected, found) = (ty.to_string(), actual.to_string());
-        if self.structs.contains_key(owner.as_ref()) {
+        if let Some(owner) = &callee
+            && self.structs.contains_key(decl.id().owner.as_ref())
+        {
             TypeError::TypeParamValueType {
-                owner: spelled,
+                owner: owner.clone(),
                 param,
                 expected,
                 found,
             }
         } else {
             TypeError::ParamValueType {
-                callee: spelled,
+                callee,
                 param,
                 expected,
                 found,
@@ -4831,9 +4820,7 @@ impl Checker<'_> {
     ) -> Result<TyArg, TypeError> {
         use mojito_ast::ast::ParamArg;
         let mismatch = |found: String| TypeError::ParamValueType {
-            callee: mojito_symbol::symbol::declaration_owner_name(&decl.id().owner)
-                .unwrap_or(&decl.id().owner)
-                .to_string(),
+            callee: super::generics::binder_callee(decl.id()),
             param: decl.name().to_string(),
             expected: TyKind::AnyTrait(bound.to_vec()).to_string(),
             found,

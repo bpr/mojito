@@ -211,3 +211,19 @@ def called_parameter[callback: def(Int) thin -> Int](value: Int) -> Int:
 # CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(<lit.struct <"SIMD" [{{[^|]*}}|{{[^|]*}}|{{[^|]*}}| Constant(Int(2))>)]
 def contract_default[F: def[n: Int = 2](Int) -> Int](f: F) -> Int:
     return f(40)
+
+
+def labeled[U: Writable](label: U, value: Int):
+    pass
+
+
+# A function type owns its parameters by position, and one inside it names the
+# enclosing one's a signature further out.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_contract"
+# CHECK-SAME: Binder<<"$contract", 0, "U">{{.*}}Binder<<"$contract^1", 0, "T">
+def nested_contract[
+    f: def[T: Writable, g: def[U: Writable](U, T) thin -> None](
+        T
+    ) thin -> None
+]():
+    f[g=labeled](1)
