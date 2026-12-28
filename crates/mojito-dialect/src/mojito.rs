@@ -32,6 +32,7 @@ use crate::kgen::pog::{ConstraintKey, OptionalNumber};
 use crate::value::{ErrorSlot, Reg};
 
 pub mod aggregate;
+pub(crate) mod bytecode;
 pub mod call;
 pub mod cast;
 pub mod constant;

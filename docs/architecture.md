@@ -366,14 +366,29 @@ import (every compilation that links the bundled library):
   directory in place, looking a name up by binary search over the mapped
   rows; declarations and units decode from their own ranges on demand:
   Hello World, whose `print` reaches the library's `Writable` and `SIMD`
-  code, decodes 61 declaration records and 69 bodies and lowers 66 units
+  code, decodes 76 declaration records and 113 bodies and lowers 110 units
   (the `package_*` counters of `run --timings`).
-- **The type section** (`mojito_types::type_section`) holds every type
-  the records hold once, as MLIR bytecode's attribute and type section
-  does: a record refers to a type by its index, and an entry holds the
+- **The dialects' type section** (`dialect::bytecode`) holds every type and
+  attribute the ops of the package's declarations hold, once, as MLIR
+  bytecode's attribute and type section does. Each dialect lists the fields
+  of its own (`kgen::bytecode` and its siblings), as upstream's
+  `BytecodeDialectInterface`s do, and an entry names its children by the
+  indices of earlier entries. A declaration's record holds what the op of
+  each struct, trait, and function it declares holds
+  (`dialect::package_declarations::DeclarationForms`), between its lowered
+  part and its checker residue. `kgen::module::load_package` attaches the
+  section to a context (`bytecode::Section::attach`) and makes the package's
+  ops from those forms, decoding no declaration. What an entry was read as
+  is a node of one context, so each context has a table of its own: the
+  compile's, attached before its first lookup, and the package's, which its
+  bodies are finished in.
+- **The type section** (`mojito_types::type_section`) holds every `Ty`
+  the other records hold once, for the check and the emitter, until stage
+  W7 of `docs/pliron-backend-pivot-plan.md` moves its last reader. A record
+  refers to a type by its index, and an entry holds the
   type's variant with each child an index of an earlier entry. The
   package write runs every record encode, the checker residues included,
-  inside one `encoding_types` scope and appends the section last, its
+  inside one `encoding_types` scope and appends the section after them, its
   range in the header; the importer's `Payload` runs every record decode
   inside `decoding_types`, which decodes an entry the first time a record
   refers to it and shares the node with every later reference. An entry

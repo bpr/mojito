@@ -30,6 +30,9 @@ memmap2.workspace = true
 pliron = "0.20.0"
 postcard.workspace = true
 # The legality check's error, as Pliron's own (`dialect_legality`).
+# The context a derived encoding runs in, which serde has no argument for
+# (`bytecode`).
+scoped-tls = "1.0.1"
 serde.workspace = true
 thiserror = "2.0.21"
 

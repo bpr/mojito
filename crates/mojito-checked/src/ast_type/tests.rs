@@ -2,6 +2,7 @@
 //! its case says where the handle's answer is upstream's and `Ty`'s is not.
 
 use super::*;
+use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
 use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
@@ -14,6 +15,8 @@ use mojito_types::types::{
     self as types, AddressSpaceSlot, DependentType, FuncTy, GenericFuncTy, OriginKind, ParamDecl,
     SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
+
+use std::sync::Arc;
 
 mod conversions;
 
@@ -790,4 +793,49 @@ fn a_signature_mentions_its_error() {
     let raising: Ty = TyKind::Func(Box::new(func(vec![], Some(Ty::bool())))).into();
     assert!(!types::mentions(&raising, &|ty| ty.is_bool()));
     assert!(handle(&ctx, &raising).mentions(&ctx, &|ty| ty.is_bool(&ctx)));
+}
+
+/// A record that derives its encoding holds a type by its entry, and reads it
+/// back into another context as the node an import there is.
+#[test]
+fn a_derived_record_holds_its_types_by_entry() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Row {
+        name: String,
+        declared: AstType,
+        element: AstType,
+    }
+    let source = registered_context();
+    let types = [Ty::int(), pointer(Origin::Static)];
+    let row = Row {
+        name: "x".to_string(),
+        declared: handle(&source, &types[0]),
+        element: handle(&source, &types[1]),
+    };
+    let mut section = SectionWriter::default();
+    let record =
+        encoding(&source, &mut section, || postcard::to_stdvec(&row)).expect("the row encodes");
+    let section = section.finish();
+    let length = section.len();
+    let section =
+        Arc::new(Section::new(Arc::new(section), 0..length, None).expect("a well-formed section"));
+    let mut ctx = registered_context();
+    let read = |ctx: &Context| {
+        decoding(ctx, &section, || postcard::from_bytes::<Row>(&record))
+            .map_err(|error| error.to_string())
+    };
+    assert!(
+        read(&ctx).is_err(),
+        "the context has not attached the section"
+    );
+    section.attach(&mut ctx);
+    let read = read(&ctx).expect("the row decodes");
+    assert_eq!(read.name, "x");
+    assert_eq!(read.declared.0, handle(&ctx, &types[0]).0);
+    assert_eq!(read.element.0, handle(&ctx, &types[1]).0);
+    assert!(postcard::to_stdvec(&row).is_err(), "no section is written");
+    assert!(
+        postcard::from_bytes::<Row>(&record).is_err(),
+        "no section is read"
+    );
 }

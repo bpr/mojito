@@ -10,8 +10,15 @@
 //! no path-stamped syntax, so it decodes once per process, the first time any
 //! phase looks one of its names up; the residue holds expressions stamped with
 //! the path an importer reached the module by, so each compilation decodes it
-//! itself. As upstream's importer reads each declaration of a package from one
-//! op, no phase reads a second copy of a declaration.
+//! itself.
+//!
+//! Between the two a record holds what the op of each struct, trait, and
+//! function it declares holds ([`DeclarationForms`]), its types those of the
+//! dialects' own section ([`crate::bytecode`]). Loading the package makes its
+//! ops from these ([`PackageDeclarations::forms`]), each context its own, as
+//! upstream's importer reads each declaration of a package from one op. The
+//! check and the emitter read the lowered part still, which goes with their
+//! last reader of a `Ty` (`docs/pliron-backend-pivot-plan.md`, stage W7).
 //!
 //! The lowered part also holds the one exact value of the declaration's
 //! own integer constant, which the residue does not repeat, and names each
@@ -35,13 +42,19 @@
 //! The file that holds them, and the package's units beside them, is
 //! `mojito_checked::package`'s, whose units are the check's own form.
 
+use crate::bytecode;
 use crate::declaration::{
     CallThroughEffect, FunctionDeclaration, StructDeclaration, TraitDeclaration, TransferEffect,
 };
+use crate::kgen::decl::FunctionForm;
+use crate::lit::structs::StructForm;
+use crate::lit::traits::TraitForm;
 use mojito_ast::ast::{Stmt, StmtKind};
 use mojito_common::literal::IntLiteral;
 use mojito_symbol::symbol::{LiftedOwner, OV_SEP, lifted_owner};
 use mojito_types::type_section::{TypeSection, decoding_types};
+use pliron::context::Context;
+use pliron::printable::Printable;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Deref, Range};
@@ -147,6 +160,9 @@ pub struct Payload {
     /// The section its records' types decode from, when they were written
     /// against one.
     types: Option<Arc<TypeSection>>,
+    /// The section its declarations' forms read their types and attributes
+    /// from, when they were written against one.
+    dialect_types: Option<Arc<bytecode::Section>>,
 }
 
 impl Payload {
@@ -156,6 +172,7 @@ impl Payload {
             bytes: Arc::new(bytes),
             start,
             types: None,
+            dialect_types: None,
         }
     }
 
@@ -172,6 +189,24 @@ impl Payload {
         Ok(self)
     }
 
+    /// The payload with its declarations' forms reading their types and
+    /// attributes from the dialects' section at `range` of it, whose files
+    /// are under `root` when it names them relative to one.
+    ///
+    /// # Errors
+    ///
+    /// When the section overruns the payload or is malformed.
+    pub fn with_dialect_types(
+        mut self,
+        range: &Range<usize>,
+        root: Option<&LibraryRoot>,
+    ) -> Result<Self, String> {
+        let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = self.bytes.clone();
+        let section = self.start + range.start..self.start + range.end;
+        self.dialect_types = Some(Arc::new(bytecode::Section::new(bytes, section, root)?));
+        Ok(self)
+    }
+
     /// Run `decode` over records of this payload: their types decode from
     /// its type section, when it has one.
     pub fn decoding<R>(&self, decode: impl FnOnce() -> R) -> R {
@@ -184,6 +219,11 @@ impl Payload {
     /// Its type section, when it has one.
     pub fn types(&self) -> Option<&TypeSection> {
         self.types.as_deref()
+    }
+
+    /// The dialects' section, when it has one.
+    pub const fn dialect_types(&self) -> Option<&Arc<bytecode::Section>> {
+        self.dialect_types.as_ref()
     }
 
     /// The payload's length.
@@ -412,6 +452,54 @@ impl LoweredDeclaration {
     }
 }
 
+/// What the op of each struct, trait, and function a declaration's record
+/// declares holds, in the order of [`LoweredDeclaration`]'s lists.
+///
+/// Encoded, it leaves out what the directory holds, as the lowered part
+/// does: each struct's, trait's, and function's own name.
+#[derive(Debug, Default)]
+pub struct DeclarationForms {
+    pub structs: Vec<StructForm>,
+    pub traits: Vec<TraitForm>,
+    pub functions: Vec<FunctionForm>,
+}
+
+bytecode::bytecode! {
+    struct DeclarationForms { structs, traits, functions }
+}
+
+impl DeclarationForms {
+    /// The forms of what `lowered` declares, as nodes of `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    pub fn of(ctx: &Context, lowered: &LoweredDeclaration) -> Result<Self, String> {
+        let forms = || {
+            Ok(Self {
+                structs: collected(ctx, &lowered.structs, StructForm::of)?,
+                traits: collected(ctx, &lowered.traits, TraitForm::of)?,
+                functions: collected(ctx, &lowered.functions, FunctionForm::of)?,
+            })
+        };
+        forms().map_err(|error: pliron::result::Error| error.disp(ctx).to_string())
+    }
+
+    /// The forms without the names the directory holds.
+    fn without_names(mut self) -> Self {
+        for form in &mut self.structs {
+            form.name.clear();
+        }
+        for form in &mut self.traits {
+            form.name.clear();
+        }
+        for form in &mut self.functions {
+            form.signature.symbol.clear();
+        }
+        self
+    }
+}
+
 /// A package's declaration directory, read in place from its payload.
 ///
 /// It holds the module table, where each declaration's record lies, the
@@ -467,6 +555,7 @@ impl DeclarationDirectory {
                 name: self.string(word(0)),
                 module: word(1),
                 record: word(2) as usize..word(3) as usize,
+                forms: word(7) as usize,
                 residue: word(4) as usize,
             }
         })
@@ -747,6 +836,9 @@ pub struct DeclarationEntry<'a> {
     /// Its module's position in the module table.
     pub module: u32,
     pub record: Range<usize>,
+    /// Where the forms start, from the record's start: the end of the
+    /// lowered part.
+    pub forms: usize,
     /// Where the residue starts, from the record's start.
     pub residue: usize,
 }
@@ -826,13 +918,20 @@ impl PackageDeclarations {
     ///
     /// A record that does not encode.
     pub fn of_records(records: DeclarationRecords) -> Result<Self, String> {
+        let ctx = crate::registered_context();
+        let mut section = bytecode::SectionWriter::default();
         let mut payload = Vec::new();
-        let range = records.encode(None, None, &mut |bytes| {
+        let range = records.encode(&ctx, &mut section, None, None, &mut |bytes| {
             let start = payload.len();
             payload.extend_from_slice(bytes);
             start..payload.len()
         })?;
-        Self::read(Payload::new(PackageBytes::Owned(payload), 0), &range, None)
+        let types = payload.len();
+        payload.extend_from_slice(&section.finish());
+        let types = types..payload.len();
+        let payload =
+            Payload::new(PackageBytes::Owned(payload), 0).with_dialect_types(&types, None)?;
+        Self::read(payload, &range, None)
     }
 
     /// The struct declaration `name`, decoded on first use; `None` when the
@@ -1068,7 +1167,7 @@ impl PackageDeclarations {
         let verdict = self.decoded.get(entry)?.get_or_init(|| {
             let record = self.directory.payload.get(&declaration.record);
             record
-                .get(..declaration.residue)
+                .get(..declaration.forms)
                 .ok_or_else(|| "its record is truncated".to_string())
                 .and_then(|lowered| {
                     let mut lowered: LoweredDeclaration = self
@@ -1087,6 +1186,74 @@ impl PackageDeclarations {
                 })
         });
         Some(verdict.as_ref().map_err(String::as_str))
+    }
+
+    /// What the op of each struct, trait, and function the package declares
+    /// holds, each kind in package order, as nodes of `ctx`, which has
+    /// attached the package's section ([`bytecode::Section::attach`]).
+    ///
+    /// A record neither of whose parts decodes is left out: its verdict is
+    /// [`Self::decode`]'s, which the lookup that reaches it notes.
+    ///
+    /// # Errors
+    ///
+    /// Forms that do not read of a record whose lowered part decodes, named
+    /// by their declaration: no lookup would note them.
+    pub fn forms(&self, ctx: &Context) -> Result<DeclarationForms, String> {
+        let directory = &self.directory;
+        let mut read = (0..directory.declaration_count())
+            .map(|entry| match self.forms_at(ctx, entry) {
+                Ok(forms) => Ok(Some(PlacedForms::of(forms))),
+                Err(_) if !matches!(self.decode(entry), Some(Ok(_))) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut forms = DeclarationForms::default();
+        for row in 0..directory.rows(Section::Structs) {
+            let word = |column| directory.word(Section::Structs, row, column);
+            let name = directory.string(word(0));
+            let placed = place(
+                &mut read,
+                word(1),
+                word(2),
+                |forms| &mut forms.structs,
+                name,
+            )?;
+            forms.structs.extend(placed.map(|form| StructForm {
+                name: name.to_string(),
+                ..form
+            }));
+        }
+        for (name, entry) in directory.table_keys(InterfaceTable::Traits) {
+            let placed = place(&mut read, entry, 0, |forms| &mut forms.traits, name)?;
+            forms.traits.extend(placed.map(|form| TraitForm {
+                name: name.to_string(),
+                ..form
+            }));
+        }
+        for position in 0..directory.rows(Section::FunctionsByName) {
+            let row = directory.word(Section::FunctionsByName, position, 0) as usize;
+            let word = |column| directory.word(Section::Functions, row, column);
+            let name = directory.string(word(0));
+            let placed = place(
+                &mut read,
+                word(1),
+                word(2),
+                |forms| &mut forms.functions,
+                name,
+            )?;
+            forms.functions.extend(placed.map(|mut form| {
+                form.signature.symbol = name.to_string();
+                form
+            }));
+        }
+        Ok(forms)
+    }
+
+    /// The dialects' section the package's forms read their types from, when
+    /// it has one.
+    pub const fn dialect_types(&self) -> Option<&Arc<bytecode::Section>> {
+        self.directory.payload.dialect_types()
     }
 
     /// The lowered part of the declaration the name `name` belongs to
@@ -1128,6 +1295,30 @@ impl PackageDeclarations {
     pub fn owning(&self, name: &str) -> Option<usize> {
         declaration_candidates(name)
             .find_map(|candidate| self.directory.declaration_position(candidate))
+    }
+
+    /// The forms of the declaration at `entry`, without the names the
+    /// directory holds.
+    fn forms_at(&self, ctx: &Context, entry: usize) -> Result<DeclarationForms, String> {
+        let read = |declaration: &DeclarationEntry<'_>| {
+            let record = self.directory.payload.get(&declaration.record);
+            let bytes = record
+                .get(declaration.forms..declaration.residue)
+                .ok_or_else(|| "its record is truncated".to_string())?;
+            self.dialect_types()
+                .ok_or_else(|| "the package holds no section of the dialects'".to_string())?
+                .record(ctx, bytes)
+        };
+        let declaration = self
+            .directory
+            .declaration(entry)
+            .ok_or_else(|| format!("the package has no declaration {entry}"))?;
+        read(&declaration).map_err(|error| {
+            format!(
+                "the ops of package declaration `{}` do not read: {error}",
+                declaration.name
+            )
+        })
     }
 }
 
@@ -1309,7 +1500,8 @@ impl DeclarationRecords {
 
     /// Encode every record with `append`, which stores its bytes and
     /// answers their range, then the directory placing them and `bodies`,
-    /// and answer the directory's range.
+    /// and answer the directory's range. The types and attributes of each
+    /// record's forms are nodes of `ctx`, and `section` holds them.
     ///
     /// `bodies` are the package's function bodies in lowering order, each
     /// joined to its function's declaration; `None` encodes a package of
@@ -1318,13 +1510,16 @@ impl DeclarationRecords {
     ///
     /// # Errors
     ///
-    /// A record that does not encode, or whose names or masks would not
-    /// join back from the directory, a module recorded twice or not under
+    /// A record that does not encode, whose declarations do not import, or
+    /// whose names or masks would not join back from the directory, a module
+    /// recorded twice or not under
     /// `root`, a declaration of no recorded module, a name two
     /// declarations hold, a body no declaration declares, or a declared
     /// function with no body.
     pub fn encode(
         mut self,
+        ctx: &Context,
+        section: &mut bytecode::SectionWriter,
         bodies: Option<Vec<PackagedBody>>,
         root: Option<&LibraryRoot>,
         append: &mut impl FnMut(&[u8]) -> Range<usize>,
@@ -1429,6 +1624,11 @@ impl DeclarationRecords {
                 .collect();
             let mut bytes = postcard::to_stdvec(&record.lowered)
                 .map_err(|error| format!("the declarations of `{name}` do not encode: {error}"))?;
+            let forms_start = bytes.len();
+            let forms = DeclarationForms::of(ctx, &record.lowered)
+                .and_then(|forms| section.record(ctx, &forms.without_names()))
+                .map_err(|error| format!("the ops of `{name}` do not encode: {error}"))?;
+            bytes.extend_from_slice(&forms);
             let residue = bytes.len();
             bytes.extend_from_slice(&record.residue);
             let range = append(&bytes);
@@ -1448,6 +1648,7 @@ impl DeclarationRecords {
                 offset(residue)?,
                 offset(first_key)?,
                 offset(declared.len())?,
+                offset(forms_start)?,
             ];
             writer.row(Section::Declarations, &row);
             for (index, declaration) in record.lowered.structs.iter().enumerate() {
@@ -1663,6 +1864,57 @@ fn declaration_candidates(name: &str) -> impl Iterator<Item = &str> {
     .chain(enclosing)
 }
 
+/// The forms of `declarations`, each made by `form`.
+fn collected<D, F>(
+    ctx: &Context,
+    declarations: &[D],
+    form: impl Fn(&Context, &D) -> pliron::result::Result<F>,
+) -> pliron::result::Result<Vec<F>> {
+    declarations
+        .iter()
+        .map(|declaration| form(ctx, declaration))
+        .collect()
+}
+
+/// A declaration's forms, each taken by the directory row that places it.
+struct PlacedForms {
+    structs: Vec<Option<StructForm>>,
+    traits: Vec<Option<TraitForm>>,
+    functions: Vec<Option<FunctionForm>>,
+}
+
+impl PlacedForms {
+    fn of(forms: DeclarationForms) -> Self {
+        Self {
+            structs: forms.structs.into_iter().map(Some).collect(),
+            traits: forms.traits.into_iter().map(Some).collect(),
+            functions: forms.functions.into_iter().map(Some).collect(),
+        }
+    }
+}
+
+/// The form `name`'s directory row places at `index` of the list `of` the
+/// declaration at `entry`; `None` when that record was left out.
+fn place<F>(
+    read: &mut [Option<PlacedForms>],
+    entry: u32,
+    index: u32,
+    of: impl FnOnce(&mut PlacedForms) -> &mut Vec<Option<F>>,
+    name: &str,
+) -> Result<Option<F>, String> {
+    let unplaced = || format!("no record holds what the op of `{name}` holds");
+    let forms = read.get_mut(entry as usize).ok_or_else(unplaced)?;
+    forms
+        .as_mut()
+        .map(|forms| {
+            of(forms)
+                .get_mut(index as usize)
+                .and_then(Option::take)
+                .ok_or_else(unplaced)
+        })
+        .transpose()
+}
+
 /// The value at the function index `index` in `entries`, which are sorted
 /// by index.
 fn indexed_get<V>(entries: &[(u32, V)], index: usize) -> Option<&V> {
@@ -1696,7 +1948,7 @@ enum Section {
     /// binding, binding count]`, sorted by name.
     Modules,
     /// `[name, module, record start, record end, residue start, first key,
-    /// key count]`, sorted by name.
+    /// key count, forms start]`, sorted by name.
     Declarations,
     /// `[name, declaration, index in its record]`, sorted by name: the
     /// package order of structs.
@@ -1734,7 +1986,8 @@ impl Section {
     /// How many words each of its rows holds.
     const fn width(self) -> usize {
         match self {
-            Self::Modules | Self::Declarations => 7,
+            Self::Declarations => 8,
+            Self::Modules => 7,
             Self::Structs | Self::Keys => 3,
             Self::Functions => 6,
             Self::DeclarationKeys | Self::Methods => 2,

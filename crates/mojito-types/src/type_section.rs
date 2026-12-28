@@ -13,6 +13,11 @@
 //! An entry is keyed by its own encoding, so two types share an entry only
 //! when every part of them encodes alike, the parts their equality leaves
 //! out included.
+//!
+//! The check and the emitter read these types. What the ops of a package's
+//! declarations hold is in the dialects' own section, beside this one
+//! (`mojito_dialect::bytecode`), which lays its entries out by the same
+//! [`EntryTable`].
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,7 +33,7 @@ pub fn encoding_types<R>(encode: impl FnOnce() -> R) -> (R, Vec<u8>) {
     let Some(Scope::Encoding(writer)) = SCOPE.replace(previous) else {
         unreachable!("the type encoding scope was replaced")
     };
-    (result, writer.finish())
+    (result, EntryTable::encode(&writer.entries))
 }
 
 /// Run `decode` with types decoding from `section`, the section of the
@@ -40,19 +45,19 @@ pub fn decoding_types<R>(section: &Arc<TypeSection>, decode: impl FnOnce() -> R)
     result
 }
 
-/// A package's type section as it is read: its entries in place, each
-/// decoded the first time a record refers to it.
-pub struct TypeSection {
+/// The entries of a package section that holds each value once: a table of
+/// offsets, then the entries it places, each read in place by its index.
+pub struct EntryTable {
     bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
     /// Where the entries start in `bytes`.
     start: usize,
-    /// Where each entry starts and ends, relative to `start`.
+    /// Where each entry starts, then where the last one ends, relative to
+    /// `start`.
     offsets: Vec<u32>,
-    decoded: Vec<OnceLock<Ty>>,
 }
 
-impl TypeSection {
-    /// The section at `range` of `bytes`.
+impl EntryTable {
+    /// The table at `range` of `bytes`, as [`Self::encode`] writes one.
     ///
     /// # Errors
     ///
@@ -86,8 +91,65 @@ impl TypeSection {
             bytes,
             start: range.start + start,
             offsets,
-            decoded: (0..count).map(|_| OnceLock::new()).collect(),
         })
+    }
+
+    /// `entries` as a table: their count, then each entry's start and the
+    /// last one's end as 4-byte little-endian offsets, then the entries.
+    pub fn encode(entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut section = Vec::new();
+        let mut offset = 0u32;
+        section.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        section.extend_from_slice(&offset.to_le_bytes());
+        for entry in entries {
+            offset += entry.len() as u32;
+            section.extend_from_slice(&offset.to_le_bytes());
+        }
+        for entry in entries {
+            section.extend_from_slice(entry);
+        }
+        section
+    }
+
+    /// How many entries the table holds.
+    pub const fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    /// Whether the table holds no entry.
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The entry at `index`; `None` when the table holds no such entry.
+    pub fn get(&self, index: usize) -> Option<&[u8]> {
+        let (start, end) = (self.offsets.get(index)?, self.offsets.get(index + 1)?);
+        (*self.bytes)
+            .as_ref()
+            .get(self.start + *start as usize..self.start + *end as usize)
+    }
+}
+
+/// A package's type section as it is read: its entries in place, each
+/// decoded the first time a record refers to it.
+pub struct TypeSection {
+    entries: EntryTable,
+    decoded: Vec<OnceLock<Ty>>,
+}
+
+impl TypeSection {
+    /// The section at `range` of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// When the range leaves `bytes`, or its offset table is malformed.
+    pub fn new(
+        bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        range: std::ops::Range<usize>,
+    ) -> Result<Self, String> {
+        let entries = EntryTable::new(bytes, range)?;
+        let decoded = (0..entries.len()).map(|_| OnceLock::new()).collect();
+        Ok(Self { entries, decoded })
     }
 
     /// How many entries the section holds.
@@ -122,12 +184,9 @@ impl TypeSection {
         if let Some(ty) = cell.get() {
             return Ok(ty.clone());
         }
-        let entry = (*self.bytes).as_ref().get(
-            self.start + self.offsets[index] as usize
-                ..self.start + self.offsets[index + 1] as usize,
-        );
+        let entry = self.entries.get(index).unwrap_or_default();
         let kind: TyKind = decoding_types(self, || {
-            postcard::from_bytes(entry.unwrap_or_default())
+            postcard::from_bytes(entry)
                 .map_err(|error| format!("type entry {index} does not decode: {error}"))
         })?;
         Ok(cell.get_or_init(|| Ty::new(kind)).clone())
@@ -198,23 +257,6 @@ impl Writer {
         });
         self.handles.insert(ty.address(), (ty.clone(), index));
         index
-    }
-
-    /// The section: its entry count, then each entry's start and the last
-    /// one's end as 4-byte little-endian offsets, then the entries.
-    fn finish(self) -> Vec<u8> {
-        let mut section = Vec::new();
-        let mut offset = 0u32;
-        section.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
-        section.extend_from_slice(&offset.to_le_bytes());
-        for entry in &self.entries {
-            offset += entry.len() as u32;
-            section.extend_from_slice(&offset.to_le_bytes());
-        }
-        for entry in self.entries {
-            section.extend_from_slice(&entry);
-        }
-        section
     }
 }
 

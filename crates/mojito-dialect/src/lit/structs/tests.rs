@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use pliron::builtin::ops::ModuleOp;
 use pliron::irbuild::equivalence::{IGNORE_LOC_NAMES, operation_hash};
 
-use crate::declaration::{ExplicitDestroyObligation, StructMember};
+use crate::declaration::{
+    ExplicitDestroyObligation, StructConformance, StructMember, WitnessTable,
+};
 use mojito_types::origin::OriginParamId;
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty};

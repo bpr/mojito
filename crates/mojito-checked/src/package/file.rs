@@ -22,17 +22,20 @@
 //! <PACKAGE_FORMAT, the line "mojito-package N">
 //! <the header's length, 8 bytes little-endian>
 //! <the header, as bytecode>
-//! <the payload: every record, as bytecode, then the type section>
+//! <the payload: every record, as bytecode, then its two type sections>
 //! ```
 //!
-//! The type section holds every type the records hold once, and a record
+//! A type section holds every type the records hold once, and a record
 //! refers to a type by its index there, as MLIR bytecode's attribute and
 //! type section holds each type once per file; an importer decodes an
-//! entry the first time a record refers to it
-//! (`mojito_types::type_section`).
+//! entry the first time a record refers to it. There are two until the
+//! check holds the dialects' types (`docs/pliron-backend-pivot-plan.md`,
+//! stage W7): the dialects' own, which what each declaration's ops hold
+//! reads into a context ([`mojito_dialect::bytecode`]), and the one of the
+//! `Ty`s the check and the emitter read (`mojito_types::type_section`).
 //!
 //! The header names the package and the compiler that built it, and holds
-//! the payload ranges of the type section and of the declaration directory
+//! the payload ranges of the type sections and of the declaration directory
 //! ([`mojito_dialect::package_declarations::DeclarationDirectory`]). That
 //! directory holds every name once, in one string section, and places every module's link
 //! record, every declaration's record, and every function's unit: one row
@@ -46,19 +49,21 @@
 use super::{PackageScope, ProgramConstants, ProgramOverloads};
 use crate::unit::{CheckedUnit, UnitProgram};
 use mojito_common::timing;
+use mojito_dialect::bytecode::SectionWriter;
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::package_declarations::{
     DeclarationRecords, InterfaceTable, LibraryRoot, LoweredDeclaration, PackageBytes,
     PackageDeclarations, PackagedBody, Payload, ReachedFailures,
 };
 use mojito_types::type_section::encoding_types;
+use pliron::context::Context;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 363";
+pub const PACKAGE_FORMAT: &str = "mojito-package 364";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.
@@ -168,6 +173,9 @@ impl std::error::Error for PackageError {}
 /// those records hold once, in its type section, which the records refer
 /// to by index ([`mojito_types::type_section`]); `records` runs inside that
 /// encoding, so the checker residues it encodes refer to the section too.
+/// What each declaration's ops hold it holds as the dialects do, its types
+/// and attributes nodes of `ctx` and entries of the dialects' section
+/// ([`mojito_dialect::bytecode`]).
 ///
 /// # Errors
 ///
@@ -175,13 +183,15 @@ impl std::error::Error for PackageError {}
 /// function the library lacks, a function no unit places or two do, and a
 /// record that does not encode. An error never leaves a partial package.
 pub fn write_package(
+    ctx: &Context,
     header: &PackageHeader,
     root: &LibraryRoot,
     (declarations, functions): (&Declarations, &BTreeMap<String, usize>),
     units: &[(CheckedUnit, Vec<String>)],
     records: impl FnOnce() -> Result<DeclarationRecords, String>,
 ) -> Result<Vec<u8>, PackageError> {
-    let (written, section) = encoding_types(|| {
+    let mut dialect_types = SectionWriter::new(Some(root));
+    let (written, types) = encoding_types(|| {
         let records = records().map_err(PackageError)?;
         let findings = declaration_findings(declarations, &records);
         if !findings.is_empty() {
@@ -227,17 +237,29 @@ pub fn write_package(
             )));
         }
         let directory = records
-            .encode(Some(bodies), Some(root), &mut record)
+            .encode(
+                ctx,
+                &mut dialect_types,
+                Some(bodies),
+                Some(root),
+                &mut record,
+            )
             .map_err(PackageError)?;
         Ok((payload, directory))
     });
     let (mut payload, declarations) = written?;
-    let types_start = payload.len();
-    payload.extend_from_slice(&section);
+    let mut section = |bytes: &[u8]| {
+        let start = payload.len();
+        payload.extend_from_slice(bytes);
+        start..payload.len()
+    };
+    let types = section(&types);
+    let dialect_types = section(&dialect_types.finish());
     let directory = bytecode(&PackageDirectory {
         header: header.clone(),
         declarations,
-        types: types_start..payload.len(),
+        types,
+        dialect_types,
         payload: payload.len(),
     })?;
     let mut output = format!("{PACKAGE_FORMAT}\n").into_bytes();
@@ -280,6 +302,7 @@ pub fn read_package(bytes: PackageBytes, root: &LibraryRoot) -> Result<Package, 
     drop(reading);
     let payload = Payload::new(bytes, start)
         .with_types(&directory.types)
+        .and_then(|payload| payload.with_dialect_types(&directory.dialect_types, Some(root)))
         .map_err(PackageError)?;
     let declarations = Arc::new(
         PackageDeclarations::read(payload.clone(), &directory.declarations, Some(root))
@@ -304,16 +327,18 @@ struct PackageDirectory {
     declarations: Range<usize>,
     /// The type section, which every record's types refer to.
     types: Range<usize>,
+    /// The dialects' type section, which every record's forms refer to.
+    dialect_types: Range<usize>,
     /// The payload's length.
     payload: usize,
 }
 
 impl PackageDirectory {
-    /// Refuse a directory whose declaration directory or type section
-    /// leaves the payload (the declaration directory's rows and the type
-    /// section's offsets are checked as they are read).
+    /// Refuse a directory whose declaration directory or type sections
+    /// leave the payload (the declaration directory's rows and the type
+    /// sections' offsets are checked as they are read).
     fn validate(&self) -> Result<(), PackageError> {
-        for range in [&self.declarations, &self.types] {
+        for range in [&self.declarations, &self.types, &self.dialect_types] {
             if range.start > range.end || !(..=self.payload).contains(&range.end) {
                 return Err(PackageError("a record overruns the payload".to_string()));
             }

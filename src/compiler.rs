@@ -1009,7 +1009,14 @@ impl Compiler {
         package: Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
         context: &mut CheckContext,
     ) -> Result<FrontEnd, CompilerError> {
-        if let Some((_, installed)) = &package {
+        // The compile's one context: the check holds it, the emitter builds
+        // in it, and the passes and the elaborator run there. It holds a
+        // table of the imported package's types before the first lookup.
+        let mut ctx = registered_context();
+        if let Some((package, installed)) = &package {
+            if let Some(section) = package.declarations.dialect_types() {
+                section.attach(&mut ctx);
+            }
             context.install(installed.clone());
         }
         let prepared = {
@@ -1035,9 +1042,6 @@ impl Compiler {
             validate_module_scope(&own).map_err(CompilerError::Type)?;
         }
         let (package, installed): (Option<_>, Option<_>) = package.unzip();
-        // The compile's one context: the check holds it, the emitter builds
-        // in it, and the passes and the elaborator run there.
-        let ctx = registered_context();
         let checked = {
             let _check = timing::span("check");
             crate::checker::check_program_in(&ctx, &own, context)

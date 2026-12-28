@@ -42,8 +42,8 @@ use super::types::GeneratorType;
 use super::utils::function;
 use crate::call_bindings::signature_passes_receiver;
 use crate::call_contract::{CalleeResults, CalleeSignature};
-use crate::lit::structs::{StructDeclOp, import_struct};
-use crate::lit::traits::{TraitDeclOp, import_trait, requirement_declaration};
+use crate::lit::structs::StructDeclOp;
+use crate::lit::traits::{TraitDeclOp, requirement_declaration};
 use crate::lit::type_decl_info::parameter_bounds;
 use crate::lit::types::StructType;
 use crate::mojito::call::name_of;
@@ -88,8 +88,10 @@ pliron::dict_key!(
 /// module of the package's own, once: loading the same package again keeps
 /// those ops and answers through the new view. A function is a
 /// `kgen.extern_generator`, as upstream's loader makes a function's op with
-/// its attributes and leaves its body unread. A record that does not decode
-/// is left out, for the lookup that reaches it to note
+/// its attributes and leaves its body unread. The ops' types and attributes
+/// are read from the package's section into the context, which holds a table
+/// of its own of it ([`crate::bytecode::Section::attach`]). A record that does
+/// not decode is left out, for the lookup that reaches it to note
 /// ([`KgenModule::lookup_struct`]). A `_REMOVED_ARG` clone the package gains
 /// after joins them through [`declare_package_function`].
 ///
@@ -98,12 +100,15 @@ pliron::dict_key!(
 ///
 /// # Errors
 ///
-/// A declaration that does not import.
+/// A record whose ops do not read, though its declaration decodes.
 pub fn load_package(
     ctx: &mut Context,
     name: &str,
     declarations: ImportedDeclarations,
 ) -> Result<()> {
+    if let Some(section) = declarations.package().dialect_types() {
+        section.attach(ctx);
+    }
     let held = packages(ctx)
         .and_then(|loaded| loaded.get(name))
         .filter(|held| Arc::ptr_eq(held.view.package(), declarations.package()))
@@ -900,37 +905,38 @@ fn resolved(ctx: &Context, name: &str) -> Result<LoadedPackage> {
 /// module named `name`, each kind in package order. A record that does not
 /// decode is left out.
 ///
-/// The records are read from the package itself: a view would note each
-/// that does not decode against whatever loads the package.
+/// Each op is made from what the package's record of it holds, which the
+/// context reads as nodes of its own, and no declaration is decoded.
 ///
 /// # Errors
 ///
-/// A declaration that does not import.
+/// Forms that do not read ([`PackageDeclarations::forms`]), or a signature
+/// that is no function's.
 fn import_package(
     ctx: &mut Context,
     name: &str,
     package: &PackageDeclarations,
 ) -> Result<PackageOps> {
+    let forms = match package.forms(ctx) {
+        Ok(forms) => forms,
+        Err(error) => return input_err_noloc!("{error}"),
+    };
     let module = ModuleOp::new(ctx, Identifier::try_from(name)?);
     let block = module.get_body(ctx, 0);
     let mut legalizer = Legaliser::default();
     let mut structs = HashMap::new();
-    for declaration in package
-        .struct_names()
-        .filter_map(|name| package.structure(name))
-    {
-        let structure = import_struct(ctx, &mut legalizer, declaration)?;
+    for form in forms.structs {
+        let name = form.name.clone();
+        let structure = form.build(ctx, &mut legalizer);
         structure.get_operation().insert_at_back(block, ctx);
-        structs.insert(declaration.name.clone(), structure);
+        structs.insert(name, structure);
     }
     let mut traits = HashMap::new();
-    for declaration in package
-        .traits()
-        .filter_map(|name| package.trait_declaration(name))
-    {
-        let op = import_trait(ctx, &mut legalizer, declaration)?;
+    for form in forms.traits {
+        let name = form.name.clone();
+        let op = form.build(ctx, &mut legalizer)?;
         op.get_operation().insert_at_back(block, ctx);
-        traits.insert(declaration.name.clone(), op);
+        traits.insert(name, op);
     }
     let ops = PackageOps {
         module,
@@ -939,9 +945,8 @@ fn import_package(
         traits,
         functions: FunctionTable::default(),
     };
-    for declaration in (0..package.body_count()).filter_map(|at| package.function_at(at)) {
-        let (signature, extra) = import_declaration(ctx, declaration)?;
-        ops.declare(ctx, &signature, extra)?;
+    for form in forms.functions {
+        ops.declare(ctx, &form.signature, form.extra)?;
     }
     Ok(ops)
 }

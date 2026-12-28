@@ -58,6 +58,26 @@ pub const RECEIVER: &str = "self";
 /// upstream names so.
 pub const BYREF_RESULT: &str = "self";
 
+/// What the `kgen.extern_generator` of a declaration holds, before the op is
+/// made, as a package's record holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionForm {
+    pub signature: Signature,
+    pub extra: FnDeclAttr,
+}
+
+impl FunctionForm {
+    /// The form of `declaration`.
+    ///
+    /// # Errors
+    ///
+    /// As [`import_declaration`].
+    pub fn of(ctx: &Context, declaration: &FunctionDeclaration) -> Result<Self> {
+        let (signature, extra) = import_declaration(ctx, declaration)?;
+        Ok(Self { signature, extra })
+    }
+}
+
 /// Whether the generator `signature` signs a function taking a
 /// `byref_result` input, its last.
 pub fn passes_byref_result(ctx: &Context, signature: TypeHandle) -> bool {

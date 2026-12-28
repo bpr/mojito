@@ -57,7 +57,7 @@ use pliron::{input_err_noloc, verify_err};
 
 use crate::declaration::{
     AssociatedParameter, ParameterizedAssociatedType, ParameterizedAssociatedValue,
-    StructConformance, StructDeclaration, Witness, WitnessTable, spells_function_type,
+    StructDeclaration, Witness, spells_function_type,
 };
 
 use super::types::{StructType, TraitType};
@@ -66,7 +66,9 @@ use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::declared_signature::verify_declared_parameters;
 use crate::kgen::func::import_generator;
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, import_param};
+use crate::kgen::param::{
+    ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, PayloadField, import_param,
+};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, import_constraint};
@@ -77,6 +79,7 @@ use crate::mojito::{
     PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
 };
 use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
+use mojito_types::types::{GenericConstraint, Ty};
 
 pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s parameter
@@ -767,112 +770,189 @@ pub enum TypeConvention {
     Unspecified,
 }
 
+/// What the `lit.struct_decl` of a declaration holds, before the op is made:
+/// its slots, then its body's ops, as a package's record holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructForm {
+    /// The `mojito_symbol`.
+    pub name: String,
+    pub params: TypeHandle,
+    pub canonical_trait: TypeHandle,
+    pub register_passable: bool,
+    pub transparent_wrapper: bool,
+    pub linear_type_error_msg: Option<String>,
+    pub extra: StructDeclAttr,
+    pub fields: Vec<MemberForm>,
+    pub associated_types: Vec<MemberForm>,
+    pub associated_values: Vec<PayloadField>,
+    pub conformances: Vec<ConformanceForm>,
+}
+
+impl StructForm {
+    /// The form of `declaration`. A trait answered twice, or witness tables
+    /// out of order, are refused by name.
+    ///
+    /// # Errors
+    ///
+    /// Such a declaration, or one with a type that does not import.
+    pub fn of(ctx: &Context, declaration: &StructDeclaration) -> Result<Self> {
+        let members = |members: &[(String, Ty)]| {
+            members
+                .iter()
+                .map(|(name, ty)| {
+                    Ok(MemberForm {
+                        name: name.clone(),
+                        ty: import_type(ctx, ty)?,
+                    })
+                })
+                .collect::<Result<_>>()
+        };
+        Ok(Self {
+            name: declaration.name.clone(),
+            params: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
+            canonical_trait: TraitType::get(
+                ctx,
+                declaration
+                    .declared
+                    .iter()
+                    .map(|row| row.trait_name.clone())
+                    .collect(),
+            )
+            .into(),
+            register_passable: declaration.register_passable,
+            transparent_wrapper: declaration.transparent_wrapper,
+            linear_type_error_msg: declaration
+                .explicit_destroy
+                .as_ref()
+                .map(|obligation| obligation.message.clone()),
+            extra: struct_extra(ctx, declaration)?,
+            fields: members(&declaration.fields)?,
+            associated_types: members(&declaration.associated_types)?,
+            associated_values: declaration
+                .associated_values
+                .iter()
+                .map(|(name, value)| {
+                    Ok(PayloadField {
+                        name: name.clone(),
+                        value: import_param(ctx, value)?.0,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            conformances: conformance_forms(ctx, declaration)?,
+        })
+    }
+
+    /// The `lit.struct_decl` holding the form, its symbol legalized by
+    /// `legalizer`.
+    pub fn build(self, ctx: &mut Context, legalizer: &mut Legaliser) -> StructDeclOp {
+        let name = &self.name;
+        let op = crate::hlcf::ops::new_op::<StructDeclOp>(ctx, vec![], vec![], 1);
+        op.set_symbol_name(ctx, legalizer.legalise(name));
+        {
+            let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+            attributes.set(
+                ATTR_KEY_MOJITO_SYMBOL.clone(),
+                StringAttr::new(name.clone()),
+            );
+            attributes.set(ATTR_KEY_PARAMS.clone(), TypeAttr::new(self.params));
+            attributes.set(
+                ATTR_KEY_CANONICAL_TRAIT.clone(),
+                TypeAttr::new(self.canonical_trait),
+            );
+            attributes.set(
+                ATTR_KEY_CONVENTION.clone(),
+                TypeConventionAttr(if self.register_passable {
+                    TypeConvention::RegisterPassable
+                } else {
+                    TypeConvention::MemoryOnly
+                }),
+            );
+            if self.transparent_wrapper {
+                attributes.set(ATTR_KEY_TRANSPARENT_WRAPPER.clone(), UnitAttr::new());
+            }
+            if let Some(message) = self.linear_type_error_msg {
+                attributes.set(
+                    ATTR_KEY_LINEAR_TYPE_ERROR_MSG.clone(),
+                    StringAttr::new(message),
+                );
+            }
+            attributes.set(ATTR_KEY_MOJITO_STRUCT_DECL.clone(), self.extra);
+        }
+        let block = BasicBlock::new(ctx, None, vec![]);
+        block.insert_at_front(op.get_region(ctx), ctx);
+        let mut ops = Vec::new();
+        for field in &self.fields {
+            ops.push(StructFieldOp::new(ctx, &field.name, field.ty).get_operation());
+        }
+        for (index, member) in self.associated_types.iter().enumerate() {
+            let decl = ParamDeclAttr {
+                binder: member_binder(name, index, &member.name),
+                ty: TypeType::get(ctx).into(),
+            };
+            ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Type(member.ty)).get_operation());
+        }
+        let types = self.associated_types.len();
+        for (index, member) in self.associated_values.iter().enumerate() {
+            let value = ParamAttr(member.value);
+            let decl = ParamDeclAttr {
+                binder: member_binder(name, types + index, &member.name),
+                ty: value.payload(ctx).ty,
+            };
+            ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Param(value)).get_operation());
+        }
+        for table in self.conformances {
+            let conditions = table.conditions.map(ConditionsAttr);
+            let conformance = ConformanceOp::new(ctx, &table.trait_name, conditions);
+            let into = conformance.get_body(ctx, 0);
+            for witness in &table.witnesses {
+                WitnessOp::new(ctx, &witness.requirement, &witness.member)
+                    .get_operation()
+                    .insert_at_back(into, ctx);
+            }
+            ops.push(conformance.get_operation());
+        }
+        for inner in ops {
+            inner.insert_at_back(block, ctx);
+        }
+        op
+    }
+}
+
+/// A `lit.struct_field`, or a `lit.alias_decl` whose value is a type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberForm {
+    pub name: String,
+    pub ty: TypeHandle,
+}
+
+/// One `kgen.conformance`: a trait's synthesized answer, its witness table,
+/// or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConformanceForm {
+    pub trait_name: String,
+    /// The conditions of the synthesized answer, when there is one.
+    pub conditions: Option<Vec<ConstraintKey>>,
+    pub witnesses: Vec<Witness>,
+}
+
 /// The `lit.struct_decl` standing for `declaration`, its symbol legalized
-/// by `legalizer`. A trait answered twice, or witness
-/// tables out of order, are refused by name.
+/// by `legalizer`.
+///
+/// # Errors
+///
+/// As [`StructForm::of`].
 pub fn import_struct(
     ctx: &mut Context,
     legalizer: &mut Legaliser,
     declaration: &StructDeclaration,
 ) -> Result<StructDeclOp> {
-    let name = &declaration.name;
-    let params = import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?;
-    let canonical = TraitType::get(
-        ctx,
-        declaration
-            .declared
-            .iter()
-            .map(|row| row.trait_name.clone())
-            .collect(),
-    )
-    .into();
-    let extra = struct_extra(ctx, declaration)?;
-    let tables = conformance_tables(name, &declaration.conformances, &declaration.witness_tables)?;
-    let op = crate::hlcf::ops::new_op::<StructDeclOp>(ctx, vec![], vec![], 1);
-    op.set_symbol_name(ctx, legalizer.legalise(name));
-    {
-        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
-        attributes.set(
-            ATTR_KEY_MOJITO_SYMBOL.clone(),
-            StringAttr::new(name.clone()),
-        );
-        attributes.set(ATTR_KEY_PARAMS.clone(), TypeAttr::new(params));
-        attributes.set(ATTR_KEY_CANONICAL_TRAIT.clone(), TypeAttr::new(canonical));
-        attributes.set(
-            ATTR_KEY_CONVENTION.clone(),
-            TypeConventionAttr(if declaration.register_passable {
-                TypeConvention::RegisterPassable
-            } else {
-                TypeConvention::MemoryOnly
-            }),
-        );
-        if declaration.transparent_wrapper {
-            attributes.set(ATTR_KEY_TRANSPARENT_WRAPPER.clone(), UnitAttr::new());
-        }
-        if let Some(obligation) = &declaration.explicit_destroy {
-            attributes.set(
-                ATTR_KEY_LINEAR_TYPE_ERROR_MSG.clone(),
-                StringAttr::new(obligation.message.clone()),
-            );
-        }
-        attributes.set(ATTR_KEY_MOJITO_STRUCT_DECL.clone(), extra);
-    }
-    let block = BasicBlock::new(ctx, None, vec![]);
-    block.insert_at_front(op.get_region(ctx), ctx);
-    let mut ops = Vec::new();
-    for (field, ty) in &declaration.fields {
-        let ty = import_type(ctx, ty)?;
-        ops.push(StructFieldOp::new(ctx, field, ty).get_operation());
-    }
-    for (index, (member, ty)) in declaration.associated_types.iter().enumerate() {
-        let decl = ParamDeclAttr {
-            binder: member_binder(name, index, member),
-            ty: TypeType::get(ctx).into(),
-        };
-        let ty = import_type(ctx, ty)?;
-        ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Type(ty)).get_operation());
-    }
-    let types = declaration.associated_types.len();
-    for (index, (member, value)) in declaration.associated_values.iter().enumerate() {
-        let value = import_param(ctx, value)?;
-        let decl = ParamDeclAttr {
-            binder: member_binder(name, types + index, member),
-            ty: value.payload(ctx).ty,
-        };
-        ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Param(value)).get_operation());
-    }
-    for table in tables {
-        let conditions = table
-            .conditions
-            .map(|conditions| import_conditions(ctx, conditions).map(ConditionsAttr))
-            .transpose()?;
-        let conformance = ConformanceOp::new(ctx, table.trait_name, conditions);
-        let into = conformance.get_body(ctx, 0);
-        for witness in table.witnesses {
-            WitnessOp::new(ctx, &witness.requirement, &witness.member)
-                .get_operation()
-                .insert_at_back(into, ctx);
-        }
-        ops.push(conformance.get_operation());
-    }
-    for inner in ops {
-        inner.insert_at_back(block, ctx);
-    }
-    Ok(op)
+    Ok(StructForm::of(ctx, declaration)?.build(ctx, legalizer))
 }
 
 /// A `lit.alias_decl`'s value.
 enum AliasValue {
     Type(TypeHandle),
     Param(ParamAttr),
-}
-
-/// One `kgen.conformance` import builds: a trait's synthesized answer,
-/// its witness table, or both.
-struct Table<'d> {
-    trait_name: &'d str,
-    conditions: Option<&'d [mojito_types::types::GenericConstraint]>,
-    witnesses: &'d [Witness],
 }
 
 /// The `mojito.struct_decl` the `lit.struct_decl` `op` of the struct `name`
@@ -938,14 +1018,19 @@ fn member_binder(owner: &str, index: usize, member: &str) -> PayloadBinder {
     }
 }
 
-/// The tables of `conformances` and `witness_tables`: one per synthesized
-/// answer, in its order, holding its trait's witness table if there is
-/// one, then one per remaining witness table, in its order.
-fn conformance_tables<'d>(
-    name: &str,
-    conformances: &'d [StructConformance],
-    witness_tables: &'d [WitnessTable],
-) -> Result<Vec<Table<'d>>> {
+/// The conformance tables of `declaration`: one per synthesized answer, in
+/// its order, holding its trait's witness table if there is one, then one
+/// per remaining witness table, in its order.
+fn conformance_forms(
+    ctx: &Context,
+    declaration: &StructDeclaration,
+) -> Result<Vec<ConformanceForm>> {
+    let StructDeclaration {
+        name,
+        conformances,
+        witness_tables,
+        ..
+    } = declaration;
     let unique = conformances.iter().enumerate().all(|(index, row)| {
         conformances[..index]
             .iter()
@@ -960,14 +1045,16 @@ fn conformance_tables<'d>(
              strictly by trait"
         );
     }
-    let mut tables: Vec<Table<'d>> = conformances
+    let mut tables: Vec<ConformanceForm> = conformances
         .iter()
-        .map(|row| Table {
-            trait_name: &row.trait_name,
-            conditions: Some(&row.conditions),
-            witnesses: &[],
+        .map(|row| {
+            Ok(ConformanceForm {
+                trait_name: row.trait_name.clone(),
+                conditions: Some(import_conditions(ctx, &row.conditions)?),
+                witnesses: Vec::new(),
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     for table in witness_tables {
         match tables
             .iter_mut()
@@ -981,11 +1068,11 @@ fn conformance_tables<'d>(
                     entry.trait_name
                 );
             }
-            Some(entry) => entry.witnesses = &table.witnesses,
-            None => tables.push(Table {
-                trait_name: &table.trait_name,
+            Some(entry) => entry.witnesses.clone_from(&table.witnesses),
+            None => tables.push(ConformanceForm {
+                trait_name: table.trait_name.clone(),
                 conditions: None,
-                witnesses: &table.witnesses,
+                witnesses: table.witnesses.clone(),
             }),
         }
     }
@@ -1066,7 +1153,7 @@ fn struct_extra(ctx: &Context, declaration: &StructDeclaration) -> Result<Struct
 
 fn import_conditions(
     ctx: &Context,
-    conditions: &[mojito_types::types::GenericConstraint],
+    conditions: &[GenericConstraint],
 ) -> Result<Vec<ConstraintKey>> {
     conditions
         .iter()

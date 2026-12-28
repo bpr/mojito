@@ -4069,10 +4069,17 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         canonical: String::new(),
     };
     let modules = records().modules;
-    let bytes = write_package(&header, &root, (declarations, &functions), &[], || {
-        Ok(records())
-    })
-    .expect("write");
+    let written = |declarations: &mojito::declarations::Declarations| {
+        write_package(
+            &mojito::dialect::registered_context(),
+            &header,
+            &root,
+            (declarations, &functions),
+            &[],
+            || Ok(records()),
+        )
+    };
+    let bytes = written(declarations).expect("write");
     let package = read_package(PackageBytes::Owned(bytes.clone()), &root).expect("read");
     assert_ne!(modules, [] as [PackagedModule; 0]);
     assert_eq!(package.declarations.modules().len(), modules.len());
@@ -4105,11 +4112,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
         Vec::<String>::new(),
         "each record decodes"
     );
-    assert_eq!(
-        write_package(&header, &root, (&again, &functions), &[], || Ok(records()))
-            .expect("rewrite"),
-        bytes
-    );
+    assert_eq!(written(&again).expect("rewrite"), bytes);
     let truncated = bytes[..bytes.len() - 4].to_vec();
     assert!(read_package(PackageBytes::Owned(truncated), &root).is_err());
 }

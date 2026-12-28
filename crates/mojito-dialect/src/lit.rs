@@ -14,6 +14,7 @@
 //! ([`ownership`]) are `LITOps.td`'s.
 
 pub mod application;
+pub(crate) mod bytecode;
 pub(crate) mod canonicalizers;
 pub mod ops;
 pub mod origin;

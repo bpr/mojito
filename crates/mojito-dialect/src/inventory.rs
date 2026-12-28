@@ -1276,9 +1276,23 @@ pub struct DialectOp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::{BTreeSet, HashSet};
+
+    /// The name of each type a `#[pliron_type]` of this crate declares,
+    /// sorted.
+    pub fn declared_types() -> Vec<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut names = BTreeSet::new();
+        for source in crate_sources(&src, &src.join("inventory.rs")) {
+            for declared in source.split("#[pliron_type(").skip(1) {
+                let name = declared.split('"').nth(1).expect("a type names itself");
+                assert!(names.insert(name.to_string()), "`{name}` is declared twice");
+            }
+        }
+        names.into_iter().collect()
+    }
 
     #[test]
     fn every_registered_op_names_its_entry() {

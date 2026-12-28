@@ -308,41 +308,100 @@ impl Verify for FnOp {
     }
 }
 
+/// What the `lit.trait_decl` of a declaration holds, before the op is made:
+/// its slots, then its requirements, as a package's record holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraitForm {
+    /// The `mojito_symbol`.
+    pub name: String,
+    pub params: TypeHandle,
+    pub immediate_parents: Vec<String>,
+    pub requirements: Vec<RequirementForm>,
+}
+
+impl TraitForm {
+    /// The form of `declaration`. A requirement whose signature does not
+    /// cross is refused by name.
+    ///
+    /// # Errors
+    ///
+    /// Such a requirement, or a parameter that does not import.
+    pub fn of(ctx: &Context, declaration: &TraitDeclaration) -> Result<Self> {
+        Ok(Self {
+            name: declaration.name.clone(),
+            params: import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?,
+            immediate_parents: declaration.refines.clone(),
+            requirements: declaration
+                .requirements
+                .iter()
+                .map(|requirement| {
+                    let declaration = requirement_declaration(requirement);
+                    Ok(RequirementForm {
+                        signature: import_declaration(ctx, &declaration)?.0,
+                        source_name: requirement.name.clone(),
+                        extra: TraitFnAttr {
+                            arity: requirement.arity as u64,
+                        },
+                    })
+                })
+                .collect::<Result<_>>()?,
+        })
+    }
+
+    /// The `lit.trait_decl` holding the form, its symbols legalized by
+    /// `legalizer`.
+    ///
+    /// # Errors
+    ///
+    /// A requirement whose signature is no function's.
+    pub fn build(self, ctx: &mut Context, legalizer: &mut Legaliser) -> Result<TraitDeclOp> {
+        let op = crate::hlcf::ops::new_op::<TraitDeclOp>(ctx, vec![], vec![], 1);
+        op.set_symbol_name(ctx, legalizer.legalise(&self.name));
+        {
+            let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
+            attributes.set(ATTR_KEY_MOJITO_SYMBOL.clone(), StringAttr::new(self.name));
+            attributes.set(ATTR_KEY_PARAMS.clone(), TypeAttr::new(self.params));
+            attributes.set(
+                ATTR_KEY_IMMEDIATE_PARENTS.clone(),
+                TraitSymbolsAttr(self.immediate_parents),
+            );
+        }
+        let block = BasicBlock::new(ctx, None, vec![]);
+        block.insert_at_front(op.get_region(ctx), ctx);
+        for requirement in self.requirements {
+            let RequirementForm {
+                signature,
+                source_name,
+                extra,
+            } = requirement;
+            let name = legalizer.legalise(&signature.symbol);
+            let function = FnOp::new(ctx, name, &signature, &source_name, extra)?;
+            function.get_operation().insert_at_back(block, ctx);
+        }
+        Ok(op)
+    }
+}
+
+/// A trait's requirement, as its `lit.fn` holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequirementForm {
+    pub signature: Signature,
+    pub source_name: String,
+    pub extra: TraitFnAttr,
+}
+
 /// The `lit.trait_decl` standing for `declaration`, its symbols legalized
-/// by `legalizer`. A requirement whose signature does not cross is
-/// refused by name.
+/// by `legalizer`.
+///
+/// # Errors
+///
+/// As [`TraitForm::of`] and [`TraitForm::build`].
 pub fn import_trait(
     ctx: &mut Context,
     legalizer: &mut Legaliser,
     declaration: &TraitDeclaration,
 ) -> Result<TraitDeclOp> {
-    let params = import_generator(ctx, &declaration.param_decls, NoneType::get(ctx).into())?;
-    let op = crate::hlcf::ops::new_op::<TraitDeclOp>(ctx, vec![], vec![], 1);
-    op.set_symbol_name(ctx, legalizer.legalise(&declaration.name));
-    {
-        let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
-        attributes.set(
-            ATTR_KEY_MOJITO_SYMBOL.clone(),
-            StringAttr::new(declaration.name.clone()),
-        );
-        attributes.set(ATTR_KEY_PARAMS.clone(), TypeAttr::new(params));
-        attributes.set(
-            ATTR_KEY_IMMEDIATE_PARENTS.clone(),
-            TraitSymbolsAttr(declaration.refines.clone()),
-        );
-    }
-    let block = BasicBlock::new(ctx, None, vec![]);
-    block.insert_at_front(op.get_region(ctx), ctx);
-    for requirement in &declaration.requirements {
-        let (signature, _) = import_declaration(ctx, &requirement_declaration(requirement))?;
-        let extra = TraitFnAttr {
-            arity: requirement.arity as u64,
-        };
-        let name = legalizer.legalise(&requirement.dispatch);
-        let function = FnOp::new(ctx, name, &signature, &requirement.name, extra)?;
-        function.get_operation().insert_at_back(block, ctx);
-    }
-    Ok(op)
+    TraitForm::of(ctx, declaration)?.build(ctx, legalizer)
 }
 
 /// The function declaration whose signature stands for `requirement`: a

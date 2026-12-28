@@ -1,0 +1,49 @@
+//! The bytecode of the `mojito` dialect's types, and of the attributes that
+//! hold what a declaration op has no upstream slot for: each one's fields, in
+//! the order they are written.
+
+use super::{
+    ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
+    OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
+    PayloadDestructor, PayloadMember, PayloadObligatedField, PayloadProvidedDefault,
+    RuntimePackType, StructDeclAttr, TraitFnAttr, VariadicPackType,
+};
+use crate::bytecode::{bytecode, types};
+
+types! {
+    0 InferType {},
+    1 IndexType {},
+    2 RuntimePackType { 0: elements },
+    3 VariadicPackType { 0: element },
+    4 ComptimeListType { 0: element },
+    5 MetaTupleType { 0: elements },
+    6 MetaListType { 0: elements },
+}
+
+bytecode! {
+    enum OptionalName { 0 Absent, 1 Some(name) }
+    enum PayloadAssociatedParameter { 0 Type(binder), 1 Value(binder), 2 Origin(id) }
+}
+
+bytecode! {
+    struct FnDeclAttr { method, synthesized, enclosing, region_binders }
+    struct TraitFnAttr { arity }
+    struct StructDeclAttr {
+        module,
+        declared,
+        members,
+        explicit_destructors,
+        explicit_destroy_declared,
+        explicit_destroy_fields,
+        provided_defaults,
+        parameterized_associated_types,
+        parameterized_associated_values,
+    }
+    struct Conditions { conditions }
+    struct PayloadMember { member, symbol }
+    struct PayloadDestructor { name, raises }
+    struct PayloadObligatedField { field, owner }
+    struct PayloadProvidedDefault { name, arity }
+    struct PayloadAssociatedType { name, params, template }
+    struct PayloadAssociatedValue { name, params, body }
+}

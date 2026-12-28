@@ -1409,24 +1409,9 @@ copies.
   (`crates/mojito-checked/src/ast_type.rs`), upstream's `ASTType`, since R3568
   (2026-12-27). It decides conversions and callable contracts there too since
   R3570 (2026-12-28), beside the `Ty` copies the checker still asks.
-
-- [ ] **R3571 A package's types decode to `Ty`, which each use then copies**
-
-  Slice W7.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Move `crates/mojito-types/src/type_section.rs` to the dialects, where it
-    decodes an entry into a context, on first use as today.
-  - Two contexts read a package's types: the compile's, for the check's
-    lookups, and the package's own, for its bodies' units, until R3522 makes
-    them one. `TypeSection::decoded`, a table per process, becomes a table per
-    context.
-  - Its reader, `Payload`, is in the dialects already
-    (`package_declarations.rs`).
-  - An entry holds what the attribute holds, so the package version rises.
-  - Done when a decoded type is a handle, and a `Ty` is made only for a reader
-    `waist-w7b` has yet to move. No rule makes a `Ty` of a handle since R3565
-    deleted `export_type`, so that reader's comes from the entry's bytes.
-  - Depends on R3568 (W7.3), R3736 (W7.3a).
-  - Model: Opus, Planned.
+- A package holds what its declarations' ops hold as the dialects do since
+  R3571 (2026-12-28), read into each context on first use
+  (`mojito_dialect::bytecode`), beside the `Ty`s the check still reads.
 
 - [ ] **R3735 A compiled program read twice is emitted again, into a second
   context**
@@ -1485,6 +1470,15 @@ intro holds the stage's rules.
     (`display_ty_with_origin_names`, `display_ty_without_infer_only`,
     `display_origin_with_names`) print a `Ty`. Upstream has one printer, which
     reads the declarations through its context's `shared`.
+  - `AstType` encodes as its entry in the dialects' section, inside
+    `mojito_dialect::bytecode::{encoding, decoding}`, and no table uses it yet.
+    The residue's decode (`checker/interface.rs`) runs under
+    `PackageDeclarations::decoding`, which gives it `Ty`s alone.
+  - `InstalledInterfaces::declaration` reads a record with no context. The
+    compile's holds the package's section before the first lookup, and has to
+    be passed to it.
+  - `join` (`checker/interface.rs`) takes a row's types from the lowered
+    declaration. The same record's `DeclarationForms` holds them as handles.
   - Done when each table holds `AstType`.
   - Depends on R3569 (W7.4), R3570 (W7.5), R3571 (W7.6).
   - Model: Opus, Planned.
@@ -1560,6 +1554,9 @@ intro holds the stage's rules.
     mentions of a `Ty`, with its 71 of `TyKind`.
   - Sites that import most: `exprs.rs`, `stmts.rs`, `calls.rs`,
     `operators.rs`, and `collectors.rs`.
+  - The emitter imports a callee's signature from its declaration, where the
+    callee's op, a package's among them, holds it: `import_declaration` in
+    `emitter.rs`, `exprs.rs`, `calls.rs` (3), and `call_shape.rs` (2).
   - Done when `import_type` is called by no file of `mojito-emit`.
   - Depends on R3578 (W7.13), R3735 (a fact is a node of the one context its
     program is emitted in).
@@ -1631,6 +1628,10 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - The facts hold attributes, and `import_param`, `import_value`, and
     `import_origin` lose their callers.
   - The `Ty` entry points of `mojito-symbol` go with them.
+  - A package has two type sections until then: the dialects'
+    (`mojito_dialect::bytecode`) and the one of `Ty`s
+    (`mojito_types::type_section`), whose last readers are a unit's parameters,
+    values, and origins. Delete the second.
   - Done when no `import_*` of a type or an attribute has a caller.
   - Depends on R3582 (W7.17), R3584 (W7.19).
   - Model: Opus, Not Planned.
@@ -2203,6 +2204,8 @@ intro holds the stage's rules.
     lifetime check, beside today's format (`src/package.rs`).
   - Text is not a stand-in. Parsing it costs eleven times printing it
     (`docs/pliron-future.md`, "Pliron-side work").
+  - Pliron's bytecode replaces `mojito_dialect::bytecode`, Mojito's own, and
+    the `DeclarationForms` a declaration's record holds for its ops.
   - Done when the standard library round-trips through it.
   - Waits on a Pliron release with a bytecode.
   - Depends on nothing.

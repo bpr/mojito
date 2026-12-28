@@ -421,6 +421,7 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
         )
     };
     let bytes = write_package(
+        &ctx,
         header,
         &library,
         (declarations, &functions),
@@ -689,10 +690,13 @@ mod tests {
     use crate::dialect::import::STD_PACKAGE;
     use crate::dialect::kgen::aggregate::StructCreateOp;
     use crate::dialect::kgen::constant::SourceLocOp;
+    use crate::dialect::kgen::decl::FunctionForm;
     use crate::dialect::kgen::module::{KgenModule, entry_roots, load_package};
+    use crate::dialect::lit::structs::StructForm;
+    use crate::dialect::lit::traits::TraitForm;
     use crate::dialect::mojito::aggregate::FieldGetOp;
     use crate::dialect::package::{BodyFinish, FinishedPipeline, HeldBodies};
-    use crate::dialect::package_declarations::DeclarationRecords;
+    use crate::dialect::package_declarations::{DeclarationEntry, DeclarationRecords};
     use crate::dialect::transforms::callees::{PackageCallee, PackageGenerators};
 
     /// A package `header` names, of the library under `/a/stdlib`, holding
@@ -700,6 +704,7 @@ mod tests {
     fn empty_package(header: &PackageHeader) -> Vec<u8> {
         let path = "/a/stdlib/std/x.mojo".to_string();
         write_package(
+            &dialect_context(),
             header,
             &library("/a/stdlib"),
             (&Declarations::default(), &BTreeMap::new()),
@@ -1027,6 +1032,61 @@ mod tests {
         assert_eq!(execution.output, "1\n");
     }
 
+    /// What each library declaration's record holds for its ops is what its
+    /// declaration imports to, and reading it decodes no declaration.
+    #[test]
+    fn the_library_holds_what_its_declarations_import_to() {
+        let package = bundled_std_package(true)
+            .expect("the installed package reads")
+            .expect("the bundled library packages");
+        // A view of the file of its own, which nothing has decoded.
+        let path = cache_dir().join(format!("std-{BUILD_ID}.mojoc"));
+        let file = std::fs::File::open(&path).expect("the package is cached");
+        let root = bundled_root().expect("a bundled library").join("stdlib");
+        let bytes = PackageBytes::map(&file).expect("the package maps");
+        let fresh = read_package(bytes, &LibraryRoot::new(&root)).expect("the package reads");
+        let mut ctx = dialect_context();
+        let section = fresh.declarations.dialect_types().expect("a section");
+        section.attach(&mut ctx);
+        let forms = fresh.declarations.forms(&ctx).expect("every form reads");
+        assert_eq!(fresh.declarations.decoded(), 0);
+        let package = &package.declarations;
+        assert_eq!(forms.structs.len(), package.struct_count());
+        for form in &forms.structs {
+            let declaration = package.structure(&form.name).expect("declared");
+            assert_eq!(*form, StructForm::of(&ctx, declaration).expect("imports"));
+        }
+        assert_eq!(forms.traits.len(), package.traits().count());
+        for form in &forms.traits {
+            let declaration = package.trait_declaration(&form.name).expect("declared");
+            assert_eq!(*form, TraitForm::of(&ctx, declaration).expect("imports"));
+        }
+        assert_eq!(forms.functions.len(), package.body_count());
+        for form in &forms.functions {
+            let declaration = package.function(&form.signature.symbol).expect("declared");
+            assert_eq!(*form, FunctionForm::of(&ctx, declaration).expect("imports"));
+        }
+    }
+
+    /// A declaration that decodes where what its ops hold does not is no
+    /// lookup's to miss, so loading the package names it.
+    #[test]
+    fn a_package_whose_ops_alone_do_not_read_does_not_load() {
+        let (package, entry) =
+            corrupted_declaration("List", |declaration| declaration.forms..declaration.residue);
+        let declarations = Arc::clone(&package.declarations);
+        assert!(matches!(declarations.decode(entry), Some(Ok(_))));
+        let view = Declarations::of_package(declarations);
+        let imported = view.imported.expect("a package's declarations");
+        let mut ctx = dialect_context();
+        let error = load_package(&mut ctx, STD_PACKAGE, imported).expect_err("`List` has no op");
+        let error = error.disp(&ctx).to_string();
+        assert!(
+            error.contains("the ops of package declaration `List` do not read"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn a_package_body_whose_lowering_reaches_an_undecodable_declaration_names_it() {
         let (package, _) = undecodable_declaration("List");
@@ -1073,6 +1133,15 @@ mod tests {
     /// A private copy of the bundled package whose declaration record
     /// `name` does not decode, and that record's entry.
     fn undecodable_declaration(name: &str) -> (Package, usize) {
+        corrupted_declaration(name, |declaration| 0..declaration.residue)
+    }
+
+    /// A private copy of the bundled package whose declaration record
+    /// `name` is overwritten where `part` places it, and that record's entry.
+    fn corrupted_declaration(
+        name: &str,
+        part: impl FnOnce(&DeclarationEntry<'_>) -> std::ops::Range<usize>,
+    ) -> (Package, usize) {
         bundled_std_package(true)
             .expect("the installed package reads")
             .expect("the bundled library packages");
@@ -1094,8 +1163,9 @@ mod tests {
                 .expect("a directory length"),
         );
         let start = header + 8 + usize::try_from(length).expect("a length");
-        let lowered = start + declaration.record.start;
-        bytes[lowered..lowered + declaration.residue].fill(0xFF);
+        let record = start + declaration.record.start;
+        let corrupted = part(&declaration);
+        bytes[record + corrupted.start..record + corrupted.end].fill(0xFF);
         let package =
             read_package(PackageBytes::Owned(bytes), &root).expect("the corrupted package reads");
         (package, entry)

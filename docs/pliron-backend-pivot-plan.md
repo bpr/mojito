@@ -1293,7 +1293,7 @@ package's checked syntax.
 | W7.3a | R3736 (landed 2026-12-27) | A function type's handle does not say whose defaults its arguments take. Landed as `PogDefault::Declared`, with the argument list dropped from each instance's function types. What was found is below. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
 | W7.4 | R3569 (landed 2026-12-27) | A type is spelled in a diagnostic from its `Ty`. Landed as `AstType::display` and `unqualified_name`, over the dialects' one printer. What was found is below. | Both spell every type of the corpus's checked programs alike. | W7.3 |
 | W7.5 | R3570 (landed 2026-12-28) | Coercions and callable contracts are decided over `Ty`. Landed as `ast_type/conversions.rs` and `ast_type/conformance.rs`, over origin rules in `mojito-dialect`. What was found is below. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
-| W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3a |
+| W7.6 | R3571 (landed 2026-12-28) | A package's types decode to `Ty`, which each use then copies. Landed as `mojito_dialect::bytecode`, a section of the dialects' own beside the one of `Ty`s, which the package's ops are made from. What was found is below. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` or `waist-w7c` has yet to move. | W7.3a |
 | W7.7 | R3572 | The checker's declaration tables hold `Ty`. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
 | W7.8 | R3573 | An annotation resolves to a `Ty`. | Resolving an annotation gives an `AstType`. | W7.7 |
 | W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.8 |
@@ -2202,6 +2202,22 @@ package's checked syntax.
     arguments have lost.
   - `storage_closure_trait` still reads the table of `Ty`s the check declares
     (R3572).
+- What R3571 (W7.6) found, on 2026-12-28:
+  - The reader that copied is the load of a package (`load_package`), not the
+    check. It decoded every declaration to `Ty` and imported each one, in the
+    program's context and again in the package's. It reads each op's types and
+    attributes from the package now, and decodes no declaration.
+  - `mojito_types::type_section` could not move to the dialects: `Ty`'s own
+    encoding calls it from below them. The dialects have a section of their
+    own, in the shape of MLIR's `BytecodeDialectInterface`, and the old one
+    goes with its last reader, which is R3585's.
+  - The table of what is read is one per context for the dialects' section. A
+    `Ty` belongs to no context, so its table stays one per process.
+  - `hello_world.mojo` decodes 76 declarations to `Ty`, from 469. The package
+    is 5.99 MB, from 5.46 MB, until the section of `Ty`s goes.
+  - Some lookups run before the check: `prepare_importing` and
+    `mojito-comptime` read the installed interfaces. The compile makes its
+    context, and attaches the package's section to it, before them.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

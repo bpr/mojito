@@ -17,6 +17,7 @@
 
 pub mod array;
 pub mod atomic;
+pub(crate) mod bytecode;
 pub mod call;
 pub mod memory;
 pub mod scalar;

@@ -79,7 +79,10 @@ cite them.
    2026-12-17 and is not worth building yet (R3291 counts again).
 4. A Pliron bytecode, so packages can hold dialect IR. Stage W5 of step 5 is
    its only reader, so it comes after the other stages. R3288 (W5.1) waits on a
-   Pliron release that carries one.
+   Pliron release that carries one. Until then a package holds the types and
+   attributes of its declarations' ops in Mojito's own
+   (`mojito_dialect::bytecode`), in the shape of MLIR's
+   `BytecodeDialectInterface`.
 5. Moving the waist, in stages W1 to W5 of
    [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md), from the
    native lowering upward, its parametric layer included. The slices are the

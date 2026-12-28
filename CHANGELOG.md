@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A package holds what each of its declarations' ops holds as the dialects do
+  (R3571), in a section of types and attributes that each context reads into
+  its own nodes, as an importer reads MLIR bytecode. Loading the library no
+  longer decodes every declaration to a `Ty` and imports it twice: Hello World
+  decodes 76 declarations, from 469. The check and the emitter still read the
+  declarations they reach. The package format is 364, and no program's output
+  changes.
+
 - What a type converts to, which contract a function fulfills, and which traits
   a type's shape alone gives it are decided over a dialect's type too (R3570):
   `AstType::{coerces, generator_converts, callable_bound_accepts}` and its

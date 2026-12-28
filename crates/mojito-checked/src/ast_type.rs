@@ -14,6 +14,7 @@ use std::cell::Ref;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_dialect::bytecode::{decoded_type, encoded_type};
 use mojito_dialect::display::{PrinterContext, Source};
 use mojito_dialect::instantiation;
 use mojito_dialect::kgen::declared_params::{computed_spread, type_arguments};
@@ -67,6 +68,27 @@ impl From<TypeHandle> for AstType {
 impl From<AstType> for TypeHandle {
     fn from(ty: AstType) -> Self {
         ty.0
+    }
+}
+
+/// In a package's records a type is the index of its entry in the dialects'
+/// section ([`mojito_dialect::bytecode::encoding`]). It encodes nowhere else,
+/// since a handle is a node of its context.
+impl serde::Serialize for AstType {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let index = encoded_type(self.0).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_u32(index)
+    }
+}
+
+/// The type of an entry, read into the context the records decode in
+/// ([`mojito_dialect::bytecode::decoding`]).
+impl<'de> serde::Deserialize<'de> for AstType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let index = u32::deserialize(deserializer)?;
+        decoded_type(index)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
     }
 }
 
