@@ -28,7 +28,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -72,7 +72,7 @@ impl Checker<'_> {
             Some(mojito_ast::ast::ParamArg::Value(Expr {
                 kind: ExprKind::None,
                 ..
-            })) => Ty::none(),
+            })) => AstType::none(self.ctx),
             Some(value) => self.mlir_result_type(value)?,
             None => {
                 return Err(TypeError::BadCall {
@@ -85,12 +85,12 @@ impl Checker<'_> {
         };
         let operands = args
             .iter()
-            .map(|argument| self.held_type(self.infer(argument)?))
+            .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
         let spreads: Vec<usize> = operands
             .iter()
             .enumerate()
-            .filter(|(_, operand)| mojito_types::types::is_heterogeneous_collector(operand))
+            .filter(|(_, operand)| operand.is_heterogeneous_collector(self.ctx))
             .map(|(position, _)| position)
             .collect();
         let spread = match spreads.as_slice() {
@@ -107,13 +107,15 @@ impl Checker<'_> {
             .and_then(closed_intrinsic_name)
             .and_then(LlvmIntrinsic::parse)
             && spread.is_none()
-            && !result.kind().is_non_pointer_struct()
+            && result.non_pointer_struct(self.ctx).is_none()
             && std::iter::once(&result)
                 .chain(&operands)
-                .all(|ty| !mojito_types::types::is_symbolic(ty))
-            && let Some(reason) = intrinsic.signature_error(&result, &operands)
+                .all(|ty| !ty.is_symbolic(self.ctx))
         {
-            return Err(invalid(reason));
+            let signature = (self.held_type(result)?, self.held_types(operands)?);
+            if let Some(reason) = intrinsic.signature_error(&signature.0, &signature.1) {
+                return Err(invalid(reason));
+            }
         }
         self.record_mlir_op(
             span.clone(),
@@ -138,7 +140,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -174,7 +176,7 @@ impl Checker<'_> {
                 spread: None,
             },
         );
-        Ok(Ty::none())
+        Ok(AstType::none(self.ctx))
     }
 
     /// The `intrin` attribute: a compile-time `!kgen.string`, closed or a

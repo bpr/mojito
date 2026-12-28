@@ -85,13 +85,13 @@ pub(super) enum OverloadSelect {
 
 /// One call-compatible member of a free-function overload set.
 pub(super) struct CallableOverloadMatch {
-    pub(super) ret: Ty,
+    pub(super) ret: AstType,
     pub(super) score: usize,
     pub(super) target: String,
     /// The candidate's index in its overload set. Two templates may share a
     /// lowered symbol, so the symbol alone does not name the selection.
     pub(super) index: usize,
-    pub(super) error: Option<Ty>,
+    pub(super) error: Option<AstType>,
     /// [`owned_parameters`] of the candidate.
     pub(super) owned: Vec<bool>,
     /// [`owned_arguments`] of the call against the candidate.
@@ -876,7 +876,7 @@ impl Checker<'_> {
 
 pub(super) fn select_callable_overload(
     matches: Vec<CallableOverloadMatch>,
-) -> Result<(Ty, String, usize, Option<Ty>), OverloadSelect> {
+) -> Result<(AstType, String, usize, Option<AstType>), OverloadSelect> {
     let best = matches
         .iter()
         .map(|candidate| candidate.score)

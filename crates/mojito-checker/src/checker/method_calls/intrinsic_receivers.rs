@@ -11,7 +11,7 @@ impl Checker<'_> {
     pub(super) fn infer_intrinsic_receiver_call(
         &self,
         site: MethodCallSite<'_>,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -26,13 +26,13 @@ impl Checker<'_> {
             ..
         } = call;
         // A string literal's or a pointer's declared member is its struct's body.
-        if (obj_ty.kind().string_literal_value().is_some() || obj_ty.is_pointer())
+        if (obj_ty.is_string_literal(self.ctx) || obj_ty.is_pointer(self.ctx))
             && self.declared_receiver_member(obj_ty, method).is_some()
         {
             return Ok(None);
         }
-        if let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
-            && !self.structs.contains_key(name)
+        if let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
+            && !self.structs.contains_key(applied.symbol.as_str())
             && let Some(ty) = self.infer_unregistered_collection_method(site)?
         {
             return Ok(Some(ty));
@@ -40,12 +40,8 @@ impl Checker<'_> {
         // Raw-seam compatibility only: with the linked stdlib present the
         // nominal prelude `Optional` owns its full method surface below.
         if obj_ty
-            .kind()
-            .as_non_pointer_struct()
-            .is_some_and(|(name, args)| {
-                name == LangItem::Optional.linked()
-                    && matches!(args.as_slice(), [TyArg::Ty(ty)] if ty.is_int())
-            })
+            .optional_element(self.ctx)
+            .is_some_and(|element| element.is_int(self.ctx))
             && !self.declares_lang_struct(LangItem::Optional)
         {
             return self.infer_raw_optional_method(site).map(Some);
@@ -55,7 +51,7 @@ impl Checker<'_> {
         // pin resolves a register-passable receiver's in a parameter
         // context: the receiver is not read. Its other members are its
         // declared ones.
-        if mojito_types::types::variadic_pack_owned(obj_ty.kind()).is_some()
+        if obj_ty.variadic_pack_owned(self.ctx).is_some()
             && method == "__len__"
             && args.is_empty()
             && kwargs.is_empty()
@@ -67,11 +63,12 @@ impl Checker<'_> {
                 &pack,
                 mojito_types::param_expr::PackQuery::Length,
             );
-            return Ok(Some(Ty::int()));
+            return Ok(Some(AstType::int(self.ctx)));
         }
         // A heterogeneous pack that is still a parameter answers its length;
         // any other member waits for the specialization's concrete storage.
-        if (self.asked(obj_ty).collected_element(self.ctx))
+        if obj_ty
+            .collected_element(self.ctx)
             .is_some_and(|element| element.is_pack_spread(self.ctx))
         {
             reject_kwargs(kwargs)?;
@@ -85,16 +82,16 @@ impl Checker<'_> {
                         mojito_types::param_expr::PackQuery::Length,
                     );
                 }
-                return Ok(Some(Ty::int()));
+                return Ok(Some(AstType::int(self.ctx)));
             }
             return Err(TypeError::SymbolicBoundary(format!(
                 "method '{method}' of an unbound pack"
             )));
         }
         // A pointer member its declaration does not declare.
-        if let Some(reference) = obj_ty.pointer_lit_ref() {
+        if obj_ty.is_pointer(self.ctx) {
             return Err(TypeError::NoSuchMethod {
-                object_type: Ty::pointer_from_lit_ref(&reference).to_string(),
+                object_type: obj_ty.display(self.printer()).to_string(),
                 method: method.to_string(),
             });
         }
@@ -105,7 +102,7 @@ impl Checker<'_> {
     fn infer_unregistered_collection_method(
         &self,
         site: MethodCallSite<'_>,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -114,7 +111,7 @@ impl Checker<'_> {
             obj_ty,
         } = site;
         let MethodCallArguments { args, kwargs, .. } = call;
-        if let Some(element) = list_element(obj_ty) {
+        if let Some(element) = obj_ty.list_element(self.ctx) {
             reject_kwargs(kwargs)?;
             let result = self.infer_list_method(object, method, element, args)?;
             if matches!(
@@ -125,14 +122,18 @@ impl Checker<'_> {
             }
             return Ok(Some(result));
         }
-        if let Some(element) = set_element(obj_ty) {
+        if let Some(element) = obj_ty.set_element(self.ctx) {
             return self.infer_set_method(site, element).map(Some);
         }
         Ok(None)
     }
 
     /// The compiler-known `Set` surface.
-    fn infer_set_method(&self, site: MethodCallSite<'_>, element: &Ty) -> Result<Ty, TypeError> {
+    fn infer_set_method(
+        &self,
+        site: MethodCallSite<'_>,
+        element: AstType,
+    ) -> Result<AstType, TypeError> {
         let MethodCallSite {
             object,
             method,
@@ -147,25 +148,25 @@ impl Checker<'_> {
                 self.check_place(object)?;
                 let add = format!("{}.add", LangItem::Set.name());
                 let values = self.builtin_args(&add, 1, args)?;
-                if !self.converts_by_origins(values[0], self.asked(element)) {
+                if !self.converts_by_origins(values[0], element) {
                     return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
+                        expected: element.display(self.printer()).to_string(),
                         found: values[0].display(self.printer()).to_string(),
                         context: format!("{add} value"),
                     });
                 }
                 self.check_consuming(&args[0], values[0], &format!("{add} value"))?;
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             _ => Err(TypeError::NoSuchMethod {
-                object_type: obj_ty.to_string(),
+                object_type: obj_ty.display(self.printer()).to_string(),
                 method: method.to_string(),
             }),
         }
     }
 
     /// The raw-seam `Optional[Int]`, present only without the linked stdlib.
-    fn infer_raw_optional_method(&self, site: MethodCallSite<'_>) -> Result<Ty, TypeError> {
+    fn infer_raw_optional_method(&self, site: MethodCallSite<'_>) -> Result<AstType, TypeError> {
         let MethodCallSite {
             method,
             call,
@@ -179,7 +180,7 @@ impl Checker<'_> {
                 let or_else = format!("{}.or_else", LangItem::Optional.name());
                 let types = self.builtin_args(&or_else, 1, args)?;
                 if self.converts_to_int(types[0]) {
-                    Ok(Ty::int())
+                    Ok(AstType::int(self.ctx))
                 } else {
                     Err(TypeError::TypeMismatch {
                         expected: ScalarKind::Int.name().to_string(),
@@ -189,7 +190,7 @@ impl Checker<'_> {
                 }
             }
             _ => Err(TypeError::NoSuchMethod {
-                object_type: obj_ty.to_string(),
+                object_type: obj_ty.display(self.printer()).to_string(),
                 method: method.to_string(),
             }),
         }

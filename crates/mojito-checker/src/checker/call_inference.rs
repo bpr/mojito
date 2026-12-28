@@ -8,11 +8,12 @@ use super::origins::{CallValues, CollectedElements, ExclusivityCallee};
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::{AstType, Seam, SignatureTypes};
 use mojito_dialect::kgen::param::generator::declared_type;
-use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody};
+use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::OriginPayload;
+use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::types::{FuncGeneratorTy, FuncTy};
@@ -27,13 +28,13 @@ use mojito_types::types::{FuncGeneratorTy, FuncTy};
 /// bound over the callee's declared list, and the callee with what the
 /// bracket bound substituted into its signature.
 type InferredCall = (
-    Ty,
+    AstType,
     usize,
-    Option<Ty>,
+    Option<AstType>,
     HashMap<usize, bool>,
     usize,
     DeclaredAttributes,
-    Ty,
+    AstType,
 );
 
 impl Checker<'_> {
@@ -58,7 +59,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         match name {
             _ if self.structs.contains_key(name) => {
                 let constructed = self.infer_construction(&span, name, param_args, args, kwargs)?;
@@ -113,7 +114,7 @@ impl Checker<'_> {
                 };
                 let value = self.conformance_query(subject, traits)?;
                 self.record_member_value(span, value);
-                Ok(Ty::bool())
+                Ok(AstType::bool(self.ctx))
             }
             _ if !kwargs.is_empty() => Err(TypeError::BadCall {
                 func: name.to_string(),
@@ -176,7 +177,7 @@ impl Checker<'_> {
                     return Err(TypeError::UndefinedVariable(local.clone()));
                 }
                 self.infer(argument)?;
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             _ if name == LangItem::List.linked() => {
                 self.infer_list_construction(&span, param_args, args)
@@ -184,26 +185,23 @@ impl Checker<'_> {
             _ if name == LangItem::Set.linked() => {
                 let (collection, attributes) = self.set_type(param_args)?;
                 self.record_declared_attributes(span, &attributes);
-                let element = set_element(&collection)
-                    .expect("Set type helper returns a nominal Set")
-                    .clone();
+                let element = self
+                    .type_handle(&collection)?
+                    .set_element(self.ctx)
+                    .expect("Set type helper returns a nominal Set");
                 for argument in args {
                     let actual = self.infer(argument)?;
-                    if !self.converts_by_origins(actual, self.asked(&element)) {
+                    if !self.converts_by_origins(actual, element) {
                         return Err(TypeError::TypeMismatch {
-                            expected: element.to_string(),
+                            expected: element.display(self.printer()).to_string(),
                             found: actual.display(self.printer()).to_string(),
                             context: "Set construction element".to_string(),
                         });
                     }
-                    self.record_literal_materializations(
-                        argument,
-                        actual,
-                        self.type_handle(&element)?,
-                    )?;
+                    self.record_literal_materializations(argument, actual, element)?;
                     self.check_consuming(argument, actual, "Set construction element")?;
                 }
-                Ok(self.nominal_set(element))
+                self.type_handle(&self.nominal_set(self.held_type(element)?))
             }
             _ if name == LangItem::Dict.linked() => {
                 if !args.is_empty() {
@@ -215,14 +213,14 @@ impl Checker<'_> {
                 }
                 let (dict, attributes) = self.dict_type(param_args)?;
                 self.record_declared_attributes(span, &attributes);
-                Ok(dict)
+                self.type_handle(&dict)
             }
             _ if name == LangItem::Tuple.linked() => {
                 let tuple = self.infer_tuple_construction(&span, param_args, args)?;
-                if let Some((target, _)) = tuple.kind().as_non_pointer_struct()
-                    && target != LangItem::Tuple.linked()
+                if let Some(applied) = tuple.non_pointer_struct(self.ctx)
+                    && applied.symbol != LangItem::Tuple.linked()
                 {
-                    self.record_at(span).overload_target = Some(target.to_string());
+                    self.record_at(span).overload_target = Some(applied.symbol.clone());
                 }
                 Ok(tuple)
             }
@@ -244,11 +242,10 @@ impl Checker<'_> {
         ty: AstType,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let ctx = self.ctx;
-        let instance = &self.held_type(ty)?;
         let construct =
-            |name: &str| self.infer_construction_of(span, name, Some(instance), &[], args, kwargs);
+            |name: &str| self.infer_construction_of(span, name, Some(ty), &[], args, kwargs);
         // A numeric literal's construction is its declared struct's.
         if let Some(applied) = ty
             .dyn_cast::<StructType>(ctx)
@@ -259,65 +256,49 @@ impl Checker<'_> {
         // An origin slot the arguments leave open is the instance's.
         if let Some(expected) = ty.non_pointer_struct(ctx) {
             let constructed = construct(&expected.symbol)?;
-            return held(self.seam.handle(&constructed).and_then(|constructed| {
-                let Some(applied) = constructed
-                    .non_pointer_struct(ctx)
-                    .filter(|applied| applied.args.len() == expected.args.len())
-                else {
-                    return self.seam.ty(constructed);
-                };
-                let arguments = applied
-                    .args
-                    .iter()
-                    .zip(&expected.args)
-                    .map(|pair| match pair {
-                        (
-                            PayloadTyArg::Origin { origin, .. },
-                            expected @ PayloadTyArg::Origin { .. },
-                        ) if *origin.get(ctx) == OriginPayload::Unbound => expected.clone(),
-                        (argument, _) => argument.clone(),
-                    })
-                    .collect();
-                self.seam
-                    .ty(AstType(application(ctx, &applied.symbol, arguments)))
-            }));
+            let Some(applied) = constructed
+                .non_pointer_struct(ctx)
+                .filter(|applied| applied.args.len() == expected.args.len())
+            else {
+                return Ok(constructed);
+            };
+            let arguments = applied
+                .args
+                .iter()
+                .zip(&expected.args)
+                .map(|pair| match pair {
+                    (
+                        PayloadTyArg::Origin { origin, .. },
+                        expected @ PayloadTyArg::Origin { .. },
+                    ) if *origin.get(ctx) == OriginPayload::Unbound => expected.clone(),
+                    (argument, _) => argument.clone(),
+                })
+                .collect();
+            return Ok(AstType(application(ctx, &applied.symbol, arguments)));
         }
         // A pointer's construction is its declared initializers'; its bracket
         // is the instance's.
         if ty.is_pointer(ctx) {
             let constructed = construct(LangItem::Pointer.linked())?;
-            return if self.converts_by_origins(self.asked(&constructed), self.asked(instance)) {
-                Ok(instance.clone())
+            return if self.converts_by_origins(constructed, ty) {
+                Ok(ty)
             } else {
                 Err(TypeError::TypeMismatch {
-                    expected: instance.to_string(),
-                    found: constructed.to_string(),
+                    expected: ty.display(self.printer()).to_string(),
+                    found: constructed.display(self.printer()).to_string(),
                     context: "the construction of a 'Pointer'".to_string(),
                 })
             };
         }
         // A reflected field type's default construction.
         if ty.expression(ctx).is_some() && args.is_empty() && kwargs.is_empty() {
-            return self.construct_dependent(span.clone(), instance.clone());
+            return self.construct_dependent(span.clone(), ty);
         }
         Err(TypeError::Unsupported(format!(
-            "cannot emit initializer list for '{instance}': the type has no construction \
-             to spell"
+            "cannot emit initializer list for '{}': the type has no construction \
+             to spell",
+            ty.display(self.printer())
         )))
-    }
-
-    /// Whether `ty` is a type parameter.
-    fn is_type_binder(&self, ty: &Ty) -> bool {
-        self.seam
-            .handle(ty)
-            .is_ok_and(|ty| ty.type_binder(self.ctx).is_some())
-    }
-
-    /// Whether `ty` spreads a pack of types.
-    fn spreads_pack(&self, ty: &Ty) -> bool {
-        self.seam
-            .handle(ty)
-            .is_ok_and(|ty| ty.is_pack_spread(self.ctx))
     }
 
     /// Check every member of a free-function overload set against the
@@ -331,7 +312,7 @@ impl Checker<'_> {
     fn probe_overload_candidates(
         &self,
         call: &OverloadCall<'_>,
-        candidates: &[Ty],
+        candidates: &[AstType],
         origin_signatures: &[CallableOriginSignature],
     ) -> OverloadProbes {
         for argument in call
@@ -357,7 +338,7 @@ impl Checker<'_> {
             bound_failures: Vec::new(),
             argument_failure: None,
         };
-        for (index, candidate) in candidates.iter().enumerate() {
+        for (index, &candidate) in candidates.iter().enumerate() {
             match self.probe(|| {
                 self.check_overload_candidate(call, index, candidate, origin_signatures.get(index))
             }) {
@@ -378,19 +359,22 @@ impl Checker<'_> {
         &self,
         call: &OverloadCall<'_>,
         index: usize,
-        candidate: &Ty,
+        candidate: AstType,
         signature: Option<&CallableOriginSignature>,
     ) -> CandidateOutcome {
+        let Ok(declared) = self.held_type(candidate) else {
+            return CandidateOutcome::Rejected;
+        };
         match self.infer_callable_ty(
             call.span,
             call.name,
-            candidate.clone(),
+            candidate,
             (call.param_args, signature),
             call.args,
             call.kwargs,
         ) {
             Ok((ret, score, error, _, simd_erasures, ..)) => {
-                let Some(target) = callable_lowered_name(call.name, candidate) else {
+                let Some(target) = callable_lowered_name(call.name, &declared) else {
                     return CandidateOutcome::Rejected;
                 };
                 CandidateOutcome::Match(CallableOverloadMatch {
@@ -399,8 +383,8 @@ impl Checker<'_> {
                     target,
                     index,
                     error,
-                    owned: owned_parameters(candidate),
-                    owned_arguments: owned_arguments(candidate, call.args, call.kwargs),
+                    owned: owned_parameters(&declared),
+                    owned_arguments: owned_arguments(&declared, call.args, call.kwargs),
                     simd_erasures,
                 })
             }
@@ -414,9 +398,7 @@ impl Checker<'_> {
                 // Probe the same candidate without those availability
                 // predicates so only an otherwise call-compatible shape
                 // can contribute a retained diagnostic.
-                let unconstrained = rewritten(&self.seam, candidate, |candidate| {
-                    Ok(without_constraints(self.ctx, candidate))
-                });
+                let unconstrained = without_constraints(self.ctx, candidate);
                 if self
                     .infer_callable_ty(
                         call.span,
@@ -538,13 +520,12 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         name: &str,
-        ty: &Ty,
+        ty: AstType,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
-        let handle = held(self.seam.handle(ty))?;
-        let Some(bounds) = handle.type_binder_bounds(self.ctx) else {
+    ) -> Result<AstType, TypeError> {
+        let Some(bounds) = ty.type_binder_bounds(self.ctx) else {
             return Err(TypeError::InvariantViolation(format!(
                 "constructing '{name}' names no type parameter"
             )));
@@ -579,18 +560,19 @@ impl Checker<'_> {
                 ),
             });
         }
-        if !self.is_copyable(self.asked(ty)) {
+        if !self.is_copyable(ty) {
             return Err(TypeError::TraitNotSatisfied {
                 param: name.to_string(),
-                ty: ty.to_string(),
+                ty: ty.display(self.printer()).to_string(),
                 trait_name: "Copyable".to_string(),
-                reason: self.trait_failure_reason(self.asked(ty), "Copyable"),
+                reason: self.trait_failure_reason(ty, "Copyable"),
             });
         }
+        let expected = ty;
         let found = self.infer(&source.value)?;
-        if !found.coerces(self.ctx, self.asked(ty)) {
+        if !found.coerces(self.ctx, expected) {
             return Err(TypeError::TypeMismatch {
-                expected: ty.to_string(),
+                expected: expected.display(self.printer()).to_string(),
                 found: found.display(self.printer()).to_string(),
                 context: format!("argument 'copy' of '{name}'"),
             });
@@ -601,30 +583,29 @@ impl Checker<'_> {
             &span,
             mojito_checked::checked::CheckedCallArgumentSource::Keyword(0),
             None,
-            self.memory_only(self.asked(ty)),
+            self.memory_only(ty),
         );
         self.record_construction(
             span,
             mojito_checked::checked::CheckedConstruction::Initializer(Box::new(
-                mojito_checked::checked::CheckedInitializer::copy(ty.clone()),
+                mojito_checked::checked::CheckedInitializer::copy(self.held_type(ty)?),
             )),
         );
-        Ok(ty.clone())
+        Ok(ty)
     }
 
-    /// The `copy: Self` argument of a synthesized copy initializer at `ty`,
-    /// converted to `ty` as any argument is; answers the argument's own type.
+    /// The `copy: Self` argument of a synthesized copy initializer at
+    /// `expected`, converted to it as any argument is; answers the argument's own type.
     pub(super) fn copy_argument(
         &self,
         name: &str,
-        ty: &Ty,
+        expected: AstType,
         source: &mojito_ast::ast::KwArg,
     ) -> Result<AstType, TypeError> {
-        let expected = self.type_handle(ty)?;
         let found = self.infer_with_expected(&source.value, expected, true)?;
         if !self.record_implicit_conversion(&source.value, found, expected)? {
             return Err(TypeError::TypeMismatch {
-                expected: ty.to_string(),
+                expected: expected.display(self.printer()).to_string(),
                 found: found.display(self.printer()).to_string(),
                 context: format!("argument 'copy' of '{name}'"),
             });
@@ -644,10 +625,10 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         self.binding_scope(name)?;
         let ty = self.lookup(name)?;
-        if self.is_closure_storage(self.asked(ty))
+        if self.is_closure_storage(ty)
             && self
                 .lookup_owner(name)
                 .is_some_and(|owner| self.nested_function_owners.contains(&owner))
@@ -679,13 +660,13 @@ impl Checker<'_> {
         &self,
         call: &Expr,
         receiver: Expr,
-        ty: &Ty,
+        ty: AstType,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
-        let (struct_name, _) = ty.kind().as_non_pointer_struct()?;
-        let info = self.structs.get(struct_name)?;
+    ) -> Option<Result<AstType, TypeError>> {
+        let applied = ty.non_pointer_struct(self.ctx)?;
+        let info = self.structs.get(applied.symbol.as_str())?;
         if !info.methods.contains_key("__call__")
             || ["__getitem__", "__setitem__", "__getattr__"]
                 .iter()
@@ -713,10 +694,7 @@ impl Checker<'_> {
             },
             call.span,
         );
-        Some(
-            self.infer_spelled(call, spelled)
-                .and_then(|ty| self.held_type(ty)),
-        )
+        Some(self.infer_spelled(call, spelled))
     }
 
     /// Type the call `base[i, …](args)` of a subscripted struct value as
@@ -728,11 +706,11 @@ impl Checker<'_> {
         &self,
         call: &Expr,
         base: Expr,
-        base_ty: &Ty,
+        base_ty: AstType,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let indices = param_args
             .iter()
             .map(|argument| match argument {
@@ -740,13 +718,11 @@ impl Checker<'_> {
                 mojito_ast::ast::ParamArg::Named { .. } => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        let (struct_name, _) = base_ty.kind().as_non_pointer_struct()?;
-        if self
-            .declared_callable_contract(self.asked(base_ty))
-            .is_some()
+        let applied = base_ty.non_pointer_struct(self.ctx)?;
+        if self.declared_callable_contract(base_ty).is_some()
             || !self
                 .structs
-                .get(struct_name)
+                .get(applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key("__getitem__"))
         {
             return None;
@@ -769,13 +745,7 @@ impl Checker<'_> {
         // the receiver it spells, and an element declaring no `__call__` is
         // the element call's.
         let element_ty = self.evaluating(|| self.infer(&element)).ok()?;
-        self.infer_call_method(
-            call,
-            element,
-            &self.held_type(element_ty).ok()?,
-            args,
-            kwargs,
-        )
+        self.infer_call_method(call, element, element_ty, args, kwargs)
     }
 
     /// Whether `object.name` reads a struct's callable value parameter:
@@ -817,7 +787,7 @@ impl Checker<'_> {
         parameter: &str,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         if !self.is_struct_callable_parameter(object, parameter) {
             return None;
         }
@@ -843,7 +813,7 @@ impl Checker<'_> {
         );
         Some(self.infer(&spelled).and_then(|ty| {
             self.record_spelled_construction(call, spelled, ty)?;
-            self.held_type(ty)
+            Ok(ty)
         }))
     }
 
@@ -857,13 +827,15 @@ impl Checker<'_> {
         field: &str,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let object_ty = self.infer(object).ok()?;
         let applied = object_ty.non_pointer_struct(self.ctx)?;
         let info = self.structs.get(applied.symbol.as_str())?;
         let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
         let arguments = self.seam.arguments(&applied.args).ok()?;
-        let field_ty = self.substitute_at(field_ty.ty(), info, &arguments);
+        let field_ty = self
+            .type_handle(&self.substitute_at(field_ty.ty(), info, &arguments))
+            .ok()?;
         let receiver = super::initializer_list::spelled_node(
             call,
             1,
@@ -873,7 +845,7 @@ impl Checker<'_> {
             },
             call.span,
         );
-        self.infer_call_method(call, receiver, &field_ty, args, kwargs)
+        self.infer_call_method(call, receiver, field_ty, args, kwargs)
     }
 
     /// Type the call `call` of `receiver`, a value of type `ty`, as its
@@ -886,13 +858,12 @@ impl Checker<'_> {
         &self,
         call: &Expr,
         receiver: Expr,
-        ty: &Ty,
+        ty: AstType,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
-        let handle = self.seam.handle(ty).ok()?;
-        let bound = handle.unbounded_type_binder(self.ctx).is_some();
-        let declared = handle.non_pointer_struct(self.ctx).is_some_and(|applied| {
+    ) -> Option<Result<AstType, TypeError>> {
+        let bound = ty.unbounded_type_binder(self.ctx).is_some();
+        let declared = ty.non_pointer_struct(self.ctx).is_some_and(|applied| {
             self.structs
                 .get(&applied.symbol)
                 .is_some_and(|info| info.methods.contains_key("__call__"))
@@ -920,7 +891,7 @@ impl Checker<'_> {
             }
             result => Some(result.and_then(|ty| {
                 self.record_spelled_construction(call, spelled, ty)?;
-                self.held_type(ty)
+                Ok(ty)
             })),
         }
     }
@@ -933,7 +904,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let spelled = self.spelled_instances.borrow().get(&span).copied();
         if let Some(instance) = spelled {
             return self.infer_instance_construction(&span, instance, args, kwargs);
@@ -948,7 +919,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|argument| self.infer(argument))
                 .collect::<Result<Vec<_>, _>>()?;
-            return held(self.seam.tuple_storage(&self.held_types(elements)?));
+            return Ok(AstType::storage_of(self.ctx, elements));
         }
         if let Some(element) = self.infer_pack_element_construction(
             span.clone(),
@@ -967,23 +938,24 @@ impl Checker<'_> {
                 .types
                 .iter()
                 .rev()
-                .find_map(|scope| scope.get(name).map(|ty| ty.ty().clone()))
+                .find_map(|scope| scope.get(name).map(TableType::handle))
                 .or_else(|| {
                     self.self_decls
                         .iter()
                         .filter(|declaration| declaration.name() == name)
                         .find_map(type_parameter)
+                        .map(|ty| self.asked(&ty))
                 })
                 // A trait member's `Self` is its `_Self` binder.
                 .or_else(|| {
-                    self.self_type()
-                        .cloned()
-                        .filter(|ty| name == "Self" && self.is_type_binder(ty))
+                    self.self_ty
+                        .as_ref()
+                        .map(TableType::handle)
+                        .filter(|ty| name == "Self" && ty.is_type_parameter(self.ctx))
                 });
-            if let Some(ty) = type_parameter.as_ref()
-                && let Ok(handle) = self.seam.handle(ty)
-                && let Some(binder) = handle.type_binder(self.ctx)
-                && let Some(bounds) = handle.type_binder_bounds(self.ctx)
+            if let Some(ty) = type_parameter
+                && let Some(binder) = ty.type_binder(self.ctx)
+                && let Some(bounds) = ty.type_binder_bounds(self.ctx)
                 && (!args.is_empty()
                     || !kwargs.is_empty()
                     || bounds
@@ -1000,8 +972,8 @@ impl Checker<'_> {
                         kwargs,
                     );
                 }
-                self.record_default_construction(span, &binder.name, ty)?;
-                return Ok(ty.clone());
+                self.record_default_construction(span, &binder.name, &self.held_type(ty)?)?;
+                return Ok(ty);
             }
         }
         self.reject_nested_self_reference(name)?;
@@ -1024,7 +996,7 @@ impl Checker<'_> {
                 .get_or_insert_with(|| function.symbol.to_string());
             return Ok(called);
         }
-        self.record_permitted_call_capture(name);
+        self.record_permitted_call_capture(name)?;
         if let Some(owner) = self.lookup_owner(name) {
             self.record_at(span.clone()).binding = Some(owner);
         }
@@ -1051,15 +1023,12 @@ impl Checker<'_> {
                     Ok((ret, target, selected_index, error)) => {
                         reject_unavailable(origin_signatures.get(selected_index))?;
                         self.record_at(span.clone()).overload_target = Some(target.clone());
-                        if let Some((index, selected)) = candidates
-                            .get(selected_index)
-                            .map(|selected| (selected_index, selected))
-                        {
+                        if let Some(&selected) = candidates.get(selected_index) {
                             let (.., attributes, prepared) = self.infer_callable_ty(
                                 &span,
                                 name,
-                                selected.clone(),
-                                (param_args, origin_signatures.get(index)),
+                                selected,
+                                (param_args, origin_signatures.get(selected_index)),
                                 args,
                                 kwargs,
                             )?;
@@ -1072,7 +1041,7 @@ impl Checker<'_> {
                             }
                             self.record_call_environment_effects(
                                 span.clone(),
-                                &prepared,
+                                prepared,
                                 param_args,
                                 &attributes.source_order(),
                                 args,
@@ -1089,6 +1058,7 @@ impl Checker<'_> {
                                 &span,
                                 &bindings.unwrap_or_default(),
                             )?;
+                            let prepared = self.held_type(prepared)?;
                             self.record_call_through(name, &prepared, args);
                             let callee_decls = prepared
                                 .as_generic_func()
@@ -1104,23 +1074,25 @@ impl Checker<'_> {
                             self.record_free_call_result_origins(
                                 &span,
                                 &prepared,
-                                origin_signatures.get(index),
+                                origin_signatures.get(selected_index),
                                 args,
                                 kwargs,
                             );
                         }
-                        if let Some(error) = error.filter(|ty| *ty != Ty::never()) {
+                        if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
                             self.require_call_error(
                                 span.clone(),
                                 format!(
                                     "call to raising function '{}'",
                                     mojito_common::error::declared_spelling(name)
                                 ),
-                                self.type_handle(&error)?,
+                                error,
                             )?;
                         }
-                        self.record_view_result_borrow(&span, &ret);
-                        Ok(self.bind_call_result_origins(&span, ret))
+                        self.record_view_result_borrow(&span, ret);
+                        self.type_handle(
+                            &self.bind_call_result_origins(&span, self.held_type(ret)?),
+                        )
                     }
                     Err(OverloadSelect::NoMatch) => {
                         // The stdlib scalar `range` family: upstream's overloads
@@ -1132,18 +1104,22 @@ impl Checker<'_> {
                         if super::builtins::names_range(name)
                             && param_args.is_empty()
                             && kwargs.is_empty()
-                            && candidates.iter().filter_map(Ty::as_func).any(|func| {
-                                func.ret.kind().as_non_pointer_struct().is_some_and(
-                                    |(target, _)| {
-                                        mojito_types::types::SCALAR_RANGE_FAMILY
-                                            .iter()
-                                            .any(|family| target.contains(family.name()))
-                                    },
-                                )
-                            })
+                            && candidates
+                                .iter()
+                                .filter_map(|ty| ty.dyn_cast::<FuncType>(self.ctx))
+                                .filter_map(|func| {
+                                    SignatureTypes::of(self.ctx, &func)
+                                        .result?
+                                        .non_pointer_struct(self.ctx)
+                                })
+                                .any(|applied| {
+                                    mojito_types::types::SCALAR_RANGE_FAMILY
+                                        .iter()
+                                        .any(|family| applied.symbol.contains(family.name()))
+                                })
                             && let Some(ty) = self.infer_scalar_range(&span, args)?
                         {
-                            return self.held_type(ty);
+                            return Ok(ty);
                         }
                         if let Some(failure) = argument_failure {
                             return Err(failure);
@@ -1174,20 +1150,20 @@ impl Checker<'_> {
         // carrying its own callable contract keeps parameter application
         // (specialized callable values), and non-value bracket forms keep the
         // parenthesization hint in `infer_callable_ty`.
-        let Some(ty) = self.lookup(name).cloned() else {
+        let Some(ty) = self.lookup(name) else {
             return Err(TypeError::InvariantViolation(format!(
                 "callee '{name}' is bound to no value"
             )));
         };
-        if let Some((struct_name, _)) = ty.kind().as_non_pointer_struct()
+        if let Some(applied) = ty.non_pointer_struct(self.ctx)
             && !param_args.is_empty()
             && param_args
                 .iter()
                 .all(|argument| matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-            && self.declared_callable_contract(self.asked(&ty)).is_none()
+            && self.declared_callable_contract(ty).is_none()
             && self
                 .structs
-                .get(struct_name)
+                .get(applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key("__getitem__"))
         {
             let indices: Vec<Expr> = param_args
@@ -1217,29 +1193,24 @@ impl Checker<'_> {
             return self.infer_element_call(&call, receiver, indices, args, kwargs);
         }
         reject_unavailable(origin_signatures.first())?;
-        let indirect_target = match ty.kind() {
-            struct_ty if let Some(_) = struct_ty.as_non_pointer_struct() => {
-                self.indirect_callable_target(&ty)
-            }
-            _ if callable_contract_ty(&ty).is_some()
-                && self.binding_scope(name).is_some_and(|scope| scope > 0) =>
-            {
-                self.indirect_callable_target(&ty)
-            }
-            _ => None,
-        };
-        let contract = match self.closure_contract(self.asked(&ty)) {
-            Some(contract) => self.held_type(contract)?,
-            None => ty.clone(),
-        };
-        if indirect_target.is_some() && contract.is_generic_function() {
-            let (contract, arguments) =
-                self.instantiate_generic_callable_value(name, contract, param_args)?;
+        let dispatches = ty.non_pointer_struct(self.ctx).is_some()
+            || ty.callable_contract(self.ctx).is_some()
+                && self.binding_scope(name).is_some_and(|scope| scope > 0);
+        let indirect_target = dispatches
+            .then(|| self.indirect_callable_target(ty))
+            .flatten();
+        let contract = self.closure_contract(ty).unwrap_or(ty);
+        if indirect_target.is_some() && contract.generic_func(self.ctx).is_some() {
+            let (contract, arguments) = self.instantiate_generic_callable_value(
+                name,
+                self.held_type(contract)?,
+                param_args,
+            )?;
             self.record_at(span.clone()).instantiated_callable_contract =
                 Some((contract, arguments));
         }
-        super::type_resolution::reject_trait_callable_call(&ty)?;
-        self.record_callable_defaults(&span, &ty);
+        self.reject_trait_callable_call(ty)?;
+        self.record_callable_defaults(&span, ty)?;
         let (ret, _, error, _, _, attributes, ty) = self.infer_callable_ty(
             &span,
             name,
@@ -1268,21 +1239,22 @@ impl Checker<'_> {
         // records a higher-order residue for this body's callers to resolve;
         // a call to a callee WITH such residues resolves them against the
         // concrete callables this call supplies.
-        self.record_call_through(name, &ty, args);
-        let callee_decls = ty
+        let callee = self.held_type(ty)?;
+        self.record_call_through(name, &callee, args);
+        let callee_decls = callee
             .as_generic_func()
             .map_or_default(|generic| generic.argument_view());
         self.apply_call_through_effects(name, &callee_decls, None, param_args, args, &span)?;
         // A callable struct value dispatches `Struct.__call__`; replay its
         // effects with the callee binding as the receiver actual.
-        if let Some((struct_name, _)) = ty.kind().as_non_pointer_struct() {
+        if let Some(applied) = ty.non_pointer_struct(self.ctx) {
             let callee_value = Expr {
                 kind: ExprKind::Identifier(name.to_string()),
                 span: span.span,
                 source: span.source.clone(),
                 syntax_id: mojito_common::token::SyntaxId::fresh(),
             };
-            let method_key = format!("{struct_name}.__call__");
+            let method_key = format!("{}.__call__", applied.symbol);
             let effect_key = indirect_target.as_deref().unwrap_or(&method_key);
             self.apply_transfer_effects(
                 effect_key,
@@ -1294,7 +1266,7 @@ impl Checker<'_> {
         }
         self.record_call_environment_effects(
             span.clone(),
-            &ty,
+            ty,
             param_args,
             &attributes.source_order(),
             args,
@@ -1303,17 +1275,23 @@ impl Checker<'_> {
         if let Some(target) = indirect_target {
             self.record_at(span.clone()).overload_target = Some(target);
         }
-        self.record_view_result_borrow(&span, &ret);
-        if let Some(generic) = ty.as_generic_func() {
+        self.record_view_result_borrow(&span, ret);
+        if let Some(generic) = callee.as_generic_func() {
             self.record_at(span.clone()).declared_result = Some(generic.ret.clone());
         }
-        self.record_free_call_result_origins(&span, &ty, origin_signatures.first(), args, kwargs);
+        self.record_free_call_result_origins(
+            &span,
+            &callee,
+            origin_signatures.first(),
+            args,
+            kwargs,
+        );
         // A call through a module constant's function value (`comptime g =
         // twice[4]`, `g()`, or an overload its annotation selected), typed
         // by the selected signature, is the call of that function, as
         // upstream folds a call of a `#kgen.func.symbol` constant; a local
         // one calls its slot.
-        let module_def = self.binding_scope(name) == Some(0) && ty.is_function();
+        let module_def = self.binding_scope(name) == Some(0) && ty.callable(self.ctx).is_some();
         let mut bound_call =
             bound_call
                 .filter(|_| module_def || nested.is_some())
@@ -1324,7 +1302,7 @@ impl Checker<'_> {
                     contract
                 });
         if let Some(function) = folded.filter(|_| self.binding_scope(name) == Some(0)) {
-            let arguments = self.folded_call_arguments(&span, &ty, &function);
+            let arguments = self.folded_call_arguments(&span, &callee, &function);
             // The call applies the function the constant folds to, over
             // its whole declared list.
             if let Some(contract) = bound_call.as_mut() {
@@ -1351,15 +1329,15 @@ impl Checker<'_> {
         if let Some(contract) = bound_call {
             self.record_direct_call_contract(&span, param_args, contract);
         }
-        let ret = self.bind_call_result_origins(&span, ret);
-        if let Some(error) = error.filter(|ty| *ty != Ty::never()) {
+        let ret = self.bind_call_result_origins(&span, self.held_type(ret)?);
+        if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
             let message = format!(
                 "call to raising function '{}'",
                 mojito_common::error::declared_spelling(name)
             );
-            self.require_call_error(span, message, self.type_handle(&error)?)?;
+            self.require_call_error(span, message, error)?;
         }
-        Ok(ret)
+        self.type_handle(&ret)
     }
 
     /// The whole declared list of `function`, the symbol a module constant
@@ -1427,10 +1405,10 @@ impl Checker<'_> {
     /// view-result adjustment so lowering anchors the result and establishes
     /// caller-side loans. Reference results carry their own loan channel, and
     /// an already-recorded adjustment (captures, instantiated contracts) wins.
-    fn record_view_result_borrow(&self, span: &SourceSpan, ret: &Ty) {
+    fn record_view_result_borrow(&self, span: &SourceSpan, ret: AstType) {
         // Reference fields and origin-bearing pointer fields (upstream's
         // `Pointer[T, Self.o]` iterator storage) both borrow.
-        if ret.kind().is_non_pointer_struct() && self.type_carries_loans(self.asked(ret)) {
+        if ret.non_pointer_struct(self.ctx).is_some() && self.type_carries_loans(ret) {
             self.record_at(span.clone())
                 .view_result
                 .get_or_insert_default();
@@ -1507,7 +1485,7 @@ impl Checker<'_> {
         indices: Vec<Expr>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let subscript = match <[Expr; 1]>::try_from(indices) {
             Ok([index]) => ExprKind::Index {
                 object: Box::new(receiver),
@@ -1535,14 +1513,42 @@ impl Checker<'_> {
         );
         let ty = self.infer(&spelled)?;
         self.record_spelled_construction(call, spelled, ty)?;
-        self.held_type(ty)
+        Ok(ty)
     }
 
     /// Record on the call at `span` of a value of type `ty` the function whose
     /// defaults its type holds.
-    pub(super) fn record_callable_defaults(&self, span: &SourceSpan, ty: &Ty) {
+    pub(super) fn record_callable_defaults(
+        &self,
+        span: &SourceSpan,
+        ty: AstType,
+    ) -> Result<(), TypeError> {
+        if ty.callable(self.ctx).is_none() {
+            return Ok(());
+        }
+        let ty = self.held_type(ty)?;
         if let Some(defaults) = ty.callable().and_then(|func| func.defaults.clone()) {
             self.record_at(span.clone()).callable_defaults = Some(defaults);
+        }
+        Ok(())
+    }
+
+    /// Reject invoking a value whose type is a non-`thin` `def(...)`: that
+    /// spelling names a trait, so the value has upstream's
+    /// `AnyTrait[def(...)]` type, which its `__call__` requirement's `Self`
+    /// cannot take.
+    pub(super) fn reject_trait_callable_call(&self, ty: AstType) -> Result<(), TypeError> {
+        match ty.dyn_cast::<FuncType>(self.ctx) {
+            Some(func) if func.metadata.origins.environment == PayloadEnvironment::Default => {
+                let ty = ty.display(self.printer());
+                Err(TypeError::BadCall {
+                    func: "__call__".to_string(),
+                    reason: format!(
+                        "parameter '_Self' has '{ty}' type, but value has type 'AnyTrait[{ty}]'"
+                    ),
+                })
+            }
+            _ => Ok(()),
         }
     }
 
@@ -1553,7 +1559,7 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         name: &str,
-        ty: Ty,
+        ty: AstType,
         (param_args, signature): (
             &[mojito_ast::ast::ParamArg],
             Option<&CallableOriginSignature>,
@@ -1564,39 +1570,41 @@ impl Checker<'_> {
         // The bracket binds the whole declared list first, and what it
         // bound is substituted into the signature; then the ordinary
         // arguments bind, and infer the compile-time parameters left open.
-        if let Some(generic) = ty.as_generic_func() {
-            let explicit = self.explicit_type_args(name, generic.decls, param_args)?;
-            let bound = self.bind_bracket_origins(ty.clone(), explicit.origins());
+        if ty.generic_func(self.ctx).is_some() {
+            let callee = self.held_type(ty)?;
+            let decls = callee.generator_params().unwrap_or_default();
+            let explicit = self.explicit_type_args(name, decls, param_args)?;
+            let bound = self.bind_bracket_origins(callee.clone(), explicit.origins());
             return self.infer_generic_call(
                 span,
                 (name, signature),
-                &bound,
+                self.type_handle(&bound)?,
                 (param_args, explicit),
                 args,
                 kwargs,
             );
         }
-        let callee = ty;
-        let handle = self.seam.handle(&callee).ok();
-        if let Some(bound) = handle.and_then(|ty| ty.callable_bound(self.ctx)) {
-            let bound = held(self.seam.ty(bound))?;
-            return self
-                .infer_callable_ty(span, name, bound, (param_args, signature), args, kwargs)
-                .map(|call| with_callee(call, callee));
-        }
-        if let Some(applied) = handle.and_then(|ty| ty.non_simd_struct(self.ctx)) {
-            let callable = self
-                .declared_callable_contract(self.asked(&callee))
-                .ok_or_else(|| self.struct_not_callable(name, &applied.symbol, param_args))?;
-            let callable = self.held_type(callable)?;
+        let callable = match ty.callable_bound(self.ctx) {
+            Some(bound) => Some(bound),
+            None => match ty.non_simd_struct(self.ctx) {
+                Some(applied) => {
+                    Some(self.declared_callable_contract(ty).ok_or_else(|| {
+                        self.struct_not_callable(name, &applied.symbol, param_args)
+                    })?)
+                }
+                None => None,
+            },
+        };
+        if let Some(callable) = callable {
             return self
                 .infer_callable_ty(span, name, callable, (param_args, signature), args, kwargs)
-                .map(|call| with_callee(call, callee));
+                .map(|call| with_callee(call, ty));
         }
+        let callee = self.held_type(ty)?;
         let Some(func) = callee.as_func() else {
             return Err(TypeError::NotCallable {
                 name: name.to_string(),
-                ty: callee.to_string(),
+                ty: ty.display(self.printer()).to_string(),
             });
         };
         // A non-generic function takes no compile-time parameters.
@@ -1656,7 +1664,8 @@ impl Checker<'_> {
             },
         )
         .map_err(|e| e.into_type_error(name))?;
-        self.reject_forwarded_pack(name, args, (&forwards, variadic.as_ref()), &matched)?;
+        let collector = self.optional_handle(variadic.as_ref())?;
+        self.reject_forwarded_pack(name, args, (&forwards, collector), &matched)?;
         mojito_ast::call::bind_keyword_forward(&matched, forwarded_element.is_some())
             .map_err(|error| error.into_type_error(name))?;
         let (slots, overflow, kw_overflow) = (
@@ -1818,7 +1827,7 @@ impl Checker<'_> {
         )?;
         let result = self.free_call_result(span, return_ref, ret)?;
         Ok((
-            result,
+            self.type_handle(&result)?,
             concrete_overload_rank(
                 self.ctx,
                 score,
@@ -1834,11 +1843,11 @@ impl Checker<'_> {
                     kwargs,
                 )
                 .rank(),
-            error,
+            self.optional_handle(error.as_ref())?,
             bool_bindings,
             0,
             DeclaredAttributes::default(),
-            callee,
+            ty,
         ))
     }
 
@@ -1854,11 +1863,12 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         (name, signature): (&str, Option<&CallableOriginSignature>),
-        generic: &Ty,
+        generic: AstType,
         (param_args, explicit): (&[mojito_ast::ast::ParamArg], ExplicitTypes),
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<InferredCall, TypeError> {
+        let callee = self.held_type(generic)?;
         let Some(FuncGeneratorTy {
             decls: binders,
             func:
@@ -1876,7 +1886,7 @@ impl Checker<'_> {
                     ref_params,
                     ..
                 },
-        }) = generic.as_generic_func()
+        }) = callee.as_generic_func()
         else {
             return Err(TypeError::InvariantViolation(format!(
                 "generic call inference received non-generic callee '{name}'"
@@ -2012,7 +2022,6 @@ impl Checker<'_> {
         }
         let (use_params, params, variadic, ret, ref_return) =
             self.bound_generic_callee(func, origins.as_ref(), &use_params, binders);
-        let params = &params;
         let bracket = explicit
             .origins()
             .iter()
@@ -2029,19 +2038,20 @@ impl Checker<'_> {
         self.record_pack_element_conversions(decls, &tyargs, &use_params, &arg_tys, &arg_exprs)?;
         let (mut conversions, mut simd_erasures) = (0, 0);
         for ((aty, pty), expression) in arg_tys.iter().zip(&use_params).zip(arg_exprs) {
-            if self.spreads_pack(pty) {
+            let pattern = self.type_handle(pty)?;
+            if pattern.is_pack_spread(self.ctx) {
                 // Each pack element was checked independently against the pack's
                 // bounds during inference; there is intentionally no single
                 // substituted element type to coerce every argument into.
                 conversions += pack_element_conversion_count(self.ctx, *aty);
                 continue;
             }
-            simd_erasures +=
-                usize::from(self.is_type_binder(pty) && aty.simd_shape(self.ctx).is_some());
-            let expected = resolve(pty)?;
+            simd_erasures += usize::from(
+                pattern.is_type_parameter(self.ctx) && aty.simd_shape(self.ctx).is_some(),
+            );
             // Re-inferred against the solved parameter: a display argument
             // constructs that parameter's collection.
-            let expected = self.type_handle(&expected)?;
+            let expected = self.type_handle(&resolve(pty)?)?;
             let actual = self.infer_with_expected(expression, expected, true)?;
             if !self.record_implicit_conversion(expression, actual, expected)? {
                 return Err(TypeError::TypeMismatch {
@@ -2070,8 +2080,8 @@ impl Checker<'_> {
                     ArgSlot::Keyword(k) => &kwargs[*k].value,
                     ArgSlot::Default => continue,
                 };
-                let expected = resolve(&params[i])?;
-                let ty = self.infer_with_expected(arg, self.type_handle(&expected)?, true)?;
+                let expected = self.type_handle(&resolve(&params[i])?)?;
+                let ty = self.infer_with_expected(arg, expected, true)?;
                 self.check_consuming_as(
                     arg,
                     ty,
@@ -2103,8 +2113,8 @@ impl Checker<'_> {
                 true,
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
-        let declared_types = self.type_handles(params)?;
-        let bound = self.bound_parameter_types(params, resolve)?;
+        let declared_types = self.type_handles(&params)?;
+        let bound = self.bound_parameter_types(&params, resolve)?;
         let elements = variadic.as_ref();
         let collected =
             self.generic_collected_arguments(collector, elements, &overflow, args, resolve)?;
@@ -2113,9 +2123,9 @@ impl Checker<'_> {
         });
         let (slot_types, gathers) = ((&declared_types[..], &bound[..]), Some(&collected));
         let site = (span, name);
-        let callee =
+        let aliasing =
             ExclusivityCallee::of_function(site, names, slot_types, &ref_params, accesses, gathers);
-        self.check_free_call_aliasing(&callee, &effective_conventions, &slots, args, kwargs)?;
+        self.check_free_call_aliasing(&aliasing, &effective_conventions, &slots, args, kwargs)?;
         let facts = self.declared_slots(conventions, &declared_types, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
@@ -2146,9 +2156,9 @@ impl Checker<'_> {
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
         let solved = (binders, declared);
-        self.record_generic_application(span, name, generic, (param_args, decls), &tyargs, solved)?;
+        self.record_generic_application(span, name, &callee, (param_args, decls), &tyargs, solved)?;
         Ok((
-            result,
+            self.type_handle(&result)?,
             overload_rank(
                 conversions,
                 variadic.is_some() || kw_variadic.is_some(),
@@ -2164,11 +2174,11 @@ impl Checker<'_> {
                     kwargs,
                 )
                 .rank(),
-            error,
+            self.optional_handle(error.as_ref())?,
             bool_bindings,
             simd_erasures,
             attributes,
-            generic.clone(),
+            generic,
         ))
     }
 
@@ -2395,7 +2405,7 @@ impl Checker<'_> {
         }
         let clone = mojito_symbol::symbol::mangle(name, &values).ok()?;
         self.lookup(&clone)
-            .is_some_and(|ty| ty.as_func().is_some())
+            .is_some_and(|ty| ty.isa::<FuncType>(self.ctx))
             .then_some(clone)
     }
 
@@ -2947,7 +2957,7 @@ impl Checker<'_> {
             .iter()
             .zip(arg_tys)
             .zip(arg_exprs)
-            .filter(|((pty, _), _)| self.spreads_pack(pty));
+            .filter(|((pty, _), _)| self.asked(pty).is_pack_spread(self.ctx));
         // A plain operand concatenated with unpacked packs binds its
         // materialized type, its segment's element.
         if concatenated {
@@ -3795,7 +3805,7 @@ fn bracket_argument_slots(
 /// `call` with `callee` as the callee it checked: a call through a
 /// callable bound or a struct's `__call__` contract keeps the callee it
 /// named.
-fn with_callee(call: InferredCall, callee: Ty) -> InferredCall {
+fn with_callee(call: InferredCall, callee: AstType) -> InferredCall {
     let (ret, score, error, bool_bindings, simd_erasures, attributes, _) = call;
     (
         ret,

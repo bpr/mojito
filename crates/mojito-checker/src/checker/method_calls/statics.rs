@@ -93,11 +93,11 @@ impl Checker<'_> {
             &str,
             &[mojito_ast::ast::ParamArg],
             Option<SourceSpan>,
-            Option<&Ty>,
+            Option<AstType>,
         ),
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -113,7 +113,7 @@ impl Checker<'_> {
         })?;
         let actual = self.infer(receiver)?;
         let expected = if let Some(instance) = instance {
-            Some(self.type_handle(instance)?)
+            Some(instance)
         } else if struct_targs.is_empty() {
             // A bare parametric struct's arguments are the receiver's own.
             info.decls()
@@ -272,10 +272,10 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         sname: &str,
-        receiver: (&[mojito_ast::ast::ParamArg], Option<&Ty>),
+        receiver: (&[mojito_ast::ast::ParamArg], Option<AstType>),
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.infer_struct_static_call(span, sname, receiver, method, call)
             .map(|(ty, _)| ty)
     }
@@ -289,10 +289,10 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         sname: &str,
-        (struct_targs, receiver): (&[mojito_ast::ast::ParamArg], Option<&Ty>),
+        (struct_targs, receiver): (&[mojito_ast::ast::ParamArg], Option<AstType>),
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<(Ty, StaticReceiver), TypeError> {
+    ) -> Result<(AstType, StaticReceiver), TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -540,8 +540,14 @@ impl Checker<'_> {
         // The selected static's binding of the struct application is the
         // receiver's one binding, which every record below reads.
         let bound = candidate_struct_args.swap_remove(selected);
+        let instance = receiver.map(|ty| self.held_type(ty)).transpose()?;
         let receiver_binding = StaticReceiver {
-            arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket),
+            arguments: self.place_struct_bracket(
+                info,
+                bound.arguments,
+                instance.as_ref(),
+                &bracket,
+            ),
             attributes: bound.attributes,
         };
         self.finish_static_call(
@@ -571,7 +577,7 @@ impl Checker<'_> {
         struct_params: &[ParamDecl],
         explicit_origins: &[crate::checker::BoundOrigin],
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -602,7 +608,6 @@ impl Checker<'_> {
             );
         }
         let param_types = self.held_types(selected.param_types.clone())?;
-        let return_type = self.held_type(selected.return_type)?;
         let mut declared = selected.declared_params.clone();
         let mut accesses = selected.accesses.clone();
         if sig.origin_binders.iter().any(Option::is_some) || !explicit_origins.is_empty() {
@@ -681,10 +686,12 @@ impl Checker<'_> {
                     &selected.parameter_names,
                 )
             })?;
-        let reference_result = returned.map(|mut reference| {
-            reference.referent = return_type.clone();
-            reference
-        });
+        let reference_result = returned
+            .map(|mut reference| {
+                reference.referent = self.held_type(selected.return_type)?;
+                Ok::<_, TypeError>(reference)
+            })
+            .transpose()?;
         let returned = reference_result
             .as_ref()
             .map(|reference| self.reference_handle(selected.return_type, reference))
@@ -779,7 +786,7 @@ impl Checker<'_> {
                 error,
             )?;
         }
-        Ok(return_type)
+        Ok(selected.return_type)
     }
 
     /// Solve a struct's compile-time parameters for a static-method call:
@@ -797,7 +804,7 @@ impl Checker<'_> {
         (struct_targs, bracket, receiver): (
             &[mojito_ast::ast::ParamArg],
             &crate::checker::type_resolution::StructBracket,
-            Option<&Ty>,
+            Option<AstType>,
         ),
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],

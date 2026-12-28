@@ -1308,7 +1308,7 @@ package's checked syntax.
 | W7.13c | R3753 (landed 2026-12-28) | A rule that takes any expression's type takes a `Ty`. Landed with each such rule over handles, and the pack of a struct applied element by element bound to its list, as upstream binds it. What was found is below. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
 | W7.13d | R3754 (landed 2026-12-28) | A resolved call holds its types as `Ty`s. Landed with a call's types made handles once, when it is resolved, and a static called by the signature selected. What was found is below. | None of the four rows holds a `Ty`. | W7.13c |
 | W7.13e | R3755 (landed 2026-12-28) | Inferring an expression gives a `Ty`. Landed as an `AstType` from `infer` and every function that types an argument by its expected type, with the rule of each expression kind still over a `Ty` (W7.13f). What was found is below. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
-| W7.13f | R3760 | The rule of each expression kind gives a `Ty`, which `infer` converts. | No `infer_*` function names `Ty` in its signature, and `Checker::lookup` gives an `AstType`. | W7.13e |
+| W7.13f | R3760 (landed 2026-12-28) | The rule of each expression kind gives a `Ty`, which `infer` converts. Landed with every such rule, `Checker::lookup`, and the operand rules of the MLIR ops over handles. What was found is below. | No `infer_*` function names `Ty` in its signature, and `Checker::lookup` gives an `AstType`. | W7.13e |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
@@ -2473,6 +2473,21 @@ package's checked syntax.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over
     2,182 programs. Checking the bundled library from source takes about 5%
     longer, a type being converted where an old rule meets a moved one.
+- What R3760 (W7.13f) found, on 2026-12-28:
+  - The rules call one another, so their signatures moved at once. A slice of
+    a few files would have added a conversion at each edge to remove later.
+  - A `Ty` is still made beside a reader a later entry moves: a recorded fact
+    (R3579), the functions that build a type (`array_type`, `variant_type`,
+    `denoted_type`'s callees, R3749), a parameter list (R3750), an origin's
+    rules, which hold a `RefTy` (R3580 to R3582), and a `ParamExpr` (R3583).
+  - `infer_reference_value` and `infer_place_address` give a `RefTy`, whose
+    referent is a `Ty`, until R3582.
+  - `erase_origins` over a `Ty` and over a handle leave a `StringSpan`
+    constant's type differently, so the two sides of a comparison are erased
+    in one form.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over
+    2,273. Checking the bundled library from source takes the time it did
+    (9.2 s in a release build).
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

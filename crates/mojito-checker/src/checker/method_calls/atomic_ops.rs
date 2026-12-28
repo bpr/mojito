@@ -32,7 +32,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -129,7 +129,7 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.held_type(self.infer(argument)?))
+            .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
         if op == AtomicOp::Fence {
             if let Some(value) = attribute("_type")
@@ -146,43 +146,42 @@ impl Checker<'_> {
                 ));
             }
             self.record_atomic_op(span, op, ordering, failure_ordering, syncscope)?;
-            return Ok(Ty::none());
+            return Ok(AstType::none(self.ctx));
         }
-        let element = (self.asked(&operands[0]).kgen_pointee(self.ctx))
+        let element = (operands[0].kgen_pointee(self.ctx))
             .filter(|element| is_scalar_storage(self.ctx, *element))
             .ok_or_else(|| {
                 invalid(format!(
                     "operand #0 must be a '!kgen.pointer' to one-lane '!kgen.simd' storage, but \
                      got '{}'",
-                    operands[0]
+                    operands[0].display(self.printer())
                 ))
             })?;
-        let element = self.held_type(element)?;
         if let Some((index, found)) = operands
             .iter()
             .enumerate()
             .skip(1)
-            .find(|(_, found)| **found != element)
+            .find(|(_, found)| !found.is_equal_canon(self.ctx, element))
         {
             return Err(invalid(format!(
-                "operand #{index} of type '{found}' is not the element of '{}'",
-                operands[0]
+                "operand #{index} of type '{}' is not the element of '{}'",
+                found.display(self.printer()),
+                operands[0].display(self.printer())
             )));
         }
         let result = if let AtomicOp::Rmw(_) = op {
             let declared = self.mlir_result_type(required("_type")?)?;
-            if declared != element {
+            if !declared.is_equal_canon(self.ctx, element) {
                 return Err(invalid(format!(
-                    "result type '{declared}' is not the element of '{}'",
-                    operands[0]
+                    "result type '{}' is not the element of '{}'",
+                    declared.display(self.printer()),
+                    operands[0].display(self.printer())
                 )));
             }
             element
         } else {
-            held(self.seam.tuple_storage(&[
-                element,
-                mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Bool, 1),
-            ]))?
+            let stored = AstType::scalar_storage(self.ctx, Dtype::Bool);
+            AstType::storage_of(self.ctx, vec![element, stored])
         };
         self.record_atomic_op(span, op, ordering, failure_ordering, syncscope)?;
         Ok(result)

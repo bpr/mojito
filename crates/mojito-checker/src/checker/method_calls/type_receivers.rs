@@ -24,7 +24,7 @@ impl Checker<'_> {
         object: &Expr,
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -49,7 +49,7 @@ impl Checker<'_> {
                     .infer_type_param_copy_construction(
                         span.clone(),
                         method,
-                        &ty,
+                        self.type_handle(&ty)?,
                         param_args,
                         args,
                         kwargs,
@@ -60,7 +60,7 @@ impl Checker<'_> {
                 return Err(self.not_default_constructible(method, &ty));
             }
             self.record_default_construction(span.clone(), method, &ty)?;
-            return Ok(Some(ty));
+            return self.type_handle(&ty).map(Some);
         }
         // `Self.width()`: a static method of the enclosing struct, called on
         // the instance `Self` is bound to, the struct over its own
@@ -68,7 +68,7 @@ impl Checker<'_> {
         if let ExprKind::Identifier(name) = &object.kind
             && name == "Self"
             && let Some(owner) = self.self_struct_owner()
-            && let Some(instance) = self.self_type().cloned()
+            && let Some(instance) = self.self_type().map(|ty| self.asked(ty))
             && self
                 .structs
                 .get(&owner)
@@ -78,7 +78,7 @@ impl Checker<'_> {
             let (ty, receiver) = self.infer_struct_static_call(
                 span.clone(),
                 &owner,
-                (&[], Some(&instance)),
+                (&[], Some(instance)),
                 method,
                 call,
             )?;
@@ -147,10 +147,22 @@ impl Checker<'_> {
         // `Int` spells) is the type the alias names, on which upstream
         // looks the member up as on any spelling of that type.
         if let Some(instance) = self.alias_application_instance(object) {
-            return self.infer_instance_receiver_call(span, object, &instance?, method, call);
+            return self.infer_instance_receiver_call(
+                span,
+                object,
+                self.type_handle(&instance?)?,
+                method,
+                call,
+            );
         }
         if let Some(instance) = self.type_of_receiver(object) {
-            return self.infer_instance_receiver_call(span, object, &instance?, method, call);
+            return self.infer_instance_receiver_call(
+                span,
+                object,
+                self.type_handle(&instance?)?,
+                method,
+                call,
+            );
         }
         if let ExprKind::Identifier(sname) = &object.kind {
             return self.infer_struct_name_call(span, object, sname, method, call);
@@ -169,9 +181,9 @@ impl Checker<'_> {
         span: SourceSpan,
         (object, method): (&Expr, &str),
         arguments: &[mojito_ast::ast::ParamArg],
-        expected: Option<&Ty>,
+        expected: Option<AstType>,
         record: bool,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let Some((owner, parametric)) = self.static_method_owner(object, method) else {
             return Ok(None);
         };
@@ -187,7 +199,7 @@ impl Checker<'_> {
         // only an expected type or a bracket's operands select one.
         if mojito_symbol::symbol::is_initializer_member(method)
             && arguments.is_empty()
-            && expected.is_none_or(|expected| expected.callable().is_none())
+            && expected.is_none_or(|expected| expected.callable(self.ctx).is_none())
             && self.conforms_to(held(self.seam.applied(&owner, &receiver))?, "Movable")
         {
             return Err(TypeError::BadCall {
@@ -254,7 +266,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         bracket: &StaticMethodBracket<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.infer_static_method_value(
             expr.source_span(),
             (bracket.receiver, bracket.method),
@@ -357,16 +369,18 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         object: &Expr,
-        instance: &Ty,
+        instance: AstType,
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let no_such_method = || TypeError::NoSuchMethod {
-            object_type: instance.to_string(),
+            object_type: instance.display(self.printer()).to_string(),
             method: method.to_string(),
         };
-        let (name, arguments) =
-            mojito_types::types::nominal_parts(instance).ok_or_else(no_such_method)?;
+        let applied = instance
+            .dyn_cast::<StructType>(self.ctx)
+            .ok_or_else(no_such_method)?;
+        let name = applied.symbol.as_str();
         let signatures = self
             .structs
             .get(name)
@@ -382,7 +396,8 @@ impl Checker<'_> {
             )?;
             // Lowering names the static by, and hands the elaborator, the
             // instance the receiver denotes.
-            self.record_at(object.source_span()).ty = Some(self.instance_of(name, &arguments)?);
+            self.record_at(object.source_span()).ty =
+                Some(self.instance_of(name, &self.held_arguments(&applied.args)?)?);
             // A receiver spelled through an alias names no struct for
             // lowering to compose the symbol from.
             self.record_at(span.clone())
@@ -412,7 +427,7 @@ impl Checker<'_> {
         sname: &str,
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let MethodCallArguments {
             param_args,
             args,

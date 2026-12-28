@@ -16,7 +16,7 @@ impl Checker<'_> {
         object: &Expr,
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.with_argument_memo(|| self.infer_method_call_viewed(span, object, method, call))
             .map(|result| self.restore_pack_elements(result))
     }
@@ -62,7 +62,7 @@ impl Checker<'_> {
         object: &Expr,
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             args,
             kwargs,
@@ -101,16 +101,15 @@ impl Checker<'_> {
             && param_args.is_empty()
             && obj_ty.is_int_literal(self.ctx)
         {
-            return Ok(Ty::index());
+            return Ok(AstType::index(self.ctx));
         }
-        let obj_ty = self.held_type(obj_ty)?;
         self.borrow_reference_receiver(object);
         let site = MethodCallSite {
             span,
             object,
             method,
             call,
-            obj_ty: &obj_ty,
+            obj_ty,
         };
         if let Some(ty) = self.infer_intrinsic_receiver_call(site)? {
             return Ok(ty);
@@ -133,10 +132,10 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         object: &Expr,
-        obj_ty: &Ty,
+        obj_ty: AstType,
         method: &str,
         args: &[Expr],
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let site = MethodCallSite {
             span,
             object,
@@ -168,7 +167,7 @@ impl Checker<'_> {
         &self,
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -202,20 +201,13 @@ impl Checker<'_> {
                 error,
             )?;
         }
-        let selected_target = resolved
-            .lowered_name
-            .clone()
-            .or_else(|| match obj_ty.kind() {
-                struct_ty
-                    if let Some((name, _)) = struct_ty.as_non_pointer_struct()
-                        && self.structs.contains_key(name) =>
-                {
-                    Some(format!("{name}.{method}"))
-                }
-                _ => self
-                    .declared_receiver_member(obj_ty, method)
-                    .map(|(name, _)| format!("{name}.{method}")),
-            });
+        let selected_target = resolved.lowered_name.clone().or_else(|| {
+            obj_ty
+                .non_pointer_struct(self.ctx)
+                .filter(|applied| self.structs.contains_key(applied.symbol.as_str()))
+                .or_else(|| self.declared_receiver_member(obj_ty, method))
+                .map(|applied| format!("{}.{method}", applied.symbol))
+        });
         if let Some(target) = &selected_target {
             self.record_at(span.clone()).overload_target = Some(target.clone());
         }
@@ -245,7 +237,7 @@ impl Checker<'_> {
             )?;
         }
         if let Some(reference) = reference_result {
-            return Ok(reference.referent);
+            return self.type_handle(&reference.referent);
         }
         let declared_return = resolved
             .declared_return
@@ -253,7 +245,7 @@ impl Checker<'_> {
             .transpose()?;
         let result = self.rebase_self_struct_result(self.held_type(resolved.return_type)?, object);
         let result = self.rebase_self_place_pointer(result, object, declared_return.as_ref());
-        Ok(self.bind_call_result_origins(span, result))
+        self.type_handle(&self.bind_call_result_origins(span, result))
     }
 }
 

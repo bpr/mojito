@@ -601,7 +601,7 @@ impl Checker<'_> {
                     mode: BindingMode::Var,
                 } => {
                     self.require_element_copy(element)?;
-                    let declared = self.inferred_binding_ty(elem, name)?;
+                    let declared = self.inferred_binding_ty(self.type_handle(elem)?, name)?;
                     self.declare(name, declared)?;
                     leaves.push(self.declared_leaf(name));
                 }
@@ -665,7 +665,7 @@ impl Checker<'_> {
     fn declared_leaf(&self, name: &str) -> DeclaredLeaf {
         DeclaredLeaf {
             binding: self.lookup_owner(name),
-            binding_ty: self.lookup(name).cloned(),
+            binding_ty: self.lookup(name).and_then(|ty| self.held_type(ty).ok()),
         }
     }
 
@@ -696,12 +696,12 @@ impl Checker<'_> {
         }
         let target_ty = self.check_place(place)?;
         self.record_place_write_invalidation(place.source_span(), place);
-        if !self.converts_by_origins(self.asked(elem), self.asked(&target_ty)) {
-            if let Some(mismatch) = self.struct_origin_mismatch(elem, &target_ty) {
+        if !self.converts_by_origins(self.asked(elem), target_ty) {
+            if let Some(mismatch) = self.struct_origin_mismatch(elem, &self.held_type(target_ty)?) {
                 return Err(mismatch);
             }
             return Err(TypeError::TypeMismatch {
-                expected: target_ty.to_string(),
+                expected: target_ty.display(self.printer()).to_string(),
                 found: elem.to_string(),
                 context: "unpacking into a place".to_string(),
             });
@@ -756,20 +756,14 @@ impl Checker<'_> {
             return Err(TypeError::AssignToUndeclared(name.to_string()));
         }
         self.check_capture_access(name, true)?;
-        let Some(existing) = self
-            .lookup(name)
-            .filter(|_| self.is_binding_mutable(name))
-            .cloned()
-        else {
+        let Some(existing) = self.lookup(name).filter(|_| self.is_binding_mutable(name)) else {
             return Err(TypeError::ImmutableBinding(name.to_string()));
         };
-        let reference = self.lookup_ref_binding(name).cloned();
-        let target = reference
-            .as_ref()
-            .map_or(&existing, |reference| &reference.referent);
-        if !self.converts_by_origins(self.asked(elem), self.asked(target)) {
+        let reference = self.lookup_ref_binding(name);
+        let target = self.lookup_referent(name).unwrap_or(existing);
+        if !self.converts_by_origins(self.asked(elem), target) {
             return Err(TypeError::TypeMismatch {
-                expected: target.to_string(),
+                expected: target.display(self.printer()).to_string(),
                 found: elem.to_string(),
                 context: format!("unpacking into '{name}'"),
             });
@@ -785,6 +779,7 @@ impl Checker<'_> {
             // expression, so its complete slot metadata is retained explicitly
             // for the emitter and for a nested closure that captures the
             // introduction.
+            let existing = self.held_type(existing)?;
             let value_ty =
                 reference.map_or_else(|| existing.clone(), |reference| reference.referent);
             self.record_at(place.source_span()).ty = Some(value_ty);

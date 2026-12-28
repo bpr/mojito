@@ -44,6 +44,11 @@ impl TableType {
         })
     }
 
+    /// `ty` with `handle`, the node it is ([`super::Seam::table`]).
+    pub(super) const fn paired(handle: AstType, ty: Ty) -> Self {
+        Self { handle, ty }
+    }
+
     /// The type as the dialects hold it.
     #[must_use]
     pub const fn handle(&self) -> AstType {

@@ -37,10 +37,13 @@ use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_op
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::known_dtype;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::types::{NeverType, ParamType, ParamTypeBody, SimdWidthSlot};
+use mojito_dialect::kgen::types::{
+    GeneratorType, NeverType, ParamType, ParamTypeBody, SimdWidthSlot,
+};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginPayload, import_origin};
 use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mangling::contract_target;
 use mojito_dialect::mojito::ComptimeListType;
 use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::PayloadTyArg;
@@ -80,8 +83,8 @@ use mojito_types::param_expr::{
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, GenericConstraint, OriginMutability,
     ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, array_element, array_type, contains_infer,
-    dict_elements, dict_type, is_scalar_simd, list_element, list_type, set_element, set_type,
-    simd_slots, tuple_elements, tuple_type as nominal_tuple_type,
+    dict_elements, dict_type, list_element, list_type, set_type, simd_slots, tuple_elements,
+    tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -339,25 +342,25 @@ pub fn enum_support_source() -> Option<String> {
 /// The rejection of the parametric function type `ty` read as a runtime
 /// value, as the pin rejects a bare reference that binds none of its
 /// parameters: the note names the first unbound one.
-pub(crate) fn parametric_runtime_closure(ty: &Ty) -> TypeError {
+pub(crate) fn parametric_runtime_closure(seam: &Seam, ty: AstType) -> TypeError {
     TypeError::ParametricRuntimeClosure {
-        unbound: first_unbound_parameter(ty),
+        unbound: first_unbound_parameter(seam, ty),
     }
 }
 
 /// Whether `ty` is a parametric function that leaves a declared parameter
 /// unbound, which converts to no non-parametric function type: upstream
 /// infers no specialization from the slot a reference fills.
-pub(crate) fn is_unbound_parametric_function(ty: &Ty) -> bool {
-    first_unbound_parameter(ty).is_some()
+pub(crate) fn is_unbound_parametric_function(seam: &Seam, ty: AstType) -> bool {
+    first_unbound_parameter(seam, ty).is_some()
 }
 
 /// Whether `ty` is a generic function that leaves a declared parameter
 /// unbound, which is no run-time value. A generator read unapplied
 /// (`Add[1, _]`) is one: upstream's trivial register value of
 /// `!kgen.generator` type.
-pub(crate) fn is_unbound_generic_function(ty: &Ty) -> bool {
-    ty.is_generic_function() && is_unbound_parametric_function(ty)
+pub(crate) fn is_unbound_generic_function(seam: &Seam, ty: AstType) -> bool {
+    ty.generic_func(seam.ctx()).is_some() && is_unbound_parametric_function(seam, ty)
 }
 
 /// A static type checker over the parsed AST.
@@ -1222,14 +1225,6 @@ impl<'c> Checker<'c> {
             .map_or(Some(element), |elements| elements.get(index).copied())
     }
 
-    /// The alternatives of the variant storage `ty` is.
-    fn variant_alternatives(&self, ty: &Ty) -> Result<Option<Vec<Ty>>, TypeError> {
-        self.asked(ty)
-            .variant_alternatives(self.ctx)
-            .map(|alternatives| self.held_types(alternatives))
-            .transpose()
-    }
-
     /// The type of the compile-time value `value`. `None` for a type, a list,
     /// or a tuple, whose meta-type is no value's.
     fn value_type(&self, value: &ParamExpr) -> Option<AstType> {
@@ -1240,11 +1235,6 @@ impl<'c> Checker<'c> {
     fn is_value_of<T: pliron::r#type::Type>(&self, value: &ParamExpr) -> bool {
         self.value_type(value)
             .is_some_and(|ty| ty.isa::<T>(self.ctx))
-    }
-
-    /// The type that says a value is some type that conforms to `traits`.
-    fn trait_metatype(&self, traits: Vec<String>) -> Result<Ty, TypeError> {
-        self.held_type(AstType::trait_metatype(self.ctx, traits))
     }
 
     /// Whether `error`, the type a signature raises, is the one that never is.
@@ -1787,22 +1777,22 @@ impl<'c> Checker<'c> {
     /// active. Callable arguments are included because Mojito supports only
     /// non-escaping downward funargs: their environments may be invoked by the
     /// callee before it returns.
-    fn call_capture_effects<'a>(
+    fn call_capture_effects(
         &self,
-        types: impl IntoIterator<Item = &'a Ty>,
+        types: impl IntoIterator<Item = AstType>,
     ) -> Vec<mojito_types::origin::CaptureOrigin> {
         use mojito_types::origin::CaptureOriginSet;
         let captures = types
             .into_iter()
-            .flat_map(|ty| self.concrete_callable_captures(self.asked(ty)))
+            .flat_map(|ty| self.concrete_callable_captures(ty))
             .collect::<Vec<_>>();
         CaptureOriginSet::concrete(captures).0
     }
 
-    fn record_call_capture_effects<'a>(
+    fn record_call_capture_effects(
         &self,
         span: SourceSpan,
-        types: impl IntoIterator<Item = &'a Ty>,
+        types: impl IntoIterator<Item = AstType>,
     ) -> Vec<mojito_types::origin::CaptureOrigin> {
         let captures = self.call_capture_effects(types);
         if captures.is_empty() {
@@ -1824,7 +1814,7 @@ impl<'c> Checker<'c> {
     fn record_call_environment_effects(
         &self,
         span: SourceSpan,
-        callable: &Ty,
+        callable: AstType,
         param_args: &[mojito_ast::ast::ParamArg],
         attributes: &[Option<TyArg>],
         args: &[Expr],
@@ -1838,12 +1828,12 @@ impl<'c> Checker<'c> {
         let checked_argument_type = |expression: &Expr| {
             let checked = { self.fact(&expression.source_span(), |facts| facts.ty.as_ref()) };
             match checked {
-                Some(ty) => Ok(ty),
-                None => self.infer(expression).and_then(|ty| self.held_type(ty)),
+                Some(ty) => self.type_handle(&ty),
+                None => self.infer(expression),
             }
         };
         let mut types = Vec::with_capacity(1 + param_args.len() + args.len() + kwargs.len());
-        types.push(callable.clone());
+        types.push(callable);
         for expression in runtime_param_arg_expressions(param_args, attributes) {
             // A bracket argument is a compile-time position.
             let _position = self.comptime_position();
@@ -1855,7 +1845,7 @@ impl<'c> Checker<'c> {
         for argument in kwargs {
             types.push(checked_argument_type(&argument.value)?);
         }
-        self.record_call_capture_effects(span, &types);
+        self.record_call_capture_effects(span, types);
         Ok(())
     }
 
@@ -2172,7 +2162,7 @@ impl<'c> Checker<'c> {
         let refined_from = from_arm.0 != from.0;
         if self.unrefined_value_coerces(from_arm, to_arm) {
             if refined_from {
-                self.record_rebind(expression, &self.held_type(from)?, &self.held_type(to)?);
+                self.record_rebind(expression, from, to)?;
             } else {
                 self.record_literal_materializations(expression, from, to_arm)?;
                 self.record_conversion_rebind(expression, to_arm, to)?;
@@ -2266,14 +2256,14 @@ impl<'c> Checker<'c> {
     /// known, otherwise the signature-qualified abstract dispatch target for a
     /// `def(...)` value. Runtime retargeting uses the latter only when the value
     /// is a callable struct.
-    fn indirect_callable_target(&self, callable: &Ty) -> Option<String> {
-        if let Some(applied) = self.asked(callable).non_pointer_struct(self.ctx) {
+    fn indirect_callable_target(&self, callable: AstType) -> Option<String> {
+        if let Some(applied) = callable.non_pointer_struct(self.ctx) {
             return self
                 .structs
                 .get(applied.symbol.as_str())
                 .and_then(|info| info.callable_target.clone());
         }
-        callable_contract_target(callable)
+        contract_target(self.ctx, callable.0)
     }
 
     /// The `def(...)` contract a type conforms to, as upstream reads a
@@ -2926,7 +2916,7 @@ impl<'c> Checker<'c> {
             })
             .collect::<Vec<_>>();
         if matches.is_empty() && parametric_parameter.get() {
-            return Err(parametric_runtime_closure(&self.held_type(from)?));
+            return Err(parametric_runtime_closure(&self.seam, from));
         }
         // A candidate binding the source to a regular parameter beats one
         // collecting it, as a call prefers a non-variadic overload.
@@ -3573,14 +3563,14 @@ impl<'c> Checker<'c> {
         if casts_to_scalar(self.ctx, ty.0) {
             return Ok(());
         }
-        let receiver_ty = self.held_type(self.capable_type(ty))?;
+        let receiver_ty = self.capable_type(ty);
         let call_span = SourceSpan::syntax(
             operand.source.clone(),
             operand.span,
             SyntaxId::derived(operand.syntax_id, TRUTHINESS_CALL_ORDINAL),
         );
         let result =
-            self.infer_operator_method_call(&call_span, operand, &receiver_ty, "__bool__", &[]);
+            self.infer_operator_method_call(&call_span, operand, receiver_ty, "__bool__", &[]);
         let facts = self.emitter.borrow_mut().remove(&call_span);
         let Some(result) = result? else {
             return Err(TypeError::MatchPattern(format!(
@@ -3588,7 +3578,7 @@ impl<'c> Checker<'c> {
                 ty = ty.display(self.printer())
             )));
         };
-        require_dunder_ret(result, &Ty::bool(), "__bool__")?;
+        self.require_dunder_ret(result, AstType::bool(self.ctx), "__bool__")?;
         let facts = facts.unwrap_or_default();
         let call = facts.selected_call.ok_or_else(|| {
             TypeError::Unsupported(format!(
@@ -3634,8 +3624,8 @@ impl<'c> Checker<'c> {
             || self.param_has_bound(bounded, LangItem::Boolable.linked())
         {
             Ok(true)
-        } else if let Some(result) = self.struct_dunder(&self.held_type(ty)?, "__bool__", &[]) {
-            require_dunder_ret(result?, &Ty::bool(), "__bool__")?;
+        } else if let Some(result) = self.struct_dunder(ty, "__bool__", &[]) {
+            self.require_dunder_ret(result?, AstType::bool(self.ctx), "__bool__")?;
             Ok(true)
         } else if ty.reflects_no_conformance(self.ctx) {
             // An MLIR type (`i1`, `index`) declares no `__bool__`, and the
@@ -5406,8 +5396,13 @@ impl RaiseSiteKind {
 
 /// The first declared binder of the generator `ty` a bare reference leaves
 /// unbound, read off its whole declared list ([`ParamDecl::first_unbound`]).
-fn first_unbound_parameter(ty: &Ty) -> Option<(String, String)> {
-    ty.generator_params()
+fn first_unbound_parameter(seam: &Seam, ty: AstType) -> Option<(String, String)> {
+    if !ty.isa::<GeneratorType>(seam.ctx()) {
+        return None;
+    }
+    seam.ty(ty)
+        .ok()?
+        .generator_params()
         .and_then(mojito_types::types::ParamDecl::first_unbound)
 }
 

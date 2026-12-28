@@ -689,11 +689,10 @@ impl Checker<'_> {
     /// whose `m` stays symbolic (a generic body's `p.unsafe_mut_cast[m]()`),
     /// as the pointer to `o` at the mutability `o` alone has: a pointer's
     /// `mut` names no value parameter. Any other type is `ty`.
-    pub(super) fn settle_symbolic_cast_pointer(&self, ty: Ty) -> Ty {
+    pub(super) fn settle_symbolic_cast_pointer(&self, ty: AstType) -> AstType {
         let ctx = self.ctx;
-        let pointer = (self.seam.handle(&ty).ok())
-            .and_then(|ty| pointer_struct(ctx, ty.0))
-            .filter(|pointer| is_symbolic_cast(ctx, pointer.origin));
+        let pointer =
+            pointer_struct(ctx, ty.0).filter(|pointer| is_symbolic_cast(ctx, pointer.origin));
         let Some(pointer) = pointer else {
             return ty;
         };
@@ -709,8 +708,7 @@ impl Checker<'_> {
                 },
                 pointer.address_space.clone(),
             ];
-            let settled = application(ctx, LangItem::Pointer.linked(), args);
-            self.seam.ty(AstType(settled)).ok()
+            Some(AstType(application(ctx, LangItem::Pointer.linked(), args)))
         });
         settled.unwrap_or(ty)
     }
@@ -1056,7 +1054,7 @@ impl Checker<'_> {
     /// `None` for any other base. A bracket over a function's name binds
     /// its parameters in place (`twice[4]`), and one over a static read
     /// through its struct binds the static's (`S.gst[10]`).
-    pub(super) fn infer_bracket_callable(&self, expr: &Expr) -> Option<Result<Ty, TypeError>> {
+    pub(super) fn infer_bracket_callable(&self, expr: &Expr) -> Option<Result<AstType, TypeError>> {
         if let Some((name, args)) = self.bracket_callable(expr) {
             return Some(self.bind_bracket_callable(expr, &name, &args, None, true));
         }
@@ -1072,9 +1070,9 @@ impl Checker<'_> {
         expr: &Expr,
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
-        expected: Option<&Ty>,
+        expected: Option<AstType>,
         record: bool,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.infer_specialized_callable_value(
             expr.source_span(),
             CallableValueSource::Binding(name),
@@ -1099,9 +1097,9 @@ impl Checker<'_> {
         span: SourceSpan,
         source: CallableValueSource<'_>,
         arguments: &[mojito_ast::ast::ParamArg],
-        expected: Option<&Ty>,
+        expected: Option<AstType>,
         record: bool,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let Some((selected, instance_arguments, target)) =
             self.specialized_callable_value(&span, source, arguments, expected, record)?
         else {
@@ -1134,7 +1132,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).overload_target = Some(target);
             self.record_at(span).ty = Some(selected.clone());
         }
-        Ok(Some(selected))
+        self.type_handle(&selected).map(Some)
     }
 
     /// `ty`, the type of the function value the binding `name` reads,
@@ -1149,7 +1147,7 @@ impl Checker<'_> {
         own: &[TyArg],
         ty: Ty,
     ) -> Ty {
-        if !takes_defaults(&ty) || !self.crosses_to_runtime() {
+        if !takes_defaults(&self.seam, &ty) || !self.crosses_to_runtime() {
             return ty;
         }
         if let Some(function) = self.folded_function_callee(name) {
@@ -1186,7 +1184,7 @@ impl Checker<'_> {
         own: &[TyArg],
         ty: Ty,
     ) -> Ty {
-        if !takes_defaults(&ty) || !self.crosses_to_runtime() {
+        if !takes_defaults(&self.seam, &ty) || !self.crosses_to_runtime() {
             return ty;
         }
         let mut function = declared.clone();
@@ -1212,7 +1210,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         source: CallableValueSource<'_>,
         arguments: &[mojito_ast::ast::ParamArg],
-        expected: Option<&Ty>,
+        expected: Option<AstType>,
         record: bool,
     ) -> Result<Option<(Ty, Vec<TyArg>, String)>, TypeError> {
         let Some(CallableValueCandidates {
@@ -1228,10 +1226,10 @@ impl Checker<'_> {
             &callable
         {
             if let Some(expected) = expected
-                && self.asked(expected).callable(self.ctx).is_none()
+                && expected.callable(self.ctx).is_none()
             {
                 return Err(TypeError::FunctionConversion {
-                    expected: expected.to_string(),
+                    expected: expected.display(self.printer()).to_string(),
                 });
             }
             // Each candidate is specialized inside a probe; the one that
@@ -1246,13 +1244,14 @@ impl Checker<'_> {
                             .filter(|(specialized, _)| {
                                 // A parametric function binds none of its
                                 // parameters, so it is of no other type.
-                                let unbound = super::is_unbound_parametric_function(specialized);
+                                let specialized = self.asked(specialized);
+                                let unbound =
+                                    super::is_unbound_parametric_function(&self.seam, specialized);
                                 expected.map_or(!unbound, |expected| {
-                                    !(expected.as_func().is_some() && unbound)
-                                        && self.value_coerces(
-                                            self.asked(specialized),
-                                            self.asked(expected),
-                                        )
+                                    !(expected
+                                        .isa::<mojito_dialect::kgen::types::FuncType>(self.ctx)
+                                        && unbound)
+                                        && self.value_coerces(specialized, expected)
                                 })
                             })
                     })
@@ -1266,13 +1265,13 @@ impl Checker<'_> {
                 (0, Some(expected)) => {
                     return Err(TypeError::NoOverloadOfType {
                         name: name.to_string(),
-                        expected: expected.to_string(),
+                        expected: expected.display(self.printer()).to_string(),
                     });
                 }
                 (_, Some(expected)) => {
                     return Err(TypeError::AmbiguousOverloadOfType {
                         name: name.to_string(),
-                        expected: expected.to_string(),
+                        expected: expected.display(self.printer()).to_string(),
                     });
                 }
             };
@@ -1304,7 +1303,7 @@ impl Checker<'_> {
     /// (`S.get`) that lowers to it.
     pub(super) fn function_symbol_signature(&self, symbol: &str) -> Option<Ty> {
         if let Some(ty) = self.lookup(symbol) {
-            return Some(ty.clone());
+            return self.held_type(ty).ok();
         }
         let (owner, method) = mojito_symbol::symbol::split_method_symbol(
             super::comptime_validation::overload_base(symbol),
@@ -1989,7 +1988,7 @@ impl Checker<'_> {
         (self.names_function(name)
             || self
                 .lookup(name)
-                .is_some_and(|ty| self.is_closure_storage(self.asked(ty))))
+                .is_some_and(|ty| self.is_closure_storage(ty)))
             && (self.lookup_callable_origins(name).is_some()
                 || self.is_compile_time_binding(name)
                 || self.is_value_parameter(name))
@@ -2012,11 +2011,11 @@ impl Checker<'_> {
             } => self.static_value_candidates(owner, method, receiver),
             CallableValueSource::Binding(name) => {
                 let callable = match (self.lookup_overloads(name), self.lookup(name)) {
-                    (Some(candidates), _) => ReadCallable::Overloads(candidates),
+                    (Some(candidates), _) => ReadCallable::Overloads(self.held_types(candidates)?),
                     (None, Some(ty))
-                        if ty.is_function() || self.is_closure_storage(self.asked(ty)) =>
+                        if ty.callable(self.ctx).is_some() || self.is_closure_storage(ty) =>
                     {
-                        ReadCallable::One(ty.clone())
+                        ReadCallable::One(self.held_type(ty)?)
                     }
                     _ => return Ok(None),
                 };
@@ -2503,8 +2502,9 @@ fn spelled_origin_type(binder: &mojito_types::param_expr::ParamRef, lit: bool) -
 
 /// Whether `ty` is a function value's type whose calls may leave an
 /// argument out, and which does not say yet whose defaults they take.
-fn takes_defaults(ty: &Ty) -> bool {
-    !super::is_unbound_parametric_function(ty)
+fn takes_defaults(seam: &Seam<'_>, ty: &Ty) -> bool {
+    seam.handle(ty)
+        .is_ok_and(|ty| !super::is_unbound_parametric_function(seam, ty))
         && ty
             .kind()
             .callable()

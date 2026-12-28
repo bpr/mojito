@@ -36,7 +36,7 @@ struct MethodCallSite<'a> {
     object: &'a Expr,
     method: &'a str,
     call: MethodCallArguments<'a>,
-    obj_ty: &'a Ty,
+    obj_ty: AstType,
 }
 
 /// A receiver family's answer: the selected signature, `None` when the

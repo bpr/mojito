@@ -6,9 +6,6 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::types::SimdDtypeSlot;
 use mojito_dialect::types::PayloadDtype;
 
-pub(super) use mojito_types::conformance::{is_numeric, is_scalar};
-pub(super) use mojito_types::types::default_literal;
-
 /// Whether a call's linked callee is the library's `len`.
 pub(super) fn names_len(callee: &str) -> bool {
     callee == LangItem::Len.linked()
@@ -17,21 +14,6 @@ pub(super) fn names_len(callee: &str) -> bool {
 /// Whether a call's linked callee is the library's `range`.
 pub(super) fn names_range(callee: &str) -> bool {
     callee == LangItem::Range.linked()
-}
-
-/// Enforce that a builtin-driven dunder (`__len__`/`__str__`/`__contains__`)
-/// returns its Mojo-mandated type, so `len`/`String`/`in` on a user struct stay
-/// well-typed.
-pub(super) fn require_dunder_ret(ret: Ty, expected: &Ty, name: &str) -> Result<Ty, TypeError> {
-    if ret == *expected {
-        Ok(ret)
-    } else {
-        Err(TypeError::TypeMismatch {
-            expected: expected.to_string(),
-            found: ret.to_string(),
-            context: format!("return type of '{name}'"),
-        })
-    }
 }
 
 /// The common type of two numeric operands, coercing literals as needed, or
@@ -49,6 +31,26 @@ pub(super) fn common_numeric(ctx: &Context, a: AstType, b: AstType) -> Option<As
 /// Typing rules for compiler-known builtin types and operations, and the
 /// dtype-inferred scalar `range` family.
 impl Checker<'_> {
+    /// Enforce that a builtin-driven dunder (`__len__`/`__str__`/`__contains__`)
+    /// returns its Mojo-mandated type, so `len`/`String`/`in` on a user struct
+    /// stay well-typed.
+    pub(super) fn require_dunder_ret(
+        &self,
+        ret: AstType,
+        expected: AstType,
+        name: &str,
+    ) -> Result<AstType, TypeError> {
+        if ret.is_equal_canon(self.ctx, expected) {
+            Ok(ret)
+        } else {
+            Err(TypeError::TypeMismatch {
+                expected: expected.display(self.printer()).to_string(),
+                found: ret.display(self.printer()).to_string(),
+                context: format!("return type of '{name}'"),
+            })
+        }
+    }
+
     /// Whether `ty` is an opaque type parameter, or a conditional type whose
     /// condition is still open, conforming to the named trait `bound`, by a
     /// bound that is or refines it, an assumed conformance, or both arms'.

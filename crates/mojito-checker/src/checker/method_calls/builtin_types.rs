@@ -26,16 +26,17 @@ impl Checker<'_> {
     /// back to its own operator/builtin error.
     pub(in crate::checker) fn struct_dunder(
         &self,
-        recv: &Ty,
+        recv: AstType,
         name: &str,
-        args: &[&Ty],
-    ) -> Option<Result<Ty, TypeError>> {
+        args: &[AstType],
+    ) -> Option<Result<AstType, TypeError>> {
         let (info, sig, targs) = self.struct_dunder_signature_for(recv, name, args)?;
-        let params: Vec<Ty> = sig
-            .params
-            .iter()
-            .map(|t| self.substitute_at(t.ty(), info, &targs))
-            .collect();
+        let at_receiver =
+            |ty: &TableType| self.type_handle(&self.substitute_at(ty.ty(), info, &targs));
+        let params: Vec<AstType> = match sig.params.iter().map(at_receiver).collect() {
+            Ok(params) => params,
+            Err(error) => return Some(Err(error)),
+        };
         if params.len() != args.len() {
             return Some(Err(TypeError::ArityMismatch {
                 name: name.to_string(),
@@ -44,15 +45,15 @@ impl Checker<'_> {
             }));
         }
         for (arg, expected) in args.iter().zip(&params) {
-            if !self.converts_by_origins(self.asked(arg), self.asked(expected)) {
+            if !self.converts_by_origins(*arg, *expected) {
                 return Some(Err(TypeError::TypeMismatch {
-                    expected: expected.to_string(),
-                    found: arg.to_string(),
+                    expected: expected.display(self.printer()).to_string(),
+                    found: arg.display(self.printer()).to_string(),
                     context: format!("argument to '{name}'"),
                 }));
             }
         }
-        Some(Ok(self.substitute_at(sig.ret.ty(), info, &targs)))
+        Some(at_receiver(&sig.ret))
     }
 
     /// The dunder overload implicit dispatch selects for `args`: among the
@@ -63,12 +64,13 @@ impl Checker<'_> {
     /// it is an instance of ([`Self::nominal_struct`]).
     pub(in crate::checker) fn struct_dunder_signature_for<'a>(
         &'a self,
-        recv: &'a Ty,
+        recv: AstType,
         name: &str,
-        args: &[&Ty],
-    ) -> Option<(&'a StructInfo, &'a MethodSig, std::borrow::Cow<'a, [TyArg]>)> {
-        let (sname, targs) = self.nominal_struct(recv)?;
-        let info = self.structs.get(sname)?;
+        args: &[AstType],
+    ) -> Option<(&'a StructInfo, &'a MethodSig, Vec<TyArg>)> {
+        let applied = self.nominal_struct(recv)?;
+        let targs = self.held_arguments(&applied.args).ok()?;
+        let info = self.structs.get(applied.symbol.as_str())?;
         let candidates = info.methods.get(name)?;
         let same_arity = || {
             candidates
@@ -78,7 +80,7 @@ impl Checker<'_> {
         let accepts = |sig: &MethodSig| {
             sig.params.iter().zip(args).all(|(param, arg)| {
                 self.value_coerces(
-                    self.asked(arg),
+                    *arg,
                     self.asked(&self.substitute_at(param.ty(), info, &targs)),
                 )
             })
@@ -98,11 +100,13 @@ impl Checker<'_> {
         &self,
         object: &Expr,
         method: &str,
-        elem: &Ty,
+        elem: AstType,
         args: &[Expr],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let no_such = || TypeError::NoSuchMethod {
-            object_type: list_type(elem.clone()).to_string(),
+            object_type: AstType::list_of(self.ctx, elem)
+                .display(self.printer())
+                .to_string(),
             method: method.to_string(),
         };
         let mutating = matches!(
@@ -116,22 +120,20 @@ impl Checker<'_> {
             return Err(TypeError::MutationRequiresVariable(method.to_string()));
         }
         // `remove`/`count`/`index` compare elements, so require an equatable type.
-        if matches!(method, "remove" | "count" | "index")
-            && !self.is_list_equatable(self.asked(elem))
-        {
+        if matches!(method, "remove" | "count" | "index") && !self.is_list_equatable(elem) {
             return Err(TypeError::TypeMismatch {
                 expected: "an equatable element type".to_string(),
-                found: elem.to_string(),
+                found: elem.display(self.printer()).to_string(),
                 context: format!("'{method}'"),
             });
         }
         // Require the argument at position `i` to coerce to the element type.
         let expect_elem = |tys: &[AstType], i: usize| -> Result<(), TypeError> {
-            if self.converts_by_origins(tys[i], self.asked(elem)) {
+            if self.converts_by_origins(tys[i], elem) {
                 Ok(())
             } else {
                 Err(TypeError::TypeMismatch {
-                    expected: elem.to_string(),
+                    expected: elem.display(self.printer()).to_string(),
                     found: tys[i].display(self.printer()).to_string(),
                     context: format!("argument to '{method}'"),
                 })
@@ -141,7 +143,7 @@ impl Checker<'_> {
             "append" => {
                 let tys = self.builtin_args("append", 1, args)?;
                 expect_elem(&tys, 0)?;
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             "insert" => {
                 let tys = self.builtin_args("insert", 2, args)?;
@@ -153,12 +155,12 @@ impl Checker<'_> {
                     });
                 }
                 expect_elem(&tys, 1)?;
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             "remove" => {
                 let tys = self.builtin_args("remove", 1, args)?;
                 expect_elem(&tys, 0)?;
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             "pop" => {
                 // `pop()` (last) or `pop(i)` — an optional `Int` index.
@@ -179,28 +181,28 @@ impl Checker<'_> {
                         });
                     }
                 }
-                Ok(elem.clone())
+                Ok(elem)
             }
             "clear" | "reverse" => {
                 self.builtin_args(method, 0, args)?;
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             "extend" => {
                 let tys = self.builtin_args("extend", 1, args)?;
-                let expected = list_type(elem.clone());
-                if !tys[0].is_equal_canon(self.ctx, self.type_handle(&expected)?) {
+                let expected = AstType::list_of(self.ctx, elem);
+                if !tys[0].is_equal_canon(self.ctx, expected) {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
+                        expected: expected.display(self.printer()).to_string(),
                         found: tys[0].display(self.printer()).to_string(),
                         context: "argument to 'extend'".to_string(),
                     });
                 }
-                Ok(Ty::none())
+                Ok(AstType::none(self.ctx))
             }
             "count" | "index" => {
                 let tys = self.builtin_args(method, 1, args)?;
                 expect_elem(&tys, 0)?;
-                Ok(Ty::int())
+                Ok(AstType::int(self.ctx))
             }
             _ => Err(no_such()),
         }
@@ -213,29 +215,19 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         _object: &Expr,
-        callable: &Ty,
+        callable: AstType,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
-        let (ret, _, error, ..) = self.infer_callable_ty(
-            &span,
-            "<callable>",
-            callable.clone(),
-            (&[], None),
-            args,
-            kwargs,
-        )?;
+    ) -> Result<AstType, TypeError> {
+        let (ret, _, error, ..) =
+            self.infer_callable_ty(&span, "<callable>", callable, (&[], None), args, kwargs)?;
         self.record_call_environment_effects(span.clone(), callable, &[], &[], args, kwargs)?;
         if let Some(target) = self.indirect_callable_target(callable) {
             self.record_at(span.clone()).overload_target = Some(target);
         }
-        self.record_at(span.clone()).field_invocation = Some(callable.clone());
-        if let Some(error) = error.filter(|ty| !self.is_never(self.asked(ty))) {
-            self.require_call_error(
-                span,
-                "call through a stored callable field",
-                self.type_handle(&error)?,
-            )?;
+        self.record_at(span.clone()).field_invocation = Some(self.held_type(callable)?);
+        if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
+            self.require_call_error(span, "call through a stored callable field", error)?;
         }
         Ok(ret)
     }

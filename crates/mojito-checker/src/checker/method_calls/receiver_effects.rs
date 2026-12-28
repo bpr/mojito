@@ -33,8 +33,8 @@ impl Checker<'_> {
                 SolvedTypes::of_instance(&self.seam, &decls, &self.held_arguments(arguments)?)
             },
         )?;
-        if let Some((struct_name, _)) = obj_ty.kind().as_non_pointer_struct() {
-            let method_key = format!("{struct_name}.{method}");
+        if let Some(applied) = obj_ty.non_pointer_struct(self.ctx) {
+            let method_key = format!("{}.{method}", applied.symbol);
             let effect_key = selected_target.unwrap_or(&method_key);
             self.apply_transfer_effects(effect_key, Some(object), args, span, &bindings)?;
             self.apply_call_through_effects(
@@ -45,10 +45,8 @@ impl Checker<'_> {
                 args,
                 span,
             )?;
-        } else if self.asked(obj_ty).is_type_parameter(self.ctx)
-            || self.asked(obj_ty).is_conditional(self.ctx)
-        {
-            let bounds = self.refined_bound(self.asked(obj_ty)).unwrap_or_default();
+        } else if obj_ty.is_type_parameter(self.ctx) || obj_ty.is_conditional(self.ctx) {
+            let bounds = self.refined_bound(obj_ty).unwrap_or_default();
             // Abstract trait dispatch has no concrete body: replay the union
             // of effects over every conforming implementation of the method
             // — the whole-program dispatch set. The method-name pre-filter is
@@ -116,7 +114,8 @@ impl Checker<'_> {
                     TypeError::ImmutableExpression => TypeError::BadCall {
                         func: method.to_string(),
                         reason: format!(
-                            "invalid use of mutating method on rvalue of type '{obj_ty}'"
+                            "invalid use of mutating method on rvalue of type '{}'",
+                            obj_ty.display(self.printer())
                         ),
                     },
                     other => other,
@@ -216,19 +215,21 @@ impl Checker<'_> {
         if resolved.consumes_receiver
             && (self.designates_place(object) || self.infer_reference_value(object).is_some())
         {
-            if !self.is_implicitly_copyable(self.asked(obj_ty)) {
+            if !self.is_implicitly_copyable(obj_ty) {
                 let context = format!("consuming receiver of method '{method}'");
-                if !self.is_copyable(self.asked(obj_ty)) {
+                if !self.is_copyable(obj_ty) {
                     return Err(TypeError::NonCopyable {
-                        ty: self.printed_type(obj_ty),
+                        ty: obj_ty
+                            .display(self.printer().eliding_infer_only())
+                            .to_string(),
                         context,
                     });
                 }
-                let transferable = self.is_movable(self.asked(obj_ty))
+                let transferable = self.is_movable(obj_ty)
                     && crate::checker::places::place_path(object)
                         .is_some_and(|(root, _)| self.is_binding_mutable(root));
                 return Err(TypeError::ImplicitCopy {
-                    ty: obj_ty.to_string(),
+                    ty: obj_ty.display(self.printer()).to_string(),
                     context,
                     transferable,
                     copyable: true,
@@ -244,25 +245,25 @@ impl Checker<'_> {
         // bounds need not prove `Movable`, as at the pin.
         if resolved.consumes_receiver
             && resolved.self_convention == Some(mojito_ast::ast::ArgConvention::Var)
-            && !self.asked(obj_ty).is_type_parameter(self.ctx)
-            && !self.is_movable(self.asked(obj_ty))
+            && !obj_ty.is_type_parameter(self.ctx)
+            && !self.is_movable(obj_ty)
         {
             return Err(TypeError::TraitNotSatisfied {
                 param: format!("receiver of method '{method}'"),
-                ty: obj_ty.to_string(),
+                ty: obj_ty.display(self.printer()).to_string(),
                 trait_name: "Movable".to_string(),
                 reason: self
-                    .trait_failure_reason(self.asked(obj_ty), "Movable")
+                    .trait_failure_reason(obj_ty, "Movable")
                     .or_else(|| Some("its 'Movable' conformance condition is false".to_string())),
             });
         }
         // An explicit destructor's `^` receiver is consumed where it lies.
         if resolved.consumes_receiver
             && matches!(object.kind, ExprKind::Transfer(_))
-            && let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
+            && let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
             && self
                 .structs
-                .get(name)
+                .get(applied.symbol.as_str())
                 .is_some_and(|info| info.explicit_destructors.contains_key(method))
         {
             self.record_at(object.source_span()).destroyed_transfer = true;
@@ -363,25 +364,22 @@ impl Checker<'_> {
         // The receiver's origin tail binds the struct's own binders in the
         // declared signature (`Self`, `RefBox[Self.o]`), whose slots fix
         // their own mutability; type parameters stay abstract there.
-        let receiver = self.type_handle(obj_ty)?;
-        let (tail_bindings, self_declared) = match obj_ty.kind() {
-            struct_ty if let Some((sname, targs)) = struct_ty.as_non_pointer_struct() => {
-                match self.structs.get(sname) {
-                    Some(info) => (
-                        {
-                            let mut bindings = info.instance_substitution(targs);
-                            bindings.govern(info.params.decls());
-                            bindings.infer_mutabilities(&|_, origin| {
-                                self.rooted_binder_mutability(origin)
-                            });
-                            bindings
-                        },
-                        held(self.seam.applied(sname, &info.self_arguments()))?,
-                    ),
-                    None => (OriginBindings::default(), receiver),
-                }
+        let instance = obj_ty.non_pointer_struct(self.ctx).and_then(|applied| {
+            let info = self.structs.get(applied.symbol.as_str())?;
+            Some((applied, info))
+        });
+        let (tail_bindings, self_declared) = match instance {
+            Some((applied, info)) => {
+                let targs = self.held_arguments(&applied.args)?;
+                let mut bindings = info.instance_substitution(&targs);
+                bindings.govern(info.params.decls());
+                bindings.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
+                (
+                    bindings,
+                    held(self.seam.applied(&applied.symbol, &info.self_arguments()))?,
+                )
             }
-            _ => (OriginBindings::default(), receiver),
+            None => (OriginBindings::default(), obj_ty),
         };
         let declared: Vec<AstType> = resolved
             .declared_params
@@ -405,7 +403,7 @@ impl Checker<'_> {
                 object,
                 convention: resolved.self_convention,
                 declared: replace_struct_origins(&self.seam, self_declared, &tail_bindings),
-                bound: receiver,
+                bound: obj_ty,
             }),
             &effective_conventions,
             &resolved.slots,
@@ -578,11 +576,11 @@ impl Checker<'_> {
     /// counts it (a pack's implicit list binder takes no slot), when the
     /// instance decides it.
     fn receiver_bool_argument(&self, object: &Expr, slot: usize) -> Option<bool> {
-        let receiver = self.held_type(self.infer(object).ok()?).ok()?;
-        let (name, arguments) = self.nominal_struct(&receiver)?;
+        let applied = self.nominal_struct(self.infer(object).ok()?)?;
+        let arguments = self.held_arguments(&applied.args).ok()?;
         let position = self
             .structs
-            .get(name)?
+            .get(applied.symbol.as_str())?
             .params
             .decls()
             .iter()

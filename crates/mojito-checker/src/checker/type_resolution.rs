@@ -18,8 +18,12 @@ use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind, is_simd_length};
 /// Current Mojo treats a bare `def(...)` in a general type position (struct
 /// field, collection element) as a trait, not a storable callable-value type;
 /// callable values are limited to parameters and local bindings.
-pub(super) fn reject_stored_callable_type(ty: &Ty, position: &str) -> Result<(), TypeError> {
-    if ty.is_function() {
+pub(super) fn reject_stored_callable_type(
+    ctx: &Context,
+    ty: AstType,
+    position: &str,
+) -> Result<(), TypeError> {
+    if ty.callable(ctx).is_some() {
         return Err(TypeError::Unsupported(format!(
             "a 'def(...)' type names a trait in {position} in current Mojo, not a storable \
              callable value; callable values are limited to parameters and 'def(...) thin' \
@@ -27,22 +31,6 @@ pub(super) fn reject_stored_callable_type(ty: &Ty, position: &str) -> Result<(),
         )));
     }
     Ok(())
-}
-
-/// Reject invoking a value whose type is a non-`thin` `def(...)`: that
-/// spelling names a trait, so the value has upstream's
-/// `AnyTrait[def(...)]` type, which its `__call__` requirement's `Self`
-/// cannot take.
-pub(super) fn reject_trait_callable_call(ty: &Ty) -> Result<(), TypeError> {
-    match ty.as_func() {
-        Some(func) if func.environment == CallableEnvironment::Default => Err(TypeError::BadCall {
-            func: "__call__".to_string(),
-            reason: format!(
-                "parameter '_Self' has '{ty}' type, but value has type 'AnyTrait[{ty}]'"
-            ),
-        }),
-        _ => Ok(()),
-    }
 }
 
 /// What each bracket argument of one application bound to, in source
@@ -782,7 +770,7 @@ impl Checker<'_> {
         // value of a non-parametric function type: upstream infers no
         // specialization from the slot.
         if matches!(ty.kind(), TyKind::Func(_))
-            && super::is_unbound_parametric_function(&self.held_type(actual)?)
+            && super::is_unbound_parametric_function(&self.seam, actual)
         {
             return Err(TypeError::ParamValueType {
                 callee: super::generics::binder_callee(decl.id()),
@@ -1128,8 +1116,8 @@ impl Checker<'_> {
             // application such as a conformer's `Self.IteratorType[origin_of(self)]`
             // resolves concretely rather than falling through to dependent indexing.
             _ if base_ty.kind().is_non_pointer_struct() || base_ty.is_pointer() => self
-                .nominal_struct(base_ty)
-                .and_then(|(sname, _)| self.structs.get(sname))
+                .nominal_struct(self.asked(base_ty))
+                .and_then(|applied| self.structs.get(applied.symbol.as_str()))
                 .and_then(|info| info.parameterized_associated.get(name))
                 .map(|member| member.params.clone()),
             _ => None,
@@ -1329,7 +1317,9 @@ impl Checker<'_> {
         index: &Expr,
     ) -> Result<Ty, TypeError> {
         if let Some(pack) = self.unbound_pack_type(base) {
-            return self.pack_element_type(self.asked(&pack), index);
+            return self
+                .pack_element_type(self.type_handle(&pack)?, index)
+                .and_then(|ty| self.held_type(ty));
         }
         // A parameterized member application is spelled like a dependent
         // index; it resolves as an application rather than as sequence
@@ -1400,8 +1390,8 @@ impl Checker<'_> {
         // A struct member's checked declarations tell a value parameter
         // whose type the syntax cannot (`idx: SIMDLength`).
         let declared = self
-            .nominal_struct(base_ty)
-            .and_then(|(struct_name, _)| self.structs.get(struct_name))
+            .nominal_struct(self.asked(base_ty))
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
             .and_then(|info| info.parameterized_associated.get(name))
             .map(|member| match &member.template {
                 MemberTemplate::Type { decls, .. } | MemberTemplate::Value { decls, .. } => {
@@ -1554,7 +1544,8 @@ impl Checker<'_> {
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<Ty, TypeError> {
-        if let Some((struct_name, _)) = self.nominal_struct(base_ty)
+        if let Some(applied) = self.nominal_struct(self.asked(base_ty))
+            && let struct_name = applied.symbol.as_str()
             && let Some(member) = self
                 .structs
                 .get(struct_name)
@@ -1631,11 +1622,11 @@ impl Checker<'_> {
     /// list does: a member with no origin parameter, which the declared
     /// parameters erase.
     fn declared_member(&self, base_ty: &Ty, name: &str) -> bool {
-        let Some((struct_name, _)) = self.nominal_struct(base_ty) else {
+        let Some(applied) = self.nominal_struct(self.asked(base_ty)) else {
             return false;
         };
         self.structs
-            .get(struct_name)
+            .get(applied.symbol.as_str())
             .and_then(|info| info.parameterized_associated.get(name))
             .is_some_and(|member| !self.declares_origin_metadata(&member.params))
     }
@@ -1837,7 +1828,8 @@ impl Checker<'_> {
             && let Some(pack) = self.lookup_tparam(&format!("*{}", name.trim_start_matches('*')))
         {
             return self
-                .pack_element_type(self.asked(&pack), index)
+                .pack_element_type(self.type_handle(&pack)?, index)
+                .and_then(|ty| self.held_type(ty))
                 .map(|ty| (ty, DeclaredAttributes::default()));
         }
         Err(TypeError::UnknownType(name.to_string()))
@@ -2749,10 +2741,10 @@ impl Checker<'_> {
             return Err(dependent_indexing_unsupported());
         };
         let base_ty = match &object.kind {
-            ExprKind::Identifier(binding) => self
-                .lookup(binding)
-                .cloned()
-                .map_or_else(|| self.emit_expr_type(object).map(TableType::into_ty), Ok)?,
+            ExprKind::Identifier(binding) => self.lookup(binding).map_or_else(
+                || self.emit_expr_type(object).map(TableType::into_ty),
+                |ty| self.held_type(ty),
+            )?,
             _ => self.emit_expr_type(object)?.into_ty(),
         };
 
@@ -3080,7 +3072,8 @@ impl Checker<'_> {
                 || kind.is_pointer()
                 || kind.string_literal_value().is_some()
                 || kind.is_numeric_literal())
-                && let Some((sname, targs)) = self.nominal_struct(base)
+                && let Some(applied) = self.nominal_struct(self.asked(base))
+                && let sname = applied.symbol.as_str()
                 && self.structs.get(sname).is_some_and(|info| {
                     info.associated.contains_key(name)
                         || info.parameterized_associated.contains_key(name)
@@ -3088,6 +3081,7 @@ impl Checker<'_> {
                             && info.decls().iter().any(|decl| decl.name() == name))
                 }) =>
             {
+                let targs = self.held_arguments(&applied.args)?;
                 self.declared_associated_type(base, sname, &targs, name, args)
             }
             _ => Err(TypeError::NoSuchAssociatedType {
@@ -3370,8 +3364,8 @@ impl Checker<'_> {
         // parameters are keyed by the id assigned while the template was
         // lowered (their position in `enclosing_type_params`).
         let struct_names: HashSet<&str> = self
-            .nominal_struct(base)
-            .and_then(|(struct_name, _)| self.structs.get(struct_name))
+            .nominal_struct(self.asked(base))
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
             .map_or_default(|info| info.params.decls().iter().map(ParamDecl::name).collect());
         let mut origins = HashMap::new();
         let mut supplied = HashSet::new();
@@ -3695,7 +3689,7 @@ impl Checker<'_> {
                 if let ParamArg::Value(expr) = arg
                     && super::inference::contextual_root_span(expr).is_some() =>
             {
-                let base = super::inference::contextual_parameter_base(ty, expr)?;
+                let base = self.contextual_parameter_base(self.asked(ty), expr)?;
                 let rewritten =
                     super::inference::with_contextual_root(expr, &ExprKind::Identifier(base));
                 let resolved = self.resolve_param_arg(decl, &ParamArg::Value(rewritten))?;
@@ -4079,7 +4073,11 @@ impl Checker<'_> {
                 context: format!("{collection} type argument"),
             }),
         }?;
-        reject_stored_callable_type(resolved.ty(), &format!("the '{collection}' element type"))?;
+        reject_stored_callable_type(
+            self.ctx,
+            resolved.handle(),
+            &format!("the '{collection}' element type"),
+        )?;
         Ok(resolved.into_ty())
     }
 
@@ -4977,7 +4975,7 @@ impl Checker<'_> {
     ) -> Result<(Ty, DeclaredAttributes), TypeError> {
         let (elements, attributes) = self.tuple_element_types(args)?;
         for element in &elements {
-            reject_stored_callable_type(element, "the 'Tuple' element type")?;
+            reject_stored_callable_type(self.ctx, self.asked(element), "the 'Tuple' element type")?;
         }
         let attributes = DeclaredAttributes::of_builtin("Tuple", PACK_PARAMS, args, attributes)?;
         Ok((mojito_types::types::tuple_type(elements), attributes))
@@ -5178,7 +5176,11 @@ impl Checker<'_> {
                 Some(pack) => pack?,
                 None => self.type_param_argument(arg, "Variant alternative")?,
             };
-            reject_stored_callable_type(&alternative, "a 'Variant' alternative type")?;
+            reject_stored_callable_type(
+                self.ctx,
+                self.asked(&alternative),
+                "a 'Variant' alternative type",
+            )?;
             alternatives.push(alternative);
         }
         Self::reject_mixed_spread("Variant", &alternatives)?;

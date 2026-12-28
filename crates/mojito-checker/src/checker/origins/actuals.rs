@@ -1073,13 +1073,16 @@ impl Checker<'_> {
         origin: mojito_types::origin::Origin,
         object: &Expr,
     ) -> mojito_types::origin::Origin {
-        let Ok(inferred) = self.infer(object).and_then(|ty| self.held_type(ty)) else {
+        let Ok(inferred) = self.infer(object) else {
             return origin;
         };
-        let Some((name, arguments)) = self.nominal_struct(&inferred) else {
+        let Some(applied) = self.nominal_struct(inferred) else {
             return origin;
         };
-        let arguments = &*arguments;
+        let Ok(arguments) = self.held_arguments(&applied.args) else {
+            return origin;
+        };
+        let (name, arguments) = (applied.symbol.as_str(), arguments.as_slice());
         let Some(info) = self.structs.get(name) else {
             return origin;
         };

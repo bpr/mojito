@@ -6,6 +6,7 @@
 use super::*;
 use mojito_dialect::kgen::types::FuncType;
 use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::lit::types::RefType;
 use mojito_types::origin::RefTy;
 
 /// What a scope binds a name to.
@@ -29,9 +30,14 @@ impl ScopeValue {
 
     /// The type of the value the name is bound to; none for an overload set,
     /// which has none.
-    pub(super) const fn ty(&self) -> Option<&Ty> {
+    pub(super) fn ty(&self) -> Option<AstType> {
+        self.row().map(TableType::handle)
+    }
+
+    /// [`Self::ty`] as the scope holds it.
+    pub(super) const fn row(&self) -> Option<&TableType> {
         match self {
-            Self::Value(ty) => Some(ty.ty()),
+            Self::Value(ty) => Some(ty),
             Self::Overloads(_) => None,
         }
     }
@@ -129,17 +135,21 @@ impl Checker<'_> {
     /// Bind `name` in the innermost scope. Repeated function declarations form an
     /// overload set when their call shapes differ; other same-scope repeats remain
     /// redeclarations.
-    pub(super) fn declare(&mut self, name: &str, ty: Ty) -> Result<(), TypeError> {
+    pub(super) fn declare(&mut self, name: &str, ty: AstType) -> Result<(), TypeError> {
         self.declare_with_mutability(name, ty, true)
     }
 
-    pub(super) fn declare_immutable(&mut self, name: &str, ty: Ty) -> Result<(), TypeError> {
+    pub(super) fn declare_immutable(&mut self, name: &str, ty: AstType) -> Result<(), TypeError> {
         self.declare_with_mutability(name, ty, false)
     }
 
     /// Bind a value parameter in its declaration's body: an immutable slot
     /// that nested functions read without an explicit capture.
-    pub(super) fn declare_value_parameter(&mut self, name: &str, ty: Ty) -> Result<(), TypeError> {
+    pub(super) fn declare_value_parameter(
+        &mut self,
+        name: &str,
+        ty: AstType,
+    ) -> Result<(), TypeError> {
         self.declare_immutable(name, ty)?;
         if let Some(owner) = self.lookup_owner(name) {
             self.value_parameter_owners.insert(owner);
@@ -159,7 +169,7 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         use mojito_ast::ast::BindingMode;
         use mojito_checked::checked::IterationBindingAction;
-        self.declare_with_mutability(name, plan.binding_ty.clone(), plan.mutable)?;
+        self.declare_with_mutability(name, self.type_handle(&plan.binding_ty)?, plan.mutable)?;
         let Some(owner) = self.lookup_owner(name) else {
             return Ok(());
         };
@@ -187,7 +197,8 @@ impl Checker<'_> {
         reference: RefTy,
         mutable: bool,
     ) -> Result<(), TypeError> {
-        self.declare_with_mutability(name, Ty::lit_ref(reference), mutable)?;
+        let reference = self.type_handle(&Ty::lit_ref(reference))?;
+        self.declare_with_mutability(name, reference, mutable)?;
         if let Some(owner) = self.lookup_owner(name) {
             self.ref_bindings.insert(owner);
         }
@@ -197,10 +208,30 @@ impl Checker<'_> {
     /// The reference `name` binds when its declaration is a `ref` binding,
     /// the one binding a read of whose name reads through to its referent;
     /// `None` for every other binding, whatever its type.
-    pub(super) fn lookup_ref_binding(&self, name: &str) -> Option<&RefTy> {
+    pub(super) fn lookup_ref_binding(&self, name: &str) -> Option<RefTy> {
+        self.lookup_reference_type(name)
+            .and_then(|ty| self.held_reference(ty))
+    }
+
+    /// The `!lit.ref` type the `ref` binding `name` has; `None` for every
+    /// other binding ([`Self::lookup_ref_binding`]).
+    fn lookup_reference_type(&self, name: &str) -> Option<AstType> {
         self.lookup_owner(name)
             .filter(|owner| self.ref_bindings.contains(owner))
-            .and_then(|_| self.lookup(name)?.kind().as_lit_ref())
+            .and_then(|_| self.lookup(name))
+            .filter(|ty| ty.isa::<RefType>(self.ctx))
+    }
+
+    /// The type of what the `ref` binding `name` refers to
+    /// ([`Self::lookup_ref_binding`]).
+    pub(super) fn lookup_referent(&self, name: &str) -> Option<AstType> {
+        self.lookup_reference_type(name)?.referent(self.ctx)
+    }
+
+    /// Whether `name`'s declaration is a `ref` binding
+    /// ([`Self::lookup_ref_binding`]).
+    pub(super) fn names_ref_binding(&self, name: &str) -> bool {
+        self.lookup_reference_type(name).is_some()
     }
 
     /// Whether `owner`'s declaration is a `ref` binding, for the consumers
@@ -220,11 +251,11 @@ impl Checker<'_> {
             // A pack's list binder is read through its visible binder's type.
             ParamDecl::Value { .. } if decl.is_pack_list() => Ok(()),
             ParamDecl::Value { name, ty, .. } => {
-                self.declare_value_parameter(name.trim_start_matches('*'), ty.clone())
+                self.declare_value_parameter(name.trim_start_matches('*'), self.type_handle(ty)?)
             }
-            ParamDecl::Origin { name, .. } => decl
-                .origin_value_ty()
-                .map_or(Ok(()), |ty| self.declare_value_parameter(name, ty)),
+            ParamDecl::Origin { name, .. } => decl.origin_value_ty().map_or(Ok(()), |ty| {
+                self.declare_value_parameter(name, self.type_handle(&ty)?)
+            }),
             ParamDecl::Type { .. } => Ok(()),
         })
     }
@@ -423,10 +454,10 @@ impl Checker<'_> {
     pub(super) fn declare_with_mutability(
         &mut self,
         name: &str,
-        ty: Ty,
+        ty: AstType,
         mutable: bool,
     ) -> Result<(), TypeError> {
-        let value = ScopeValue::new(self.ctx, ty)?;
+        let value = ScopeValue::Value(held(self.seam.table(ty))?);
         let nested_scope = self.scopes.len() > 1;
         let predeclared = !nested_scope && self.predeclared_constants.remove(name);
         let scope = self.scopes.last_mut().ok_or_else(|| {
@@ -486,8 +517,8 @@ impl Checker<'_> {
     }
 
     /// Retype the innermost binding of `name` as `ty`.
-    pub(super) fn set_binding_type(&mut self, name: &str, ty: Ty) -> Result<(), TypeError> {
-        let value = ScopeValue::new(self.ctx, ty)?;
+    pub(super) fn set_binding_type(&mut self, name: &str, ty: AstType) -> Result<(), TypeError> {
+        let value = ScopeValue::Value(held(self.seam.table(ty))?);
         if let Some(scope) = self
             .scopes
             .iter_mut()
@@ -605,19 +636,23 @@ impl Checker<'_> {
     /// value outside the source language's first-class surface. A
     /// `def(...) thin` value captures nothing, so it binds like any other
     /// value, and a closure's storage is a value of its own struct.
-    pub(super) fn inferred_binding_ty(&self, value_ty: &Ty, _name: &str) -> Result<Ty, TypeError> {
-        if super::is_unbound_generic_function(value_ty) {
-            return Err(super::parametric_runtime_closure(value_ty));
+    pub(super) fn inferred_binding_ty(
+        &self,
+        value_ty: AstType,
+        _name: &str,
+    ) -> Result<AstType, TypeError> {
+        if super::is_unbound_generic_function(&self.seam, value_ty) {
+            return Err(super::parametric_runtime_closure(&self.seam, value_ty));
         }
-        if value_ty.is_generic_function() {
-            return Ok(value_ty.clone());
+        if value_ty.generic_func(self.ctx).is_some() {
+            return Ok(value_ty);
         }
-        match self.asked(value_ty).dyn_cast::<FuncType>(self.ctx) {
+        match value_ty.dyn_cast::<FuncType>(self.ctx) {
             Some(func) if func.metadata.origins.environment == PayloadEnvironment::Thin => {
-                Ok(value_ty.clone())
+                Ok(value_ty)
             }
             Some(_) => Err(TypeError::ClosureEscape),
-            None => Ok(default_literal(value_ty)),
+            None => Ok(value_ty.default_literal(self.ctx)),
         }
     }
 
@@ -626,9 +661,13 @@ impl Checker<'_> {
     /// integer literal whose type carries its value, stays the literal
     /// type that materializes at each read; any other value binds as an
     /// inferred binding does.
-    pub(super) fn comptime_binding_ty(&self, value_ty: &Ty, name: &str) -> Result<Ty, TypeError> {
-        if value_ty.kind().is_numeric_literal() {
-            return Ok(value_ty.clone());
+    pub(super) fn comptime_binding_ty(
+        &self,
+        value_ty: AstType,
+        name: &str,
+    ) -> Result<AstType, TypeError> {
+        if value_ty.is_numeric_literal(self.ctx) {
+            return Ok(value_ty);
         }
         self.inferred_binding_ty(value_ty, name)
     }
@@ -637,7 +676,7 @@ impl Checker<'_> {
     /// A package module binding resolves below the module scope. Missing a
     /// module `def` whose signature has not bound yet demands it
     /// ([`Self::demand_function`]).
-    pub(super) fn lookup(&self, name: &str) -> Option<&Ty> {
+    pub(super) fn lookup(&self, name: &str) -> Option<AstType> {
         self.lookup_value(name)?.ty()
     }
 
@@ -653,10 +692,10 @@ impl Checker<'_> {
     }
 
     /// The functions sharing the name `name`, when it is bound to several.
-    pub(super) fn lookup_overloads(&self, name: &str) -> Option<Vec<Ty>> {
+    pub(super) fn lookup_overloads(&self, name: &str) -> Option<Vec<AstType>> {
         match self.lookup_value(name)? {
             ScopeValue::Overloads(set) => {
-                Some(set.candidates.iter().map(|ty| ty.ty().clone()).collect())
+                Some(set.candidates.iter().map(TableType::handle).collect())
             }
             ScopeValue::Value(_) => None,
         }
@@ -829,12 +868,12 @@ impl Checker<'_> {
                         "capture '{name}' lost its checked binding"
                     ))
                 })?;
-                let ty = self.lookup(name).cloned().ok_or_else(|| {
+                let ty = self.lookup(name).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
                         "capture '{name}' lost its checked storage type"
                     ))
                 })?;
-                let checked = self.checked_capture(name, binding, ty, kind);
+                let checked = self.checked_capture(name, binding, ty, kind)?;
                 let mut record = self.record_at(policy.declaration.clone());
                 let captures = record.captures.get_or_insert_default();
                 if !captures.iter().any(|capture| capture.binding == binding) {
@@ -896,19 +935,19 @@ impl Checker<'_> {
     /// Record a name-based call as a capture when an enclosing policy permits
     /// it, without changing the historical rule that synthesized sibling calls
     /// may be reconstructed when no capture policy names them.
-    pub(super) fn record_permitted_call_capture(&self, name: &str) {
+    pub(super) fn record_permitted_call_capture(&self, name: &str) -> Result<(), TypeError> {
         let contexts = self.capture_contexts.borrow();
         let Some(scope) = self.binding_scope(name) else {
-            return;
+            return Ok(());
         };
         if scope == 0 || self.is_value_parameter(name) {
-            return;
+            return Ok(());
         }
         let Some(binding) = self.lookup_owner(name) else {
-            return;
+            return Ok(());
         };
-        let Some(ty) = self.lookup(name).cloned() else {
-            return;
+        let Some(ty) = self.lookup(name) else {
+            return Ok(());
         };
         for policy in contexts
             .iter()
@@ -917,13 +956,14 @@ impl Checker<'_> {
             let Some(kind) = policy.entries.get(name).copied().or(policy.default) else {
                 continue;
             };
-            let checked = self.checked_capture(name, binding, ty.clone(), kind);
+            let checked = self.checked_capture(name, binding, ty, kind)?;
             let mut record = self.record_at(policy.declaration.clone());
             let captures = record.captures.get_or_insert_default();
             if !captures.iter().any(|capture| capture.binding == binding) {
                 captures.push(checked);
             }
         }
+        Ok(())
     }
 
     pub(super) fn check_capture_capability(
@@ -938,18 +978,16 @@ impl Checker<'_> {
             // `{var value}` performs an implicit copy at the nested-function
             // declaration. A merely explicitly Copyable value is therefore not
             // enough; current Mojo requires the stronger marker here.
-            mojito_ast::ast::CaptureKind::Copy if !self.is_implicitly_copyable(self.asked(ty)) => {
+            mojito_ast::ast::CaptureKind::Copy if !self.is_implicitly_copyable(ty) => {
                 Some("ImplicitlyCopyable")
             }
-            mojito_ast::ast::CaptureKind::Move if !self.is_movable(self.asked(ty)) => {
-                Some("Movable")
-            }
+            mojito_ast::ast::CaptureKind::Move if !self.is_movable(ty) => Some("Movable"),
             _ => None,
         };
         if let Some(trait_name) = missing {
             return Err(TypeError::TraitNotSatisfied {
                 param: name.to_string(),
-                ty: ty.to_string(),
+                ty: ty.display(self.printer()).to_string(),
                 trait_name: trait_name.to_string(),
                 reason: Some(format!(
                     "capture convention for '{name}' requires {trait_name}"

@@ -1222,8 +1222,11 @@ impl Checker<'_> {
         }
         // A pointer's members are the declared `Pointer`'s.
         let (name, arguments) = if asked.is_pointer(self.ctx) {
-            let (name, arguments) = self.member_struct(&subject, field)?;
-            (SymbolRef::new(name), arguments.into_owned())
+            let applied = self.member_struct(asked, field)?;
+            (
+                SymbolRef::new(applied.symbol.as_str()),
+                self.held_arguments(&applied.args).ok()?,
+            )
         } else {
             self.struct_application(asked)?
         };
@@ -1527,7 +1530,7 @@ impl Checker<'_> {
     /// over type-valued operands, recorded at its span for the emitter to
     /// read, as upstream's comparison of two types is. `None` when `expr`
     /// compares no type.
-    pub(super) fn infer_type_comparison(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
+    pub(super) fn infer_type_comparison(&self, expr: &Expr) -> Result<Option<AstType>, TypeError> {
         let ExprKind::Infix(
             op
             @ (InfixOp::Eq | InfixOp::Ne | InfixOp::Lt | InfixOp::Le | InfixOp::Gt | InfixOp::Ge),
@@ -1543,7 +1546,7 @@ impl Checker<'_> {
         self.reject_type_parameter_comparison(*op, left, right)?;
         let value = self.build_ct(expr, Recording::Record)?;
         self.record_member_value(expr.source_span(), value);
-        Ok(Some(Ty::bool()))
+        Ok(Some(AstType::bool(self.ctx)))
     }
 
     /// The member `field` the enclosing struct's shell holds, as resolved
@@ -1695,7 +1698,7 @@ impl Checker<'_> {
     /// parameter list `name` names (its initializer's type, or its
     /// annotation's), as upstream types an alias by its attribute. `None`
     /// where the innermost binding of `name` is no raw list's.
-    pub(super) fn local_comptime_list_type(&self, name: &str) -> Option<Ty> {
+    pub(super) fn local_comptime_list_type(&self, name: &str) -> Option<AstType> {
         let depth = self
             .local_comptime_parameters
             .iter()
@@ -1703,7 +1706,7 @@ impl Checker<'_> {
         self.local_comptime_list_types
             .get(depth)?
             .get(name)
-            .map(|ty| ty.ty().clone())
+            .map(TableType::handle)
     }
 
     /// The application a local `comptime NAME = f(…)` binding denotes, or a
@@ -1735,7 +1738,7 @@ impl Checker<'_> {
         if !self.is_value_parameter(name)
             || self
                 .lookup(name)
-                .is_none_or(|ty| self.asked(ty).binder_read_takes_slot(self.ctx))
+                .is_none_or(|ty| ty.binder_read_takes_slot(self.ctx))
         {
             return None;
         }
@@ -1772,8 +1775,8 @@ impl Checker<'_> {
         let declared = |value: CtValue| {
             let context = &self.param_context;
             match self.lookup(name) {
-                Some(ty) if !self.asked(ty).is_int_literal(self.ctx) => context
-                    .constant_as(value.clone(), ty)
+                Some(ty) if !ty.is_int_literal(self.ctx) => context
+                    .constant_as(value.clone(), &self.held_type(ty).ok()?)
                     .or_else(|_| context.constant(value)),
                 _ => context.constant(value),
             }
@@ -2426,7 +2429,8 @@ impl Checker<'_> {
             ExprKind::Index { object, index }
                 if let Some(pack) = self.type_pack_subscripted(object) =>
             {
-                Ok(context.type_shape(self.type_pack_element(&pack, &build(index)?)?))
+                Ok(context
+                    .type_shape(self.held_type(self.type_pack_element(&pack, &build(index)?)?)?))
             }
             // An element of a value pack (`vs[0]`): `param_list.get` over the
             // list binder its visible `ParameterList` binder names.
@@ -3081,7 +3085,7 @@ impl Checker<'_> {
     ) -> Option<Result<ParamExpr, TypeError>> {
         match &expr.kind {
             _ if let Some((ty, operand)) = super::builtin_fold::kgen_rebind_op(expr) => {
-                let ty = self.mlir_result_type(ty).ok()?;
+                let ty = self.held_type(self.mlir_result_type(ty).ok()?).ok()?;
                 let operand = self.build_ct(operand, recording).ok()?;
                 Some(
                     self.param_context
@@ -3093,7 +3097,7 @@ impl Checker<'_> {
                 )
             }
             _ if let Some((op, ty, operand)) = super::builtin_fold::typed_lane_op(expr) => {
-                let ty = self.lane_op_storage(ty)?;
+                let ty = self.held_type(self.lane_op_storage(ty)?).ok()?;
                 let operand = self.build_ct(operand, recording).ok()?;
                 Some(
                     self.param_context
@@ -3239,7 +3243,7 @@ impl Checker<'_> {
     /// for `T._mlir_type` (`Self._mlir_type`,
     /// `Scalar[Self.dtype]._mlir_type`), read before the struct's own
     /// `comptime` members resolve, or a spelled `!kgen.simd`.
-    fn lane_op_storage(&self, attribute: &mojito_ast::ast::ParamArg) -> Option<Ty> {
+    fn lane_op_storage(&self, attribute: &mojito_ast::ast::ParamArg) -> Option<AstType> {
         if let mojito_ast::ast::ParamArg::Value(Expr {
             kind: ExprKind::Member { object, field },
             ..
@@ -3248,11 +3252,11 @@ impl Checker<'_> {
             && let Ok(ty) = self.denoted_type(object, "attribute '_type'")
             && let Some(storage) = ty.handle().simd_storage(self.ctx)
         {
-            return self.held_type(storage).ok();
+            return Some(storage);
         }
         self.mlir_result_type(attribute)
             .ok()
-            .filter(|ty| self.asked(ty).storage_slots(self.ctx).is_some())
+            .filter(|ty| ty.storage_slots(self.ctx).is_some())
     }
 
     /// The literal whose `value` parameter `object.value` reads: a closed
@@ -3441,7 +3445,7 @@ impl Checker<'_> {
         let (signature, callee, nested) =
             match self.callable_value_symbol(argument, &self.held_type(contract)?) {
                 Err(_) => return Ok(None),
-                Ok(Some((signature, callee))) => (signature, callee, false),
+                Ok(Some((signature, callee))) => (self.held_type(signature)?, callee, false),
                 Ok(None) => match self.nested_callable_symbol(argument) {
                     Some(callee) => (self.held_type(found)?, callee, true),
                     None => return Ok(None),
@@ -3526,12 +3530,12 @@ impl Checker<'_> {
                     let Some((actual, symbol)) = selected else {
                         return symbol;
                     };
-                    if super::is_unbound_parametric_function(&actual)
-                        || !self.value_coerces(self.asked(&actual), expected.handle())
+                    if super::is_unbound_parametric_function(&self.seam, actual)
+                        || !self.value_coerces(actual, expected.handle())
                     {
                         return Err(TypeError::TypeMismatch {
                             expected: expected.handle().display(self.printer()).to_string(),
-                            found: actual.to_string(),
+                            found: actual.display(self.printer()).to_string(),
                             context: "comptime initializer".to_string(),
                         });
                     }
@@ -3969,8 +3973,12 @@ impl Checker<'_> {
     /// no struct or the struct's member `field` has registered.
     fn undeclared_struct_member(&self, object: &Expr, field: &str) -> Option<TypeError> {
         let subject = self.member_subject(object)?;
-        let (name, _) = self.nominal_struct(&subject)?;
-        (!self.structs.get(name)?.registered_member(field)).then(|| TypeError::NoTypeAttribute {
+        let applied = self.nominal_struct(self.asked(&subject))?;
+        (!self
+            .structs
+            .get(applied.symbol.as_str())?
+            .registered_member(field))
+        .then(|| TypeError::NoTypeAttribute {
             type_name: subject.to_string(),
             attribute: field.to_string(),
         })
@@ -4530,6 +4538,7 @@ impl Checker<'_> {
             (shape, [literal, ty]) if let Some(op) = literal_convert_op(shape) => {
                 let storage = self
                     .lane_op_storage(ty)
+                    .and_then(|storage| self.held_type(storage).ok())
                     .ok_or_else(|| TypeError::TypeMismatch {
                         expected: "a '!kgen.simd' type".to_string(),
                         found: format!("{ty:?}"),
@@ -4973,7 +4982,9 @@ impl Checker<'_> {
         }
         // A declared struct's member, a bridged type's (`StringLiteral`'s
         // `value`) included.
-        let (name, arguments) = self.nominal_struct(&subject)?;
+        let applied = self.nominal_struct(self.asked(&subject))?;
+        let name = applied.symbol.as_str();
+        let arguments = self.held_arguments(&applied.args).ok()?;
         let info = self.structs.get(name)?;
         // A type member is no value, but read through a generator it
         // is first rejected for depending on the unbound parameters.
@@ -5050,7 +5061,7 @@ impl Checker<'_> {
     pub(super) fn member_value_type(&self, expr: &Expr) -> Option<Ty> {
         if let ExprKind::Identifier(name) = &expr.kind {
             if let Some(ty) = self.local_comptime_list_type(name) {
-                return Some(ty);
+                return self.held_type(ty).ok();
             }
             return self
                 .local_comptime_value(name)
@@ -5241,10 +5252,10 @@ impl Checker<'_> {
     fn reads_type_member_generator(&self, object: &Expr, field: &str) -> bool {
         self.member_subject(object)
             .and_then(|subject| {
-                let (name, _) = self.nominal_struct(&subject)?;
+                let applied = self.nominal_struct(self.asked(&subject))?;
                 let member = self
                     .structs
-                    .get(name)?
+                    .get(applied.symbol.as_str())?
                     .parameterized_associated
                     .get(field)?;
                 Some(
@@ -5261,7 +5272,7 @@ impl Checker<'_> {
         let ExprKind::Identifier(name) = &object.kind else {
             return None;
         };
-        let ty = self.asked(self.lookup(name)?);
+        let ty = self.lookup(name)?;
         let storage = ty.dyn_cast::<LiteralStructType>(self.ctx);
         let pack = match storage.as_ref().map(|storage| storage.0.as_slice()) {
             Some([element]) => AstType(*element),
@@ -6792,9 +6803,10 @@ impl Checker<'_> {
                     ConstraintVerdict::Residual(_) => format!("({condition})"),
                     ConstraintVerdict::Disproven => "False".to_string(),
                 };
-            let expected = self
-                .lookup(name)
-                .map_or_else(|| name.to_string(), ToString::to_string);
+            let expected = self.lookup(name).map_or_else(
+                || name.to_string(),
+                |ty| ty.display(self.printer()).to_string(),
+            );
             return Err(TypeError::GeneratorConversion {
                 found: format!("__generator_type {expected} where {residual}"),
                 expected,
@@ -7461,11 +7473,11 @@ impl Checker<'_> {
     /// when `name` is no origin binder typed by `Origin`.
     fn origin_binder_subject(&self, name: &str) -> Option<Ty> {
         let (index, _) = self.enclosing_origin_type_param(name)?;
-        let ty = self.lookup(name).cloned().or_else(|| {
+        let ty = self.lookup(name).or_else(|| {
             self.value_parameter_in_scope(name)
-                .and_then(|parameter| parameter.meta().as_value().cloned())
+                .and_then(|parameter| parameter.meta().as_value().map(|ty| self.asked(ty)))
         })?;
-        let (head, arguments) = self.struct_application(self.asked(&ty))?;
+        let (head, arguments) = self.struct_application(ty)?;
         if !self.is_library_origin(&head) {
             return None;
         }
@@ -7619,8 +7631,9 @@ impl Checker<'_> {
         field: &str,
     ) -> Option<mojito_types::origin::Origin> {
         let subject = self.member_subject(object)?;
-        let (name, arguments) = self.nominal_struct(&subject)?;
-        let info = self.structs.get(name)?;
+        let applied = self.nominal_struct(self.asked(&subject))?;
+        let arguments = self.held_arguments(&applied.args).ok()?;
+        let info = self.structs.get(applied.symbol.as_str())?;
         ParamDecl::aligned_pairs(info.params.decls(), &arguments).find_map(|(decl, argument)| {
             match argument {
                 TyArg::Origin(origin, ..) if decl.name() == field => Some(origin.clone()),

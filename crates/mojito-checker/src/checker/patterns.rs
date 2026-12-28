@@ -277,12 +277,10 @@ impl Checker<'_> {
         if !temporary && read_only {
             self.make_reference_immutable(name, &anchor, subject.source_span())?;
         }
-        let ty = self.lookup(name).cloned().ok_or_else(|| {
+        let ty = self.lookup(name).ok_or_else(|| {
             TypeError::InvariantViolation("the match subject's anchor was not declared".into())
         })?;
-        let ty = self
-            .lookup_ref_binding(name)
-            .map_or(ty, |reference| reference.referent.clone());
+        let ty = self.held_type(self.lookup_referent(name).unwrap_or(ty))?;
         Ok((anchor, ty, temporary))
     }
 
@@ -297,10 +295,10 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         self.set_binding_mutable(name, false);
         self.record_at(value_span).reference_value_use = Some(false);
-        if let Some(mut reference) = self.lookup_ref_binding(name).cloned() {
+        if let Some(mut reference) = self.lookup_ref_binding(name) {
             reference.mutability = mojito_types::origin::Mutability::Immutable;
             let ty = Ty::lit_ref(reference);
-            self.set_binding_type(name, ty.clone())?;
+            self.set_binding_type(name, self.type_handle(&ty)?)?;
             self.record_at(declaration.source_span()).binding_ty = Some(ty);
         }
         Ok(())
@@ -462,7 +460,9 @@ impl Checker<'_> {
         if named {
             // The name's declared type: reading it is no runtime
             // materialization.
-            let declared = self.parameter_value_ty(subject).cloned();
+            let declared = self
+                .parameter_value_ty(subject)
+                .and_then(|ty| self.held_type(ty).ok());
             let ty = declared
                 .or_else(|| self.infer(subject).and_then(|ty| self.held_type(ty)).ok())
                 .unwrap_or_else(Ty::error);
@@ -478,9 +478,10 @@ impl Checker<'_> {
             value: subject.clone(),
         });
         self.check_comptime_declaration(&anchor, &name)?;
-        let ty = self.lookup(&name).cloned().ok_or_else(|| {
+        let ty = self.lookup(&name).ok_or_else(|| {
             TypeError::InvariantViolation("the comptime match subject was not declared".into())
         })?;
+        let ty = self.held_type(ty)?;
         let mut root = MatchSubject::root(synth, paths, &name, ty, Anchored::Place);
         root.reading = Reading::Comptime(None);
         Ok((Some(anchor), root))
@@ -1337,16 +1338,14 @@ impl Checker<'_> {
             self.make_reference_immutable(&name, &declaration, value_span)?;
         }
         let ty = self
-            .lookup_ref_binding(&name)
-            .map(|binding| &binding.referent)
+            .lookup_referent(&name)
             .or_else(|| self.lookup(&name))
-            .cloned()
             .ok_or_else(|| {
                 TypeError::InvariantViolation("a pattern path read was not declared".into())
             })?;
         let read = Read {
             name,
-            ty,
+            ty: self.held_type(ty)?,
             owned: !reference,
         };
         Ok((read, declaration))
@@ -1791,7 +1790,7 @@ impl Checker<'_> {
             Join::Declare(bound) => bound.push(name.to_string()),
             Join::Assign(bound) => {
                 bound.push(name.to_string());
-                let Some(declared) = self.lookup(name).cloned() else {
+                let Some(declared) = self.lookup(name) else {
                     return Err(TypeError::MatchPattern(format!(
                         "or-pattern alternatives must bind the same names; '{name}' is bound \
                          in one alternative but not the other"
@@ -1799,11 +1798,12 @@ impl Checker<'_> {
                 };
                 let value = subject.bound_value();
                 let found = self.infer(&value)?;
-                if !found.is_equal_canon(self.ctx, self.type_handle(&declared)?) {
+                if !found.is_equal_canon(self.ctx, declared) {
                     return Err(TypeError::MatchPattern(format!(
                         "or-pattern binding '{name}' has incompatible types across \
                          alternatives: first alternative has type '{declared}', this \
                          alternative has type '{found}'",
+                        declared = declared.display(self.printer()),
                         found = found.display(self.printer())
                     )));
                 }

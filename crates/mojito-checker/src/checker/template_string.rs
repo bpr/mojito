@@ -18,7 +18,7 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         parts: &[TStringPart],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let entry = LangItem::MakeTString.linked();
         if !self.binds(entry) {
             return Err(TypeError::Unsupported(format!(
@@ -77,7 +77,7 @@ impl Checker<'_> {
         );
         let ty = self.infer(&construction)?;
         self.record_spelled_construction(expression, construction, ty)?;
-        self.held_type(ty)
+        Ok(ty)
     }
 }
 

@@ -42,7 +42,8 @@ impl Checker<'_> {
         {
             for component in <[AstType; 2]>::from(components) {
                 super::type_resolution::reject_stored_callable_type(
-                    &self.held_type(component)?,
+                    self.ctx,
+                    component,
                     "a collection display element",
                 )?;
             }
@@ -743,9 +744,11 @@ impl Checker<'_> {
                     LangItem::List | LangItem::Set | LangItem::Dict | LangItem::Tuple
                 )
             })
-            || self
-                .lookup_value(name)
-                .is_some_and(|value| value.ty().is_none_or(|ty| ty.as_generator().is_none()))
+            || self.lookup_value(name).is_some_and(|value| {
+                value
+                    .row()
+                    .is_none_or(|row| row.ty().as_generator().is_none())
+            })
             || self.structs.contains_key(name)
             || self
                 .compile_dependent_ct_expr(&Expr::new(

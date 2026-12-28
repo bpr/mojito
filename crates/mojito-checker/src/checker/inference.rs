@@ -8,6 +8,7 @@ use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
+use mojito_dialect::lit::signature::PayloadEnvironment;
 
 /// The `$contextual` sentinel root's span, when `expression` is a leading-dot
 /// member chain (`.red`, `.make(1).brighten()`, `.a.b[i]`).
@@ -15,28 +16,28 @@ pub(super) fn contextual_root_span(expression: &Expr) -> Option<mojito_common::t
     mojito_ast::ast::contextual_root(expression).map(Expr::source_span)
 }
 
-/// The base type a leading-dot value of a compile-time parameter declared
-/// as `ty` roots at (`f[.bool]()`, `[d: DType = .int64]`): the parameter's
-/// declared type, as upstream resolves it.
-pub(super) fn contextual_parameter_base(ty: &Ty, expr: &Expr) -> Result<String, TypeError> {
-    match ty.kind() {
-        struct_ty
-            if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                && arguments.is_empty() =>
-        {
-            Ok(name.to_string())
-        }
-        other => Err(TypeError::ContextualMember {
-            member: contextual_member_name(expr),
-            reason: format!(
-                "the parameter type '{other}' does not supply struct members; \
-                 write the base type explicitly"
-            ),
-        }),
-    }
-}
-
 impl Checker<'_> {
+    /// The base type a leading-dot value of a compile-time parameter declared
+    /// as `ty` roots at (`f[.bool]()`, `[d: DType = .int64]`): the parameter's
+    /// declared type, as upstream resolves it.
+    pub(super) fn contextual_parameter_base(
+        &self,
+        ty: AstType,
+        expr: &Expr,
+    ) -> Result<String, TypeError> {
+        ty.non_pointer_struct(self.ctx)
+            .filter(|applied| applied.args.is_empty())
+            .map(|applied| applied.symbol.clone())
+            .ok_or_else(|| TypeError::ContextualMember {
+                member: contextual_member_name(expr),
+                reason: format!(
+                    "the parameter type '{}' does not supply struct members; \
+                     write the base type explicitly",
+                    ty.display(self.printer())
+                ),
+            })
+    }
+
     /// Check a comprehension in its own lexical scope and cache its result type
     /// for ordinary read-only expression inference. Clauses are visited in
     /// source order, so a later iterable/filter sees earlier bindings while the
@@ -118,11 +119,11 @@ impl Checker<'_> {
                         bindings.push(mojito_checked::checked::CheckedComprehensionBinding {
                             name: var.to_string(),
                             owner,
-                            ty: self.lookup(var).cloned().ok_or_else(|| {
+                            ty: self.held_type(self.lookup(var).ok_or_else(|| {
                                 TypeError::InvariantViolation(format!(
                                     "comprehension binder '{var}' has no checked type"
                                 ))
-                            })?,
+                            })?)?,
                             plan: binding_plan,
                             deinitable,
                         });
@@ -171,7 +172,10 @@ impl Checker<'_> {
                 }
             };
             self.check_declared_application(&result_ty)?;
-            self.record_comprehension_construction(expression.source_span(), &result_ty)?;
+            self.record_comprehension_construction(
+                expression.source_span(),
+                self.type_handle(&result_ty)?,
+            )?;
             self.record_at(expression.source_span()).ty = Some(result_ty);
             self.record_at(expression.source_span())
                 .comprehension_bindings = Some(bindings.clone());
@@ -267,20 +271,18 @@ impl Checker<'_> {
                 self.register_named_bindings(target)?;
                 self.register_named_bindings(value)?;
                 let ty = self.check_set_place(target, value)?;
-                if self.walrus_stores_through_setter(expression)
-                    && !self.is_implicitly_copyable(self.asked(&ty))
+                if self.walrus_stores_through_setter(expression) && !self.is_implicitly_copyable(ty)
                 {
                     return Err(TypeError::ImplicitCopy {
-                        ty: ty.to_string(),
+                        ty: ty.display(self.printer()).to_string(),
                         context: "a walrus over a subscript its '__setitem__' stores yields \
                                   its right-hand side"
                             .to_string(),
                         transferable: true,
-                        copyable: self.is_copyable(self.asked(&ty)),
+                        copyable: self.is_copyable(ty),
                     });
                 }
-                self.record_walrus(expression, ty);
-                return Ok(());
+                return self.record_walrus(expression, ty);
             };
             self.register_named_bindings(value)?;
             let base = self
@@ -295,22 +297,16 @@ impl Checker<'_> {
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name))
-                .and_then(|value| value.ty().cloned());
+                .and_then(super::scopes::ScopeValue::ty);
             // The walrus yields its destination, read at the variable's type.
-            let destination = self
-                .lookup_ref_binding(name)
-                .map(|reference| reference.referent.clone())
-                .or_else(|| existing.clone());
-            let found = match &destination {
-                Some(assigned) => {
-                    let assigned = self.type_handle(assigned)?;
-                    self.with_result_slot(
-                        value,
-                        assigned,
-                        || self.assigned_places(name),
-                        || self.infer_toward(value, Some(assigned)),
-                    )?
-                }
+            let destination = self.lookup_referent(name).or(existing);
+            let found = match destination {
+                Some(assigned) => self.with_result_slot(
+                    value,
+                    assigned,
+                    || self.assigned_places(name),
+                    || self.infer_toward(value, Some(assigned)),
+                )?,
                 None => self.infer(value)?,
             };
             let (Some(existing), Some(destination)) = (existing, destination) else {
@@ -323,14 +319,14 @@ impl Checker<'_> {
             if !self.is_binding_mutable(name) {
                 return Err(TypeError::ImmutableBinding(name.clone()));
             }
-            if !self.value_coerces(found, self.asked(&existing)) {
+            if !self.value_coerces(found, existing) {
                 return Err(TypeError::TypeMismatch {
-                    expected: existing.to_string(),
+                    expected: existing.display(self.printer()).to_string(),
                     found: found.display(self.printer()).to_string(),
                     context: format!("walrus assignment to '{name}'"),
                 });
             }
-            self.record_walrus(expression, destination);
+            self.record_walrus(expression, destination)?;
             return Ok(());
         }
         match &expression.kind {
@@ -502,7 +498,7 @@ impl Checker<'_> {
                 member,
             });
         }
-        let ty = self
+        let found = self
             .infer_impl(expr)
             .map(|ty| match expr.kind {
                 ExprKind::Identifier(_)
@@ -513,15 +509,14 @@ impl Checker<'_> {
                 | ExprKind::Index { .. } => self.use_ty(expr, ty),
                 _ => ty,
             })
-            .map(|ty| match expr.kind {
+            .and_then(|ty| match expr.kind {
                 ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
                     self.settle_implicit_origin_of(self.settle_symbolic_cast_pointer(ty))
                 }
                 ExprKind::Call { .. } => self.settle_implicit_origin_of(ty),
-                _ => ty,
+                _ => Ok(ty),
             })
             .and_then(|ty| self.reject_runtime_deferred_call(expr, ty))?;
-        let found = self.type_handle(&ty)?;
         // A struct read as a value is its metatype, which no run-time
         // position holds: a probe that types a type operand as an
         // expression records nothing, and a discard records its own
@@ -538,6 +533,7 @@ impl Checker<'_> {
                 self.record_literal_materializations(expr, literal_ty, found)?;
             }
             self.record_folded_builtin_call(expr);
+            let ty = self.held_type(found)?;
             self.record_at(expr.source_span()).ty = Some(ty.clone());
             self.record_linear_temporary(expr, found);
             self.materialize_parameter_read(expr, found);
@@ -553,13 +549,19 @@ impl Checker<'_> {
                     .insert(expr.source_span());
             }
             let place_ty = match &expr.kind {
-                ExprKind::Identifier(_) | ExprKind::Member { .. } => self.place_storage_ty(expr),
+                ExprKind::Identifier(_) | ExprKind::Member { .. } => self
+                    .place_storage_ty(expr)
+                    .map(|ty| self.held_type(ty))
+                    .transpose()?,
                 _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
                     Some(ty)
                 }
                 ExprKind::Index { index, .. } if index.is_slice_literal() => None,
                 ExprKind::Index { object, index } => {
-                    self.index_storage_ty(object, index).or(Some(ty))
+                    Some(match self.index_storage_ty(object, index) {
+                        Some(stored) => self.held_type(stored)?,
+                        None => ty,
+                    })
                 }
                 _ => None,
             };
@@ -604,7 +606,6 @@ impl Checker<'_> {
             }
             ExprKind::Identifier(name) => self
                 .lookup_ref_binding(name)
-                .cloned()
                 .or_else(|| self.lookup_reference_parameter(name)),
             _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => self
                 .fact(&expr.source_span(), |facts| {
@@ -628,12 +629,12 @@ impl Checker<'_> {
             ExprKind::Index { index, .. } if index.is_slice_literal() => None,
             ExprKind::Index { object, index } => {
                 let referent = self.index_storage_ty(object, index)?;
-                self.held_reference(self.asked(&referent)).or_else(|| {
-                    self.fact(&expr.source_span(), |facts| {
+                self.held_reference(referent).or_else(|| {
+                    let origin = self.fact(&expr.source_span(), |facts| {
                         facts.interior_reference.as_ref()
-                    })
-                    .map(|origin| mojito_types::origin::RefTy {
-                        referent,
+                    })?;
+                    Some(mojito_types::origin::RefTy {
+                        referent: self.held_type(referent).ok()?,
                         mutability: if self.owner_is_mutable(origin.root) {
                             mojito_types::origin::Mutability::Mutable
                         } else {
@@ -698,7 +699,7 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
-    pub(super) fn infer_impl(&self, expr: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn infer_impl(&self, expr: &Expr) -> Result<AstType, TypeError> {
         if let Some(ty) = self.infer_reflection(expr)? {
             return Ok(ty);
         }
@@ -709,14 +710,14 @@ impl Checker<'_> {
             .infer_type_alias_read(expr)
             .or_else(|| self.infer_type_of_read(expr))
         {
-            return self.held_type(read?);
+            return read;
         }
         match &expr.kind {
-            ExprKind::Int(value) => Ok(Ty::int_literal_of(value)),
-            ExprKind::Float(value) => Ok(Ty::float_literal_of(value)),
-            ExprKind::Bool(_) | ExprKind::IsRunInComptimeInterpreter => Ok(Ty::bool()),
-            ExprKind::Str(text) => Ok(Ty::string_literal_of(text)),
-            ExprKind::None => Ok(Ty::none()),
+            ExprKind::Int(value) => self.type_handle(&Ty::int_literal_of(value)),
+            ExprKind::Float(value) => self.type_handle(&Ty::float_literal_of(value)),
+            ExprKind::Bool(_) | ExprKind::IsRunInComptimeInterpreter => Ok(AstType::bool(self.ctx)),
+            ExprKind::Str(text) => self.type_handle(&Ty::string_literal_of(text)),
+            ExprKind::None => Ok(AstType::none(self.ctx)),
             ExprKind::Uninitialized => Err(TypeError::InvariantViolation(
                 "uninitialized marker reached expression inference".to_string(),
             )),
@@ -742,7 +743,8 @@ impl Checker<'_> {
                     TypeError::InvariantViolation(
                         "lambda reached inference before scoped checking".to_string(),
                     )
-                }),
+                })
+                .and_then(|ty| self.type_handle(&ty)),
             // The elaborator expands a spread per specialization. A spread
             // of a pack that is still a parameter, among other arguments or
             // into a callee with no symbolic rule, is no verdict on the body.
@@ -773,7 +775,7 @@ impl Checker<'_> {
                         kwargs: kwargs.clone(),
                     },
                 );
-                self.held_type(self.infer_spelled(expr, spelled)?)
+                self.infer_spelled(expr, spelled)
             }
             ExprKind::Invoke {
                 callee,
@@ -789,7 +791,7 @@ impl Checker<'_> {
                     && let Some(proposition) = self.compile_typelist_proposition(expr)?
                 {
                     self.record_pack_proposition_value(expr.source_span(), &pack, &proposition)?;
-                    return Ok(Ty::bool());
+                    return Ok(AstType::bool(self.ctx));
                 }
                 if let ExprKind::Member { object, field } = &callee.kind
                     && matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
@@ -807,7 +809,7 @@ impl Checker<'_> {
                 if let Some(construction) =
                     self.infer_type_member_construction(expr, callee, param_args, args, kwargs)
                 {
-                    return self.held_type(construction?);
+                    return construction;
                 }
                 // Parameterized method syntax is parsed as `Invoke(Member)` so
                 // that ordinary indexing remains unambiguous. Keep it a direct
@@ -830,10 +832,10 @@ impl Checker<'_> {
                         Err(error) => return Err(error),
                     }
                 }
-                let callable = self.held_type(self.infer(callee)?)?;
+                let callable = self.infer(callee)?;
                 if param_args.is_empty()
                     && let Some(typed) =
-                        self.infer_call_method(expr, (**callee).clone(), &callable, args, kwargs)
+                        self.infer_call_method(expr, (**callee).clone(), callable, args, kwargs)
                 {
                     return typed;
                 }
@@ -841,7 +843,7 @@ impl Checker<'_> {
                     .infer_element_call_method(
                         expr,
                         (**callee).clone(),
-                        &callable,
+                        callable,
                         param_args,
                         args,
                         kwargs,
@@ -850,7 +852,7 @@ impl Checker<'_> {
                         self.infer_bracketed_call_method(
                             expr,
                             (**callee).clone(),
-                            &callable,
+                            callable,
                             param_args,
                             args,
                             kwargs,
@@ -871,17 +873,16 @@ impl Checker<'_> {
                 // are a subscript of the member value, not parameter
                 // application on a callable — the member-base mirror of the
                 // identifier-base re-dispatch in `infer_call`.
-                if let Some((struct_name, _)) = callable.kind().as_non_pointer_struct()
+                let applied = callable.non_pointer_struct(self.ctx);
+                if let Some(applied) = &applied
                     && !param_args.is_empty()
                     && param_args
                         .iter()
                         .all(|argument| matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                    && self
-                        .declared_callable_contract(self.asked(&callable))
-                        .is_none()
+                    && self.declared_callable_contract(callable).is_none()
                     && self
                         .structs
-                        .get(struct_name)
+                        .get(applied.symbol.as_str())
                         .is_some_and(|info| info.methods.contains_key("__getitem__"))
                 {
                     let indices: Vec<Expr> = param_args
@@ -899,13 +900,13 @@ impl Checker<'_> {
                         kwargs,
                     );
                 }
-                super::type_resolution::reject_trait_callable_call(&callable)?;
-                let target = self.indirect_callable_target(&callable);
-                self.record_callable_defaults(&expr.source_span(), &callable);
+                self.reject_trait_callable_call(callable)?;
+                let target = self.indirect_callable_target(callable);
+                self.record_callable_defaults(&expr.source_span(), callable)?;
                 let (ret, _, error, _, _, attributes, _) = self.infer_callable_ty(
                     &expr.source_span(),
                     &callee_label(callee),
-                    callable.clone(),
+                    callable,
                     (param_args, None),
                     args,
                     kwargs,
@@ -914,8 +915,8 @@ impl Checker<'_> {
                 let attributes = attributes.source_order();
                 // Replay a callable struct's `Struct.__call__` entry with
                 // the callee expression as the receiver actual.
-                if let Some((struct_name, _)) = callable.kind().as_non_pointer_struct() {
-                    let method_key = format!("{struct_name}.__call__");
+                if let Some(applied) = applied {
+                    let method_key = format!("{}.__call__", applied.symbol);
                     let effect_key = target.as_deref().unwrap_or(&method_key);
                     self.apply_transfer_effects(
                         effect_key,
@@ -927,7 +928,7 @@ impl Checker<'_> {
                 }
                 self.record_call_environment_effects(
                     expr.source_span(),
-                    &callable,
+                    callable,
                     param_args,
                     &attributes,
                     args,
@@ -936,11 +937,11 @@ impl Checker<'_> {
                 if let Some(target) = target {
                     self.record_at(expr.source_span()).overload_target = Some(target);
                 }
-                if let Some(error) = error.filter(|ty| !self.is_never(self.asked(ty))) {
+                if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
                     self.require_call_error(
                         expr.source_span(),
                         "call through a raising callable",
-                        self.type_handle(&error)?,
+                        error,
                     )?;
                 }
                 Ok(ret)
@@ -972,23 +973,19 @@ impl Checker<'_> {
                                 "dictionary display at '{result}' spells no construction"
                             ))
                         })?;
-                    return self.held_type(self.infer_initializer_list(
-                        expr,
-                        construction?,
-                        instance,
-                        true,
-                    )?);
+                    return self.infer_initializer_list(expr, construction?, instance, true);
                 }
                 let keys = entries
                     .iter()
                     .map(|(key, _)| key.clone())
                     .collect::<Vec<_>>();
-                let key_ty = self.held_type(self.infer_list_elem(&keys)?)?;
+                let key_ty = self.infer_list_elem(&keys)?;
                 super::type_resolution::reject_stored_callable_type(
-                    &key_ty,
+                    self.ctx,
+                    key_ty,
                     "a collection display element",
                 )?;
-                let result = self.nominal_set(key_ty);
+                let result = self.nominal_set(self.held_type(key_ty)?);
                 self.check_declared_application(&result)?;
                 let instance = self.type_handle(&result)?;
                 let construction = self.display_construction(expr, instance).ok_or_else(|| {
@@ -996,7 +993,7 @@ impl Checker<'_> {
                         "set display at '{result}' spells no construction"
                     ))
                 })?;
-                self.held_type(self.infer_initializer_list(expr, construction?, instance, true)?)
+                self.infer_initializer_list(expr, construction?, instance, true)
             }
             ExprKind::Comprehension { .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
@@ -1004,7 +1001,8 @@ impl Checker<'_> {
                     TypeError::InvariantViolation(
                         "comprehension reached inference before scoped checking".to_string(),
                     )
-                }),
+                })
+                .and_then(|ty| self.type_handle(&ty)),
             ExprKind::Identifier(name) => {
                 self.check_capture_access(name, false)?;
                 self.reject_display_crossing(expr)?;
@@ -1045,11 +1043,11 @@ impl Checker<'_> {
                 // A raw-list parameter (`raw: KGENParamList[T]`) has no
                 // runtime form: a compile-time position reads the binder.
                 if let Some(ty) = self.lookup(name)
-                    && self.asked(ty).param_list_element(self.ctx).is_some()
+                    && ty.param_list_element(self.ctx).is_some()
                 {
                     if self.crosses_to_runtime() {
                         return Err(super::comptime_validation::raw_list_runtime_read(
-                            &mojito_types::param_expr::MetaTy::value(ty.clone()),
+                            &mojito_types::param_expr::MetaTy::value(self.held_type(ty)?),
                         ));
                     }
                     if let Some(value) = self.value_parameter_in_scope(name) {
@@ -1063,18 +1061,14 @@ impl Checker<'_> {
                 // the generator it is, the runtime closure each call through
                 // it binds.
                 self.lookup(name)
-                    .map(|ty| {
-                        self.lookup_ref_binding(name)
-                            .map_or_else(|| ty.clone(), |reference| reference.referent.clone())
-                    })
-                    .map(|ty| self.with_named_defaults(name, name, &[], ty))
+                    .map(|ty| self.lookup_referent(name).unwrap_or(ty))
                     .map_or_else(
                         || match self.raw_list_named(name) {
                             // A compile-time position reads a raw parameter
                             // list as the value it is; it has no runtime form.
                             Some(raw) if !self.crosses_to_runtime() => self
                                 .local_comptime_list_type(name)
-                                .or_else(|| raw.meta().value_ty())
+                                .or_else(|| raw.meta().value_ty().map(|ty| self.asked(&ty)))
                                 .ok_or_else(|| TypeError::UndefinedVariable(name.clone())),
                             Some(raw) => Err(super::comptime_validation::raw_list_runtime_read(
                                 raw.meta(),
@@ -1101,7 +1095,13 @@ impl Checker<'_> {
                                     )
                                 }),
                         },
-                        Ok,
+                        |ty| {
+                            if ty.callable(self.ctx).is_none() {
+                                return Ok(ty);
+                            }
+                            let ty = self.held_type(ty)?;
+                            self.type_handle(&self.with_named_defaults(name, name, &[], ty))
+                        },
                     )
             }
             ExprKind::Prefix(op, operand) => {
@@ -1111,7 +1111,7 @@ impl Checker<'_> {
             }
             // A `&` composition of traits is a trait read as a value.
             ExprKind::Infix(InfixOp::BitAnd, ..) if let Some(value) = self.trait_value(expr) => {
-                value.and_then(|value| self.trait_metatype(value.ty))
+                value.map(|value| AstType::trait_metatype(self.ctx, value.ty))
             }
             ExprKind::Infix(op, left, right) => {
                 let ty = self.infer_infix(Some(expr.source_span()), *op, left, right)?;
@@ -1145,11 +1145,11 @@ impl Checker<'_> {
                     Err(_)
                         if let Some(spelled) = self.getattr_param_spelling(expr, object, field) =>
                     {
-                        return self.held_type(self.infer_spelled(expr, spelled)?);
+                        return self.infer_spelled(expr, spelled);
                     }
                     member => member?,
                 };
-                self.reject_field_crossing(expr, &ty)?;
+                self.reject_field_crossing(expr, ty)?;
                 Ok(ty)
             }
             ExprKind::MethodCall {
@@ -1162,7 +1162,7 @@ impl Checker<'_> {
                 && let Some(construction) =
                     self.infer_self_alias_construction(expr, method, args, kwargs) =>
             {
-                self.held_type(construction?)
+                construction
             }
             ExprKind::MethodCall {
                 object,
@@ -1181,24 +1181,21 @@ impl Checker<'_> {
                 kwargs,
             } => self
                 .infer_initializer_call(expr, (object, method), &[], args, kwargs)
-                .map_or_else(
-                    || {
-                        self.reject_direct_trait_member(object).and_then(|()| {
-                            match self.infer_method_call(
-                                &expr.source_span(),
-                                object,
-                                method,
-                                MethodCallArguments::ordinary(args, kwargs),
-                            ) {
-                                Err(error @ TypeError::NoSuchMethod { .. }) => self
-                                    .infer_field_call_method(expr, object, method, args, kwargs)
-                                    .unwrap_or(Err(error)),
-                                result => result,
-                            }
-                        })
-                    },
-                    |constructed| self.held_type(constructed?),
-                ),
+                .unwrap_or_else(|| {
+                    self.reject_direct_trait_member(object).and_then(|()| {
+                        match self.infer_method_call(
+                            &expr.source_span(),
+                            object,
+                            method,
+                            MethodCallArguments::ordinary(args, kwargs),
+                        ) {
+                            Err(error @ TypeError::NoSuchMethod { .. }) => self
+                                .infer_field_call_method(expr, object, method, args, kwargs)
+                                .unwrap_or(Err(error)),
+                            result => result,
+                        }
+                    })
+                }),
             // Upstream's bracketed attribute (`` __mlir_attr[`8`, ` : index`] ``),
             // unless a binding shadows the name.
             _ if let Some((name, args)) = expr.bracket_application()
@@ -1235,7 +1232,7 @@ impl Checker<'_> {
                     && (self.structs.contains_key(name) || self.denotes_type_value(expr)) =>
             {
                 self.denoted_type(expr, "a type read as a value")
-                    .and_then(|ty| self.held_type(self.metatype_of(ty.handle())))
+                    .map(|ty| self.metatype_of(ty.handle()))
             }
             ExprKind::Index { object, index } => {
                 // A subscript base that is itself a reference result
@@ -1272,7 +1269,7 @@ impl Checker<'_> {
                 }
                 if let Some(arg) = self.variant_projection_type_argument(index)
                     && let Some(variant) = self.variant_projection_receiver(object)?
-                    && let Some(alternatives) = self.variant_alternatives(&variant)?
+                    && let Some(alternatives) = variant.variant_alternatives(self.ctx)
                 {
                     if let ExprKind::Identifier(vname) = &object.kind {
                         self.check_capture_access(vname, false)?;
@@ -1281,11 +1278,11 @@ impl Checker<'_> {
                         }
                     }
                     let (index, result) =
-                        self.variant_alternative(&variant, std::slice::from_ref(&arg))?;
+                        self.variant_alternative(variant, std::slice::from_ref(&arg))?;
                     self.record_variant_op(
                         expr.source_span(),
                         mojito_checked::checked::VariantOp::Project {
-                            alternatives,
+                            alternatives: self.held_types(alternatives)?,
                             index,
                             interior: None,
                         },
@@ -1293,14 +1290,14 @@ impl Checker<'_> {
                     self.record_interior_reference(expr.source_span(), expr, "value");
                     // A projection value read copies a Copyable payload out of
                     // the variant's storage rather than aliasing it.
-                    if self.is_implicitly_copyable(self.asked(&result)) {
+                    if self.is_implicitly_copyable(result) {
                         self.record_at(expr.source_span()).copy_place_value_use = true;
                     }
                     return Ok(result);
                 }
                 if self.enum_storage_allowed()
                     && let Some(variant) = self.variant_projection_receiver(object)?
-                    && let Some(alternatives) = self.variant_alternatives(&variant)?
+                    && let Some(alternatives) = variant.variant_alternatives(self.ctx)
                 {
                     return self.infer_enum_payload_projection(expr, alternatives, index);
                 }
@@ -1321,7 +1318,7 @@ impl Checker<'_> {
                     verdict => verdict?,
                 };
                 self.record_at(expr.source_span()).transfer_verdict = Some(verdict);
-                self.held_type(ty)
+                Ok(ty)
             }
             // An empty list literal needs a contextual element type; the
             // context-aware paths never reach this uncontextualized inference.
@@ -1333,16 +1330,16 @@ impl Checker<'_> {
             // the literal constructor's call at the fixed-size `Array[T, len]`,
             // `Array[T, len](a, b, __list_literal__=None)`, as at the pin.
             ExprKind::ListLit(elems) => {
-                let element = self.held_type(self.infer_list_elem(elems)?)?;
-                Self::check_callable_display_element(&element)?;
-                let result = array_type(element, elems.len() as i64);
+                let element = self.infer_list_elem(elems)?;
+                self.check_callable_display_element(element)?;
+                let result = array_type(self.held_type(element)?, elems.len() as i64);
                 let instance = self.type_handle(&result)?;
                 let construction = self.display_construction(expr, instance).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
                         "list display at '{result}' spells no construction"
                     ))
                 })?;
-                self.held_type(self.infer_initializer_list(expr, construction?, instance, true)?)
+                self.infer_initializer_list(expr, construction?, instance, true)
             }
             // A tuple display is the call of `Tuple`'s collector, `Tuple(a,
             // b)`, deducing `Ts` from its elements through ordinary overload
@@ -1363,13 +1360,13 @@ impl Checker<'_> {
                 self.forget_respelled(&construction);
                 let ty = self.infer(&construction)?;
                 self.record_spelled_construction(expr, construction, ty)?;
-                self.held_type(ty)
+                Ok(ty)
             }
             // A walrus types as the destination or the store
             // `register_named_bindings` checked.
             ExprKind::Named { value, .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
-                .map_or_else(|| self.held_type(self.infer(value)?), Ok),
+                .map_or_else(|| self.infer(value), |ty| self.type_handle(&ty)),
             // Ternary `a if cond else b`: `cond` must be `Bool`; under a
             // contextual type each arm converts to it when every arm does,
             // else the branches must have a common type (the result type).
@@ -1435,17 +1432,11 @@ impl Checker<'_> {
     /// Whether a variable's struct declares a type-keyed
     /// `__getitem_param__[T]` accessor (the self-hosted `Variant`'s `v[T]`).
     pub(super) fn type_keyed_accessor_receiver(&self, name: &str) -> bool {
-        let Some((sname, _)) = self
-            .lookup(name)
-            .and_then(|ty| ty.kind().as_non_pointer_struct())
-        else {
-            return false;
-        };
-        self.structs.get(sname).is_some_and(|info| {
-            info.methods
-                .get("__getitem_param__")
-                .is_some_and(|sigs| sigs.iter().any(|sig| !sig.decls().is_empty()))
-        })
+        self.lookup(name)
+            .and_then(|ty| ty.non_pointer_struct(self.ctx))
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|info| info.methods.get("__getitem_param__"))
+            .is_some_and(|sigs| sigs.iter().any(|sig| !sig.decls().is_empty()))
     }
 
     /// The receiver type of a subscript-shaped Variant projection when the
@@ -1454,13 +1445,13 @@ impl Checker<'_> {
     pub(super) fn variant_projection_receiver(
         &self,
         object: &Expr,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let ty = match &object.kind {
-            ExprKind::Identifier(name) => self.lookup(name).cloned(),
-            ExprKind::Member { .. } => Some(self.held_type(self.infer(object)?)?),
+            ExprKind::Identifier(name) => self.lookup(name),
+            ExprKind::Member { .. } => Some(self.infer(object)?),
             _ => None,
         };
-        Ok(ty.filter(|ty| self.asked(ty).variant_alternatives(self.ctx).is_some()))
+        Ok(ty.filter(|ty| ty.variant_alternatives(self.ctx).is_some()))
     }
 
     /// Recognize the parameterized operations of the compiler-private
@@ -1483,17 +1474,17 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         // A type application is a static method receiver for the ordinary
         // method path.
         if self.parameter_application(object).is_some() {
             return None;
         }
-        let object_ty = match self.infer(object).and_then(|ty| self.held_type(ty)) {
+        let object_ty = match self.infer(object) {
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
-        let alternatives = match self.variant_alternatives(&object_ty).transpose()? {
+        let alternatives = match self.held_types(object_ty.variant_alternatives(self.ctx)?) {
             Ok(alternatives) => alternatives,
             Err(error) => return Some(Err(error)),
         };
@@ -1505,7 +1496,7 @@ impl Checker<'_> {
                         span,
                         mojito_checked::checked::VariantOp::Tag { alternatives },
                     );
-                    Ok(Ty::int())
+                    Ok(AstType::int(self.ctx))
                 } else {
                     Err(TypeError::ArityMismatch {
                         name: "get_discriminant".to_string(),
@@ -1525,20 +1516,20 @@ impl Checker<'_> {
                     reason: "keyword arguments are not supported".to_string(),
                 });
             }
-            let record = |types: &[Ty]| {
+            let record = |alternative: AstType| {
                 let attributes = DeclaredAttributes::of_builtin(
                     &format!("{}.{field}", LangItem::Variant.name()),
                     T_PARAMS,
                     param_args,
-                    types_attributes(param_args, types),
+                    types_attributes(param_args, &[self.held_type(alternative)?]),
                 )?;
                 self.record_declared_attributes(span.clone(), &attributes);
                 Ok::<_, TypeError>(())
             };
             match field {
                 "isa" => {
-                    let (index, alternative) = self.variant_alternative(&object_ty, param_args)?;
-                    record(std::slice::from_ref(&alternative))?;
+                    let (index, alternative) = self.variant_alternative(object_ty, param_args)?;
+                    record(alternative)?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
                             name: format!("{}.isa", LangItem::Variant.name()),
@@ -1553,14 +1544,14 @@ impl Checker<'_> {
                             index,
                         },
                     );
-                    Ok(Ty::bool())
+                    Ok(AstType::bool(self.ctx))
                 }
                 // `unsafe_get[T]()` — the unchecked projection read. The VM
                 // still validates the tag deterministically; the result is a
                 // value read of the payload (a Copyable alternative copies).
                 "unsafe_get" => {
-                    let (index, alternative) = self.variant_alternative(&object_ty, param_args)?;
-                    record(std::slice::from_ref(&alternative))?;
+                    let (index, alternative) = self.variant_alternative(object_ty, param_args)?;
+                    record(alternative)?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
                             name: format!("{}.unsafe_get", LangItem::Variant.name()),
@@ -1575,14 +1566,14 @@ impl Checker<'_> {
                             index,
                         },
                     );
-                    if self.is_implicitly_copyable(self.asked(&alternative)) {
+                    if self.is_implicitly_copyable(alternative) {
                         self.record_at(span).copy_place_value_use = true;
                     }
                     Ok(alternative)
                 }
                 "unwrap" => {
-                    let (index, alternative) = self.variant_alternative(&object_ty, param_args)?;
-                    record(std::slice::from_ref(&alternative))?;
+                    let (index, alternative) = self.variant_alternative(object_ty, param_args)?;
+                    record(alternative)?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
                             name: format!("{}.{field}", LangItem::Variant.name()),
@@ -1613,9 +1604,9 @@ impl Checker<'_> {
 
     pub(super) fn variant_alternative(
         &self,
-        variant: &Ty,
+        variant: AstType,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<(VariantIndex, Ty), TypeError> {
+    ) -> Result<(VariantIndex, AstType), TypeError> {
         if args.len() != 1 {
             return Err(TypeError::WrongTypeArgCount {
                 name: "Variant operation".to_string(),
@@ -1623,15 +1614,16 @@ impl Checker<'_> {
                 got: args.len(),
             });
         }
-        let requested = self.type_param_argument(&args[0], "Variant operation")?;
-        let alternatives = self.variant_alternatives(variant)?.unwrap_or_default();
-        self.variant_index(&alternatives, &requested, |alternative| {
-            alternative == &requested
-        })
-        .map(|index| (index, requested.clone()))
+        let requested =
+            self.type_handle(&self.type_param_argument(&args[0], "Variant operation")?)?;
+        let alternatives = variant.variant_alternatives(self.ctx).unwrap_or_default();
+        self.variant_index(&alternatives, requested, |alternative| {
+            alternative.is_equal_canon(self.ctx, requested)
+        })?
+        .map(|index| (index, requested))
         .ok_or_else(|| TypeError::TypeMismatch {
-            expected: format!("one of {variant}"),
-            found: requested.to_string(),
+            expected: format!("one of {}", variant.display(self.printer())),
+            found: requested.display(self.printer()).to_string(),
             context: "Variant operation type".to_string(),
         })
     }
@@ -1642,26 +1634,26 @@ impl Checker<'_> {
     /// instantiation closes (failing at a type the pack lacks).
     pub(super) fn variant_index(
         &self,
-        alternatives: &[Ty],
-        selected: &Ty,
-        selects: impl Fn(&Ty) -> bool,
-    ) -> Option<VariantIndex> {
+        alternatives: &[AstType],
+        selected: AstType,
+        selects: impl Fn(AstType) -> bool,
+    ) -> Result<Option<VariantIndex>, TypeError> {
         let pack = match alternatives {
-            [pack] => self.pack_list_reference(self.asked(pack)),
+            [pack] => self.pack_list_reference(*pack),
             _ => None,
         };
-        match pack {
+        Ok(match pack {
             Some(pack) => Some(VariantIndex::Expr(self.param_context.pack_query(
                 &pack,
                 mojito_types::param_expr::PackQuery::IndexOf(
-                    self.param_context.type_shape(selected.clone()),
+                    self.param_context.type_shape(self.held_type(selected)?),
                 ),
             ))),
             None => alternatives
                 .iter()
-                .position(selects)
+                .position(|alternative| selects(*alternative))
                 .map(VariantIndex::Known),
-        }
+        })
     }
 
     /// Infer a collection display against an expected collection type. Empty
@@ -1763,11 +1755,11 @@ impl Checker<'_> {
                     expression.source_span(),
                     (receiver, method),
                     &arguments,
-                    Some(&self.held_type(expected)?),
+                    Some(expected),
                     record,
                 )?
             {
-                return self.type_handle(&value);
+                return Ok(value);
             }
         }
         if contextual_function
@@ -1778,10 +1770,7 @@ impl Checker<'_> {
             && let Some((name, args)) = self.bracket_callable(expression)
             && self.value_parameter_in_scope(&name).is_none()
         {
-            let expected = self.held_type(expected)?;
-            let bound =
-                self.bind_bracket_callable(expression, &name, &args, Some(&expected), record)?;
-            return self.type_handle(&bound);
+            return self.bind_bracket_callable(expression, &name, &args, Some(expected), record);
         }
         // A brace with a keyword entry is upstream's initializer list at any
         // expected type: the construction of that type from its entries.
@@ -1874,11 +1863,9 @@ impl Checker<'_> {
             expression.source_span(),
             CallableValueSource::Binding(name),
             &[],
-            Some(&self.held_type(expected)?),
+            Some(expected),
             record,
-        )?
-        .map(|selected| self.type_handle(&selected))
-        .transpose()
+        )
     }
 
     /// [`Self::infer`], where a name of an overload set selects one at the
@@ -1931,12 +1918,13 @@ impl Checker<'_> {
 
     /// Record that walrus `expression` has type `ty`, and whether it yields
     /// the value it stores rather than its destination.
-    fn record_walrus(&self, expression: &Expr, ty: Ty) {
-        let yields_value =
-            self.register_passability(self.asked(&ty)) == RegisterPassability::Proven;
+    fn record_walrus(&self, expression: &Expr, ty: AstType) -> Result<(), TypeError> {
+        let yields_value = self.register_passability(ty) == RegisterPassability::Proven;
+        let ty = self.held_type(ty)?;
         let mut facts = self.record_at(expression.source_span());
         facts.ty = Some(ty);
         facts.register_passable_result = yields_value;
+        Ok(())
     }
 
     /// A display or comprehension element's type, as
@@ -2042,24 +2030,26 @@ impl Checker<'_> {
     pub(super) fn record_comprehension_construction(
         &self,
         span: SourceSpan,
-        target: &Ty,
+        target: AstType,
     ) -> Result<(), TypeError> {
-        let Some((name, _)) = target.kind().as_non_pointer_struct() else {
+        let Some(applied) = target.non_pointer_struct(self.ctx) else {
             return Ok(());
         };
-        let insert = if list_element(target).is_some() {
+        let name = applied.symbol.as_str();
+        let insert = if target.list_element(self.ctx).is_some() {
             format!("{name}.append")
-        } else if set_element(target).is_some() {
+        } else if target.set_element(self.ctx).is_some() {
             format!("{name}.add")
-        } else if dict_elements(target).is_some() {
+        } else if target.dict_elements(self.ctx).is_some() {
             format!("{name}.__setitem__")
         } else {
             return Err(TypeError::InvariantViolation(format!(
-                "comprehension builds non-collection '{target}'"
+                "comprehension builds non-collection '{}'",
+                target.display(self.printer())
             )));
         };
         let constructor = self.empty_constructor(target)?;
-        self.set_collection_construction(span, target, insert, constructor);
+        self.set_collection_construction(span, &self.held_type(target)?, insert, constructor);
         Ok(())
     }
 
@@ -2151,25 +2141,30 @@ impl Checker<'_> {
         &self,
         name: &str,
         own: &[ParamDecl],
-        refined: &Ty,
-        target: &Ty,
+        refined: AstType,
+        target: AstType,
     ) -> Option<BoundParameters> {
-        let (_, arguments) = target.kind().as_non_pointer_struct()?;
-        let refined = self.substitute_at(refined, self.structs.get(name)?, arguments);
+        let arguments = self
+            .held_arguments(&target.non_pointer_struct(self.ctx)?.args)
+            .ok()?;
+        let refined = self.held_type(refined).ok()?;
+        let refined = self.substitute_at(&refined, self.structs.get(name)?, &arguments);
         let bound = self
             .resolve_use_params(
                 name,
                 own,
                 &[],
-                &[self.seam.handle(&refined).ok()?],
-                &[self.seam.handle(target).ok()?],
+                &[self.type_handle(&refined).ok()?],
+                &[target],
             )
             .ok()?;
         let values = super::type_resolution::DependentValues::own(own, &bound.arguments);
         let constructed = self
             .resolve_dependent_ty(&bound.subst.rebound(&self.seam, &refined), &values)
             .ok()?;
-        (constructed == *target).then_some(bound)
+        self.type_handle(&constructed)
+            .is_ok_and(|constructed| constructed.is_equal_canon(self.ctx, target))
+            .then_some(bound)
     }
 
     /// Record that the comprehension at `span` builds `target` by
@@ -2201,14 +2196,14 @@ impl Checker<'_> {
         span: &SourceSpan,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         if !param_args.is_empty() {
             let (collection, attributes) = self.list_type(param_args)?;
             self.record_declared_attributes(span.clone(), &attributes);
-            let elem = list_element(&collection)
-                .expect("List type construction has one type argument")
-                .clone();
-            let element = self.type_handle(&elem)?;
+            let collection = self.type_handle(&collection)?;
+            let element = collection
+                .list_element(self.ctx)
+                .expect("List type construction has one type argument");
             for (i, arg) in args.iter().enumerate() {
                 let aty = if self.type_contains_reference(element) {
                     self.infer_storage_value(arg, element)?
@@ -2217,14 +2212,14 @@ impl Checker<'_> {
                 };
                 if !self.storage_value_coerces(aty, element) {
                     return Err(TypeError::TypeMismatch {
-                        expected: elem.to_string(),
+                        expected: element.display(self.printer()).to_string(),
                         found: aty.display(self.printer()).to_string(),
                         context: format!("element {} of List", i + 1),
                     });
                 }
                 self.record_literal_materializations(arg, aty, element)?;
             }
-            return Ok(list_type(elem));
+            return Ok(AstType::list_of(self.ctx, element));
         }
         if args.is_empty() {
             return Err(TypeError::CannotInferTypeParam {
@@ -2232,7 +2227,7 @@ impl Checker<'_> {
                 param: "T".to_string(),
             });
         }
-        Ok(list_type(self.held_type(self.infer_list_elem(args)?)?))
+        Ok(AstType::list_of(self.ctx, self.infer_list_elem(args)?))
     }
 
     /// Type `Tuple(args...)` (element types inferred) and
@@ -2242,13 +2237,13 @@ impl Checker<'_> {
         span: &SourceSpan,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         if param_args.is_empty() {
             return args
                 .iter()
                 .map(|arg| self.held_type(self.materialized_element_ty(arg)?))
                 .collect::<Result<Vec<_>, _>>()
-                .map(nominal_tuple_type);
+                .and_then(|elements| self.type_handle(&nominal_tuple_type(elements)));
         }
         let (tuple, attributes) = self.tuple_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
@@ -2256,7 +2251,7 @@ impl Checker<'_> {
         // own `Defaultable` initializer once the discovery pass has
         // materialized it, and the canonical type before, as the request.
         if args.is_empty() {
-            return Ok(tuple);
+            return self.type_handle(&tuple);
         }
         let elements = tuple_elements(&tuple)
             .expect("Tuple type construction has type arguments")
@@ -2290,7 +2285,7 @@ impl Checker<'_> {
                 });
             }
         }
-        Ok(mojito_types::types::tuple_type(elements))
+        self.type_handle(&mojito_types::types::tuple_type(elements))
     }
 
     /// `storage[id]` over an `enum`'s storage: the payload of case `id`, a
@@ -2302,15 +2297,15 @@ impl Checker<'_> {
     fn infer_enum_payload_projection(
         &self,
         expr: &Expr,
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: &Expr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let case = self.compile_dependent_ct_expr(index)?;
         let (index, payload) =
             if let Some(known) = case.as_i64().and_then(|case| usize::try_from(case).ok()) {
                 (
                     VariantIndex::Known(known),
-                    alternatives.get(known).cloned().ok_or_else(|| {
+                    alternatives.get(known).copied().ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
                             "enum case {known} is out of range for {} case(s)",
                             alternatives.len()
@@ -2321,20 +2316,20 @@ impl Checker<'_> {
                 let selected = self
                     .param_context
                     .select_as(
-                        alternatives.clone(),
+                        self.held_types(alternatives.clone())?,
                         &case,
                         &MetaTy::Trait(self.held_type(self.binder_trait_type(&[]))?),
                     )
                     .map_err(param_error)?;
                 (
                     VariantIndex::Expr(case),
-                    mojito_types::types::DependentType::resolve(selected),
+                    self.type_handle(&mojito_types::types::DependentType::resolve(selected))?,
                 )
             };
         self.record_variant_op(
             expr.source_span(),
             mojito_checked::checked::VariantOp::Project {
-                alternatives,
+                alternatives: self.held_types(alternatives)?,
                 index,
                 interior: None,
             },
@@ -2352,10 +2347,11 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let (storage, attributes) = self.enum_storage_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
-        let alternatives = self.variant_alternatives(&storage)?.ok_or_else(|| {
+        let storage = self.type_handle(&storage)?;
+        let alternatives = storage.variant_alternatives(self.ctx).ok_or_else(|| {
             TypeError::InvariantViolation(
                 "enum storage construction did not produce a variant".to_string(),
             )
@@ -2377,7 +2373,7 @@ impl Checker<'_> {
             _ => None,
         };
         let Some((index, payload)) =
-            index.and_then(|index| alternatives.get(index).map(|payload| (index, payload)))
+            index.and_then(|index| alternatives.get(index).map(|payload| (index, *payload)))
         else {
             return Err(TypeError::BadCall {
                 func: mojito_types::types::ENUM_STORAGE_TYPE_NAME.to_string(),
@@ -2385,9 +2381,9 @@ impl Checker<'_> {
             });
         };
         let actual = self.infer(&args[0])?;
-        if !self.record_implicit_conversion(&args[0], actual, self.type_handle(payload)?)? {
+        if !self.record_implicit_conversion(&args[0], actual, payload)? {
             return Err(TypeError::TypeMismatch {
-                expected: payload.to_string(),
+                expected: payload.display(self.printer()).to_string(),
                 found: actual.display(self.printer()).to_string(),
                 context: "enum case payload".to_string(),
             });
@@ -2396,7 +2392,7 @@ impl Checker<'_> {
         self.record_variant_op(
             span,
             mojito_checked::checked::VariantOp::Make {
-                alternatives: alternatives.clone(),
+                alternatives: self.held_types(alternatives)?,
                 index: VariantIndex::Known(index),
             },
         );
@@ -2409,7 +2405,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         // `Variant[...](init_with=factory)`: the placement constructor. The
         // zero-parameter factory's result type selects the alternative (an
         // infer-only parameter upstream), and the result lands directly in
@@ -2426,27 +2422,30 @@ impl Checker<'_> {
             }
             let (variant, attributes) = self.variant_type(param_args)?;
             self.record_declared_attributes(span.clone(), &attributes);
-            let alternatives = self.constructed_alternatives(&variant)?;
-            let factory = self.held_type(self.infer(&kwarg.value)?)?;
-            let selected = self.placement_factory_result(&factory).and_then(|ret| {
-                self.variant_index(&alternatives, &ret, |alternative| {
-                    self.converts_by_origins(self.asked(&ret), self.asked(alternative))
-                })
-                .map(|index| (index, ret))
-            });
+            let variant = self.type_handle(&variant)?;
+            let alternatives = self.constructed_alternatives(variant)?;
+            let factory = self.infer(&kwarg.value)?;
+            let selected = match self.placement_factory_result(factory) {
+                Some(ret) => self
+                    .variant_index(&alternatives, ret, |alternative| {
+                        self.converts_by_origins(ret, alternative)
+                    })?
+                    .map(|index| (index, ret)),
+                None => None,
+            };
             let Some((index, payload)) = selected else {
                 return Err(TypeError::TypeMismatch {
                     expected: "def() -> T for one alternative T".to_string(),
-                    found: factory.to_string(),
+                    found: factory.display(self.printer()).to_string(),
                     context: "'init_with' factory for 'Variant'".to_string(),
                 });
             };
             self.record_variant_op(
                 span,
                 mojito_checked::checked::VariantOp::MakeInitWith {
-                    alternatives,
+                    alternatives: self.held_types(alternatives)?,
                     index,
-                    payload,
+                    payload: self.held_type(payload)?,
                 },
             );
             return Ok(variant);
@@ -2466,16 +2465,18 @@ impl Checker<'_> {
         }
         let (variant, attributes) = self.variant_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
-        let alternatives = self.constructed_alternatives(&variant)?;
+        let variant = self.type_handle(&variant)?;
+        let alternatives = self.constructed_alternatives(variant)?;
         let actual = self.infer(&args[0])?;
-        let payload_ty = self.held_type(actual)?;
         // Over a pack that is still a parameter, the payload's materialized
         // type selects the alternative, as the pin's `__init__[T]` does;
         // each instantiation closes which one it is.
-        if mojito_types::types::pack_spread(&alternatives).is_some() {
-            let payload = default_literal(&payload_ty);
+        if let [pack] = alternatives.as_slice()
+            && pack.is_pack_spread(self.ctx)
+        {
+            let payload = actual.default_literal(self.ctx);
             let index = self
-                .variant_index(&alternatives, &payload, |_| false)
+                .variant_index(&alternatives, payload, |_| false)?
                 .ok_or_else(|| {
                     TypeError::InvariantViolation(
                         "a pack-spread Variant selects a symbolic alternative".to_string(),
@@ -2484,7 +2485,7 @@ impl Checker<'_> {
             self.record_variant_op(
                 span,
                 mojito_checked::checked::VariantOp::Make {
-                    alternatives,
+                    alternatives: self.held_types(alternatives)?,
                     index,
                 },
             );
@@ -2493,16 +2494,16 @@ impl Checker<'_> {
         let exact: Vec<_> = alternatives
             .iter()
             .enumerate()
-            .filter(|(_, alternative)| **alternative == payload_ty)
+            .filter(|(_, alternative)| alternative.is_equal_canon(self.ctx, actual))
             .collect();
         // A bare literal first materializes to its ordinary scalar type. Current
         // Mojo therefore chooses `Int` for `Variant[Int, UInt](1)` instead of
         // treating both numeric conversions as equally good.
-        let materialized = default_literal(&payload_ty);
+        let materialized = actual.default_literal(self.ctx);
         let materialized_exact: Vec<_> = alternatives
             .iter()
             .enumerate()
-            .filter(|(_, alternative)| **alternative == materialized)
+            .filter(|(_, alternative)| alternative.is_equal_canon(self.ctx, materialized))
             .collect();
         // The last tier also admits a user-defined implicit conversion
         // (`StringLiteral` to the nominal `String` alternative), recorded on
@@ -2516,7 +2517,7 @@ impl Checker<'_> {
                 .iter()
                 .enumerate()
                 .filter(|(_, alternative)| {
-                    let alternative = self.asked(alternative);
+                    let alternative = **alternative;
                     self.value_coerces(actual, alternative)
                         || self
                             .implicit_conversion_target((actual, None), alternative)
@@ -2526,7 +2527,7 @@ impl Checker<'_> {
                 })
                 .collect()
         };
-        let [(index, selected)] = candidates.as_slice() else {
+        let [(index, selected)] = candidates[..] else {
             return Err(TypeError::BadCall {
                 func: LangItem::Variant.name().to_string(),
                 reason: if candidates.is_empty() {
@@ -2542,9 +2543,9 @@ impl Checker<'_> {
                 },
             });
         };
-        if !self.record_implicit_conversion(&args[0], actual, self.type_handle(selected)?)? {
+        if !self.record_implicit_conversion(&args[0], actual, *selected)? {
             return Err(TypeError::TypeMismatch {
-                expected: selected.to_string(),
+                expected: selected.display(self.printer()).to_string(),
                 found: actual.display(self.printer()).to_string(),
                 context: "Variant payload".to_string(),
             });
@@ -2552,16 +2553,16 @@ impl Checker<'_> {
         self.record_variant_op(
             span,
             mojito_checked::checked::VariantOp::Make {
-                alternatives: alternatives.clone(),
-                index: VariantIndex::Known(*index),
+                alternatives: self.held_types(alternatives.clone())?,
+                index: VariantIndex::Known(index),
             },
         );
         Ok(variant)
     }
 
     /// The alternatives of the storage [`Self::variant_type`] resolved.
-    fn constructed_alternatives(&self, variant: &Ty) -> Result<Vec<Ty>, TypeError> {
-        self.variant_alternatives(variant)?.ok_or_else(|| {
+    fn constructed_alternatives(&self, variant: AstType) -> Result<Vec<AstType>, TypeError> {
+        variant.variant_alternatives(self.ctx).ok_or_else(|| {
             TypeError::InvariantViolation(
                 "Variant type construction did not produce a variant".to_string(),
             )
@@ -2570,15 +2571,13 @@ impl Checker<'_> {
 
     /// The result type of an `init_with` placement factory: a zero-parameter,
     /// non-raising callable, or a type parameter bounded by one.
-    fn placement_factory_result(&self, factory: &Ty) -> Option<Ty> {
-        let factory = self.seam.handle(factory).ok()?;
+    fn placement_factory_result(&self, factory: AstType) -> Option<AstType> {
         let func =
             (factory.callable_bound(self.ctx).unwrap_or(factory)).dyn_cast::<FuncType>(self.ctx)?;
         let spelled = SignatureTypes::of(self.ctx, &func);
         (spelled.arguments.is_empty() && !func.metadata.effects.throws)
             .then_some(spelled.result)
             .flatten()
-            .and_then(|result| self.held_type(result).ok())
     }
 
     /// Whether an uncontextualized display may store its callable element
@@ -2586,19 +2585,21 @@ impl Checker<'_> {
     /// type, as current Mojo does; a closure's storage is a struct, which
     /// stores as any struct value does. A `capturing[...]` callable has no
     /// run-time value, so it is not a storable element.
-    fn check_callable_display_element(element: &Ty) -> Result<(), TypeError> {
-        match element.as_func().map(|func| &func.environment) {
-            Some(
-                mojito_types::origin::CallableEnvironment::Default
-                | mojito_types::origin::CallableEnvironment::Thin,
-            ) => Ok(()),
-            Some(mojito_types::origin::CallableEnvironment::Capturing(_)) | None => {
-                super::type_resolution::reject_stored_callable_type(
-                    element,
-                    "a collection display element",
-                )
-            }
+    fn check_callable_display_element(&self, element: AstType) -> Result<(), TypeError> {
+        let stored = element.dyn_cast::<FuncType>(self.ctx).is_some_and(|func| {
+            !matches!(
+                func.metadata.origins.environment,
+                PayloadEnvironment::Capturing(_)
+            )
+        });
+        if stored {
+            return Ok(());
         }
+        super::type_resolution::reject_stored_callable_type(
+            self.ctx,
+            element,
+            "a collection display element",
+        )
     }
 
     /// The metatype of a type binder or a trait named as an expression, as
@@ -2609,19 +2610,19 @@ impl Checker<'_> {
     /// run-time form: a discard of one lowers to nothing, and any other use
     /// is the metatype's conversion or method diagnostic. `None` when
     /// `name` denotes no type.
-    fn type_name_metatype(&self, expr: &Expr, name: &str) -> Option<Result<Ty, TypeError>> {
+    fn type_name_metatype(&self, expr: &Expr, name: &str) -> Option<Result<AstType, TypeError>> {
         if let Some(value) = self.trait_value(expr) {
-            return Some(value.and_then(|value| self.trait_metatype(value.ty)));
+            return Some(value.map(|value| AstType::trait_metatype(self.ctx, value.ty)));
         }
         if let Some(binder) = self.lookup_tparam(name).map(|ty| self.asked(&ty))
             && binder.type_binder(self.ctx).is_some()
         {
-            return Some(self.held_type(self.metatype_of(binder)));
+            return Some(Ok(self.metatype_of(binder)));
         }
         // A read of `_` is of the discard pattern, never the inference hole.
         (name != "_" && self.denotes_type_value(expr))
             .then(|| self.denoted_type(expr, "a type read as a value"))
-            .map(|ty| ty.and_then(|ty| self.held_type(self.metatype_of(ty.handle()))))
+            .map(|ty| ty.map(|ty| self.metatype_of(ty.handle())))
     }
 
     /// The type of a read of `name`, a value binder of the declaration
@@ -2631,26 +2632,30 @@ impl Checker<'_> {
     /// the read its parameter value. A body binds its binders as variables
     /// first; an enclosing struct's own parameter is read through `Self`.
     /// `None` when `name` is no value binder in scope.
-    fn signature_binder_read(&self, expr: &Expr, name: &str) -> Option<Result<Ty, TypeError>> {
+    fn signature_binder_read(&self, expr: &Expr, name: &str) -> Option<Result<AstType, TypeError>> {
         if self.is_enclosing_struct_param(name) {
             return None;
         }
         let value = self.value_parameter_in_scope(name)?;
         let ty = value.meta().value_ty()?;
         self.record_param_read(expr.source_span(), value, None);
-        Some(Ok(ty))
+        Some(self.type_handle(&ty))
     }
 
     /// `found`, unless `value` is a run-time call returning `!kgen.deferred`
     /// outside a body returning one: such a callee runs only at compile
     /// time, and the pin cannot lower its run-time call.
-    fn reject_runtime_deferred_call(&self, value: &Expr, found: Ty) -> Result<Ty, TypeError> {
+    fn reject_runtime_deferred_call(
+        &self,
+        value: &Expr,
+        found: AstType,
+    ) -> Result<AstType, TypeError> {
         let callee = match &value.kind {
             ExprKind::Call { name, .. } => name,
             ExprKind::MethodCall { method, .. } => method,
             _ => return Ok(found),
         };
-        if self.asked(&found).isa::<DeferredType>(self.ctx)
+        if found.isa::<DeferredType>(self.ctx)
             && self.crosses_to_runtime()
             && self.deferred_result_bodies.last() != Some(&true)
         {
@@ -2703,7 +2708,7 @@ impl Checker<'_> {
         cond: &Expr,
         then_branch: &Expr,
         else_branch: &Expr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let contextual = self
             .storage_contexts
             .borrow()
@@ -2731,7 +2736,7 @@ impl Checker<'_> {
             && let Some(reference) = self.selected_reference(then_branch, else_branch)
         {
             self.record_at(expr.source_span()).reference_result = Some(reference);
-            return self.held_type(tt);
+            return Ok(tt);
         }
         for (arm, ty) in [(then_branch, tt), (else_branch, et)] {
             self.copy_selected_place(arm, ty, "conditional-expression arm")?;
@@ -2745,7 +2750,7 @@ impl Checker<'_> {
         if self.register_passability(ty) == RegisterPassability::Proven {
             self.record_at(expr.source_span()).register_passable_result = true;
         }
-        self.held_type(ty)
+        Ok(ty)
     }
 }
 

@@ -18,9 +18,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::types::{StringType, StructType as LiteralStructType};
-use mojito_dialect::lit::types::RefPackType;
+use mojito_dialect::kgen::types::{PointerType, StringType, StructType as LiteralStructType};
+use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_dialect::mojito::IndexType;
+use mojito_dialect::types::PayloadAddressSpace;
 use mojito_types::param_expr::ParamOp;
 
 impl Checker<'_> {
@@ -53,7 +54,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         method: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         const INITIALIZED: &str = "lit.ownership.mark_initialized";
         const DESTROYED: &str = "lit.ownership.mark_destroyed";
         const LLVM_INTRINSIC: &str = "pop.call_llvm_intrinsic";
@@ -181,7 +182,7 @@ impl Checker<'_> {
                 mojito_checked::checked::MlirOpKind::MarkDestroyed
             },
         );
-        Ok(Ty::none())
+        Ok(AstType::none(self.ctx))
     }
 
     /// Type ``__mlir_op.`kgen.rebind`[_type=T](v)``, recording it as
@@ -193,7 +194,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -254,7 +255,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -291,7 +292,7 @@ impl Checker<'_> {
                     .param_context
                     .list_pointer_remove(&held(self.seam.param(list))?)
                     .map_err(|_| not_pointers())?;
-                self.param_list_tuple(pointees, operand)?
+                self.type_handle(&self.param_list_tuple(pointees, operand)?)?
             }
             _ => {
                 let pointees = elements
@@ -299,7 +300,7 @@ impl Checker<'_> {
                     .map(|element| element.kgen_pointee(ctx).map(|pointee| pointee.0))
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(not_pointers)?;
-                self.held_type(LiteralStructType::get(ctx, pointees))?
+                AstType(LiteralStructType::get(ctx, pointees).into())
             }
         };
         self.record_mlir_op(
@@ -323,7 +324,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -406,7 +407,7 @@ impl Checker<'_> {
                 ))
             })?;
             let elements = pack.elements.iter().copied().map(AstType).collect();
-            (elements, Some(held(self.seam.reference(&pack.origin))?))
+            (elements, Some(pack.origin.clone()))
         } else {
             let elements = self.literal_struct_elements(extracted).ok_or_else(|| {
                 invalid(&format!(
@@ -423,14 +424,12 @@ impl Checker<'_> {
         {
             return Err(invalid("attribute 'index' takes a compile-time 'Int'"));
         }
-        let element = self.held_type(self.tuple_storage_element(&elements, index)?)?;
+        let element = self.tuple_storage_element(&elements, index)?;
         let result = match origin {
-            Some((origin, mutability)) => Ty::lit_ref(mojito_types::origin::RefTy {
-                referent: element,
-                origin,
-                mutability,
-                address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-            }),
+            Some(origin) => {
+                let space = PayloadAddressSpace::Known(0);
+                AstType(RefType::get(self.ctx, element.0, origin, space).into())
+            }
             None => element,
         };
         self.record_mlir_op(
@@ -452,7 +451,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -516,18 +515,16 @@ impl Checker<'_> {
         };
         let result = self.mlir_result_type(result)?;
         let ctx = self.ctx;
-        let is_location = self
-            .asked(&result)
-            .tuple_elements(ctx)
-            .is_some_and(|elements| {
-                matches!(elements.as_slice(), [line, column, file]
+        let is_location = result.tuple_elements(ctx).is_some_and(|elements| {
+            matches!(elements.as_slice(), [line, column, file]
                     if line.isa::<IndexType>(ctx)
                         && column.isa::<IndexType>(ctx)
                         && file.isa::<StringType>(ctx))
-            });
+        });
         if !is_location {
             return Err(invalid(&format!(
-                "result type must be 'Tuple[index, index, !kgen.string]', but got '{result}'"
+                "result type must be 'Tuple[index, index, !kgen.string]', but got '{}'",
+                result.display(self.printer())
             )));
         }
         let built = self.compile_dependent_ct_expr(count)?;
@@ -560,7 +557,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -617,10 +614,9 @@ impl Checker<'_> {
             span.clone(),
             mojito_checked::checked::MlirOpKind::GlobalConstant { value },
         );
-        Ok(Ty::kgen_pointer(
-            element,
-            mojito_types::types::AddressSpaceSlot::GENERIC,
-        ))
+        let element = self.type_handle(&element)?;
+        let space = PayloadAddressSpace::Known(0);
+        Ok(AstType(PointerType::get(self.ctx, element.0, space).into()))
     }
 
     fn infer_mojo_version_op(
@@ -629,7 +625,7 @@ impl Checker<'_> {
         name: &str,
         op: mojito_types::mlir::MojoVersionOp,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -657,7 +653,7 @@ impl Checker<'_> {
             .constant(CtValue::Index(op.value()))
             .map_err(|error| TypeError::Unsupported(error.to_string()))?;
         self.record_param_read(span.clone(), value, None);
-        self.held_type(IndexType::get(self.ctx))
+        Ok(AstType::index(self.ctx))
     }
 
     /// The element types of a `!kgen.struct<…>`.
@@ -681,7 +677,7 @@ impl Checker<'_> {
         name: &str,
         op: ParamOp,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -743,10 +739,9 @@ impl Checker<'_> {
                 },
             ),
         }
-        Ok(if op == ParamOp::StringSize {
-            mojito_types::types::storage_ty(&Ty::int())
-        } else {
-            mojito_types::types::static_string_address_ty()
-        })
+        if op == ParamOp::StringSize {
+            return Ok(AstType::scalar_storage(self.ctx, Dtype::Int));
+        }
+        self.type_handle(&mojito_types::types::static_string_address_ty())
     }
 }

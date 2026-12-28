@@ -388,9 +388,9 @@ impl Checker<'_> {
         &self,
         name: &str,
         binding: mojito_types::origin::OwnerId,
-        ty: Ty,
+        ty: AstType,
         kind: mojito_ast::ast::CaptureKind,
-    ) -> mojito_checked::checked::CheckedCapture {
+    ) -> Result<mojito_checked::checked::CheckedCapture, TypeError> {
         use mojito_types::origin::{CaptureAccess, CaptureOrigin, Origin, OriginPlace};
         // A `ref` capture takes the captured binding's mutability, as
         // upstream's `ref` convention takes its origin's.
@@ -400,7 +400,7 @@ impl Checker<'_> {
             }
             kind => kind,
         };
-        let mut origins = self.capture_origins_in_type(self.asked(&ty));
+        let mut origins = self.capture_origins_in_type(ty);
         match kind {
             mojito_ast::ast::CaptureKind::Imm => origins.push(CaptureOrigin {
                 origin: Origin::Place(OriginPlace {
@@ -421,14 +421,14 @@ impl Checker<'_> {
             mojito_ast::ast::CaptureKind::Copy | mojito_ast::ast::CaptureKind::Move => {}
         }
         let origins = mojito_types::origin::CaptureOriginSet::concrete(origins).0;
-        mojito_checked::checked::CheckedCapture {
+        Ok(mojito_checked::checked::CheckedCapture {
             name: name.to_string(),
             binding,
-            ty,
+            ty: self.held_type(ty)?,
             kind,
             origins,
             binds_reference: self.owner_binds_reference(binding),
-        }
+        })
     }
 
     pub(in crate::checker) fn type_storage_contains(
@@ -513,9 +513,9 @@ impl Checker<'_> {
                     return aggregate;
                 }
                 if let Some(reference) = self.lookup_ref_binding(name) {
-                    return vec![reference.origin.clone()];
+                    return vec![reference.origin];
                 }
-                match self.lookup(name).map(|ty| self.asked(ty)) {
+                match self.lookup(name) {
                     Some(ty) if let Some(reference) = ty.pointer_or_lit_ref(self.ctx) => {
                         loan_origin(self.ctx, reference.origin.origin)
                             .and_then(|origin| self.seam.origin(origin).ok())

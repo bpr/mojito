@@ -522,7 +522,7 @@ impl Checker<'_> {
         let Some(ty) = self.lookup(name) else {
             return Ok(());
         };
-        if self.is_closure_storage(self.asked(ty)) {
+        if self.is_closure_storage(ty) {
             return Ok(());
         }
         let (mutable, indirect) = self.binding_access(name);
@@ -531,12 +531,8 @@ impl Checker<'_> {
                 "cannot capture '{name}' by move because the value is read only"
             )));
         }
-        let ty = self
-            .lookup_ref_binding(name)
-            .map_or(ty, |reference| &reference.referent);
-        if (indirect || self.binds_reference(name))
-            && !self.is_trivial_register_passable(self.asked(ty))
-        {
+        let ty = self.lookup_referent(name).unwrap_or(ty);
+        if (indirect || self.binds_reference(name)) && !self.is_trivial_register_passable(ty) {
             return Err(TypeError::IndirectTransfer);
         }
         Ok(())
@@ -642,7 +638,7 @@ impl Checker<'_> {
 
     /// Whether binding `name` holds a reference its reads go through.
     fn binds_reference(&self, name: &str) -> bool {
-        self.lookup_ref_binding(name).is_some()
+        self.names_ref_binding(name)
             || self
                 .lookup_owner(name)
                 .is_some_and(|owner| self.reference_binders.contains(&owner))

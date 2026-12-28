@@ -25,9 +25,9 @@ use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, PayloadO
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{
-    FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType, ParamTypeBody,
-    PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StructType as LiteralStructType, TypeType,
-    VariantType,
+    DTypeType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
+    ParamTypeBody, PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot,
+    StructType as LiteralStructType, TypeType, VariantType,
 };
 use mojito_dialect::kgen::utils;
 use mojito_dialect::lit::application::{application, scalar};
@@ -35,6 +35,7 @@ use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::type_decl_info;
 use mojito_dialect::lit::types::{MetaType, RefType, StructType, TraitType};
 use mojito_dialect::mangling;
+use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::memory;
 use mojito_dialect::reflected_names::unqualified_type_name;
@@ -154,7 +155,6 @@ impl AstType {
     }
 }
 
-/// Structs, and the library structs the language names.
 /// The types the language names, as the accessors of upstream's shared state
 /// give them (`getNoneType`).
 impl AstType {
@@ -174,6 +174,12 @@ impl AstType {
     #[must_use]
     pub fn bool(ctx: &Context) -> Self {
         Self::item(ctx, LangItem::Bool, Vec::new())
+    }
+
+    /// `DType`.
+    #[must_use]
+    pub fn dtype(ctx: &Context) -> Self {
+        Self::item(ctx, LangItem::DType, Vec::new())
     }
 
     /// `None`.
@@ -219,12 +225,67 @@ impl AstType {
         Some(Self::item(ctx, item, vec![PayloadTyArg::Val(slot)]))
     }
 
+    /// The storage of a tuple of the element types `elements`.
+    #[must_use]
+    pub fn storage_of(ctx: &Context, elements: Vec<Self>) -> Self {
+        let elements = elements.into_iter().map(|element| element.0).collect();
+        Self(LiteralStructType::get(ctx, elements).into())
+    }
+
+    /// The type of the string literal whose text is `slot`, a
+    /// `!kgen.string`.
+    #[must_use]
+    pub fn string_literal(ctx: &Context, slot: ParamKey) -> Self {
+        Self::item(ctx, LangItem::StringLiteral, vec![PayloadTyArg::Val(slot)])
+    }
+
+    /// The builtin `index`.
+    #[must_use]
+    pub fn index(ctx: &Context) -> Self {
+        Self(IndexType::get(ctx).into())
+    }
+
+    /// The builtin `i1`.
+    #[must_use]
+    pub fn i1(ctx: &Context) -> Self {
+        Self(IntegerType::get(ctx, 1, Signedness::Signless).into())
+    }
+
+    /// The builtin `ui8`.
+    #[must_use]
+    pub fn ui8(ctx: &Context) -> Self {
+        Self(IntegerType::get(ctx, 8, Signedness::Unsigned).into())
+    }
+
+    /// `!kgen.dtype`.
+    #[must_use]
+    pub fn kgen_dtype(ctx: &Context) -> Self {
+        Self(DTypeType::get(ctx).into())
+    }
+
+    /// `!kgen.scalar<dtype>`, what a `Scalar[dtype]` stores.
+    #[must_use]
+    pub fn scalar_storage(ctx: &Context, dtype: Dtype) -> Self {
+        Self::lanes(
+            ctx,
+            SimdWidthSlot::Known(1),
+            SimdDtypeSlot::Known(PayloadDtype(dtype)),
+        )
+    }
+
+    /// The `!kgen.simd` of `width` lanes of `dtype`.
+    #[must_use]
+    pub fn lanes(ctx: &Context, width: SimdWidthSlot, dtype: SimdDtypeSlot) -> Self {
+        Self(SimdType::get(ctx, width, dtype).into())
+    }
+
     /// The struct `item` applied to `arguments`.
     fn item(ctx: &Context, item: LangItem, arguments: Vec<PayloadTyArg>) -> Self {
         Self(application(ctx, item.linked(), arguments))
     }
 }
 
+/// Structs, and the library structs the language names.
 impl AstType {
     /// The struct application the type is, any but a `SIMD`'s.
     #[must_use]
@@ -475,6 +536,14 @@ impl AstType {
     #[must_use]
     pub fn simd_storage(self, ctx: &Context) -> Option<Self> {
         type_facts::simd_storage(ctx, self.0).map(Self)
+    }
+
+    /// The type LLVM translation sees: a vector's `!kgen.simd`, as upstream's
+    /// `LowerKGENToLLVM` lowers the `SIMD` struct to its field, and any other
+    /// type itself.
+    #[must_use]
+    pub fn translated_vector(self, ctx: &Context) -> Self {
+        self.simd_storage(ctx).unwrap_or(self)
     }
 
     /// The slots of a `!kgen.simd`, but for a pointer's `address` lanes.

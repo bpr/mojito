@@ -280,9 +280,11 @@ a `Ty` again only to record the call's fact.
 
 Inferring an expression gives a handle, as upstream's emitted value has an
 `ASTType`, and takes the type its context expects as one
-(`Checker::{infer, infer_with_expected}`). Conversions, raise sites, and the
-argument memo hold those handles. The rule of each expression kind below
-`infer_impl` still builds a `Ty`, made a handle once.
+(`Checker::{infer, infer_with_expected}`). So does the rule of each expression
+kind below `infer_impl`, and the type a scope answers for a name
+(`Checker::lookup`). Conversions, raise sites, and the argument memo hold those
+handles. A rule makes a `Ty` again to record a fact, to build a type
+expression's type, and to ask an origin's or a parameter list's rule.
 
 What a type conforms to is decided over handles too
 (`checker/traits.rs`): by its declaration's row, by a parameter's bounds and
@@ -4783,8 +4785,8 @@ Top-level functions, methods, trait requirements, and constructors may form
 overload sets. The checker represents a repeated top-level `def` name as
 an `OverloadSet` (`checker/scopes.rs`), a value a scope binds beside a typed
 one (`ScopeValue`), as upstream's `OverloadSet` is no type. `Checker::lookup`
-answers a typed value alone, and `Checker::binds` whether a name is bound at
-all. An expression that names a set has no type until its destination gives one
+answers a typed value's type alone, and `Checker::binds` whether a name is bound
+at all. An expression that names a set has no type until its destination gives one
 (`Checker::selected_overload`, `infer_toward`). Struct and trait methods use a
 per-name list of `MethodSig`s.
 

@@ -43,7 +43,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use super::{AstType, SignatureTypes};
+use super::{AstType, SignatureTypes, TableType};
 
 /// The two forms of the types a check's rules have been asked of, each made
 /// from the other once.
@@ -113,6 +113,16 @@ impl<'c> Seam<'c> {
     pub fn ty(&self, handle: AstType) -> Result<Ty, String> {
         self.exported(handle.0)
             .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// `handle` as a declaration table holds it, with the `Ty` it is the node
+    /// of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn table(&self, handle: AstType) -> Result<TableType, String> {
+        self.ty(handle).map(|ty| TableType::paired(handle, ty))
     }
 
     /// The struct `symbol` applied to `arguments`.

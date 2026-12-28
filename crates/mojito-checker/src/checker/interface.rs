@@ -1245,14 +1245,14 @@ impl DeclarationInterface {
             let (Some(projected), Some(declaration)) = (
                 binding
                     .value
-                    .ty()
-                    .and_then(|ty| ProjectedBinding::of(&binding.name, ty)),
+                    .row()
+                    .and_then(|row| ProjectedBinding::of(&binding.name, row.ty())),
                 lowered_function(lowered, &binding.name),
             ) else {
                 continue;
             };
-            if !(binding.value.ty())
-                .is_some_and(|ty| same_bytes(&projected.clone().ty(declaration), ty))
+            if !(binding.value.row())
+                .is_some_and(|row| same_bytes(&projected.clone().ty(declaration), row.ty()))
             {
                 return Err(format!(
                     "the lowered declaration of `{}` says other than its check of its type",

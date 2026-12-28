@@ -25,7 +25,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         param_args: &[ParamArg],
         args: &[Expr],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let callee_name = match param_args.first() {
             Some(ParamArg::Value(Expr {
                 kind: ExprKind::Str(text),
@@ -120,6 +120,6 @@ impl Checker<'_> {
                 symbol: callee_name,
             },
         );
-        Ok(ret)
+        self.type_handle(&ret)
     }
 }

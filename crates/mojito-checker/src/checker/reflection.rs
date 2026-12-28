@@ -30,7 +30,7 @@ impl Checker<'_> {
     /// `types[i]()`). `None` when `expr` reads no reflection handle. A bare
     /// handle or field-type list is no runtime value, so its `comptime`
     /// binding is kept for inlining at its compile-time uses.
-    pub(super) fn infer_reflection(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
+    pub(super) fn infer_reflection(&self, expr: &Expr) -> Result<Option<AstType>, TypeError> {
         match &expr.kind {
             ExprKind::Identifier(name) => match self.local_comptime_value(name) {
                 Some(bound) => self.infer_reflection(bound),
@@ -45,7 +45,8 @@ impl Checker<'_> {
                 && field == "field_ref"
                 && let Some(subject) = self.reflection_handle(object)? =>
             {
-                self.infer_reflected_field_ref(expr, &subject, param_args, args, kwargs)
+                let subject = self.type_handle(&subject)?;
+                self.infer_reflected_field_ref(expr, subject, param_args, args, kwargs)
                     .map(Some)
             }
             ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
@@ -54,10 +55,11 @@ impl Checker<'_> {
                         let value = self.eval_reflection(&subject, query.clone())?;
                         let names = (query == ReflectQuery::FieldNames)
                             .then(|| self.reflected_names_array_ty(&value))
+                            .transpose()?
                             .flatten();
                         let ty = match names {
                             Some(ty) => ty,
-                            None => reflection_value_ty(&subject, &query, &value)?,
+                            None => self.reflection_value_ty(&subject, &query, &value)?,
                         };
                         self.record_reflection_value(expr, &value);
                         Ok(Some(ty))
@@ -122,7 +124,7 @@ impl Checker<'_> {
                 && let Some((ReflectQuery::FieldTypes, list)) = self.reflection_list(bound)? =>
             {
                 let element = self.reflection_list_element(&list, index)?;
-                self.construct_dependent(expr.source_span(), element)
+                self.construct_dependent(expr.source_span(), self.type_handle(&element)?)
                     .map(Some)
             }
             // `FT()`: a construction of a field type bound as a local alias.
@@ -137,7 +139,7 @@ impl Checker<'_> {
                 && let Some(alias) = self.lookup_tparam(name)
                 && self.asked(&alias).expression(self.ctx).is_some() =>
             {
-                self.construct_dependent(expr.source_span(), alias)
+                self.construct_dependent(expr.source_span(), self.type_handle(&alias)?)
                     .map(Some)
             }
             _ => Ok(None),
@@ -153,10 +155,10 @@ impl Checker<'_> {
         span: SourceSpan,
         subject: &Ty,
         form: TypeNameForm,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let query = ReflectQuery::TypeName(form);
         let value = self.eval_reflection(subject, query.clone())?;
-        let ty = reflection_value_ty(subject, &query, &value)?;
+        let ty = self.reflection_value_ty(subject, &query, &value)?;
         self.record_param_value(span, &value);
         Ok(ty)
     }
@@ -171,10 +173,10 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         operand: &Expr,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         match self.reflection_list(operand)? {
             Some((ReflectQuery::FieldNames, list)) => {
-                let ty = self.reflected_names_array_ty(&list).ok_or_else(|| {
+                let ty = self.reflected_names_array_ty(&list)?.ok_or_else(|| {
                     TypeError::NotComptime(
                         "materialize[...]() of a field-name list whose length is unknown"
                             .to_string(),
@@ -410,7 +412,7 @@ impl Checker<'_> {
                     "reflect[T].name() needs StringSpan's '_kgen' initializer".to_string(),
                 )
             })?;
-        let static_string = self.static_string_ty()?;
+        let static_string = self.held_type(self.static_string_ty()?)?;
         Ok(self.param_context.apply(
             &mojito_symbol::symbol::qualified_method_symbol(
                 owner,
@@ -425,7 +427,7 @@ impl Checker<'_> {
     /// `StaticString`, `StringSpan[ImmStaticOrigin]`: every origin binder of
     /// `StringSpan`'s declared list at the static origin, its implicit
     /// `_mlir_origin` included, and its `mut` the immutable one.
-    fn static_string_ty(&self) -> Result<Ty, TypeError> {
+    fn static_string_ty(&self) -> Result<AstType, TypeError> {
         let params = self
             .structs
             .get(LangItem::StringSpan.linked())
@@ -436,7 +438,7 @@ impl Checker<'_> {
             .map(|_| mojito_types::origin::Origin::Static);
         let arguments = ParamDecl::place_origins(params, Vec::new(), origins);
         let applied = self.seam.applied(LangItem::StringSpan.linked(), &arguments);
-        self.held_type(held(applied)?)
+        held(applied)
     }
 
     /// The defining expression of a function-local `comptime` binding kept
@@ -453,18 +455,23 @@ impl Checker<'_> {
     /// type must be proved `Defaultable`, as the pin requires. The
     /// construction is recorded for the emitter, which constructs the type the
     /// expression denotes.
-    pub(super) fn construct_dependent(&self, span: SourceSpan, ty: Ty) -> Result<Ty, TypeError> {
-        if !self.default_constructs(self.asked(&ty)) {
+    pub(super) fn construct_dependent(
+        &self,
+        span: SourceSpan,
+        ty: AstType,
+    ) -> Result<AstType, TypeError> {
+        if !self.default_constructs(ty) {
             return Err(TypeError::BadCall {
                 func: "__init__".to_string(),
                 reason: format!(
-                    "type '{ty}' does not conform to trait '{}'; either prove the \
+                    "type '{}' does not conform to trait '{}'; either prove the \
                      conformance with 'conforms_to', or add conformance",
+                    ty.display(self.printer()),
                     LangItem::Defaultable.name()
                 ),
             });
         }
-        self.record_default_construction(span, "__init__", &ty)?;
+        self.record_default_construction(span, "__init__", &self.held_type(ty)?)?;
         Ok(ty)
     }
 
@@ -478,11 +485,11 @@ impl Checker<'_> {
     fn infer_reflected_field_ref(
         &self,
         expr: &Expr,
-        subject: &Ty,
+        subject: AstType,
         param_args: &[ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let ([ParamArg::Value(index)], [argument], []) = (param_args, args, kwargs) else {
             return Err(TypeError::BadCall {
                 func: "field_ref".to_string(),
@@ -498,31 +505,31 @@ impl Checker<'_> {
                 .and_then(|position| fields.get(position))
                 .ok_or_else(|| {
                     TypeError::NotComptime(format!(
-                        "field index {position} is out of range for '{subject}' with {} fields",
+                        "field index {position} is out of range for '{}' with {} fields",
+                        subject.display(self.printer()),
                         fields.len()
                     ))
                 })?;
-            (
-                ReflectedFieldStep::Named(name.clone()),
-                self.held_type(*ty)?,
-            )
+            (ReflectedFieldStep::Named(name.clone()), AstType(*ty))
         } else {
-            let list = self.eval_reflection(subject, ReflectQuery::FieldTypes)?;
+            let list = self.eval_reflection(&self.held_type(subject)?, ReflectQuery::FieldTypes)?;
             let ty = self.reflection_list_get(&list, &index)?;
-            (ReflectedFieldStep::At(index), ty)
+            (ReflectedFieldStep::At(index), self.type_handle(&ty)?)
         };
         let actual = self.argument_reference_actual(argument)?;
-        if actual.referent != *subject {
+        let referent = self.type_handle(&actual.referent)?;
+        if !referent.is_equal_canon(self.ctx, subject) {
             return Err(TypeError::BadCall {
                 func: "field_ref".to_string(),
                 reason: format!(
-                    "value passed to 's' cannot be converted from '{}' to ref '{subject}'",
-                    actual.referent
+                    "value passed to 's' cannot be converted from '{}' to ref '{}'",
+                    referent.display(self.printer()),
+                    subject.display(self.printer())
                 ),
             });
         }
         let reference = mojito_types::origin::RefTy {
-            referent: field_ty.clone(),
+            referent: self.held_type(field_ty)?,
             mutability: actual.mutability,
             origin: actual.origin,
             address_space: actual.address_space,
@@ -539,15 +546,15 @@ impl Checker<'_> {
     /// reference can select.
     fn reflected_fields(
         &self,
-        subject: &Ty,
+        reflected: AstType,
     ) -> Result<Option<Vec<(String, TypeHandle)>>, TypeError> {
-        let reflected = self.asked(subject);
         if self.is_open_subject(reflected) {
             return Ok(None);
         }
         let (applied, info) = self.reflected_struct(reflected).ok_or_else(|| {
             TypeError::Unsupported(format!(
-                "reflect[{subject}].field_ref over a type that is not a struct"
+                "reflect[{}].field_ref over a type that is not a struct",
+                reflected.display(self.printer())
             ))
         })?;
         info.fields_resolved()
@@ -807,7 +814,11 @@ impl Checker<'_> {
     /// The length of a `field_names()` or `field_types()` list read at
     /// `expr`: an `Int`, which over a symbolic subject is its field count,
     /// as upstream sizes both lists by `_field_types_of[T]().length`.
-    fn reflection_list_length(&self, expr: &Expr, list: &Expr) -> Result<Option<Ty>, TypeError> {
+    fn reflection_list_length(
+        &self,
+        expr: &Expr,
+        list: &Expr,
+    ) -> Result<Option<AstType>, TypeError> {
         let Some((query, value)) = self.reflection_list(list)? else {
             return Ok(None);
         };
@@ -817,7 +828,7 @@ impl Checker<'_> {
         if let Some(count) = self.reflection_list_count(&value) {
             self.record_reflection_value(expr, &count);
         }
-        Ok(Some(Ty::int()))
+        Ok(Some(AstType::int(self.ctx)))
     }
 
     /// A runtime read through a `comptime` binding of a field-name list
@@ -868,13 +879,34 @@ impl Checker<'_> {
 
     /// The runtime `Array` a field-name list materializes as: `String`
     /// elements, sized by the list's count.
-    fn reflected_names_array_ty(&self, list: &ParamExpr) -> Option<Ty> {
-        self.reflection_list_count(list).map(|count| {
-            mojito_types::types::array_type_of(
-                mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new()),
-                TyArg::expr(count),
-            )
-        })
+    fn reflected_names_array_ty(&self, list: &ParamExpr) -> Result<Option<AstType>, TypeError> {
+        self.reflection_list_count(list)
+            .map(|count| {
+                self.type_handle(&mojito_types::types::array_type_of(
+                    mojito_types::types::nominal_type(LangItem::String.linked(), Vec::new()),
+                    TyArg::expr(count),
+                ))
+            })
+            .transpose()
+    }
+
+    /// The runtime type of a scalar query's answer: an `Int`, a `Bool`; a
+    /// field-type list is a compile-time value only.
+    fn reflection_value_ty(
+        &self,
+        subject: &Ty,
+        query: &ReflectQuery,
+        value: &ParamExpr,
+    ) -> Result<AstType, TypeError> {
+        match value.as_constant() {
+            Some(CtValue::Int(_) | CtValue::IntLiteral(_)) => Ok(AstType::int(self.ctx)),
+            Some(CtValue::Bool(_)) => Ok(AstType::bool(self.ctx)),
+            None if let Some(ty) = value.meta().as_value() => self.type_handle(ty),
+            _ => Err(TypeError::NotComptime(format!(
+                "'reflect[{subject}].{query}' is a compile-time list; bind it with 'comptime' \
+                 and index it"
+            ))),
+        }
     }
 
     /// Record `value` as the parameter constant read at `span`. A read
@@ -951,31 +983,6 @@ fn reflection_field_name(param_args: &[ParamArg]) -> Result<String, TypeError> {
             "reflect[T].field_index[name]() takes one String parameter".to_string(),
         )
     })
-}
-
-/// The runtime type of a scalar query's answer: an `Int`, a `Bool`; a
-/// field-type list is a compile-time value only.
-fn reflection_value_ty(
-    subject: &Ty,
-    query: &ReflectQuery,
-    value: &ParamExpr,
-) -> Result<Ty, TypeError> {
-    match (
-        value.as_constant(),
-        value
-            .as_constant()
-            .is_none()
-            .then(|| value.meta().as_value())
-            .flatten(),
-    ) {
-        (Some(CtValue::Int(_) | CtValue::IntLiteral(_)), _) => Ok(Ty::int()),
-        (Some(CtValue::Bool(_)), _) => Ok(Ty::bool()),
-        (_, Some(ty)) => Ok(ty.clone()),
-        _ => Err(TypeError::NotComptime(format!(
-            "'reflect[{subject}].{query}' is a compile-time list; bind it with 'comptime' and \
-             index it"
-        ))),
-    }
 }
 
 fn no_such_reflection_method(subject: &Ty, method: &str) -> TypeError {

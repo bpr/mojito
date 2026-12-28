@@ -14,12 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The rule of each expression kind types the expression in the dialects' form
+  (R3760), and a name's scope answers in it, as upstream's `emitExpr` of each
+  node gives a value whose type is an `ASTType`. The operands and results of a
+  `__mlir_op` are checked in that form too. The old form is now built only for a
+  recorded fact, a type expression, a parameter list, and an origin's rules. No
+  program's output changes.
+
 - Inferring an expression gives its type in the dialects' form (R3755), as an
   upstream value's type is an `ASTType`, and so does typing one against the type
   its context expects. The conversion chosen for a value, the type a `raise`
   site raises, and the parameter types a method's candidates are ranked by are
-  in that form too. The rule of each expression kind still builds the old form,
-  which is converted once (R3760). No program's output changes.
+  in that form too. No program's output changes.
 
 - A resolved call holds its types in the dialects' form (R3754): the parameter
   types its arguments are bound at, its result, its error, and what an argument

@@ -86,10 +86,10 @@ impl Checker<'_> {
         let manager = hidden_name(synth, "mgr");
         let mut statements = vec![manager_declaration(item, synth, &manager)];
         self.check_stmt(&statements[0], ret, in_loop)?;
-        let manager_ty = self.lookup(&manager).cloned().ok_or_else(|| {
+        let manager_ty = self.lookup(&manager).ok_or_else(|| {
             TypeError::InvariantViolation("with manager binding was not declared".to_string())
         })?;
-        let form = self.context_manager_form(&manager_ty)?;
+        let form = self.context_manager_form(&self.held_type(manager_ty)?)?;
         statements.extend(desugar_tail(item, body, synth, &manager, form));
         // A cleanup `try` re-raises only what its body raises, as
         // upstream's `parseWithStmt` finalizes its error slot as optional.

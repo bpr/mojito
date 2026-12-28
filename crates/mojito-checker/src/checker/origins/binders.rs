@@ -839,8 +839,9 @@ impl Checker<'_> {
         Option<mojito_types::origin::Mutability>,
     )> {
         let ty = self.lookup(name)?;
-        let (head, arguments) = ty.kind().as_non_pointer_struct()?;
-        let params = self.structs.get(head)?.params.decls();
+        let applied = ty.non_pointer_struct(self.ctx)?;
+        let arguments = &self.held_arguments(&applied.args).ok()?;
+        let params = self.structs.get(applied.symbol.as_str())?.params.decls();
         let slot = params
             .iter()
             .position(|decl| decl.is_origin() && decl.name() == MLIR_ORIGIN_BINDER)?;

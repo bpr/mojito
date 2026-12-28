@@ -12,6 +12,7 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_dialect::kgen::types::{PointerType, StringType};
 use mojito_dialect::lit::types::RefType;
+use mojito_dialect::type_facts::same_space;
 use mojito_types::mlir::PointerOp;
 
 impl Checker<'_> {
@@ -33,7 +34,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         op: PointerOp,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -85,42 +86,44 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.held_type(self.infer(argument)?))
+            .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
         let operand_must = |index: usize, expected: &str| {
             invalid(format!(
                 "operand #{index} must be {expected}, but got '{}'",
-                operands[index]
+                operands[index].display(self.printer())
             ))
         };
         let pointer_element = |index: usize| {
-            (self.asked(&operands[index]).kgen_pointee(self.ctx))
+            (operands[index].kgen_pointee(self.ctx))
                 .ok_or_else(|| operand_must(index, "a '!kgen.pointer'"))
-                .and_then(|element| self.held_type(element))
         };
-        let offset_ty = mojito_types::types::storage_ty(&Ty::int());
+        let offset_ty = AstType::scalar_storage(self.ctx, Dtype::Int);
         let result = match op {
             PointerOp::LitRefToPointer => {
-                let pointer = (self.asked(&operands[0]).dyn_cast::<RefType>(self.ctx))
+                let pointer = (operands[0].dyn_cast::<RefType>(self.ctx))
                     .map(|held| (held.referent, held.address_space.clone()))
                     .ok_or_else(|| operand_must(0, "a '!lit.ref'"))?;
-                self.held_type(PointerType::get(self.ctx, pointer.0, pointer.1))?
+                AstType(PointerType::get(self.ctx, pointer.0, pointer.1).into())
             }
             PointerOp::LitRefFromPointer => {
                 let element = pointer_element(0)?;
                 let result = self.mlir_result_type(attribute("_type").expect("required"))?;
-                let referent = self.asked(&result).referent(self.ctx).ok_or_else(|| {
+                let referent = result.referent(self.ctx).ok_or_else(|| {
                     invalid(format!(
-                        "result type must be a '!lit.ref', but got '{result}'"
+                        "result type must be a '!lit.ref', but got '{}'",
+                        result.display(self.printer())
                     ))
                 })?;
-                if !same_element(&self.held_type(referent)?, &element)
-                    || result.kind().pointer_address_space()
-                        != operands[0].kind().pointer_address_space()
-                {
+                let one_space = result
+                    .pointer_address_space(self.ctx)
+                    .zip(operands[0].pointer_address_space(self.ctx))
+                    .is_some_and(|(result, operand)| same_space(self.ctx, &result, &operand));
+                if !one_space || !same_element(self.ctx, referent, element) {
                     return Err(invalid(format!(
-                        "result type '{result}' does not reference the element of '{}'",
-                        operands[0]
+                        "result type '{}' does not reference the element of '{}'",
+                        result.display(self.printer()),
+                        operands[0].display(self.printer())
                     )));
                 }
                 self.check_lit_ref_name(name, attribute("name").expect("required"))?;
@@ -129,19 +132,21 @@ impl Checker<'_> {
             PointerOp::Bitcast => {
                 pointer_element(0)?;
                 let result = self.mlir_result_type(attribute("_type").expect("required"))?;
-                if self.asked(&result).kgen_pointee(self.ctx).is_none() {
+                if result.kgen_pointee(self.ctx).is_none() {
                     return Err(invalid(format!(
-                        "result type must be a '!kgen.pointer', but got '{result}'"
+                        "result type must be a '!kgen.pointer', but got '{}'",
+                        result.display(self.printer())
                     )));
                 }
                 result
             }
             PointerOp::Offset => {
                 pointer_element(0)?;
-                if operands[1] != offset_ty {
-                    return Err(operand_must(1, &offset_ty.to_string()));
+                if !operands[1].is_equal_canon(self.ctx, offset_ty) {
+                    let offset = offset_ty.display(self.printer()).to_string();
+                    return Err(operand_must(1, &offset));
                 }
-                operands[0].clone()
+                operands[0]
             }
             PointerOp::PointerToIndex => {
                 pointer_element(0)?;
@@ -149,7 +154,7 @@ impl Checker<'_> {
             }
             PointerOp::Load => {
                 let element = pointer_element(0)?;
-                self.check_register_passable_element(op, &element)?;
+                self.check_register_passable_element(op, element)?;
                 element
             }
             PointerOp::Store => {
@@ -157,17 +162,19 @@ impl Checker<'_> {
                 // An atomic store writes a vector's storage through a
                 // pointer to the vector, which is that storage in MLIR.
                 let stores_storage = attribute("ordering").is_some()
-                    && mojito_types::types::storage_ty(&operands[0])
-                        == mojito_types::types::storage_ty(&element);
-                if !stores_storage && !same_element(&operands[0], &element) {
+                    && operands[0]
+                        .translated_vector(self.ctx)
+                        .is_equal_canon(self.ctx, element.translated_vector(self.ctx));
+                if !stores_storage && !same_element(self.ctx, operands[0], element) {
                     return Err(invalid(format!(
                         "operand #0 of type '{}' is not the element of '{}'",
-                        operands[0], operands[1]
+                        operands[0].display(self.printer()),
+                        operands[1].display(self.printer())
                     )));
                 }
-                self.check_register_passable_element(op, &element)?;
-                self.check_stored_operand_destroyed(&operands[0])?;
-                Ty::none()
+                self.check_register_passable_element(op, element)?;
+                self.check_stored_operand_destroyed(operands[0])?;
+                AstType::none(self.ctx)
             }
         };
         if let Some(alignment) = attribute("alignment") {
@@ -220,15 +227,15 @@ impl Checker<'_> {
     fn check_register_passable_element(
         &self,
         op: PointerOp,
-        element: &Ty,
+        element: AstType,
     ) -> Result<(), TypeError> {
-        let held = self.asked(element);
-        if held.is_pointer(self.ctx)
-            || held.kgen_pointee(self.ctx).is_some()
-            || self.register_passability(held) == super::traits::RegisterPassability::Proven
+        if element.is_pointer(self.ctx)
+            || element.kgen_pointee(self.ctx).is_some()
+            || self.register_passability(element) == super::traits::RegisterPassability::Proven
         {
             return Ok(());
         }
+        let element = element.display(self.printer());
         let reason = if op == PointerOp::Load {
             format!(
                 "'{element}' cannot be returned directly from __mlir_op as it is not a \
@@ -247,8 +254,8 @@ impl Checker<'_> {
     /// the operand's bits and leaves the owned operand behind, which is
     /// destroyed after the op, so a type the body cannot implicitly destroy
     /// is abandoned, as upstream reports it.
-    fn check_stored_operand_destroyed(&self, operand: &Ty) -> Result<(), TypeError> {
-        let Some(linear) = self.destruction_verdict(self.asked(operand)) else {
+    fn check_stored_operand_destroyed(&self, operand: AstType) -> Result<(), TypeError> {
+        let Some(linear) = self.destruction_verdict(operand) else {
             return Ok(());
         };
         let (var, message) = ("(anonymous value)".to_string(), linear.message);
@@ -358,7 +365,9 @@ impl Checker<'_> {
 }
 
 /// Whether `found` and `element` are one element type, origins aside.
-fn same_element(found: &Ty, element: &Ty) -> bool {
-    found == element
-        || mojito_types::types::erase_origins(found) == mojito_types::types::erase_origins(element)
+fn same_element(ctx: &Context, found: AstType, element: AstType) -> bool {
+    found.is_equal_canon(ctx, element)
+        || found
+            .erase_origins(ctx)
+            .is_equal_canon(ctx, element.erase_origins(ctx))
 }

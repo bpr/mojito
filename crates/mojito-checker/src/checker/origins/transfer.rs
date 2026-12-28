@@ -287,12 +287,13 @@ impl Checker<'_> {
         &self,
         name: &str,
     ) -> Vec<mojito_dialect::declaration::TransferEffect> {
-        let key = match self.lookup(name).map(Ty::kind) {
-            Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_pointer_struct() => {
-                format!("{struct_name}.__call__")
-            }
-            _ => name.to_string(),
-        };
+        let key = self
+            .lookup(name)
+            .and_then(|ty| ty.non_pointer_struct(self.ctx))
+            .map_or_else(
+                || name.to_string(),
+                |applied| format!("{}.__call__", applied.symbol),
+            );
         let effects = self.callee_transfer_effects(&key);
         self.note_body_effect_read(
             &key,

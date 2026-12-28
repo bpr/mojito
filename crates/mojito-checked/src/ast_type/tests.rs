@@ -911,6 +911,8 @@ fn a_type_the_language_names_is_the_node_of_its_ty() {
     let ctx = registered_context();
     let integer = CtValue::IntLiteral(7.into());
     let float = CtValue::FloatLiteral(1.5.into());
+    let text = value::constant_of(&ctx, PayloadValue::KgenString("text".to_string()))
+        .expect("a string is a constant");
     let named = [
         (AstType::int(&ctx), Ty::int()),
         (AstType::scalar(&ctx, Dtype::Float64), Ty::float64()),
@@ -918,6 +920,36 @@ fn a_type_the_language_names_is_the_node_of_its_ty() {
         (AstType::none(&ctx), Ty::none()),
         (AstType::error(&ctx), Ty::error()),
         (AstType::never(&ctx), Ty::never()),
+        (AstType::dtype(&ctx), Ty::dtype()),
+        (AstType::index(&ctx), Ty::index()),
+        (AstType::i1(&ctx), Ty::i1()),
+        (AstType::ui8(&ctx), Ty::ui8()),
+        (AstType::kgen_dtype(&ctx), Ty::kgen_dtype()),
+        (
+            AstType::scalar_storage(&ctx, Dtype::Bool),
+            types::kgen_simd_ty(Dtype::Bool, 1),
+        ),
+        (
+            AstType::lanes(
+                &ctx,
+                SimdWidthSlot::Known(4),
+                SimdDtypeSlot::Known(PayloadDtype(Dtype::Float32)),
+            ),
+            types::kgen_simd_ty(Dtype::Float32, 4),
+        ),
+        (
+            AstType::storage_of(&ctx, vec![AstType::int(&ctx), AstType::bool(&ctx)]),
+            TyKind::Tuple(vec![Ty::int(), Ty::bool()]).into(),
+        ),
+        (
+            AstType::string_literal(&ctx, text),
+            Ty::string_literal_of("text"),
+        ),
+        (
+            AstType::scalar(&ctx, Dtype::UInt8).translated_vector(&ctx),
+            types::kgen_simd_ty(Dtype::UInt8, 1),
+        ),
+        (AstType::bool(&ctx).translated_vector(&ctx), Ty::bool()),
         (
             AstType::list_of(&ctx, AstType::int(&ctx)),
             types::list_type(Ty::int()),

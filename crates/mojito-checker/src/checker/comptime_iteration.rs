@@ -93,10 +93,12 @@ impl Checker<'_> {
             variadic: false,
             constraints: Vec::new(),
         };
-        let result = self.declare_immutable(var, element_ty).and_then(|()| {
-            self.record_statement_binding(stmt, var);
-            self.in_comptime_loop(index, |checker| checker.check_block(body, ret, true))
-        });
+        let result = self
+            .declare_immutable(var, self.type_handle(&element_ty)?)
+            .and_then(|()| {
+                self.record_statement_binding(stmt, var);
+                self.in_comptime_loop(index, |checker| checker.check_block(body, ret, true))
+            });
         self.edit_innermost_value_scope(|scope| {
             scope.remove(&key);
         });

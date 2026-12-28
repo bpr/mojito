@@ -16,6 +16,7 @@ use mojito_dialect::kgen::types::{
     DTypeType, DeferredType, NoneType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, StringType, StructType as LiteralStructType, TargetType, TypeType,
 };
+use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
@@ -1052,7 +1053,9 @@ impl Checker<'_> {
     /// The symbol of the capture-free nested `def` the binding `name` holds
     /// ([`Self::record_nested_symbol`]), its own binders left open.
     pub(super) fn nested_binding_symbol(&self, name: &str) -> Option<FuncSymbolRef> {
-        let function = self.lookup(name).is_some_and(Ty::is_function);
+        let function = self
+            .lookup(name)
+            .is_some_and(|ty| ty.callable(self.ctx).is_some());
         if !function || !self.compile_time_callee(name) {
             return None;
         }
@@ -1624,7 +1627,7 @@ impl Checker<'_> {
             ExprKind::Prefix(PrefixOp::Not, inner) => self.parameter_valued_condition(inner),
             ExprKind::Identifier(_) | ExprKind::Member { .. } => self
                 .parameter_value_ty(cond)
-                .is_some_and(|ty| self.asked(ty).is_bool(self.ctx)),
+                .is_some_and(|ty| ty.is_bool(self.ctx)),
             ExprKind::Call { name, args, .. } => {
                 (name == "comptime" || name == "conforms_to") && !args.is_empty()
             }
@@ -1670,7 +1673,7 @@ impl Checker<'_> {
     /// The type of the parameter value `operand` names: a value binder, a
     /// `comptime for` variable, a local or module `comptime` binding, or the
     /// enclosing struct's value parameter (`Self.flag`).
-    pub(super) fn parameter_value_ty(&self, operand: &Expr) -> Option<&Ty> {
+    pub(super) fn parameter_value_ty(&self, operand: &Expr) -> Option<AstType> {
         match &operand.kind {
             ExprKind::Identifier(name)
                 if self.is_compile_time_binding(name)
@@ -1688,7 +1691,7 @@ impl Checker<'_> {
                         ty,
                         variadic: false,
                         ..
-                    } if name == field => Some(ty),
+                    } if name == field => Some(self.asked(ty)),
                     _ => None,
                 })
             }
@@ -1706,7 +1709,7 @@ impl Checker<'_> {
             ExprKind::Int(_) | ExprKind::Bool(_) => true,
             ExprKind::Identifier(_) | ExprKind::Member { .. } => {
                 self.parameter_value_ty(operand).is_some_and(|ty| {
-                    let (ctx, ty) = (self.ctx, self.asked(ty));
+                    let (ctx, ty) = (self.ctx, ty);
                     ty.is_bool(ctx)
                         || ty.is_int_literal(ctx)
                         || ty
@@ -2229,12 +2232,10 @@ impl Checker<'_> {
                 .is_some_and(|owner| self.nested_function_owners.contains(&owner))
             && self
                 .lookup(name)
-                .and_then(Ty::callable)
-                .is_some_and(|callable| {
-                    callable
-                        .environment
-                        .captures()
-                        .is_none_or(|captures| captures.0.is_empty())
+                .and_then(|ty| ty.callable(self.ctx))
+                .is_some_and(|callable| match &callable.metadata.origins.environment {
+                    PayloadEnvironment::Capturing(captures) => captures.is_empty(),
+                    _ => true,
                 })
     }
 
@@ -3060,7 +3061,7 @@ impl Checker<'_> {
             ExprKind::Index { object, index } => {
                 let getter = self
                     .run_time_type(object)
-                    .and_then(|ty| self.subscript_getter(&ty))?;
+                    .and_then(|ty| self.subscript_getter(self.asked(&ty)))?;
                 let method = match getter {
                     super::indexing::SubscriptGetter::Param => "__getitem_param__",
                     super::indexing::SubscriptGetter::Call => "__getitem__",
@@ -3630,9 +3631,8 @@ impl Checker<'_> {
         if decls.is_empty() {
             return Some(Ok(Vec::new()));
         }
-        let Some(bound) =
-            self.refined_self_binding(name, &decls, signature.refined_self.as_ref()?.ty(), ty)
-        else {
+        let refined = signature.refined_self.as_ref()?.handle();
+        let Some(bound) = self.refined_self_binding(name, &decls, refined, self.asked(ty)) else {
             return Some(Err(()));
         };
         let values = DependentValues::own(&decls, &bound.arguments);
@@ -4827,7 +4827,7 @@ impl Checker<'_> {
                 // materializes that count.
                 if let Some(lanes) = self.simd_length_lanes(found, &expected, &expression) {
                     let lanes = lanes?;
-                    self.declare_immutable(name, expected)?;
+                    self.declare_immutable(name, self.type_handle(&expected)?)?;
                     self.record_statement_binding(stmt, name);
                     self.record_at(stmt.source_span()).comptime_value =
                         Some(Box::new(lanes.clone()));
@@ -4892,7 +4892,7 @@ impl Checker<'_> {
             // The name is typed for the compile-time expressions that read
             // it, and its statement binding is the one a lifted function
             // binds the display to.
-            self.declare_immutable(name, ty.clone())?;
+            self.declare_immutable(name, self.type_handle(&ty)?)?;
             self.record_statement_binding(stmt, name);
             let display = self.record_display_binding(stmt, name, value, &element, ty)?;
             self.local_comptime_displays
@@ -5115,8 +5115,8 @@ impl Checker<'_> {
         if let ExprKind::Call { name, .. } = &value.kind
             && self
                 .lookup(name)
-                .and_then(Ty::callable)
-                .is_some_and(|func| func.raises)
+                .and_then(|ty| ty.callable(self.ctx))
+                .is_some_and(|func| func.metadata.effects.throws)
         {
             return Err(raising_initializer());
         }
@@ -5582,9 +5582,7 @@ impl Checker<'_> {
         // A value parameter read whole (a receiver, a subscript's base, an
         // argument) materializes its implicit copy, as the pin does.
         if self.is_value_parameter(name)
-            && let Some(ty) = self
-                .lookup(name)
-                .and_then(|ty| self.uncrossed(self.asked(ty)))
+            && let Some(ty) = self.lookup(name).and_then(|ty| self.uncrossed(ty))
         {
             return Err(TypeError::ComptimeCrossing(
                 self.materialized_collection_spelling(ty),
@@ -5599,20 +5597,21 @@ impl Checker<'_> {
             .find_map(|scope| scope.get(name))
             .or_else(|| self.installed_comptime_parameter(name))
             .and_then(|(_, expression)| match expression.meta() {
-                mojito_types::param_expr::MetaTy::ParamList(_) => self.lookup(name).cloned(),
-                meta => meta.as_value().cloned(),
+                mojito_types::param_expr::MetaTy::ParamList(_) => self.lookup(name),
+                meta => meta.as_value().map(|ty| self.asked(ty)),
             })
             .filter(|ty| {
-                let (ctx, asked) = (self.ctx, self.asked(ty));
-                self.lookup(name) == Some(ty)
-                    && (asked.list_element(ctx).is_some()
-                        || asked.set_element(ctx).is_some()
-                        || asked.dict_elements(ctx).is_some()
-                        || !self.is_implicitly_copyable(asked))
+                let ctx = self.ctx;
+                self.lookup(name)
+                    .is_some_and(|declared| declared.is_equal_canon(ctx, *ty))
+                    && (ty.list_element(ctx).is_some()
+                        || ty.set_element(ctx).is_some()
+                        || ty.dict_elements(ctx).is_some()
+                        || !self.is_implicitly_copyable(*ty))
             });
         match requested {
             Some(ty) => Err(TypeError::ComptimeCrossing(
-                self.materialized_collection_spelling(self.asked(&ty)),
+                self.materialized_collection_spelling(ty),
             )),
             None => Ok(()),
         }
@@ -5624,14 +5623,14 @@ impl Checker<'_> {
     /// `ImplicitlyCopyable`, as the pin rejects materializing it. The object of an enclosing
     /// field read (`MO.g` of `MO.g.s`) is a projection and never crosses;
     /// a method's receiver does.
-    pub(super) fn reject_field_crossing(&self, expr: &Expr, ty: &Ty) -> Result<(), TypeError> {
+    pub(super) fn reject_field_crossing(&self, expr: &Expr, ty: AstType) -> Result<(), TypeError> {
         if !self.crosses_to_runtime()
             || self.projected_object.borrow().as_ref() == Some(&expr.source_span())
             || !self.is_parameter_value_read(expr)
         {
             return Ok(());
         }
-        self.uncrossed(self.asked(ty)).map_or(Ok(()), |ty| {
+        self.uncrossed(ty).map_or(Ok(()), |ty| {
             Err(TypeError::ComptimeCrossing(
                 self.materialized_collection_spelling(ty),
             ))
@@ -5702,7 +5701,7 @@ impl Checker<'_> {
         param_args: &[ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let [ParamArg::Value(index)] = param_args else {
             return None;
         };
@@ -5726,16 +5725,16 @@ impl Checker<'_> {
         };
         let pack_ty = self.asked(&pack_ty);
         Some(self.pack_element_type(pack_ty, index).and_then(|element| {
-            if self.default_constructs(self.asked(&element)) {
+            if self.default_constructs(element) {
                 // A symbolic element is the template's construction,
                 // which the elaborator resolves per instance; a closed
                 // one is an ordinary construction of its type.
-                if self.asked(&element).is_symbolic(self.ctx) && reference.as_decl_ref().is_some() {
-                    self.record_default_construction(span, &spelled, &element)?;
+                if element.is_symbolic(self.ctx) && reference.as_decl_ref().is_some() {
+                    self.record_default_construction(span, &spelled, &self.held_type(element)?)?;
                 }
                 Ok(element)
             } else {
-                Err(self.not_default_constructible(&spelled, &element))
+                Err(self.not_default_constructible(&spelled, &self.held_type(element)?))
             }
         }))
     }
@@ -5750,7 +5749,7 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         param_args: &[ParamArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let [ParamArg::Value(operand)] = param_args else {
             return Err(TypeError::Unsupported(
                 "materialize[...]() takes one compile-time value".to_string(),
@@ -5764,7 +5763,7 @@ impl Checker<'_> {
         }
         self.record_crossing_operand(operand);
         let _position = self.comptime_position();
-        self.held_type(self.infer(operand)?)
+        self.infer(operand)
     }
 
     /// Record the parameter expression a crossing's compile-time operand
@@ -5789,7 +5788,7 @@ impl Checker<'_> {
     /// over a binder of a template body, and the call is the runtime value
     /// of its compile-time operand, which reads compile-time bindings alone.
     /// A display binding does not cross whole this way.
-    pub(super) fn infer_template_comptime(&self, operand: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn infer_template_comptime(&self, operand: &Expr) -> Result<AstType, TypeError> {
         if !self.reads_compile_time_alone(operand) {
             return Err(TypeError::NotComptime(
                 "a 'comptime(...)' operand that reads a runtime value".to_string(),
@@ -5823,7 +5822,7 @@ impl Checker<'_> {
                 self.materialized_collection_spelling(ty),
             ));
         }
-        self.held_type(ty)
+        Ok(ty)
     }
 
     /// The parameter-list reference of the variadic pack a spread names: a
@@ -5924,7 +5923,7 @@ impl Checker<'_> {
         &self,
         pack: &ParamExpr,
         index: &ParamExpr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let type_list = self
             .type_pack_type_list(pack)
             .ok_or_else(|| TypeError::InvariantViolation(format!("'{pack}' is not a type pack")))?;
@@ -5932,7 +5931,11 @@ impl Checker<'_> {
             .as_constant()
             .cloned()
             .map_or_else(|| TyArg::expr(index.clone()), TyArg::value);
-        self.associated_type_from_base(&self.held_type(type_list)?, "__getitem_param__", &[index])
+        self.type_handle(&self.associated_type_from_base(
+            &self.held_type(type_list)?,
+            "__getitem_param__",
+            &[index],
+        )?)
     }
 
     /// The type pack an expression names by itself while it is still a
@@ -6012,7 +6015,7 @@ impl Checker<'_> {
         param_args: &[ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let [ParamArg::Value(index)] = param_args else {
             return None;
         };
@@ -6045,7 +6048,7 @@ impl Checker<'_> {
         );
         Some(self.infer(&invocation).and_then(|ty| {
             self.record_spelled_construction(call, invocation, ty)?;
-            self.held_type(ty)
+            Ok(ty)
         }))
     }
 
@@ -6060,7 +6063,7 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         name: &str,
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let bound = self.local_comptime_value(name)?;
         if !matches!(self.type_list_operand(bound), Ok(Some(_))) {
             return None;
@@ -6087,7 +6090,7 @@ impl Checker<'_> {
         );
         Some(self.infer(&spelled).and_then(|ty| {
             self.record_spelled_construction(expression, spelled, ty)?;
-            self.held_type(ty)
+            Ok(ty)
         }))
     }
 
@@ -6237,7 +6240,11 @@ impl Checker<'_> {
     /// parameter: [`Self::type_pack_element`] at an index that is a
     /// compile-time expression over the parameters and `comptime for`
     /// variables in scope.
-    pub(super) fn pack_element_type(&self, pack: AstType, index: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn pack_element_type(
+        &self,
+        pack: AstType,
+        index: &Expr,
+    ) -> Result<AstType, TypeError> {
         let binder = self.type_binder(pack).ok_or_else(|| {
             TypeError::InvariantViolation(format!(
                 "'{}' is not a variadic pack parameter",
@@ -6295,14 +6302,13 @@ impl Checker<'_> {
         &self,
         callee: &str,
         args: &[Expr],
-        (forwards, collector): (&[(usize, ForwardedPack)], Option<&Ty>),
+        (forwards, collector): (&[(usize, ForwardedPack)], Option<AstType>),
         matched: &mojito_ast::call::CallSlots,
     ) -> Result<(), TypeError> {
         let Some(collector) = collector else {
             return Ok(());
         };
         let binding = Self::bind_spreads(callee, matched, forwards)?;
-        let collector = self.type_handle(collector)?;
         for (position, forwarded) in forwards {
             self.bind_unpacked_pack(
                 callee,
@@ -6333,9 +6339,7 @@ impl Checker<'_> {
         let ExprKind::Identifier(binding) = &source.kind else {
             return None;
         };
-        let element = self
-            .asked(self.lookup(binding)?)
-            .collector_pack_spread(self.ctx)?;
+        let element = self.lookup(binding)?.collector_pack_spread(self.ctx)?;
         let binder = element.type_binder(self.ctx)?;
         // The binder in scope carries the declared bounds; a pack reached
         // through a capture keeps the bounds its binding type has.
@@ -6643,7 +6647,7 @@ impl Checker<'_> {
         param_args: &[ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let [
             Expr {
                 kind: ExprKind::Spread(spread),
@@ -6661,7 +6665,7 @@ impl Checker<'_> {
             return None;
         };
         let pack = AstType(
-            self.asked(self.lookup(binding)?)
+            self.lookup(binding)?
                 .dyn_cast::<VariadicPackType>(self.ctx)?
                 .0,
         );
@@ -6684,14 +6688,14 @@ impl Checker<'_> {
             return Some(Err(boundary()));
         }
         if param_args.is_empty() {
-            return Some(self.held_type(constructed));
+            return Some(Ok(constructed));
         }
         Some(
             self.applied_type(name, param_args)
                 .map(|(ty, _)| ty)
                 .and_then(|declared| {
                     if self.asked(&declared).is_equal_canon(self.ctx, constructed) {
-                        self.held_type(constructed)
+                        Ok(constructed)
                     } else {
                         Err(TypeError::TypeMismatch {
                             expected: declared.to_string(),
@@ -6809,7 +6813,7 @@ impl Checker<'_> {
     /// Give a type computed over bounded views of pack elements its
     /// dependent elements back: a view is how an element's capabilities are
     /// read, never a type a program's values have.
-    pub(super) fn restore_pack_elements(&self, ty: Ty) -> Ty {
+    pub(super) fn restore_pack_elements(&self, ty: AstType) -> AstType {
         let views = self.pack_element_views.borrow();
         if views.is_empty() {
             return ty;
@@ -6818,7 +6822,7 @@ impl Checker<'_> {
             .iter()
             .map(|(name, element)| (pack_element_view_binder(name).id, element.handle()))
             .collect::<SolvedTypes>()
-            .rebound(&self.seam, &ty)
+            .rebound_type(self.ctx, ty)
     }
 
     /// Whether a nominal type has no checkable declaration here: unregistered

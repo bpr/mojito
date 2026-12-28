@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use std::cell::Ref;
 
 impl Checker<'_> {
     /// Resolve the method to a concrete signature (params + return + whether
@@ -22,7 +23,7 @@ impl Checker<'_> {
         // receiver's type, as a struct method's signature is its struct's
         // binders at the receiver's arguments.
         if let Some((trait_name, member)) = self.trait_member_signature(site.method) {
-            let Some((sname, targs)) = self.nominal_struct(site.obj_ty) else {
+            let Some(applied) = self.nominal_struct(site.obj_ty) else {
                 return Ok(Ok(None));
             };
             let bound = member_at_receiver(&self.seam, member, trait_name, site.obj_ty)?;
@@ -32,7 +33,7 @@ impl Checker<'_> {
             return self
                 .resolve_struct_candidates(
                     site,
-                    (sname, &targs),
+                    (&applied.symbol, &self.held_arguments(&applied.args)?),
                     (std::slice::from_ref(&bound), Some(site.method)),
                     availability_failure,
                 )
@@ -46,42 +47,36 @@ impl Checker<'_> {
                     })
                 });
         }
-        match site.obj_ty.kind() {
-            struct_ty if let Some((sname, targs)) = struct_ty.as_non_pointer_struct() => {
-                self.resolve_struct_method(site, sname, targs, availability_failure)
-            }
-            _ if self.is_bound_archetype(site.obj_ty) => {
-                self.resolve_bound_method(site, availability_failure)
-            }
-            _ => match self.declared_receiver_member(site.obj_ty, site.method) {
-                Some((sname, targs)) => {
-                    self.resolve_struct_method(site, sname, &targs, availability_failure)
-                }
-                None => self.resolve_builtin_method(site).map(Ok),
-            },
+        if let Some(applied) = site.obj_ty.non_pointer_struct(self.ctx) {
+            return self.resolve_struct_method(site, &applied, availability_failure);
+        }
+        if self.is_bound_archetype(site.obj_ty) {
+            return self.resolve_bound_method(site, availability_failure);
+        }
+        match self.declared_receiver_member(site.obj_ty, site.method) {
+            Some(applied) => self.resolve_struct_method(site, &applied, availability_failure),
+            None => self.resolve_builtin_method(site).map(Ok),
         }
     }
 
-    /// The declared struct `ty` is an instance of, and its arguments, when
-    /// the checker registered it: a struct's own, and a SIMD-valued type's
-    /// as `SIMD`'s ([`mojito_types::types::nominal_parts`]).
-    pub(in crate::checker) fn nominal_struct<'t>(
-        &self,
-        ty: &'t Ty,
-    ) -> Option<(&'t str, std::borrow::Cow<'t, [TyArg]>)> {
-        mojito_types::types::nominal_parts(ty).filter(|(name, _)| self.structs.contains_key(name))
+    /// The application of the declared struct `ty` is, `SIMD`'s among them,
+    /// when the checker registered it.
+    pub(in crate::checker) fn nominal_struct(&self, ty: AstType) -> Option<Ref<'_, StructType>> {
+        ty.dyn_cast::<StructType>(self.ctx)
+            .filter(|applied| self.structs.contains_key(applied.symbol.as_str()))
     }
 
     /// The declared struct `ty`'s member `member` is read from:
     /// [`Self::nominal_struct`], except for a pointer member a checker rule
     /// answers ([`pointer_rule_member`]).
-    pub(in crate::checker) fn member_struct<'t>(
+    pub(in crate::checker) fn member_struct(
         &self,
-        ty: &'t Ty,
+        ty: AstType,
         member: &str,
-    ) -> Option<(&'t str, std::borrow::Cow<'t, [TyArg]>)> {
-        self.nominal_struct(ty)
-            .filter(|_| !(ty.is_pointer() && super::builtin_types::pointer_rule_member(member)))
+    ) -> Option<Ref<'_, StructType>> {
+        self.nominal_struct(ty).filter(|_| {
+            !(ty.is_pointer(self.ctx) && super::builtin_types::pointer_rule_member(member))
+        })
     }
 
     /// The declaration a compiler-typed receiver's member `method` is read
@@ -91,21 +86,21 @@ impl Checker<'_> {
     /// carries its value, and `Pointer`'s, for a member no checker rule
     /// answers ([`pointer_rule_member`]). A member the struct does not
     /// declare falls through to the compiler's rule.
-    pub(in crate::checker) fn declared_receiver_member<'t>(
+    pub(in crate::checker) fn declared_receiver_member(
         &self,
-        ty: &'t Ty,
+        ty: AstType,
         method: &str,
-    ) -> Option<(&'t str, std::borrow::Cow<'t, [TyArg]>)> {
-        if !(ty.is_simd()
-            || ty.kind().string_literal_value().is_some()
-            || ty.kind().is_numeric_literal()
-            || (ty.is_pointer() && !super::builtin_types::pointer_rule_member(method)))
+    ) -> Option<Ref<'_, StructType>> {
+        if !(ty.is_simd(self.ctx)
+            || ty.is_string_literal(self.ctx)
+            || ty.is_numeric_literal(self.ctx)
+            || (ty.is_pointer(self.ctx) && !super::builtin_types::pointer_rule_member(method)))
         {
             return None;
         }
-        self.nominal_struct(ty).filter(|(name, _)| {
+        self.nominal_struct(ty).filter(|applied| {
             self.structs
-                .get(name)
+                .get(applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key(method))
         })
     }
@@ -115,7 +110,7 @@ impl Checker<'_> {
     pub(super) fn infer_unresolved_method(
         &self,
         site: MethodCallSite<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -134,17 +129,18 @@ impl Checker<'_> {
         // through it (thin or capturing) — the field-invocation
         // channel.
         if !parameterized_syntax
-            && let Some((sname, targs)) = obj_ty.kind().as_non_pointer_struct()
-            && let Some(info) = self.structs.get(sname)
+            && let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
+            && let Some(info) = self.structs.get(applied.symbol.as_str())
             && let Some((_, field_ty)) = info.fields.iter().find(|(fname, _)| fname == method)
         {
-            let field_ty = self.substitute_at(field_ty.ty(), info, targs);
-            if callable_contract_ty(&field_ty).is_some() {
-                return self.infer_field_invocation(span.clone(), object, &field_ty, args, kwargs);
+            let targs = self.held_arguments(&applied.args)?;
+            let field_ty = self.type_handle(&self.substitute_at(field_ty.ty(), info, &targs))?;
+            if field_ty.callable_contract(self.ctx).is_some() {
+                return self.infer_field_invocation(span.clone(), object, field_ty, args, kwargs);
             }
         }
-        if let Some(ty) = self.asked(obj_ty).metatype_instance(self.ctx) {
-            let type_name = self.held_type(ty)?.to_string();
+        if let Some(ty) = obj_ty.metatype_instance(self.ctx) {
+            let type_name = ty.display(self.printer()).to_string();
             if let Some(applied) = ty.non_pointer_struct(self.ctx)
                 && let Some(info) = self.structs.get(applied.symbol.as_str())
                 && info
@@ -164,7 +160,7 @@ impl Checker<'_> {
             });
         }
         Err(TypeError::NoSuchMethod {
-            object_type: obj_ty.to_string(),
+            object_type: obj_ty.display(self.printer()).to_string(),
             method: method.to_string(),
         })
     }
@@ -220,17 +216,22 @@ impl Checker<'_> {
     fn resolve_struct_method(
         &self,
         site: MethodCallSite<'_>,
-        sname: &str,
-        targs: &[TyArg],
+        applied: &StructType,
         availability_failure: &mut Option<String>,
     ) -> Result<MethodSelection, TypeError> {
+        let sname = applied.symbol.as_str();
         let info = self.structs.get(sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
         let Some(sigs) = info.methods.get(site.method) else {
             return Ok(Ok(None));
         };
-        self.resolve_struct_candidates(site, (sname, targs), (sigs, None), availability_failure)
+        self.resolve_struct_candidates(
+            site,
+            (sname, &self.held_arguments(&applied.args)?),
+            (sigs, None),
+            availability_failure,
+        )
     }
 
     /// The one of `sigs`, methods of struct `sname` at its arguments
@@ -260,6 +261,7 @@ impl Checker<'_> {
         let info = self.structs.get(sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
+        let receiver = &self.held_type(obj_ty)?;
         let overloaded = sigs.len() > 1;
         let has_instance_candidate = sigs.iter().any(|sig| sig.has_self);
         let mut matches = Vec::new();
@@ -294,7 +296,7 @@ impl Checker<'_> {
                     param_args,
                     args,
                     kwargs,
-                    Some((obj_ty, object)),
+                    Some((receiver, object)),
                 )
             };
             // Each overload's instantiation is a probe, which the selected
@@ -505,15 +507,16 @@ impl Checker<'_> {
         // A `where conforms_to(T, Trait)` clause or `comptime if` the body
         // is checked under declares `Trait`'s requirements on `T` as a bound
         // does.
-        let effective_bounds = self.refined_bound(self.asked(obj_ty)).unwrap_or_default();
-        let refined_bound = self.recorded_refined_bound(self.asked(obj_ty));
+        let effective_bounds = self.refined_bound(obj_ty).unwrap_or_default();
+        let refined_bound = self.recorded_refined_bound(obj_ty);
         let signatures = self.lookup_bound_methods(&effective_bounds, method, args.len())?;
         if signatures.is_empty() {
             return Err(TypeError::NoSuchMethod {
-                object_type: obj_ty.to_string(),
+                object_type: obj_ty.display(self.printer()).to_string(),
                 method: method.to_string(),
             });
         }
+        let receiver = &self.held_type(obj_ty)?;
         let receiver_origin = self.receiver_self_origin(object);
         let single_candidate = signatures.len() == 1;
         let mut matches = Vec::new();
@@ -522,18 +525,18 @@ impl Checker<'_> {
             let receiver_params: Vec<_> = sig
                 .params
                 .iter()
-                .map(|ty| self.substitute_self_members(ty.ty(), obj_ty))
+                .map(|ty| self.substitute_self_members(ty.ty(), receiver))
                 .collect();
             let receiver_variadic = sig
                 .variadic
                 .as_ref()
-                .map(|ty| self.substitute_self_members(ty.ty(), obj_ty));
+                .map(|ty| self.substitute_self_members(ty.ty(), receiver));
             let receiver_kw_variadic = sig
                 .kw_variadic
                 .as_ref()
-                .map(|ty| self.substitute_self_members(ty.ty(), obj_ty));
+                .map(|ty| self.substitute_self_members(ty.ty(), receiver));
             let instantiated = match self.instantiate_method_generics(
-                &format!("{obj_ty}.{method}"),
+                &format!("{receiver}.{method}"),
                 &sig,
                 &receiver_params,
                 receiver_variadic.as_ref(),
@@ -541,7 +544,7 @@ impl Checker<'_> {
                 param_args,
                 args,
                 kwargs,
-                Some((obj_ty, object)),
+                Some((receiver, object)),
             ) {
                 Ok(instantiated) => instantiated,
                 Err(failure) => {
@@ -562,7 +565,7 @@ impl Checker<'_> {
                 .as_ref()
                 .map(|reference| instantiated.bound_self_ref(self, reference));
             let declared_ret = instantiated
-                .bound_result(self, &self.substitute_self_members(sig.ret.ty(), obj_ty));
+                .bound_result(self, &self.substitute_self_members(sig.ret.ty(), receiver));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -606,7 +609,7 @@ impl Checker<'_> {
             );
             let close_space = |ty: &Ty| {
                 self.close_method_values(
-                    &method_subst.rebound(&self.seam, &self.substitute_self_members(ty, obj_ty)),
+                    &method_subst.rebound(&self.seam, &self.substitute_self_members(ty, receiver)),
                     &call_values,
                 )
             };
@@ -625,7 +628,7 @@ impl Checker<'_> {
                 self.close_method_values(
                     &method_subst.rebound(
                         &self.seam,
-                        &self.substitute_self_members(error.ty(), obj_ty),
+                        &self.substitute_self_members(error.ty(), receiver),
                     ),
                     &call_values,
                 )
@@ -784,13 +787,12 @@ impl Checker<'_> {
         // `x.copy()` on a built-in copyable value (`Bool`, a tuple, or a
         // variant) is `Copyable.copy` with no callee: the copy is the value
         // read itself, and the emitter lowers it as one.
-        let receiver = self.asked(obj_ty);
         let copies = method == "copy"
             && args.is_empty()
             && kwargs.is_empty()
             && param_args.is_empty()
-            && receiver.builtin_copy_is_value_read(self.ctx)
-            && self.is_copyable(receiver);
+            && obj_ty.builtin_copy_is_value_read(self.ctx)
+            && self.is_copyable(obj_ty);
         if !copies {
             return Ok(None);
         }
@@ -800,7 +802,7 @@ impl Checker<'_> {
             self.record_at(object.source_span()).copy_place_value_use = true;
         }
         Ok(Some(value_read_resolution(
-            receiver,
+            obj_ty,
             self.table_params(Vec::new())?,
         )))
     }
@@ -890,11 +892,11 @@ fn member_at_receiver(
     seam: &Seam<'_>,
     member: &MethodSig,
     trait_name: &str,
-    receiver: &Ty,
+    receiver: AstType,
 ) -> Result<MethodSig, TypeError> {
     let binder = mojito_dialect::declaration::TraitDeclaration::self_binder(trait_name);
     let mut subst = SolvedTypes::default();
-    subst.bind(binder.id().clone(), held(seam.handle(receiver))?);
+    subst.bind(binder.id().clone(), receiver);
     member
         .clone()
         .with_types(seam.ctx(), |ty| subst.rebound(seam, ty))

@@ -9,6 +9,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::MlirOpKind;
+use mojito_dialect::kgen::types::PointerType;
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 
@@ -37,7 +38,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         name: &str,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -91,30 +92,32 @@ impl Checker<'_> {
         let result = self.mlir_result_type(result_type)?;
         let operands = args
             .iter()
-            .map(|argument| self.held_type(self.infer(argument)?))
+            .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
         let element_mismatch =
             || invalid("op failed to verify that value type matches array element type");
         let (array, value) = match name {
-            POP_ARRAY_REPEAT => (&result, &operands[0]),
-            POP_ARRAY_GET => (&operands[0], &result),
+            POP_ARRAY_REPEAT => (result, operands[0]),
+            POP_ARRAY_GET => (operands[0], result),
             _ => {
-                if operands[1] != result {
+                if !operands[1].is_equal_canon(self.ctx, result) {
                     return Err(invalid(
                         "op failed to verify that all of {array, result} have same type",
                     ));
                 }
-                (&result, &operands[0])
+                (result, operands[0])
             }
         };
-        let Some((size, element)) = (self.asked(array).dyn_cast::<ArrayType>(self.ctx))
+        let Some((size, element)) = array
+            .dyn_cast::<ArrayType>(self.ctx)
             .map(|array| (array.size.clone(), AstType(array.element)))
         else {
             return Err(invalid(&format!(
-                "op operand must be a '!pop.array', but got '{array}'"
+                "op operand must be a '!pop.array', but got '{}'",
+                array.display(self.printer())
             )));
         };
-        if *value != self.held_type(element)? {
+        if !value.is_equal_canon(self.ctx, element) {
             return Err(element_mismatch());
         }
         self.pop_array_element(name, element)?;
@@ -144,7 +147,7 @@ impl Checker<'_> {
         &self,
         span: &SourceSpan,
         call: MethodCallArguments<'_>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let MethodCallArguments {
             param_args,
             args,
@@ -176,19 +179,18 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.held_type(self.infer(argument)?))
+            .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
         let element = operands.first().and_then(|operand| {
-            let pointee = self.asked(operand).kgen_pointee(self.ctx)?;
-            let element = AstType(pointee.dyn_cast::<ArrayType>(self.ctx)?.element);
-            let space = operand.kind().pointer_address_space()?;
-            Some((self.held_type(element).ok()?, space))
+            let pointer = operand.dyn_cast::<PointerType>(self.ctx)?;
+            let element = AstType(pointer.element)
+                .dyn_cast::<ArrayType>(self.ctx)?
+                .element;
+            Some((element, pointer.address_space.clone()))
         });
-        let Some(result) = element
-            .clone()
-            .map(|(element, address_space)| Ty::kgen_pointer(element, address_space))
-            .or_else(|| result_type.clone())
-        else {
+        let addressed = element
+            .map(|(element, space)| AstType(PointerType::get(self.ctx, element, space).into()));
+        let Some(result) = addressed.or(result_type) else {
             return Err(invalid(format!(
                 "unable to infer result type from MLIR operation '{POP_ARRAY_GEP}'"
             )));
@@ -199,13 +201,14 @@ impl Checker<'_> {
                 operands.len()
             )));
         };
-        if element.is_none() {
+        if addressed.is_none() {
             return Err(invalid(format!(
-                "op operand #0 must be a '!kgen.pointer' to a '!pop.array', but got '{pointer}'"
+                "op operand #0 must be a '!kgen.pointer' to a '!pop.array', but got '{}'",
+                pointer.display(self.printer())
             )));
         }
-        super::pop_ops::index_scalar_operand(1, index).map_err(invalid)?;
-        if result_type.is_some_and(|expected| expected != result) {
+        self.index_scalar_operand(1, *index).map_err(invalid)?;
+        if result_type.is_some_and(|expected| !expected.is_equal_canon(self.ctx, result)) {
             return Err(invalid(
                 "op failed to verify that pointer to array element type".to_string(),
             ));

@@ -1452,26 +1452,6 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
 one's answer through `Checker::held_type`.
 
-- [ ] **R3760 The rule of each expression kind gives a `Ty`**
-
-  Slice W7.13f of `docs/pliron-backend-pivot-plan.md`.
-  - `Checker::infer` gives an `AstType`, but `infer_impl` and the functions it
-    calls (`infer_infix`, `infer_member`, `infer_call`, `infer_method_call`,
-    `infer_construction`) build a `Ty`, which `infer_unmemoized` converts.
-  - Upstream's `emitExpr` of each node gives a value whose type is an
-    `ASTType`.
-  - 90 `infer_*` signatures name a `Ty`, most in `call_inference.rs` (13),
-    `operators.rs` (11), and `method_calls/` (35). `MethodCallSite` holds its
-    receiver's type as one.
-  - `Checker::lookup` (41 calls), `declare`, `check_place`,
-    `place_storage_ty`, and `index_storage_ty` name a `Ty` too.
-  - An origin is settled over a `Ty` until R3580, and a fact recorded as one
-    until R3579.
-  - Done when no `infer_*` function of `mojito-checker` names `Ty` in its
-    signature, and `Checker::lookup` gives an `AstType`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
 
   Slice W7.14 of `docs/pliron-backend-pivot-plan.md`.
@@ -1489,8 +1469,8 @@ one's answer through `Checker::held_type`.
     `DeclaredAttributes` (`type_resolution.rs`) holds the fact's
     `BracketBound`s.
   - Done when `import_type` is called by no file of `mojito-emit`.
-  - Depends on R3760 (W7.13f), R3735 (a fact is a node of the one context its
-    program is emitted in).
+  - Depends on R3735 (a fact is a node of the one context its program is
+    emitted in).
   - Model: Opus, Planned.
 
 - [ ] **R3749 A type expression is built as a `Ty` and then imported**

@@ -127,11 +127,11 @@ impl TypeSolver<'_, '_> {
         // A generic function leaving its own parameters unbound is no runtime
         // value, so it solves no type parameter but one bounded by a callable
         // contract (`F: def(Int) -> Int`).
-        if holds_values && actual.generic_func(ctx).is_some() {
-            let actual = held(self.seam.ty(actual))?;
-            if is_unbound_generic_function(&actual) {
-                return Err(parametric_runtime_closure(&actual));
-            }
+        if holds_values
+            && actual.generic_func(ctx).is_some()
+            && is_unbound_generic_function(self.seam, actual)
+        {
+            return Err(parametric_runtime_closure(self.seam, actual));
         }
         // An argument binds the type it materializes to, as the pin's
         // deduction materializes a `@__nonmaterializable` struct.

@@ -1485,7 +1485,8 @@ impl Checker<'_> {
                 )));
             }
             super::type_resolution::reject_stored_callable_type(
-                ty,
+                self.ctx,
+                row.handle(),
                 &format!("the type of struct field '{}'", f.name),
             )?;
             // A field typed by a bare struct type parameter needs a

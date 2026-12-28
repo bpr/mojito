@@ -458,10 +458,10 @@ impl Checker<'_> {
         let declared = match ty {
             Some(annotation) => self
                 .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
-                .map(TableType::into_ty),
+                .map(|ty| ty.handle()),
             None => self
                 .infer(value)
-                .and_then(|found| self.comptime_binding_ty(&self.held_type(found)?, name)),
+                .and_then(|found| self.comptime_binding_ty(found, name)),
         };
         let Ok(declared) = declared else {
             return Ok(false);
@@ -563,7 +563,7 @@ impl Checker<'_> {
     /// with, recording its folded value, literal, or application. Every
     /// table it writes is keyed by the constant, so an attempt typed again
     /// overwrites the last one's entries.
-    fn predeclared_constant_type(&mut self, statement: &Stmt) -> Option<Ty> {
+    fn predeclared_constant_type(&mut self, statement: &Stmt) -> Option<AstType> {
         let StmtKind::Comptime {
             name,
             ty,
@@ -584,7 +584,7 @@ impl Checker<'_> {
             .as_ref()
             .filter(|_| matches!(self.module_values.get(name), Some(CtValue::Simd { .. })))
             .and_then(|annotation| self.emit_expr_type(annotation).ok())
-            .map(TableType::into_ty);
+            .map(|ty| ty.handle());
         // An annotation converting the value through its struct's
         // `@implicit` constructor binds the conversion's application
         // (`comptime W: L = 4` is `L(4)`), never the folded literal.
@@ -599,17 +599,17 @@ impl Checker<'_> {
             self.comptime_literals.remove(name);
             self.module_values.remove(name);
             std::sync::Arc::make_mut(&mut self.program_constants).withdraw(name);
-            let ty = applied.meta().as_value().cloned();
+            let ty = applied.meta().as_value().map(|ty| self.asked(ty));
             self.comptime_applied.insert(name.clone(), applied);
             ty
         } else if let Some(folded) = self.program_constants.own(name) {
             Some(if self.annotates_int(ty.as_ref()) {
-                Ty::int()
+                AstType::int(self.ctx)
             } else {
-                Ty::int_literal_of(folded)
+                self.asked(&Ty::int_literal_of(folded))
             })
         } else if let Some(applied) = self.applied_constant_expr(value) {
-            let ty = applied.meta().as_value().cloned();
+            let ty = applied.meta().as_value().map(|ty| self.asked(ty));
             self.comptime_applied.insert(name.clone(), applied);
             ty
         } else if super::traits::literal_default(value) && self.annotates_string(ty.as_ref()) {
@@ -618,10 +618,10 @@ impl Checker<'_> {
             self.comptime_literals.remove(name);
             ty.as_ref()
                 .and_then(|annotation| self.emit_expr_type(annotation).ok())
-                .map(TableType::into_ty)
+                .map(|ty| ty.handle())
         } else if super::traits::literal_default(value) {
             self.comptime_literals.insert(name.clone(), value.clone());
-            self.held_type(self.infer(value).ok()?).ok()
+            self.infer(value).ok()
         } else if let Some(folded) = self
             .fold_ct_expr(value)
             .ok()
@@ -629,7 +629,7 @@ impl Checker<'_> {
         {
             if super::constraints::is_module_constant_attribute(&folded) {
                 self.module_values.insert(name.clone(), folded);
-                self.held_type(self.infer(value).ok()?).ok()
+                self.infer(value).ok()
             } else if matches!(folded, CtValue::Generator(_)) {
                 // A generator (`comptime g = Twice`) has no runtime form.
                 self.module_values.insert(name.clone(), folded);
@@ -651,7 +651,7 @@ impl Checker<'_> {
     /// binds where its initializer is lifted
     /// ([`Self::predeclare_lifted_constant`]), and a closed value with no
     /// run-time form (a generator) binds nowhere.
-    fn settled_value_type(&mut self, statement: &Stmt) -> Option<Ty> {
+    fn settled_value_type(&mut self, statement: &Stmt) -> Option<AstType> {
         let StmtKind::Comptime { name, value, .. } = &statement.kind else {
             return None;
         };
@@ -668,10 +668,7 @@ impl Checker<'_> {
         let ty = typed
             .ok()
             .filter(|ty| !ty.is_metatype(self.ctx))
-            .and_then(|ty| {
-                self.comptime_binding_ty(&self.held_type(ty).ok()?, name)
-                    .ok()
-            })?;
+            .and_then(|ty| self.comptime_binding_ty(ty, name).ok())?;
         if let Ok(built) = built
             && built.meta().as_value().is_some()
         {
@@ -973,11 +970,11 @@ impl Checker<'_> {
     /// in-place dunder of `op`, which `x OP= y` then dispatches through the
     /// bound as the call `x.__iadd__(y)` would. A parameter whose bounds do
     /// not keeps the builtin operator path.
-    pub(super) fn bound_inplace_operator(&self, ty: &Ty, op: InfixOp) -> bool {
-        let Some(bounds) = self.refined_bound(self.asked(ty)).filter(|_| {
-            let ty = self.asked(ty);
-            ty.is_type_parameter(self.ctx) || ty.is_conditional(self.ctx)
-        }) else {
+    pub(super) fn bound_inplace_operator(&self, ty: AstType, op: InfixOp) -> bool {
+        let Some(bounds) = self
+            .refined_bound(ty)
+            .filter(|_| ty.is_type_parameter(self.ctx) || ty.is_conditional(self.ctx))
+        else {
             return false;
         };
         op.inplace_dunder()
@@ -998,19 +995,19 @@ impl Checker<'_> {
         receiver: &Expr,
         op: InfixOp,
         value: &Expr,
-        operand_ty: &Ty,
+        operand_ty: AstType,
     ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
         let missing = || TypeError::MissingInPlaceOperator {
             op: op.symbol().to_string(),
-            ty: operand_ty.to_string(),
+            ty: operand_ty.display(self.printer()).to_string(),
         };
         let dunder = op.inplace_dunder().ok_or_else(missing)?;
-        let has_method = match operand_ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => self
+        let has_method = match operand_ty.non_pointer_struct(self.ctx) {
+            Some(applied) => self
                 .structs
-                .get(name)
+                .get(applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key(dunder)),
-            _ => {
+            None => {
                 self.declared_receiver_member(operand_ty, dunder).is_some()
                     || self.bound_inplace_operator(operand_ty, op)
             }
@@ -1025,10 +1022,10 @@ impl Checker<'_> {
             dunder,
             MethodCallArguments::ordinary(args, &[]),
         )?;
-        if !self.asked(&ret).isa::<NoneType>(self.ctx) {
+        if !ret.isa::<NoneType>(self.ctx) {
             return Err(TypeError::TypeMismatch {
                 expected: "None".to_string(),
-                found: ret.to_string(),
+                found: ret.display(self.printer()).to_string(),
                 context: format!("in-place operator '{dunder}'"),
             });
         }
@@ -1070,38 +1067,36 @@ impl Checker<'_> {
         place: &Expr,
         op: InfixOp,
         value: &Expr,
-        operand_ty: &Ty,
+        operand_ty: AstType,
     ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
         let temporary = self.peek_owner();
         let element = self.designated_places(place);
         self.inplace_element
             .replace((!element.is_empty()).then_some((temporary, element)));
         self.push_scope();
-        let selection = self
-            .declare("$inplace_elem", operand_ty.clone())
-            .and_then(|()| {
-                let mut receiver = Expr::new(
-                    ExprKind::Identifier("$inplace_elem".to_string()),
-                    place.span,
-                );
-                receiver.source.clone_from(&place.source);
-                let mut contract = self.select_inplace_operator(
-                    &receiver.source_span(),
-                    &receiver,
-                    op,
-                    value,
-                    operand_ty,
-                )?;
-                self.remove_occurrence_facts(&receiver.source_span());
-                let rooted = |invalidation: &mojito_checked::checked::InteriorInvalidation| {
-                    invalidation.base.root == temporary
-                };
-                contract.boundary.invalidations.retain(|fact| !rooted(fact));
-                for argument in &mut contract.boundary.arguments {
-                    argument.invalidations.retain(|fact| !rooted(fact));
-                }
-                Ok(contract)
-            });
+        let selection = self.declare("$inplace_elem", operand_ty).and_then(|()| {
+            let mut receiver = Expr::new(
+                ExprKind::Identifier("$inplace_elem".to_string()),
+                place.span,
+            );
+            receiver.source.clone_from(&place.source);
+            let mut contract = self.select_inplace_operator(
+                &receiver.source_span(),
+                &receiver,
+                op,
+                value,
+                operand_ty,
+            )?;
+            self.remove_occurrence_facts(&receiver.source_span());
+            let rooted = |invalidation: &mojito_checked::checked::InteriorInvalidation| {
+                invalidation.base.root == temporary
+            };
+            contract.boundary.invalidations.retain(|fact| !rooted(fact));
+            for argument in &mut contract.boundary.arguments {
+                argument.invalidations.retain(|fact| !rooted(fact));
+            }
+            Ok(contract)
+        });
         self.inplace_element.replace(None);
         self.pop_scope();
         self.transferred_origins.borrow_mut().remove(&temporary);
@@ -1362,10 +1357,9 @@ impl Checker<'_> {
                         ));
                     };
                     let declared = self
-                        .resolve_storage_annotation(annotation, super::StorageStrictness::Full)?
-                        .into_ty();
-                    self.record_at(stmt.source_span()).binding_ty = Some(declared.clone());
-                    self.declare(name, declared)?;
+                        .resolve_storage_annotation(annotation, super::StorageStrictness::Full)?;
+                    self.declare(name, declared.handle())?;
+                    self.record_at(stmt.source_span()).binding_ty = Some(declared.into_ty());
                     self.record_statement_binding(stmt, name);
                     if let Some(owner) = self.lookup_owner(name) {
                         self.uninitialized.borrow_mut().insert(owner);
@@ -1444,18 +1438,18 @@ impl Checker<'_> {
                         // `comptime _B = def[dtype: DType, //](…) thin -> …`)
                         // has no runtime value, as the pin reports.
                         if expected.is_generic_function() {
-                            let generic = if found_ty.is_generic_function() {
-                                &found_ty
+                            let generic = if found.generic_func(self.ctx).is_some() {
+                                found
                             } else {
-                                &expected
+                                self.type_handle(&expected)?
                             };
-                            return Err(super::parametric_runtime_closure(generic));
+                            return Err(super::parametric_runtime_closure(&self.seam, generic));
                         }
                         // Current Mojo does not infer a generic function's
                         // specialization from local-storage context; only an
                         // explicit specialization (`f[...]`) materializes a
                         // generic function as a stored callable value.
-                        if super::is_unbound_parametric_function(&found_ty)
+                        if super::is_unbound_parametric_function(&self.seam, found)
                             && self.asked(&expected).isa::<FuncType>(self.ctx)
                         {
                             return Err(TypeError::GeneratorConversion {
@@ -1551,7 +1545,7 @@ impl Checker<'_> {
                     None if self.materializes_by_construction(found) => {
                         self.held_type(self.materialize_at(found, value.source_span())?)?
                     }
-                    None => self.inferred_binding_ty(&found_ty, name)?,
+                    None => self.held_type(self.inferred_binding_ty(found, name)?)?,
                 };
                 let binding = self.type_handle(&declared)?;
                 if ty.is_none() {
@@ -1581,7 +1575,7 @@ impl Checker<'_> {
                         &actual_origins,
                     )?;
                 }
-                self.declare(name, declared)?;
+                self.declare(name, self.type_handle(&declared)?)?;
                 self.record_statement_binding(stmt, name);
                 // Recorded unconditionally: a re-declaration without origin
                 // arguments clears a stale demand.
@@ -1621,7 +1615,7 @@ impl Checker<'_> {
                         .iter()
                         .rev()
                         .find_map(|s| s.get(name))
-                        .and_then(|value| value.ty().cloned())
+                        .and_then(super::scopes::ScopeValue::ty)
                         .or_else(|| {
                             // A mutable captured variable is updated by reference;
                             // an immutable capture (notably `comptime`) is instead
@@ -1645,27 +1639,21 @@ impl Checker<'_> {
                                         self.installed_binding(name)
                                             .map(|(_, binding)| &binding.value)
                                     })
-                                    .and_then(|value| value.ty().cloned())
+                                    .and_then(super::scopes::ScopeValue::ty)
                             } else {
                                 None
                             }
                         })
                 } else {
-                    self.lookup(name).cloned()
+                    self.lookup(name)
                 };
                 // A `ref` binding's assignment writes its referent; the
                 // declaration decides it, never the binding's type.
-                let reference = target
-                    .as_ref()
-                    .and_then(|_| self.lookup_ref_binding(name).cloned());
-                let assigned = reference
-                    .as_ref()
-                    .map(|reference| reference.referent.clone())
-                    .or_else(|| target.clone());
+                let reference = target.as_ref().and_then(|_| self.lookup_ref_binding(name));
+                let assigned = target.map(|target| self.lookup_referent(name).unwrap_or(target));
                 // A re-assigned binding's type is the expected context, so a
                 // collection display materializes against it (`values = [40]`
                 // stays `List[Int]` for a List-typed variable).
-                let assigned = self.optional_handle(assigned.as_ref())?;
                 let found = match assigned {
                     Some(expected) => {
                         self.infer_assigned(value, expected, || self.assigned_places(name))?
@@ -1677,7 +1665,7 @@ impl Checker<'_> {
                 if !conversion_borrows_source {
                     self.check_consuming(value, found, &format!("assignment to '{name}'"))?;
                 }
-                match target {
+                match assigned {
                     // Re-assignment: the value must keep the variable's type.
                     Some(target) => {
                         if !self.is_binding_mutable(name) {
@@ -1711,23 +1699,18 @@ impl Checker<'_> {
                             }
                         }
                         let target_is_reference = reference.is_some();
-                        if let Some(reference) = &reference {
-                            self.check_overwritten_referent(
-                                name,
-                                self.type_handle(&reference.referent)?,
-                            )?;
+                        if target_is_reference {
+                            self.check_overwritten_referent(name, target)?;
                         }
-                        let target = reference.map_or(target, |reference| reference.referent);
                         // Assigning a closure, or an aggregate storing one,
                         // could move it to an outer binding; a thin function
                         // value captures nothing. A parametric function binds
                         // none of its parameters, so it converts to no
                         // function type.
-                        let found_ty = self.held_type(found)?;
-                        if found_ty.is_generic_function() {
+                        if found.generic_func(self.ctx).is_some() {
                             return Err(TypeError::GeneratorConversion {
                                 found: found.display(self.printer()).to_string(),
-                                expected: target.to_string(),
+                                expected: target.display(self.printer()).to_string(),
                             });
                         }
                         if self.holds_closure(found) {
@@ -1736,31 +1719,28 @@ impl Checker<'_> {
                         // Recorded before the origins are read, as at the
                         // declaration: a view conversion's source place is an
                         // origin of the assigned value.
-                        if !self.record_implicit_conversion(
-                            value,
-                            found,
-                            self.type_handle(&target)?,
-                        )? {
-                            if let Some(mismatch) = self.struct_origin_mismatch(&found_ty, &target)
-                            {
+                        if !self.record_implicit_conversion(value, found, target)? {
+                            if let Some(mismatch) = self.struct_origin_mismatch(
+                                &self.held_type(found)?,
+                                &self.held_type(target)?,
+                            ) {
                                 return Err(mismatch);
                             }
                             return Err(TypeError::TypeMismatch {
-                                expected: target.to_string(),
+                                expected: target.display(self.printer()).to_string(),
                                 found: found.display(self.printer()).to_string(),
                                 context: format!("assignment to '{name}'"),
                             });
                         }
-                        let (aggregate_origins, aggregate_field_origins) = if !target_is_reference
-                            && self.type_may_carry_loans(self.asked(&target))
-                        {
-                            (
-                                self.aggregate_origins(value),
-                                self.aggregate_field_origins(value),
-                            )
-                        } else {
-                            (Vec::new(), HashMap::new())
-                        };
+                        let (aggregate_origins, aggregate_field_origins) =
+                            if !target_is_reference && self.type_may_carry_loans(target) {
+                                (
+                                    self.aggregate_origins(value),
+                                    self.aggregate_field_origins(value),
+                                )
+                            } else {
+                                (Vec::new(), HashMap::new())
+                            };
                         // The annotation's explicit origins remain demands on
                         // every later assignment, exactly as on the initializer.
                         let origin_demands = self.lookup_storage_origin_demands(name);
@@ -1819,7 +1799,7 @@ impl Checker<'_> {
                         Vec::new()
                     };
                 let target = if nominal_subscript {
-                    self.held_type(self.infer(place)?)?
+                    self.infer(place)?
                 } else {
                     self.check_place(place).map_err(in_place_destination)?
                 };
@@ -1866,13 +1846,12 @@ impl Checker<'_> {
                 // declares no `__iadd__`, is rejected. Any other target keeps
                 // the operator path below.
                 let inplace_operand = target
-                    .kind()
-                    .as_non_pointer_struct()
-                    .is_some_and(|(name, _)| self.structs.contains_key(name))
-                    || target.is_pointer()
-                    || self.bound_inplace_operator(&target, *op)
+                    .non_pointer_struct(self.ctx)
+                    .is_some_and(|applied| self.structs.contains_key(applied.symbol.as_str()))
+                    || target.is_pointer(self.ctx)
+                    || self.bound_inplace_operator(target, *op)
                     || op.inplace_dunder().is_some_and(|dunder| {
-                        self.declared_receiver_member(&target, dunder).is_some()
+                        self.declared_receiver_member(target, dunder).is_some()
                     });
                 if !nominal_subscript && inplace_operand {
                     // A reference-returning call's facts share the place's
@@ -1889,14 +1868,14 @@ impl Checker<'_> {
                             .fact(&place.source_span(), |facts| facts.selected_call.as_deref())
                             .is_some();
                     let contract = if call_place {
-                        self.select_subscript_inplace_operator(place, *op, value, &target)?
+                        self.select_subscript_inplace_operator(place, *op, value, target)?
                     } else {
                         self.select_inplace_operator(
                             &place.source_span(),
                             place,
                             *op,
                             value,
-                            &target,
+                            target,
                         )?
                     };
                     self.record_augmented_in_place(place.source_span(), contract);
@@ -1909,14 +1888,14 @@ impl Checker<'_> {
                 // type and the value-getter's `__setitem__` selection binds it.
                 let (result, inplace_contract) = if nominal_subscript && inplace_operand {
                     let contract =
-                        self.select_subscript_inplace_operator(place, *op, value, &target)?;
-                    (target.clone(), Some(contract))
+                        self.select_subscript_inplace_operator(place, *op, value, target)?;
+                    (target, Some(contract))
                 } else {
                     let result = self.infer_infix(None, *op, place, value)?;
-                    if !self.converts_by_origins(self.asked(&result), self.asked(&target)) {
+                    if !self.converts_by_origins(result, target) {
                         return Err(TypeError::TypeMismatch {
-                            expected: target.to_string(),
-                            found: result.to_string(),
+                            expected: target.display(self.printer()).to_string(),
+                            found: result.display(self.printer()).to_string(),
                             context: "augmented assignment".to_string(),
                         });
                     }
@@ -1924,12 +1903,14 @@ impl Checker<'_> {
                 };
                 if nominal_subscript {
                     let site = place.source_span();
+                    let operand_ty = self.held_type(target)?;
+                    let result_ty = self.held_type(result)?;
                     let getter = getter.expect("nominal getter was captured above");
                     if getter.reference_result.is_some() {
                         // The store writes the element through the handle, so
                         // it stales every view lent below that element.
                         self.record_place_write_invalidation(site.clone(), place);
-                        self.record_at(site.clone()).ty = Some(target.clone());
+                        self.record_at(site.clone()).ty = Some(operand_ty.clone());
                         // The occurrence is the accessor pair, whose getter's
                         // contract carries the reference it writes through.
                         let mut record = self.record_at(site);
@@ -1938,8 +1919,8 @@ impl Checker<'_> {
                             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                                 getter,
                                 setter: None,
-                                operand_ty: target,
-                                result_ty: result,
+                                operand_ty,
+                                result_ty,
                             }));
                         record.augmented_in_place = inplace_contract.map(Box::new);
                         return Ok(());
@@ -1956,7 +1937,7 @@ impl Checker<'_> {
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_call_boundary_invalidations(&site, &getter.boundary);
 
-                    let computed = self.synthetic_store_value(place, &result);
+                    let computed = self.synthetic_store_value(place, &result_ty);
                     let mut setter = self.store_through_subscript(place, value_name, &computed)?;
                     self.release_synthetic_store_value(&site, &computed, &mut setter);
                     let before_write = self
@@ -1981,7 +1962,7 @@ impl Checker<'_> {
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_call_boundary_invalidations(&site, &setter.boundary);
                     self.record_at(site.clone()).selected_call = Some(Box::new(setter.clone()));
-                    self.record_at(site.clone()).ty = Some(target.clone());
+                    self.record_at(site.clone()).ty = Some(operand_ty.clone());
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
                     let mut record = self.record_at(site);
@@ -1990,8 +1971,8 @@ impl Checker<'_> {
                         Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                             getter,
                             setter: Some(setter),
-                            operand_ty: target,
-                            result_ty: result,
+                            operand_ty,
+                            result_ty,
                         }));
                     record.augmented_in_place = inplace_contract.map(Box::new);
                 }
@@ -2247,14 +2228,11 @@ impl Checker<'_> {
                     {
                         self.comptimes.insert(name.clone(), v);
                     }
-                    let found = self.infer_in_context(value, self.type_handle(&expected)?, true)?;
-                    if !self.record_implicit_conversion(
-                        value,
-                        found,
-                        self.type_handle(&expected)?,
-                    )? {
+                    let expected = self.type_handle(&expected)?;
+                    let found = self.infer_in_context(value, expected, true)?;
+                    if !self.record_implicit_conversion(value, found, expected)? {
                         return Err(TypeError::TypeMismatch {
-                            expected: expected.to_string(),
+                            expected: expected.display(self.printer()).to_string(),
                             found: found.display(self.printer()).to_string(),
                             context: format!("comptime '{name}'"),
                         });
@@ -2262,9 +2240,9 @@ impl Checker<'_> {
                     self.declare_immutable(name, expected)?;
                 } else if let Ok(v) = folded {
                     let ty = if int_annotated {
-                        Ty::int()
+                        AstType::int(self.ctx)
                     } else {
-                        Ty::int_literal_of(&v)
+                        self.type_handle(&Ty::int_literal_of(&v))?
                     };
                     // A module `Int` constant's value is the `Int`
                     // `fold_module_constant` recorded, never the literal.
@@ -2274,7 +2252,7 @@ impl Checker<'_> {
                     }
                     self.declare_immutable(name, ty)?;
                 } else {
-                    let ty = self.held_type(self.infer(value)?)?;
+                    let ty = self.infer(value)?;
                     // A compile-time result is a value of its own, loaded
                     // out of a reference result as any compile-time
                     // result is (`comptime q = QS[2]`). A module constant
@@ -2285,25 +2263,21 @@ impl Checker<'_> {
                         .borrow()
                         .contains_key(&value.source_span())
                         || (at_module && self.module_constant_value(name).is_some());
-                    self.load_compile_time_result(value, &ty, evaluated_below);
+                    self.load_compile_time_result(value, &self.held_type(ty)?, evaluated_below);
                     // An `Int` annotation is the binding's type even where
                     // the declaration bound `Int`'s conversion of the
                     // literal rather than its fold (`comptime X: Int = 12`
                     // is `Int(12)`, whose reads dispatch to `Int`'s members).
                     let declared = if int_annotated {
-                        Ty::int()
+                        AstType::int(self.ctx)
                     } else {
-                        self.comptime_binding_ty(&ty, name)?
+                        self.comptime_binding_ty(ty, name)?
                     };
                     // A float literal stays a `FloatLiteral` that each read
                     // materializes; an unfolded integer literal is read as
                     // its `Int` storage type, so it crosses here.
-                    if declared != ty && ty.kind().is_numeric_literal() {
-                        self.record_literal_materializations(
-                            value,
-                            self.type_handle(&ty)?,
-                            self.type_handle(&declared)?,
-                        )?;
+                    if !declared.is_equal_canon(self.ctx, ty) && ty.is_numeric_literal(self.ctx) {
+                        self.record_literal_materializations(value, ty, declared)?;
                     }
                     self.declare_immutable(name, declared)?;
                 }
@@ -2746,7 +2720,7 @@ impl Checker<'_> {
                 // A parametric function binds none of its parameters, so it
                 // converts to no return type but a generator type.
                 if !returning_reference
-                    && super::is_unbound_parametric_function(&found)
+                    && super::is_unbound_parametric_function(&self.seam, self.asked(&found))
                     && !self.asked(expected).isa::<GeneratorType>(self.ctx)
                 {
                     return Err(TypeError::GeneratorConversion {
@@ -2796,9 +2770,9 @@ impl Checker<'_> {
     /// Check the store `place = value`, as statement or walrus, and return
     /// the type the store yields: the getter's element for a nominal
     /// subscript, else the place's.
-    pub(super) fn check_set_place(&self, place: &Expr, value: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn check_set_place(&self, place: &Expr, value: &Expr) -> Result<AstType, TypeError> {
         if let Some(element) = self.check_uninit_lvalue_assignment(place, value)? {
-            return self.held_type(element);
+            return Ok(element);
         }
         if let Some(root) = place_root_name(place) {
             self.check_capture_access(root, true)?;
@@ -2810,14 +2784,13 @@ impl Checker<'_> {
         // machinery as explicit `.__setitem__(...)` syntax.
         if let Some(element) = self.check_nominal_subscript_assignment(place, value)? {
             self.record_place_write_invalidation(place.source_span(), place);
-            return self.held_type(element);
+            return Ok(element);
         }
         // The place must be a writable location (a field/index chain
         // rooted at a mutable variable or `mut self`); the value must
         // keep the place's type. A width-1 SIMD target (a lane write, or
         // a scalar-alias field) additionally accepts a splatting literal.
-        let target_ty = self.check_place(place)?;
-        let target = self.type_handle(&target_ty)?;
+        let target = self.check_place(place)?;
         if let ExprKind::Call { name, .. } | ExprKind::MethodCall { method: name, .. } = &place.kind
         {
             self.check_overwritten_referent(&format!("{name}(...)"), target)?;
@@ -2855,12 +2828,13 @@ impl Checker<'_> {
         }
         let ok = self.record_implicit_conversion(value, found, target)?;
         if !ok {
-            if let Some(mismatch) = self.struct_origin_mismatch(&self.held_type(found)?, &target_ty)
+            if let Some(mismatch) =
+                self.struct_origin_mismatch(&self.held_type(found)?, &self.held_type(target)?)
             {
                 return Err(mismatch);
             }
             return Err(TypeError::TypeMismatch {
-                expected: target_ty.to_string(),
+                expected: target.display(self.printer()).to_string(),
                 found: found.display(self.printer()).to_string(),
                 context: "assignment target".to_string(),
             });
@@ -2875,7 +2849,7 @@ impl Checker<'_> {
         {
             self.check_consuming(value, found, "assignment target")?;
         }
-        Ok(target_ty)
+        Ok(target)
     }
 
     /// Check one function declaration: an ordinary (possibly nested) `def`
@@ -3470,7 +3444,7 @@ impl Checker<'_> {
                             capture.name
                         ))
                     })?;
-                    let ty = self.lookup(&capture.name).cloned().ok_or_else(|| {
+                    let ty = self.lookup(&capture.name).ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
                             "capture '{}' lost its checked storage type",
                             capture.name
@@ -3481,7 +3455,7 @@ impl Checker<'_> {
                         binding,
                         ty,
                         capture.kind,
-                    ));
+                    )?);
                     entries.insert(capture.name.clone(), capture.kind);
                 }
             }
@@ -3620,7 +3594,7 @@ impl Checker<'_> {
                     // Duplicate parameter names are a redeclaration.
                     result = self.declare_with_mutability(
                         &param.name,
-                        bind_ty.clone(),
+                        self.type_handle(&bind_ty)?,
                         param.kind == mojito_ast::ast::ParamKind::KwVariadic
                             || matches!(
                                 param.convention,
@@ -4532,7 +4506,7 @@ impl Checker<'_> {
             self.declare_nested_signature(name, &signature.fn_ty)?;
         }
         // A function's name is not a variable: assigning it is rejected.
-        self.declare_immutable(name, signature.fn_ty.clone())?;
+        self.declare_immutable(name, self.type_handle(&signature.fn_ty)?)?;
         if !lambda
             && !self.function_bases.is_empty()
             && let Some(owner) = self.lookup_owner(name)
@@ -4828,7 +4802,9 @@ impl Checker<'_> {
         }
         names_read(default).into_iter().find(|name| {
             self.binding_scope(name).is_some_and(|scope| scope > 0)
-                && self.lookup(name).is_some_and(|ty| !ty.is_function())
+                && self
+                    .lookup(name)
+                    .is_some_and(|ty| ty.callable(self.ctx).is_none())
                 && !self.is_compile_time_binding(name)
                 && !self
                     .lookup_owner(name)
@@ -4879,7 +4855,7 @@ impl Checker<'_> {
                     &annotation.kind,
                     ExprKind::FunctionType(callable) if !callable.type_params.is_empty()
                 )
-                    && super::is_unbound_parametric_function(&resolved)
+                    && super::is_unbound_parametric_function(&self.seam, self.asked(&resolved))
                 {
                     return Err(TypeError::Unsupported(
                         "a runtime parameter cannot use a parametric function type over a non-origin parameter; declare it as a compile-time callable parameter"

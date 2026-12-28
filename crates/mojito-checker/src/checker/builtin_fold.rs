@@ -876,11 +876,17 @@ impl Checker<'_> {
         }
         let name = name?;
         let callee = &match self.lookup_overloads(name) {
-            Some(candidates) => candidates.into_iter().find(|candidate| {
-                target.is_some()
-                    && callable_lowered_name(name, candidate).as_deref() == target.as_deref()
-            })?,
-            None => self.lookup(name)?.clone(),
+            Some(candidates) => {
+                self.held_types(candidates)
+                    .ok()?
+                    .into_iter()
+                    .find(|candidate| {
+                        target.is_some()
+                            && callable_lowered_name(name, candidate).as_deref()
+                                == target.as_deref()
+                    })?
+            }
+            None => self.held_type(self.lookup(name)?).ok()?,
         };
         let function = callee.callable()?;
         function.variadic.as_ref().map(|_| {

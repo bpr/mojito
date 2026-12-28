@@ -67,17 +67,17 @@ impl Checker<'_> {
     /// The getter a subscript of a value of type `obj_ty` reads through: a
     /// struct's `__getitem_param__` when it declares one, else its
     /// `__getitem__`. `None` for any other type.
-    pub(super) fn subscript_getter(&self, obj_ty: &Ty) -> Option<SubscriptGetter> {
-        if let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
+    pub(super) fn subscript_getter(&self, obj_ty: AstType) -> Option<SubscriptGetter> {
+        if let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
             && self
                 .structs
-                .get(name)
+                .get(applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key("__getitem_param__"))
         {
             return Some(SubscriptGetter::Param);
         }
         self.member_struct(obj_ty, "__getitem__")
-            .and_then(|(name, _)| self.structs.get(name))
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
             .is_some_and(|info| info.methods.contains_key("__getitem__"))
             .then_some(SubscriptGetter::Call)
     }
@@ -88,19 +88,21 @@ impl Checker<'_> {
     /// method. Recursing on the object of each step verifies the whole chain is
     /// rooted at a mutable place (so `foo().x = e` or `self.x` in a read-only
     /// method are rejected).
-    pub(super) fn check_place(&self, place: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn check_place(&self, place: &Expr) -> Result<AstType, TypeError> {
         let result = self.check_place_impl(place);
         if let Ok(ty) = &result {
-            self.record_at(place.source_span()).ty = Some(ty.clone());
+            let held = self.held_type(*ty)?;
+            self.record_at(place.source_span()).ty = Some(held.clone());
             if let ExprKind::Identifier(name) = &place.kind
                 && let Some(owner) = self.lookup_owner(name)
             {
                 self.record_at(place.source_span()).binding = Some(owner);
             }
-            let storage_ty = self.place_storage_ty(place).or_else(|| Some(ty.clone()));
-            if let Some(storage_ty) = storage_ty {
-                self.record_at(place.source_span()).place_ty = Some(storage_ty);
-            }
+            let storage_ty = match self.place_storage_ty(place) {
+                Some(storage_ty) => self.held_type(storage_ty)?,
+                None => held,
+            };
+            self.record_at(place.source_span()).place_ty = Some(storage_ty);
         }
         result
     }
@@ -111,17 +113,17 @@ impl Checker<'_> {
     /// as upstream declares no `ref` field.
     pub(super) fn place_reference_storage(&self, place: &Expr) -> Option<RefTy> {
         match &place.kind {
-            ExprKind::Identifier(name) => self.lookup_ref_binding(name).cloned(),
+            ExprKind::Identifier(name) => self.lookup_ref_binding(name),
             ExprKind::Member { .. } => None,
             _ => self
                 .place_storage_ty(place)
-                .and_then(|ty| self.held_reference(self.seam.handle(&ty).ok()?)),
+                .and_then(|ty| self.held_reference(ty)),
         }
     }
 
-    pub(super) fn place_storage_ty(&self, place: &Expr) -> Option<Ty> {
+    pub(super) fn place_storage_ty(&self, place: &Expr) -> Option<AstType> {
         match &place.kind {
-            ExprKind::Identifier(name) => self.lookup(name).cloned(),
+            ExprKind::Identifier(name) => self.lookup(name),
             // A value pack's member (`vs.values`) reads no storage, nor
             // does a type's (`UInt.dtype`).
             ExprKind::Member { object, .. }
@@ -130,14 +132,15 @@ impl Checker<'_> {
                 None
             }
             ExprKind::Member { object, field } => self.infer(object).ok().and_then(|base| {
-                let base = self.held_type(base).ok()?;
-                let (name, arguments) = base.kind().as_non_pointer_struct()?;
-                let info = self.structs.get(name)?;
+                let applied = base.non_pointer_struct(self.ctx)?;
+                let arguments = self.held_arguments(&applied.args).ok()?;
+                let info = self.structs.get(applied.symbol.as_str())?;
                 let (_, field_ty) = info
                     .fields
                     .iter()
                     .find(|(candidate, _)| candidate == field)?;
-                Some(self.substitute_at(field_ty.ty(), info, arguments))
+                self.type_handle(&self.substitute_at(field_ty.ty(), info, &arguments))
+                    .ok()
             }),
             ExprKind::Index { object, index } => self.index_storage_ty(object, index),
             _ => None,
@@ -147,23 +150,22 @@ impl Checker<'_> {
     /// Type physically stored at an index place, before the usual read-through
     /// rule for a reference element.  Tuple indices are compile-time constants,
     /// while homogeneous list/pointer storage has one element type.
-    pub(super) fn index_storage_ty(&self, object: &Expr, index: &Expr) -> Option<Ty> {
+    pub(super) fn index_storage_ty(&self, object: &Expr, index: &Expr) -> Option<AstType> {
         let object_ty = self.infer(object).ok()?;
-        let element = if let Some(elements) =
+        if let Some(elements) =
             (object_ty.tuple_elements(self.ctx)).or_else(|| object_ty.storage_elements(self.ctx))
         {
             let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
-            *elements.get(index)?
+            elements.get(index).copied()
         } else {
             (object_ty.list_element(self.ctx))
                 .or_else(|| object_ty.dict_elements(self.ctx).map(|(_, value)| value))
-                .or_else(|| object_ty.pointer_element(self.ctx))?
-        };
-        self.held_type(element).ok()
+                .or_else(|| object_ty.pointer_element(self.ctx))
+        }
     }
 
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
-    pub(super) fn check_place_impl(&self, place: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn check_place_impl(&self, place: &Expr) -> Result<AstType, TypeError> {
         match &place.kind {
             ExprKind::Identifier(name) => {
                 if name == "self" && !self.self_mutable {
@@ -173,10 +175,7 @@ impl Checker<'_> {
                     return Err(TypeError::ImmutableBinding(name.clone()));
                 }
                 self.lookup(name)
-                    .map(|ty| {
-                        self.lookup_ref_binding(name)
-                            .map_or_else(|| ty.clone(), |reference| reference.referent.clone())
-                    })
+                    .map(|ty| self.lookup_referent(name).unwrap_or(ty))
                     .ok_or_else(|| TypeError::UndefinedVariable(name.clone()))
             }
             ExprKind::Member { object, field } => {
@@ -204,8 +203,10 @@ impl Checker<'_> {
             ExprKind::Index { object, index } if index.is_slice_literal() => {
                 let object_type = self.check_place(object)?;
                 match self.subscript_lvalue(place)? {
-                    Some(lvalue) => self.subscript_reference_place(place, &object_type, &lvalue),
-                    None => Err(TypeError::NotIndexable(object_type.to_string())),
+                    Some(lvalue) => self.subscript_reference_place(place, object_type, &lvalue),
+                    None => Err(TypeError::NotIndexable(
+                        object_type.display(self.printer()).to_string(),
+                    )),
                 }
             }
             ExprKind::Index { object, index } if self.type_keyed_projection(object, index) => {
@@ -242,7 +243,7 @@ impl Checker<'_> {
                         } else {
                             self.record_interior_invalidation(place.source_span(), object);
                         }
-                        self.held_type(referent)
+                        Ok(referent)
                     }
                     Some(reference) => Err(unwritable_reference(
                         &reference.mutability,
@@ -258,9 +259,10 @@ impl Checker<'_> {
                 // getter lvalue below.
                 if matches!(index.kind, ExprKind::EmptySubscript) {
                     let receiver = self.infer(object)?;
-                    let receiver = self.held_type(receiver)?;
-                    if self.member_struct(&receiver, "__getitem__").is_none() {
-                        return Err(TypeError::NotIndexable(receiver.to_string()));
+                    if self.member_struct(receiver, "__getitem__").is_none() {
+                        return Err(TypeError::NotIndexable(
+                            receiver.display(self.printer()).to_string(),
+                        ));
                     }
                 }
                 // A pointer is a value: a store through it needs its
@@ -269,17 +271,18 @@ impl Checker<'_> {
                 // writes through the parameter as upstream does.
                 let inferred = self.infer(object)?;
                 let obj_ty = if inferred.is_pointer(self.ctx) {
-                    self.held_type(inferred)?
+                    inferred
                 } else {
                     self.check_place(object)?
                 };
                 // A subscript-shaped Variant projection target (`storage[T] = x`
                 // on a Variant-typed field, `v[String] = x`).
-                if let Some(alternatives) = self.variant_alternatives(&obj_ty)?
+                if let Some(alternatives) = obj_ty.variant_alternatives(self.ctx)
                     && let Some(arg) = self.variant_projection_type_argument(index)
                 {
                     let (index, alternative) =
-                        self.variant_alternative(&obj_ty, std::slice::from_ref(&arg))?;
+                        self.variant_alternative(obj_ty, std::slice::from_ref(&arg))?;
+                    let alternatives = self.held_types(alternatives)?;
                     self.record_variant_op(
                         place.source_span(),
                         mojito_checked::checked::VariantOp::Project {
@@ -299,13 +302,14 @@ impl Checker<'_> {
                 // lvalue (`emitGetterSetterAccess`): as a place, it is
                 // written through the getter's mutable reference.
                 if let Some(lvalue) = self.subscript_lvalue(place)? {
-                    return self.subscript_reference_place(place, &obj_ty, &lvalue);
+                    return self.subscript_reference_place(place, obj_ty, &lvalue);
                 }
-                self.prepare_index_argument(&obj_ty, index)?;
-                if let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
-                    && !self.structs.contains_key(name)
+                self.prepare_index_argument(obj_ty, index)?;
+                if obj_ty
+                    .non_pointer_struct(self.ctx)
+                    .is_some_and(|applied| !self.structs.contains_key(applied.symbol.as_str()))
                 {
-                    if let Some(element) = list_element(&obj_ty) {
+                    if let Some(element) = obj_ty.list_element(self.ctx) {
                         let idx_ty = self.infer(index)?;
                         if !self.is_index_type(idx_ty) {
                             return Err(TypeError::TypeMismatch {
@@ -314,13 +318,13 @@ impl Checker<'_> {
                                 context: "index".to_string(),
                             });
                         }
-                        return self.held_type(self.read_through(self.type_handle(element)?));
+                        return Ok(self.read_through(element));
                     }
-                    if let Some((key, value)) = dict_elements(&obj_ty) {
+                    if let Some((key, value)) = obj_ty.dict_elements(self.ctx) {
                         let idx_ty = self.infer(index)?;
-                        if !self.converts_by_origins(idx_ty, self.asked(key)) {
+                        if !self.converts_by_origins(idx_ty, key) {
                             return Err(TypeError::TypeMismatch {
-                                expected: key.to_string(),
+                                expected: key.display(self.printer()).to_string(),
                                 found: idx_ty.display(self.printer()).to_string(),
                                 context: "dictionary key".to_string(),
                             });
@@ -332,9 +336,9 @@ impl Checker<'_> {
                         // Recorded at the written place's site, where the
                         // assignment lowering consumes invalidation facts.
                         self.record_interior_invalidation(place.source_span(), object);
-                        return self.held_type(self.read_through(self.type_handle(value)?));
+                        return Ok(self.read_through(value));
                     }
-                    if tuple_elements(&obj_ty).is_some() {
+                    if obj_ty.tuple_elements(self.ctx).is_some() {
                         return Err(TypeError::InvalidAssignTarget(
                             "Tuple elements are immutable".to_string(),
                         ));
@@ -343,24 +347,28 @@ impl Checker<'_> {
                 // Compiler-private heterogeneous storage is built or replaced
                 // one element at a time: each compile-time index is a place
                 // of its own inside the writable storage.
-                if self.asked(&obj_ty).storage_elements(self.ctx).is_some() {
+                if obj_ty.storage_elements(self.ctx).is_some() {
                     self.check_place(object)?;
-                    return self.held_type(self.infer(place)?);
+                    return self.infer(place);
                 }
-                Err(TypeError::NotIndexable(obj_ty.to_string()))
+                Err(TypeError::NotIndexable(
+                    obj_ty.display(self.printer()).to_string(),
+                ))
             }
             ExprKind::MultiIndex { object, .. } => {
                 // A pointer is a value, written through its getter's
                 // reference rather than as a place of its own.
                 let inferred = self.infer(object)?;
                 let object_type = if inferred.is_pointer(self.ctx) {
-                    self.held_type(inferred)?
+                    inferred
                 } else {
                     self.check_place(object)?
                 };
                 match self.subscript_lvalue(place)? {
-                    Some(lvalue) => self.subscript_reference_place(place, &object_type, &lvalue),
-                    None => Err(TypeError::NotIndexable(object_type.to_string())),
+                    Some(lvalue) => self.subscript_reference_place(place, object_type, &lvalue),
+                    None => Err(TypeError::NotIndexable(
+                        object_type.display(self.printer()).to_string(),
+                    )),
                 }
             }
             // A call returning a mutable reference (`bump(k) = 9`,
@@ -389,7 +397,7 @@ impl Checker<'_> {
                 match reference {
                     Some(reference) if Self::require_writable_reference(&reference.mutability) => {
                         self.record_at(span).reference_value_use = Some(true);
-                        Ok(reference.referent)
+                        self.type_handle(&reference.referent)
                     }
                     Some(_) => Err(TypeError::ImmutableBinding(format!(
                         "immutable reference returned by {callee}"
@@ -408,7 +416,7 @@ impl Checker<'_> {
                 match reference {
                     Some(reference) if Self::require_writable_reference(&reference.mutability) => {
                         self.record_at(span).reference_value_use = Some(true);
-                        Ok(reference.referent)
+                        self.type_handle(&reference.referent)
                     }
                     _ => Err(TypeError::ImmutableExpression),
                 }
@@ -514,10 +522,11 @@ impl Checker<'_> {
         {
             return Err(TypeError::ImmutableBinding(name.clone()));
         }
-        let receiver = self.held_type(self.infer(object)?)?;
-        let Some((name, _)) = self.member_struct(&receiver, "__getitem__") else {
+        let receiver = self.infer(object)?;
+        let Some(applied) = self.member_struct(receiver, "__getitem__") else {
             return Ok(None);
         };
+        let name = applied.symbol.as_str();
         let Some(info) = self.structs.get(name) else {
             return Ok(None);
         };
@@ -531,11 +540,15 @@ impl Checker<'_> {
             return if has_getter {
                 Ok(Some(SubscriptLValue::Getter))
             } else {
-                Err(TypeError::NotIndexable(receiver.to_string()))
+                Err(TypeError::NotIndexable(
+                    receiver.display(self.printer()).to_string(),
+                ))
             };
         };
         if !has_getter {
-            return Err(TypeError::SetterWithoutGetter(receiver.to_string()));
+            return Err(TypeError::SetterWithoutGetter(
+                receiver.display(self.printer()).to_string(),
+            ));
         }
         let value_name =
             setters
@@ -642,7 +655,7 @@ impl Checker<'_> {
                         .borrow_mut()
                         .insert(object.source_span());
                 }
-                self.prepare_index_argument(&self.held_type(object_ty)?, index)?;
+                self.prepare_index_argument(object_ty, index)?;
                 self.infer(index)?;
                 (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
             }
@@ -652,7 +665,7 @@ impl Checker<'_> {
             } => {
                 let object_ty = self.infer(object)?;
                 let (arguments, keyword_arguments) =
-                    self.subscript_call_arguments(&self.held_type(object_ty)?, source)?;
+                    self.subscript_call_arguments(object_ty, source)?;
                 (object.as_ref(), arguments, keyword_arguments)
             }
             _ => {
@@ -681,11 +694,7 @@ impl Checker<'_> {
             MethodCallArguments::ordinary(&arguments, &kwargs)
         };
         self.infer_method_call(&target.source_span(), object, "__setitem__", call)?;
-        self.refuse_keyword_collecting_accessor(
-            &target.source_span(),
-            &self.held_type(object_ty)?,
-            "__setitem__",
-        )?;
+        self.refuse_keyword_collecting_accessor(&target.source_span(), object_ty, "__setitem__")?;
         let contract = self
             .fact(&target.source_span(), |facts| {
                 facts.selected_call.as_deref()
@@ -776,16 +785,16 @@ impl Checker<'_> {
     fn subscript_reference_place(
         &self,
         place: &Expr,
-        receiver: &Ty,
+        receiver: AstType,
         lvalue: &SubscriptLValue,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         if let SubscriptLValue::GetterSetter {
             element,
             getter_returns_ref: false,
             value_name,
         } = lvalue
         {
-            return self.record_subscript_write_back(place, &self.held_type(*element)?, value_name);
+            return self.record_subscript_write_back(place, *element, value_name);
         }
         let referent = self.infer(place)?;
         let span = place.source_span();
@@ -796,11 +805,12 @@ impl Checker<'_> {
         match mutability {
             Some(mutability) if Self::require_writable_reference(&mutability) => {
                 self.record_at(span).reference_value_use = Some(true);
-                self.held_type(referent)
+                Ok(referent)
             }
             Some(mutability) => Err(unwritable_reference(&mutability, "__getitem__")),
             None => Err(TypeError::ImmutableBinding(format!(
-                "the value a subscript of '{receiver}' returns"
+                "the value a subscript of '{}' returns",
+                receiver.display(self.printer())
             ))),
         }
     }
@@ -815,9 +825,9 @@ impl Checker<'_> {
     fn record_subscript_write_back(
         &self,
         place: &Expr,
-        element: &Ty,
+        element: AstType,
         value_name: &str,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let shared = self.check_shared_subscript_operands(place)?;
         let site = place.source_span();
         self.infer(place)?;
@@ -830,7 +840,8 @@ impl Checker<'_> {
             })?;
         self.restore_value_adjustments(&shared);
         self.remove_call_boundary_invalidations(&site, &getter.boundary);
-        let value = self.synthetic_store_value(place, element);
+        let held = self.held_type(element)?;
+        let value = self.synthetic_store_value(place, &held);
         let mut setter = self.store_through_subscript(place, value_name, &value)?;
         self.release_synthetic_store_value(&site, &value, &mut setter);
         self.restore_value_adjustments(&shared);
@@ -841,10 +852,10 @@ impl Checker<'_> {
                 getter,
                 setter,
                 value_keyword: value_name.to_string(),
-                element: element.clone(),
+                element: held,
             },
         ));
-        Ok(element.clone())
+        Ok(element)
     }
 
     /// Check `receiver[index] = value` against a mutable-reference-returning
@@ -923,7 +934,7 @@ impl Checker<'_> {
         subscript: &Expr,
         object: &Expr,
         literal: &Expr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let span = subscript.source_span();
         let object_type = self.infer(object)?;
         let removed = object_type.is_string_literal(self.ctx)
@@ -955,7 +966,7 @@ impl Checker<'_> {
             "__getitem__",
             MethodCallArguments::ordinary(std::slice::from_ref(literal), &[]),
         )?;
-        self.record_borrowed_view_result(&span, &result);
+        self.record_borrowed_view_result(&span, result);
         self.bind_selected_slice_literals(&span, subscript)?;
         Ok(result)
     }
@@ -965,7 +976,7 @@ impl Checker<'_> {
         subscript: &Expr,
         object: &Expr,
         arguments: &[SubscriptArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let span = subscript.source_span();
         let object_type = self.infer(object)?;
         if !object_type.is_pointer(self.ctx) && !self.declares_or_binds_methods(object_type) {
@@ -973,17 +984,16 @@ impl Checker<'_> {
                 object_type.display(self.printer()).to_string(),
             ));
         }
-        let object_type = self.held_type(object_type)?;
         let (actual_arguments, keyword_arguments) =
-            self.subscript_call_arguments(&object_type, arguments)?;
+            self.subscript_call_arguments(object_type, arguments)?;
         let result = self.infer_method_call(
             &span,
             object,
             "__getitem__",
             MethodCallArguments::ordinary(&actual_arguments, &keyword_arguments),
         )?;
-        self.refuse_keyword_collecting_accessor(&span, &object_type, "__getitem__")?;
-        self.record_borrowed_view_result(&span, &result);
+        self.refuse_keyword_collecting_accessor(&span, object_type, "__getitem__")?;
+        self.record_borrowed_view_result(&span, result);
         self.bind_selected_slice_literals(&span, subscript)?;
         Ok(result)
     }
@@ -996,7 +1006,7 @@ impl Checker<'_> {
     /// call binding, as does a keyword slice (`s[byte=a:b]`).
     fn subscript_call_arguments(
         &self,
-        object_type: &Ty,
+        object_type: AstType,
         arguments: &[SubscriptArg],
     ) -> Result<(Vec<Expr>, Vec<mojito_ast::ast::KwArg>), TypeError> {
         let mut positional = Vec::with_capacity(arguments.len());
@@ -1034,15 +1044,14 @@ impl Checker<'_> {
         span: SourceSpan,
         object: &Expr,
         index: &Expr,
-    ) -> Result<Ty, TypeError> {
-        let held = self.infer(object)?;
-        let obj_ty = self.held_type(held)?;
+    ) -> Result<AstType, TypeError> {
+        let obj_ty = self.infer(object)?;
         // The empty subscript `value[]` calls the receiver's zero-argument
         // `__getitem__` (`Pointer`'s dereference, current Optional's raising
         // extraction); the EmptySubscript node is syntax-only and is not
         // passed as an ordinary argument.
         if matches!(index.kind, ExprKind::EmptySubscript) {
-            if self.member_struct(&obj_ty, "__getitem__").is_some() {
+            if self.member_struct(obj_ty, "__getitem__").is_some() {
                 let result = self.infer_method_call(
                     &span,
                     object,
@@ -1051,15 +1060,17 @@ impl Checker<'_> {
                 )?;
                 return Ok(result);
             }
-            return Err(TypeError::NotIndexable(obj_ty.to_string()));
+            return Err(TypeError::NotIndexable(
+                obj_ty.display(self.printer()).to_string(),
+            ));
         }
-        self.prepare_index_argument(&obj_ty, index)?;
+        self.prepare_index_argument(obj_ty, index)?;
         // Current Mojo permits a general compile-time parameter subscript
         // hook, not only the dependent accessor family synthesized for
         // variadic structs. Pass the source index as a checked value parameter
         // and no runtime argument; ordinary generic-method specialization then
         // leaves an exact callable target for the HIR and the emitter.
-        if self.subscript_getter(&obj_ty) == Some(SubscriptGetter::Param) {
+        if self.subscript_getter(obj_ty) == Some(SubscriptGetter::Param) {
             let parameter_arguments = [mojito_ast::ast::subscript_param_arg(index)];
             return self.infer_method_call(
                 &span,
@@ -1073,16 +1084,16 @@ impl Checker<'_> {
         // Compiler-private heterogeneous pack storage uses the same static
         // per-index typing rule as public Tuple, but never method dispatch.
         if let Some(elements) =
-            (held.tuple_elements(self.ctx)).or_else(|| held.storage_elements(self.ctx))
+            (obj_ty.tuple_elements(self.ctx)).or_else(|| obj_ty.storage_elements(self.ctx))
         {
-            return self.held_type(self.tuple_storage_element(&elements, index)?);
+            return self.tuple_storage_element(&elements, index);
         }
         // A homogeneous runtime variadic collector is compiler-private Tuple
         // storage with one repeated element type. Unlike a heterogeneous pack,
         // its index may vary at runtime without changing the result type.
         // A heterogeneous pack that is still a parameter (`*args: *Ts`) has
         // one dependent element type per compile-time index.
-        if let Some(element) = held.collected_element(self.ctx) {
+        if let Some(element) = obj_ty.collected_element(self.ctx) {
             if element.is_pack_spread(self.ctx) {
                 return self.pack_element_type(element, index);
             }
@@ -1094,16 +1105,17 @@ impl Checker<'_> {
                     context: "variadic-pack index".to_string(),
                 });
             }
-            return self.held_type(element.referent(self.ctx).unwrap_or(element));
+            return Ok(element.referent(self.ctx).unwrap_or(element));
         }
-        if let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
-            && self.is_abstract_struct(name)
+        if obj_ty
+            .non_pointer_struct(self.ctx)
+            .is_some_and(|applied| self.is_abstract_struct(&applied.symbol))
         {
             // A discovery-round abstract scalar range subscripts by Int to
             // its scalar element; the fixpoint rewrite constructs the
             // linked struct, with its ordinary `__getitem__`, before any
             // lowering consumes this shortcut.
-            if let Some((_, dtype)) = mojito_types::types::scalar_range_parts(&obj_ty) {
+            if let Some((_, dtype)) = obj_ty.scalar_range_parts(self.ctx) {
                 let idx_ty = self.infer(index)?;
                 if !self.is_index_type(idx_ty) {
                     return Err(TypeError::TypeMismatch {
@@ -1112,9 +1124,9 @@ impl Checker<'_> {
                         context: "index".to_string(),
                     });
                 }
-                return Ok(simd_ty(dtype, 1));
+                return Ok(AstType::scalar(self.ctx, dtype));
             }
-            if let Some(element) = list_element(&obj_ty) {
+            if let Some(element) = obj_ty.list_element(self.ctx) {
                 let idx_ty = self.infer(index)?;
                 if !self.is_index_type(idx_ty) {
                     return Err(TypeError::TypeMismatch {
@@ -1124,55 +1136,59 @@ impl Checker<'_> {
                     });
                 }
                 self.record_interior_reference(span, object, "element");
-                return self.held_type(self.read_through(self.type_handle(element)?));
+                return Ok(self.read_through(element));
             }
-            if let Some((key, value)) = dict_elements(&obj_ty) {
+            if let Some((key, value)) = obj_ty.dict_elements(self.ctx) {
                 let idx_ty = self.infer(index)?;
-                if !self.converts_by_origins(idx_ty, self.asked(key)) {
+                if !self.converts_by_origins(idx_ty, key) {
                     return Err(TypeError::TypeMismatch {
-                        expected: key.to_string(),
+                        expected: key.display(self.printer()).to_string(),
                         found: idx_ty.display(self.printer()).to_string(),
                         context: "dictionary key".to_string(),
                     });
                 }
                 self.record_interior_reference(span, object, "value");
-                return self.held_type(self.read_through(self.type_handle(value)?));
+                return Ok(self.read_through(value));
             }
         }
         // A user struct with `__getitem__` is subscriptable: `c[i]` →
         // `c.__getitem__(i)`, typed by the method (the index need not be `Int`).
         // A `SIMD` lane subscript is its declared `__getitem__` too.
-        if obj_ty.kind().is_non_pointer_struct()
+        if obj_ty.non_pointer_struct(self.ctx).is_some()
             || self
-                .declared_receiver_member(&obj_ty, "__getitem__")
+                .declared_receiver_member(obj_ty, "__getitem__")
                 .is_some()
         {
-            if self.subscript_getter(&obj_ty) == Some(SubscriptGetter::Call) {
+            if self.subscript_getter(obj_ty) == Some(SubscriptGetter::Call) {
                 let result = self.infer_struct_getitem_call(
                     span,
                     object,
                     std::slice::from_ref(index),
-                    &obj_ty,
+                    obj_ty,
                 )?;
                 return Ok(result);
             }
-            return Err(TypeError::NotIndexable(obj_ty.to_string()));
+            return Err(TypeError::NotIndexable(
+                obj_ty.display(self.printer()).to_string(),
+            ));
         }
         // Bounded type parameters use the same method-selection path as
         // concrete nominal receivers. This retains the requirement's error,
         // convention, capture, and reference-origin contract instead of
         // projecting only its parameter/result types.
-        if held.is_type_parameter(self.ctx) {
+        if obj_ty.is_type_parameter(self.ctx) {
             let result = self.infer_method_call(
                 &span,
                 object,
                 "__getitem__",
                 MethodCallArguments::ordinary(std::slice::from_ref(index), &[]),
             )?;
-            self.refuse_keyword_collecting_accessor(&span, &obj_ty, "__getitem__")?;
+            self.refuse_keyword_collecting_accessor(&span, obj_ty, "__getitem__")?;
             return Ok(result);
         }
-        Err(TypeError::NotIndexable(obj_ty.to_string()))
+        Err(TypeError::NotIndexable(
+            obj_ty.display(self.printer()).to_string(),
+        ))
     }
 
     /// The type of element `index` of heterogeneous storage holding
@@ -1188,7 +1204,7 @@ impl Checker<'_> {
             && pack.is_pack_spread(self.ctx)
         {
             let element = self.pack_element_type(*pack, index)?;
-            return Ok(self.asked(&element));
+            return Ok(element);
         }
         let exact = self
             .ct_int_index(index)
@@ -1223,8 +1239,8 @@ impl Checker<'_> {
         span: SourceSpan,
         object: &Expr,
         indices: &[Expr],
-        obj_ty: &Ty,
-    ) -> Result<Ty, TypeError> {
+        obj_ty: AstType,
+    ) -> Result<AstType, TypeError> {
         let result = self.infer_method_call(
             &span,
             object,
@@ -1238,15 +1254,15 @@ impl Checker<'_> {
         let element = self
             .fact(&span, |facts| facts.selected_call.as_deref())
             .is_some_and(|getter| getter.reference_result.is_some());
-        if !element && self.type_carries_loans(self.asked(&result)) {
-            self.record_borrowed_view_result(&span, &result);
+        if !element && self.type_carries_loans(result) {
+            self.record_borrowed_view_result(&span, result);
             return Ok(result);
         }
         // An owned result (a `StridedSlice` copy) is no interior of the
         // receiver.
-        if element && list_element(obj_ty).is_some() {
+        if element && obj_ty.list_element(self.ctx).is_some() {
             self.record_interior_reference(span, object, "element");
-        } else if element && dict_elements(obj_ty).is_some() {
+        } else if element && obj_ty.dict_elements(self.ctx).is_some() {
             self.record_interior_reference(span, object, "value");
         }
         Ok(result)
@@ -1370,7 +1386,7 @@ impl Checker<'_> {
     /// receiver records none.
     pub(super) fn prepare_index_argument(
         &self,
-        receiver: &Ty,
+        receiver: AstType,
         expression: &Expr,
     ) -> Result<(), TypeError> {
         let actual = self.infer(expression)?;
@@ -1385,7 +1401,7 @@ impl Checker<'_> {
         // takes no other `Indexer`: the pin converts none to `Int` ("cannot
         // be converted from 'Offset' to 'Int'"), so only a subscript declared
         // over `Indexer` accepts one.
-        if receiver.is_pointer() || self.asked(receiver).collected_element(self.ctx).is_some() {
+        if receiver.is_pointer(self.ctx) || receiver.collected_element(self.ctx).is_some() {
             self.record_index_normalization(expression, target);
         }
         Ok(())
@@ -1408,7 +1424,7 @@ impl Checker<'_> {
         span: SourceSpan,
         object: &Expr,
         field: &str,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         if let Some(value) =
             self.infer_static_method_value(span.clone(), (object, field), &[], None, true)?
         {
@@ -1436,7 +1452,7 @@ impl Checker<'_> {
                         span,
                         super::annotations::value_parameter_expr(decl, ty),
                     );
-                    Ok((*ty).clone())
+                    self.type_handle(ty)
                 }
                 // An origin binder reads alike, as a value of its `Origin`
                 // type.
@@ -1445,7 +1461,7 @@ impl Checker<'_> {
                         span,
                         super::annotations::value_parameter_expr(decl, &ty),
                     );
-                    Ok(ty)
+                    self.type_handle(&ty)
                 }
                 _ => self
                     .read_type_member(span, object, field)
@@ -1461,18 +1477,18 @@ impl Checker<'_> {
                 &self.seam,
                 field,
             )?;
-            return self.read_attribute(span, value, ty);
+            return self.read_attribute(span, value, self.type_handle(&ty)?);
         }
         if let Some(dtype) = self.dtype_constant(object, field) {
             self.record_mlir_op(
                 span,
                 mojito_checked::checked::MlirOpKind::DtypeConstant { dtype: dtype? },
             );
-            return Ok(Ty::dtype());
+            return Ok(AstType::dtype(self.ctx));
         }
         if field == "length"
             && let Some(ty) = self.member_type_operand(object)
-            && let Some(read) = self.simd_length_read(span.clone(), &ty)
+            && let Some(read) = self.simd_length_read(span.clone(), self.asked(&ty))
         {
             return Ok(read);
         }
@@ -1485,7 +1501,7 @@ impl Checker<'_> {
         {
             let value = self.param_context.list_length(&list).map_err(param_error)?;
             self.record_param_read(span, value, None);
-            return Ok(Ty::int());
+            return Ok(AstType::int(self.ctx));
         }
         if let Some(read) = self.read_type_member(span.clone(), object, field) {
             return read;
@@ -1503,7 +1519,8 @@ impl Checker<'_> {
             && let Some(value) = self.struct_value_field(object, field)
         {
             let value = value?;
-            if let Some(ty) = value.meta().as_value().cloned() {
+            if let Some(ty) = value.meta().as_value() {
+                let ty = self.type_handle(ty)?;
                 self.consume_parameter_read(object);
                 self.record_param_read(span, value, None);
                 return Ok(ty);
@@ -1547,7 +1564,6 @@ impl Checker<'_> {
             }
             inferred => inferred?,
         };
-        let held = self.held_type(obj_ty)?;
         // Projecting a field through a reference-returning expression borrows
         // that referent for the projection; it does not first create an owned
         // copy of the whole value. Retain the handle exactly as method and
@@ -1561,30 +1577,32 @@ impl Checker<'_> {
                 Some(written || reference.mutability == mojito_types::origin::Mutability::Mutable);
         }
         if field == "length"
-            && let Some(read) = self.simd_length_read(span.clone(), &held)
+            && let Some(read) = self.simd_length_read(span.clone(), obj_ty)
         {
             return Ok(read);
         }
         // `v.dtype` is upstream's lane-dtype parameter, the slot itself.
         if field == "dtype"
-            && let Some(dtype) = simd_dtype(&held)
+            && obj_ty.is_simd(self.ctx)
+            && let Some(dtype) = simd_dtype(&self.held_type(obj_ty)?)
         {
             self.record_mlir_op(
                 span,
                 mojito_checked::checked::MlirOpKind::DtypeConstant { dtype: dtype? },
             );
-            return Ok(Ty::dtype());
+            return Ok(AstType::dtype(self.ctx));
         }
         // A `SIMD` application is the declared struct, whose `_mlir_value`
         // field is its `!kgen.simd` storage, and a pointer is the declared
         // `Pointer`, whose `_mlir_value` is the `!kgen.pointer` it wraps.
         let nominal = if obj_ty.is_pointer(self.ctx) {
-            self.member_struct(&held, field)
+            self.member_struct(obj_ty, field)
         } else {
-            mojito_types::types::nominal_parts(&held)
+            obj_ty.dyn_cast::<StructType>(self.ctx)
         };
-        if let Some((sname, targs)) = nominal {
-            let targs = targs.as_ref();
+        if let Some(applied) = nominal {
+            let sname = applied.symbol.as_str();
+            let targs = &self.held_arguments(&applied.args)?;
             let info = self.structs.get(sname).ok_or_else(|| {
                 TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
             })?;
@@ -1597,7 +1615,7 @@ impl Checker<'_> {
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
-                return Ok(self.substitute_at_instance(fty.ty(), info, targs));
+                return self.type_handle(&self.substitute_at_instance(fty.ty(), info, targs));
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the
@@ -1621,7 +1639,7 @@ impl Checker<'_> {
                         mojito_checked::checked::MlirOpKind::ParamMember { value },
                     );
                 }
-                return Ok(ty);
+                return self.type_handle(&ty);
             }
         }
         Err(TypeError::NoSuchField {
@@ -1650,9 +1668,8 @@ impl Checker<'_> {
             .member_subject(object)
             .map(|subject| self.asked(&subject))
             .or_else(|| self.probe(|| self.infer(object)).ok())?;
-        let held = subject.metatype_instance(self.ctx).unwrap_or(subject);
-        let subject = self.held_type(held).ok()?;
-        let hooked = if let Some(bounds) = held.type_binder_bounds(self.ctx) {
+        let subject = subject.metatype_instance(self.ctx).unwrap_or(subject);
+        let hooked = if let Some(bounds) = subject.type_binder_bounds(self.ctx) {
             let declared = bounds.iter().any(|bound| {
                 self.traits.get(bound).is_some_and(|info| {
                     info.methods.contains_key(field) || info.comptime_members.contains_key(field)
@@ -1660,8 +1677,8 @@ impl Checker<'_> {
             });
             !declared && !self.lookup_trait_methods(&bounds[..], HOOK).is_empty()
         } else {
-            let (name, _) = self.nominal_struct(&subject)?;
-            let info = self.structs.get(name)?;
+            let applied = self.nominal_struct(subject)?;
+            let info = self.structs.get(applied.symbol.as_str())?;
             !info.declares_member(field) && info.methods.contains_key(HOOK)
         };
         hooked.then(|| {
@@ -1704,7 +1721,7 @@ impl Checker<'_> {
         span: SourceSpan,
         object: &Expr,
         field: &str,
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let value = match self.type_member_value(object, field)? {
             Ok(value) => value,
             Err(error) => return Some(Err(error)),
@@ -1720,14 +1737,14 @@ impl Checker<'_> {
         }
         let ty = value.meta().value_ty()?;
         self.record_member_value(span, value);
-        Some(Ok(ty))
+        Some(self.type_handle(&ty))
     }
 
     /// A generic alias or a struct's parameterized `comptime` member applied
     /// as a runtime value (`plus_one[k]`, `S[10].plus[2]`, `IsSmall[Int]`):
     /// the parameter value its application binds, recorded at `expr` for the
     /// emitter to carry, typed by its value type.
-    pub(super) fn read_parametric_value(&self, expr: &Expr) -> Option<Result<Ty, TypeError>> {
+    pub(super) fn read_parametric_value(&self, expr: &Expr) -> Option<Result<AstType, TypeError>> {
         let value = match self
             .parametric_value_application(expr)
             .or_else(|| self.predicate_alias_value(expr))?
@@ -1743,7 +1760,7 @@ impl Checker<'_> {
             }));
         };
         self.record_member_value(expr.source_span(), value);
-        Some(Ok(ty))
+        Some(self.type_handle(&ty))
     }
 
     /// Record `value` as the type member value read at `span`.
@@ -1756,9 +1773,9 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         value: ParamExpr,
-        ty: Ty,
-    ) -> Result<Ty, TypeError> {
-        if self.asked(&ty).isa::<DeferredType>(self.ctx)
+        ty: AstType,
+    ) -> Result<AstType, TypeError> {
+        if ty.isa::<DeferredType>(self.ctx)
             && self.crosses_to_runtime()
             && self.deferred_result_bodies.last() != Some(&true)
         {
@@ -1775,7 +1792,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let value = self.compile_dependent_ct_expr(expr)?;
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
         let ty = if operands.is_empty() {
@@ -1791,7 +1808,7 @@ impl Checker<'_> {
                     context: format!("the attribute '__mlir_attr[`{text}`]'"),
                 })?
         };
-        self.read_attribute(expr.source_span(), value, ty)
+        self.read_attribute(expr.source_span(), value, self.type_handle(&ty)?)
     }
 
     /// Record `value` as the member read at `span`. A read re-inferred
@@ -1815,10 +1832,9 @@ impl Checker<'_> {
     /// native scalar is a width-1 vector): upstream's `length` parameter, a
     /// `SIMDLength`, the length whose lane count the width slot holds. The
     /// read's type, or `None` when `ty` is no SIMD type.
-    fn simd_length_read(&self, span: SourceSpan, ty: &Ty) -> Option<Ty> {
-        let (_, width) = simd_slots(ty)?;
-        let length = self.simd_length_parameter(&width)?;
-        let read = length.meta().as_value().cloned()?;
+    fn simd_length_read(&self, span: SourceSpan, ty: AstType) -> Option<AstType> {
+        let length = self.simd_length_of(ty)?;
+        let read = self.type_handle(length.meta().as_value()?).ok()?;
         self.record_mlir_op(
             span,
             mojito_checked::checked::MlirOpKind::ParamMember { value: length },
@@ -1826,25 +1842,31 @@ impl Checker<'_> {
         Some(read)
     }
 
+    /// The `SIMDLength` a SIMD type's width slot holds. `None` when `ty` is no
+    /// SIMD type.
+    fn simd_length_of(&self, ty: AstType) -> Option<ParamExpr> {
+        ty.simd_slots(self.ctx)?;
+        let (_, width) = simd_slots(self.held_type(ty).ok()?.kind())?;
+        self.simd_length_parameter(&width)
+    }
+
     /// Whether `field` read through a value of type `ty` is a parameter of
     /// that type (a SIMD value's `dtype` or `length`, a struct's declared
     /// parameter such as `StaticTuple`'s `size`), which the instance only
     /// types: the read is the type's, not the value's.
-    pub(super) fn is_parameter_member(&self, ty: &Ty, field: &str) -> bool {
+    pub(super) fn is_parameter_member(&self, ty: AstType, field: &str) -> bool {
         match field {
-            "dtype" if simd_dtype(ty).is_some() => true,
-            "length" if simd_slots(ty).is_some() => simd_slots(ty)
-                .and_then(|(_, width)| self.simd_length_parameter(&width))
+            "dtype" if ty.is_simd(self.ctx) => true,
+            "length" if ty.simd_slots(self.ctx).is_some() => self
+                .simd_length_of(ty)
                 .is_some_and(|length| length.meta().as_value().is_some()),
-            _ => match ty.kind() {
-                struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-                    self.structs.get(name).is_some_and(|info| {
-                        info.params.decls().iter().any(|decl| decl.name() == field)
-                            && !info.fields.iter().any(|(name, _)| name == field)
-                    })
-                }
-                _ => false,
-            },
+            _ => ty
+                .non_pointer_struct(self.ctx)
+                .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+                .is_some_and(|info| {
+                    info.params.decls().iter().any(|decl| decl.name() == field)
+                        && !info.fields.iter().any(|(name, _)| name == field)
+                }),
         }
     }
 
@@ -2052,13 +2074,13 @@ impl Checker<'_> {
     /// Record that the view-typed (`result`) subscript at `span` stays
     /// borrowed from its receiver's sources: its binding inherits the
     /// receiver's loans instead of owning fresh storage.
-    fn record_borrowed_view_result(&self, span: &SourceSpan, result: &Ty) {
+    fn record_borrowed_view_result(&self, span: &SourceSpan, result: AstType) {
         // A referent the getter returns by reference is no view, whatever
         // loans its type carries.
         let returns_reference = self
             .fact(span, |facts| facts.selected_call.as_deref())
             .is_some_and(|getter| getter.reference_result.is_some());
-        if returns_reference || !self.type_carries_loans(self.asked(result)) {
+        if returns_reference || !self.type_carries_loans(result) {
             return;
         }
         self.record_at(span.clone()).view_result = Some(Vec::new());
@@ -2071,14 +2093,15 @@ impl Checker<'_> {
     fn refuse_keyword_collecting_accessor(
         &self,
         span: &SourceSpan,
-        receiver: &Ty,
+        receiver: AstType,
         accessor: &str,
     ) -> Result<(), TypeError> {
         let Some(contract) = self.fact(span, |facts| facts.selected_call.as_deref()) else {
             return Ok(());
         };
         let collects = match self.nominal_struct(receiver) {
-            Some((name, _)) => {
+            Some(applied) => {
+                let name = applied.symbol.as_str();
                 let self_ty = self.self_instance_ty(name);
                 self.structs
                     .get(name)
@@ -2095,8 +2118,9 @@ impl Checker<'_> {
         };
         if collects {
             return Err(TypeError::Unsupported(format!(
-                "a subscript of '{receiver}' through an '{accessor}' collecting '**kwargs'; \
-                 call '{accessor}' by name"
+                "a subscript of '{}' through an '{accessor}' collecting '**kwargs'; \
+                 call '{accessor}' by name",
+                receiver.display(self.printer())
             )));
         }
         Ok(())

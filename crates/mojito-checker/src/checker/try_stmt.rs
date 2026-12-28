@@ -154,7 +154,7 @@ impl Checker<'_> {
     ) -> Result<Option<mojito_types::origin::OwnerId>, TypeError> {
         let binding = match name {
             Some(name) => {
-                self.declare(name, error_ty.clone())?;
+                self.declare(name, self.type_handle(error_ty)?)?;
                 self.lookup_owner(name)
             }
             None => None,

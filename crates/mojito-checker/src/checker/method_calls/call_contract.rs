@@ -237,22 +237,20 @@ impl Checker<'_> {
         // A capturing closure bound to a compile-time callable parameter
         // runs while the call is active, as a runtime callable argument does,
         // and a closure's own `__call__` runs it, as a call through it does.
-        let called_closure = (method == "__call__" && self.is_closure_storage(self.asked(obj_ty)))
-            .then(|| obj_ty.clone());
+        let called_closure =
+            (method == "__call__" && self.is_closure_storage(obj_ty)).then_some(obj_ty);
         let attributes = self.recorded_bracket_attributes(span);
-        let argument_types = called_closure
-            .into_iter()
-            .chain(
-                super::super::runtime_param_arg_expressions(param_args, &attributes)
-                    .into_iter()
-                    .chain(args)
-                    .chain(kwargs.iter().map(|argument| &argument.value))
-                    .filter_map(|expression| {
-                        self.fact(&expression.source_span(), |facts| facts.ty.as_ref())
-                    }),
-            )
-            .collect::<Vec<_>>();
-        let captures = self.call_capture_effects(&argument_types);
+        let argument_types = called_closure.into_iter().chain(
+            super::super::runtime_param_arg_expressions(param_args, &attributes)
+                .into_iter()
+                .chain(args)
+                .chain(kwargs.iter().map(|argument| &argument.value))
+                .filter_map(|expression| {
+                    self.fact(&expression.source_span(), |facts| facts.ty.as_ref())
+                        .map(|ty| self.asked(&ty))
+                }),
+        );
+        let captures = self.call_capture_effects(argument_types);
         let parameter_arguments = checked_parameter_arguments(
             param_args,
             &self
@@ -266,15 +264,17 @@ impl Checker<'_> {
             .declared_return
             .map(|declared| self.held_type(declared))
             .transpose()?;
-        let return_type = self.settle_symbolic_cast_pointer(self.rebase_self_place_pointer(
-            self.rebase_self_struct_result(self.held_type(resolved.return_type)?, object),
-            object,
-            declared_return.as_ref(),
-        ));
+        let return_type = self.settle_symbolic_cast_pointer(self.type_handle(
+            &self.rebase_self_place_pointer(
+                self.rebase_self_struct_result(self.held_type(resolved.return_type)?, object),
+                object,
+                declared_return.as_ref(),
+            ),
+        )?);
         if reference_result.is_none() && captures.is_empty() {
-            self.record_view_result(site, resolved, self.type_handle(&return_type)?);
+            self.record_view_result(site, resolved, return_type);
         }
-        let return_type = self.bind_call_result_origins(span, return_type);
+        let return_type = self.bind_call_result_origins(span, self.held_type(return_type)?);
         if reference_result.is_none() {
             self.record_at(span.clone()).declared_result = declared_return
                 .as_ref()
@@ -372,19 +372,24 @@ impl Checker<'_> {
     /// A `@staticmethod` reached through an instance takes no receiver: the
     /// lowering evaluates the receiver for its effect and calls the static
     /// symbol with the arguments alone.
-    fn receiver_is_elided(&self, obj_ty: &Ty, method: &str, target: &str) -> bool {
+    fn receiver_is_elided(&self, obj_ty: AstType, method: &str, target: &str) -> bool {
         match self.nominal_struct(obj_ty) {
-            Some((name, _)) => self.structs.get(name).is_some_and(|info| {
-                info.methods.get(method).is_some_and(|signatures| {
-                    // The target spells the overload symbol only when
-                    // the name is overloaded (see `lowered_name` above).
-                    let self_ty = self.self_instance_ty(name);
-                    signatures.iter().any(|sig| {
-                        !sig.has_self
-                            && selected_method_symbol(name, method, sig, self_ty.as_ref()) == target
+            Some(applied) => self
+                .structs
+                .get(applied.symbol.as_str())
+                .is_some_and(|info| {
+                    info.methods.get(method).is_some_and(|signatures| {
+                        // The target spells the overload symbol only when
+                        // the name is overloaded (see `lowered_name` above).
+                        let name = applied.symbol.as_str();
+                        let self_ty = self.self_instance_ty(name);
+                        signatures.iter().any(|sig| {
+                            !sig.has_self
+                                && selected_method_symbol(name, method, sig, self_ty.as_ref())
+                                    == target
+                        })
                     })
-                })
-            }),
+                }),
             None => false,
         }
     }
@@ -432,8 +437,7 @@ impl Checker<'_> {
         if !lends_receiver {
             return;
         }
-        let receiver = self.asked(obj_ty);
-        if return_type.is_equal_canon(self.ctx, receiver) {
+        if return_type.is_equal_canon(self.ctx, obj_ty) {
             self.record_at(span.clone()).receiver_value_result = true;
             return;
         }
@@ -457,7 +461,7 @@ impl Checker<'_> {
         // receiver alone: another adjustment owns its lowering
         // contract.
         if (!self.designates_place(object) || self.temporary_field_chain(object).is_some())
-            && !self.type_carries_loans(receiver)
+            && !self.type_carries_loans(obj_ty)
         {
             let _ = self.materialize_borrow_place(object, resolved.mutates_receiver);
         }

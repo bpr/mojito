@@ -4,7 +4,6 @@
 use super::*;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::types::TyKind;
-pub use mojito_types::types::splats_to;
 
 impl Checker<'_> {
     /// The declaration that owns method `m`'s own binders, the
@@ -163,13 +162,9 @@ impl Checker<'_> {
     }
 }
 
-/// The (canonicalized) `Ty` for a SIMD of `dtype`/`width`: a **width-1 `float64`**
-/// is `Ty::float64()` (Mojo unifies `Float64` with `SIMD[DType.float64, 1]`).
-pub(super) fn simd_ty(dtype: Dtype, width: i64) -> Ty {
-    mojito_types::types::canonical_simd_ty(dtype, width)
-}
-
-/// [`simd_ty`] over slots that may still be symbolic.
+/// The (canonicalized) `Ty` for a SIMD of `dtype`/`width`, slots that may
+/// still be symbolic: a **width-1 `float64`** is `Ty::float64()` (Mojo unifies
+/// `Float64` with `SIMD[DType.float64, 1]`).
 pub(super) fn simd_of(dtype: SimdDtype, width: SimdWidth) -> Result<Ty, TypeError> {
     mojito_types::types::simd_ty_from_slots(dtype, width).map_err(param_error)
 }
