@@ -1037,9 +1037,9 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
     // name by looking up the reached declarations under it, decoding each
     // record only when a query names it. A package constant is answered
     // from its declaration's record likewise.
-    use mojito::checked_package::{
-        DeclarationRecords, DeclaringModules, PackageDeclarations, PackageScope, PackagedModule,
-        ProgramConstants, ProgramOverloads,
+    use mojito::checked_package::{PackageScope, ProgramConstants, ProgramOverloads};
+    use mojito::dialect::package_declarations::{
+        DeclarationRecords, DeclaringModules, PackageDeclarations, PackagedModule,
     };
     use mojito::symbol::OverloadLookup;
     use std::sync::Arc;
@@ -1079,7 +1079,7 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
     let scope = PackageScope::new(
         Arc::clone(&package),
         Arc::from([true, false]),
-        mojito::checked_package::ReachedFailures::default(),
+        mojito::dialect::package_declarations::ReachedFailures::default(),
     );
     let mut overloads = ProgramOverloads::importing(Some(scope.clone()));
     assert_eq!(package.decoded(), 0);
@@ -1108,7 +1108,7 @@ fn a_package_record_keys_its_constant_and_effect_summaries_by_its_directory() {
     // constant of another declaration, a summary of no function of its
     // record, and a function placed after a summary would shift the
     // indexes.
-    use mojito::checked_package::{
+    use mojito::dialect::package_declarations::{
         DeclarationRecords, DeclaringModules, PackageDeclarations, PackagedModule,
     };
     let mut library = parse(
@@ -1173,7 +1173,7 @@ fn a_package_record_keys_its_constant_and_effect_summaries_by_its_directory() {
 fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
     // An overload set is one run of the package's by-name function table,
     // read in place: the base's `$ov$` overloads, and nothing beside them.
-    use mojito::checked_package::{
+    use mojito::dialect::package_declarations::{
         DeclarationRecords, DeclaringModules, PackageDeclarations, PackagedModule,
     };
     let mut library = parse(

@@ -294,10 +294,10 @@ pub(super) fn same_callable_signature(a: &Ty, b: &Ty) -> bool {
 /// effects are seeded here (the declared-metadata pattern used for interior
 /// projections) instead of inferred from bodies.
 pub(super) fn seeded_transfer_effects()
--> HashMap<String, Vec<mojito_checked::checked::TransferEffect>> {
+-> HashMap<String, Vec<mojito_dialect::declaration::TransferEffect>> {
     use mojito_types::origin::SigOrigin;
     let effect = |src: usize| {
-        vec![mojito_checked::checked::TransferEffect {
+        vec![mojito_dialect::declaration::TransferEffect {
             dest: SigOrigin::Self_,
             src: SigOrigin::Param(src),
             // `var` element parameters own a moved value: only carried

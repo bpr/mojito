@@ -29,13 +29,13 @@ use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{
     CheckedCallee, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
 };
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::{
     bound_callee, bound_requirement, callable_binders, callable_contract,
 };
 use mojito_dialect::callable_contract::applied_callable_contract;
+use mojito_dialect::declaration::FunctionDeclaration;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::NoneType;

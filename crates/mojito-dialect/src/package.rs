@@ -49,9 +49,8 @@ use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::value::Value;
 
-use mojito_checked::declarations::Declarations;
-use mojito_checked::package::{Package, PackageUnit, PackageView};
-use mojito_checked::unit::UnitProgram;
+use crate::declarations::Declarations;
+use crate::package_declarations::{PackageDeclarations, ReachedFailures};
 use mojito_common::timing;
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
 use mojito_types::param_expr::ParamId;
@@ -74,25 +73,35 @@ use crate::transforms::pre_elaboration::{generator, lower_lit_pipeline, package_
 /// something asks for it, then finished as its importer finishes a body it
 /// emits itself.
 pub struct PackageBodies {
-    package: Package,
+    package: Arc<PackageDeclarations>,
     /// How a decoded unit is emitted.
     emit: UnitEmission,
     finish: BodyFinish,
     held: Mutex<PackageModule>,
 }
 
-/// How an importer emits a decoded unit: a detached generator for each
-/// function it places, by name.
+/// How an importer emits the unit that places the function at a row of the
+/// package's function table: a detached generator for each function the unit
+/// places, by name.
 ///
-/// The unit is read against the package's own declarations. This is a plain
-/// function, since the emitter sits above the dialects.
-///
-/// It fails with what made the unit impossible to emit, in words.
-pub type UnitEmission = fn(
-    &mut Context,
-    &UnitProgram,
-    &Declarations,
-) -> std::result::Result<Vec<(String, Ptr<Operation>)>, String>;
+/// The units and the emitter that reads them sit above the dialects, as
+/// upstream's `ModuleLoader` sits above the passes that run over what it
+/// loads, so this is what the importer lends the package's context.
+pub type UnitEmission = Box<dyn Fn(&mut Context, usize) -> EmittedUnit + Send + Sync>;
+
+/// The detached generator of each function a unit places, by name, or, in
+/// words, why the unit was not emitted.
+pub type UnitFunctions = std::result::Result<HashMap<String, Ptr<Operation>>, String>;
+
+/// A unit as its importer emitted it.
+pub struct EmittedUnit {
+    /// Each function it places that no lowering took yet, or, in words, why
+    /// it was not emitted.
+    pub functions: UnitFunctions,
+    /// Why each package declaration its emission reached does not decode,
+    /// in package order.
+    pub reached: Vec<String>,
+}
 
 /// What an importer runs over a lowered body before using it: the
 /// pre-elaboration pipeline, when it is on
@@ -156,13 +165,13 @@ impl PackageBodies {
     /// The dialects do not register in the package's context, or a struct the
     /// package declares does not import there, in words.
     pub fn new(
-        package: Package,
+        package: Arc<PackageDeclarations>,
         emit: UnitEmission,
         finish: BodyFinish,
     ) -> std::result::Result<Self, String> {
         let mut ctx = Context::new();
         crate::register(&mut ctx).map_err(|error| error.disp(&ctx).to_string())?;
-        let declarations = Declarations::of_package(Arc::clone(&package.declarations));
+        let declarations = Declarations::of_package(Arc::clone(&package));
         if let Some(imported) = declarations.imported {
             load_package(&mut ctx, STD_PACKAGE, imported)
                 .map_err(|error| error.disp(&ctx).to_string())?;
@@ -179,7 +188,7 @@ impl PackageBodies {
     }
 
     /// The package they are of, whose units they are emitted from.
-    pub const fn package(&self) -> &Package {
+    pub const fn package(&self) -> &Arc<PackageDeclarations> {
         &self.package
     }
 
@@ -224,7 +233,7 @@ impl PackageBodies {
     /// A clone's declaration that does not clone.
     pub fn declare_called_clones(&self, ctx: &mut Context, root: Ptr<Operation>) -> Result<()> {
         for clone in called_clones(ctx, root) {
-            if self.package.declarations.holds_clone(&clone) || self.contains(&clone) {
+            if self.package.holds_clone(&clone) || self.contains(&clone) {
                 self.import_clone(ctx, &clone)?;
             }
         }
@@ -280,7 +289,7 @@ impl PackageBodies {
     /// finishes the generator to answer.
     pub fn contains(&self, name: &str) -> bool {
         if removed_argument_generator(name) == name {
-            return self.package.declarations.body_row(name).is_some();
+            return self.package.body_row(name).is_some();
         }
         self.locked(|held, bodies| bodies.contains(held, name))
     }
@@ -291,7 +300,7 @@ impl PackageBodies {
         &'s self,
         prefix: &str,
     ) -> impl Iterator<Item = (&'s str, usize)> + use<'s> {
-        self.package.declarations.functions_prefixed(prefix)
+        self.package.functions_prefixed(prefix)
     }
 
     /// The row in package order of the function `name`: a clone's is its
@@ -299,7 +308,6 @@ impl PackageBodies {
     pub fn row(&self, name: &str) -> Option<usize> {
         let generator = removed_argument_generator(name);
         self.package
-            .declarations
             .body_row(generator)
             .filter(|_| generator == name || self.contains(name))
     }
@@ -362,7 +370,7 @@ impl PackageBodies {
             ctx,
             HeldBodies {
                 package: &self.package,
-                emit: self.emit,
+                emit: &self.emit,
                 finish: self.finish,
                 table,
             },
@@ -386,8 +394,8 @@ impl fmt::Debug for PackageBodies {
 /// passes to each question that may emit or finish another body.
 #[derive(Clone, Copy)]
 pub struct HeldBodies<'a> {
-    package: &'a Package,
-    emit: UnitEmission,
+    package: &'a Arc<PackageDeclarations>,
+    emit: &'a UnitEmission,
     finish: BodyFinish,
     /// Borrowed only between passes, since a nested finish borrows it too.
     table: &'a RefCell<BodyTable>,
@@ -427,7 +435,7 @@ impl<'a> HeldBodies<'a> {
 
     /// The row of the function `name`, no clone.
     fn row(self, name: &str) -> Option<usize> {
-        self.package.declarations.body_row(name)
+        self.package.body_row(name)
     }
 
     /// [`PackageBodies::contains`]. A clone of a body being finished is none
@@ -720,7 +728,7 @@ impl<'a> HeldBodies<'a> {
         (stage, seed): (usize, Ptr<Operation>),
     ) -> FinishedBody {
         let _finish = timing::span("package.body.finish");
-        let view = self.package.view();
+        let view = PackageView::of(self.package);
         let mut findings = Vec::new();
         // The finish runs on a copy, so a refused one leaves the seed.
         let op = copy(ctx, seed, &mut IrMapping::new());
@@ -779,7 +787,7 @@ impl<'a> HeldBodies<'a> {
         view: &PackageView,
         (mut reached, findings): (Vec<String>, Vec<String>),
     ) -> FinishedBody {
-        for message in view.reached.messages(&self.package.declarations) {
+        for message in view.reached.messages(self.package) {
             if !reached.contains(&message) {
                 reached.push(message);
             }
@@ -808,7 +816,7 @@ impl<'a> HeldBodies<'a> {
             return Ok(());
         }
         let op = self.take_emitted(ctx, row, name)?;
-        let view = self.package.view();
+        let view = PackageView::of(self.package);
         let declarations = &view.declarations;
         let lowered = viewed(ctx, &view, |ctx| {
             let module = lone_module(ctx, (name, op), declarations)
@@ -826,7 +834,7 @@ impl<'a> HeldBodies<'a> {
         // A unit whose emission missed a declaration lists none: its calls
         // are not the library's.
         let edges = if finding.is_none() && self.unit_reached(row).is_empty() {
-            let walk = self.package.view();
+            let walk = PackageView::of(self.package);
             viewed(ctx, &walk, |ctx| {
                 KgenModule::of_package(ctx, STD_PACKAGE)
                     .map(|symbols| package_successors(ctx, (name, op), &symbols))
@@ -894,26 +902,7 @@ impl<'a> HeldBodies<'a> {
     /// Decode the unit placing the function at `row` and emit it, through a
     /// view of the package of its own.
     fn emit_unit(self, ctx: &mut Context, row: usize) -> EmittedUnit {
-        let PackageUnit {
-            program,
-            declarations,
-            reached,
-        } = match self.package.unit(row) {
-            Ok(unit) => unit,
-            Err(error) => {
-                return EmittedUnit {
-                    functions: Err(error),
-                    reached: Vec::new(),
-                };
-            }
-        };
-        let _emit = timing::span("package.unit.lower");
-        let functions = (self.emit)(ctx, &program, &declarations)
-            .map(|functions| functions.into_iter().collect());
-        EmittedUnit {
-            functions,
-            reached: reached.messages(&self.package.declarations),
-        }
+        (self.emit)(ctx, row)
     }
 
     /// Why each package declaration the emission of the unit at `row`
@@ -932,7 +921,6 @@ impl<'a> HeldBodies<'a> {
     /// which tells it from the package's others.
     fn unit_start(self, row: usize) -> std::result::Result<usize, String> {
         self.package
-            .declarations
             .body_range(row)
             .map(|range| range.start)
             .ok_or_else(|| "the package holds no unit for it".to_string())
@@ -975,14 +963,21 @@ struct BodyTable {
     reaching: HashMap<(usize, &'static str), bool>,
 }
 
-/// A unit as its importer emitted it.
-struct EmittedUnit {
-    /// Each function it places that no lowering took yet, or why it was not
-    /// emitted.
-    functions: std::result::Result<HashMap<String, Ptr<Operation>>, String>,
-    /// Why each package declaration its emission reached does not decode,
-    /// in package order.
-    reached: Vec<String>,
+/// One view of the package's own declarations, for one body's finish: every
+/// lookup through it notes a record that does not decode in its own set.
+struct PackageView {
+    declarations: Declarations,
+    reached: ReachedFailures,
+}
+
+impl PackageView {
+    fn of(package: &Arc<PackageDeclarations>) -> Self {
+        let reached = ReachedFailures::default();
+        Self {
+            declarations: Declarations::of_package_noting(Arc::clone(package), reached.clone()),
+            reached,
+        }
+    }
 }
 
 /// A body `lower-lit` lowered.
@@ -1093,10 +1088,7 @@ impl PackageGenerators for StagedGenerators<'_> {
         extra: FnDeclAttr,
     ) -> Result<()> {
         declare_package_function(ctx, STD_PACKAGE, signature, extra)?;
-        self.bodies
-            .package
-            .declarations
-            .register_clone(&signature.symbol);
+        self.bodies.package.register_clone(&signature.symbol);
         Ok(())
     }
 

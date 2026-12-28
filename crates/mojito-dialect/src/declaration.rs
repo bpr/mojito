@@ -2,10 +2,11 @@
 //!
 //! Each struct and callable's resolved signature, which the ops' signatures
 //! are built from, a backend consumes, and a package records once per
-//! declaration.
+//! declaration, with the parts one is made of: a struct's conformances and
+//! its explicit-destruction obligation, a parameter's constant default, and a
+//! callable's loan-transfer effects.
 
-use crate::checked::{CheckedConst, ExplicitDestroyInfo, ResultConvention, StructConformance};
-use mojito_ast::ast::{ArgConvention, CONTEXTUAL_SENTINEL, Decorator, ExprKind};
+use mojito_ast::ast::{ArgConvention, CONTEXTUAL_SENTINEL, Decorator, Expr, ExprKind, PrefixOp};
 use mojito_ast::call::{CallLayout, LayoutSlot};
 use mojito_common::error::TypeError;
 use mojito_symbol::symbol::{
@@ -14,6 +15,7 @@ use mojito_symbol::symbol::{
 };
 use mojito_types::origin::{Origin, OriginParamId};
 use mojito_types::param_expr::{ParamExpr, ParamRef};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ApplicationArgument, GenericConstraint, ParamDecl, Ty, TyArg, TyKind, substitute_origin_params,
 };
@@ -380,6 +382,195 @@ impl StructDeclaration {
             values,
         }))
     }
+}
+
+/// One struct's conformance to one trait: it holds for the instances whose
+/// arguments satisfy any of `conditions`, each over the struct's own binders.
+/// No condition means no instance conforms.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StructConformance {
+    pub trait_name: String,
+    pub conditions: Vec<mojito_types::types::GenericConstraint>,
+}
+
+/// How an op that produces a fresh value returns it: in registers, or
+/// through a slot its caller provides.
+///
+/// Upstream's signature synthesizes
+/// a `ByRefResult` argument for a memory-only result and a raising
+/// callee's non-`None` one, and its `hlcf.if` stores a result not proven
+/// register-passable into a slot each arm moves its value into.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResultConvention {
+    #[default]
+    Direct,
+    /// Through a hidden slot at the op, upstream's `__call_result_tmp__`.
+    Slot,
+}
+
+impl ResultConvention {
+    /// [`Self::Slot`] for a result passed in memory, else [`Self::Direct`].
+    pub const fn slot_if(in_memory: bool) -> Self {
+        if in_memory { Self::Slot } else { Self::Direct }
+    }
+}
+
+/// A struct's explicit-destruction obligation, which its declaration carries
+/// for each struct that has one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExplicitDestroyInfo {
+    /// The `@explicit_destroy` message, or the reason a `not Deinitable
+    /// else "reason"` opt-out gives, or [`Self::default_message`].
+    pub message: String,
+    /// Whether `@explicit_destroy` or the opt-out declared `message`.
+    pub declared: bool,
+    #[serde(serialize_with = "sorted_map")]
+    pub destructors: HashMap<String, bool>,
+    /// Direct fields whose types carry their own explicit-destroy obligation.
+    #[serde(serialize_with = "sorted_map")]
+    pub fields: HashMap<String, String>,
+}
+
+impl ExplicitDestroyInfo {
+    /// The message of a struct `name` that is not `Deinitable` without
+    /// declaring `@explicit_destroy`.
+    pub fn default_message(name: &str) -> String {
+        let shown = mojito_types::types::unqualified_type_name(&Ty::new(
+            mojito_types::types::TyKind::Struct(SymbolRef::new(name), Vec::new()),
+        ));
+        format!("type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Literal value retained after semantic checking for declaration metadata.
+pub enum CheckedConst {
+    Int(mojito_common::literal::IntLiteral),
+    Float(mojito_common::literal::FloatLiteral),
+    Bool(bool),
+    String(String),
+    None,
+    /// A default that is an `@implicit` conversion of `arg`: the omitted-arg
+    /// slot materializes by running the converting constructor `target` on the
+    /// folded literal (e.g. a `None` default for an `Optional[T]` parameter runs
+    /// the empty-Optional constructor). Produced only when the checker recorded
+    /// an implicit conversion at the default expression's span.
+    Construct {
+        target: SymbolRef,
+        arg: Box<Self>,
+        /// The constructor parameter a numeric-literal `arg` materializes
+        /// at before the call, as a written conversion's literal source
+        /// does.
+        parameter: Option<Ty>,
+        /// The compile-time application the checker recorded for the
+        /// default's conversion call, over the binders of the declaration holding the default, which each
+        /// call that takes the slot substitutes, as upstream's default is an
+        /// expression whose call carries its own parameter attributes. Empty
+        /// for a constructor that declares no binders.
+        #[serde(default)]
+        instantiated_args: Vec<mojito_types::types::TyArg>,
+    },
+    /// A default that is neither a folded literal nor a conversion of one
+    /// (`String("a")`, `TWO + 1`): the emitter lowers the expression as the
+    /// zero-parameter function `function`, and each call that takes the slot
+    /// materializes its compile-time application, which the elaborator
+    /// evaluates once per instance, as upstream's call binding writes the
+    /// default's parameter expression into the call.
+    ///
+    /// `arguments` applies the function's own compile-time parameters, in
+    /// the order of its declaration, over the binders of the declaration
+    /// holding the default: a conformer's wrapper reaches its trait member's
+    /// default at the wrapper's instantiation of the member. Empty when the
+    /// default's owner declares the function, whose binders it binds by
+    /// identity.
+    Evaluate {
+        function: SymbolRef,
+        arguments: Vec<mojito_types::types::TyArg>,
+    },
+}
+
+impl CheckedConst {
+    /// Convert an expression that is already a literal constant.
+    pub fn from_expr(expr: &Expr) -> Option<Self> {
+        match &expr.kind {
+            ExprKind::Int(value) => Some(Self::Int(value.clone())),
+            ExprKind::Float(value) => Some(Self::Float(value.clone())),
+            ExprKind::Bool(value) => Some(Self::Bool(*value)),
+            ExprKind::Str(value) => Some(Self::String(value.clone())),
+            ExprKind::None => Some(Self::None),
+            ExprKind::Prefix(PrefixOp::Neg, inner) => match Self::from_expr(inner)? {
+                Self::Int(value) => Some(Self::Int(value.neg())),
+                Self::Float(value) => Some(Self::Float(value.neg())),
+                _ => None,
+            },
+            ExprKind::Prefix(PrefixOp::Pos, inner) => match Self::from_expr(inner)? {
+                value @ (Self::Int(_) | Self::Float(_)) => Some(value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The literal a conversion default converts, or the default itself.
+    pub fn unconverted(&self) -> &Self {
+        match self {
+            Self::Construct { arg, .. } => arg.unconverted(),
+            _ => self,
+        }
+    }
+}
+
+/// A loan-transfer effect inferred from a callable's body: an accepted store
+/// into an outliving destination (`self` or a parameter) whose loan roots at
+/// another parameter or `self`.
+///
+/// Call sites replay the effect against their actuals, installing the
+/// caller-side loan the callee's store implies.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct TransferEffect {
+    pub dest: mojito_types::origin::SigOrigin,
+    pub src: mojito_types::origin::SigOrigin,
+    /// Whether the loan roots at the source parameter's own (borrowed)
+    /// storage — a `mut`/`ref` actual's place is loaned at the call — as
+    /// opposed to loans merely carried by an owned value moving through.
+    pub src_is_place: bool,
+    pub mutable: bool,
+}
+
+/// A higher-order transfer residue.
+///
+/// The callable's body calls through one of its own callable parameters, whose
+/// transfer effects are unknowable in the body (a `def(...)` annotation cannot
+/// spell effects).
+///
+/// Each call site — which knows the concrete callable — translates that
+/// callable's effects through the recorded argument mapping into effects of
+/// THIS callable and replays them against its own actuals.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CallThroughEffect {
+    pub callee: CallThroughCallee,
+    /// Signature abstraction of each inner-call argument slot.
+    pub args: Vec<CallThroughArg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CallThroughCallee {
+    /// An ordinary runtime parameter with a function type (its slot index).
+    RuntimeParam(usize),
+    /// A compile-time callable value parameter (its declaration name).
+    ValueParam(String),
+}
+
+/// How one inner-call actual maps to the enclosing signature.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct CallThroughArg {
+    /// The actual's own place, when rooted at the enclosing signature.
+    pub place: Option<mojito_types::origin::SigOrigin>,
+    /// Origins carried by the actual that abstract to the signature.
+    pub carried: Vec<mojito_types::origin::SigOrigin>,
+    /// Whether the actual's place or carried loans root at frame-local
+    /// storage — an escape if the inner callee stores them outward.
+    pub local: bool,
 }
 
 /// One entry of [`StructDeclaration::witness_tables`].

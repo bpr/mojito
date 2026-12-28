@@ -15,7 +15,7 @@ use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_checked::declaration::TraitDeclaration;
+use crate::declaration::TraitDeclaration;
 
 use crate::kgen::call::GetWitnessAttr;
 use crate::kgen::module::KgenModule;

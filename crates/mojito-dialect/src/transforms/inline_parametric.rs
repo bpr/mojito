@@ -91,7 +91,7 @@ use pliron::result::Result;
 use pliron::r#type::Typed;
 use pliron::value::Value;
 
-use mojito_checked::declaration::InlineLevel;
+use crate::declaration::InlineLevel;
 
 use crate::call_bindings::entry_value;
 use crate::export::{body_removals, ordered_ops};

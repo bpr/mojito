@@ -286,8 +286,8 @@ impl ErrorSlot {
 /// The bound a call through an archetype receiver was selected by.
 ///
 /// It is recorded where it differs from what the receiver's type spells: a
-/// call's record of upstream's downcast receiver (see
-/// [`mojito_checked::checked::CheckedCallContract::refined_bound`]), which
+/// call's record of upstream's downcast receiver (the checked contract's
+/// `refined_bound`), which
 /// [`CalleeSignature::resolve`](crate::call_contract::CalleeSignature::resolve) finds the
 /// requirement through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -302,6 +302,21 @@ impl RefinedBound {
     }
 }
 
+/// A checker-proven adaptation applied at an abstract call boundary.
+///
+/// This is deliberately not inferred from the runtime value: a value-returning
+/// method may itself produce a reference-valued element.  Execution consults
+/// the retargeted declaration's ABI and performs this adapter only when that
+/// declaration returns through the reference ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CheckedResultAdapter {
+    /// Mojo permits `Iterator.__next__ -> Element` to be implemented as
+    /// `__next__ -> ref[o] Element` when `Element: Copyable`.  An abstract call
+    /// observes the promised value result, so it must read and lifecycle-copy
+    /// the concrete reference return.
+    CopyIteratorReference,
+}
+
 /// The adaptation a `mojito.call_method` applies to its concrete result.
 ///
 /// `kind` is the checked adaptation and `constructor` the `__copyinit__` the
@@ -309,14 +324,14 @@ impl RefinedBound {
 /// type records no such member.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultAdapter {
-    pub kind: mojito_checked::checked::CheckedResultAdapter,
+    pub kind: CheckedResultAdapter,
     pub constructor: Option<SymbolRef>,
 }
 
 impl ResultAdapter {
     /// The adapter the checked contract `kind` selects, its constructor not
     /// yet named.
-    pub fn new(kind: mojito_checked::checked::CheckedResultAdapter) -> Box<Self> {
+    pub fn new(kind: CheckedResultAdapter) -> Box<Self> {
         Box::new(Self {
             kind,
             constructor: None,

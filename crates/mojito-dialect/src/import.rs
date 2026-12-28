@@ -62,8 +62,8 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use crate::declarations::Declarations;
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
 use mojito_types::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_types::symbol_ref::SymbolRef;

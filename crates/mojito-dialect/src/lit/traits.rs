@@ -44,7 +44,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::verify_err;
 
-use mojito_checked::declaration::{
+use crate::declaration::{
     FunctionDeclaration, FunctionProvenance, InlineLevel, TraitDeclaration, TraitRequirement,
 };
 
@@ -368,7 +368,7 @@ pub fn requirement_declaration(requirement: &TraitRequirement) -> FunctionDeclar
         param_conventions: requirement.param_conventions.clone(),
         ret_ty: requirement.return_type.clone(),
         returns_reference: false,
-        result_convention: mojito_checked::checked::ResultConvention::Direct,
+        result_convention: crate::declaration::ResultConvention::Direct,
         raises: false,
         error_ty: None,
         ref_params: Vec::new(),

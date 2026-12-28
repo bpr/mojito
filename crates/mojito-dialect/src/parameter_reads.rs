@@ -27,8 +27,8 @@ use pliron::result::{Error, Result};
 use pliron::r#type::TypeHandle;
 use pliron::utils::table::HSet;
 
+use crate::declaration::SlotParameter;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::SlotParameter;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
     LiftedOwner, lifecycle_constructor, lifted_owner, owns_binder, removed_argument_generator,

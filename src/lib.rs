@@ -1,11 +1,12 @@
 pub use mojito_ast::{ast, call, lang_items};
+pub use mojito_checked::checked;
 pub use mojito_checked::package as checked_package;
 pub use mojito_checked::unit as checked_unit;
-pub use mojito_checked::{checked, declaration, declarations};
 pub use mojito_checker::{checker, explicit_destroy};
 pub use mojito_common::{error, literal, slot, timing, token};
 pub use mojito_comptime::comptime;
 pub use mojito_dialect as dialect;
+pub use mojito_dialect::{declaration, declarations};
 pub use mojito_emit as emit;
 pub use mojito_hir::hir;
 pub use mojito_lexer::lexer;
@@ -29,8 +30,8 @@ pub use artifact::{ArtifactRunError, run_artifact};
 pub use ast::{Dtype, Expr, ImportName, ImportNames, InfixOp, Param, PrefixOp, Stmt, TypeParam};
 pub use backend::{Backend, BackendKind};
 pub use checked::{
-    CheckedCapture, CheckedConst, CheckedExpr, CheckedNodeId, CheckedProgram, EffectFacts,
-    IterationMode, IterationProtocol, ValueCategory,
+    CheckedCapture, CheckedExpr, CheckedNodeId, CheckedProgram, EffectFacts, IterationMode,
+    IterationProtocol, ValueCategory,
 };
 pub use checker::{Checker, check, check_program};
 pub use compiler::{
@@ -39,6 +40,7 @@ pub use compiler::{
 };
 pub use comptime::{ComptimeError, elaborate};
 pub use ct::CtValue;
+pub use declaration::CheckedConst;
 pub use error::{LexError, OwnershipError, ParseError, TypeError};
 pub use lexer::Lexer;
 pub use literal::{FloatLiteral, IntLiteral};

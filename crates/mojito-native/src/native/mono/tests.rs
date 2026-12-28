@@ -1,7 +1,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito::CompiledProgram;
-use mojito_checked::declaration::TraitDeclaration;
+use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::export::{binary_operator, body_removals, ordered_ops};
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};

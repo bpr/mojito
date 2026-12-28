@@ -70,16 +70,16 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
+use crate::operand_bindings::OperandBinding;
 use mojito_ast::ast::{ArgConvention, InfixOp};
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg,
     CheckedNodeId, CheckedOp, CheckedParameter, CheckedTables, ConversionMaterialization,
-    ImplicitOp, InteriorInvalidation, MlirOpKind, ResultConvention, TransferVerdict, VariantOp,
+    ImplicitOp, InteriorInvalidation, MlirOpKind, TransferVerdict, VariantOp,
 };
-use mojito_checked::declaration::TraitRequirement;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_bindings::OperandBinding;
+use mojito_dialect::declaration::{ResultConvention, TraitRequirement};
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::call::{

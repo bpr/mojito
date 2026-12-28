@@ -6,6 +6,7 @@ use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
+use crate::operand_bindings::{OperandBinding, reads_receiver_by_value};
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallValueAdjustment, CheckedExpr,
@@ -13,7 +14,7 @@ use mojito_checked::checked::{
     ImplicitOp,
 };
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_bindings::{OperandBinding, addressed_operand, reads_receiver_by_value};
+use mojito_dialect::call_bindings::addressed_operand;
 use mojito_dialect::kgen::param::domain::closed_type;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;

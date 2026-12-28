@@ -19,9 +19,9 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::ArgSlot;
-use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
-use mojito_checked::declarations::Declarations;
 use mojito_dialect::call_bindings::by_address_parameter;
+use mojito_dialect::declaration::{FunctionDeclaration, TraitRequirement};
+use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, holds_place};
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param::ParamKey;
@@ -676,8 +676,8 @@ mod tests {
         Declared, DefaultBindings, OmittedDefault, literal_constant, literal_type,
         omitted_arguments, passes_positionally,
     };
-    use mojito_checked::declarations::Declarations;
     use mojito_common::literal::IntLiteral;
+    use mojito_dialect::declarations::Declarations;
     use mojito_dialect::kgen::param::domain::closed_type;
     use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
     use mojito_dialect::value::Const;

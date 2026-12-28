@@ -31,7 +31,10 @@
 //! [`artifact`] writes and reads a program's serialized artifact, a module
 //! [`link`] has joined the package it names to. [`fold`] is what an op folds
 //! to, as upstream's ops declare it. [`package`] holds an imported package's
-//! bodies in a context of its own. [`transforms`] holds the passes that run
+//! bodies in a context of its own, which its importer emits from the package's
+//! units, and [`package_declarations`] the records of its declarations.
+//! [`declaration`] and [`declarations`] are the program's own, which the ops of
+//! one are built from. [`transforms`] holds the passes that run
 //! over the concrete program's module before it lowers. [`mojito::cast`] and
 //! [`reconcile_unrealized_casts`] are MLIR's `unrealized_conversion_cast` and
 //! the pass that removes it, which the lowering through the dialects
@@ -84,6 +87,8 @@ pub mod callable_contract;
 pub mod conformance;
 pub mod construction;
 pub mod consumes;
+pub mod declaration;
+pub mod declarations;
 pub mod destructor_rules;
 pub mod dialect_legality;
 pub mod display;
@@ -114,6 +119,7 @@ pub mod move_lattice;
 pub mod pack_deaths;
 pub mod pack_spreads;
 pub mod package;
+pub mod package_declarations;
 pub mod parameter_reads;
 pub mod parameter_rules;
 pub mod place;

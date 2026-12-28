@@ -216,7 +216,7 @@ pub(in crate::checker) struct ApplicableFunction {
     /// stored in.
     refined_self: Option<Expr>,
     /// The inline level its decorators name.
-    pub(in crate::checker) inline: mojito_checked::declaration::InlineLevel,
+    pub(in crate::checker) inline: mojito_dialect::declaration::InlineLevel,
     /// An `@always_inline("builtin")` body folded over
     /// [`super::annotations::builtin_body_binder`] slots, one per argument
     /// in [`Checker::called_application`]'s order, which a call substitutes
@@ -332,7 +332,7 @@ impl ApplicableFunction {
     /// and whether its fold drops a `comptime assert`. `None` for any
     /// other callable, whose lowered declaration is all an importer reads.
     pub(in crate::checker) fn packaged(&self) -> Option<(String, FoldedBuiltin)> {
-        (self.inline == mojito_checked::declaration::InlineLevel::Builtin
+        (self.inline == mojito_dialect::declaration::InlineLevel::Builtin
             && (self.folded_body.is_some() || self.assertions == BuiltinAssertions::Dropped))
             .then(|| {
                 Some((
@@ -354,7 +354,7 @@ impl ApplicableFunction {
     /// imported function's. `None` for one no compile-time call can pass
     /// its arguments ([`ListedCallable::applicable`]).
     fn imported(
-        declaration: &mojito_checked::declaration::FunctionDeclaration,
+        declaration: &mojito_dialect::declaration::FunctionDeclaration,
         method: Option<(&str, bool)>,
         fold: Option<&FoldedBuiltin>,
     ) -> Option<Self> {
@@ -1012,7 +1012,7 @@ impl Checker<'_> {
             returns: ResultConvention::Value,
             raises: signature.raises,
             refined_self: None,
-            inline: mojito_checked::declaration::InlineLevel::Automatic,
+            inline: mojito_dialect::declaration::InlineLevel::Automatic,
             folded_body: None,
             assertions: BuiltinAssertions::None,
         };
@@ -2552,7 +2552,7 @@ impl Checker<'_> {
     /// argument of the call a parameter expression.
     pub(super) fn applies_builtin(&self, expr: &Expr) -> bool {
         let builtin = |function: &ApplicableFunction| {
-            function.inline == mojito_checked::declaration::InlineLevel::Builtin
+            function.inline == mojito_dialect::declaration::InlineLevel::Builtin
         };
         self.selected_application_of(expr, &builtin).is_some()
     }
@@ -2625,7 +2625,7 @@ impl Checker<'_> {
             return None;
         }
         let folded_builtin = |function: &ApplicableFunction| {
-            function.inline == mojito_checked::declaration::InlineLevel::Builtin
+            function.inline == mojito_dialect::declaration::InlineLevel::Builtin
                 && function.folded_body.is_some()
         };
         self.selected_call(self.selected_application_of(expr, &folded_builtin)?)
@@ -2637,7 +2637,7 @@ impl Checker<'_> {
     /// parameter expression.
     pub(super) fn applies_folded_builtin(&self, expr: &Expr) -> bool {
         let folded_builtin = |function: &ApplicableFunction| {
-            function.inline == mojito_checked::declaration::InlineLevel::Builtin
+            function.inline == mojito_dialect::declaration::InlineLevel::Builtin
                 && function.folded_body.is_some()
                 && function.assertions == BuiltinAssertions::Dropped
         };
@@ -3820,7 +3820,7 @@ impl Checker<'_> {
             BuiltinFold::Folded(folded) => Some((folded, false)),
             BuiltinFold::Applied => Some((
                 application,
-                function.inline == mojito_checked::declaration::InlineLevel::Builtin,
+                function.inline == mojito_dialect::declaration::InlineLevel::Builtin,
             )),
             BuiltinFold::Unbound => None,
         }
@@ -7143,8 +7143,8 @@ impl ListedDefault {
     /// is a literal or a conversion of one: a default its declaration
     /// evaluates as code is an application of that code, which no
     /// compile-time call applies.
-    fn declared(default: &mojito_checked::checked::CheckedConst) -> Option<Self> {
-        use mojito_checked::checked::CheckedConst;
+    fn declared(default: &mojito_dialect::declaration::CheckedConst) -> Option<Self> {
+        use mojito_dialect::declaration::CheckedConst;
         Some(Self::Declared(match default.unconverted() {
             CheckedConst::Int(value) => CtValue::IntLiteral(value.clone()),
             CheckedConst::Float(value) => CtValue::FloatLiteral(value.clone()),
@@ -7272,7 +7272,7 @@ impl ListedCallable<'_> {
             },
             raises: self.raises,
             refined_self: None,
-            inline: mojito_checked::declaration::InlineLevel::of(self.decorators)
+            inline: mojito_dialect::declaration::InlineLevel::of(self.decorators)
                 .unwrap_or_default(),
             folded_body: None,
             assertions: BuiltinAssertions::None,

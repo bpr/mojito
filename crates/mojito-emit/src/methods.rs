@@ -45,6 +45,7 @@ use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
+use crate::operand_bindings::{OperandBinding, reads_receiver_by_value, receiver_by_address};
 use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::{
     CheckedCallContract, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
@@ -52,10 +53,7 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_bindings::{
-    OperandBinding, lends_receiver_immutably, passes_receiver, reads_receiver_by_value,
-    receiver_by_address,
-};
+use mojito_dialect::call_bindings::{lends_receiver_immutably, passes_receiver};
 use mojito_dialect::call_contract::method_witness;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::param::domain::{closed_type, declared_struct};

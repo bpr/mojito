@@ -12,22 +12,21 @@
 //! lifecycle members. The walk of a body reads every declaration from the
 //! result and makes none.
 
-use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
+use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_checked::checked::{
-    CheckedConst, CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedProgram,
-    CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTraitMethod,
-    DeclarationEffect, GenericSite, ImplicitOp, ResultConvention, SignatureParam,
-    StructConformance,
+    CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedProgram, CheckedSignature,
+    CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedTraitMethod,
+    DeclarationEffect, GenericSite, ImplicitOp, SignatureParam,
 };
-use mojito_checked::declaration::{
-    ExplicitDestroyObligation, FunctionDeclaration, FunctionProvenance, InlineLevel,
-    StructDeclaration, TraitDeclaration,
-};
-use mojito_checked::declarations::{CollectorParams, Declarations, link_declarations};
-use mojito_checked::package::PackageDeclarations;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
+use mojito_dialect::declaration::{
+    CheckedConst, ExplicitDestroyObligation, FunctionDeclaration, FunctionProvenance, InlineLevel,
+    ResultConvention, StructConformance, StructDeclaration, TraitDeclaration,
+};
+use mojito_dialect::declarations::{CollectorParams, Declarations, link_declarations};
+use mojito_dialect::package_declarations::PackageDeclarations;
 use mojito_dialect::slots::returns_out_self;
 use mojito_dialect::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_types::origin::{Mutability, Origin, RefTy};
@@ -1107,7 +1106,7 @@ fn declare_member<P: DeclaredParam>(
 
 /// Declare the parameter defaults of `m`, the bodiless `index`-th method of
 /// the trait `name`, onto its requirement's declaration
-/// ([`mojito_checked::declaration::TraitRequirement::defaults`]), as
+/// ([`mojito_dialect::declaration::TraitRequirement::defaults`]), as
 /// upstream's requirement function type carries each default attribute: a
 /// literal or a conversion of one as its constant, any other default as
 /// the lifted `$default$Trait.method$param` function over the binders it
@@ -1510,7 +1509,7 @@ fn default_constant(checked: &CheckedProgram, default: CheckedNodeId) -> Option<
             operand,
         } => Some(CheckedConst::Construct {
             target: SymbolRef::new(method.as_str()),
-            arg: Box::new(CheckedConst::from_node(checked.tables(), *operand)?),
+            arg: Box::new(literal_node(checked.tables(), *operand)?),
             parameter: None,
             instantiated_args: Vec::new(),
         }),
@@ -1519,11 +1518,33 @@ fn default_constant(checked: &CheckedProgram, default: CheckedNodeId) -> Option<
             operand,
         } => Some(CheckedConst::Construct {
             target: conversion.constructor.clone(),
-            arg: Box::new(CheckedConst::from_node(checked.tables(), *operand)?),
+            arg: Box::new(literal_node(checked.tables(), *operand)?),
             parameter: conversion.source_literal.clone(),
             instantiated_args: conversion.instantiated_args.clone(),
         }),
-        _ => CheckedConst::from_node(checked.tables(), default),
+        _ => literal_node(checked.tables(), default),
+    }
+}
+
+/// [`CheckedConst::from_expr`] over the node `id` of `tables`, through the uses
+/// that take its value where it lies ([`CheckedTables::held`]).
+fn literal_node(tables: &CheckedTables, id: CheckedNodeId) -> Option<CheckedConst> {
+    match &tables.expression(tables.held(id))?.op {
+        CheckedOp::Int(value) => Some(CheckedConst::Int(value.clone())),
+        CheckedOp::Float(value) => Some(CheckedConst::Float(value.clone())),
+        CheckedOp::Bool(value) => Some(CheckedConst::Bool(*value)),
+        CheckedOp::Str(value) => Some(CheckedConst::String(value.clone())),
+        CheckedOp::None => Some(CheckedConst::None),
+        CheckedOp::Prefix(PrefixOp::Neg, inner, ..) => match literal_node(tables, *inner)? {
+            CheckedConst::Int(value) => Some(CheckedConst::Int(value.neg())),
+            CheckedConst::Float(value) => Some(CheckedConst::Float(value.neg())),
+            _ => None,
+        },
+        CheckedOp::Prefix(PrefixOp::Pos, inner, ..) => match literal_node(tables, *inner)? {
+            value @ (CheckedConst::Int(_) | CheckedConst::Float(_)) => Some(value),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -2,10 +2,11 @@
 
 use crate::checker::{DeclarationTable, Emitter};
 use mojito_ast::ast::{ArgConvention, Condition, Expr, ExprKind, Stmt, StmtKind, TStringPart};
-use mojito_checked::checked::{AnnotationSite, ExplicitDestroyInfo};
+use mojito_checked::checked::AnnotationSite;
 use mojito_checked::fact_store::FactMap;
 use mojito_common::error::TypeError;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::declaration::ExplicitDestroyInfo;
 use std::collections::HashMap;
 use std::collections::HashSet;
 

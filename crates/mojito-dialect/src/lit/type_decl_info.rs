@@ -5,7 +5,7 @@
 //! read at the type's arguments through a
 //! [`ParameterEvaluator`](crate::kgen::parameter_evaluator::ParameterEvaluator).
 //!
-//! `mojito_checked::declarations::Declarations` has the copies the check asks
+//! `crate::declarations::Declarations` has the copies the check asks
 //! over a `Ty`, and a change to one goes in both.
 
 use std::borrow::Cow;

@@ -4,10 +4,9 @@
 //! declarations beside the package it imports, which a lookup resolves on
 //! first use ([`ImportedDeclarations`]). It answers what the declarations
 //! decide of a type (its fields, its register-passability, whether its
-//! copy or drop runs code) and of a call (its requirement, its
-//! [`Signature`]), so the emitter and the dialects read one table
-//! below both, as upstream's passes read the `lit.struct` and `kgen`
-//! declarations of the module they run on.
+//! copy or drop runs code) and of a call (its requirement), so the check, the
+//! emitter, and the dialects' passes read one table, as upstream's passes read
+//! the `lit.struct` and `kgen` declarations of the module they run on.
 //!
 //! The dialects' `lit::type_decl_info::TypeDeclInfo` has the copies of the
 //! rules over a struct type that the passes ask of a type handle, and a change
@@ -23,19 +22,11 @@
 //! declaration from the package's bytecode on first lookup. A record a
 //! lookup reaches that does not decode is a miss the view notes, and the
 //! program verifier reports it against the program that reached it.
-//!
-//! A [`Signature`] is upstream's `getFunctionType()` on a body's
-//! generator: it reads a function's result, an argument's convention, or
-//! its raising effect from the declaration, and types the receiver and
-//! collectors, whose declared types the declaration does not spell per
-//! body, by the body's entry, as upstream types its entry block arguments.
-//! An undeclared body is the module initializer's: it takes no parameters,
-//! returns nothing, and never raises.
 
 use crate::declaration::{
     FunctionDeclaration, StructDeclaration, TraitDeclaration, TraitRequirement,
 };
-use crate::package::{PackageDeclarations, ReachedFailures};
+use crate::package_declarations::{PackageDeclarations, ReachedFailures};
 use mojito_ast::lang_items::LangItem;
 use mojito_types::origin::RefTy;
 use mojito_types::param_expr::ParamContext;

@@ -23,11 +23,11 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::{input_err, input_err_noloc};
 
+use crate::declaration::{InlineLevel, TraitDeclaration};
+use crate::declarations::ImportedDeclarations;
+use crate::package_declarations::PackageDeclarations;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::{InlineLevel, TraitDeclaration};
-use mojito_checked::declarations::ImportedDeclarations;
-use mojito_checked::package::PackageDeclarations;
 use mojito_symbol::symbol::{
     MODULE_INITIALIZER, is_closure_storage_name, is_trait_dispatch_symbol, split_method_symbol,
 };

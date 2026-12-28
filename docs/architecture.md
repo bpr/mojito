@@ -29,29 +29,31 @@ re-exports every crate at its historical module path (`mojito::checker`,
 Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
 (token/literal/errors/slot names) → `mojito-ast` (+ structural call binding and
 the lang-item table) → `mojito-types` (Ty/origins/ct) → `mojito-symbol` →
-`mojito-checked` → {`mojito-lexer` → `mojito-parser` → `mojito-module`,
-`mojito-hir`, `mojito-native-core`} → `mojito-dialect` → `mojito-emit` →
+{`mojito-lexer` → `mojito-parser` → `mojito-module`, `mojito-native-core`} →
+`mojito-dialect` → `mojito-checked` → `mojito-hir` → `mojito-emit` →
 `mojito-checker` → `mojito-vm` → {`mojito-native` →
 `mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade.
-`mojito-checker` sits on `mojito-dialect`, as upstream's `MojoParser` sits on
-its dialects, and nothing from the dialects to the backends depends on it. Note that
-the crate DAG is not the pipeline order: `mojito-native` sits **above** the VM
-because the elaborator owns its compile-time executor (`VmBackend::evaluate`),
-as upstream's elaborator owns its interpreter (what a compile-time `print`
+`mojito-checked`, `mojito-hir`, `mojito-emit`, and `mojito-checker` sit on
+`mojito-dialect`, as upstream's `MojoParser` sits on its dialects, and no
+dialect, pass, VM, or backend depends on any of them. Note that the crate DAG is
+not the pipeline order: `mojito-native` sits **above** the VM because the
+elaborator owns its compile-time executor (`VmBackend::evaluate`), as upstream's
+elaborator owns its interpreter (what a compile-time `print`
 writes is the elaboration's output, `Elaborated::compile_time_output`, which the
 CLI prints before a run's output or at compile time and an executable never
 prints), and `mojito-comptime` sits above the checker because it elaborates the
 program the check consumes. `mojito-dialect` may depend on `mojito-common`,
-`mojito-ast`, `mojito-types`, `mojito-symbol`, `mojito-checked`, and
-`mojito-native-core` (the target a layout is for) alone: it holds the Pliron dialects shaped
-like upstream's `hlcf`, `kgen`, `lit`, and `pop`, and needs `pliron` but never
-LLVM, so the default build holds it
+`mojito-ast`, `mojito-types`, `mojito-symbol`, and `mojito-native-core` (the
+target a layout is for) alone: it holds the Pliron dialects shaped like
+upstream's `hlcf`, `kgen`, `lit`, and `pop`, and needs `pliron` but never LLVM,
+so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). It never reaches the
 HIR region tree: a slot's number and the tag of a shadowing slot's name
 (`mojito_common::slot`) are below both. A program's declarations
-(`mojito_checked::declarations::Declarations`) sit in `mojito-checked`, and the
-values an op holds (registers, constants, a call's compile-time arguments and
-contracts, places, loans, labels, source locations, and effects), with the
+(`mojito_dialect::declarations::Declarations`), a package's records of its own
+(`package_declarations`), the values an op holds (registers, constants, a call's
+compile-time arguments and contracts, places, loans, labels, source locations,
+and effects), with the
 ownership rules `check-lifetimes` and `lower-lit` read (the move, loan,
 interior, and register-loan lattices, `ValueSet`, destructor and copy
 insertion's rules, a call's parameter contract, a consuming load's lowering),
@@ -236,10 +238,16 @@ runs upstream's interpreter passes over the clones at `-O0` alone
 (`ElaboratorOptions::optimize_interpreter`), and the VM loads them before
 `lower-arg-conventions` (`Backend::load_fragment`). `crates/mojito-runtime`
 remains the independently versioned native C-ABI runtime, depending on nothing
-above. `mojito-checked` also owns the checked declaration metadata the emitter
+above. `mojito-dialect` also owns the checked declaration metadata the emitter
 carries (`declaration`: `StructDeclaration` and `FunctionDeclaration`) and a
-compiled package's declaration records (`package`), so the checker and the
-emitter read one encoding of a library declaration with no edge between them.
+compiled package's declaration records (`package_declarations`), so the
+checker, the emitter, and the passes read one encoding of a library
+declaration. `mojito-checked`'s `package` holds what only the check and its
+importer read of a package: the file, whose units are checked programs, and the
+name lookups over the modules a link reached (`PackageScope`). An importer
+lends the package's context the emission of its units
+(`dialect::package::UnitEmission`), as upstream's `ModuleLoader` sits above
+the passes that run over what it loads.
 
 ## Big Picture
 
@@ -342,8 +350,8 @@ import (every compilation that links the bundled library):
   bytecode records, as upstream's package is bytecode throughout. The
   header holds the package's identity (package, compiler build identity,
   library root) and the byte range of the
-  declaration directory (`checked::package::DeclarationDirectory`). That
-  directory holds every name once, in one string section, and places each
+  declaration directory
+  (`dialect::package_declarations::DeclarationDirectory`). That directory holds every name once, in one string section, and places each
   library module once, by dotted name, with its link record, one record
   per library declaration, and one row per function, which names it once
   and holds its parameter count and the range of the unit it lowers
@@ -406,8 +414,8 @@ import (every compilation that links the bundled library):
   (`emission::emit_package_unit`), and then inserts drops, as
   upstream's importer lowers its semantic control flow and runs its
   lifetime pass on a body it materializes.
-- **A declaration's record** (`checked::package`) holds the declaration once,
-  as upstream's package holds it in one op every phase of its importer reads.
+- **A declaration's record** (`dialect::package_declarations`) holds the
+  declaration once, as upstream's package holds it in one op every phase of its importer reads.
   Its lowered part (`LoweredDeclaration`) is every struct and function
   declaration it lowers to (its own, its methods, the functions nested in or
   lifted from it) and its callables' effect summaries; it holds no path-stamped
@@ -429,7 +437,7 @@ import (every compilation that links the bundled library):
   so no two copies diverge. A compilation's check decodes a residue and joins
   it with the lowered part (`DeclarationInterface::join`).
 - **The declarations** are attached, never copied
-  (`mojito_checked::declarations::link_declarations`): the importer's
+  (`mojito_dialect::declarations::link_declarations`): the importer's
   `Declarations` holds
   its own declarations and an `ImportedDeclarations`, the shared
   `PackageDeclarations` (the declaration records' lowered parts), to
@@ -507,7 +515,7 @@ import (every compilation that links the bundled library):
   requirement's member function is its body, not another declaration of the
   name. The build refuses a library whose lowered declarations — functions,
   structs, and traits — imply other sets than its check scanned
-  (`checked::declaration::declared_overloads`). No module has a checker record
+  (`dialect::declaration::declared_overloads`). No module has a checker record
   of its own. The build's check exports the rows once the whole library is
   checked (`Checker::export_interfaces`); the declaration directory lists each
   module by path, and each declaration's record with every table key it holds
@@ -594,7 +602,7 @@ import (every compilation that links the bundled library):
   library's root (`std/collections/list.mojo`), as upstream's names
   `Mojo/stdlib/std/…`, and its declarations by linked name; the importer
   joins its own root back on when it reads the module table and decodes a
-  unit (`checked_package::LibraryRoot`), and the build refuses a package
+  unit (`package_declarations::LibraryRoot`), and the build refuses a package
   whose bytes name the root it was built under, so a package reads the
   same wherever it is installed. The build id (`MOJITO_BUILD_ID`, a digest
   of the compiler's sources and the bundled library's source, stamped by
@@ -4520,9 +4528,9 @@ a register-passable type passes as a value, a computed middle (`m > k + 50 <
 1000`) included: the link records it (`CheckedCompareLink::receiver_by_value`),
 since a middle, held for both of its links, has no read of its own. Which
 operands a link lends or takes by address, and how a chain binds each operand,
-is one rule (`mojito_dialect::call_bindings::{chain_link_sides,
-chain_link_binding, chain_operand_binding}`); the emitter builds the chain link
-by link (`Emitter::compare_chain`, `crates/mojito-emit/src/operators.rs`).
+is one rule (`chain_link_sides`, `chain_link_binding`, and
+`chain_operand_binding` in `crates/mojito-emit/src/operand_bindings.rs`); the
+emitter builds the chain link by link (`Emitter::compare_chain`, `crates/mojito-emit/src/operators.rs`).
 
 Augmented assignment (`place OP= rhs`) on a user-defined value dispatches to
 the dedicated in-place dunder rather than the binary operator: the checker
@@ -5958,7 +5966,7 @@ upstream's does: the checker builds it once
 its governed origin argument gives it, and a site that rebinds an application's
 origins settles those arguments beside them
 (`Checker::settle_member_mutabilities`). The member itself is found once, by
-`StructDeclaration::associated_member` (`mojito-checked/src/declaration.rs`),
+`StructDeclaration::associated_member` (`mojito-dialect/src/declaration.rs`),
 the lookup `inline-parametric`'s `StructDeclaration::associated_type` uses too,
 as upstream's substitution finds the alias in the conformance's witness: it
 picks the row, checks the application's arity, binds the application's origin

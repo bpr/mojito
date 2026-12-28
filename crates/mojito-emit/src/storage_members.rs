@@ -17,8 +17,8 @@ use pliron::op::Op;
 
 use mojito_ast::ast::DeclaredParam;
 use mojito_checked::checked::CheckedDef;
-use mojito_checked::declaration::SlotParameter;
 use mojito_common::slot::VarId;
+use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::kgen::param::domain::closed_type;
 use mojito_dialect::place::{Place, UseMode};

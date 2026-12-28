@@ -1,11 +1,13 @@
 //! Checked semantic handoff between the frontend and lowering.
 
 use mojito_ast::ast::{
-    ArgConvention, BindingMode, CollectionKind, Expr, ExprKind, ImportNames, InfixOp,
-    MethodProvenance, ParamKind, PrefixOp,
+    ArgConvention, BindingMode, CollectionKind, ImportNames, InfixOp, MethodProvenance, ParamKind,
+    PrefixOp,
 };
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
+use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
+use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{SimdDtype, Ty};
@@ -191,21 +193,6 @@ pub struct CheckedCallBoundary {
     pub arguments: Vec<CheckedCallArgumentBoundary>,
     /// Receiver/call-site generation changes, emitted at the call boundary.
     pub invalidations: Vec<InteriorInvalidation>,
-}
-
-/// A checker-proven adaptation applied at an abstract call boundary.
-///
-/// This is deliberately not inferred from the runtime value: a value-returning
-/// method may itself produce a reference-valued element.  Execution consults
-/// the retargeted declaration's ABI and performs this adapter only when that
-/// declaration returns through the reference ABI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum CheckedResultAdapter {
-    /// Mojo permits `Iterator.__next__ -> Element` to be implemented as
-    /// `__next__ -> ref[o] Element` when `Element: Copyable`.  An abstract call
-    /// observes the promised value result, so it must read and lifecycle-copy
-    /// the concrete reference return.
-    CopyIteratorReference,
 }
 
 /// Canonical checker-to-lowering contract for one selected method-like call.
@@ -1532,13 +1519,13 @@ pub struct CheckedInitializer {
 
 impl CheckedInitializer {
     /// `T(copy=x)`'s witness at `ty`: `Copyable`'s `__init__(out self, *,
-    /// copy: Self)` ([`crate::declaration::TraitDeclaration::copy_initializer`]).
+    /// copy: Self)` ([`mojito_dialect::declaration::TraitDeclaration::copy_initializer`]).
     pub fn copy(ty: Ty) -> Self {
         Self {
             ty,
             trait_name: "Copyable".to_string(),
             requirement: SymbolRef::new(
-                crate::declaration::TraitDeclaration::copy_initializer()
+                mojito_dialect::declaration::TraitDeclaration::copy_initializer()
                     .dispatch
                     .as_str(),
             ),
@@ -1668,28 +1655,6 @@ impl CheckedExpr {
     pub fn static_value_receiver(&self) -> Option<Ty> {
         self.static_receiver()
             .or_else(|| self.ty.clone().filter(|ty| ty.kind().is_simd()))
-    }
-}
-
-/// How an op that produces a fresh value returns it: in registers, or
-/// through a slot its caller provides.
-///
-/// Upstream's signature synthesizes
-/// a `ByRefResult` argument for a memory-only result and a raising
-/// callee's non-`None` one, and its `hlcf.if` stores a result not proven
-/// register-passable into a slot each arm moves its value into.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum ResultConvention {
-    #[default]
-    Direct,
-    /// Through a hidden slot at the op, upstream's `__call_result_tmp__`.
-    Slot,
-}
-
-impl ResultConvention {
-    /// [`Self::Slot`] for a result passed in memory, else [`Self::Direct`].
-    pub const fn slot_if(in_memory: bool) -> Self {
-        if in_memory { Self::Slot } else { Self::Direct }
     }
 }
 
@@ -3908,7 +3873,7 @@ pub struct CheckedDef {
     pub storage: Option<CheckedClosureStorage>,
     /// The level its inline decorator names, as upstream's function op
     /// records it.
-    pub inline: crate::declaration::InlineLevel,
+    pub inline: mojito_dialect::declaration::InlineLevel,
     /// Whether it is `@unavailable`: a signature with no body to lower.
     pub unavailable: bool,
 }
@@ -4006,7 +3971,7 @@ pub struct CheckedStruct {
     pub methods: Vec<CheckedMethod>,
     pub fieldwise_init: bool,
     /// Whether the struct carries `@__transparent_wrapper`
-    /// ([`crate::declaration::StructDeclaration::transparent_wrapper`]).
+    /// ([`mojito_dialect::declaration::StructDeclaration::transparent_wrapper`]).
     #[serde(default)]
     pub transparent_wrapper: bool,
 }
@@ -4053,7 +4018,7 @@ pub struct CheckedMethod {
     pub body: Vec<CheckedStmtId>,
     pub provenance: MethodProvenance,
     /// The level its inline decorator names.
-    pub inline: crate::declaration::InlineLevel,
+    pub inline: mojito_dialect::declaration::InlineLevel,
 }
 
 impl CheckedMethod {
@@ -4149,7 +4114,7 @@ impl CheckedTraitMethod {
 pub struct CheckedTraitDefault {
     pub body: Vec<CheckedStmtId>,
     /// The level its inline decorator names.
-    pub inline: crate::declaration::InlineLevel,
+    pub inline: mojito_dialect::declaration::InlineLevel,
 }
 
 /// A trait's `comptime` member requirement.
@@ -5723,7 +5688,8 @@ impl CheckedDefaultWrapper {
     /// upstream's `synthesizeDefaultTraitMethodWrapper` sets it, so a
     /// statically resolved call holds the forwarding call instead of the
     /// wrapper.
-    pub const INLINE: crate::declaration::InlineLevel = crate::declaration::InlineLevel::NoDebug;
+    pub const INLINE: mojito_dialect::declaration::InlineLevel =
+        mojito_dialect::declaration::InlineLevel::NoDebug;
 }
 
 /// A trait default as the check checked it: its trait's member.
@@ -5786,7 +5752,7 @@ pub struct DeclarationTables {
     pub struct_destructors: HashMap<String, HashMap<String, bool>>,
     /// Each struct's inherited trait defaults one of its own members
     /// provides, by struct, each method name and declared arity
-    /// ([`crate::declaration::StructDeclaration::provided_defaults`]); a
+    /// ([`mojito_dialect::declaration::StructDeclaration::provided_defaults`]); a
     /// struct with none has no entry.
     pub provided_defaults: HashMap<String, Vec<(String, usize)>>,
     /// Each of the program's own structs' declaring module path, by struct.
@@ -5866,12 +5832,12 @@ pub struct CheckedProgram {
 pub struct ConformanceFacts {
     /// Every trait the program declares, sorted by name. A compiler-known
     /// type conforms to none of them by its shape.
-    pub traits: Vec<crate::declaration::TraitDeclaration>,
+    pub traits: Vec<mojito_dialect::declaration::TraitDeclaration>,
     /// Each struct's synthesized lifecycle rows; see
-    /// [`crate::declaration::StructDeclaration::conformances`].
+    /// [`mojito_dialect::declaration::StructDeclaration::conformances`].
     pub structs: HashMap<String, Vec<StructConformance>>,
     /// Each struct's declared conformances; see
-    /// [`crate::declaration::StructDeclaration::declared`].
+    /// [`mojito_dialect::declaration::StructDeclaration::declared`].
     pub declared: HashMap<String, Vec<StructConformance>>,
     /// Each struct's unparameterized associated types (`Element` of `List`),
     /// sorted by member, each over the struct's own binders. The elaborator
@@ -5879,9 +5845,9 @@ pub struct ConformanceFacts {
     pub associated: HashMap<String, Vec<(String, mojito_types::types::Ty)>>,
     /// Each struct's parameterized associated types (`IteratorType[o]` of
     /// `List`), sorted by member; see
-    /// [`crate::declaration::StructDeclaration::parameterized_associated_types`].
+    /// [`mojito_dialect::declaration::StructDeclaration::parameterized_associated_types`].
     pub parameterized_associated:
-        HashMap<String, Vec<crate::declaration::ParameterizedAssociatedType>>,
+        HashMap<String, Vec<mojito_dialect::declaration::ParameterizedAssociatedType>>,
     /// Each struct's compile-time value members (`K` of `comptime K = 7`),
     /// sorted by member, each a parameter expression over the struct's own
     /// binders (`Self.n + 1`). The elaborator answers `T.K` from them once
@@ -5889,9 +5855,9 @@ pub struct ConformanceFacts {
     pub associated_values: HashMap<String, Vec<(String, mojito_types::param_expr::ParamExpr)>>,
     /// Each struct's parameterized compile-time value members (`get` of
     /// `comptime get[idx: Int]: Int`), sorted by member; see
-    /// [`crate::declaration::StructDeclaration::parameterized_associated_values`].
+    /// [`mojito_dialect::declaration::StructDeclaration::parameterized_associated_values`].
     pub parameterized_values:
-        HashMap<String, Vec<crate::declaration::ParameterizedAssociatedValue>>,
+        HashMap<String, Vec<mojito_dialect::declaration::ParameterizedAssociatedValue>>,
     /// Each own `@fieldwise_init` struct's synthesized `__init__`
     /// parameter conventions, one per field in order, as upstream's
     /// `StructEmitter::synthesizeFieldwiseInit` declares them from each
@@ -5900,44 +5866,8 @@ pub struct ConformanceFacts {
     /// (`OwnedMem`) for any other.
     pub fieldwise_conventions: HashMap<String, Vec<Option<ArgConvention>>>,
     /// Each own struct's witness tables; see
-    /// [`crate::declaration::StructDeclaration::witness_tables`].
-    pub witness_tables: HashMap<String, Vec<crate::declaration::WitnessTable>>,
-}
-
-/// One struct's conformance to one trait: it holds for the instances whose
-/// arguments satisfy any of `conditions`, each over the struct's own binders.
-/// No condition means no instance conforms.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct StructConformance {
-    pub trait_name: String,
-    pub conditions: Vec<mojito_types::types::GenericConstraint>,
-}
-
-/// A struct's explicit-destruction obligation, which its declaration carries
-/// for each struct that has one.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ExplicitDestroyInfo {
-    /// The `@explicit_destroy` message, or the reason a `not Deinitable
-    /// else "reason"` opt-out gives, or [`Self::default_message`].
-    pub message: String,
-    /// Whether `@explicit_destroy` or the opt-out declared `message`.
-    pub declared: bool,
-    #[serde(serialize_with = "sorted")]
-    pub destructors: HashMap<String, bool>,
-    /// Direct fields whose types carry their own explicit-destroy obligation.
-    #[serde(serialize_with = "sorted")]
-    pub fields: HashMap<String, String>,
-}
-
-impl ExplicitDestroyInfo {
-    /// The message of a struct `name` that is not `Deinitable` without
-    /// declaring `@explicit_destroy`.
-    pub fn default_message(name: &str) -> String {
-        let shown = mojito_types::types::unqualified_type_name(&Ty::new(
-            mojito_types::types::TyKind::Struct(SymbolRef::new(name), Vec::new()),
-        ));
-        format!("type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed")
-    }
+    /// [`mojito_dialect::declaration::StructDeclaration::witness_tables`].
+    pub witness_tables: HashMap<String, Vec<mojito_dialect::declaration::WitnessTable>>,
 }
 
 /// The declaration-owned location of a source annotation. Unlike the
@@ -6049,59 +5979,6 @@ pub enum GenericSite {
     },
 }
 
-/// A loan-transfer effect inferred from a callable's body: an accepted store
-/// into an outliving destination (`self` or a parameter) whose loan roots at
-/// another parameter or `self`.
-///
-/// Call sites replay the effect against their actuals, installing the
-/// caller-side loan the callee's store implies.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct TransferEffect {
-    pub dest: mojito_types::origin::SigOrigin,
-    pub src: mojito_types::origin::SigOrigin,
-    /// Whether the loan roots at the source parameter's own (borrowed)
-    /// storage — a `mut`/`ref` actual's place is loaned at the call — as
-    /// opposed to loans merely carried by an owned value moving through.
-    pub src_is_place: bool,
-    pub mutable: bool,
-}
-
-/// A higher-order transfer residue.
-///
-/// The callable's body calls through one of its own callable parameters, whose
-/// transfer effects are unknowable in the body (a `def(...)` annotation cannot
-/// spell effects).
-///
-/// Each call site — which knows the concrete callable — translates that
-/// callable's effects through the recorded argument mapping into effects of
-/// THIS callable and replays them against its own actuals.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CallThroughEffect {
-    pub callee: CallThroughCallee,
-    /// Signature abstraction of each inner-call argument slot.
-    pub args: Vec<CallThroughArg>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum CallThroughCallee {
-    /// An ordinary runtime parameter with a function type (its slot index).
-    RuntimeParam(usize),
-    /// A compile-time callable value parameter (its declaration name).
-    ValueParam(String),
-}
-
-/// How one inner-call actual maps to the enclosing signature.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct CallThroughArg {
-    /// The actual's own place, when rooted at the enclosing signature.
-    pub place: Option<mojito_types::origin::SigOrigin>,
-    /// Origins carried by the actual that abstract to the signature.
-    pub carried: Vec<mojito_types::origin::SigOrigin>,
-    /// Whether the actual's place or carried loans root at frame-local
-    /// storage — an escape if the inner callee stores them outward.
-    pub local: bool,
-}
-
 /// One caller-substituted transfer at a call site: which actual receives
 /// loans rooted at which caller origins. The emitter installs the loans.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -6158,108 +6035,6 @@ impl DeclarationEffect {
             return Vec::new();
         }
         arguments
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-/// Literal value retained after semantic checking for declaration metadata.
-pub enum CheckedConst {
-    Int(mojito_common::literal::IntLiteral),
-    Float(mojito_common::literal::FloatLiteral),
-    Bool(bool),
-    String(String),
-    None,
-    /// A default that is an `@implicit` conversion of `arg`: the omitted-arg
-    /// slot materializes by running the converting constructor `target` on the
-    /// folded literal (e.g. a `None` default for an `Optional[T]` parameter runs
-    /// the empty-Optional constructor). Produced only when the checker recorded
-    /// an implicit conversion at the default expression's span.
-    Construct {
-        target: SymbolRef,
-        arg: Box<Self>,
-        /// The constructor parameter a numeric-literal `arg` materializes
-        /// at before the call, as a written conversion's literal source
-        /// does ([`ImplicitConstruct::source_literal`]).
-        parameter: Option<Ty>,
-        /// The compile-time application the checker recorded for the
-        /// default's conversion call
-        /// ([`ImplicitConstruct::instantiated_args`]), over
-        /// the binders of the declaration holding the default, which each
-        /// call that takes the slot substitutes, as upstream's default is an
-        /// expression whose call carries its own parameter attributes. Empty
-        /// for a constructor that declares no binders.
-        #[serde(default)]
-        instantiated_args: Vec<mojito_types::types::TyArg>,
-    },
-    /// A default that is neither a folded literal nor a conversion of one
-    /// (`String("a")`, `TWO + 1`): the emitter lowers the expression as the
-    /// zero-parameter function `function`, and each call that takes the slot
-    /// materializes its compile-time application, which the elaborator
-    /// evaluates once per instance, as upstream's call binding writes the
-    /// default's parameter expression into the call.
-    ///
-    /// `arguments` applies the function's own compile-time parameters, in
-    /// the order of its declaration, over the binders of the declaration
-    /// holding the default: a conformer's wrapper reaches its trait member's
-    /// default at the wrapper's instantiation of the member. Empty when the
-    /// default's owner declares the function, whose binders it binds by
-    /// identity.
-    Evaluate {
-        function: SymbolRef,
-        arguments: Vec<mojito_types::types::TyArg>,
-    },
-}
-
-impl CheckedConst {
-    /// Convert an expression that is already a literal constant.
-    pub fn from_expr(expr: &Expr) -> Option<Self> {
-        match &expr.kind {
-            ExprKind::Int(value) => Some(Self::Int(value.clone())),
-            ExprKind::Float(value) => Some(Self::Float(value.clone())),
-            ExprKind::Bool(value) => Some(Self::Bool(*value)),
-            ExprKind::Str(value) => Some(Self::String(value.clone())),
-            ExprKind::None => Some(Self::None),
-            ExprKind::Prefix(PrefixOp::Neg, inner) => match Self::from_expr(inner)? {
-                Self::Int(value) => Some(Self::Int(value.neg())),
-                Self::Float(value) => Some(Self::Float(value.neg())),
-                _ => None,
-            },
-            ExprKind::Prefix(PrefixOp::Pos, inner) => match Self::from_expr(inner)? {
-                value @ (Self::Int(_) | Self::Float(_)) => Some(value),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// [`Self::from_expr`] over the node `id` of `tables`, through the uses
-    /// that take its value where it lies ([`CheckedTables::held`]).
-    pub fn from_node(tables: &CheckedTables, id: CheckedNodeId) -> Option<Self> {
-        match &tables.expression(tables.held(id))?.op {
-            CheckedOp::Int(value) => Some(Self::Int(value.clone())),
-            CheckedOp::Float(value) => Some(Self::Float(value.clone())),
-            CheckedOp::Bool(value) => Some(Self::Bool(*value)),
-            CheckedOp::Str(value) => Some(Self::String(value.clone())),
-            CheckedOp::None => Some(Self::None),
-            CheckedOp::Prefix(PrefixOp::Neg, inner, ..) => match Self::from_node(tables, *inner)? {
-                Self::Int(value) => Some(Self::Int(value.neg())),
-                Self::Float(value) => Some(Self::Float(value.neg())),
-                _ => None,
-            },
-            CheckedOp::Prefix(PrefixOp::Pos, inner, ..) => match Self::from_node(tables, *inner)? {
-                value @ (Self::Int(_) | Self::Float(_)) => Some(value),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// The literal a conversion default converts, or the default itself.
-    pub fn unconverted(&self) -> &Self {
-        match self {
-            Self::Construct { arg, .. } => arg.unconverted(),
-            _ => self,
-        }
     }
 }
 
@@ -7323,18 +7098,6 @@ fn node_subscript_lvalue(facts: &NodeFacts) -> Option<Box<CheckedSubscriptLValue
                 .map(|value_keyword| CheckedSubscriptLValue::Set { value_keyword })
         })
         .map(Box::new)
-}
-
-/// Write `map` sorted by key, so a record encodes the same bytes in every
-/// build.
-fn sorted<V: serde::Serialize, S: serde::Serializer>(
-    map: &HashMap<String, V>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serde::Serialize::serialize(
-        &map.iter().collect::<std::collections::BTreeMap<_, _>>(),
-        serializer,
-    )
 }
 
 macro_rules! node_facts {

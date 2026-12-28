@@ -862,18 +862,19 @@ pub struct Checker<'c> {
     transfer_frames: RefCell<Vec<TransferFrame>>,
     /// Inferred per-callable transfer effects, keyed by callable name
     /// (`name` / `Struct.method`); consulted at later call sites.
-    transfer_effects: RefCell<FactMap<String, Vec<mojito_checked::checked::TransferEffect>>>,
+    transfer_effects: RefCell<FactMap<String, Vec<mojito_dialect::declaration::TransferEffect>>>,
     /// First-seen callee effects per `apply_transfer_effects` lookup. The
     /// two-phase pass reruns the check when a callee's final committed
     /// effects differ from what its stalest call-site query observed.
-    effect_observations: RefCell<HashMap<String, Vec<mojito_checked::checked::TransferEffect>>>,
+    effect_observations: RefCell<HashMap<String, Vec<mojito_dialect::declaration::TransferEffect>>>,
     /// Inferred higher-order call-through residues per callable, keyed like
     /// `transfer_effects`; each call site resolves them against the concrete
     /// callable it supplies.
-    call_through_effects: RefCell<FactMap<String, Vec<mojito_checked::checked::CallThroughEffect>>>,
+    call_through_effects:
+        RefCell<FactMap<String, Vec<mojito_dialect::declaration::CallThroughEffect>>>,
     /// First-seen call-through observations, mirroring `effect_observations`.
     call_through_observations:
-        RefCell<HashMap<String, Vec<mojito_checked::checked::CallThroughEffect>>>,
+        RefCell<HashMap<String, Vec<mojito_dialect::declaration::CallThroughEffect>>>,
     /// Origins transferred into a binding by a callee's store (keyed by the
     /// binding's owner) — an interior-mutability overlay over the
     /// aggregate-origin scopes, merged on lookup.
@@ -1128,8 +1129,8 @@ impl<'c> Checker<'c> {
 
     fn new_seeded(
         ctx: &'c Context,
-        transfer_seed: HashMap<String, Vec<mojito_checked::checked::TransferEffect>>,
-        call_through_seed: HashMap<String, Vec<mojito_checked::checked::CallThroughEffect>>,
+        transfer_seed: HashMap<String, Vec<mojito_dialect::declaration::TransferEffect>>,
+        call_through_seed: HashMap<String, Vec<mojito_dialect::declaration::CallThroughEffect>>,
     ) -> Self {
         // The bundled seeds are never inferred from bodies, so a prior
         // round's committed map overlays them rather than replacing them.
@@ -3159,7 +3160,7 @@ impl<'c> Checker<'c> {
     /// argument: a result whose declared type (the selected callee's, an
     /// initializer's struct at its own parameters, else the node's own) is
     /// memory-only is returned through memory
-    /// ([`mojito_checked::checked::ResultConvention::Slot`]),
+    /// ([`mojito_dialect::declaration::ResultConvention::Slot`]),
     /// as is any raising callee's non-`None` result, since a throwing
     /// signature's ABI result is its error flag; so is an implicit
     /// conversion's when its type is memory-only or its constructor raises.
@@ -3663,7 +3664,7 @@ impl MethodSig {
 enum SignatureDefault {
     /// A literal, as its lowered declaration's constant before any
     /// conversion to the parameter type.
-    Constant(mojito_checked::checked::CheckedConst),
+    Constant(mojito_dialect::declaration::CheckedConst),
     /// Any other default, which the lowered declaration runs as code.
     Evaluated,
 }
@@ -3671,9 +3672,9 @@ enum SignatureDefault {
 impl SignatureDefault {
     /// The attribute of a lowered declaration's default: its literal, a
     /// conversion of a literal being the parameter type's.
-    fn of_declared(declared: &mojito_checked::checked::CheckedConst) -> Self {
+    fn of_declared(declared: &mojito_dialect::declaration::CheckedConst) -> Self {
         match declared {
-            mojito_checked::checked::CheckedConst::Evaluate { .. } => Self::Evaluated,
+            mojito_dialect::declaration::CheckedConst::Evaluate { .. } => Self::Evaluated,
             declared => Self::Constant(declared.unconverted().clone()),
         }
     }
@@ -3703,8 +3704,8 @@ struct StructInfo {
     /// survive into the indirect call's op.
     callable_target: Option<String>,
     /// The witness table of each declared conformance, verified at
-    /// definition; see [`mojito_checked::declaration::StructDeclaration::witness_tables`].
-    witness_tables: Vec<mojito_checked::declaration::WitnessTable>,
+    /// definition; see [`mojito_dialect::declaration::StructDeclaration::witness_tables`].
+    witness_tables: Vec<mojito_dialect::declaration::WitnessTable>,
     /// The condition of each conditional conformance, compiled once with
     /// the header's binders open.
     #[serde(serialize_with = "interface::sorted")]
@@ -3950,7 +3951,7 @@ fn runtime_param_arg_expressions<'a>(
 /// carry: one entry per struct whose self-type is not `Deinitable`.
 fn explicit_destroy_types(
     checker: &Checker,
-) -> HashMap<String, mojito_checked::checked::ExplicitDestroyInfo> {
+) -> HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo> {
     checker
         .structs
         .own()
@@ -3963,9 +3964,9 @@ fn explicit_destroy_types(
             (!checker.is_deinitable(&self_ty)).then(|| {
                 (
                     name.clone(),
-                    mojito_checked::checked::ExplicitDestroyInfo {
+                    mojito_dialect::declaration::ExplicitDestroyInfo {
                         message: info.explicit_destroy_message.clone().unwrap_or_else(|| {
-                            mojito_checked::checked::ExplicitDestroyInfo::default_message(name)
+                            mojito_dialect::declaration::ExplicitDestroyInfo::default_message(name)
                         }),
                         declared: info.explicit_destroy_message.is_some(),
                         destructors: info.explicit_destructors.clone(),
@@ -3995,7 +3996,7 @@ fn explicit_destroy_types(
 fn run_explicit_destroy(
     checker: &Checker,
     program: &[Stmt],
-    struct_types: &HashMap<String, mojito_checked::checked::ExplicitDestroyInfo>,
+    struct_types: &HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
 ) -> Result<(), TypeError> {
     let emitter = checker.emitter.borrow();
     let deletability = checker.explicit_destroy_deletability.borrow();
@@ -4411,8 +4412,8 @@ impl ParameterizedMember {
         &self,
         name: &str,
         is_origin: impl Fn(&[mojito_ast::ast::TypeParam], usize) -> bool,
-    ) -> Option<mojito_checked::declaration::ParameterizedAssociatedType> {
-        use mojito_checked::declaration::AssociatedParameter;
+    ) -> Option<mojito_dialect::declaration::ParameterizedAssociatedType> {
+        use mojito_dialect::declaration::AssociatedParameter;
 
         let MemberTemplate::Type {
             declared, template, ..
@@ -4446,7 +4447,7 @@ impl ParameterizedMember {
                 }
             })
             .collect();
-        Some(mojito_checked::declaration::ParameterizedAssociatedType {
+        Some(mojito_dialect::declaration::ParameterizedAssociatedType {
             name: name.to_string(),
             params,
             template: template.clone(),
@@ -4461,9 +4462,9 @@ impl ParameterizedMember {
     fn checked_value_fact(
         &self,
         name: &str,
-    ) -> mojito_checked::declaration::ParameterizedAssociatedValue {
+    ) -> mojito_dialect::declaration::ParameterizedAssociatedValue {
         let (decls, body) = self.generator_view();
-        mojito_checked::declaration::ParameterizedAssociatedValue {
+        mojito_dialect::declaration::ParameterizedAssociatedValue {
             name: name.to_string(),
             params: decls.to_vec(),
             body,
@@ -4520,25 +4521,25 @@ struct TransferFrame {
     /// Compile-time callable value parameters (decl names) in scope in this
     /// body — call-through recording keys on them.
     value_callables: Vec<String>,
-    effects: Vec<mojito_checked::checked::TransferEffect>,
+    effects: Vec<mojito_dialect::declaration::TransferEffect>,
     /// Every effect recorded on this frame, in order, with the stored type
     /// of each latent one: an outward store of a symbolic value that may
     /// carry a loan once instantiated. A latent effect is not published; it
     /// is kept for an instance derived from this body, whose own check would
     /// record it at a loan-carrying argument.
-    recorded: Vec<(mojito_checked::checked::TransferEffect, Option<Ty>)>,
+    recorded: Vec<(mojito_dialect::declaration::TransferEffect, Option<Ty>)>,
     /// A latent store whose origin would escape: an instance at a
     /// loan-carrying argument rejects the store, so the body's facts are not
     /// captured for one to be derived from.
     latent_escapes: bool,
-    call_throughs: Vec<mojito_checked::checked::CallThroughEffect>,
+    call_throughs: Vec<mojito_dialect::declaration::CallThroughEffect>,
 }
 
 impl TransferFrame {
     /// Record `effect`, published unless `latent` names the stored type
     /// that makes it latent. An effect already recorded keeps its place in
     /// the order, and a latent one recorded again for real is published.
-    fn record(&mut self, effect: mojito_checked::checked::TransferEffect, latent: Option<Ty>) {
+    fn record(&mut self, effect: mojito_dialect::declaration::TransferEffect, latent: Option<Ty>) {
         let published = latent.is_none();
         if let Some((_, kept_latent)) = self.recorded.iter_mut().find(|(kept, _)| *kept == effect) {
             if published && kept_latent.take().is_some() {
@@ -4570,7 +4571,7 @@ struct MethodCallResolution {
     conventions: Vec<Option<ArgConvention>>,
     self_convention: Option<ArgConvention>,
     return_type: Ty,
-    result_adapter: Option<mojito_checked::checked::CheckedResultAdapter>,
+    result_adapter: Option<mojito_dialect::value::CheckedResultAdapter>,
     raises: bool,
     error: Option<Ty>,
     mutates_receiver: bool,

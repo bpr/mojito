@@ -106,9 +106,9 @@ use pliron_llvm::ops::{
 use pliron_llvm::types::{FuncType, VoidType};
 
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::InlineLevel;
 use mojito_dialect::call_bindings::{ParameterBinding, parameter_bindings_of, slot_types};
 use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::declaration::InlineLevel;
 use mojito_dialect::display::source;
 use mojito_dialect::hlcf::ops::{ReturnOp as HlcfReturnOp, UnreachableOp as HlcfUnreachableOp};
 use mojito_dialect::import::register_name;

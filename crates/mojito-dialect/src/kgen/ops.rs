@@ -42,7 +42,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::apint::APInt;
 use pliron::verify_err;
 
-use mojito_checked::declaration::InlineLevel;
+use crate::declaration::InlineLevel;
 
 use mojito_types::origin::CallableEnvironment;
 

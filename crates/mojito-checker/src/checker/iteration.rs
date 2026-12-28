@@ -489,12 +489,17 @@ impl Checker<'_> {
                         prepare_param_decls: declared_call_list(&iter, &iter_arguments),
                         prepare_instantiated_args: iter_arguments,
                         next: Box::new(mojito_checked::checked::CheckedIteratorCall {
-                            target: SymbolRef::new(method_lowered_name(TRAIT_DISPATCH, "__next__", &next, None)),
+                            target: SymbolRef::new(method_lowered_name(
+                                TRAIT_DISPATCH,
+                                "__next__",
+                                &next,
+                                None,
+                            )),
                             result_ty: element,
                             reference_result: None,
                             raises: Some(exhaustion.clone()),
                             result_adapter: Some(
-                                mojito_checked::checked::CheckedResultAdapter::CopyIteratorReference,
+                                mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference,
                             ),
                             refined_bound: recorded_selecting_bound(&iterator_ty, next_bound),
                             param_decls: Vec::new(),

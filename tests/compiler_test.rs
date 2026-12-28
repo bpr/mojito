@@ -3996,9 +3996,10 @@ fn an_importer_answers_no_package_struct_conformance_again() {
 
 #[test]
 fn a_package_reads_back_to_the_bytes_it_was_written_as() {
-    use mojito::checked_package::{
-        DeclarationRecords, DeclaringModules, InterfaceTable, LibraryRoot, PackageBytes,
-        PackageHeader, PackagedModule, read_package, write_package,
+    use mojito::checked_package::{PackageHeader, read_package, write_package};
+    use mojito::dialect::package_declarations::{
+        DeclarationRecord, DeclarationRecords, DeclaringModules, InterfaceTable, LibraryRoot,
+        PackageBytes, PackagedModule,
     };
     let source = "def main():\n    var xs: List[Int] = [1]\n    print(len(xs))\n";
     let entry = std::path::Path::new("/probe/main.mojo");
@@ -4038,7 +4039,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
             records
                 .declarations
                 .entry(declaration.to_string())
-                .or_insert_with(|| mojito::checked_package::DeclarationRecord {
+                .or_insert_with(|| DeclarationRecord {
                     module: declaring.module(declaration).expect("declared").to_string(),
                     ..Default::default()
                 })
@@ -4073,7 +4074,7 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
     })
     .expect("write");
     let package = read_package(PackageBytes::Owned(bytes.clone()), &root).expect("read");
-    assert_ne!(modules, [] as [mojito::checked_package::PackagedModule; 0]);
+    assert_ne!(modules, [] as [PackagedModule; 0]);
     assert_eq!(package.declarations.modules().len(), modules.len());
     for (position, (read, written)) in package.declarations.modules().zip(&modules).enumerate() {
         assert_eq!(

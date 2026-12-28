@@ -35,7 +35,7 @@ use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
-use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
+use crate::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
 use mojito_common::slot::VarId;
 use mojito_types::origin::{CallableEnvironment, RefTy};
 use mojito_types::types::{FuncTy, Ty, TyKind};

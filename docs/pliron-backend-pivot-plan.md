@@ -1288,7 +1288,7 @@ package's checked syntax.
 |---|---|---|---|---|
 | W7.1 | R3566 (landed 2026-12-27) | The checker sits below the dialects, where upstream's parser sits above them. Landed with the context made before the check and borrowed by the checker, and with `emit_mir` and the package build in it too. What was found is below. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores) |
 | W7.1b | R3735 | A compiled program read twice is emitted again, into a second context. | No compile emits its program into two contexts. | W7.1 |
-| W7.2 | R3567 | The checked facts sit below the dialects, so none can hold a dialect's type. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
+| W7.2 | R3567 (landed 2026-12-27) | The checked facts sit below the dialects, so none can hold a dialect's type. Landed with the declarations and a package's records of its own in `mojito-dialect`, and a call's checked form still in `mojito-checked`. What was found is below. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
 | W7.3 | R3568 | The checker has no wrapper over a dialect type. | Each query answers as `Ty`'s does over the types of the corpus's checked programs. | W7.2 |
 | W7.4 | R3569 | A type is spelled in a diagnostic from its `Ty`. | Both spell every type of the corpus's checked programs alike. | W7.3 |
 | W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3, R2144 (one generator type) |
@@ -1358,7 +1358,7 @@ package's checked syntax.
 | W10.3 | R3619 | A function's signature is a row of the checker's tables. | A call reads its callee's signature from the op. | W10.2 |
 | W10.4 | R3620 | A `comptime` alias is a row of the checker's tables. | An alias is read from its op. | W10.2 |
 | W10.5 | R3621 | A conformance is recorded in a table, then written as an op. | `ConformanceFacts` and `DeclarationTables` are deleted. | W10.3, W10.4 |
-| W10.6 | R3622 | A package's declarations are read from their own table format. | Both files are deleted. | W10.5 |
+| W10.6 | R3622 | A package's declarations are read from their own table format. | The three files are deleted. | W10.5 |
 | W10.7 | R3623 | Derived methods are written as syntax before the check. | `synth.rs` is deleted. | W10.6 |
 | W10.8 | R3624 | An argument's unbound parameters are written into the syntax before the check. | It is deleted. | W10.6 |
 | W10.9 | R3625 | A pass rewrites a program's syntax before the check. | `mojito-comptime` is gone from the workspace. | W10.7, W10.8 |
@@ -2103,6 +2103,26 @@ package's checked syntax.
     for its build id.
   - An edit to a dialect now rebuilds the checker too, as upstream's does its
     parser.
+- What R3567 (W7.2) found, on 2026-12-27:
+  - `mojito-checked`'s `package.rs` divides in two. The bytes, the directory,
+    and the declaration records are `mojito-dialect`'s `package_declarations`,
+    which the import and the passes read. The check's name lookups over the
+    modules its link reached stay, with the file, whose units are checked
+    programs.
+  - `PackageBodies` stays in the dialects, contrary to the entry, since the
+    passes and the elaborator read it. Decoding a unit left it: an importer
+    lends it a closure (`UnitEmission`).
+  - A call's checked form stays in `mojito-checked`, contrary to the entry. The
+    rules that read it had the emitter alone as a caller, and are now its own
+    (`operand_bindings`).
+  - `mojito-native`, `mojito-pliron`, and `mojito-comptime` no longer depend on
+    `mojito-checked`.
+  - The library's package is unchanged but for its build id, and so are `run`'s
+    and `emit-mir`'s output and exit code for 150 programs from six folders of
+    `assets/`.
+  - An edit to a dialect now rebuilds `mojito-checked` and `mojito-hir` too, and
+    an edit to `checked.rs` no longer rebuilds the dialects, the VM, or the
+    elaborator.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

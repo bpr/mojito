@@ -121,6 +121,7 @@ mod keyword_collectors;
 mod loans;
 mod methods;
 mod mlir_ops;
+mod operand_bindings;
 mod operators;
 mod origin_loans;
 mod places;

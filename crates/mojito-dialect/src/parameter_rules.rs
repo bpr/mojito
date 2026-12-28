@@ -17,9 +17,9 @@ use pliron::context::Context;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
+use crate::declaration::SlotParameter;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
-use mojito_checked::declaration::SlotParameter;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
     is_initializer_member, lifted_owner, owns_binder, split_method_symbol,

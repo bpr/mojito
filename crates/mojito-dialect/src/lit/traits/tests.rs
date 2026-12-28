@@ -2,8 +2,8 @@
 //! requirement is a method named by its dispatch symbol. What each op
 //! accepts and refuses is a case under `tests/dialect_verifier/lit/`.
 
+use crate::declaration::CheckedConst;
 use mojito_ast::ast::ArgConvention;
-use mojito_checked::checked::CheckedConst;
 use mojito_common::literal::IntLiteral;
 use mojito_types::param_expr::ParamId;
 use mojito_types::types::{ParamDecl, Ty};

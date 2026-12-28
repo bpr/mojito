@@ -20,7 +20,7 @@ use crate::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
 use crate::runtime::RuntimeError;
 use crate::timing;
 use crate::{Stmt, ast::StmtKind, parse};
-use mojito_checked::declarations::Declarations;
+use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;

@@ -30,13 +30,13 @@ use mojito_checked::checked::{
     CheckedDef, CheckedNodeId, CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId,
     CheckedStmtOp, CheckedTables,
 };
-use mojito_checked::declaration::TraitDeclaration;
-use mojito_checked::declarations::Declarations;
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::lends_parameter_immutably;
+use mojito_dialect::declaration::TraitDeclaration;
+use mojito_dialect::declarations::Declarations;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{import_declaration, undeclared_signature};

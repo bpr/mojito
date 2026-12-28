@@ -2,9 +2,9 @@
 //! an argument anchor's, a binding's spelling, an initializer's
 //! `out self`, and the owned variadic pack.
 
+use crate::declaration::FunctionDeclaration;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::LayoutSlot;
-use mojito_checked::declaration::FunctionDeclaration;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 
 use crate::call_contract::CalleeSignature;

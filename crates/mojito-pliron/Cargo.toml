@@ -8,7 +8,6 @@ publish = false
 [dependencies]
 llvm-sys = { version = "231" }
 mojito-ast = { path = "../mojito-ast" }
-mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 # The lowering through the dialects (`kgen_to_llvm`) reads the elaborator's
 # `mojito-dialect` ops and builds `pliron-llvm` ones

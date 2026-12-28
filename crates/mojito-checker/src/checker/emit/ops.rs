@@ -24,10 +24,10 @@ use mojito_checked::checked::{
     CheckedSequenceTarget, CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedStruct,
     CheckedStructComptime, CheckedSubscriptArg, CheckedTStringPart, CheckedTarget,
     CheckedTargetKind, CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
-    CheckedWithItem, MatchEmission, ResultConvention,
+    CheckedWithItem, MatchEmission,
 };
-use mojito_checked::declaration::InlineLevel;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::declaration::{InlineLevel, ResultConvention};
 use std::collections::HashMap;
 
 /// An expression op, its candidate lists

@@ -25,7 +25,7 @@ use super::{
     DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
     ReflectedFieldStep, VariantOp,
 };
-use crate::declaration::{
+use mojito_dialect::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
 };
 use mojito_types::ct::CtValue;

@@ -18,9 +18,9 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{ArgSlot, CallSlots, CallVariadics, match_call_slots};
 use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
-use mojito_checked::declaration::{FunctionDeclaration, TraitRequirement};
-use mojito_checked::declarations::Declarations;
 use mojito_dialect::call_contract::CalleeSignature;
+use mojito_dialect::declaration::{FunctionDeclaration, TraitRequirement};
+use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, PassingKind, PogDefault, PogMetadata, VariadicKind,
@@ -327,9 +327,9 @@ pub fn subscript_keyword_names(
 pub mod tests {
     use super::{CallShape, ShapedCallee, Unplaced, place_operands};
 
-    use mojito_checked::checked::CheckedConst;
-    use mojito_checked::declaration::FunctionDeclaration;
     use mojito_common::literal::IntLiteral;
+    use mojito_dialect::declaration::CheckedConst;
+    use mojito_dialect::declaration::FunctionDeclaration;
     use mojito_types::types::Ty;
     use pliron::context::Context;
 

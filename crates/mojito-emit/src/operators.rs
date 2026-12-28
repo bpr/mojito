@@ -30,16 +30,17 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
+use crate::operand_bindings::{
+    OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
+};
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::checked::{
     CheckedCallContract, CheckedCompareLink, CheckedExpr, CheckedNodeId, CheckedOp,
-    CheckedTruthinessCall, ImplicitConstruct, ImplicitOp, ResultConvention, VariantOp,
+    CheckedTruthinessCall, ImplicitConstruct, ImplicitOp, VariantOp,
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_bindings::{
-    OperandBinding, chain_link_binding, chain_link_sides, chain_operand_binding,
-};
+use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{ComptimeIfOp, ComptimeYieldOp, IfOp, YieldOp, new_op};
 use mojito_dialect::import::{binary_op, unary_op};
 use mojito_dialect::kgen::constant::import_const;

@@ -50,8 +50,11 @@ migration stage lands (step 5 of `docs/pliron-future.md`, the roadmap's
      that needs LLVM. Each Mojito edge is declared by the slice that first
      uses it, since Cargo warns about an unused dependency. R3046 added
      `mojito-types`, `mojito-ast` (`Dtype`), and `mojito-common` (the
-     literals); R3048 added `mojito-mir` and `mojito-checked`.
-     `postcard` is a test-only dependency, for the encoding comparison.
+     literals); R3048 added `mojito-mir` and `mojito-checked`. Neither is a
+     dependency now: `mojito-mir` is gone (R3510), and `mojito-checked` sits
+     above the dialects (R3567).
+     `postcard` was a test-only dependency, for the encoding comparison, until
+     R3567 brought a package's declaration records here.
    - Re-exports `pliron` (`mojito::dialect::pliron`), since its functions
      take a Pliron `Context` and the root's own `pliron` dependency is
      optional, behind `backend-pliron`.

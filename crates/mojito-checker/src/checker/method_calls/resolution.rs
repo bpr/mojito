@@ -670,9 +670,8 @@ impl Checker<'_> {
                         )
                     },
                 ),
-                result_adapter: (method == "__next__" && sig.ref_return.is_none()).then_some(
-                    mojito_checked::checked::CheckedResultAdapter::CopyIteratorReference,
-                ),
+                result_adapter: (method == "__next__" && sig.ref_return.is_none())
+                    .then_some(mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference),
                 raises: sig.raises,
                 error: sig.error.as_ref().map(|error| {
                     self.close_method_values(
@@ -921,7 +920,7 @@ fn collector_element_failure(sig: &MethodSig, failure: &TypeError) -> Option<Str
 /// Trait member signature `member` of trait `trait_name` with the trait's
 /// `_Self` binder bound to `receiver`.
 fn member_at_receiver(member: &MethodSig, trait_name: &str, receiver: &Ty) -> MethodSig {
-    let binder = mojito_checked::declaration::TraitDeclaration::self_binder(trait_name);
+    let binder = mojito_dialect::declaration::TraitDeclaration::self_binder(trait_name);
     let subst = mojito_types::types::TySubst::from([(binder.id().clone(), receiver.clone())]);
     let at = |ty: &Ty| mojito_types::types::substitute(ty, &subst);
     let mut bound = member.clone();

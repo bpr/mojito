@@ -8989,7 +8989,7 @@ fn library_bodies_emit() {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(&row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if let Err(error) = emit_package_unit(package.bodies.package(), row) {
+                    if let Err(error) = emit_package_unit(&package.units, row) {
                         let name = package.declarations.body_name(row);
                         wrong
                             .lock()

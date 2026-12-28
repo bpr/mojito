@@ -15,10 +15,10 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::owned_convention;
+use mojito_dialect::declaration::{FunctionDeclaration, StructDeclaration};
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;

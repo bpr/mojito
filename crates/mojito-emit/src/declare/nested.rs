@@ -19,14 +19,12 @@ use std::collections::HashMap;
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::checked::{
-    CheckedDef, CheckedProgram, CheckedSignature, CheckedStmtId, ResultConvention,
-    StructConformance,
+use mojito_checked::checked::{CheckedDef, CheckedProgram, CheckedSignature, CheckedStmtId};
+use mojito_dialect::declaration::{
+    FunctionDeclaration, FunctionProvenance, InlineLevel, ResultConvention, StructConformance,
+    StructDeclaration, Witness, WitnessTable,
 };
-use mojito_checked::declaration::{
-    FunctionDeclaration, FunctionProvenance, InlineLevel, StructDeclaration, Witness, WitnessTable,
-};
-use mojito_checked::declarations::Declarations;
+use mojito_dialect::declarations::Declarations;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OwnerId, RefTy};
 use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKind};

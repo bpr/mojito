@@ -10,8 +10,8 @@ use pliron::context::Context;
 use pliron::printable::Printable;
 
 use mojito_checked::checked::CheckedProgram;
-use mojito_checked::declarations::Declarations;
 use mojito_checked::unit::LoweringUnit;
+use mojito_dialect::declarations::Declarations;
 use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::location::Locate;

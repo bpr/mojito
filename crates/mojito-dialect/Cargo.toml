@@ -10,16 +10,13 @@ publish = false
 # Pliron but no LLVM (tests/backend_isolation_test.rs). Each Mojito edge is added by
 # the slice that first uses it (docs/notes/hlcf-dialect.md, decision 1): the
 # parameter attribute (R3046) adds `mojito-types`, `mojito-ast` (`Dtype`),
-# and `mojito-common` (the literals); the module round trip (R3048) adds
-# `mojito-checked` (declarations);
-# the move of the declarations below the dialects (R3276) adds `mojito-symbol`, the
+# and `mojito-common` (the literals); the declarations add `mojito-symbol`, the
 # symbol vocabulary (`MODULE_INITIALIZER`, a requirement's method); a type's
 # native layout (R3561) adds `mojito-native-core`, the target it is for.
-# `postcard` only checks, in tests, that a round trip keeps a value's
-# encoding.
+# `mojito-checked` sits above (R3567): a checked fact may name a dialect's
+# type, never the reverse.
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
-mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 mojito-native-core = { path = "../mojito-native-core" }
 mojito-symbol = { path = "../mojito-symbol" }
@@ -27,13 +24,14 @@ mojito-types = { path = "../mojito-types" }
 # A package's functions, which gain the clones its bodies' finishes make
 # while a pass reads the table (`kgen::module`).
 elsa = "1.11.2"
+# A package's declaration records, mapped from its file and decoded
+# (`package_declarations`).
+memmap2.workspace = true
 pliron = "0.20.0"
+postcard.workspace = true
 # The legality check's error, as Pliron's own (`dialect_legality`).
 serde.workspace = true
 thiserror = "2.0.21"
-
-[dev-dependencies]
-postcard.workspace = true
 
 [lints]
 workspace = true

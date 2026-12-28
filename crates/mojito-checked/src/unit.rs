@@ -11,9 +11,10 @@ use crate::checked::{
     CheckedStruct, CheckedTables, DeclarationEffect, DeclarationSites, GenericSite, StructShell,
     WalkResult, Walked,
 };
-use crate::declaration::{StructDeclaration, TraitDeclaration};
-use crate::package::{LibraryRoot, ProgramConstants, ProgramOverloads};
+use crate::package::{ProgramConstants, ProgramOverloads};
 use mojito_common::token::SyntaxId;
+use mojito_dialect::declaration::{StructDeclaration, TraitDeclaration};
+use mojito_dialect::package_declarations::LibraryRoot;
 use mojito_types::origin::encoding_packaged_owners;
 use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
 use std::collections::HashMap;

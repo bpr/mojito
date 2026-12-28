@@ -10,7 +10,7 @@ use super::*;
 use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::{Witness, WitnessTable};
+use mojito_dialect::declaration::{Witness, WitnessTable};
 use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_symbol};
 use mojito_types::conformance::{
     Conformance, LIFECYCLE_TRAITS, StructTraitRule, struct_trait_rule,
@@ -1157,11 +1157,11 @@ impl Checker<'_> {
 
     /// Enter the member scope of trait `name`, as [`Self::enter_struct_scope`]
     /// enters a struct's: its one binder `_Self`
-    /// ([`TraitDeclaration::self_binder`](mojito_checked::declaration::TraitDeclaration::self_binder))
+    /// ([`TraitDeclaration::self_binder`](mojito_dialect::declaration::TraitDeclaration::self_binder))
     /// encloses its members, and `Self` is that binder's type. Returns
     /// `Self` and the saved outer scope for `exit_struct_scope`.
     pub(super) fn enter_trait_scope(&mut self, name: &str) -> (Ty, SavedStructScope) {
-        use mojito_checked::declaration::TraitDeclaration;
+        use mojito_dialect::declaration::TraitDeclaration;
         let self_ty = TraitDeclaration::self_type(name);
         let binder = mojito_ast::ast::TypeParam {
             name: TraitDeclaration::SELF_BINDER.to_string(),
@@ -3078,9 +3078,9 @@ impl Checker<'_> {
             .own()
             .iter()
             .map(
-                |(name, info)| mojito_checked::declaration::TraitDeclaration {
+                |(name, info)| mojito_dialect::declaration::TraitDeclaration {
                     name: name.clone(),
-                    param_decls: vec![mojito_checked::declaration::TraitDeclaration::self_binder(
+                    param_decls: vec![mojito_dialect::declaration::TraitDeclaration::self_binder(
                         name,
                     )],
                     refines: info.refines.clone(),
@@ -3089,7 +3089,7 @@ impl Checker<'_> {
                         .iter()
                         .map(|(name, arity, overload)| {
                             let sig = &info.methods[name][*overload];
-                            mojito_checked::declaration::TraitRequirement {
+                            mojito_dialect::declaration::TraitRequirement {
                                 name: name.clone(),
                                 arity: *arity,
                                 dispatch: method_lowered_name("__trait_dispatch", name, sig, None),
@@ -3125,7 +3125,7 @@ impl Checker<'_> {
                     .filter_map(|required| {
                         let conditions =
                             self.struct_conformance_conditions(name, info, required)?;
-                        Some(mojito_checked::checked::StructConformance {
+                        Some(mojito_dialect::declaration::StructConformance {
                             trait_name: (*required).to_string(),
                             conditions,
                         })
@@ -4020,7 +4020,7 @@ impl Checker<'_> {
                 let info = self.structs.get(name)?;
                 Some(Linear {
                     message: info.explicit_destroy_message.clone().unwrap_or_else(|| {
-                        mojito_checked::checked::ExplicitDestroyInfo::default_message(name)
+                        mojito_dialect::declaration::ExplicitDestroyInfo::default_message(name)
                     }),
                     archetype: false,
                     destroy_type: Some(name.to_string()),
@@ -5121,7 +5121,7 @@ fn copyable_copy_requirement() -> MethodSig {
 /// `_Self` and its own binders, and a call through the bound leaving the
 /// slot out runs under the receiver's type and the call's arguments.
 fn requirement_default(default: &mojito_ast::ast::Expr) -> SignatureDefault {
-    mojito_checked::checked::CheckedConst::from_expr(default)
+    mojito_dialect::declaration::CheckedConst::from_expr(default)
         .map_or(SignatureDefault::Evaluated, SignatureDefault::Constant)
 }
 
@@ -5142,7 +5142,7 @@ fn user_lifecycle_defeats(info: &StructInfo, kind: mojito_types::types::TrivialL
 /// The struct's declared conformances, in declaration order, each with its
 /// compiled condition (`Bool(true)` when it states none). One whose condition
 /// did not compile proves nothing, so it is left out.
-fn declared_conformances(info: &StructInfo) -> Vec<mojito_checked::checked::StructConformance> {
+fn declared_conformances(info: &StructInfo) -> Vec<mojito_dialect::declaration::StructConformance> {
     info.conforms
         .iter()
         .filter_map(|declared| {
@@ -5150,7 +5150,7 @@ fn declared_conformances(info: &StructInfo) -> Vec<mojito_checked::checked::Stru
                 Some(condition) => condition.compiled().ok()?.clone(),
                 None => GenericConstraint::Bool(true),
             };
-            Some(mojito_checked::checked::StructConformance {
+            Some(mojito_dialect::declaration::StructConformance {
                 trait_name: declared.clone(),
                 conditions: vec![condition],
             })

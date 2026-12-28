@@ -1309,12 +1309,13 @@ mod tests {
         CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
         CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
         DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
-        ResultConvention, TransferVerdict,
+        TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
     use mojito_ast::ast::{Expr, ExprKind, ParamArg, Stmt, StmtKind};
     use mojito_common::token::{SourceSpan, Span, SyntaxId};
+    use mojito_dialect::declaration::ResultConvention;
     use mojito_types::types::{Ty, TyArg};
     use std::collections::HashMap;
 

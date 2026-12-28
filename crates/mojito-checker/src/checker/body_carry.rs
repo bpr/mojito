@@ -22,14 +22,14 @@ use super::Checker;
 use super::emit::{EmitMark, Emitter};
 use crate::explicit_destroy::CheckedDeletability;
 use mojito_checked::checked::{
-    AnnotationSite, CallThroughEffect, CheckedDefaultWrapper, CheckedProgram, CheckedTraitMember,
-    ConformanceFacts, DeclarationEffect, DeclarationSites, DeclarationTables, ExplicitDestroyInfo,
-    GenericSite, OccurrenceIndex, TransferEffect,
+    AnnotationSite, CheckedDefaultWrapper, CheckedProgram, CheckedTraitMember, ConformanceFacts,
+    DeclarationEffect, DeclarationSites, DeclarationTables, GenericSite, OccurrenceIndex,
 };
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_common::error::TypeError;
 use mojito_common::timing;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::declaration::{CallThroughEffect, ExplicitDestroyInfo, TransferEffect};
 use mojito_types::origin::OwnerId;
 use mojito_types::types::{ParamDecl, Ty};
 use std::collections::{HashMap, HashSet};

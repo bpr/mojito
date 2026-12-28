@@ -25,13 +25,13 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
+use crate::operand_bindings::reads_receiver_by_value;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedSubscriptArg,
 };
-use mojito_checked::declaration::TraitRequirement;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::call_bindings::reads_receiver_by_value;
+use mojito_dialect::declaration::TraitRequirement;
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
 use mojito_dialect::type_facts::literal_materializes_to;

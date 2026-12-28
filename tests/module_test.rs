@@ -1318,7 +1318,7 @@ fn bundled_library_binds_no_trait_member() {
     // A trait default is its trait's member, which a conformer's wrapper
     // reaches through the trait's record, as upstream's wrapper names the
     // trait's function: no module binding names `Writer.write`.
-    use mojito::checked_package::InterfaceTable;
+    use mojito::dialect::package_declarations::InterfaceTable;
     let package = mojito::package::bundled_std_package(false)
         .expect("the bundled package")
         .expect("the library packages");

@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checked program and its region tree sit above the dialects (R3567), as
+  upstream's `MojoParser` sits on its own, so a checked fact may hold a
+  dialect's type. The program's declarations and a package's declaration
+  records are the dialects' now: `mojito::declaration`, `declarations`, and
+  `CheckedConst` keep their paths, the reader of a package's records moves from
+  `checked_package` to `dialect::package_declarations`, and
+  `CheckedResultAdapter` to `dialect::value`. `emission::emit_package_unit`
+  takes a package and a function's row, and answers an `EmittedUnit`. No
+  program's output changes, and the package format does not either.
+
 - The checker sits above the dialects and holds the Pliron context the emitter
   builds in (R3566), as upstream's parser holds its `MLIRContext`. A compile
   makes one context, before its check. `emit-mir` and the package build each

@@ -1134,7 +1134,7 @@ impl KwArg {
 ///
 /// Parsed into the AST. `@fieldwise_init` on a struct sets
 /// `Stmt::Struct.fieldwise_init`, and a callable's inline decorators set its
-/// declaration's inline level (`mojito_checked::declaration::InlineLevel`);
+/// declaration's inline level (`mojito_dialect::declaration::InlineLevel`);
 /// the checker validates every decorator against the site it decorates.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Decorator {

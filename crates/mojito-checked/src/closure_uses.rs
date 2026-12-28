@@ -458,7 +458,7 @@ impl CheckedProgram {
                 // `_Self` binder, as a struct's method is by its struct's
                 // parameters.
                 let trait_binder =
-                    crate::declaration::TraitDeclaration::self_binder(&declaration.name);
+                    mojito_dialect::declaration::TraitDeclaration::self_binder(&declaration.name);
                 collector.declaration(
                     body,
                     defaults(&method.params),

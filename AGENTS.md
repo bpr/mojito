@@ -75,19 +75,19 @@ mojito-common      token/literal/error/slot vocabulary (no mojito deps)
 mojito-ast         AST + structural call binding (call.rs) + lang-item table
 mojito-types       Ty lattice + pure coercion/contract predicates, origins, ct
 mojito-symbol      callable identity / overload + specialization mangling
-mojito-checked     the CheckedProgram semantic handoff + the program's
-                   declarations (below the dialects)
 mojito-lexer       tokenization
 mojito-parser      parsing
 mojito-module      linking + bundled stdlib root
-mojito-hir         checked-AST region-tree lowering
 mojito-native-core native target/rt_abi (below the dialects)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, the
-                   values an op holds, each type's native layout, the
-                   ownership, call, inlining, and folding rules the
+                   values an op holds, the program's declarations and a
+                   package's records of its own, each type's native layout,
+                   the ownership, call, inlining, and folding rules the
                    emitter and the passes read, and
                    check-lifetimes: ownership/liveness + drop elaboration)
+mojito-checked     the CheckedProgram semantic handoff + the package file
+mojito-hir         checked-AST region-tree lowering
 mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's
                    HIR (upstream's IREmitter), with the rules for a call's

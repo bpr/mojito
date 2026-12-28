@@ -11076,8 +11076,9 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
         .get_mut("WIDTH")
         .expect("the constant's record")
         .residue = vec![0xff; 4];
-    let declarations = mojito::checked_package::PackageDeclarations::of_records(records)
-        .expect("the records encode");
+    let declarations =
+        mojito::dialect::package_declarations::PackageDeclarations::of_records(records)
+            .expect("the records encode");
     let package = std::sync::Arc::new(DeclarationInterfaces::new(std::sync::Arc::new(
         declarations,
     )));
@@ -11104,7 +11105,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
 /// rewrites its lowered trait declarations.
 fn overloaded_requirement_records(
     edit: impl FnOnce(&mut Vec<mojito::declaration::TraitDeclaration>),
-) -> Result<mojito::checked_package::DeclarationRecords, String> {
+) -> Result<mojito::dialect::package_declarations::DeclarationRecords, String> {
     let library_path = "/library/probe.mojo";
     let mut library = parse(
         "trait Probe:\n\
@@ -11139,13 +11140,13 @@ fn a_library_trait_s_overloaded_requirement_is_found_by_lookup() {
     use mojito::symbol::OverloadLookup;
     let records = overloaded_requirement_records(|_| {}).expect("the library records");
     let package = std::sync::Arc::new(
-        mojito::checked_package::PackageDeclarations::of_records(records)
+        mojito::dialect::package_declarations::PackageDeclarations::of_records(records)
             .expect("the records encode"),
     );
     let reached = mojito::checked_package::PackageScope::new(
         package.clone(),
         std::sync::Arc::from([true]),
-        mojito::checked_package::ReachedFailures::default(),
+        mojito::dialect::package_declarations::ReachedFailures::default(),
     );
     assert!(reached.method_is_overloaded("Probe.probe", 0));
     assert!(reached.method_is_overloaded("Probe.probe", 1));
@@ -11153,7 +11154,7 @@ fn a_library_trait_s_overloaded_requirement_is_found_by_lookup() {
     let unreached = mojito::checked_package::PackageScope::new(
         package,
         std::sync::Arc::from([false]),
-        mojito::checked_package::ReachedFailures::default(),
+        mojito::dialect::package_declarations::ReachedFailures::default(),
     );
     assert!(!unreached.method_is_overloaded("Probe.probe", 0));
     assert!(!unreached.method_is_overloaded("Probe.probe", 1));
@@ -11208,8 +11209,9 @@ fn an_installed_module_interface_checks_like_its_statements() {
             lowered.traits,
         )
         .expect("the library records");
-    let declarations = mojito::checked_package::PackageDeclarations::of_records(records)
-        .expect("the records encode");
+    let declarations =
+        mojito::dialect::package_declarations::PackageDeclarations::of_records(records)
+            .expect("the records encode");
     let package = std::sync::Arc::new(DeclarationInterfaces::new(std::sync::Arc::new(
         declarations,
     )));
@@ -11246,8 +11248,8 @@ fn an_installed_module_interface_checks_like_its_statements() {
 
 /// The module-table row of the library module `path`, as a package build's
 /// link records it.
-fn library_module(path: &str) -> mojito::checked_package::PackagedModule {
-    mojito::checked_package::PackagedModule {
+fn library_module(path: &str) -> mojito::dialect::package_declarations::PackagedModule {
+    mojito::dialect::package_declarations::PackagedModule {
         name: "library".to_string(),
         canonical: path.to_string(),
         path: path.to_string(),

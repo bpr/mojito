@@ -2,9 +2,10 @@
 //!
 //! It holds its one module table, which holds the record its importer's
 //! link reads for each of its source modules, one record per library
-//! declaration ([`super`]), and each of its bodies as the check left it: one
-//! record per emission unit ([`CheckedUnit`]), a declaration's checked
-//! syntax and the facts the check recorded for it. An importer maps the
+//! declaration ([`mojito_dialect::package_declarations`]), and each of its
+//! bodies as the check left it: one record per emission unit
+//! ([`CheckedUnit`]), a declaration's checked syntax and the facts the check
+//! recorded for it. An importer maps the
 //! file and decodes its header eagerly; it reads the declaration directory
 //! in place, a declaration's record the first time one of its phases looks
 //! one of its names up (as upstream's importer resolves a declaration from
@@ -32,8 +33,8 @@
 //!
 //! The header names the package and the compiler that built it, and holds
 //! the payload ranges of the type section and of the declaration directory
-//! ([`super::DeclarationDirectory`]). That directory holds
-//! every name once, in one string section, and places every module's link
+//! ([`mojito_dialect::package_declarations::DeclarationDirectory`]). That
+//! directory holds every name once, in one string section, and places every module's link
 //! record, every declaration's record, and every function's unit: one row
 //! per function names it once and holds its declaration, its runtime
 //! parameter count, and the range of the unit it lowers from, as an MLIR
@@ -42,14 +43,14 @@
 //! linker and the checker that read them sit above this crate. No part of a
 //! package is an emitted op.
 
-use super::{
-    DeclarationRecords, InterfaceTable, LibraryRoot, LoweredDeclaration, PackageBytes,
-    PackageDeclarations, PackageScope, PackagedBody, Payload, ProgramConstants, ProgramOverloads,
-    ReachedFailures,
-};
-use crate::declarations::Declarations;
+use super::{PackageScope, ProgramConstants, ProgramOverloads};
 use crate::unit::{CheckedUnit, UnitProgram};
 use mojito_common::timing;
+use mojito_dialect::declarations::Declarations;
+use mojito_dialect::package_declarations::{
+    DeclarationRecords, InterfaceTable, LibraryRoot, LoweredDeclaration, PackageBytes,
+    PackageDeclarations, PackagedBody, Payload, ReachedFailures,
+};
 use mojito_types::type_section::encoding_types;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -107,11 +108,14 @@ impl Package {
             self.payload
                 .decoding(|| CheckedUnit::decode(self.payload.get(&range), &self.root))?
         };
-        let PackageView {
-            declarations,
-            scope,
-            reached,
-        } = self.view();
+        let reached = ReachedFailures::default();
+        let declarations =
+            Declarations::of_package_noting(Arc::clone(&self.declarations), reached.clone());
+        let scope = PackageScope::new(
+            Arc::clone(&self.declarations),
+            Arc::clone(&self.modules),
+            reached.clone(),
+        );
         let program = unit.program(
             Arc::new(ProgramOverloads::importing(Some(scope.clone()))),
             Arc::new(ProgramConstants::importing(Some(scope))),
@@ -127,25 +131,6 @@ impl Package {
             reached,
         })
     }
-
-    /// A fresh view of the package's own declarations, for one unit's
-    /// emission or one body's finish: every lookup through it notes a
-    /// record that does not decode in its own set.
-    pub fn view(&self) -> PackageView {
-        let reached = ReachedFailures::default();
-        PackageView {
-            declarations: Declarations::of_package_noting(
-                Arc::clone(&self.declarations),
-                reached.clone(),
-            ),
-            scope: PackageScope::new(
-                Arc::clone(&self.declarations),
-                Arc::clone(&self.modules),
-                reached.clone(),
-            ),
-            reached,
-        }
-    }
 }
 
 /// One unit of a package, decoded: the checked program its emission reads,
@@ -155,15 +140,6 @@ pub struct PackageUnit {
     pub program: UnitProgram,
     pub declarations: Declarations,
     /// The declarations either lookup reached that do not decode.
-    pub reached: ReachedFailures,
-}
-
-/// One view of a package's own declarations, its functions' lookups and its
-/// checked ones noting into one set.
-#[derive(Debug)]
-pub struct PackageView {
-    pub declarations: Declarations,
-    pub scope: PackageScope,
     pub reached: ReachedFailures,
 }
 

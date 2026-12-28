@@ -53,7 +53,7 @@ use pliron::operation::Operation;
 use pliron::pass::{Analysis, AnalysisManager, Pass, PassResult};
 use pliron::result::Result;
 
-use mojito_checked::declaration::InlineLevel;
+use crate::declaration::InlineLevel;
 use mojito_common::timing;
 
 use super::callees::Callees;

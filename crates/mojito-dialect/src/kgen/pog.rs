@@ -18,7 +18,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
-use mojito_checked::checked::CheckedConst;
+use crate::declaration::CheckedConst;
 use mojito_types::types::{CallableDefault, ConstraintOperand, GenericConstraint};
 
 use super::param::value::{PayloadValue, import_value};

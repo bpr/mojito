@@ -16,9 +16,9 @@ use pliron::context::Context;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
+use crate::declaration::SlotParameter;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{CallLayout, LayoutSlot};
-use mojito_checked::declaration::SlotParameter;
 use mojito_symbol::symbol::{
     is_callable_contract_dispatch, is_inflated_function_name, is_trait_dispatch_symbol,
 };

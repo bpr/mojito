@@ -98,7 +98,7 @@ use pliron::uniqued_any;
 use pliron::utils::table::HSet;
 use pliron::value::Value;
 
-use mojito_checked::declaration::InlineLevel;
+use crate::declaration::InlineLevel;
 use std::collections::{HashMap, HashSet};
 
 use super::callees::Callees;

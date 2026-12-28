@@ -15,7 +15,7 @@ use super::demand::{Demand, DemandDriver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
-use mojito_checked::declaration::InlineLevel;
+use mojito_dialect::declaration::InlineLevel;
 use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
 use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
 use std::collections::BTreeSet;

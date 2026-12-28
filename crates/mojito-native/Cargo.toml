@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
-mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 # The elaborator over `kgen.generator` ops (`native::elaborate`). LLVM-free.
 mojito-dialect = { path = "../mojito-dialect" }

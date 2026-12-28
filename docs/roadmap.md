@@ -1403,33 +1403,8 @@ copies.
   unchanged.
 - The first entry of each part corrects the part's other entries.
 - The checker borrows the compile's one Pliron context, `Checker`'s `ctx`,
-  since R3566 (2026-12-27).
-
-- [ ] **R3567 The checked facts sit below the dialects, so none can hold a
-  dialect's type**
-
-  Slice W7.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Move `mojito-checked`, with `mojito-hir` over it, above `mojito-dialect`.
-    With the checker it is upstream's `MojoParser`, which sits on the
-    dialects.
-  - What the dialects still read of it moves into them first: the declaration
-    records the import builds ops from (`declaration.rs`, `declarations.rs`),
-    `CheckedConst`, `CheckedResultAdapter`, `CheckedArgumentConvention`,
-    `StructConformance`, and `ResultConvention`.
-  - `call_bindings.rs` also reads a call's checked form:
-    `CheckedCallContract`, `CheckedCallArgument`, `CheckedCallArgumentSource`,
-    `CheckedCallBoundary`, and `CheckedCompareLink`.
-  - `dialect::package` reads a package's units (`Package`, `UnitProgram`).
-    That half moves to `mojito-emit`, which emits them.
-  - `kgen/module.rs` builds an imported package's ops from
-    `PackageDeclarations`, the reader of the package file
-    (`mojito-checked`'s `package.rs`, 2,118 lines). This is the hard one: the
-    plan says which half of that file moves.
-  - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
-  - Done when `mojito-dialect` does not depend on `mojito-checked`, and
-    `mojito-checked` depends on it.
-  - Depends on R3566 (W7.1).
-  - Model: Opus, Planned.
+  since R3566 (2026-12-27), and a checked fact may name a dialect's type since
+  R3567, whose crate sits above the dialects.
 
 - [ ] **R3568 The checker has no wrapper over a dialect type**
 
@@ -1477,6 +1452,8 @@ copies.
     lookups, and the package's own, for its bodies' units, until R3522 makes
     them one. `TypeSection::decoded`, a table per process, becomes a table per
     context.
+  - Its reader, `Payload`, is in the dialects already
+    (`package_declarations.rs`).
   - An entry holds what the attribute holds, so the package version rises.
   - Done when a decoded type is a handle, and a `Ty` is made only for a reader
     `waist-w7b` has yet to move.
@@ -2130,13 +2107,15 @@ declaration, and the emitter writes the ops from them later.
 - [ ] **R3622 A package's declarations are read from their own table format**
 
   Slice W10.6 of `docs/pliron-backend-pivot-plan.md`.
-  - `interface.rs` (2,251 lines) and `mojito-checked`'s `package.rs` decode
-    rows. Read the declaration from the `lit.package` on first lookup, as
-    upstream's importer does. `kgen::module::load_package` imports every
-    struct, trait, and function of the package at once, which this replaces.
+  - `interface.rs` (2,251 lines), `mojito-dialect`'s `package_declarations.rs`
+    (1,859), and `mojito-checked`'s `package.rs` (275) decode rows or look a
+    name up in them. Read the declaration from the `lit.package` on first
+    lookup, as upstream's importer does. `kgen::module::load_package` imports
+    every struct, trait, and function of the package at once, which this
+    replaces.
   - A `_REMOVED_ARG` clone is no package record, so it is declared apart
     (`kgen::module::declare_package_function`).
-  - Done when both files are deleted.
+  - Done when the three files are deleted.
   - Depends on R3621 (W10.5).
   - Model: Opus, Planned.
 
@@ -2261,6 +2240,8 @@ intro holds the stage's rules.
     reaches, in no more time than today.
   - The finished stages (`dialect::package::FinishedPipeline`) are ops since
     R3500.
+  - The seam it replaces is `dialect::package::UnitEmission`, which decodes and
+    emits a unit.
   - Depends on R3288 (W5.1).
   - Model: Opus, Not Planned.
 
@@ -3729,7 +3710,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     entry^.reap_with(elt_handler)`, then `self.entries^.deinit_with(forward)`.
     It runs on the VM and natively and frees the buffer.
   - The stdlib package refuses it. `declared_overloads`
-    (`mojito-checked/src/declaration.rs`) counts the closure storage's
+    (`mojito-dialect/src/declaration.rs`) counts the closure storage's
     synthesized fieldwise constructor, which the check's
     `OverloadSets::scan` never sees, and a declaration record holds only its
     own struct (`LoweredDeclaration::refuse_unjoinable`, `join`).
@@ -12399,7 +12380,7 @@ Track: `divergences`.
     message answers no for a `Tagged[Int]` whose `Deinitable` is conditional.
   - Lever: give the judge the module as its context, as
     `kgen::parameter_evaluation_context` gives an evaluator. The copy in
-    `crates/mojito-checked/src/declarations.rs` changes with it.
+    `crates/mojito-dialect/src/declarations.rs` changes with it.
   - Probe: `var t = (a, b)` over two `Int`s, `return t[0] + t[1]`.
     `mojito emit-mir` shows the call. The pin prints no module of this point, so
     its side is read from its source.
@@ -17125,7 +17106,7 @@ follow-ups the landed producer stages filed come last.
   (`docs/notes/hlcf-dialect.md` §Gaps).
   - Probe: `assets/ok/copyable_iterator_reference_aggregate.mojo`.
   - `CheckedResultAdapter::CopyIteratorReference`
-    (`crates/mojito-checked/src/checked.rs`) is the adapter's one kind.
+    (`crates/mojito-dialect/src/value.rs`) is the adapter's one kind.
   - Lever: find how the pin binds such a witness (`--emit mlir` of a
     conformer whose `__next__` returns a reference), and copy there
     rather than at each call.
@@ -17325,7 +17306,7 @@ follow-ups the landed producer stages filed come last.
   The pin's are ordinary traits (`std/traits/copyable.mojo`, `movable.mojo`,
   `deinitable.mojo`), so a pass finds each as a `lit.trait_decl` like any
   other. The bundled library declares none of them.
-  - `TraitDeclaration::lifecycle` (`mojito-checked/src/declaration.rs`) and
+  - `TraitDeclaration::lifecycle` (`mojito-dialect/src/declaration.rs`) and
     `conformance::compiler_trait_parents` stand in for the declarations.
   - `KgenModule::bound_requirement` (`kgen/module.rs`) and
     `Declarations::bound_requirement` fall back to them.

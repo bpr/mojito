@@ -8,10 +8,10 @@ use super::seam::LifecycleDemand;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::SlotParameter;
 use mojito_dialect::binder_scopes;
 use mojito_dialect::call_bindings::signature_passes_receiver;
 use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
+use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::conversion::constant_as;

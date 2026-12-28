@@ -15,14 +15,13 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::checked::CheckedConst;
-use mojito_checked::declaration::{FunctionDeclaration, StructDeclaration};
-pub(super) use mojito_checked::package::InterfaceTable as Table;
-use mojito_checked::package::{
+use mojito_common::literal::IntLiteral;
+use mojito_dialect::declaration::{CheckedConst, FunctionDeclaration, StructDeclaration};
+pub(super) use mojito_dialect::package_declarations::InterfaceTable as Table;
+use mojito_dialect::package_declarations::{
     DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
-use mojito_common::literal::IntLiteral;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 use std::collections::BTreeMap;
@@ -69,9 +68,9 @@ pub struct InterfaceExport {
     declaring: DeclaringModules,
     /// The transfer effects of each module-level callable and method whose
     /// body the check summarized, by callable identity.
-    transfer_effects: Vec<(String, Vec<mojito_checked::checked::TransferEffect>)>,
+    transfer_effects: Vec<(String, Vec<mojito_dialect::declaration::TransferEffect>)>,
     /// Their call-through effects, likewise.
-    call_through_effects: Vec<(String, Vec<mojito_checked::checked::CallThroughEffect>)>,
+    call_through_effects: Vec<(String, Vec<mojito_dialect::declaration::CallThroughEffect>)>,
 }
 
 impl std::fmt::Debug for InterfaceExport {
@@ -104,10 +103,10 @@ impl InterfaceExport {
         modules: Vec<PackagedModule>,
         structs: Vec<StructDeclaration>,
         functions: Vec<FunctionDeclaration>,
-        traits: Vec<mojito_checked::declaration::TraitDeclaration>,
+        traits: Vec<mojito_dialect::declaration::TraitDeclaration>,
     ) -> Result<DeclarationRecords, String> {
         if let Some(name) =
-            mojito_checked::declaration::declared_overloads(&functions, &structs, &traits)
+            mojito_dialect::declaration::declared_overloads(&functions, &structs, &traits)
                 .differing_name(&self.overloads)
         {
             return Err(format!(
@@ -261,7 +260,7 @@ impl InstalledInterfaces {
             binding_count,
             decoded,
             failures: Mutex::new(Vec::new()),
-            reached_failures: mojito_checked::package::ReachedFailures::default(),
+            reached_failures: mojito_dialect::package_declarations::ReachedFailures::default(),
         }))
     }
 
@@ -462,7 +461,7 @@ impl InstalledInterfaces {
     pub(super) fn transfer_effects(
         &self,
         name: &str,
-    ) -> Option<&Vec<mojito_checked::checked::TransferEffect>> {
+    ) -> Option<&Vec<mojito_dialect::declaration::TransferEffect>> {
         self.lowered_owning(name)?.transfer_effects(name)
     }
 
@@ -471,7 +470,7 @@ impl InstalledInterfaces {
     pub(super) fn call_through_effects(
         &self,
         name: &str,
-    ) -> Option<&Vec<mojito_checked::checked::CallThroughEffect>> {
+    ) -> Option<&Vec<mojito_dialect::declaration::CallThroughEffect>> {
         self.lowered_owning(name)?.call_through_effects(name)
     }
 
@@ -641,7 +640,7 @@ pub(super) struct DeclarationInterface {
     /// The explicit-destruction obligation of a struct whose self-type is
     /// not `Deinitable`; a projected struct's is its lowered declaration's.
     #[serde(with = "keyless")]
-    explicit_destroy: Vec<(String, mojito_checked::checked::ExplicitDestroyInfo)>,
+    explicit_destroy: Vec<(String, mojito_dialect::declaration::ExplicitDestroyInfo)>,
     /// The declaration's module-scope bindings: a `def`, its overloads
     /// merged, or a module constant.
     bindings: Vec<ModuleBinding>,
@@ -1044,8 +1043,8 @@ impl Checker<'_> {
     /// resolved them.
     pub(super) fn explicit_destroy_table(
         &self,
-        own: HashMap<String, mojito_checked::checked::ExplicitDestroyInfo>,
-    ) -> DeclarationTable<mojito_checked::checked::ExplicitDestroyInfo> {
+        own: HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
+    ) -> DeclarationTable<mojito_dialect::declaration::ExplicitDestroyInfo> {
         let mut table = DeclarationTable::default();
         table.extend(own);
         if let Some((installed, _)) = &self.installed {
@@ -1165,7 +1164,7 @@ struct Installed {
     failures: Mutex<Vec<String>>,
     /// The package's lowered declarations its lookups and its package
     /// scope's reached that do not decode.
-    reached_failures: mojito_checked::package::ReachedFailures,
+    reached_failures: mojito_dialect::package_declarations::ReachedFailures,
 }
 
 impl DeclarationInterface {
@@ -1456,7 +1455,7 @@ impl DeclarationInterface {
 /// `row`) its lowered `declaration` does not say byte for byte, or `None`.
 fn struct_projection_differs(
     info: &StructInfo,
-    row: Option<&mojito_checked::checked::ExplicitDestroyInfo>,
+    row: Option<&mojito_dialect::declaration::ExplicitDestroyInfo>,
     declaration: &StructDeclaration,
 ) -> Option<&'static str> {
     fn sorted(map: &HashMap<String, bool>) -> BTreeMap<&String, &bool> {
@@ -2020,7 +2019,7 @@ mod tests {
             param_conventions: Vec::new(),
             ret_ty: Ty::none(),
             returns_reference: false,
-            result_convention: mojito_checked::checked::ResultConvention::Direct,
+            result_convention: mojito_dialect::declaration::ResultConvention::Direct,
             raises: false,
             error_ty: None,
             ref_params: Vec::new(),
@@ -2029,8 +2028,8 @@ mod tests {
             availability: Vec::new(),
             enclosing: None,
             region_binders: Vec::new(),
-            inline: mojito_checked::declaration::InlineLevel::default(),
-            provenance: mojito_checked::declaration::FunctionProvenance::default(),
+            inline: mojito_dialect::declaration::InlineLevel::default(),
+            provenance: mojito_dialect::declaration::FunctionProvenance::default(),
         }
     }
 

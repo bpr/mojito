@@ -3,12 +3,11 @@
 
 use std::collections::HashMap;
 
-use mojito_ast::ast::{Dtype, InfixOp};
-use mojito_checked::checked::StructConformance;
-use mojito_checked::declaration::{
-    ExplicitDestroyObligation, StructDeclaration, StructMember, TraitDeclaration,
+use crate::declaration::{
+    ExplicitDestroyObligation, StructConformance, StructDeclaration, StructMember, TraitDeclaration,
 };
-use mojito_checked::declarations::Declarations;
+use crate::declarations::Declarations;
+use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_types::ct::{CtValue, MLIR_VALUE_FIELD};
 use mojito_types::llvm_intrinsic::SignatureType;
 use mojito_types::origin::{Mutability, Origin, OriginParamId};

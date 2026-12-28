@@ -11,9 +11,9 @@ use std::fmt;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use crate::declaration::TraitDeclaration;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::declaration::TraitDeclaration;
 use mojito_types::types::struct_template;
 
 use crate::kgen::module::KgenModule;

@@ -1345,10 +1345,10 @@ pub(in crate::checker) fn ref_binding_is_writable(
 /// storage); for a compile-time callable value there is no such storage, so
 /// those terms stay a documented permissive residue.
 pub(in crate::checker) fn translate_call_through(
-    effects: &[mojito_checked::checked::TransferEffect],
-    through: &mojito_checked::checked::CallThroughEffect,
-) -> Result<Vec<mojito_checked::checked::TransferEffect>, TypeError> {
-    use mojito_checked::checked::{CallThroughCallee, TransferEffect};
+    effects: &[mojito_dialect::declaration::TransferEffect],
+    through: &mojito_dialect::declaration::CallThroughEffect,
+) -> Result<Vec<mojito_dialect::declaration::TransferEffect>, TypeError> {
+    use mojito_dialect::declaration::{CallThroughCallee, TransferEffect};
     use mojito_types::origin::SigOrigin;
     let callee_slot = match &through.callee {
         CallThroughCallee::RuntimeParam(index) => Some(*index),

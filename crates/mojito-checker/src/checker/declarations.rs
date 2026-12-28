@@ -735,7 +735,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|(_, p)| {
                     p.default.as_ref().map(|default| {
-                        mojito_checked::checked::CheckedConst::from_expr(default)
+                        mojito_dialect::declaration::CheckedConst::from_expr(default)
                             .map_or(SignatureDefault::Evaluated, SignatureDefault::Constant)
                     })
                 })
@@ -2516,7 +2516,7 @@ impl Checker<'_> {
                 .as_ref()
                 .filter(|(_, declaration)| self.traits.contains_key(declaration))
                 .map(|(_, declaration)| {
-                    mojito_checked::declaration::TraitDeclaration::self_binder(declaration)
+                    mojito_dialect::declaration::TraitDeclaration::self_binder(declaration)
                 });
             let binders = trait_self
                 .into_iter()

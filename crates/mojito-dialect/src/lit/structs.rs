@@ -55,10 +55,9 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::{input_err_noloc, verify_err};
 
-use mojito_checked::checked::StructConformance;
-use mojito_checked::declaration::{
+use crate::declaration::{
     AssociatedParameter, ParameterizedAssociatedType, ParameterizedAssociatedValue,
-    StructDeclaration, Witness, WitnessTable, spells_function_type,
+    StructConformance, StructDeclaration, Witness, WitnessTable, spells_function_type,
 };
 
 use super::types::{StructType, TraitType};

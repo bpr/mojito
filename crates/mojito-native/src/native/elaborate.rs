@@ -194,9 +194,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use mojito_checked::declarations::ImportedDeclarations;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::consumes::{DestroyLowering, is_destroy_requirement};
+use mojito_dialect::declarations::ImportedDeclarations;
 use mojito_dialect::display::source;
 use mojito_dialect::export::ordered_ops;
 use mojito_dialect::fold::FoldAdaptor;

@@ -761,7 +761,7 @@ fn checked_hir_retains_the_abstract_iterator_copy_adapter() {
         .expect("abstract iterator next");
     assert_eq!(
         adapter,
-        Some(mojito::checked::CheckedResultAdapter::CopyIteratorReference)
+        Some(mojito::dialect::value::CheckedResultAdapter::CopyIteratorReference)
     );
 }
 

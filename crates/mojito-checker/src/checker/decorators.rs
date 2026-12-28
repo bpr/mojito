@@ -7,8 +7,8 @@
 //! a declaration, an unknown declaration otherwise.
 
 use mojito_ast::ast::{Decorator, Expr, ExprKind};
-use mojito_checked::declaration::InlineLevel;
 use mojito_common::error::TypeError;
+use mojito_dialect::declaration::InlineLevel;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::COMPILER_TRAITS;
 

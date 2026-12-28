@@ -19,15 +19,15 @@
 //! precompile`, and refuses to compile without it. A development build
 //! writes the package to `target/mojito-cache` the first time it needs it.
 
-use crate::checked_package::{
-    LibraryRoot, PackageBytes, PackageDeclarations, PackageHeader, PackagedModule, read_package,
-    write_package,
-};
+use crate::checked_package::{Package, PackageHeader, read_package, write_package};
 use crate::compiler::{Compiler, CompilerError, debug_verified_parameters};
 use crate::dialect::header::body_size;
 use crate::dialect::kgen::call::verify_symbol_uses;
 use crate::dialect::kgen::ops::{GeneratorOp, Signature};
-use crate::dialect::package::PackageBodies;
+use crate::dialect::package::{EmittedUnit, PackageBodies, UnitEmission, UnitFunctions};
+use crate::dialect::package_declarations::{
+    LibraryRoot, PackageBytes, PackageDeclarations, PackagedModule,
+};
 use crate::dialect::pliron::builtin::op_interfaces::{
     SingleBlockRegionInterface, SymbolOpInterface,
 };
@@ -64,6 +64,8 @@ pub struct ImportedPackage {
     pub checked: Arc<crate::checker::DeclarationInterfaces>,
     pub declarations: Arc<PackageDeclarations>,
     pub bodies: PackageBodies,
+    /// Its file, whose units its bodies are emitted from.
+    pub units: Arc<Package>,
 }
 
 /// Why an installed compiler neither compiles nor packages the library from
@@ -193,10 +195,6 @@ pub fn installed_package(prefix: &Path) -> PathBuf {
 /// installed package's failure as its file and the reason.
 type BundledPackage = Result<Option<Arc<ImportedPackage>>, (PathBuf, String)>;
 
-/// The generator of each function a package's unit places, by name, or why
-/// the unit is not emitted.
-type EmittedUnit = Result<HashMap<String, Ptr<Operation>>, String>;
-
 /// The header of this build's `std` package.
 fn std_header() -> PackageHeader {
     PackageHeader {
@@ -288,7 +286,7 @@ fn import(
     root: &LibraryRoot,
     pre_elaboration: bool,
 ) -> Result<ImportedPackage, String> {
-    let package = read_package(bytes, root).map_err(|error| error.to_string())?;
+    let package = Arc::new(read_package(bytes, root).map_err(|error| error.to_string())?);
     if package.header != *header {
         return Err(format!(
             "the package was built by compiler `{}`, not this one",
@@ -317,15 +315,23 @@ fn import(
         ))),
         declarations: Arc::clone(&package.declarations),
         bodies: PackageBodies::new(
-            package,
-            emit_package_unit,
+            Arc::clone(&package.declarations),
+            unit_emission(&package),
             if pre_elaboration {
                 finish_package_body
             } else {
                 lower_package_body
             },
         )?,
+        units: Arc::clone(&package),
     })
+}
+
+/// How the bodies of `package` are emitted: the unit placing each decoded
+/// from its file.
+fn unit_emission(package: &Arc<Package>) -> UnitEmission {
+    let package = Arc::clone(package);
+    Box::new(move |ctx, row| emit_package_unit(ctx, &package, row))
 }
 
 /// Build the package of the library under `root`: compile a program that
@@ -528,7 +534,7 @@ fn refuse_unequal_units(
     let package = read_package(PackageBytes::Owned(bytes.to_vec()), root)
         .map_err(|error| CompilerError::Verify(vec![error.to_string()]))?;
     // Each unit's functions, by where its record starts.
-    let mut units: HashMap<Option<usize>, EmittedUnit> = HashMap::new();
+    let mut units: HashMap<Option<usize>, UnitFunctions> = HashMap::new();
     let mut findings = Vec::new();
     for (row, (name, _)) in package.declarations.bodies().enumerate() {
         let start = package
@@ -536,13 +542,11 @@ fn refuse_unequal_units(
             .body_range(row)
             .map(|range| range.start);
         let unit = units.entry(start).or_insert_with(|| {
-            let unit = package.unit(row)?;
-            let functions = emit_package_unit(ctx, &unit.program, &unit.declarations)?;
-            let undecodable = unit.reached.messages(&package.declarations);
-            if undecodable.is_empty() {
-                Ok(functions.into_iter().collect())
+            let EmittedUnit { functions, reached } = emit_package_unit(ctx, &package, row);
+            if reached.is_empty() {
+                functions
             } else {
-                Err(undecodable.join("; "))
+                Err(reached.join("; "))
             }
         });
         let finding = match unit {
@@ -679,7 +683,7 @@ fn prune(cache: &Path, current: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked_package::{DeclarationRecords, PACKAGE_FORMAT, Package};
+    use crate::checked_package::{PACKAGE_FORMAT, Package};
     use crate::declarations::Declarations;
     use crate::dialect::export::ordered_ops;
     use crate::dialect::import::STD_PACKAGE;
@@ -688,6 +692,7 @@ mod tests {
     use crate::dialect::kgen::module::{KgenModule, entry_roots, load_package};
     use crate::dialect::mojito::aggregate::FieldGetOp;
     use crate::dialect::package::{BodyFinish, FinishedPipeline, HeldBodies};
+    use crate::dialect::package_declarations::DeclarationRecords;
     use crate::dialect::transforms::callees::{PackageCallee, PackageGenerators};
 
     /// A package `header` names, of the library under `/a/stdlib`, holding
@@ -1005,10 +1010,7 @@ mod tests {
         let error = elaborate_linked(&reaching, &bodies).expect_err("a reached record fails");
         assert_eq!(error.kind, crate::native::mono::MonoErrorKind::Decode);
         assert!(error.construct.contains("`List`"), "{error}");
-        assert!(matches!(
-            bodies.package().declarations.decode(entry),
-            Some(Err(_))
-        ));
+        assert!(matches!(bodies.package().decode(entry), Some(Err(_))));
         // The failed record stays in the shared package; a program that
         // does not reach it is not refused for it.
         let unreaching = Compiler::default()
@@ -1032,9 +1034,7 @@ mod tests {
             .declarations
             .body_row("List.__len__")
             .expect("the package holds the body");
-        let unit = package.unit(row).expect("the unit decodes");
-        let _ = emit_package_unit(&mut dialect_context(), &unit.program, &unit.declarations);
-        let reached = unit.reached.messages(&package.declarations);
+        let EmittedUnit { reached, .. } = emit_package_unit(&mut dialect_context(), &package, row);
         assert!(reached[0].contains("`List`"), "{reached:?}");
         let bodies = bodies_of(package, finish_package_body);
         let undecodable = "package declaration `List` does not decode";
@@ -1109,7 +1109,7 @@ mod tests {
         bodies: &PackageBodies,
     ) -> Result<(), crate::native::mono::MonoError> {
         elaborate_importing(compiled, bodies, |ctx| {
-            let declarations = Declarations::of_package(Arc::clone(&bodies.package().declarations));
+            let declarations = Declarations::of_package(Arc::clone(bodies.package()));
             let imported = declarations.imported.expect("a package's declarations");
             load_package(ctx, STD_PACKAGE, imported).expect("the package's structs import");
         })
@@ -1149,7 +1149,12 @@ mod tests {
     }
 
     fn bodies_of(package: Package, finish: BodyFinish) -> PackageBodies {
-        PackageBodies::new(package, emit_package_unit, finish).expect("the dialects register")
+        PackageBodies::new(
+            Arc::clone(&package.declarations),
+            unit_emission(&Arc::new(package)),
+            finish,
+        )
+        .expect("the dialects register")
     }
 
     fn dialect_context() -> Context {
@@ -1168,7 +1173,7 @@ mod tests {
             .position(|pass| pass.name() == "inline-parametric")
             .expect("the pipeline runs `inline-parametric`");
         let module = ModuleOp::new(ctx, "caller".try_into().expect("an identifier"));
-        let declarations = Declarations::of_package(Arc::clone(&bodies.package().declarations));
+        let declarations = Declarations::of_package(Arc::clone(bodies.package()));
         let imported = declarations.imported.expect("a package's declarations");
         load_package(ctx, STD_PACKAGE, imported).expect("the package loads");
         let symbols = KgenModule::of_package(ctx, STD_PACKAGE).expect("the package is loaded");

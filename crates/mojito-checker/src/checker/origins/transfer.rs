@@ -12,7 +12,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn callee_transfer_effects(
         &self,
         callee: &str,
-    ) -> Option<Vec<mojito_checked::checked::TransferEffect>> {
+    ) -> Option<Vec<mojito_dialect::declaration::TransferEffect>> {
         if let Some(effects) = self.transfer_effects.borrow().get(callee) {
             return Some(effects.clone());
         }
@@ -28,7 +28,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn callee_call_through_effects(
         &self,
         callee: &str,
-    ) -> Option<Vec<mojito_checked::checked::CallThroughEffect>> {
+    ) -> Option<Vec<mojito_dialect::declaration::CallThroughEffect>> {
         if let Some(effects) = self.call_through_effects.borrow().get(callee) {
             return Some(effects.clone());
         }
@@ -88,7 +88,7 @@ impl Checker<'_> {
         callee_ty: &Ty,
         args: &[Expr],
     ) {
-        use mojito_checked::checked::{CallThroughCallee, CallThroughEffect};
+        use mojito_dialect::declaration::{CallThroughCallee, CallThroughEffect};
         if callable_contract_ty(callee_ty).is_none() {
             return;
         }
@@ -137,9 +137,9 @@ impl Checker<'_> {
         arg: &Expr,
         param_owners: &[mojito_types::origin::OwnerId],
         self_owner: Option<mojito_types::origin::OwnerId>,
-    ) -> mojito_checked::checked::CallThroughArg {
+    ) -> mojito_dialect::declaration::CallThroughArg {
         use mojito_types::origin::Origin;
-        let mut out = mojito_checked::checked::CallThroughArg::default();
+        let mut out = mojito_dialect::declaration::CallThroughArg::default();
         if let Ok(origin) = self.place_origin(arg)
             && !matches!(origin, Origin::Static)
             && !origin.is_untracked()
@@ -185,7 +185,7 @@ impl Checker<'_> {
         args: &[Expr],
         span: &SourceSpan,
     ) -> Result<(), TypeError> {
-        use mojito_checked::checked::CallThroughCallee;
+        use mojito_dialect::declaration::CallThroughCallee;
         let throughs = self.callee_call_through_effects(callee);
         self.note_body_effect_read(
             callee,
@@ -220,7 +220,7 @@ impl Checker<'_> {
             // The supplied callable is itself a callable parameter of the
             // CURRENT frame: derive a composed residue instead of replaying.
             if let Some(identity) = self.frame_callable_identity(&concrete) {
-                let composed = mojito_checked::checked::CallThroughEffect {
+                let composed = mojito_dialect::declaration::CallThroughEffect {
                     callee: identity,
                     args: through
                         .args
@@ -253,8 +253,8 @@ impl Checker<'_> {
     pub(super) fn frame_callable_identity(
         &self,
         name: &str,
-    ) -> Option<mojito_checked::checked::CallThroughCallee> {
-        use mojito_checked::checked::CallThroughCallee;
+    ) -> Option<mojito_dialect::declaration::CallThroughCallee> {
+        use mojito_dialect::declaration::CallThroughCallee;
         let frames = self.transfer_frames.borrow();
         let frame = frames.last()?;
         if frame
@@ -281,7 +281,7 @@ impl Checker<'_> {
     pub(super) fn named_callable_effects(
         &self,
         name: &str,
-    ) -> Vec<mojito_checked::checked::TransferEffect> {
+    ) -> Vec<mojito_dialect::declaration::TransferEffect> {
         let key = match self.lookup(name).map(Ty::kind) {
             Some(struct_ty) if let Some((struct_name, _)) = struct_ty.as_non_pointer_struct() => {
                 format!("{struct_name}.__call__")
@@ -308,10 +308,10 @@ impl Checker<'_> {
     /// own place joins the carried set.
     pub(super) fn compose_call_through_arg(
         &self,
-        arg: &mojito_checked::checked::CallThroughArg,
+        arg: &mojito_dialect::declaration::CallThroughArg,
         receiver: Option<&Expr>,
         args: &[Expr],
-    ) -> mojito_checked::checked::CallThroughArg {
+    ) -> mojito_dialect::declaration::CallThroughArg {
         use mojito_types::origin::SigOrigin;
         let (param_owners, self_owner) = {
             let frames = self.transfer_frames.borrow();
@@ -327,7 +327,7 @@ impl Checker<'_> {
                 _ => None,
             }
         };
-        let mut out = mojito_checked::checked::CallThroughArg {
+        let mut out = mojito_dialect::declaration::CallThroughArg {
             place: None,
             carried: Vec::new(),
             local: arg.local,
@@ -370,7 +370,7 @@ impl Checker<'_> {
     /// callee's own binders.
     pub(in crate::checker) fn replay_transfer_effects(
         &self,
-        effects: &[mojito_checked::checked::TransferEffect],
+        effects: &[mojito_dialect::declaration::TransferEffect],
         receiver: Option<&Expr>,
         args: &[Expr],
         span: &SourceSpan,
@@ -567,7 +567,7 @@ impl Checker<'_> {
                         && let [frame] = self.transfer_frames.borrow_mut().as_mut_slice()
                     {
                         frame.record(
-                            mojito_checked::checked::TransferEffect {
+                            mojito_dialect::declaration::TransferEffect {
                                 dest: dest_sig.clone(),
                                 src: SigOrigin::Carried(stored.clone()),
                                 src_is_place: false,
@@ -595,7 +595,7 @@ impl Checker<'_> {
                                     _ => false,
                                 }
                             };
-                            let derived = mojito_checked::checked::TransferEffect {
+                            let derived = mojito_dialect::declaration::TransferEffect {
                                 dest: dest_sig.clone(),
                                 src: src_sig,
                                 src_is_place,
@@ -737,7 +737,7 @@ impl Checker<'_> {
             && !nested
         {
             frame.record(
-                mojito_checked::checked::TransferEffect {
+                mojito_dialect::declaration::TransferEffect {
                     dest: dest.clone(),
                     src: SigOrigin::Carried(stored.clone()),
                     src_is_place: false,
@@ -766,7 +766,7 @@ impl Checker<'_> {
                 SigOrigin::Self_ => true,
                 _ => false,
             };
-            let effect = mojito_checked::checked::TransferEffect {
+            let effect = mojito_dialect::declaration::TransferEffect {
                 dest: dest.clone(),
                 src,
                 src_is_place,

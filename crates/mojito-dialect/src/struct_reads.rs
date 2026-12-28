@@ -562,8 +562,8 @@ fn type_binder(ctx: &Context, ty: TypeHandle) -> Option<PayloadBinder> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_checked::declaration::StructDeclaration;
-    use mojito_checked::declarations::Declarations;
+    use crate::declaration::StructDeclaration;
+    use crate::declarations::Declarations;
     use mojito_types::origin::{Mutability, Origin};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::symbol_ref::SymbolRef;

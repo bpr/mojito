@@ -1575,7 +1575,7 @@ fn array_instance_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Pa
 /// left unfolded ([`Specializer::unconstructed`]).
 fn unconstructed_error(ctx: &Context, witness: &GetWitnessAttr) -> MonoError {
     let verb = if witness.witness_name
-        == mojito_checked::declaration::TraitDeclaration::copy_initializer().dispatch
+        == mojito_dialect::declaration::TraitDeclaration::copy_initializer().dispatch
     {
         "copying through"
     } else {
