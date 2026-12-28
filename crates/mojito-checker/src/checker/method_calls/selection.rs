@@ -756,13 +756,7 @@ pub(in crate::checker) fn call_value_adjustments(
     facts: &NodeFacts,
 ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
     use mojito_checked::checked::CheckedCallValueAdjustment;
-    if facts.ty.as_ref().and_then(Ty::overloads).is_some()
-        && let Some(target) = &facts.overload_target
-    {
-        vec![CheckedCallValueAdjustment::ResolveCallable {
-            target: target.clone(),
-        }]
-    } else if let Some(target) = &facts.index_normalization {
+    if let Some(target) = &facts.index_normalization {
         vec![CheckedCallValueAdjustment::IndexNormalization {
             target: target.clone(),
         }]

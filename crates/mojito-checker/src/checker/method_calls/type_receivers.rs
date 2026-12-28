@@ -99,7 +99,7 @@ impl Checker<'_> {
         // path. `Pointer`'s partial application `Pointer[T, _]` and its
         // rule members keep the pointer family's own diagnostics.
         if let Some((name, targs)) = object.bracket_application()
-            && self.lookup(name).is_none()
+            && !self.binds(name)
         {
             let pointer = name == LangItem::Pointer.linked();
             let pointer_rule = pointer
@@ -280,14 +280,14 @@ impl Checker<'_> {
     ) -> Option<(String, bool)> {
         let owner = match &object.kind {
             ExprKind::Identifier(name) if name == "Self" => self.self_struct_owner()?,
-            ExprKind::Identifier(name) if self.lookup(name).is_none() => name.clone(),
+            ExprKind::Identifier(name) if !self.binds(name) => name.clone(),
             ExprKind::Identifier(_) => return None,
             // An applied struct (`P[Int].st`) is a parametric receiver, as
             // is an applied generic alias (`Scalar[DType.int].__add__`) the
             // instance it names.
             _ => {
                 let (name, _) = object.bracket_application()?;
-                if self.lookup(name).is_some() {
+                if self.binds(name) {
                     return None;
                 }
                 match self.alias_application_instance(object) {
@@ -442,10 +442,7 @@ impl Checker<'_> {
         // The bare type name (never an expression binding) with only
         // instance methods of that name: the receiver is the first
         // argument (`Point.norm(p)`).
-        if self.lookup(sname).is_none()
-            && !args.is_empty()
-            && signatures.iter().all(|sig| sig.has_self)
-        {
+        if !self.binds(sname) && !args.is_empty() && signatures.iter().all(|sig| sig.has_self) {
             return self
                 .infer_type_receiver_instance_call(
                     span.clone(),

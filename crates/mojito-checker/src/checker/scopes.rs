@@ -24,21 +24,15 @@ impl ScopeValue {
     ///
     /// A type, or a candidate's, a table cannot hold ([`super::table_type`]).
     pub(super) fn new(ctx: &Context, ty: Ty) -> Result<Self, TypeError> {
-        Ok(match ty.overloads() {
-            Some(candidates) => {
-                let candidates: Vec<_> = super::table_types(ctx, candidates.iter().cloned())?;
-                Self::Overloads(candidates.into())
-            }
-            None => Self::Value(super::table_type(ctx, ty)?),
-        })
+        super::table_type(ctx, ty).map(Self::Value)
     }
 
-    /// The bound type as the rules over a `Ty` read it, an overload set's
-    /// being [`Ty::overload_set`].
-    pub(super) const fn ty(&self) -> &Ty {
+    /// The type of the value the name is bound to; none for an overload set,
+    /// which has none.
+    pub(super) const fn ty(&self) -> Option<&Ty> {
         match self {
-            Self::Value(ty) => ty.ty(),
-            Self::Overloads(set) => &set.ty,
+            Self::Value(ty) => Some(ty.ty()),
+            Self::Overloads(_) => None,
         }
     }
 
@@ -57,27 +51,9 @@ impl ScopeValue {
 /// `OverloadSet` (`lib/MojoParser/OverloadSet.h`): no type of the dialects',
 /// since a use of the name selects one.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(from = "Vec<TableType>", into = "Vec<TableType>")]
+#[serde(transparent)]
 pub(super) struct OverloadSet {
     candidates: Vec<TableType>,
-    /// The set as the rules over a `Ty` read it.
-    ty: Ty,
-}
-
-impl From<Vec<TableType>> for OverloadSet {
-    fn from(candidates: Vec<TableType>) -> Self {
-        let types = candidates.iter().map(|ty| ty.ty().clone()).collect();
-        Self {
-            candidates,
-            ty: Ty::overload_set(types),
-        }
-    }
-}
-
-impl From<OverloadSet> for Vec<TableType> {
-    fn from(set: OverloadSet) -> Self {
-        set.candidates
-    }
 }
 
 /// What an open signature gives each of its arguments, by name, as
@@ -474,7 +450,7 @@ impl Checker<'_> {
                     return Err(TypeError::Redeclaration(name.to_string()));
                 }
                 let candidates = declared.iter().chain([added]).cloned().collect::<Vec<_>>();
-                *existing = ScopeValue::Overloads(candidates.into());
+                *existing = ScopeValue::Overloads(OverloadSet { candidates });
                 return Ok(());
             }
             return Err(TypeError::Redeclaration(name.to_string()));
@@ -636,7 +612,6 @@ impl Checker<'_> {
         if value_ty.is_generic_function() {
             return Ok(value_ty.clone());
         }
-        // An overload set is asked as a function that is not thin.
         match self.asked(value_ty).dyn_cast::<FuncType>(self.ctx) {
             Some(func) if func.metadata.origins.environment == PayloadEnvironment::Thin => {
                 Ok(value_ty.clone())
@@ -663,7 +638,18 @@ impl Checker<'_> {
     /// module `def` whose signature has not bound yet demands it
     /// ([`Self::demand_function`]).
     pub(super) fn lookup(&self, name: &str) -> Option<&Ty> {
-        self.lookup_value(name).map(ScopeValue::ty)
+        self.lookup_value(name)?.ty()
+    }
+
+    /// Whether a scope binds `name`, to a value or to an overload set.
+    pub(super) fn binds(&self, name: &str) -> bool {
+        self.lookup_value(name).is_some()
+    }
+
+    /// Whether `name` is bound to a function or to several.
+    pub(super) fn names_function(&self, name: &str) -> bool {
+        self.lookup_value(name)
+            .is_some_and(|value| !value.functions().is_empty())
     }
 
     /// The functions sharing the name `name`, when it is bound to several.

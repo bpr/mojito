@@ -54,9 +54,6 @@ fn function(func: FuncTy) -> Ty {
 /// `__call__` of a function over it.
 fn assert_types(ctx: &Context, tys: impl IntoIterator<Item = Ty>) {
     for ty in tys {
-        if matches!(ty.kind(), TyKind::Overload(_)) {
-            continue;
-        }
         let import = |ty: &Ty| {
             import_type(ctx, ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"))
         };

@@ -358,7 +358,7 @@ impl Checker<'_> {
                 param_args,
                 args,
                 kwargs,
-            } if name == "Self" && param_args.is_empty() && self.lookup(name).is_none() => {
+            } if name == "Self" && param_args.is_empty() && !self.binds(name) => {
                 self.self_struct_owner()?;
                 let self_ty = self.self_type()?;
                 let construction =
@@ -369,7 +369,7 @@ impl Checker<'_> {
             // "unexpected parameter".
             ExprKind::Call {
                 name, param_args, ..
-            } if name == "Self" && self.lookup(name).is_none() && self.self_ty.is_some() => {
+            } if name == "Self" && !self.binds(name) && self.self_ty.is_some() => {
                 Some(Err(TypeError::WrongTypeArgCount {
                     name: name.clone(),
                     expected: 0,
@@ -630,7 +630,7 @@ impl Checker<'_> {
     /// bound `comptime Bytes = SIMD[DType.uint8, _]`), which a binding or a
     /// type parameter does not shadow.
     pub(super) fn generic_type_alias(&self, name: &str) -> bool {
-        self.lookup(name).is_none()
+        !self.binds(name)
             && !self
                 .param_scopes
                 .borrow()
@@ -677,7 +677,7 @@ impl Checker<'_> {
     /// alias of a type. `None` when `name` names neither, or a binding or a
     /// type parameter shadows it.
     fn type_alias_read(&self, name: &str) -> Option<(&Ty, &Expr)> {
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return None;
         }
         let Some(scope) = self
@@ -726,8 +726,8 @@ impl Checker<'_> {
                 )
             })
             || self
-                .lookup(name)
-                .is_some_and(|ty| ty.as_generator().is_none())
+                .lookup_value(name)
+                .is_some_and(|value| value.ty().is_none_or(|ty| ty.as_generator().is_none()))
             || self.structs.contains_key(name)
             || self
                 .compile_dependent_ct_expr(&Expr::new(
@@ -1119,7 +1119,7 @@ impl Checker<'_> {
         }
         let owner = if object.is_self_annotation() {
             // `Self._T[w](v)`: the enclosing struct's own member.
-            if self.lookup("Self").is_some() {
+            if self.binds("Self") {
                 return None;
             }
             let (instance, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
@@ -1128,7 +1128,7 @@ impl Checker<'_> {
             object
                 .identifier()
                 .or_else(|| object.bracket_application().map(|(name, _)| name))
-                .filter(|name| self.lookup(name).is_none())?
+                .filter(|name| !self.binds(name))?
         };
         let owner = self.structs.get(owner)?;
         if !owner.parameterized_associated.contains_key(field) || owner.methods.contains_key(field)
@@ -1205,7 +1205,7 @@ impl Checker<'_> {
                 .bracket_application()
                 .map(|(name, args)| (name, args.into_owned()))?,
         };
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return None;
         }
         if !self

@@ -2561,7 +2561,7 @@ impl Emitter<'_> {
     /// storage holds: for a temporary the operand owns, a hidden slot it is
     /// materialized in, holding the operand's loans, passed as its reference
     /// ([`Self::materialize_in_slot`]), as upstream passes the `!lit.ref` of
-    /// an anonymous temporary; a reference, a function's overload set, and a
+    /// an anonymous temporary; a reference, a function's name, and a
     /// value read out of storage it does not own stay values. A read that
     /// lends its place has built that place's reference already
     /// ([`Self::place_use`]); one that loaded it is refused
@@ -2775,7 +2775,7 @@ impl Emitter<'_> {
                         || self.named_closure(node).is_some()
                         || node.ty.as_ref().is_some_and(|ty| {
                             origin_bearing_pointer(ty)
-                                || ty.is_function_or_overload()
+                                || ty.is_function()
                                 || matches!(
                                     ty.kind(),
                                     TyKind::Param {

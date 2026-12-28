@@ -142,9 +142,6 @@ pub struct CheckedCallParameterArgument {
 /// source value through different getter and setter parameter contracts.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CheckedCallValueAdjustment {
-    ResolveCallable {
-        target: String,
-    },
     /// The implicit constructor `target`, applied at the conversion's own
     /// compile-time arguments (a literal source's `IntLiteral[v]`).
     ImplicitConversion {

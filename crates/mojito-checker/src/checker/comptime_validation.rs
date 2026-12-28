@@ -2191,7 +2191,7 @@ impl Checker<'_> {
     /// rejected as a type parameter, or where a consumer inside it rejects
     /// the value ([`Self::dynamic_value_error`]).
     pub(super) fn dynamic_parameter_error(&self, expr: &Expr) -> TypeError {
-        if matches!(&expr.kind, ExprKind::Identifier(name) if self.lookup(name).is_some()) {
+        if matches!(&expr.kind, ExprKind::Identifier(name) if self.binds(name)) {
             return TypeError::DynamicParameterValue;
         }
         self.dynamic_value_error(expr, "type parameter")
@@ -3088,14 +3088,14 @@ impl Checker<'_> {
                     ExprKind::Identifier(name) => Some(name.as_str()),
                     _ => object.bracket_application().map(|(name, _)| name),
                 }
-                && self.lookup(name).is_none()
+                && !self.binds(name)
                 && self.structs.contains_key(name) =>
             {
                 (None, None, args, kwargs)
             }
             ExprKind::Call {
                 name, args, kwargs, ..
-            } if name == "Self" && self.lookup("Self").is_none() => {
+            } if name == "Self" && !self.binds("Self") => {
                 self.self_struct_owner()?;
                 (Some(self.self_type()?.clone()), None, args, kwargs)
             }
@@ -5717,7 +5717,7 @@ impl Checker<'_> {
         } else {
             let reference = self
                 .type_pack_in_scope(pack)
-                .filter(|_| self.lookup(pack).is_none() || self.is_value_parameter(pack))?;
+                .filter(|_| !self.binds(pack) || self.is_value_parameter(pack))?;
             (self.lookup_tparam(&starred)?, pack.to_string(), reference)
         };
         let pack_ty = self.asked(&pack_ty);
@@ -5938,9 +5938,7 @@ impl Checker<'_> {
     pub(super) fn type_pack_named(&self, expr: &Expr) -> Option<ParamExpr> {
         match &expr.kind {
             // A signature binds no local: there the name is the binder alone.
-            ExprKind::Identifier(name)
-                if self.lookup(name).is_none() || self.is_value_parameter(name) =>
-            {
+            ExprKind::Identifier(name) if !self.binds(name) || self.is_value_parameter(name) => {
                 self.type_pack_in_scope(name)
             }
             ExprKind::Member { object, field }
@@ -5981,7 +5979,7 @@ impl Checker<'_> {
             return None;
         };
         // A signature binds no local: there the name is the binder alone.
-        if self.lookup(name).is_some() && !self.is_value_parameter(name) {
+        if self.binds(name) && !self.is_value_parameter(name) {
             return None;
         }
         self.value_pack_in_scope(name)
@@ -5991,7 +5989,7 @@ impl Checker<'_> {
     /// binding and no pack: a `values: KGENParamList[T]` parameter, or a
     /// local `comptime raw = vs.values`.
     pub(super) fn raw_list_named(&self, name: &str) -> Option<ParamExpr> {
-        if self.lookup(name).is_some() || self.value_pack_in_scope(name).is_some() {
+        if self.binds(name) || self.value_pack_in_scope(name).is_some() {
             return None;
         }
         self.value_parameter_in_scope(name)
@@ -6906,7 +6904,7 @@ impl Checker<'_> {
     fn comptime_name_resolves(&self, name: &str) -> Result<(), TypeError> {
         let name = name.trim_start_matches('*');
         let known = self.lookup_tparam(name).is_some()
-            || self.lookup(name).is_some()
+            || self.binds(name)
             || self.comptimes.contains_key(name)
             || self.comptime_aliases.contains_key(name)
             || self.structs.contains_key(name)

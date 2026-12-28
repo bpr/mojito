@@ -1449,25 +1449,8 @@ its `ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`,
 and from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller
 no slice has moved asks a moved rule through `Checker::seam`
 (`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
-`Ty`. It asks a rule that takes any type through `Checker::asked`, which answers
-for an overload set too, and reads one's answer through `Checker::held_type`.
-
-- [ ] **R3751 An expression that names an overload set has a type**
-
-  Slice W7.13a of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's emitter gives such an expression an `OverloadSet`, a value apart
-    from a typed one. A scope holds one here (`ScopeValue::Overloads`,
-    `scopes.rs`), but `Checker::infer` reads it as `Ty::overload_set`.
-  - Such a type has no handle, so `Seam::asked` answers for a function that is
-    not thin, and `coerces_by_origins` compares it by its `Ty`.
-  - Sites that ask for one (`Ty::overloads`, `is_function_or_overload`):
-    `checker.rs` (`inflates_to`, `record_implicit_conversion`), `scopes.rs`,
-    `statements.rs` (4), `inference.rs`, `generics.rs`, `constraints.rs` (2),
-    `comptime_requests.rs`, and the emitter's `calls.rs`.
-  - Done when `Ty::overload_set` is gone, and `Checker::asked` is given no
-    overload set.
-  - Depends on R3748 (W7.12a).
-  - Model: Opus, Planned.
+`Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
+one's answer through `Checker::held_type`.
 
 - [ ] **R3752 What a call's inference solves is a `Ty`**
 
@@ -4696,6 +4679,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     the conformance as ambiguous, which `verify_conformance`'s undecided
     candidate rule already gives once the pair declares.
   - Upstream's `IntLiteral.__pow__` is such a pair (R1821).
+  - Probe: `var g = f[4]; print(g(1))` over `def f[n: Int, m: Int](x: Int)` and
+    `def f[n: Int](x: Int) -> Int: return n * x`. The brackets select the
+    second, and the elaborator then "cannot resolve parameter `m`". The pin
+    prints `4`.
   - Probe: one struct conforming to `trait G` with `__getitem__[a:
     AddressSpace](ref[_, a] self, i: Int) -> Int` and `trait H` with
     `__getitem__[m: Bool, //, o: Origin[mut=m]](ref[o] self, i: Int) ->
@@ -4956,9 +4943,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     nothing. R83 covers only a parametric function's message.
   - Probe: `return transform` over an overloaded `transform` whose
     `def(Int) thin -> Int` candidate the return type selects; the pin
-    returns that candidate. The return check rejects `TyKind::Overload`
-    beside `Func`; the selection itself is `record_implicit_conversion`'s,
-    which the declaration and assignment paths already use (R2934).
+    returns that candidate. The return type selects it here too
+    (`Checker::selected_overload`), and the return check then rejects it as
+    it does any function.
   - Found while planning R1707 (2026-11-12).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -5820,6 +5807,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `Holder(inc)` over `def __init__(out self, v: Self.T)` in
     `struct Holder[T: ImplicitlyCopyable & Deinitable]`.
   - Probe: the name of a nested `def` that captures nothing fails the same way.
+  - Probe: `count(scaled[4])` over `def scaled[n: Int](x: Int) -> Int`, with a
+    second `scaled` or without, and `g(inc)` over `def g(ref h: def(Int) thin ->
+    Int)`. An overloaded name at that `ref h` stops in the check, "failed to
+    infer parameter '$h_is_mut'". The pin runs all three.
   - Found while landing R3736 (2026-12-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.

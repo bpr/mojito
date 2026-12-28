@@ -187,10 +187,7 @@ fn is_literal(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
 impl CalleeOracle for super::Checker<'_> {
     fn callee(&self, name: &str) -> Callee {
         let shadowed = self.binding_scope(name).is_some_and(|scope| scope != 0);
-        let function = self.overload_sets.is_function(name)
-            || self
-                .lookup(name)
-                .is_some_and(mojito_types::types::Ty::is_function_or_overload);
+        let function = self.overload_sets.is_function(name) || self.names_function(name);
         if shadowed {
             Callee::Other
         } else if function {

@@ -24,7 +24,6 @@ impl ParameterReplacer for Nothing {}
 /// Every type the crate's tests build.
 fn every_type(params: &ParamContext) -> Vec<Ty> {
     let mut types = crate::types::tests::samples(params);
-    types.retain(|ty| !matches!(ty.kind(), TyKind::Overload(_)));
     types.extend(crate::kgen::func::tests::samples(params));
     types.extend(shapes(params));
     types

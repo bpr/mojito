@@ -23,12 +23,9 @@ fn binder(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> Param
     params.decl_ref(ParamId::new("f", slot), name, meta)
 }
 
-/// Each type but an overload set, which has no handle, shows as its `Ty` does.
+/// Each type shows as its `Ty` does.
 fn assert_types(ctx: &Context, tys: impl IntoIterator<Item = Ty>) {
     for ty in tys {
-        if matches!(ty.kind(), TyKind::Overload(_)) {
-            continue;
-        }
         let handle =
             import_type(ctx, &ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));
         assert_eq!(source(ctx, handle).to_string(), ty.to_string());

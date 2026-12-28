@@ -2,7 +2,6 @@
 
 use super::*;
 use mojito_dialect::kgen::param::value::import_value;
-use mojito_types::conformance::{COMPILER_TRAITS, Conformance};
 use mojito_types::origin::{OriginParamId, OriginSeg};
 use mojito_types::types::OriginMutability;
 
@@ -123,40 +122,18 @@ fn a_type_is_built_over_its_parts() {
     assert_eq!(seam.reference_ty(&reference), Ok(Ty::lit_ref(reference)));
 }
 
-/// An overload set is a value a scope binds, which no dialect has a type for.
+/// The struct metatype of a trait has no node, and is asked as a function that
+/// is not thin.
 #[test]
-fn an_overload_set_has_no_node() {
-    let ctx = registered_context();
-    let set: Ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
-    assert!(Seam::new(&ctx).handle(&set).is_err());
-}
-
-/// A conformance rule is asked of an overload set as of a function that is not
-/// thin: a lifecycle trait holds, and no library trait does.
-#[test]
-fn an_overload_set_is_asked_as_a_function() {
+fn a_type_with_no_node_is_asked_as_a_function() {
     let ctx = registered_context();
     let seam = Seam::new(&ctx);
     assert_eq!(seam.asked(&Ty::int()).0, handle(&ctx, &Ty::int()).0);
-    let set = seam.asked(&TyKind::Overload(vec![Ty::int(), Ty::bool()]).into());
-    let element = &mut |_: AstType, _: &str| unreachable!("a function has no element");
-    for name in COMPILER_TRAITS {
-        let answer = set.leaf_conformance(&ctx, name, element);
-        assert_eq!(answer, Some(Conformance::Proven), "`{name}`");
-    }
-    for item in [
-        LangItem::Boolable,
-        LangItem::Writable,
-        LangItem::Defaultable,
-        LangItem::RegisterPassable,
-        LangItem::TrivialRegisterPassable,
-        LangItem::Sized,
-    ] {
-        let answer = set.modeled_conformance(&ctx, item.linked(), element);
-        assert_eq!(answer, Conformance::Refuted, "`{item:?}`");
-    }
-    assert!(!set.is_thin_callable(&ctx));
-    assert!(!set.reflects_no_conformance(&ctx));
+    let metatype = metatype_of_a_trait();
+    assert!(seam.handle(&metatype).is_err());
+    let asked = seam.asked(&metatype);
+    assert!(asked.callable(&ctx).is_some());
+    assert!(!asked.is_thin_callable(&ctx));
 }
 
 /// A struct's arguments come back from its node as they were.

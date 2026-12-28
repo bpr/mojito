@@ -192,7 +192,7 @@ impl Checker<'_> {
             ExceptHead::CatchAll(_) => Ok(None),
             ExceptHead::Typed { ty, .. } => self.annotation_type(ty).map(|ty| Some(ty.into_ty())),
             ExceptHead::Name(name) => {
-                let names_struct = self.lookup(name).is_none()
+                let names_struct = !self.binds(name)
                     && self.local_comptime_value(name).is_none()
                     && !self.comptime_aliases.contains_key(name)
                     && self.structs.contains_key(name);

@@ -500,8 +500,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// The type of expression `node`; `None` for an untyped one, or for an
-    /// overload set, which has no type.
+    /// The type of expression `node`; `None` for an untyped one.
     pub fn node_ty(
         &self,
         ctx: &Context,
@@ -510,7 +509,6 @@ impl Emitter<'_> {
         self.tables
             .expression(node)
             .and_then(|node| node.ty.as_ref())
-            .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)))
             .map(|ty| self.imported(ctx, ty))
             .transpose()
     }

@@ -459,5 +459,4 @@ fn shapes_the_type_does_not_keep_are_refused() {
             *callable_default = Some(CallableDefault::Parameter(binder("g", 0, "h")));
         }
     }));
-    refused(TyKind::Overload(vec![TyKind::Func(Box::new(func(0))).into()]).into());
 }

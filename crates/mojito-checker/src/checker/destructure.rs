@@ -247,7 +247,7 @@ impl Checker<'_> {
             self.anchor_subject(&synth, &anchor_name, value, true, ret, in_loop)?;
         self.require_sized(&ty)?;
         let check_list_length = LangItem::CheckListLength.linked();
-        if self.lookup(check_list_length).is_none() {
+        if !self.binds(check_list_length) {
             return Err(TypeError::Unsupported(format!(
                 "sequence destructuring needs the bundled '{}' module",
                 LangItem::CheckListLength.module()
@@ -395,7 +395,7 @@ impl Checker<'_> {
             }
             DestructureTargetKind::Place(place) => {
                 if let ExprKind::Identifier(name) = &place.kind {
-                    if self.lookup(name).is_none() {
+                    if !self.binds(name) {
                         return Err(TypeError::AssignToUndeclared(name.clone()));
                     }
                     StmtKind::Assign {
@@ -749,13 +749,17 @@ impl Checker<'_> {
         elem: &Ty,
     ) -> Result<(), TypeError> {
         self.require_element_copy(element)?;
-        let Some(existing) = self.lookup(name).cloned() else {
+        if !self.binds(name) {
             return Err(TypeError::AssignToUndeclared(name.to_string()));
-        };
-        self.check_capture_access(name, true)?;
-        if !self.is_binding_mutable(name) {
-            return Err(TypeError::ImmutableBinding(name.to_string()));
         }
+        self.check_capture_access(name, true)?;
+        let Some(existing) = self
+            .lookup(name)
+            .filter(|_| self.is_binding_mutable(name))
+            .cloned()
+        else {
+            return Err(TypeError::ImmutableBinding(name.to_string()));
+        };
         let reference = self.lookup_ref_binding(name).cloned();
         let target = reference
             .as_ref()

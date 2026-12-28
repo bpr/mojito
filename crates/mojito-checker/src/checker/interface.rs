@@ -1243,12 +1243,17 @@ impl DeclarationInterface {
         });
         for binding in &mut self.bindings {
             let (Some(projected), Some(declaration)) = (
-                ProjectedBinding::of(&binding.name, binding.value.ty()),
+                binding
+                    .value
+                    .ty()
+                    .and_then(|ty| ProjectedBinding::of(&binding.name, ty)),
                 lowered_function(lowered, &binding.name),
             ) else {
                 continue;
             };
-            if !same_bytes(&projected.clone().ty(declaration), binding.value.ty()) {
+            if !(binding.value.ty())
+                .is_some_and(|ty| same_bytes(&projected.clone().ty(declaration), ty))
+            {
                 return Err(format!(
                     "the lowered declaration of `{}` says other than its check of its type",
                     binding.name

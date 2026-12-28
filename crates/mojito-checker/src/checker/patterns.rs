@@ -259,7 +259,7 @@ impl Checker<'_> {
     ) -> Result<(Stmt, Ty, bool), TypeError> {
         let bound_place = super::places::is_place_expr(subject)
             && super::overload_support::place_root_name(subject)
-                .is_some_and(|root| self.lookup(root).is_some());
+                .is_some_and(|root| self.binds(root));
         let temporary = !bound_place;
         let anchor = synth.stmt(if temporary {
             StmtKind::VarDecl {
@@ -1111,7 +1111,7 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         self.require_sized(&subject.ty)?;
         let length_matches = LangItem::ListLengthMatches.linked();
-        if self.lookup(length_matches).is_none() {
+        if !self.binds(length_matches) {
             return Err(TypeError::Unsupported(format!(
                 "a sequence pattern needs the bundled '{}' module",
                 LangItem::ListLengthMatches.module()

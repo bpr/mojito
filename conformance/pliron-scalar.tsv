@@ -1083,6 +1083,7 @@ assets/ok/overload_transfer_effect_isolation.mojo	-	ineligible	no-scalar-entry-s
 assets/ok/overload_var_copy_beside_generic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_var_copy_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overload_var_copy_method.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/overloaded_function_value_destinations.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overloaded_hash_through_hash.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overloaded_method_checked_symbol.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overloaded_method_own_binder_symbols.mojo	-	ineligible	no-scalar-entry-shape

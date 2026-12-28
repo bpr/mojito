@@ -151,7 +151,7 @@ impl Checker<'_> {
         let names = mojito_ast::ast::trait_conjunction_names(expr)?;
         let leftmost = names.first()?;
         let names_trait = self.check_trait_name(leftmost).is_ok()
-            && self.lookup(leftmost).is_none()
+            && !self.binds(leftmost)
             && self.value_parameter_in_scope(leftmost).is_none();
         if !names_trait && self.trait_constant(leftmost).is_none() {
             return None;
@@ -176,7 +176,7 @@ impl Checker<'_> {
     /// of its declared `AnyTrait` metatype. `None` for any other name,
     /// including a symbolic trait-valued binder.
     pub(super) fn trait_constant(&self, name: &str) -> Option<TraitValue> {
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return None;
         }
         let reference = self.value_parameter_in_scope(name)?;
@@ -328,7 +328,7 @@ impl Checker<'_> {
             ExprKind::Identifier(name)
                 if self.traits.contains_key(name)
                     && !self.structs.contains_key(name)
-                    && self.lookup(name).is_none()
+                    && !self.binds(name)
                     && self.lookup_tparam(name).is_none() =>
             {
                 Err(TypeError::DirectTraitMemberAccess)

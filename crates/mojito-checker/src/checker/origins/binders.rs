@@ -514,7 +514,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return None;
         }
         // The bare struct (`Origin(o)`) leaves its parameters to the
@@ -1461,7 +1461,7 @@ impl Checker<'_> {
         bindings: &[(String, mojito_ast::ast::ParamArg)],
     ) -> Option<Result<(mojito_types::origin::Origin, LitOriginMut), TypeError>> {
         let (name, args) = expr.bracket_application()?;
-        if name != "__mlir_attr" || self.lookup(name).is_some() {
+        if name != "__mlir_attr" || self.binds(name) {
             return None;
         }
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(&args);

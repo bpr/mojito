@@ -30,7 +30,6 @@ pub fn samples(params: &ParamContext) -> Vec<Ty> {
             decls: Vec::new(),
             func: func(),
         }),
-        TyKind::Overload(vec![TyKind::Func(Box::new(func())).into()]).into(),
         t.clone(),
         param(
             binder("g", 1, "F"),
@@ -140,7 +139,6 @@ fn kind_name(kind: &TyKind) -> &'static str {
         TyKind::Infer => "Infer",
         TyKind::Func(_) => "Func",
         TyKind::Generator(generator) if generator.function().is_some() => "GenericFunc",
-        TyKind::Overload(_) => "Overload",
         TyKind::Param { .. } => "Param",
         TyKind::Assoc { .. } => "Assoc",
         TyKind::Dependent(_) => "Dependent",
@@ -177,7 +175,7 @@ fn kind_name(kind: &TyKind) -> &'static str {
     }
 }
 
-const KINDS: usize = 39;
+const KINDS: usize = 38;
 
 fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
     ParamRef {
@@ -238,9 +236,6 @@ fn every_kind_round_trips_through_print_and_parse() {
     let params = ParamContext::shared();
     let source = context();
     for ty in samples(&params) {
-        if matches!(ty.kind(), TyKind::Overload(_)) {
-            continue;
-        }
         let handle = import_type(&source, &ty).unwrap_or_else(|error| panic!("`{ty}`: {error}"));
         assert_eq!(import_type(&source, &ty).expect("imports again"), handle);
         let text = handle.disp(&source).to_string();
@@ -250,17 +245,6 @@ fn every_kind_round_trips_through_print_and_parse() {
         assert_eq!(parsed.disp(&target).to_string(), text);
         assert_eq!(import_type(&target, &ty).expect("re-imports"), parsed);
         assert_eq!(spelled_type(&target, parsed), ty.to_string(), "{text}");
-    }
-}
-
-/// Every kind but `Overload` has a named type; an overload set is refused.
-#[test]
-fn only_an_overload_set_is_refused() {
-    let params = ParamContext::shared();
-    let ctx = context();
-    for ty in samples(&params) {
-        let refused = import_type(&ctx, &ty).is_err();
-        assert_eq!(refused, kind_name(ty.kind()) == "Overload", "`{ty}`");
     }
 }
 

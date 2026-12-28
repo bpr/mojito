@@ -77,7 +77,8 @@ impl<'c> Seam<'c> {
     ///
     /// # Errors
     ///
-    /// A type no dialect has, an overload set among them, naming it.
+    /// A type no dialect has, the struct metatype of a trait among them, naming
+    /// it.
     pub fn handle(&self, ty: &Ty) -> Result<AstType, String> {
         if let Some((_, handle)) = self.handles.borrow().get(&ty.address()) {
             return Ok(AstType(*handle));
@@ -96,9 +97,8 @@ impl<'c> Seam<'c> {
 
     /// `ty` as a rule of what a type conforms to is asked of it.
     ///
-    /// An overload set, which alone has no handle, is asked as a function that
-    /// is not thin. Every such rule answers the two alike: each lifecycle trait
-    /// holds, and no other trait does.
+    /// The struct metatype of a trait (`AnyStruct`), which alone has no handle,
+    /// is asked as a function that is not thin.
     #[must_use]
     pub fn asked(&self, ty: &Ty) -> AstType {
         self.handle(ty)

@@ -549,8 +549,6 @@ fn type_term(held: &Ty) -> Part {
             "kgen.generator",
             [list(&generator.params, decl_term), ty(&generator.body)],
         ),
-        // An overload set has no Pliron type.
-        TyKind::Overload(members) => typed("overload", [list(members, ty)]),
     }
 }
 

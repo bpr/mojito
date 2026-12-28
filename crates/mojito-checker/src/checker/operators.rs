@@ -1086,7 +1086,7 @@ impl Checker<'_> {
             "__get_litref_as_mvalue" => true,
             "__get_address_as_owned_value" => false,
             UNINIT_LVALUE => {
-                if self.lookup(name).is_some() {
+                if self.binds(name) {
                     return None;
                 }
                 return Some(
@@ -1100,7 +1100,7 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return None;
         }
         Some(self.infer_spelled_address_builtin(call, name, litref, param_args, args, kwargs))
@@ -1144,7 +1144,7 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        if name != UNINIT_LVALUE || self.lookup(name).is_some() {
+        if name != UNINIT_LVALUE || self.binds(name) {
             return Ok(None);
         }
         let (_, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;

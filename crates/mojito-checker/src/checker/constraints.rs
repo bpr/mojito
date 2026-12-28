@@ -1097,7 +1097,7 @@ impl Checker<'_> {
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
     ) -> Option<Result<ParamExpr, TypeError>> {
-        if self.lookup(name).is_some() || self.value_parameter_in_scope(name).is_some() {
+        if self.binds(name) || self.value_parameter_in_scope(name).is_some() {
             return None;
         }
         let alias = self.comptime_aliases.get(name)?;
@@ -1153,7 +1153,7 @@ impl Checker<'_> {
     /// a predicate, or a type body. `None` when
     /// `name` names a binding or no such alias.
     pub(super) fn alias_generator(&self, name: &str) -> Option<ParamExpr> {
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return None;
         }
         let alias = self.comptime_aliases.get(name)?;
@@ -1175,7 +1175,7 @@ impl Checker<'_> {
         let Some((name, _)) = expr.bracket_application() else {
             return false;
         };
-        self.lookup(name).is_none()
+        !self.binds(name)
             && self.comptime_aliases.get(name).is_some_and(|alias| {
                 matches!(alias.body, AliasBody::Value(_) | AliasBody::OriginValue)
             })
@@ -1442,7 +1442,7 @@ impl Checker<'_> {
     /// value, a function, a trait, or any name the compile-time builder
     /// reads (a type, an alias, a parameter).
     pub(super) fn declares(&self, name: &str) -> bool {
-        self.lookup(name).is_some()
+        self.binds(name)
             || self.local_comptime_value(name).is_some()
             || self.overload_sets.is_function(name)
             || self.traits.contains_key(name)
@@ -1496,7 +1496,7 @@ impl Checker<'_> {
         // A signature declares no value binder as a variable, so its
         // binder's type is read off the parameter.
         if let ExprKind::Identifier(name) = &operand.kind
-            && self.lookup(name).is_none()
+            && !self.binds(name)
             && let Some(ty) = self
                 .value_parameter_in_scope(name)
                 .and_then(|value| value.meta().value_ty())
@@ -2359,7 +2359,7 @@ impl Checker<'_> {
             // unless a binding shadows the name.
             _ if let Some((name, args)) = expr.bracket_application()
                 && name == "__mlir_attr"
-                && self.lookup(name).is_none() =>
+                && !self.binds(name) =>
             {
                 self.mlir_bracket_attribute(&args, recording)
             }
@@ -3330,7 +3330,7 @@ impl Checker<'_> {
         // `Self` is the enclosing struct over its own parameters, which a
         // `comptime` member names as its value (`comptime current = Self`).
         if name == "Self"
-            && self.lookup(name).is_none()
+            && !self.binds(name)
             && let Some(self_ty) = self.self_type()
         {
             return self.ct_param(CtValue::Type(self_ty.clone()));
@@ -3359,7 +3359,7 @@ impl Checker<'_> {
         self.function_specialization_symbol(value).is_some()
             || matches!(&value.kind, ExprKind::Identifier(name)
             if self.function_symbol_value(name).is_some()
-                || (self.lookup(name).is_none()
+                || (!self.binds(name)
                     && self.overload_sets.is_function(name)
                     && self.local_comptime_value(name).is_none()))
     }
@@ -3426,7 +3426,7 @@ impl Checker<'_> {
         let Some(contract) = self.asked(expected).callable_bound(self.ctx) else {
             return Ok(None);
         };
-        if !found.is_function_or_overload() {
+        if !found.is_function() {
             return Ok(None);
         }
         // A capture-free nested `def` or lambda is its generator applied
@@ -3571,7 +3571,7 @@ impl Checker<'_> {
             if !self.overload_sets.is_function(name)
                 || self.is_local_binding(name)
                 || self.local_comptime_value(name).is_some()
-                || !self.lookup(name)?.is_function_or_overload()
+                || !self.names_function(name)
             {
                 return None;
             }
@@ -3848,7 +3848,7 @@ impl Checker<'_> {
         let Some((name, args)) = self.parameter_application(expr) else {
             return Ok(None);
         };
-        if self.lookup(name).is_some()
+        if self.binds(name)
             || !self.comptime_aliases.get(name).is_some_and(|alias| {
                 matches!(alias.body, AliasBody::Type(_) | AliasBody::Predicate(_))
             })
@@ -3976,8 +3976,8 @@ impl Checker<'_> {
     /// `None` for any other expression.
     fn trivial_predicate_value(&self, expr: &Expr) -> Option<Result<ParamExpr, TypeError>> {
         let (name, args) = expr.bracket_application()?;
-        let kind = mojito_types::types::trivial_predicate_name(name)
-            .filter(|_| self.lookup(name).is_none())?;
+        let kind =
+            mojito_types::types::trivial_predicate_name(name).filter(|_| !self.binds(name))?;
         let subject = match &*args {
             [mojito_ast::ast::ParamArg::Value(value)] => self.comptime_type_operand(value),
             _ => Err(TypeError::Unsupported(format!(
@@ -4144,7 +4144,7 @@ impl Checker<'_> {
     /// arms (`Int if c else String`).
     pub(super) fn may_denote_type(&self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Identifier(name) => self.lookup(name).is_none(),
+            ExprKind::Identifier(name) => !self.binds(name),
             _ if expr.is_type_expression() => true,
             ExprKind::Call { name, .. } => name == "type_of",
             ExprKind::IfExpr {
@@ -4249,7 +4249,7 @@ impl Checker<'_> {
             return None;
         };
         match base.as_str() {
-            "__mlir_type" if self.lookup(base).is_none() => Some(
+            "__mlir_type" if !self.binds(base) => Some(
                 mojito_types::types::mlir_type_named(field)
                     .map(|ty| self.param_context.type_shape(ty))
                     .ok_or_else(super::type_resolution::unsupported_mlir_type),
@@ -4940,7 +4940,7 @@ impl Checker<'_> {
             // pin reports it; the parameter itself is a value of its
             // bound.
             let value_read = matches!(&object.kind,
-                    ExprKind::Identifier(name) if name != "Self" && self.lookup(name).is_some());
+                    ExprKind::Identifier(name) if name != "Self" && self.binds(name));
             return (!declared).then(|| {
                 Err(TypeError::NoTraitAttribute {
                     trait_name: if value_read {
@@ -5983,7 +5983,7 @@ impl Checker<'_> {
                     _ => object,
                 };
                 if !matches!(&root.kind, ExprKind::Identifier(name)
-                    if self.lookup(name).is_none() && self.structs.contains_key(name))
+                    if !self.binds(name) && self.structs.contains_key(name))
                 {
                     return Ok(None);
                 }
@@ -7416,7 +7416,7 @@ impl Checker<'_> {
             ExprKind::Identifier(name) if let Some(ty) = self.origin_binder_subject(name) => {
                 Some(ty)
             }
-            ExprKind::Identifier(name) if self.lookup(name).is_some() => {
+            ExprKind::Identifier(name) if self.binds(name) => {
                 self.probe(|| self.infer(object)).ok()
             }
             ExprKind::Identifier(name) if let Some(parameter) = self.lookup_tparam(name) => {

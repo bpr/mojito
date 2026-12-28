@@ -740,7 +740,7 @@ impl Checker<'_> {
             }
             return Ok(TyArg::expr(binder));
         }
-        let actual = self.infer(expr)?;
+        let actual = self.infer_toward(expr, Some(ty))?;
         // A capture-free generic lambda is its generator's symbol with its
         // own binders open, a thin value as at the pin; the check types it
         // `capturing[]` only because it gives a generic lambda no thin type.
@@ -2997,13 +2997,6 @@ impl Checker<'_> {
                 func.try_map_types(|ty| self.resolve_dependent_ty(ty, values))?,
             ))
             .into(),
-            TyKind::Overload(candidates) => TyKind::Overload(
-                candidates
-                    .iter()
-                    .map(|candidate| self.resolve_dependent_ty(candidate, values))
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
-            .into(),
             _ => ty.clone(),
         })
     }
@@ -3581,13 +3574,6 @@ impl Checker<'_> {
                 decls: generic.decls.to_vec(),
                 func: generic.func.map_types(|ty| self.resolve_assoc_ty(ty)),
             }),
-            TyKind::Overload(candidates) => TyKind::Overload(
-                candidates
-                    .iter()
-                    .map(|candidate| self.resolve_assoc_ty(candidate))
-                    .collect(),
-            )
-            .into(),
             _ => ty.clone(),
         }
     }
@@ -5116,7 +5102,7 @@ impl Checker<'_> {
     /// `name` is a binding, a parameter, or an alias, or names no
     /// parameterized struct.
     pub(super) fn unbound_generator(&self, name: &str) -> Option<Ty> {
-        if self.lookup(name).is_some()
+        if self.binds(name)
             || self.lookup_tparam(name).is_some()
             || self.value_parameter_in_scope(name).is_some()
             || self.comptime_aliases.contains_key(name)
@@ -5361,9 +5347,7 @@ impl Checker<'_> {
             {
                 self.dynamic_parameter_error(expr)
             }
-            (TypeError::NotComptime(_), ExprKind::Identifier(variable))
-                if self.lookup(variable).is_some() =>
-            {
+            (TypeError::NotComptime(_), ExprKind::Identifier(variable)) if self.binds(variable) => {
                 TypeError::DynamicParameterValue
             }
             (TypeError::NotComptime(_), ExprKind::Identifier(variable))
@@ -5543,10 +5527,9 @@ fn type_is_symbolic(ty: &Ty) -> bool {
             || mojito_types::types::is_symbolic(ty),
             |func| func.types().any(type_is_symbolic),
         ),
-        TyKind::Overload(types)
-        | TyKind::Tuple(types)
-        | TyKind::RuntimePack(types)
-        | TyKind::Variant(types) => types.iter().any(type_is_symbolic),
+        TyKind::Tuple(types) | TyKind::RuntimePack(types) | TyKind::Variant(types) => {
+            types.iter().any(type_is_symbolic)
+        }
         TyKind::ComptimeList(element)
         | TyKind::ParamList(element)
         | TyKind::VariadicPack(element) => type_is_symbolic(element),

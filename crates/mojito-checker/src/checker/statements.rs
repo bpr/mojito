@@ -397,7 +397,7 @@ impl Checker<'_> {
                     return false;
                 };
                 let lifts = type_params.is_empty()
-                    && self.lookup(name).is_none()
+                    && !self.binds(name)
                     && !self.comptime_aliases.registered(name)
                     && !self.module_trait_constants.contains(name)
                     && (self.lifts_module_constant(value)
@@ -442,7 +442,7 @@ impl Checker<'_> {
         else {
             return Ok(false);
         };
-        if self.lookup(name).is_some() {
+        if self.binds(name) {
             return Ok(true);
         }
         let _position = self.comptime_position();
@@ -499,7 +499,7 @@ impl Checker<'_> {
             Ok(this.predeclared_constant_type(statement))
         })?;
         if let Some(ty) = predeclared
-            && self.lookup(name).is_none()
+            && !self.binds(name)
         {
             self.declare_immutable(name, ty)?;
             self.predeclared_constants.insert(name.clone());
@@ -532,7 +532,7 @@ impl Checker<'_> {
         };
         if !type_params.is_empty()
             || self.scopes.len() != 1
-            || self.lookup(name).is_some()
+            || self.binds(name)
             || self.comptime_aliases.registered(name)
             || self.module_trait_constants.contains(name)
         {
@@ -551,7 +551,7 @@ impl Checker<'_> {
                 .or_else(|| this.settled_value_type(statement)))
         })?;
         if let Some(ty) = settled
-            && self.lookup(name).is_none()
+            && !self.binds(name)
         {
             self.declare_immutable(name, ty)?;
             self.predeclared_constants.insert(name.clone());
@@ -1375,7 +1375,7 @@ impl Checker<'_> {
                 }
                 // A type has no runtime value: it binds through `comptime`.
                 if let ExprKind::Identifier(source) = &value.kind
-                    && self.lookup(source).is_none()
+                    && !self.binds(source)
                     && (self.structs.contains_key(source)
                         || self.traits.contains_key(source)
                         || self.comptime_aliases.contains_key(source))
@@ -1386,7 +1386,7 @@ impl Checker<'_> {
                 // parser built it (`var x = pair[1, 2]`, `var x = G[3]`).
                 if value
                     .bracket_application()
-                    .is_some_and(|(source, _)| self.lookup(source).is_none())
+                    .is_some_and(|(source, _)| !self.binds(source))
                 {
                     if self.denotes_type_value(value) {
                         return Err(TypeError::DynamicTypeValue(name.clone()));
@@ -1537,13 +1537,6 @@ impl Checker<'_> {
                     None if self.materializes_by_construction(&found) => {
                         self.materialize_at(&found, value.source_span())?
                     }
-                    // A bare overload set selects no candidate without a
-                    // contextual type.
-                    None if found.overloads().is_some()
-                        && let ExprKind::Identifier(function) = &value.kind =>
-                    {
-                        return Err(TypeError::OverloadedReference(function.clone()));
-                    }
                     None => self.inferred_binding_ty(&found, name)?,
                 };
                 if ty.is_none() {
@@ -1613,7 +1606,7 @@ impl Checker<'_> {
                         .iter()
                         .rev()
                         .find_map(|s| s.get(name))
-                        .map(|value| value.ty().clone())
+                        .and_then(|value| value.ty().cloned())
                         .or_else(|| {
                             // A mutable captured variable is updated by reference;
                             // an immutable capture (notably `comptime`) is instead
@@ -1637,7 +1630,7 @@ impl Checker<'_> {
                                         self.installed_binding(name)
                                             .map(|(_, binding)| &binding.value)
                                     })
-                                    .map(|value| value.ty().clone())
+                                    .and_then(|value| value.ty().cloned())
                             } else {
                                 None
                             }
@@ -1710,8 +1703,7 @@ impl Checker<'_> {
                         // could move it to an outer binding; a thin function
                         // value captures nothing. A parametric function binds
                         // none of its parameters, so it converts to no
-                        // function type. An overload set of thin functions
-                        // converts to the one candidate the target selects.
+                        // function type.
                         if found.is_generic_function() {
                             return Err(TypeError::GeneratorConversion {
                                 found: found.to_string(),
@@ -1776,17 +1768,18 @@ impl Checker<'_> {
             StmtKind::AugAssign { place, op, value } => {
                 self.register_named_bindings(place)?;
                 self.register_named_bindings(value)?;
+                let in_place_destination = |error| match error {
+                    TypeError::ImmutableBinding(name) => {
+                        TypeError::ImmutableInPlaceDestination(name)
+                    }
+                    TypeError::ImmutableExpression => TypeError::ImmutableInPlaceExpression,
+                    other => other,
+                };
                 if let Some(root) = place_root_name(place) {
                     self.check_capture_access(root, true)
-                        .map_err(|error| match error {
-                            TypeError::ImmutableBinding(name) => {
-                                TypeError::ImmutableInPlaceDestination(name)
-                            }
-                            TypeError::ImmutableExpression => TypeError::ImmutableInPlaceExpression,
-                            other => other,
-                        })?;
+                        .map_err(in_place_destination)?;
                 }
-                let lvalue = self.subscript_lvalue(place)?;
+                let lvalue = self.subscript_lvalue(place).map_err(in_place_destination)?;
                 let nominal_subscript = lvalue.is_some();
                 // `target OP= value` means `target = target OP value`: the place
                 // must be writable, and the result of the operator must keep the
@@ -1799,13 +1792,6 @@ impl Checker<'_> {
                     } else {
                         Vec::new()
                     };
-                let in_place_destination = |error| match error {
-                    TypeError::ImmutableBinding(name) => {
-                        TypeError::ImmutableInPlaceDestination(name)
-                    }
-                    TypeError::ImmutableExpression => TypeError::ImmutableInPlaceExpression,
-                    other => other,
-                };
                 let target = if nominal_subscript {
                     self.infer(place)?
                 } else {
@@ -2020,7 +2006,7 @@ impl Checker<'_> {
                 decorators,
                 enum_cases,
             } => {
-                if self.lookup(name).is_some() {
+                if self.binds(name) {
                     return Err(TypeError::Redeclaration(name.clone()));
                 }
                 let declaration = StructDeclaration {
@@ -2728,9 +2714,7 @@ impl Checker<'_> {
                         expected: expected.to_string(),
                     });
                 }
-                if !returning_reference
-                    && (found.is_function_or_overload() || self.holds_closure(&found))
-                {
+                if !returning_reference && (found.is_function() || self.holds_closure(&found)) {
                     return Err(TypeError::ClosureEscape);
                 }
                 if !compatible {
@@ -3937,16 +3921,8 @@ impl Checker<'_> {
     }
 
     /// Whether a value of `ty` is, or stores, a closure ([`stores_closure`]).
-    /// An overload set holds one when one of its candidates is one.
     fn holds_closure(&self, ty: &Ty) -> bool {
-        ty.overloads().map_or_else(
-            || stores_closure(self.ctx, self.asked(ty)),
-            |candidates| {
-                candidates
-                    .iter()
-                    .any(|candidate| self.holds_closure(candidate))
-            },
-        )
+        stores_closure(self.ctx, self.asked(ty))
     }
 
     /// The storage struct of a closure capturing `captures`, as upstream's
@@ -4802,9 +4778,7 @@ impl Checker<'_> {
         }
         names_read(default).into_iter().find(|name| {
             self.binding_scope(name).is_some_and(|scope| scope > 0)
-                && self
-                    .lookup(name)
-                    .is_some_and(|ty| !ty.is_function_or_overload())
+                && self.lookup(name).is_some_and(|ty| !ty.is_function())
                 && !self.is_compile_time_binding(name)
                 && !self
                     .lookup_owner(name)

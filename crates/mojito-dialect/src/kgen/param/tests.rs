@@ -525,7 +525,6 @@ fn keys_order_as_their_expressions_do() {
     let types = crate::types::tests::samples(&params)
         .into_iter()
         .chain(crate::kgen::func::tests::samples(&params))
-        .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)))
         .map(|ty| params.decode(MetaTy::Type, ParamKind::Constant(CtValue::Type(ty))));
     exprs.extend(types);
     exprs.extend(

@@ -536,8 +536,7 @@ impl Checker<'_> {
     }
 }
 
-/// [`ValueSolver::solve`] of two `Ty`s. A type no dialect has, an overload
-/// set, solves nothing.
+/// [`ValueSolver::solve`] of two `Ty`s. A type no dialect has solves nothing.
 pub(in crate::checker) fn solve_value_args(
     seam: &Seam<'_>,
     pattern: &Ty,

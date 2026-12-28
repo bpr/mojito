@@ -1099,8 +1099,7 @@ impl<'c> Checker<'c> {
     }
 
     /// `ty` as a diagnostic that leaves infer-only arguments out shows it
-    /// (`Span[Int]`). An overload set, which no handle stands for, shows as its
-    /// `Ty` does.
+    /// (`Span[Int]`). A type no handle stands for shows as its `Ty` does.
     fn printed_type(&self, ty: &Ty) -> String {
         self.table_type(ty.clone()).map_or_else(
             |_| ty.to_string(),
@@ -1954,18 +1953,12 @@ impl<'c> Checker<'c> {
         info.callable_conformance.as_ref().map(TableType::handle)
     }
 
-    /// Whether `from`, a function's type or an overload set holding one,
-    /// is the signature the type `to` inflates: the reference binds `to`
-    /// as its inflated value.
+    /// Whether `from`, a function's type, is the signature the type `to`
+    /// inflates: the reference binds `to` as its inflated value.
     fn inflates_to(&self, from: &Ty, to: &Ty) -> bool {
         let Some(signature) = self.inflated_signature(self.asked(to)) else {
             return false;
         };
-        if let Some(candidates) = from.overloads() {
-            return candidates
-                .iter()
-                .any(|candidate| self.converts_by_origins(self.asked(candidate), signature));
-        }
         let from = self.asked(from);
         from.callable(self.ctx).is_some()
             && (self.converts_by_origins(from, signature)
@@ -1973,8 +1966,7 @@ impl<'c> Checker<'c> {
     }
 
     /// [`Self::converts_by_origins`] of two types a caller still over a `Ty`
-    /// holds. An overload set, which no handle stands for, coerces to itself
-    /// alone.
+    /// holds. A type no handle stands for coerces to itself alone.
     pub(super) fn coerces_by_origins(&self, from: &Ty, to: &Ty) -> bool {
         match (self.seam.handle(from), self.seam.handle(to)) {
             (Ok(from), Ok(to)) => self.converts_by_origins(from, to),
@@ -3120,33 +3112,6 @@ impl<'c> Checker<'c> {
                 }));
             return Ok(true);
         }
-        if let Some(candidates) = from.overloads() {
-            let matches: Vec<_> = candidates
-                .iter()
-                .filter(|candidate| self.value_coerces(candidate, to))
-                .filter_map(|candidate| {
-                    let ExprKind::Identifier(name) = &expression.kind else {
-                        return None;
-                    };
-                    callable_lowered_name(name, candidate).map(|target| (candidate, target))
-                })
-                .collect();
-            return match matches.as_slice() {
-                // The reference denotes the selected function, at its type,
-                // as upstream resolves an overloaded reference to one symbol.
-                [(selected, target)] => {
-                    let mut record = self.record_at(expression.source_span());
-                    record.overload_target = Some(target.clone());
-                    record.ty = Some((*selected).clone());
-                    Ok(true)
-                }
-                [] => Ok(false),
-                _ => Err(TypeError::BadCall {
-                    func: "overloaded callable value".to_string(),
-                    reason: format!("multiple overloads fit expected type '{to}'"),
-                }),
-            };
-        }
         if let Some((dtype, SimdWidth::Known(1))) = to.as_simd()
             && splats_to(from, &dtype)
         {
@@ -4192,8 +4157,7 @@ impl StructInfo {
 ///
 /// # Errors
 ///
-/// A type the dialects have none for, an overload set among them, which a
-/// scope holds as a value of its own.
+/// A type the dialects have none for.
 fn table_type(ctx: &Context, ty: Ty) -> Result<TableType, TypeError> {
     TableType::new(ctx, ty).map_err(TypeError::InvariantViolation)
 }

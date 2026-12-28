@@ -2098,8 +2098,9 @@ impl Checker<'_> {
         if self.binding_scope(base) != Some(0) {
             return None;
         }
-        let ty = self.lookup(base)?;
-        if ty.is_generic_function() && base == symbol {
+        if base == symbol
+            && let Some(ty) = self.lookup(base).filter(|ty| ty.is_generic_function())
+        {
             return Some(ty.clone());
         }
         self.lookup_overloads(base)?.into_iter().find(|candidate| {
@@ -4296,13 +4297,16 @@ impl Checker<'_> {
                     .enumerate()
                     .map(|(index, (expression, pattern))| (index, expression, pattern))
                     .collect();
-                let solved = args
-                    .iter()
-                    .zip(&params)
-                    .map(|(argument, pattern)| {
-                        self.solving_argument_ty(argument, pattern, &decls, &argument_subst)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut solved = Vec::with_capacity(args.len());
+                for (argument, pattern) in args.iter().zip(&params) {
+                    solved.push(self.solving_argument_ty(
+                        argument,
+                        pattern,
+                        &decls,
+                        &argument_subst,
+                        (&params, &solved),
+                    )?);
+                }
                 let arg_tys = self.bound_construction_arguments(name, sig, &bound_slots, solved)?;
                 self.reject_unconstrained_pack(name, &decls, param_args, constructed, &params)?;
                 let (solve_patterns, solve_actuals) = self.reference_solve_pairs(
@@ -4585,14 +4589,23 @@ impl Checker<'_> {
                 if let Some(index) = forwarded_index {
                     bound_names.remove(index);
                 }
-                let solved = bound
+                let patterns: Vec<Ty> = bound
                     .iter()
-                    .enumerate()
-                    .map(|(index, (expression, pattern, _))| match &forwarded {
-                        Some(actual) if Some(index) == forwarded_index => Ok(actual.clone()),
-                        _ => self.solving_argument_ty(expression, pattern, &decls, &argument_subst),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|(_, pattern, _)| pattern.clone())
+                    .collect();
+                let mut solved = Vec::with_capacity(bound.len());
+                for (index, (expression, pattern, _)) in bound.iter().enumerate() {
+                    solved.push(match &forwarded {
+                        Some(actual) if Some(index) == forwarded_index => actual.clone(),
+                        _ => self.solving_argument_ty(
+                            expression,
+                            pattern,
+                            &decls,
+                            &argument_subst,
+                            (&patterns, &solved),
+                        )?,
+                    });
+                }
                 // A run-time function value at a `def(...)` bound fails the
                 // candidate, as at the pin.
                 let arg_tys =
@@ -4603,10 +4616,6 @@ impl Checker<'_> {
                             continue;
                         }
                     };
-                let patterns: Vec<Ty> = bound
-                    .iter()
-                    .map(|(_, pattern, _)| pattern.clone())
-                    .collect();
                 let (solve_patterns, solve_actuals) = self.reference_solve_pairs(
                     (sig, info.params.decls()),
                     &bound_slots,
@@ -5189,7 +5198,7 @@ impl Checker<'_> {
                 } else if mojito_types::types::is_symbolic(field) {
                     // A field naming the struct's binders: the argument is
                     // checked against the solved field below.
-                    self.solving_argument_ty(argument, field, &decls, &argument_subst)
+                    self.solving_argument_ty(argument, field, &decls, &argument_subst, (&[], &[]))
                 } else {
                     // Contextual: a display argument checks its elements
                     // against the field's element types, so a string literal

@@ -511,6 +511,12 @@ impl Checker<'_> {
             ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. } => object,
             _ => return Ok(None),
         };
+        // An overloaded function's name is no place, whatever it is read as.
+        if let ExprKind::Identifier(name) = &object.kind
+            && self.lookup_overloads(name).is_some()
+        {
+            return Err(TypeError::ImmutableBinding(name.clone()));
+        }
         let receiver = self.infer(object)?;
         let Some((name, _)) = self.member_struct(&receiver, "__getitem__") else {
             return Ok(None);
@@ -1445,7 +1451,7 @@ impl Checker<'_> {
         }
         if let ExprKind::Identifier(base) = &object.kind
             && base == "__mlir_attr"
-            && self.lookup(base).is_none()
+            && !self.binds(base)
         {
             let (value, ty) = super::comptime_validation::mlir_attribute_expr(
                 &self.param_context,
@@ -1505,7 +1511,7 @@ impl Checker<'_> {
         // of the type it names, never a read of its spelling as a value.
         let names_type = match &object.kind {
             ExprKind::Identifier(alias) => {
-                self.lookup(alias).is_none() && self.comptime_aliases.contains_key(alias)
+                !self.binds(alias) && self.comptime_aliases.contains_key(alias)
             }
             ExprKind::Member { .. } => true,
             _ => false,
@@ -1857,7 +1863,7 @@ impl Checker<'_> {
         // (a builtin body folded while the struct's own members check), and
         // for a name it does not declare, the member is read by name.
         if name != LangItem::DType.linked()
-            || self.lookup(name).is_some()
+            || self.binds(name)
             || self
                 .type_member_value(object, field)
                 .is_some_and(|value| value.is_ok())
@@ -1913,7 +1919,7 @@ impl Checker<'_> {
             // A construction (`TypeList[Trait=AnyType, Ts.values]()`,
             // `TypeList.of[Int]()`) is read on the type it constructs.
             ExprKind::Call { name, .. }
-                if self.lookup(name).is_none()
+                if !self.binds(name)
                     && (self.structs.contains_key(name)
                         || self.comptime_aliases.contains_key(name)) =>
             {
@@ -1922,7 +1928,7 @@ impl Checker<'_> {
             ExprKind::Invoke { callee, .. }
                 if matches!(&callee.kind, ExprKind::Member { object, .. }
                     if matches!(&object.kind, ExprKind::Identifier(name)
-                        if name != "Self" && self.lookup(name).is_none())) =>
+                        if name != "Self" && !self.binds(name))) =>
             {
                 return Some(self.compile_time_value_type(object));
             }
@@ -1936,7 +1942,7 @@ impl Checker<'_> {
             ExprKind::Member { object, field } => return self.type_member_through(object, field),
             _ => return None,
         };
-        if root.is_some_and(|name| name == "Self" || self.lookup(name).is_some()) {
+        if root.is_some_and(|name| name == "Self" || self.binds(name)) {
             return None;
         }
         if object

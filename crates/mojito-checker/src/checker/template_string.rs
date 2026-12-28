@@ -20,7 +20,7 @@ impl Checker<'_> {
         parts: &[TStringPart],
     ) -> Result<Ty, TypeError> {
         let entry = LangItem::MakeTString.linked();
-        if self.lookup(entry).is_none() {
+        if !self.binds(entry) {
             return Err(TypeError::Unsupported(format!(
                 "a t-string needs the bundled '{}' module",
                 LangItem::MakeTString.module()

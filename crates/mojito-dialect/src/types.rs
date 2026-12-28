@@ -32,9 +32,6 @@
 //! | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` |
 //! | `Func` | `kgen.func` ([`crate::kgen::func`]) |
 //! | `Generator` | `kgen.generator`, over a `kgen.func` for a generic function's |
-//!
-//! An `Overload` has no type: upstream resolves an overload set at its
-//! reference, so import refuses one by name.
 
 use std::cell::Ref;
 
@@ -195,11 +192,6 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
         TyKind::Func(func) => import_func(ctx, func)?,
         TyKind::Generator(generator) => {
             import_generator(ctx, &generator.params, import_type(ctx, &generator.body)?)?
-        }
-        TyKind::Overload(_) => {
-            return input_err_noloc!(
-                "`{ty}` is an overload set, which has no type: upstream resolves one at its reference"
-            );
         }
     })
 }

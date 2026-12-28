@@ -4768,8 +4768,10 @@ elaborator's to judge per instance. The living contract is
 Top-level functions, methods, trait requirements, and constructors may form
 overload sets. The checker represents a repeated top-level `def` name as
 an `OverloadSet` (`checker/scopes.rs`), a value a scope binds beside a typed
-one (`ScopeValue`), as upstream's `OverloadSet` is no type; a rule still over a
-`Ty` reads it as a type (`Ty::overload_set`, R3751). Struct and trait methods use a
+one (`ScopeValue`), as upstream's `OverloadSet` is no type. `Checker::lookup`
+answers a typed value alone, and `Checker::binds` whether a name is bound at
+all. An expression that names a set has no type until its destination gives one
+(`Checker::selected_overload`, `infer_toward`). Struct and trait methods use a
 per-name list of `MethodSig`s.
 
 Duplicate-equivalent signatures are rejected. Distinct arities are naturally
@@ -6633,16 +6635,19 @@ remains on the rewritten call. Origins, OriginSets, and callable-value
 parameters stay symbolic on generated specializations instead of shifting the
 evaluated type/value arguments; a checked type's origin argument spells as its
 binder where the clone has one in scope and as upstream's `_` placeholder
-otherwise. An overloaded function value requires an expected `def(...)` type;
-the checker specializes every candidate, retains the unique compatible lowered
-symbol, and rejects an uncontextualized or still-ambiguous set. Mojito can also
+otherwise. An overloaded function value is selected by an expected `def(...)`
+type or, with none, by its brackets: the checker specializes every candidate,
+retains the unique compatible lowered symbol, and rejects a set that neither
+selects one of. Mojito can also
 combine a captured nested environment with an explicit-Origin contract; the
 pinned nightly rejects materializing that form, so it is classified as an
 acceptance divergence.
 
-Overloaded function values remain overload sets until an expected `def(...)`
-type selects one candidate; the selected lowered symbol and its raising effect
-are retained in checked data. A struct is callable only when its declaration
+An overloaded function's name is no typed value until its destination's
+`def(...)` type selects one candidate; the selected lowered symbol and its
+raising effect are retained in checked data. A generic call solves its arguments
+in order, so a set is selected at a parameter's type once the arguments before
+it have solved that type (`Checker::solving_argument_ty`). A struct is callable only when its declaration
 nominally lists a `def(...)` conformance and its `__call__` method matches that
 contract. Function-type generic parameters, `mut`/`ref` conventions, reference
 origins/results, and raising effects are retained while checking that contract.

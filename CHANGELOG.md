@@ -14,13 +14,24 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The name of an overloaded function has no type of its own (R3751), as
+  upstream's `OverloadSet` has none. The destination's type selects one
+  function, now also for an argument of a function, method, or constructor, a
+  default, an arm of a conditional, a walrus, and a callable parameter. Without
+  one, the brackets select (`var g = f[4]`). A generic call selects at the type
+  its earlier arguments solved. A name nothing selects is rejected in the pin's
+  words, where some of these ended in an internal error. `TyKind::Overload`,
+  `Ty::{overload_set, overloads, is_function_or_overload}`, and
+  `CheckedCallValueAdjustment::ResolveCallable` are gone. The package format is
+  `mojito-package 367`.
+
 - A statement and an expression are checked over the dialects' types (R3578):
   what a rule asks of a type's shape is asked of its handle, in assignment,
   indexing, iteration, method calls, `pop` and atomic operations, closures, and
   the origins a construction or a `return` binds. What storage takes of a value
   is one rule beside coercion (`AstType::storage_coerces`, crate
   `mojito-checked`). The type an expression has is still held in its old form
-  (R3751 to R3755). `mojito_types::types::Ty::into_kind` is gone. No program's
+  (R3752 to R3755). `mojito_types::types::Ty::into_kind` is gone. No program's
   output changes.
 
 - A declaration is registered over the dialects' types (R3748): its parameter

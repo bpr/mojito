@@ -1303,7 +1303,7 @@ package's checked syntax.
 | W7.12 | R3577 (landed 2026-12-28) | Compile-time code is checked over `Ty`. Landed with a reflection query over a closed type answered by the dialects' one rule, as the elaborator answers it, and the check's copies deleted. What was found is below. | The five files name no `TyKind`. | W7.9 |
 | W7.12a | R3748 (landed 2026-12-28) | Registering a declaration matches on `TyKind`. Landed with what registration asks of a type over its handle, and three more rules' copies over `Ty` deleted. What was found is below. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
 | W7.13 | R3578 (landed 2026-12-28) | Statements and expressions are typed over `Ty`. Landed with every question a rule asks of a type's shape over its handle. The types an expression and a call hold are still `Ty`s (W7.13a to W7.13e). What was found is below. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
-| W7.13a | R3751 | An expression that names an overload set has a type. | `Ty::overload_set` is gone. | W7.12a |
+| W7.13a | R3751 (landed 2026-12-28) | An expression that names an overload set has a type. Landed with the kind gone, `Checker::lookup` answering a typed value alone, and a set selected by the type of its destination. What was found is below. | `Ty::overload_set` is gone. | W7.12a |
 | W7.13b | R3752 | What a call's inference solves is a `Ty`. | No file of `mojito-checker` but the resolver's two names `TySubst`. | W7.12a |
 | W7.13c | R3753 | A rule that takes any expression's type takes a `Ty`. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
 | W7.13d | R3754 | A resolved call holds its types as `Ty`s. | None of the four rows holds a `Ty`. | W7.13c |
@@ -2305,7 +2305,7 @@ package's checked syntax.
     `ASTType`'s, over a `SharedState`, which here is the `Checker`'s tables.
   - An overload set has no handle, and a conformance rule is still asked of one
     where its name is an argument. `Seam::asked` gives a function's type, which
-    every such rule answers alike. R3751 ends it, with an expression's type.
+    every such rule answers alike. R3751 ended it, with an expression's type.
   - Deciding whether a struct's `__call__` fulfills a contract compares two
     generators as `contract_identity` spells them (`AstType::is_same_contract`),
     `where` clauses included.
@@ -2369,7 +2369,7 @@ package's checked syntax.
 - What R3578 (W7.13) found, on 2026-12-28:
   - The matches and the types they matched are two pieces of work. A match on
     `TyKind` became a question of a handle in every file, but `Checker::infer`
-    still gives a `Ty`, and some 1,700 lines of the checker name one. R3751 to
+    still gives a `Ty`, and some 1,700 lines of the checker name one. R3752 to
     R3755 move those, a call's solve before its rows and its rows before the
     expression.
   - What storage takes of a value (`AstType::storage_coerces`) is a rule beside
@@ -2387,6 +2387,23 @@ package's checked syntax.
     400 in 39.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
+- What R3751 (W7.13a) found, on 2026-12-28:
+  - Most readers of a set's type asked only whether a name is bound. 76 callers
+    of `Checker::lookup` ask `Checker::binds` now, and `lookup` answers a typed
+    value alone.
+  - A set is selected where a value is needed, as upstream's
+    `OverloadSet::getDirectSymbol` does: by the type of its destination, or by
+    its brackets. The two rules of the conversion step that selected one are
+    gone (`inflates_to`, `record_implicit_conversion`). They ran after the
+    expression had its type, too late for an argument, a default, or an arm of a
+    conditional.
+  - A generic call solves its arguments in order, so an earlier argument closes
+    the type a later one's set is selected at (`ParamInf.cpp`).
+  - `Seam::asked` keeps its answer for a type with no node, which only the struct
+    metatype of a trait (`AnyStruct`) is now.
+  - This changes what programs do, where the slices before it did not: some 20
+    forms the pin runs are no longer rejected
+    (`assets/ok/overloaded_function_value_destinations.mojo`).
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

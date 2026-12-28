@@ -1070,7 +1070,7 @@ impl Checker<'_> {
         expr: &'e Expr,
     ) -> Option<(&'e str, std::borrow::Cow<'e, [mojito_ast::ast::ParamArg]>)> {
         let (name, args) = expr.bracket_application()?;
-        (self.lookup(name).is_none() || self.binds_bracket_parameters(name)).then_some((name, args))
+        (!self.binds(name) || self.binds_bracket_parameters(name)).then_some((name, args))
     }
 
     /// Type a bracket over a function, which binds its parameters, or
@@ -1248,11 +1248,13 @@ impl Checker<'_> {
         let ((selected, instance_arguments), target) = if let ReadCallable::Overloads(candidates) =
             &callable
         {
-            let expected = expected.ok_or_else(|| TypeError::BadCall {
-                func: name.to_string(),
-                reason: "an overloaded function value requires a contextual callable type"
-                    .to_string(),
-            })?;
+            if let Some(expected) = expected
+                && self.asked(expected).callable(self.ctx).is_none()
+            {
+                return Err(TypeError::FunctionConversion {
+                    expected: expected.to_string(),
+                });
+            }
             // Each candidate is specialized inside a probe; the one that
             // fits is specialized again below, which alone keeps its facts.
             let mut matches = candidates
@@ -1262,27 +1264,33 @@ impl Checker<'_> {
                     self.probe(|| {
                         self.specialize_callable_value_candidate(name, arguments, candidate.clone())
                             .ok()
-                            .filter(|(specialized, _)| self.value_coerces(specialized, expected))
+                            .filter(|(specialized, _)| {
+                                // A parametric function binds none of its
+                                // parameters, so it is of no other type.
+                                let unbound = super::is_unbound_parametric_function(specialized);
+                                expected.map_or(!unbound, |expected| {
+                                    !(expected.as_func().is_some() && unbound)
+                                        && self.value_coerces(specialized, expected)
+                                })
+                            })
                     })
                     .and_then(|_| targets.get(index).cloned().flatten())
                     .map(|target| (index, target))
                 })
                 .collect::<Vec<_>>();
-            let (index, target) = match matches.len() {
-                0 => {
-                    return Err(TypeError::TypeMismatch {
+            let (index, target) = match (matches.len(), expected) {
+                (1, _) => matches.pop().expect("one callable-value candidate"),
+                (_, None) => return Err(TypeError::OverloadedReference(name.to_string())),
+                (0, Some(expected)) => {
+                    return Err(TypeError::NoOverloadOfType {
+                        name: name.to_string(),
                         expected: expected.to_string(),
-                        found: format!("specialization of overload({name})"),
-                        context: "overloaded callable value".to_string(),
                     });
                 }
-                1 => matches.pop().expect("one callable-value candidate"),
-                _ => {
-                    return Err(TypeError::BadCall {
-                        func: name.to_string(),
-                        reason: format!(
-                            "multiple specialized overloads fit expected type '{expected}'"
-                        ),
+                (_, Some(expected)) => {
+                    return Err(TypeError::AmbiguousOverloadOfType {
+                        name: name.to_string(),
+                        expected: expected.to_string(),
                     });
                 }
             };
@@ -1348,8 +1356,28 @@ impl Checker<'_> {
         pattern: &Ty,
         decls: &[ParamDecl],
         explicit: &TySubst,
+        earlier: (&[Ty], &[Ty]),
     ) -> Result<Ty, TypeError> {
         let pattern = substitute(pattern, explicit);
+        if let ExprKind::Identifier(name) = &expression.kind
+            && self.lookup_overloads(name).is_some()
+        {
+            let mut solved = TySubst::new();
+            for (pattern, actual) in earlier.0.iter().zip(earlier.1) {
+                self.unify(pattern, actual, &mut solved)?;
+            }
+            let pattern = substitute(&pattern, &solved);
+            let open = (self.seam.handle(&pattern)).is_ok_and(|ty| {
+                decls
+                    .iter()
+                    .any(|decl| ty.names_binder(self.ctx, decl.id()))
+            });
+            return if open {
+                Err(TypeError::OverloadedReference(name.clone()))
+            } else {
+                self.infer_with_expected(expression, &pattern, false)
+            };
+        }
         let contextual = matches!(
             expression.kind,
             ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
@@ -1576,6 +1604,7 @@ impl Checker<'_> {
                 &params[index],
                 &signature.decls(),
                 &explicit.subst,
+                (&patterns, &actuals),
             )?;
             let actual = self.callable_bound_argument(
                 name,
@@ -1615,6 +1644,7 @@ impl Checker<'_> {
                         element,
                         &signature.decls(),
                         &explicit.subst,
+                        (&patterns[..patterns.len() - 1], &actuals),
                     )?,
                 };
                 actuals.push(actual);
@@ -2006,8 +2036,7 @@ impl Checker<'_> {
     /// callable (a callable parameter, a `comptime` binding) rather than a
     /// runtime value holding one.
     fn binds_bracket_parameters(&self, name: &str) -> bool {
-        self.lookup(name)
-            .is_some_and(|ty| ty.is_function_or_overload() || super::is_closure_storage(ty))
+        (self.names_function(name) || self.lookup(name).is_some_and(super::is_closure_storage))
             && (self.lookup_callable_origins(name).is_some()
                 || self.is_compile_time_binding(name)
                 || self.is_value_parameter(name))

@@ -211,7 +211,7 @@ impl RewriteTypes for CheckedCallValueAdjustment {
             Self::MaterializeSource(materialization) => {
                 materialization.rewrite_types(rewrite);
             }
-            Self::ResolveCallable { target: _ } | Self::IndexNormalization { target: _ } => {}
+            Self::IndexNormalization { target: _ } => {}
         }
     }
 }

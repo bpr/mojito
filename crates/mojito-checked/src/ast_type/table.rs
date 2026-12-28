@@ -33,7 +33,8 @@ impl TableType {
     ///
     /// # Errors
     ///
-    /// A type no dialect has, an overload set among them, naming it.
+    /// A type no dialect has, the struct metatype of a trait among them, naming
+    /// it.
     pub fn new(ctx: &Context, ty: Ty) -> Result<Self, String> {
         let handle = import_type(ctx, &ty)
             .map_err(|error| format!("no dialect type for `{ty}`: {}", error.disp(ctx)))?;

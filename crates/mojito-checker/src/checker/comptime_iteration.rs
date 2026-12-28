@@ -181,7 +181,7 @@ impl Checker<'_> {
             return Ok((call, iterator_ty, self.held_type(element)?));
         }
         let entry = LangItem::ParamforNextValue;
-        if self.lookup(entry.linked()).is_none() {
+        if !self.binds(entry.linked()) {
             return Err(TypeError::Unsupported(format!(
                 "a 'comptime for' over '{ty}' needs the bundled '{}' module",
                 entry.module()

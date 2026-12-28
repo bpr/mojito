@@ -110,7 +110,7 @@ impl Checker<'_> {
             kind: ExprKind::Identifier(name),
             ..
         }) = arg
-            && self.lookup(name).is_some()
+            && self.binds(name)
         {
             return Err(TypeError::DynamicParameterValue);
         }

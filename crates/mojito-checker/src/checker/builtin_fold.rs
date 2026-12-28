@@ -309,7 +309,7 @@ impl Checker<'_> {
                     }
                 }
                 self.found = matches!(&expr.kind, ExprKind::Identifier(name)
-                    if self.checker.lookup(name).is_some()
+                    if self.checker.binds(name)
                         && self.checker.compile_dependent_ct_expr(expr).is_err()
                         || self.checker.local_comptime_application(name).is_some());
             }

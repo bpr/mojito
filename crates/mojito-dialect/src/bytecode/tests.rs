@@ -8,16 +8,14 @@ use crate::lit::origin::{OriginKey, import_origin};
 use crate::registered_context;
 use crate::types::import_type;
 use mojito_types::param_expr::ParamContext;
-use mojito_types::types::TyKind;
 
 /// Every type the dialects' tests sample reads back into another context as
-/// the node an import there is. An overload set has no handle to write.
+/// the node an import there is.
 #[test]
 fn each_sampled_type_reads_into_another_context() {
     let params = ParamContext::shared();
     let mut types = crate::types::tests::samples(&params);
     types.extend(crate::kgen::func::tests::samples(&params));
-    types.retain(|ty| !matches!(ty.kind(), TyKind::Overload(_)));
     assert_reads_alike(|ctx| {
         let import = |ty| import_type(ctx, ty).unwrap_or_else(|error| panic!("`{ty}`: {error}"));
         types.iter().map(import).collect::<Vec<TypeHandle>>()

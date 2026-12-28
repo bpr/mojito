@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1609
+# swept-count	1614
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -136,7 +136,12 @@ assets/type_error/origin_unsafe_mut_cast_conversion.mojo	compile-reject	agree	er
 assets/type_error/origin_unsafe_mut_cast_ref_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/origin_value_to_mlir_origin_slot.mojo	compile-reject	agree	error: value passed to '_mlir_origin' cannot be converted from 'MutOrigin' to 'LITOrigin[$0]', it depends on an unresolved parameter '$0'
 assets/type_error/overload_equal_ref_bindings_ambiguous.mojo	compile-reject	agree	error: ambiguous call to 'f'
+assets/type_error/overloaded_function_subscript_store.mojo	compile-reject	agree	error: expression must be mutable in assignment
+assets/type_error/overloaded_function_value_at_non_function.mojo	compile-reject	agree	error: cannot convert function to non-function type 'Int'
+assets/type_error/overloaded_function_value_before_solving_argument.mojo	compile-reject	agree	error: cannot form a reference to overloaded declaration of 'f'
 assets/type_error/overloaded_function_value_binding.mojo	compile-reject	agree	error: cannot form a reference to overloaded declaration of 'f'
+assets/type_error/overloaded_function_value_discarded.mojo	compile-reject	agree	error: cannot form a reference to overloaded declaration of 'f'
+assets/type_error/overloaded_function_value_no_candidate.mojo	compile-reject	agree	error: no 'f' candidates have type 'def(String) thin -> Int'
 assets/type_error/own_mut_binder_view_conversion_read_place.mojo	compile-reject	agree	error: invalid call to 'store': value passed to 'v' cannot be converted from 'List[Int]' to 'V[Int, o]', it depends on an unresolved parameter 'origin_of(o)'
 assets/type_error/pack_concat_into_explicit_pack.mojo	compile-reject	agree	error: invalid call to 'count': element types '#kgen.param_list.concat(Int, Ts.values)' of the concatenated pack do not match the specified element types 'Int, Int, String, Float64'; operands are not converted when a pack is unpacked
 assets/type_error/pack_concat_into_homogeneous_collector.mojo	compile-reject	agree	error: invalid call to 'h': cannot unpack a value into a variadic argument

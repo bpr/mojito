@@ -496,6 +496,13 @@ fn samples() -> Vec<Ty> {
     ]
 }
 
+/// The struct metatype of a trait (`AnyStruct`), which no dialect has a type
+/// for.
+fn metatype_of_a_trait() -> Ty {
+    let bound: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
+    TyKind::AnyStruct(bound).into()
+}
+
 fn handle(ctx: &Context, ty: &Ty) -> AstType {
     AstType(import_type(ctx, ty).unwrap_or_else(|error| panic!("`{ty}`: {error}")))
 }
@@ -899,7 +906,7 @@ fn a_derived_record_holds_its_types_by_entry() {
 }
 
 /// A row's pair shows as its `Ty` does, reads back whole into another
-/// context, and holds no overload set, which is no type of the dialects'.
+/// context, and holds no type the dialects have none for.
 #[test]
 fn a_table_type_pairs_a_handle_with_its_ty() {
     let source = registered_context();
@@ -930,8 +937,7 @@ fn a_table_type_pairs_a_handle_with_its_ty() {
     assert_eq!(read, row);
     assert_eq!(read.handle().0, handle(&ctx, &pointer).0);
 
-    let set: Ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
-    assert!(TableType::new(&source, set).is_err());
+    assert!(TableType::new(&source, metatype_of_a_trait()).is_err());
 }
 
 /// A row's list pairs with the generator that declares it, reads back whole
@@ -971,9 +977,9 @@ fn a_table_list_pairs_a_generator_with_its_decls() {
 
     let mut refused = count;
     if let ParamDecl::Value { ty, .. } = &mut refused {
-        *ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
+        *ty = metatype_of_a_trait();
     }
-    let refusal = TableParams::new(&source, vec![refused]).expect_err("an overload set is no type");
+    let refusal = TableParams::new(&source, vec![refused]).expect_err("the metatype has no node");
     assert!(refusal.contains("`[n]`"), "{refusal}");
 }
 

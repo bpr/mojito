@@ -1043,7 +1043,6 @@ node raw through `Ty::new`, so nothing folds.
 | `Index` | `mojito.index` | MLIR's `index` | none; a gap (§Gaps) until a Pliron release carries `builtin.index` (R3109) |
 | `Func` | `kgen.func` | `KGEN_FuncType` | values, `FnMetadata`, `PogList` (§Callable types) |
 | `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
-| `Overload` | none | none | refused by name: upstream resolves an overload set at its reference |
 
 Notes:
 
@@ -1120,8 +1119,8 @@ Import refuses each shape export would not give back, by name: a
 signature whose per-argument lists differ in length, a `/` before no
 argument or past the last, a `*` after the last argument, an argument both
 positional-only and keyword-only, an error type without `raises`, a
-declaration both infer-only and keyword-only or with both a value and a
-callable default, and an `Overload`.
+declaration both infer-only and keyword-only, and one with both a value and a
+callable default.
 
 On 2026-12-11 `dialect_census --params --types` over the 2085 counted
 fixtures gave the same totals as before: all 1,426,057 root types came back

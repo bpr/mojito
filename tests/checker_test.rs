@@ -5940,8 +5940,7 @@ fn contextual_type_selects_an_origin_specialized_overload_value() {
         "{declarations}def main():\n    var value = 40\n    var function = choose[origin_of(value)]\n"
     ));
     assert!(
-        matches!(error, TypeError::BadCall { ref reason, .. }
-            if reason.contains("contextual callable type")),
+        matches!(error, TypeError::OverloadedReference(ref name) if name == "choose"),
         "got {error:?}"
     );
 }
@@ -5960,7 +5959,7 @@ fn contextually_selects_an_overloaded_callable_value() {
         "def choose(value: Int) -> Int:\n    return value + 1\n\ndef choose(value: StringLiteral) -> Int:\n    return 0\n\ndef main():\n    var callback: def(Float64) thin -> Int\n    callback = choose\n",
     );
     assert!(
-        matches!(error, TypeError::TypeMismatch { ref context, .. } if context.contains("callback")),
+        matches!(error, TypeError::NoOverloadOfType { ref name, .. } if name == "choose"),
         "got {error:?}"
     );
 }

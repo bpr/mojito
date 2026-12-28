@@ -293,7 +293,7 @@ impl Checker<'_> {
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name))
-                .map(|value| value.ty().clone());
+                .and_then(|value| value.ty().cloned());
             // The walrus yields its destination, read at the variable's type.
             let destination = self
                 .lookup_ref_binding(name)
@@ -304,13 +304,12 @@ impl Checker<'_> {
                     value,
                     assigned,
                     || self.assigned_places(name),
-                    || self.infer(value),
+                    || self.infer_toward(value, Some(assigned)),
                 )?,
                 None => self.infer(value)?,
             };
             let (Some(existing), Some(destination)) = (existing, destination) else {
-                let names_function = self.lookup(name).is_some_and(Ty::is_function_or_overload);
-                return Err(if names_function {
+                return Err(if self.names_function(name) {
                     TypeError::ImmutableBinding(name.clone())
                 } else {
                     TypeError::AssignToUndeclared(name.clone())
@@ -679,8 +678,8 @@ impl Checker<'_> {
     }
 
     /// Whether storage of type `to` takes a value of type `from`
-    /// ([`AstType::storage_coerces`]). An overload set, which no handle stands
-    /// for, is stored as itself alone.
+    /// ([`AstType::storage_coerces`]). A type no handle stands for is stored as
+    /// itself alone.
     pub(super) fn storage_value_coerces(&self, from: &Ty, to: &Ty) -> bool {
         match (self.seam.handle(from), self.seam.handle(to)) {
             (Ok(from), Ok(to)) => from.storage_coerces(self.ctx, to),
@@ -1040,6 +1039,9 @@ impl Checker<'_> {
                         self.record_param_read(expr.source_span(), value, None);
                     }
                 }
+                if self.lookup_overloads(name).is_some() {
+                    return Err(TypeError::OverloadedReference(name.clone()));
+                }
                 // A function whose only unbound binders are origins reads as
                 // the generator it is, the runtime closure each call through
                 // it binds.
@@ -1139,7 +1141,7 @@ impl Checker<'_> {
                 args,
                 kwargs,
             } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
-                && self.lookup("Self").is_none()
+                && !self.binds("Self")
                 && let Some(construction) =
                     self.infer_self_alias_construction(expr, method, args, kwargs) =>
             {
@@ -1181,7 +1183,7 @@ impl Checker<'_> {
             // unless a binding shadows the name.
             _ if let Some((name, args)) = expr.bracket_application()
                 && name == "__mlir_attr"
-                && self.lookup(name).is_none() =>
+                && !self.binds(name) =>
             {
                 self.read_bracketed_attribute(expr, &args)
             }
@@ -1209,7 +1211,7 @@ impl Checker<'_> {
             // (`pair[1, 2, 3]` binds one parameter too many).
             ExprKind::Index { .. } | ExprKind::MultiIndex { .. }
                 if let Some((name, _)) = expr.bracket_application()
-                    && self.lookup(name).is_none()
+                    && !self.binds(name)
                     && (self.structs.contains_key(name) || self.denotes_type_value(expr)) =>
             {
                 self.denoted_type(expr, "a type read as a value")
@@ -1381,7 +1383,7 @@ impl Checker<'_> {
         match &index.kind {
             ExprKind::Identifier(name)
                 if self.structs.contains_key(name)
-                    || (scalar_type_name(name).is_some() && self.lookup(name).is_none())
+                    || (scalar_type_name(name).is_some() && !self.binds(name))
                     || (self.lookup_tparam(name).is_some() && !self.is_local_binding(name)) =>
             {
                 Some(mojito_ast::ast::ParamArg::Value(index.clone()))
@@ -1722,6 +1724,9 @@ impl Checker<'_> {
             }
             return Ok(ty);
         }
+        if let Some(selected) = self.selected_overload(expression, expected, record)? {
+            return Ok(selected);
+        }
         // A static read through its struct selects among its overloads by
         // the expected callable type, as a function name does.
         let contextual_function = self.asked(expected).isa::<FuncType>(self.ctx);
@@ -1821,6 +1826,45 @@ impl Checker<'_> {
         // which solves any hole in the contextual type.
         if let Some(construction) = self.display_construction(expression, expected) {
             return self.infer_initializer_list(expression, construction?, expected, record);
+        }
+        self.infer(expression)
+    }
+
+    /// The type of the function that `expected` selects among those
+    /// `expression` names; `None` when it names no overload set. Upstream's
+    /// `OverloadSet::filterOverloadSetForValueType`.
+    fn selected_overload(
+        &self,
+        expression: &Expr,
+        expected: &Ty,
+        record: bool,
+    ) -> Result<Option<Ty>, TypeError> {
+        let ExprKind::Identifier(name) = &expression.kind else {
+            return Ok(None);
+        };
+        if self.lookup_overloads(name).is_none() {
+            return Ok(None);
+        }
+        self.infer_specialized_callable_value(
+            expression.source_span(),
+            CallableValueSource::Binding(name),
+            &[],
+            Some(expected),
+            record,
+        )
+    }
+
+    /// [`Self::infer`], where a name of an overload set selects one at the
+    /// destination's type `expected`.
+    pub(super) fn infer_toward(
+        &self,
+        expression: &Expr,
+        expected: Option<&Ty>,
+    ) -> Result<Ty, TypeError> {
+        if let Some(expected) = expected
+            && let Some(selected) = self.selected_overload(expression, expected, true)?
+        {
+            return Ok(selected);
         }
         self.infer(expression)
     }
@@ -2615,20 +2659,28 @@ impl Checker<'_> {
         then_branch: &Expr,
         else_branch: &Expr,
     ) -> Result<Ty, TypeError> {
+        let contextual = self
+            .storage_contexts
+            .borrow()
+            .get(&expr.source_span())
+            .cloned();
         let (tt, et) = if self.parameter_valued_condition(cond) {
             let condition = self.check_comptime_condition(cond, ComptimeTest::If)?;
             self.record_at(expr.source_span()).comptime_conditional = true;
             self.assume_condition(cond, &condition)?;
-            let tt = self.infer(then_branch);
+            let tt = self.infer_toward(then_branch, contextual.as_ref());
             self.pop_assumptions();
             let tt = tt?;
             self.assume_arm(None, &[(cond.clone(), condition)])?;
-            let et = self.infer(else_branch);
+            let et = self.infer_toward(else_branch, contextual.as_ref());
             self.pop_assumptions();
             (tt, et?)
         } else {
             self.expect_bool(cond, "conditional-expression condition")?;
-            (self.infer(then_branch)?, self.infer(else_branch)?)
+            (
+                self.infer_toward(then_branch, contextual.as_ref())?,
+                self.infer_toward(else_branch, contextual.as_ref())?,
+            )
         };
         if tt == et
             && let Some(reference) = self.selected_reference(then_branch, else_branch)
@@ -2639,11 +2691,6 @@ impl Checker<'_> {
         for (arm, ty) in [(then_branch, &tt), (else_branch, &et)] {
             self.copy_selected_place(arm, ty, "conditional-expression arm")?;
         }
-        let contextual = self
-            .storage_contexts
-            .borrow()
-            .get(&expr.source_span())
-            .cloned();
         let ty = self
             .coerce_to_each_other(then_branch, &tt, else_branch, &et, contextual.as_ref())?
             .into_result(&tt, &et)?;

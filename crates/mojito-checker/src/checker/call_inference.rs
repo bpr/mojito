@@ -173,7 +173,7 @@ impl Checker<'_> {
                         reason: "the argument must name a local variable".to_string(),
                     });
                 };
-                if self.lookup(local).is_none() {
+                if !self.binds(local) {
                     return Err(TypeError::UndefinedVariable(local.clone()));
                 }
                 self.infer(argument)?;
@@ -782,7 +782,7 @@ impl Checker<'_> {
         };
         match &object.kind {
             ExprKind::Identifier(spelled) if spelled == "Self" => {
-                self.lookup("Self").is_none() && declares(&self.self_decls)
+                !self.binds("Self") && declares(&self.self_decls)
             }
             _ => self
                 .member_type_operand(object)
@@ -995,9 +995,9 @@ impl Checker<'_> {
             }
         }
         self.reject_nested_self_reference(name)?;
-        let Some(ty) = self.lookup(name).cloned() else {
+        if !self.binds(name) {
             return self.infer_unbound_call(span, name, param_args, args, kwargs);
-        };
+        }
         // A call through a compile-time function value (`comptime h = sq`,
         // `h(7)`) is the call of the function it folds to, `sq(7)`, never
         // of the binding.
@@ -1164,6 +1164,11 @@ impl Checker<'_> {
         // carrying its own callable contract keeps parameter application
         // (specialized callable values), and non-value bracket forms keep the
         // parenthesization hint in `infer_callable_ty`.
+        let Some(ty) = self.lookup(name).cloned() else {
+            return Err(TypeError::InvariantViolation(format!(
+                "callee '{name}' is bound to no value"
+            )));
+        };
         if let Some((struct_name, _)) = ty.kind().as_non_pointer_struct()
             && !param_args.is_empty()
             && param_args
@@ -1908,6 +1913,9 @@ impl Checker<'_> {
         // What the one solve reads: a `ref` argument whose clause names an
         // `AddressSpace` binder solves as the reference it lends.
         let (mut solve_params, mut solve_actuals) = (Vec::new(), Vec::new());
+        let solving = |arg: &Expr, parameter: &Ty, earlier: (&[Ty], &[Ty])| {
+            self.solving_argument_ty(arg, parameter, decls, &explicit.subst, earlier)
+        };
         for (i, slot) in slots.iter().enumerate() {
             let arg = match slot {
                 ArgSlot::Positional(p) => &args[*p],
@@ -1917,7 +1925,7 @@ impl Checker<'_> {
             let parameter = &func.params[i];
             use_params.push(parameter.clone());
             use_names.push(names[i].clone());
-            let actual = self.solving_argument_ty(arg, parameter, decls, &explicit.subst)?;
+            let actual = solving(arg, parameter, (&solve_params, &solve_actuals))?;
             let actual = self.callable_bound_argument(name, &names[i], arg, actual, parameter)?;
             let (solve_param, solve_actual) = self.reference_solve_pair(
                 ref_params.get(i).and_then(Option::as_ref),
@@ -1942,7 +1950,7 @@ impl Checker<'_> {
                         elem,
                         Some(*variadic_convention == Some(ArgConvention::Var)),
                     )?,
-                    None => self.solving_argument_ty(&args[p], elem, decls, &explicit.subst)?,
+                    None => solving(&args[p], elem, (&solve_params, &solve_actuals))?,
                 };
                 arg_tys.push(actual);
                 arg_exprs.push(&args[p]);

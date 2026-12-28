@@ -980,11 +980,6 @@ pub enum TyKind {
     /// A non-generic function, synthesized from a `def` signature or lowered
     /// from a function-type annotation.
     Func(Box<FuncTy>),
-    /// A source name that denotes multiple callable signatures. The checker
-    /// resolves an overload set at each call site. The first implementation
-    /// supports distinct call shapes/arity; keeping this as a first-class type
-    /// leaves type-ranked overload resolution as a natural extension.
-    Overload(Vec<Ty>),
     /// A type parameter (`T`) inside a generic body, carrying its trait bounds.
     /// The binder is the declaration's parameter by identity (`ParamId`); its
     /// spelling is diagnostic metadata, so two declarations that both spell
@@ -1401,24 +1396,6 @@ impl Ty {
     /// Whether this is a function type, generic or not.
     pub fn is_function(&self) -> bool {
         self.callable().is_some()
-    }
-
-    /// Whether this is a function type or a set of them one name denotes.
-    pub fn is_function_or_overload(&self) -> bool {
-        self.is_function() || self.overloads().is_some()
-    }
-
-    /// The functions one name denotes, when this is their set's type.
-    pub fn overloads(&self) -> Option<&[Self]> {
-        match self.kind() {
-            TyKind::Overload(candidates) => Some(candidates),
-            _ => None,
-        }
-    }
-
-    /// The set of functions that share a name, of the types `candidates`.
-    pub fn overload_set(candidates: Vec<Self>) -> Self {
-        Self::new(TyKind::Overload(candidates))
     }
 
     /// Whether this is a generic function's type
@@ -5828,16 +5805,6 @@ impl fmt::Display for TyKind {
             _ if let Some(generic) = self.as_generic_func() => {
                 write_callable(f, Some(generic.decls), generic.func, false)
             }
-            Self::Overload(candidates) => {
-                write!(f, "overload(")?;
-                for (i, candidate) in candidates.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, " | ")?;
-                    }
-                    write!(f, "{candidate}")?;
-                }
-                write!(f, ")")
-            }
             Self::Param { binder, .. } => write!(f, "{}", binder.name),
             Self::Assoc { base, name, args } => {
                 write!(f, "{base}.{name}")?;
@@ -7572,7 +7539,6 @@ pub fn builtin_copy_is_value_read(ty: &TyKind) -> bool {
                 | TyKind::Dependent(_)
                 | TyKind::Ref(_)
                 | TyKind::SelfType
-                | TyKind::Overload(_)
         )
         && ty.callable().is_none()
 }
@@ -8016,13 +7982,6 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         TyKind::Func(func) => {
             TyKind::Func(Box::new(func.map_types(|ty| substitute(ty, subst)))).into()
         }
-        TyKind::Overload(candidates) => TyKind::Overload(
-            candidates
-                .iter()
-                .map(|candidate| substitute(candidate, subst))
-                .collect(),
-        )
-        .into(),
         TyKind::Generator(generator) => {
             let (params, nested) = substitute_decls(&generator.params, subst);
             generator.rewritten(params, substitute(&generator.body, &nested))
@@ -8199,7 +8158,6 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
         TyKind::Tuple(elements) => TyKind::Tuple(list(elements, rewrite)?).into(),
         TyKind::RuntimePack(elements) => TyKind::RuntimePack(list(elements, rewrite)?).into(),
         TyKind::Variant(alternatives) => TyKind::Variant(list(alternatives, rewrite)?).into(),
-        TyKind::Overload(candidates) => TyKind::Overload(all(candidates, rewrite)?).into(),
         TyKind::KgenPointer {
             element,
             address_space,
@@ -8910,10 +8868,9 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
             .callable()
             .is_some_and(|func| func.types().any(|ty| symbolic_in(ty, keyed))),
         TyKind::Generator(_) => has_free_binders(ty),
-        TyKind::Overload(types)
-        | TyKind::Tuple(types)
-        | TyKind::RuntimePack(types)
-        | TyKind::Variant(types) => types.iter().any(|ty| symbolic_in(ty, keyed)),
+        TyKind::Tuple(types) | TyKind::RuntimePack(types) | TyKind::Variant(types) => {
+            types.iter().any(|ty| symbolic_in(ty, keyed))
+        }
         TyKind::ComptimeList(element)
         | TyKind::ParamList(element)
         | TyKind::AnyStruct(element)
@@ -9430,9 +9387,6 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
                     .as_ref()
                     .is_some_and(|variadic| mentions(variadic, predicate))
         }
-        TyKind::Overload(candidates) => candidates
-            .iter()
-            .any(|candidate| mentions(candidate, predicate)),
         _ => false,
     }
 }

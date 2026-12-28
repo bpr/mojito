@@ -496,7 +496,7 @@ impl Checker<'_> {
         if super::is_closure_storage(ty) || self.is_compile_time_binding(root) {
             return Ok(TransferVerdict::PlaceMove);
         }
-        if self.lookup(root).is_none() {
+        if !self.binds(root) {
             return Ok(TransferVerdict::PassThrough);
         }
         if self.binds_reference(root) {

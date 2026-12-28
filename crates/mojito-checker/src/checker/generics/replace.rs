@@ -47,8 +47,7 @@ pub(super) fn substitute_values(seam: &Seam<'_>, ty: &Ty, bindings: &ParamBindin
 /// `ty` as `rule` rewrites it.
 ///
 /// It is `ty` itself where the rule refuses it, whose part it could not
-/// replace the check of the use reports, and where no dialect has it, an
-/// overload set, which names no parameter a use binds.
+/// replace the check of the use reports, and where no dialect has it.
 pub(in crate::checker) fn rewritten(
     seam: &Seam<'_>,
     ty: &Ty,

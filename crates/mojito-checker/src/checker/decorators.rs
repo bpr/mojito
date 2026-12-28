@@ -237,7 +237,7 @@ impl Checker<'_> {
     /// site: an unsupported compiler decorator when `name` is a declaration
     /// in scope, an unknown declaration otherwise.
     pub(super) fn unknown_decorator(&self, name: &str) -> TypeError {
-        let declared = self.lookup(name).is_some()
+        let declared = self.binds(name)
             || self.overload_sets.is_function(name)
             || self.structs.contains_key(name)
             || self.traits.contains_key(name)

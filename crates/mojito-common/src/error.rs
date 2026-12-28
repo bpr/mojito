@@ -492,6 +492,23 @@ pub enum TypeError {
     /// An overloaded function named bare where a value is formed
     /// (`comptime h = f`): no reference selects one declaration.
     OverloadedReference(String),
+    /// An overloaded function named where a value of the type `expected`,
+    /// which is no function's, is taken.
+    FunctionConversion {
+        expected: String,
+    },
+    /// The functions sharing `name`, none of which is of the function type
+    /// `expected`.
+    NoOverloadOfType {
+        name: String,
+        expected: String,
+    },
+    /// The functions sharing `name`, several of which are of the function
+    /// type `expected`.
+    AmbiguousOverloadOfType {
+        name: String,
+        expected: String,
+    },
     /// `Self.field` in a compile-time position (a bracket slot, an alias),
     /// where only a parameter or an associated member is in scope.
     InstanceFieldWithoutInstance {
@@ -1234,6 +1251,16 @@ impl fmt::Display for TypeError {
                 f,
                 "cannot form a reference to overloaded declaration of '{name}'"
             ),
+            Self::FunctionConversion { expected } => write!(
+                f,
+                "cannot convert function to non-function type '{expected}'"
+            ),
+            Self::NoOverloadOfType { name, expected } => {
+                write!(f, "no '{name}' candidates have type '{expected}'")
+            }
+            Self::AmbiguousOverloadOfType { name, expected } => {
+                write!(f, "ambiguous use of '{name}' as type '{expected}'")
+            }
             Self::UnqualifiedStructParam(name) => write!(
                 f,
                 "unqualified access to struct parameter '{name}'; use 'Self.{name}' instead"
