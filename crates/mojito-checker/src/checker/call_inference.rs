@@ -3,7 +3,7 @@
 //! element typing. Extracted from `checker.rs`; see `docs/symbol-map.md`.
 
 use super::constraints::LACKING_EVIDENCE;
-use super::origins::{CallValues, ExclusivityCallee};
+use super::origins::{CallValues, CollectedElements, ExclusivityCallee};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::SpreadBinding;
@@ -14,7 +14,6 @@ use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::OriginPayload;
 use mojito_dialect::lit::types::StructType;
-use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::types::{FuncGeneratorTy, FuncTy};
 
@@ -1652,16 +1651,14 @@ impl Checker<'_> {
             matched.positional_overflow,
             matched.keyword_overflow,
         );
-        // A function type declares no origin binder: a callee over one is
-        // a generator, whose call binds it in the one solve.
-        let declared = params.clone();
         // A call through a module constant applying a function at its
         // compile-time arguments calls that function's specialization,
         // whose declaration says which parameters it receives by address.
         let addressed = self
             .folded_declared_params(name)
             .filter(|folded| folded.len() == params.len())
-            .unwrap_or_else(|| declared.clone());
+            .unwrap_or_else(|| params.clone());
+        let addressed = self.type_handles(&addressed)?;
         let mut score = 0;
         for (i, slot) in slots.iter().enumerate() {
             let arg = match slot {
@@ -1748,11 +1745,12 @@ impl Checker<'_> {
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, &names))?;
         let collected = self.collected_arguments((name, variadic_convention), collected);
+        let bound = self.type_handles(&params)?;
         self.check_free_call_aliasing(
             &ExclusivityCallee::of_function(
                 (span, name),
                 &names,
-                (&declared, &params),
+                (&bound, &bound),
                 &ref_params,
                 signature.map_or_else(Default::default, |signature| {
                     std::borrow::Cow::Borrowed(&signature.accesses)
@@ -1768,7 +1766,7 @@ impl Checker<'_> {
             span,
             &slots,
             &effective_conventions,
-            &self.declared_slots(&conventions, &addressed, &params),
+            &self.declared_slots(&conventions, &addressed, &bound),
             Gathered::of_convention(variadic_convention, &overflow),
         );
         self.record_argument_borrows(
@@ -1785,7 +1783,7 @@ impl Checker<'_> {
             (
                 &slots,
                 &addressed,
-                &params,
+                &bound,
                 &conventions,
                 &effective_conventions,
             ),
@@ -1796,12 +1794,12 @@ impl Checker<'_> {
                     &overflow,
                     (&[], &[]),
                     |element| Ok(element.clone()),
-                ),
+                )?,
                 variadic_convention,
             ),
             (&[], &[]),
             (&ret, return_ref.as_ref(), error.as_ref()),
-        );
+        )?;
         let result = self.free_call_result(span, return_ref, ret)?;
         Ok((
             result,
@@ -1809,7 +1807,7 @@ impl Checker<'_> {
                 self.ctx,
                 score,
                 variadic.is_some() || has_kw_collector,
-                declared.iter().map(|ty| self.asked(ty)),
+                bound.iter().copied(),
             ) + self
                 .argument_binding(
                     variadic.as_ref().map(|_| overflow.len()),
@@ -2089,22 +2087,20 @@ impl Checker<'_> {
                 true,
             )
             .map_err(|error| name_ref_origin_mismatch(error, name, names))?;
-        let bound: Vec<Ty> = params
-            .iter()
-            .map(|parameter| resolve(parameter).unwrap_or_else(|_| parameter.clone()))
-            .collect();
+        let declared_types = self.type_handles(params)?;
+        let bound = self.bound_parameter_types(params, resolve)?;
         let elements = variadic.as_ref();
         let collected =
-            self.generic_collected_arguments(collector, elements, &overflow, args, resolve);
+            self.generic_collected_arguments(collector, elements, &overflow, args, resolve)?;
         let accesses = signature.map_or_else(Default::default, |signature| {
             signature.bound_accesses(&bracket, origins.as_ref())
         });
-        let (slot_types, gathers) = ((&params[..], &bound[..]), Some(&collected));
+        let (slot_types, gathers) = ((&declared_types[..], &bound[..]), Some(&collected));
         let site = (span, name);
         let callee =
             ExclusivityCallee::of_function(site, names, slot_types, &ref_params, accesses, gathers);
         self.check_free_call_aliasing(&callee, &effective_conventions, &slots, args, kwargs)?;
-        let facts = self.declared_slots(conventions, params, &bound);
+        let facts = self.declared_slots(conventions, &declared_types, &bound);
         let gathered = Gathered::of_convention(*variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);
@@ -2114,14 +2110,20 @@ impl Checker<'_> {
         let error = error.as_ref().map(resolve).transpose()?;
         self.stash_direct_call(
             (span, name),
-            (&slots, params, &bound, conventions, &effective_conventions),
             (
-                gathered_at_elements(&self.seam, elements, &overflow, (decls, &tyargs), resolve),
+                &slots,
+                &declared_types,
+                &bound,
+                conventions,
+                &effective_conventions,
+            ),
+            (
+                gathered_at_elements(&self.seam, elements, &overflow, (decls, &tyargs), resolve)?,
                 *variadic_convention,
             ),
             (binders, &declared),
             (&referent, return_ref.as_ref(), error.as_ref()),
-        );
+        )?;
         let result = self.free_call_result(span, return_ref, referent)?;
         self.call_bindings.borrow_mut().insert(span.clone(), subst);
         attributes.merge(folded_parameter_attributes(binders, param_args, &tyargs));
@@ -2945,6 +2947,19 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The type a call binds each of a generic callee's `params` at: as
+    /// `resolve` closes it, or as declared where it refuses to.
+    fn bound_parameter_types(
+        &self,
+        params: &[Ty],
+        resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
+    ) -> Result<Vec<AstType>, TypeError> {
+        params
+            .iter()
+            .map(|ty| self.type_handle(&resolve(ty).unwrap_or_else(|_| ty.clone())))
+            .collect()
+    }
+
     /// Check each argument a `*args` collector gathers at `overflow` against
     /// its element type, returning the
     /// conversion score and each element's declared and found types for the
@@ -2961,24 +2976,15 @@ impl Checker<'_> {
             expected,
             got: overflow.len(),
         };
-        let pack = held(self.seam.handle(element))?
-            .dyn_cast::<RuntimePackType>(self.ctx)
-            .map(|pack| {
-                pack.0
-                    .iter()
-                    .map(|element| held(self.seam.ty(AstType(*element))))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
+        let element = self.type_handle(element)?;
+        let pack = element.runtime_pack_elements(self.ctx);
         let mut score = 0;
         let mut collected = Vec::new();
         for (pack_index, &position) in overflow.iter().enumerate() {
-            let expected = match &pack {
-                Some(elements) => elements
-                    .get(pack_index)
-                    .ok_or_else(|| arity_mismatch(elements.len()))?,
-                None => element,
-            };
+            let bound = self
+                .collected_type(element, pack_index)
+                .ok_or_else(|| arity_mismatch(pack.as_ref().map_or(0, Vec::len)))?;
+            let expected = &self.held_type(bound)?;
             let argument = &args[position];
             let found = self.infer_with_expected(argument, expected, true)?;
             // A checker-minted pack clone materializes a literal element
@@ -2992,7 +2998,7 @@ impl Checker<'_> {
                 });
             }
             score += self.conversions(&found, expected);
-            collected.push((argument, vec![expected.clone(), found]));
+            collected.push((argument, vec![bound, self.type_handle(&found)?]));
         }
         match pack {
             Some(elements) if elements.len() != overflow.len() => {
@@ -3620,10 +3626,6 @@ type GenericCalleeOrigins = (
     Option<Box<mojito_types::origin::RefSig>>,
 );
 
-/// The arguments a `*args` collector gathers, each with its declared and
-/// found element types.
-type CollectedElements<'a> = Vec<(&'a Expr, Vec<Ty>)>;
-
 /// A free call whose callee is an overload set, as each candidate is
 /// checked against it.
 struct OverloadCall<'a> {
@@ -3997,11 +3999,11 @@ fn gathered_at_elements(
     overflow: &[usize],
     (decls, arguments): (&[ParamDecl], &[TyArg]),
     resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
-) -> Option<Vec<(usize, Ty)>> {
+) -> Result<Option<Vec<(usize, AstType)>>, TypeError> {
     let Some(element) = element else {
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     };
-    let pack = (seam.handle(element).ok()?.pack_binder(seam.ctx())).map(|binder| {
+    let pack = (held(seam.handle(element))?.pack_binder(seam.ctx())).map(|binder| {
         ParamDecl::aligned_pairs(decls, arguments)
             .find(|(decl, _)| is_declared_by(&binder, decl.id()))
             .and_then(|(_, argument)| argument.type_list_elements())
@@ -4010,11 +4012,14 @@ fn gathered_at_elements(
         .iter()
         .enumerate()
         .map(|(index, position)| {
-            let ty = match &pack {
-                Some(elements) => elements.as_ref()?.get(index).cloned()?,
-                None => resolve(element).ok()?,
-            };
-            Some((*position, ty))
+            match &pack {
+                Some(elements) => {
+                    (elements.as_ref()).and_then(|elements| elements.get(index).cloned())
+                }
+                None => resolve(element).ok(),
+            }
+            .map(|ty| held(seam.handle(&ty)).map(|ty| (*position, ty)))
+            .transpose()
         })
         .collect()
 }

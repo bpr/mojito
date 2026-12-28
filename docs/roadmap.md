@@ -1452,20 +1452,6 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
 one's answer through `Checker::held_type`.
 
-- [ ] **R3754 A resolved call holds its types as `Ty`s**
-
-  Slice W7.13d of `docs/pliron-backend-pivot-plan.md`.
-  - Rows: `MethodCallResolution` (`checker.rs`), `SelectedMethodCall` and
-    `BoundCall` (`method_calls/call_contract.rs`), and `CollectedArguments`
-    (`origins/exclusivity.rs`).
-  - Readers: the files of `method_calls/`, `call_inference.rs`, `operators.rs`,
-    and `declarations.rs`.
-  - A checked call's contract, a fact, is built from the row through
-    `Checker::held_type` until R3579.
-  - Done when none of the four rows holds a `Ty`.
-  - Depends on R3753 (W7.13c).
-  - Model: Opus, Planned.
-
 - [ ] **R3755 Inferring an expression gives a `Ty`**
 
   Slice W7.13e of `docs/pliron-backend-pivot-plan.md`.
@@ -1474,6 +1460,8 @@ one's answer through `Checker::held_type`.
     through `Checker::asked`, and a rule's answer comes back through
     `Checker::held_type`.
   - `MemoKey` (`argument_memo.rs`) hashes the expected type as a `Ty`.
+  - `MethodInstantiation` and `score_method_call` hold a method candidate's
+    parameter types as `Ty`s, since each is an argument's expected type.
   - A checked fact is recorded through `Checker::held_type` until R3579.
   - Done when `Checker::infer` and `infer_with_expected` give an `AstType`.
   - Depends on R3754 (W7.13d).
@@ -1492,6 +1480,9 @@ one's answer through `Checker::held_type`.
   - `TableType` becomes `AstType` once its last `.ty()` goes. The rows' `join`
     (`checker/interface.rs`) then takes a type from the declaration's
     `DeclarationForms`, where it imports the lowered declaration's `Ty`.
+  - A resolved call's bracket arguments move with the fact they fill:
+    `DeclaredAttributes` (`type_resolution.rs`) holds the fact's
+    `BracketBound`s.
   - Done when `import_type` is called by no file of `mojito-emit`.
   - Depends on R3755 (W7.13e), R3735 (a fact is a node of the one context its
     program is emitted in).

@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A resolved call holds its types in the dialects' form (R3754): the parameter
+  types its arguments are bound at, its result, its error, and what an argument
+  collector gathers. Each is made once, when the call is resolved, and is
+  converted back where an argument's expected type (R3755) or a recorded fact
+  (R3579) still wants the old form. One kind of program now runs: a call of an
+  overloaded static checks the origins the selected overload declares. Before,
+  it checked those of the first overload whose parameters bound the same types,
+  and could reject the call.
+
 - A rule asked of any expression's type takes the dialects' type (R3753):
   whether it converts, is consumed, is passed by address, is default
   constructed, or carries a loan. The pack of a struct applied element by

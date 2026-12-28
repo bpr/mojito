@@ -42,7 +42,7 @@ pub(in crate::checker) use construct::{
     names_origin_binder_in, uninferred_origin_parameter,
 };
 pub(in crate::checker) use exclusivity::{
-    CollectedArguments, ExclusivityCallee, ExclusivityReceiver, RefContracts,
+    CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver, RefContracts,
 };
 pub(in crate::checker) use interior::validate_origin_signature;
 pub(in crate::checker) use result_alias::ResultSlot;

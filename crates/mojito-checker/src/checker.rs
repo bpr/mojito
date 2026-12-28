@@ -1147,6 +1147,56 @@ impl<'c> Checker<'c> {
         types.into_iter().map(|ty| self.type_handle(ty)).collect()
     }
 
+    /// [`Self::type_handle`] of a type there may be none of.
+    fn optional_handle(&self, ty: Option<&Ty>) -> Result<Option<AstType>, TypeError> {
+        ty.map(|ty| self.type_handle(ty)).transpose()
+    }
+
+    /// `arguments`, a declaration's compile-time ones, as the dialects hold
+    /// them ([`Seam::argument`]).
+    fn argument_handles(&self, arguments: &[TyArg]) -> Result<Vec<PayloadTyArg>, TypeError> {
+        arguments
+            .iter()
+            .map(|argument| held(self.seam.argument(argument)))
+            .collect()
+    }
+
+    /// [`Self::argument_handles`] of a list there may be none of.
+    fn optional_argument_handles(
+        &self,
+        arguments: Option<&[TyArg]>,
+    ) -> Result<Option<Vec<PayloadTyArg>>, TypeError> {
+        arguments
+            .map(|arguments| self.argument_handles(arguments))
+            .transpose()
+    }
+
+    /// `arguments` as the check's rules still over a `TyArg` read them
+    /// ([`Seam::arguments`]).
+    fn held_arguments(&self, arguments: &[PayloadTyArg]) -> Result<Vec<TyArg>, TypeError> {
+        held(self.seam.arguments(arguments))
+    }
+
+    /// The type a call returning `reference`, whose referent it bound to
+    /// `referent`, has ([`Seam::reference_to`]).
+    fn reference_handle(
+        &self,
+        referent: AstType,
+        reference: &mojito_types::origin::RefTy,
+    ) -> Result<AstType, TypeError> {
+        held(self.seam.reference_to(
+            referent,
+            (&reference.origin, &reference.mutability),
+            &reference.address_space,
+        ))
+    }
+
+    /// The type a raising callee that declares `error` raises: the library's
+    /// `Error` when it names none.
+    fn raised_type(&self, error: Option<AstType>) -> Result<AstType, TypeError> {
+        error.map_or_else(|| self.type_handle(&Ty::error()), Ok)
+    }
+
     /// [`Self::held_type`] of each of `types`.
     fn held_types(&self, types: Vec<AstType>) -> Result<Vec<Ty>, TypeError> {
         types.into_iter().map(|ty| self.held_type(ty)).collect()
@@ -1167,13 +1217,10 @@ impl<'c> Checker<'c> {
 
     /// The type a collector of `element`s binds its argument `index` at: a
     /// pack the instantiation bound has one for each. `None` past those.
-    fn collected_type(&self, element: &Ty, index: usize) -> Result<Option<Ty>, TypeError> {
-        match self.asked(element).runtime_pack_elements(self.ctx) {
-            Some(elements) => (elements.get(index))
-                .map(|element| self.held_type(*element))
-                .transpose(),
-            None => Ok(Some(element.clone())),
-        }
+    fn collected_type(&self, element: AstType, index: usize) -> Option<AstType> {
+        element
+            .runtime_pack_elements(self.ctx)
+            .map_or(Some(element), |elements| elements.get(index).copied())
     }
 
     /// The alternatives of the variant storage `ty` is.
@@ -1271,8 +1318,8 @@ impl<'c> Checker<'c> {
     pub(crate) fn declared_by_address_slots(
         &self,
         conventions: &[Option<ArgConvention>],
-        declared: &[Ty],
-        bound: &[Ty],
+        declared: &[AstType],
+        bound: &[AstType],
     ) -> Vec<bool> {
         conventions
             .iter()
@@ -1281,7 +1328,7 @@ impl<'c> Checker<'c> {
                 declared
                     .get(index)
                     .or_else(|| bound.get(index))
-                    .is_some_and(|ty| self.declared_by_address(*convention, self.asked(ty)))
+                    .is_some_and(|ty| self.declared_by_address(*convention, *ty))
             })
             .collect()
     }
@@ -3806,11 +3853,16 @@ impl MethodSig {
         self.params.iter().map(|ty| ty.ty().clone()).collect()
     }
 
+    /// The type of each regular parameter, as the dialects hold it.
+    fn param_handles(&self) -> Vec<AstType> {
+        self.params.iter().map(TableType::handle).collect()
+    }
+
     /// The types the signature spells, by what each types.
     fn signature_types(&self) -> SignatureTypes {
         let handle = |ty: &Option<TableType>| ty.as_ref().map(TableType::handle);
         SignatureTypes {
-            arguments: self.params.iter().map(TableType::handle).collect(),
+            arguments: self.param_handles(),
             collector: handle(&self.variadic),
             keywords: handle(&self.kw_variadic),
             error: handle(&self.error),
@@ -4851,18 +4903,18 @@ struct MethodCallResolution {
     slots: Vec<ArgSlot>,
     positional_overflow: Vec<usize>,
     keyword_overflow: Vec<usize>,
-    variadic_element: Option<Ty>,
+    variadic_element: Option<AstType>,
     /// The positional collector's declared convention.
     variadic_convention: Option<ArgConvention>,
     /// The positional collector's parameter name.
     variadic_name: Option<String>,
-    keyword_element: Option<Ty>,
+    keyword_element: Option<AstType>,
     conventions: Vec<Option<ArgConvention>>,
     self_convention: Option<ArgConvention>,
-    return_type: Ty,
+    return_type: AstType,
     result_adapter: Option<mojito_dialect::value::CheckedResultAdapter>,
     raises: bool,
-    error: Option<Ty>,
+    error: Option<AstType>,
     mutates_receiver: bool,
     consumes_receiver: bool,
     lowered_name: Option<String>,
@@ -4874,14 +4926,15 @@ struct MethodCallResolution {
     declared_self_ref: Option<mojito_types::origin::RefSig>,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,
     ref_return: Option<mojito_types::origin::RefSig>,
-    param_types: Vec<Ty>,
-    param_decls: Vec<ParamDecl>,
+    param_types: Vec<AstType>,
+    /// See [`MethodSig::declared`].
+    param_decls: TableParams,
     /// The method's own resolved compile-time arguments, in declaration
     /// order, when the selected signature declares any.
-    instantiation: Option<Vec<TyArg>>,
+    instantiation: Option<Vec<PayloadTyArg>>,
     /// [`Self::instantiation`] over the whole declared list, origins in
     /// place ([`Checker::declared_call_arguments`]).
-    declared_instantiation: Option<Vec<TyArg>>,
+    declared_instantiation: Option<Vec<PayloadTyArg>>,
     /// The selected signature's runtime parameter names, in declaration order.
     parameter_names: Vec<String>,
     /// See [`MethodSig::view_return_interior`].
@@ -4892,11 +4945,11 @@ struct MethodCallResolution {
     /// and the method's parameters abstract; `None` when the result has no
     /// separate declaration. Loans the result carries only through a type
     /// argument (`List[RefBox[o]].pop()`) are not a view of the receiver.
-    declared_return: Option<Ty>,
+    declared_return: Option<AstType>,
     /// The selected signature's declared parameter types, with type
     /// parameters abstract: the origins a parameter *names*, whose slots fix
     /// their own mutability for the argument exclusivity rule.
-    declared_params: Vec<Ty>,
+    declared_params: Vec<AstType>,
     /// See [`MethodSig::accesses`]; the callee's origin binders are bound
     /// as the call binds them.
     accesses: mojito_types::origin::AccessContract,
@@ -4911,6 +4964,13 @@ impl MethodCallResolution {
     /// them.
     fn gathered_arguments(&self) -> Gathered<'_> {
         Gathered::of_convention(self.variadic_convention, &self.positional_overflow)
+    }
+
+    /// [`Self::declared_instantiation`], else [`Self::instantiation`].
+    fn whole_instantiation(&self) -> Option<&[PayloadTyArg]> {
+        self.declared_instantiation
+            .as_deref()
+            .or(self.instantiation.as_deref())
     }
 }
 
@@ -5388,8 +5448,6 @@ mod annotations;
 mod calls;
 
 mod builtins;
-
-pub use builtins::builtin_copy_is_value_read;
 
 mod operators;
 

@@ -453,7 +453,7 @@ impl Checker<'_> {
                 .map(Some);
         }
         let mut matches = Vec::new();
-        let mut candidate_sigs: Vec<(&MethodSig, Vec<Ty>)> = Vec::new();
+        let mut candidate_sigs: Vec<&MethodSig> = Vec::new();
         let mut availability_failure = None;
         // The sole static's failed instantiation is the call's diagnostic,
         // as at the pin.
@@ -554,36 +554,39 @@ impl Checker<'_> {
                 args,
                 kwargs,
             ) {
-                candidate_sigs.push((sig, params.clone()));
+                let return_type = self.close_method_values(
+                    &method_subst.rebound(
+                        &self.seam,
+                        &super::super::generics::expand_solved_packs(
+                            &declared_ret,
+                            &sig.decls(),
+                            &method_arguments,
+                        ),
+                    ),
+                    &call_values,
+                );
+                let error = sig
+                    .error
+                    .as_ref()
+                    .map(|error| method_subst.rebound(&self.seam, error.ty()));
+                let instantiation = method_instantiation_arguments(sig, &method_arguments);
+                candidate_sigs.push(sig);
                 matches.push(MethodCallResolution {
                     conversion_score: scored.rank,
                     simd_erasures: scored.simd_erasures,
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic,
+                    variadic_element: self.optional_handle(variadic.as_ref())?,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic,
+                    keyword_element: self.optional_handle(kw_variadic.as_ref())?,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    return_type: self.close_method_values(
-                        &method_subst.rebound(
-                            &self.seam,
-                            &super::super::generics::expand_solved_packs(
-                                &declared_ret,
-                                &sig.decls(),
-                                &method_arguments,
-                            ),
-                        ),
-                        &call_values,
-                    ),
+                    return_type: self.type_handle(&return_type)?,
                     result_adapter: None,
                     raises: sig.raises,
-                    error: sig
-                        .error
-                        .as_ref()
-                        .map(|error| method_subst.rebound(&self.seam, error.ty())),
+                    error: self.optional_handle(error.as_ref())?,
                     mutates_receiver: false,
                     consumes_receiver: false,
                     lowered_name: if sig.overload.is_some() {
@@ -602,15 +605,16 @@ impl Checker<'_> {
                     declared_self_ref: None,
                     ref_params: sig.ref_params.clone(),
                     ref_return,
-                    param_types: params,
-                    param_decls: sig.declared.decls().to_vec(),
-                    instantiation: method_instantiation_arguments(sig, &method_arguments),
-                    declared_instantiation,
+                    param_types: self.type_handles(&params)?,
+                    param_decls: sig.declared.clone(),
+                    instantiation: self.optional_argument_handles(instantiation.as_deref())?,
+                    declared_instantiation: self
+                        .optional_argument_handles(declared_instantiation.as_deref())?,
                     parameter_names: sig.names.clone(),
                     view_return_interior: Vec::new(),
                     view_return: Vec::new(),
                     declared_return: None,
-                    declared_params: sig.param_tys(),
+                    declared_params: sig.param_handles(),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -618,7 +622,7 @@ impl Checker<'_> {
             }
         }
         if !matches.is_empty() {
-            let selected = select_method_overload(method, matches, None).map_err(|kind| {
+            let selected = select_method_overload_index(&matches, None).map_err(|kind| {
                 TypeError::BadCall {
                     func: format!("{sname}.{method}"),
                     reason: match kind {
@@ -628,42 +632,14 @@ impl Checker<'_> {
                     .to_string(),
                 }
             })?;
-            self.record_declared_attributes(span.clone(), &selected.bracket_attributes);
-            self.type_runtime_param_args(param_args, &selected.bracket_attributes.source_order())?;
-            if parameterized_syntax {
-                self.record_at(span.clone()).parameterized_method_call =
-                    Some(selected.param_decls.clone());
-            }
-            // A generic static records its instantiation, as an instance
-            // call does: the elaborator instantiates its template per
-            // call.
-            if let Some(arguments) = &selected.instantiation {
-                self.record_dtype_parameter_arguments(param_args, arguments);
-                self.record_at(span.clone()).method_instantiation = Some(
-                    selected
-                        .declared_instantiation
-                        .clone()
-                        .unwrap_or_else(|| arguments.clone()),
-                );
-                self.record_folded_bracket_attributes(
-                    span,
-                    &crate::checker::call_inference::folded_parameter_attributes(
-                        &selected.param_decls,
-                        param_args,
-                        arguments,
-                    ),
-                );
-            }
             return self
                 .finish_static_call(
                     span.clone(),
-                    sname,
-                    method,
-                    selected,
-                    &candidate_sigs,
+                    (sname, method),
+                    (matches.swap_remove(selected), candidate_sigs[selected]),
                     info.params.decls(),
                     &[],
-                    (param_args, args, kwargs),
+                    call,
                 )
                 .map(Some);
         }

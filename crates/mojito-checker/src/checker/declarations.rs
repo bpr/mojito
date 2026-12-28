@@ -3098,16 +3098,16 @@ impl Checker<'_> {
         );
         self.record_constructor_reference_borrows(span, binding.ref_params, binding.slots);
         if let Some(constructed) = constructed {
-            self.record_construction_contract(span, binding, &effective, constructed, args);
+            self.record_construction_contract(span, binding, &effective, constructed, args)?;
         }
         if binding.raises
-            && let error = binding.error.cloned().unwrap_or_else(Ty::error)
-            && !self.is_never(self.asked(&error))
+            && let error = self.raised_type(binding.error)?
+            && !self.is_never(error)
         {
             self.require_call_error(
                 span.clone(),
                 format!("call to raising constructor '{name}'"),
-                error,
+                self.held_type(error)?,
             )?;
         }
         Ok(())
@@ -3127,29 +3127,32 @@ impl Checker<'_> {
         effective: &[Option<ArgConvention>],
         constructed: ConstructedInstance<'_>,
         args: &[Expr],
-    ) {
+    ) -> Result<(), TypeError> {
         if self.crosses_to_runtime() {
-            return;
+            return Ok(());
         }
         let Some(target) = self.fact(span, |facts| facts.overload_target.as_ref()) else {
-            return;
+            return Ok(());
         };
         let exclusivity = &binding.exclusivity;
         // A collector over its struct's type pack (`*args: *Self.Ts`) takes
         // each argument at the pack's element the instance binds; any other
         // at the element type the call bound.
+        let instance = self.held_type(constructed.instance)?;
         let pack = exclusivity
             .gathered
             .elements
             .first()
             .and_then(|(_, types)| types.first())
-            .filter(|declared| self.asked(declared).is_pack_spread(self.ctx))
+            .filter(|declared| declared.is_pack_spread(self.ctx))
+            .map(|declared| self.held_type(*declared))
+            .transpose()?
             .map(|declared| {
-                let (owner, instance_args) = nominal_parts(constructed.instance)?;
+                let (owner, instance_args) = nominal_parts(&instance)?;
                 let info = self
                     .structs
                     .get(mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner))?;
-                let collected = self.substitute_variadic_at(declared, info, &instance_args);
+                let collected = self.substitute_variadic_at(&declared, info, &instance_args);
                 self.asked(&collected).runtime_pack_elements(self.ctx)
             });
         let gathered = exclusivity
@@ -3162,8 +3165,8 @@ impl Checker<'_> {
                     .iter()
                     .position(|candidate| std::ptr::eq(candidate, *argument))?;
                 let ty = match &pack {
-                    Some(elements) => self.held_type(*elements.as_ref()?.get(index)?).ok()?,
-                    None => types.last()?.clone(),
+                    Some(elements) => *elements.as_ref()?.get(index)?,
+                    None => *types.last()?,
                 };
                 Some((position, ty))
             })
@@ -3171,14 +3174,14 @@ impl Checker<'_> {
         let Some(gathered) =
             gathered.filter(|gathered| gathered.len() == binding.collected.positions.len())
         else {
-            return;
+            return Ok(());
         };
         let by_address = self.declared_by_address_slots(
             binding.conventions,
             &exclusivity.declared,
             &exclusivity.bound,
         );
-        let contract = Self::bound_call_contract(
+        let contract = self.bound_call_contract(
             target,
             super::method_calls::BoundCall {
                 slots: constructed.call_slots.unwrap_or(binding.slots),
@@ -3190,14 +3193,16 @@ impl Checker<'_> {
                 collector_convention: exclusivity.gathered.convention,
                 param_decls: constructed.own.to_vec(),
                 instantiated_args: constructed.own_declared.to_vec(),
-                result: constructed.instance.clone(),
+                result: constructed.instance,
                 reference_result: None,
                 raises: binding
                     .raises
-                    .then(|| binding.error.cloned().unwrap_or_else(Ty::error)),
+                    .then(|| self.raised_type(binding.error))
+                    .transpose()?,
             },
-        );
+        )?;
         self.record_at(span.clone()).selected_call = Some(Box::new(contract));
+        Ok(())
     }
 
     /// Each method parameter default fits its parameter's type and names no
@@ -4141,16 +4146,16 @@ impl Checker<'_> {
                             slots: scored.slots,
                             positional_overflow: scored.positional_overflow,
                             keyword_overflow: scored.keyword_overflow,
-                            variadic_element: variadic,
+                            variadic_element: self.optional_handle(variadic.as_ref())?,
                             variadic_convention: sig.variadic_convention,
                             variadic_name: sig.variadic_name.clone(),
-                            keyword_element: kw_variadic,
+                            keyword_element: self.optional_handle(kw_variadic.as_ref())?,
                             conventions: sig.conventions.clone(),
                             self_convention: sig.self_convention,
-                            return_type,
+                            return_type: self.type_handle(&return_type)?,
                             result_adapter: None,
                             raises: sig.raises,
-                            error,
+                            error: self.optional_handle(error.as_ref())?,
                             mutates_receiver: false,
                             consumes_receiver: false,
                             lowered_name: Some(selected_method_symbol(
@@ -4163,15 +4168,17 @@ impl Checker<'_> {
                             declared_self_ref: None,
                             ref_params: sig.ref_params.clone(),
                             ref_return: None,
-                            param_types: params,
-                            param_decls: sig.declared.decls().to_vec(),
-                            instantiation,
-                            declared_instantiation,
+                            param_types: self.type_handles(&params)?,
+                            param_decls: sig.declared.clone(),
+                            instantiation: self
+                                .optional_argument_handles(instantiation.as_deref())?,
+                            declared_instantiation: self
+                                .optional_argument_handles(declared_instantiation.as_deref())?,
                             parameter_names: sig.names.clone(),
                             view_return_interior: sig.view_return_interior.clone(),
                             view_return: Vec::new(),
                             declared_return: None,
-                            declared_params: sig.param_tys(),
+                            declared_params: sig.param_handles(),
                             accesses: bind_access_contract(&sig.accesses, &|id| {
                                 origin_bindings.bound.origins.get(&id).cloned()
                             }),
@@ -4194,15 +4201,20 @@ impl Checker<'_> {
                     span,
                     name,
                     (info.params.decls(), param_args),
-                    &selected.param_decls,
+                    selected.param_decls.decls(),
                     (
-                        selected.instantiation.as_deref().unwrap_or_default(),
-                        selected
-                            .declared_instantiation
-                            .as_deref()
-                            .unwrap_or_default(),
+                        &self.held_arguments(
+                            selected.instantiation.as_deref().unwrap_or_default(),
+                        )?,
+                        &self.held_arguments(
+                            selected
+                                .declared_instantiation
+                                .as_deref()
+                                .unwrap_or_default(),
+                        )?,
                     ),
                 );
+                let return_type = self.held_type(selected.return_type)?;
                 self.record_selected_method_conversions("__init__", &selected, args, kwargs)?;
                 // Constructor calls use the same reference-parameter handles
                 // as ordinary calls. Record their retained caller places after
@@ -4219,24 +4231,20 @@ impl Checker<'_> {
                             ref_params: &selected.ref_params,
                             collected: selected.gathered_arguments(),
                             raises: selected.raises,
-                            error: selected.error.as_ref(),
+                            error: selected.error,
                             exclusivity: ConstructorExclusivity {
-                                callee: selected.return_type.to_string(),
+                                callee: return_type.to_string(),
                                 parameter_names: &selected.parameter_names,
                                 declared: selected.declared_params.clone(),
                                 bound: selected.param_types.clone(),
                                 accesses: selected.accesses.clone(),
-                                gathered: self.method_collected_arguments(&selected, args),
+                                gathered: self.method_collected_arguments(&selected, args)?,
                             },
                         },
                         Some(ConstructedInstance {
-                            instance: &selected.return_type,
-                            own: &selected.param_decls,
-                            own_declared: selected
-                                .declared_instantiation
-                                .as_deref()
-                                .or(selected.instantiation.as_deref())
-                                .unwrap_or_default(),
+                            instance: selected.return_type,
+                            own: selected.param_decls.decls(),
+                            own_declared: selected.whole_instantiation().unwrap_or_default(),
                             call_slots: None,
                         }),
                     ),
@@ -4265,7 +4273,9 @@ impl Checker<'_> {
                     // — and a field then store — an `Array` where a `List` was
                     // declared.
                     let ty = match selected.param_types.get(index) {
-                        Some(expected) => self.infer_with_expected(argument, expected, true)?,
+                        Some(expected) => {
+                            self.infer_with_expected(argument, &self.held_type(*expected)?, true)?
+                        }
                         None => self.infer(argument)?,
                     };
                     self.check_consuming_as(
@@ -4281,7 +4291,7 @@ impl Checker<'_> {
                     args,
                     &format!("'{name}'"),
                 )?;
-                return Ok(selected.return_type);
+                return Ok(return_type);
             }
             // A surplus positional argument falls through to the slot
             // matcher below, which refuses it; this path zips arguments with
@@ -4475,17 +4485,15 @@ impl Checker<'_> {
                 let exclusivity = ConstructorExclusivity {
                     callee: constructed.to_string(),
                     parameter_names: &sig.names,
-                    declared: params
+                    declared: solving
                         .iter()
-                        .map(|parameter| pointer_origins.substitute(&self.seam, parameter))
+                        .map(|parameter| pointer_origins.bind(&self.seam, *parameter))
                         .collect(),
-                    bound,
+                    bound: self.type_handles(&bound)?,
                     accesses: bind_access_contract(&sig.accesses, &|id| {
                         pointer_origins.bound.origins.get(&id).cloned()
                     }),
-                    gathered: self.signature_collected_arguments(sig, &[], args, |element| {
-                        Ok(element.clone())
-                    }),
+                    gathered: self.signature_collected_arguments(sig, &[], args, Ok)?,
                 };
                 let error = sig
                     .error
@@ -4504,13 +4512,13 @@ impl Checker<'_> {
                     name,
                     (
                         &ConstructorBinding {
-                            error: error.as_ref(),
+                            error: self.optional_handle(error.as_ref())?,
                             ..ConstructorBinding::of_signature(sig, &slots, &[], exclusivity)
                         },
                         Some(ConstructedInstance {
-                            instance: &constructed,
+                            instance: self.type_handle(&constructed)?,
                             own: sig.declared.decls(),
-                            own_declared: &own.declared,
+                            own_declared: &self.argument_handles(&own.declared)?,
                             call_slots: None,
                         }),
                     ),
@@ -5077,20 +5085,20 @@ impl Checker<'_> {
                     expected
                         .iter()
                         .find(|(index, _)| *index == packed)
-                        .map(|(_, ty)| ty.clone())
+                        .map(|(_, ty)| self.type_handle(ty))
                 };
                 let mut packed = 0;
-                let bound_params = slots
+                let bound = slots
                     .iter()
                     .enumerate()
                     .map(|(index, slot)| {
                         if matches!(slot, ArgSlot::Default) {
-                            return sig.params[index].ty().clone();
+                            return Ok(sig.params[index].handle());
                         }
                         packed += 1;
-                        expected_at(packed - 1).unwrap_or_else(|| sig.params[index].ty().clone())
+                        expected_at(packed - 1).unwrap_or_else(|| Ok(sig.params[index].handle()))
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
                 let gathered = overflow
                     .iter()
                     .copied()
@@ -5098,8 +5106,7 @@ impl Checker<'_> {
                     .collect::<Vec<_>>();
                 // A homogeneous collector binds every gathered argument to
                 // the one solved element.
-                let resolve =
-                    |element: &Ty| Ok(expected_at(packed).unwrap_or_else(|| element.clone()));
+                let resolve = |element| expected_at(packed).unwrap_or(Ok(element));
                 let constructed =
                     self.constructed_type(name, tyargs, &bracket, &pointer_origins)?;
                 let exclusivity = ConstructorExclusivity {
@@ -5108,26 +5115,26 @@ impl Checker<'_> {
                     declared: sig
                         .params
                         .iter()
-                        .map(|parameter| pointer_origins.substitute(&self.seam, parameter.ty()))
+                        .map(|parameter| pointer_origins.bind(&self.seam, parameter.handle()))
                         .collect(),
-                    bound: bound_params,
+                    bound,
                     accesses: bind_access_contract(&sig.accesses, &|id| {
                         pointer_origins.bound.origins.get(&id).cloned()
                     }),
-                    gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve),
+                    gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve)?,
                 };
                 self.record_constructor_call(
                     span,
                     name,
                     (
                         &ConstructorBinding {
-                            error: error.as_ref(),
+                            error: self.optional_handle(error.as_ref())?,
                             ..ConstructorBinding::of_signature(&sig, &slots, &overflow, exclusivity)
                         },
                         Some(ConstructedInstance {
-                            instance: &constructed,
+                            instance: self.type_handle(&constructed)?,
                             own: sig.declared.decls(),
-                            own_declared: &own_declared,
+                            own_declared: &self.argument_handles(&own_declared)?,
                             call_slots: None,
                         }),
                     ),
@@ -5336,11 +5343,12 @@ impl Checker<'_> {
         let exclusivity = ConstructorExclusivity {
             callee: constructed.to_string(),
             parameter_names: &field_names,
-            declared: field_tys
+            declared: info
+                .fields
                 .iter()
-                .map(|ty| origin_bindings.substitute(&self.seam, ty))
+                .map(|(_, ty)| origin_bindings.bind(&self.seam, ty.handle()))
                 .collect(),
-            bound,
+            bound: self.type_handles(&bound)?,
             accesses: mojito_types::origin::AccessContract::default(),
             gathered: CollectedArguments::none(),
         };
@@ -5352,7 +5360,7 @@ impl Checker<'_> {
                 // Keyword arguments were put in field order, so the
                 // contract's slots name the call's own arguments.
                 Some(ConstructedInstance {
-                    instance: &constructed,
+                    instance: self.type_handle(&constructed)?,
                     own: &[],
                     own_declared: &[],
                     call_slots: call_slots.as_deref(),
@@ -8260,7 +8268,7 @@ struct ConstructorBinding<'a> {
     /// The positions the `*args` collector gathers.
     collected: Gathered<'a>,
     raises: bool,
-    error: Option<&'a Ty>,
+    error: Option<AstType>,
     exclusivity: ConstructorExclusivity<'a>,
 }
 
@@ -8280,7 +8288,7 @@ impl<'a> ConstructorBinding<'a> {
             ref_params: &sig.ref_params,
             collected,
             raises: sig.raises,
-            error: sig.error.as_ref().map(TableType::ty),
+            error: sig.error.as_ref().map(TableType::handle),
             exclusivity,
         }
     }
@@ -8311,9 +8319,9 @@ impl<'a> ConstructorBinding<'a> {
 /// own compile-time arguments over its own declared list.
 #[derive(Clone, Copy)]
 struct ConstructedInstance<'a> {
-    instance: &'a Ty,
+    instance: AstType,
     own: &'a [ParamDecl],
-    own_declared: &'a [TyArg],
+    own_declared: &'a [PayloadTyArg],
     /// The slots of the call's own arguments, when the binding's slots
     /// index arguments the check reordered (a fieldwise construction's
     /// keywords, put in field order).
@@ -8326,9 +8334,9 @@ struct ConstructorExclusivity<'a> {
     /// The constructed type, which names the initializer call.
     callee: String,
     parameter_names: &'a [String],
-    declared: Vec<Ty>,
+    declared: Vec<AstType>,
     /// The parameter type each slot binds, aligned with the slots.
-    bound: Vec<Ty>,
+    bound: Vec<AstType>,
     accesses: mojito_types::origin::AccessContract,
     gathered: CollectedArguments<'a>,
 }

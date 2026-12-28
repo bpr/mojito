@@ -29,8 +29,8 @@ impl Checker<'_> {
         let bindings = resolved.instantiation.as_deref().map_or_else(
             || Ok(SolvedTypes::default()),
             |arguments| {
-                let decls = ParamDecl::argument_view(&resolved.param_decls);
-                SolvedTypes::of_instance(&self.seam, &decls, arguments)
+                let decls = ParamDecl::argument_view(resolved.param_decls.decls());
+                SolvedTypes::of_instance(&self.seam, &decls, &self.held_arguments(arguments)?)
             },
         )?;
         if let Some((struct_name, _)) = obj_ty.kind().as_non_pointer_struct() {
@@ -39,7 +39,7 @@ impl Checker<'_> {
             self.apply_transfer_effects(effect_key, Some(object), args, span, &bindings)?;
             self.apply_call_through_effects(
                 effect_key,
-                &ParamDecl::argument_view(&resolved.param_decls),
+                &ParamDecl::argument_view(resolved.param_decls.decls()),
                 Some(object),
                 param_args,
                 args,
@@ -59,7 +59,7 @@ impl Checker<'_> {
                 self.apply_transfer_effects(&key, Some(object), args, span, &bindings)?;
                 self.apply_call_through_effects(
                     &key,
-                    &ParamDecl::argument_view(&resolved.param_decls),
+                    &ParamDecl::argument_view(resolved.param_decls.decls()),
                     Some(object),
                     param_args,
                     args,
@@ -299,14 +299,11 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            let ty = self.infer_with_expected(
-                expression,
-                resolved
-                    .param_types
-                    .get(index)
-                    .expect("selected method slot has a parameter type"),
-                true,
-            )?;
+            let expected = resolved
+                .param_types
+                .get(index)
+                .expect("selected method slot has a parameter type");
+            let ty = self.infer_with_expected(expression, &self.held_type(*expected)?, true)?;
             if let Some(ArgConvention::Var | ArgConvention::Deinit) =
                 resolved.conventions.get(index).copied().flatten()
             {
@@ -366,6 +363,7 @@ impl Checker<'_> {
         // The receiver's origin tail binds the struct's own binders in the
         // declared signature (`Self`, `RefBox[Self.o]`), whose slots fix
         // their own mutability; type parameters stay abstract there.
+        let receiver = self.type_handle(obj_ty)?;
         let (tail_bindings, self_declared) = match obj_ty.kind() {
             struct_ty if let Some((sname, targs)) = struct_ty.as_non_pointer_struct() => {
                 match self.structs.get(sname) {
@@ -378,20 +376,19 @@ impl Checker<'_> {
                             });
                             bindings
                         },
-                        self.instance_of(sname, &info.self_arguments())?,
+                        held(self.seam.applied(sname, &info.self_arguments()))?,
                     ),
-                    None => (OriginBindings::default(), obj_ty.clone()),
+                    None => (OriginBindings::default(), receiver),
                 }
             }
-            _ => (OriginBindings::default(), obj_ty.clone()),
+            _ => (OriginBindings::default(), receiver),
         };
-        let self_declared = substitute_struct_origins(&self.seam, &self_declared, &tail_bindings);
-        let declared: Vec<Ty> = resolved
+        let declared: Vec<AstType> = resolved
             .declared_params
             .iter()
-            .map(|parameter| substitute_struct_origins(&self.seam, parameter, &tail_bindings))
+            .map(|parameter| replace_struct_origins(&self.seam, *parameter, &tail_bindings))
             .collect();
-        let collected = self.method_collected_arguments(resolved, args);
+        let collected = self.method_collected_arguments(resolved, args)?;
         self.check_argument_origin_exclusivity(
             &ExclusivityCallee {
                 call: site.span,
@@ -407,8 +404,8 @@ impl Checker<'_> {
             Some(&ExclusivityReceiver {
                 object,
                 convention: resolved.self_convention,
-                declared: &self_declared,
-                bound: obj_ty,
+                declared: replace_struct_origins(&self.seam, self_declared, &tail_bindings),
+                bound: receiver,
             }),
             &effective_conventions,
             &resolved.slots,
@@ -553,7 +550,7 @@ impl Checker<'_> {
             _ => mojito_types::origin::Mutability::Immutable,
         };
         let reference = mojito_types::origin::RefTy {
-            referent: resolved.return_type.clone(),
+            referent: self.held_type(resolved.return_type)?,
             origin,
             mutability: mutable,
             address_space: signature.address_space.clone(),
@@ -568,7 +565,7 @@ impl Checker<'_> {
         // (`CopyIteratorReference`). The generic body sees only the
         // by-value contract, so the monomorphized re-check must not
         // demand `ImplicitlyCopyable` where upstream sees no copy at all.
-        if method == "__next__" && self.is_copyable(self.asked(&resolved.return_type)) {
+        if method == "__next__" && self.is_copyable(resolved.return_type) {
             self.copyable_reference_result_reads
                 .borrow_mut()
                 .insert(span.clone());

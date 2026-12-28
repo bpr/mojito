@@ -3,7 +3,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-pub use mojito_types::types::builtin_copy_is_value_read;
 
 pub(super) use mojito_types::conformance::{is_numeric, is_scalar};
 pub(super) use mojito_types::types::default_literal;

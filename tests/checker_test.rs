@@ -5010,6 +5010,16 @@ fn statics_through_origin_applications_partition_and_bind_origins() {
         )),
         TypeError::TypeMismatch { .. }
     ));
+    // Two statics whose parameters bind the same types: the selected one's
+    // `ref` clauses alone check the explicit origin.
+    let concrete = "    @staticmethod\n    def of(x: Int, p: Pointer[Int, Self.o]) -> Int:\n        return x\n\n";
+    let pick = |concrete: &str| {
+        format!(
+            "struct Pick[o: ImmOrigin]:\n    @staticmethod\n    def of[T: Copyable](ref[Self.o] x: T, p: Pointer[Int, Self.o]) -> Int:\n        return 1\n\n{concrete}var a = 1\nvar b = 2\nvar n: Int = Pick[origin_of(b)].of(a, Pointer(to=b))\n"
+        )
+    };
+    ok(&pick(concrete));
+    assert!(matches!(err(&pick("")), TypeError::TypeMismatch { .. }));
 }
 
 #[test]

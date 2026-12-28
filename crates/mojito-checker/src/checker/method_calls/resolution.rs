@@ -39,8 +39,8 @@ impl Checker<'_> {
                 .map(|selection| {
                     selection.map(|resolution| {
                         resolution.map(|mut resolution| {
-                            resolution.declared_params = member.param_tys();
-                            resolution.declared_return = Some(member.ret.ty().clone());
+                            resolution.declared_params = member.param_handles();
+                            resolution.declared_return = Some(member.ret.handle());
                             resolution
                         })
                     })
@@ -57,7 +57,7 @@ impl Checker<'_> {
                 Some((sname, targs)) => {
                     self.resolve_struct_method(site, sname, &targs, availability_failure)
                 }
-                None => Ok(Ok(self.resolve_builtin_method(site))),
+                None => self.resolve_builtin_method(site).map(Ok),
             },
         }
     }
@@ -175,13 +175,13 @@ impl Checker<'_> {
         &self,
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
-    ) {
+    ) -> Result<(), TypeError> {
         let MethodCallSite {
             span, call, obj_ty, ..
         } = site;
         let param_args = call.param_args;
         let Some(arguments) = &resolved.instantiation else {
-            return;
+            return Ok(());
         };
         // A call through a bound applies its requirement's parameters as a
         // struct method call applies its own: each written bracket argument
@@ -193,17 +193,15 @@ impl Checker<'_> {
             .is_some_and(mojito_symbol::symbol::is_trait_dispatch_symbol);
         let nominal = self.nominal_struct(obj_ty).is_some();
         if !nominal && !through_bound {
-            return;
+            return Ok(());
         }
-        let declared = resolved
-            .declared_instantiation
-            .clone()
-            .unwrap_or_else(|| arguments.clone());
+        let arguments = &self.held_arguments(arguments)?;
+        let declared = self.held_arguments(resolved.whole_instantiation().unwrap_or_default())?;
         self.record_dtype_parameter_arguments(param_args, arguments);
         self.record_folded_bracket_attributes(
             span,
             &crate::checker::call_inference::folded_parameter_attributes(
-                &resolved.param_decls,
+                resolved.param_decls.decls(),
                 param_args,
                 arguments,
             ),
@@ -214,6 +212,7 @@ impl Checker<'_> {
         if through_bound {
             self.record_at(span.clone()).bound_instantiation = Some(declared);
         }
+        Ok(())
     }
 
     /// A nominal struct's declared method, substituted at the receiver's type
@@ -400,35 +399,36 @@ impl Checker<'_> {
                 args,
                 kwargs,
             ) {
+                let return_type = self.close_method_values(
+                    &method_subst.rebound(
+                        &self.seam,
+                        &super::super::generics::expand_solved_packs(
+                            &declared_ret,
+                            &sig.decls(),
+                            &method_arguments,
+                        ),
+                    ),
+                    &call_values,
+                );
+                let error = sig.error.as_ref().map(|error| {
+                    method_subst.rebound(&self.seam, &self.substitute_at(error.ty(), info, targs))
+                });
                 matches.push(MethodCallResolution {
                     conversion_score: scored.rank,
                     simd_erasures: scored.simd_erasures,
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic,
+                    variadic_element: self.optional_handle(variadic.as_ref())?,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic,
+                    keyword_element: self.optional_handle(kw_variadic.as_ref())?,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    return_type: self.close_method_values(
-                        &method_subst.rebound(
-                            &self.seam,
-                            &super::super::generics::expand_solved_packs(
-                                &declared_ret,
-                                &sig.decls(),
-                                &method_arguments,
-                            ),
-                        ),
-                        &call_values,
-                    ),
+                    return_type: self.type_handle(&return_type)?,
                     result_adapter: None,
                     raises: sig.raises,
-                    error: sig.error.as_ref().map(|error| {
-                        method_subst
-                            .rebound(&self.seam, &self.substitute_at(error.ty(), info, targs))
-                    }),
+                    error: self.optional_handle(error.as_ref())?,
                     mutates_receiver: matches!(
                         sig.self_convention,
                         Some(mojito_ast::ast::ArgConvention::Mut)
@@ -465,18 +465,19 @@ impl Checker<'_> {
                     ref_return: ref_return.map(|signature| {
                         super::super::call_inference::close_ref_space(signature, &close_space)
                     }),
-                    instantiation,
-                    declared_instantiation,
+                    instantiation: self.optional_argument_handles(instantiation.as_deref())?,
+                    declared_instantiation: self
+                        .optional_argument_handles(declared_instantiation.as_deref())?,
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
-                    declared_return: Some(sig.ret.ty().clone()),
-                    declared_params: sig.param_tys(),
+                    declared_return: Some(sig.ret.handle()),
+                    declared_params: sig.param_handles(),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
-                    param_types: params,
-                    param_decls: sig.declared.decls().to_vec(),
+                    param_types: self.type_handles(&params)?,
+                    param_decls: sig.declared.clone(),
                 });
                 matched.push(instantiate);
             }
@@ -633,43 +634,43 @@ impl Checker<'_> {
                     &call_values,
                 )
             };
+            let return_type = match &receiver_origin {
+                Some(origin) => self.settle_member_mutabilities(
+                    &crate::checker::origins::bind_self_origin_arguments(
+                        &self.seam,
+                        &return_type,
+                        origin,
+                        &self.origin_of_reference(origin.clone()),
+                    ),
+                ),
+                None => return_type,
+            };
+            let error = sig.error.as_ref().map(|error| {
+                self.close_method_values(
+                    &method_subst.rebound(
+                        &self.seam,
+                        &self.substitute_self_members(error.ty(), obj_ty),
+                    ),
+                    &call_values,
+                )
+            });
             matches.push(MethodCallResolution {
                 conversion_score: scored.rank,
                 simd_erasures: scored.simd_erasures,
                 slots: scored.slots,
                 positional_overflow: scored.positional_overflow,
                 keyword_overflow: scored.keyword_overflow,
-                variadic_element: variadic,
+                variadic_element: self.optional_handle(variadic.as_ref())?,
                 variadic_convention: sig.variadic_convention,
                 variadic_name: sig.variadic_name.clone(),
-                keyword_element: kw_variadic,
+                keyword_element: self.optional_handle(kw_variadic.as_ref())?,
                 conventions: sig.conventions.clone(),
                 self_convention: sig.self_convention,
-                return_type: receiver_origin.as_ref().map_or_else(
-                    || return_type.clone(),
-                    |origin| {
-                        self.settle_member_mutabilities(
-                            &crate::checker::origins::bind_self_origin_arguments(
-                                &self.seam,
-                                &return_type,
-                                origin,
-                                &self.origin_of_reference(origin.clone()),
-                            ),
-                        )
-                    },
-                ),
+                return_type: self.type_handle(&return_type)?,
                 result_adapter: (method == "__next__" && sig.ref_return.is_none())
                     .then_some(mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference),
                 raises: sig.raises,
-                error: sig.error.as_ref().map(|error| {
-                    self.close_method_values(
-                        &method_subst.rebound(
-                            &self.seam,
-                            &self.substitute_self_members(error.ty(), obj_ty),
-                        ),
-                        &call_values,
-                    )
-                }),
+                error: self.optional_handle(error.as_ref())?,
                 mutates_receiver: matches!(
                     sig.self_convention,
                     Some(mojito_ast::ast::ArgConvention::Mut)
@@ -696,10 +697,11 @@ impl Checker<'_> {
                 ref_return: ref_return.map(|signature| {
                     super::super::call_inference::close_ref_space(signature, &close_space)
                 }),
-                param_types: params,
-                param_decls: sig.declared.decls().to_vec(),
-                instantiation,
-                declared_instantiation,
+                param_types: self.type_handles(&params)?,
+                param_decls: sig.declared.clone(),
+                instantiation: self.optional_argument_handles(instantiation.as_deref())?,
+                declared_instantiation: self
+                    .optional_argument_handles(declared_instantiation.as_deref())?,
                 parameter_names: Vec::new(),
                 view_return_interior: Vec::new(),
                 view_return: Vec::new(),
@@ -786,7 +788,10 @@ impl Checker<'_> {
     }
 
     /// The method a built-in value answers with no callee: `copy`.
-    fn resolve_builtin_method(&self, site: MethodCallSite<'_>) -> Option<MethodCallResolution> {
+    fn resolve_builtin_method(
+        &self,
+        site: MethodCallSite<'_>,
+    ) -> Result<Option<MethodCallResolution>, TypeError> {
         let MethodCallSite {
             object,
             method,
@@ -803,44 +808,42 @@ impl Checker<'_> {
         // `x.copy()` on a built-in copyable value (`Bool`, a tuple, or a
         // variant) is `Copyable.copy` with no callee: the copy is the value
         // read itself, and the emitter lowers it as one.
-        if method == "copy"
+        let receiver = self.asked(obj_ty);
+        let copies = method == "copy"
             && args.is_empty()
             && kwargs.is_empty()
             && param_args.is_empty()
-            && builtin_copy_is_value_read(obj_ty)
-            && self.is_copyable(self.asked(obj_ty))
-        {
-            // A place receiver copies out of its storage exactly like an
-            // implicit place copy of an `ImplicitlyCopyable` value.
-            if self.designates_place(object) {
-                self.record_at(object.source_span()).copy_place_value_use = true;
-            }
-            return Some(intrinsic_resolution(obj_ty.clone(), vec![], vec![]));
+            && receiver.builtin_copy_is_value_read(self.ctx)
+            && self.is_copyable(receiver);
+        if !copies {
+            return Ok(None);
         }
-        None
+        // A place receiver copies out of its storage exactly like an
+        // implicit place copy of an `ImplicitlyCopyable` value.
+        if self.designates_place(object) {
+            self.record_at(object.source_span()).copy_place_value_use = true;
+        }
+        Ok(Some(value_read_resolution(
+            receiver,
+            self.table_params(Vec::new())?,
+        )))
     }
 }
 
-/// The resolution of a callee-less intrinsic taking `param_types`
-/// positionally under `conventions`.
-fn intrinsic_resolution(
-    return_type: Ty,
-    conventions: Vec<Option<ArgConvention>>,
-    param_types: Vec<Ty>,
-) -> MethodCallResolution {
+/// The resolution of a method with no callee, taking nothing and giving the
+/// receiver, of type `return_type`, back. `no_params` is an empty list.
+fn value_read_resolution(return_type: AstType, no_params: TableParams) -> MethodCallResolution {
     MethodCallResolution {
         conversion_score: 0,
         simd_erasures: 0,
-        slots: (0..param_types.len())
-            .map(mojito_ast::call::ArgSlot::Positional)
-            .collect(),
-        positional_overflow: vec![],
-        keyword_overflow: vec![],
+        slots: Vec::new(),
+        positional_overflow: Vec::new(),
+        keyword_overflow: Vec::new(),
         variadic_element: None,
         variadic_convention: None,
         variadic_name: None,
         keyword_element: None,
-        conventions,
+        conventions: Vec::new(),
         self_convention: None,
         return_type,
         result_adapter: None,
@@ -851,10 +854,10 @@ fn intrinsic_resolution(
         lowered_name: None,
         self_ref: None,
         declared_self_ref: None,
-        ref_params: vec![],
+        ref_params: Vec::new(),
         ref_return: None,
-        param_types,
-        param_decls: vec![],
+        param_types: Vec::new(),
+        param_decls: no_params,
         instantiation: None,
         declared_instantiation: None,
         parameter_names: Vec::new(),

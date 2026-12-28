@@ -36,9 +36,10 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::boolean::truth;
+use mojito_dialect::lit::types::RefType;
 use mojito_types::origin::{
-    AccessContract, ElementIndex, Mutability, NestedOriginAccess, Origin, OriginPlace, RefSig,
-    SigMutability,
+    AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginPlace, RefSig, SigMutability,
 };
 
 /// The declared `ref` contracts of a call's callee, which decide the `ref`
@@ -98,9 +99,9 @@ pub(in crate::checker) struct ExclusivityCallee<'a> {
     pub(in crate::checker) parameter_names: &'a [String],
     /// Declared parameter types with the callee's origin binders bound for
     /// this call and its type parameters left abstract.
-    pub(in crate::checker) declared: &'a [Ty],
+    pub(in crate::checker) declared: &'a [AstType],
     /// The parameter types this call binds, type parameters substituted.
-    pub(in crate::checker) bound: &'a [Ty],
+    pub(in crate::checker) bound: &'a [AstType],
     pub(in crate::checker) references: RefContracts<'a>,
     /// What the callee's signature declares, its origin binders bound for
     /// this call.
@@ -116,7 +117,7 @@ impl<'a> ExclusivityCallee<'a> {
     pub(in crate::checker) const fn of_function(
         (call, name): (&'a SourceSpan, &'a str),
         parameter_names: &'a [String],
-        (declared, bound): (&'a [Ty], &'a [Ty]),
+        (declared, bound): (&'a [AstType], &'a [AstType]),
         references: &'a [Option<RefSig>],
         accesses: std::borrow::Cow<'a, AccessContract>,
         collected: Option<&'a CollectedArguments<'a>>,
@@ -140,10 +141,12 @@ impl<'a> ExclusivityCallee<'a> {
 pub(in crate::checker) struct CollectedArguments<'a> {
     pub(in crate::checker) name: &'a str,
     pub(in crate::checker) convention: Option<ArgConvention>,
-    /// Each gathered argument with the types its access carries origins
-    /// through: the declared element and the type the call binds it to.
-    pub(in crate::checker) elements: Vec<(&'a Expr, Vec<Ty>)>,
+    pub(in crate::checker) elements: CollectedElements<'a>,
 }
+
+/// Each argument a collector gathers with the types its access carries
+/// origins through: the declared element and the type the call binds it to.
+pub(in crate::checker) type CollectedElements<'a> = Vec<(&'a Expr, Vec<AstType>)>;
 
 impl CollectedArguments<'_> {
     /// No collector: a callee that gathers no arguments.
@@ -162,8 +165,8 @@ impl CollectedArguments<'_> {
 pub(in crate::checker) struct ExclusivityReceiver<'a> {
     pub(in crate::checker) object: &'a Expr,
     pub(in crate::checker) convention: Option<ArgConvention>,
-    pub(in crate::checker) declared: &'a Ty,
-    pub(in crate::checker) bound: &'a Ty,
+    pub(in crate::checker) declared: AstType,
+    pub(in crate::checker) bound: AstType,
 }
 
 /// One declared argument of a callee.
@@ -257,7 +260,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn collected_arguments<'a>(
         &'a self,
         (callee, convention): (&str, Option<ArgConvention>),
-        elements: Vec<(&'a Expr, Vec<Ty>)>,
+        elements: CollectedElements<'a>,
     ) -> CollectedArguments<'a> {
         CollectedArguments {
             name: self.collector_name(callee),
@@ -276,9 +279,11 @@ impl Checker<'_> {
         positions: &[usize],
         args: &'a [Expr],
         resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
-    ) -> CollectedArguments<'a> {
-        let elements = self.gathered_elements(element, positions, args, resolve);
-        self.collected_arguments(callee, elements)
+    ) -> Result<CollectedArguments<'a>, TypeError> {
+        let element = self.optional_handle(element)?;
+        let resolve = |element| self.type_handle(&resolve(&self.held_type(element)?)?);
+        let elements = self.gathered_elements(element, positions, args, resolve)?;
+        Ok(self.collected_arguments(callee, elements))
     }
 
     /// The arguments a method's positional collector gathers, under the
@@ -287,17 +292,17 @@ impl Checker<'_> {
         &self,
         resolved: &'a MethodCallResolution,
         args: &'a [Expr],
-    ) -> CollectedArguments<'a> {
-        CollectedArguments {
+    ) -> Result<CollectedArguments<'a>, TypeError> {
+        Ok(CollectedArguments {
             name: resolved.variadic_name.as_deref().unwrap_or("args"),
             convention: resolved.variadic_convention,
             elements: self.gathered_elements(
-                resolved.variadic_element.as_ref(),
+                resolved.variadic_element,
                 &resolved.positional_overflow,
                 args,
-                |element| Ok(element.clone()),
-            ),
-        }
+                Ok,
+            )?,
+        })
     }
 
     /// The arguments a signature's positional collector gathers at
@@ -309,18 +314,18 @@ impl Checker<'_> {
         sig: &'a MethodSig,
         positions: &[usize],
         args: &'a [Expr],
-        resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
-    ) -> CollectedArguments<'a> {
-        CollectedArguments {
+        resolve: impl Fn(AstType) -> Result<AstType, TypeError>,
+    ) -> Result<CollectedArguments<'a>, TypeError> {
+        Ok(CollectedArguments {
             name: sig.variadic_name.as_deref().unwrap_or("args"),
             convention: sig.variadic_convention,
             elements: self.gathered_elements(
-                sig.variadic.as_ref().map(TableType::ty),
+                sig.variadic.as_ref().map(TableType::handle),
                 positions,
                 args,
                 resolve,
-            ),
-        }
+            )?,
+        })
     }
 
     /// Reject a call two of whose arguments (the receiver included) reach
@@ -415,7 +420,7 @@ impl Checker<'_> {
                 nested,
             );
             let convention = conventions.get(index).copied().flatten();
-            let declared = callee.declared.get(index);
+            let declared = callee.declared.get(index).copied();
             access.own = self.own_places(
                 argument,
                 convention,
@@ -426,7 +431,7 @@ impl Checker<'_> {
                 &mut access,
                 callee,
                 declared,
-                callee.bound.get(index),
+                callee.bound.get(index).copied(),
                 argument,
             );
             accesses.push(access);
@@ -443,8 +448,8 @@ impl Checker<'_> {
                 self.record_carried_accesses(
                     &mut access,
                     callee,
-                    types.first(),
-                    types.get(1),
+                    types.first().copied(),
+                    types.get(1).copied(),
                     argument,
                 );
                 accesses.push(access);
@@ -469,8 +474,8 @@ impl Checker<'_> {
         &self,
         access: &mut ArgumentAccess,
         callee: &ExclusivityCallee<'_>,
-        declared: Option<&Ty>,
-        bound: Option<&Ty>,
+        declared: Option<AstType>,
+        bound: Option<AstType>,
         argument: &Expr,
     ) {
         let refined = !callee.accesses.sets.is_empty();
@@ -615,7 +620,7 @@ impl Checker<'_> {
         argument: &Expr,
         convention: Option<ArgConvention>,
         writes: bool,
-        (nested, declared): (NestedOriginAccess, Option<&Ty>),
+        (nested, declared): (NestedOriginAccess, Option<AstType>),
     ) -> Vec<(OriginPlace, bool)> {
         let (designator, transferred) = match &argument.kind {
             ExprKind::Transfer(inner) => (inner.as_ref(), true),
@@ -629,8 +634,7 @@ impl Checker<'_> {
                 return Vec::new();
             }
             Some(ArgConvention::Imm) | None
-                if declared
-                    .is_some_and(|declared| self.borrowed_in_register(self.asked(declared))) =>
+                if declared.is_some_and(|declared| self.borrowed_in_register(declared)) =>
             {
                 return Vec::new();
             }
@@ -650,8 +654,8 @@ impl Checker<'_> {
         if !access.holds_sets {
             return;
         }
-        if let Ok(own) = self.infer(argument) {
-            self.record_carried_places(access, &own, CarriedSlots::Sets);
+        if let Ok(own) = self.infer(argument).and_then(|own| self.type_handle(&own)) {
+            self.record_carried_places(access, own, CarriedSlots::Sets);
         }
     }
 
@@ -660,88 +664,89 @@ impl Checker<'_> {
     /// `mut=m` or `OriginSet` slot as the place allows), pointer
     /// provenance, and reference origins, recursing through type arguments
     /// and tuples.
-    fn record_carried_places(&self, access: &mut ArgumentAccess, ty: &Ty, slots: CarriedSlots) {
-        if let Some(reference) = self.held_reference(ty) {
-            self.record_carried_places(access, &reference.referent, slots);
-            if slots != CarriedSlots::Sets {
-                self.record_origin_places(
-                    access,
-                    &reference.origin,
-                    match reference.mutability {
-                        Mutability::Mutable => Some(true),
-                        Mutability::Immutable => Some(false),
-                        Mutability::Param(_) => None,
-                    },
-                );
+    fn record_carried_places(&self, access: &mut ArgumentAccess, ty: AstType, slots: CarriedSlots) {
+        if let Some(reference) = ty.dyn_cast::<RefType>(self.ctx) {
+            self.record_carried_places(access, AstType(reference.referent), slots);
+            if slots != CarriedSlots::Sets
+                && let Ok((origin, mutability)) = self.seam.reference(&reference.origin)
+            {
+                self.record_origin_places(access, &origin, mutability.known());
             }
             return;
         }
-        let elements = self.asked(ty).storage_elements(self.ctx);
-        for element in elements.into_iter().flatten() {
-            if let Ok(element) = self.held_type(element) {
-                self.record_carried_places(access, &element, slots);
+        for element in ty.storage_elements(self.ctx).into_iter().flatten() {
+            self.record_carried_places(access, element, slots);
+        }
+        if let Some(applied) = ty.non_pointer_struct(self.ctx) {
+            self.record_struct_places(access, &applied, slots);
+        } else if let Some(reference) = ty.pointer_lit_ref(self.ctx) {
+            self.record_carried_places(access, AstType(reference.referent), slots);
+            if slots == CarriedSlots::Declared
+                && let Ok((origin, mutability)) = self.seam.reference(&reference.origin)
+                && let Some((origin, mutability)) = origin.canonical_pointer_parts(&mutability)
+            {
+                self.record_origin_places(access, &origin, mutability.known());
             }
         }
-        match ty.kind() {
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
-                for argument in arguments {
-                    if let TyArg::Ty(inner) = argument {
-                        self.record_carried_places(access, inner, slots);
-                    }
-                }
-                let Some(info) = self.structs.get(name) else {
-                    return;
-                };
-                // Upstream's `StringSpan[origin: ImmOrigin]` only ever reads
-                // what it views, where the bundled one keeps a `mut`
-                // parameter (R1916).
-                let read_only = mojito_types::types::is_stdlib_string_span_struct(name);
-                // An origin whose `mut=` binder the instance closes to
-                // `False` is only read (`Span[False, T, o]`), whatever its
-                // place lends; any other is judged by its place.
-                let read_through = |binder: &mojito_types::param_expr::ParamId| {
-                    ParamDecl::aligned_pairs(info.params.decls(), arguments).any(
-                        |(candidate, argument)| {
-                            candidate.id() == binder && argument.as_bool() == Some(false)
-                        },
-                    )
-                };
-                for ((_, decl), origin) in info
-                    .origin_decls()
-                    .zip(ParamDecl::origin_arguments(arguments))
-                {
-                    if decl.is_origin_set() {
-                        access.holds_sets |= slots == CarriedSlots::Declared;
-                    }
-                    if decl.is_origin_set() != (slots == CarriedSlots::Sets) {
-                        continue;
-                    }
-                    let mutable = match decl {
-                        _ if read_only => Some(false),
-                        ParamDecl::Origin {
-                            mutability: mojito_types::types::OriginMutability::Fixed(fixed),
-                            ..
-                        } => Some(*fixed),
-                        ParamDecl::Origin {
-                            mutability: mojito_types::types::OriginMutability::Binder(binder),
-                            ..
-                        } if read_through(&binder.id) => Some(false),
-                        _ => None,
-                    };
-                    self.record_origin_places(access, origin, mutable);
-                }
+    }
+
+    /// [`Self::record_carried_places`] of the struct application `applied`:
+    /// its type arguments' places and those its origin tail names.
+    fn record_struct_places(
+        &self,
+        access: &mut ArgumentAccess,
+        applied: &StructType,
+        slots: CarriedSlots,
+    ) {
+        for argument in &applied.args {
+            if let PayloadTyArg::Ty(inner) = argument {
+                self.record_carried_places(access, AstType(*inner), slots);
             }
-            pointer if let Some(reference) = pointer.pointer_lit_ref() => {
-                self.record_carried_places(access, &reference.referent, slots);
-                if slots == CarriedSlots::Declared
-                    && let Some((origin, mutability)) = reference
-                        .origin
-                        .canonical_pointer_parts(&reference.mutability)
-                {
-                    self.record_origin_places(access, &origin, mutability.known());
-                }
+        }
+        let Some(info) = self.structs.get(&applied.symbol) else {
+            return;
+        };
+        // Upstream's `StringSpan[origin: ImmOrigin]` only ever reads what it
+        // views, where the bundled one keeps a `mut` parameter (R1916).
+        let read_only = mojito_types::types::is_stdlib_string_span_struct(&applied.symbol);
+        // An origin whose `mut=` binder the instance closes to `False` is
+        // only read (`Span[False, T, o]`), whatever its place lends; any
+        // other is judged by its place.
+        let read_through = |binder: &mojito_types::param_expr::ParamId| {
+            ParamDecl::aligned_pairs(info.params.decls(), &applied.args).any(
+                |(candidate, argument)| {
+                    candidate.id() == binder
+                        && matches!(argument, PayloadTyArg::Val(value)
+                            if truth(self.ctx, *value) == Some(false))
+                },
+            )
+        };
+        let origins = applied.args.iter().filter_map(|argument| match argument {
+            PayloadTyArg::Origin { origin, .. } => Some(*origin),
+            PayloadTyArg::Ty(_) | PayloadTyArg::Val(_) => None,
+        });
+        for ((_, decl), origin) in info.origin_decls().zip(origins) {
+            if decl.is_origin_set() {
+                access.holds_sets |= slots == CarriedSlots::Declared;
             }
-            _ => {}
+            if decl.is_origin_set() != (slots == CarriedSlots::Sets) {
+                continue;
+            }
+            let mutable = match decl {
+                _ if read_only => Some(false),
+                ParamDecl::Origin {
+                    mutability: mojito_types::types::OriginMutability::Fixed(fixed),
+                    ..
+                } => Some(*fixed),
+                ParamDecl::Origin {
+                    mutability: mojito_types::types::OriginMutability::Binder(binder),
+                    ..
+                } if read_through(&binder.id) => Some(false),
+                _ => None,
+            };
+            if let Ok(origin) = self.seam.origin(origin) {
+                self.record_origin_places(access, &origin, mutable);
+            }
         }
     }
 
@@ -795,30 +800,31 @@ impl Checker<'_> {
     /// its natural construction.
     fn gathered_elements<'a>(
         &self,
-        element: Option<&Ty>,
+        element: Option<AstType>,
         positions: &[usize],
         args: &'a [Expr],
-        resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
-    ) -> Vec<(&'a Expr, Vec<Ty>)> {
-        element.map_or_else(Vec::new, |element| {
-            let pack = self.asked(element).is_pack_spread(self.ctx);
-            positions
-                .iter()
-                .map(|&position| {
-                    let bound = if pack {
-                        self.fact(&args[position].source_span(), |facts| facts.ty.as_ref())
-                            .map_or_else(|| self.infer(&args[position]), Ok)
-                            .ok()
-                    } else {
-                        resolve(element).ok()
-                    };
-                    (
-                        &args[position],
-                        std::iter::once(element.clone()).chain(bound).collect(),
-                    )
-                })
-                .collect()
-        })
+        resolve: impl Fn(AstType) -> Result<AstType, TypeError>,
+    ) -> Result<CollectedElements<'a>, TypeError> {
+        let Some(element) = element else {
+            return Ok(Vec::new());
+        };
+        let pack = element.is_pack_spread(self.ctx);
+        positions
+            .iter()
+            .map(|&position| {
+                let argument = &args[position];
+                let bound = if pack {
+                    let found = self
+                        .fact(&argument.source_span(), |facts| facts.ty.as_ref())
+                        .map_or_else(|| self.infer(argument), Ok)
+                        .ok();
+                    self.optional_handle(found.as_ref())?
+                } else {
+                    Some(resolve(element)?)
+                };
+                Ok((argument, std::iter::once(element).chain(bound).collect()))
+            })
+            .collect()
     }
 }
 

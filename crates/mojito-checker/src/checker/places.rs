@@ -135,8 +135,8 @@ impl Checker<'_> {
     pub(super) fn declared_slots(
         &self,
         conventions: &[Option<ArgConvention>],
-        declared: &[Ty],
-        bound: &[Ty],
+        declared: &[AstType],
+        bound: &[AstType],
     ) -> DeclaredSlots {
         DeclaredSlots {
             by_address: self.declared_by_address_slots(conventions, declared, bound),
@@ -389,7 +389,7 @@ impl Checker<'_> {
         span: &SourceSpan,
         slots: &[ArgSlot],
         effective: &[Option<ArgConvention>],
-        bound: &[Ty],
+        bound: &[AstType],
     ) {
         let verdict = slots
             .iter()
@@ -402,7 +402,7 @@ impl Checker<'_> {
                         Some(ArgConvention::Var | ArgConvention::Deinit)
                     )
             })
-            .find_map(|(_, (_, ty))| self.destruction_verdict(self.asked(ty)));
+            .find_map(|(_, (_, ty))| self.destruction_verdict(*ty));
         let mut abandoned = self.abandoned_defaults.borrow_mut();
         match verdict {
             Some(linear) => abandoned.insert(span.clone(), linear),
@@ -714,7 +714,7 @@ pub(super) struct DeclaredSlots {
     /// See [`mojito_checked::checked::CheckedArgumentConvention::by_address`].
     pub(super) by_address: Vec<bool>,
     /// Each slot's parameter type, solved at the call.
-    pub(super) bound: Vec<Ty>,
+    pub(super) bound: Vec<AstType>,
 }
 
 pub(super) fn is_place_expr(e: &Expr) -> bool {

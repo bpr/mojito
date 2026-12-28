@@ -279,8 +279,8 @@ impl Checker<'_> {
                 ArgSlot::Default => continue,
             };
             if let Some(declared) = resolved.param_types.get(index) {
-                let actual = self.infer_with_expected(expression, declared, true)?;
-                let expected = declared;
+                let expected = &self.held_type(*declared)?;
+                let actual = self.infer_with_expected(expression, expected, true)?;
                 let binds = if expression.is_slice_literal() {
                     self.slice_literal_binding(expression, expected)?.is_some()
                 } else {
@@ -296,14 +296,11 @@ impl Checker<'_> {
                 }
             }
         }
-        if let Some(element) = &resolved.variadic_element {
+        if let Some(element) = resolved.variadic_element {
             // A specialized heterogeneous pack records each overflow argument
             // against its per-index element (mirroring the scoring pass), so
             // a literal converts where a nominal String element is expected.
             for (pack_index, &position) in resolved.positional_overflow.iter().enumerate() {
-                let expected = &self
-                    .collected_type(element, pack_index)?
-                    .unwrap_or_else(|| element.clone());
                 let expression = &args[position];
                 // A forwarded pack was bound whole while scoring; it has no
                 // element conversion to record.
@@ -312,12 +309,14 @@ impl Checker<'_> {
                 }
                 // A plain operand concatenated with unpacked packs binds its
                 // materialized type, its segment's element.
-                if mojito_types::types::list_spread(element).is_some() {
+                if element.list_spread(self.ctx).is_some() {
                     let actual = self.infer(expression)?;
                     let materialized = self.materialize_pack_element(self.type_handle(&actual)?)?;
                     self.record_implicit_conversion(expression, &actual, &materialized)?;
                     continue;
                 }
+                let bound = self.collected_type(element, pack_index).unwrap_or(element);
+                let expected = &self.held_type(bound)?;
                 let actual = self.infer_with_expected(expression, expected, true)?;
                 if !self.record_implicit_conversion(expression, &actual, expected)? {
                     return Err(TypeError::TypeMismatch {
@@ -328,7 +327,8 @@ impl Checker<'_> {
                 }
             }
         }
-        if let Some(expected) = &resolved.keyword_element {
+        if let Some(element) = resolved.keyword_element {
+            let expected = &self.held_type(element)?;
             for &position in &resolved.keyword_overflow {
                 let expression = &kwargs[position].value;
                 let actual = self.infer(expression)?;
@@ -609,7 +609,8 @@ impl Checker<'_> {
             );
         }
         if let Some(element) = variadic {
-            let bound = self.asked(element).runtime_pack_elements(self.ctx);
+            let element = self.type_handle(element)?;
+            let bound = element.runtime_pack_elements(self.ctx);
             if spread_binding == Some(SpreadBinding::Concatenated)
                 && let Some(bound) = &bound
             {
@@ -625,12 +626,13 @@ impl Checker<'_> {
             // argument against its per-index element type with exact arity; an
             // ordinary variadic checks every argument against one element type.
             for (pack_index, &position) in overflow.iter().enumerate() {
-                let expected = &(self.collected_type(element, pack_index)?)
+                let collected = self
+                    .collected_type(element, pack_index)
                     .ok_or_else(|| bound_arity(bound.as_deref().unwrap_or_default()))?;
                 // A concatenation the instantiation bound: each unpack was
                 // checked there, and each plain operand binds its
                 // materialized type.
-                if mojito_types::types::list_spread(element).is_some() {
+                if element.list_spread(self.ctx).is_some() {
                     if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
                         let actual = self.infer(&args[position])?;
                         let element = self.materialize_pack_element(self.type_handle(&actual)?)?;
@@ -646,7 +648,7 @@ impl Checker<'_> {
                         "method",
                         &args[position],
                         unpacked,
-                        self.type_handle(expected)?,
+                        collected,
                         Some(matches!(
                             signature.variadic_convention,
                             Some(ArgConvention::Var)
@@ -654,8 +656,9 @@ impl Checker<'_> {
                     )?;
                     continue;
                 }
+                let expected = &self.held_type(collected)?;
                 let actual = self.infer_with_expected(&args[position], expected, false)?;
-                if !self.converts_by_origins(self.asked(&actual), self.asked(expected))
+                if !self.converts_by_origins(self.asked(&actual), collected)
                     && self
                         .implicit_conversion_target((&actual, Some(&args[position])), expected)?
                         .is_none()

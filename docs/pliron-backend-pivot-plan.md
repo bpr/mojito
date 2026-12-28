@@ -1306,7 +1306,7 @@ package's checked syntax.
 | W7.13a | R3751 (landed 2026-12-28) | An expression that names an overload set has a type. Landed with the kind gone, `Checker::lookup` answering a typed value alone, and a set selected by the type of its destination. What was found is below. | `Ty::overload_set` is gone. | W7.12a |
 | W7.13b | R3752 (landed 2026-12-28) | What a call's inference solves is a `Ty`. Landed with a solution a map to handles (`SolvedTypes`), put into a type by the dialects' `ParameterEvaluator`, in the resolver's two files as well. What was found is below. | No file of `mojito-checker` names `TySubst`. | W7.12a |
 | W7.13c | R3753 (landed 2026-12-28) | A rule that takes any expression's type takes a `Ty`. Landed with each such rule over handles, and the pack of a struct applied element by element bound to its list, as upstream binds it. What was found is below. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
-| W7.13d | R3754 | A resolved call holds its types as `Ty`s. | None of the four rows holds a `Ty`. | W7.13c |
+| W7.13d | R3754 (landed 2026-12-28) | A resolved call holds its types as `Ty`s. Landed with a call's types made handles once, when it is resolved, and a static called by the signature selected. What was found is below. | None of the four rows holds a `Ty`. | W7.13c |
 | W7.13e | R3755 | Inferring an expression gives a `Ty`. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13e |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
@@ -2441,6 +2441,19 @@ package's checked syntax.
     (R3754).
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
+- What R3754 (W7.13d) found, on 2026-12-28:
+  - A call's types become handles once, when it is resolved, and `Ty`s again
+    only for a reader a later entry moves: an argument's expected type (R3755),
+    a recorded fact (R3579), and an origin's solve (R3580).
+  - Two things stay in the old form. A resolved call's bracket arguments are the
+    fact's own `BracketBound`s (R3579), and its parameter list is `ParamDecl`s
+    (R3750).
+  - A static was matched back to its signature by its parameter types. Where two
+    overloads bound the same types, the call checked the first one's `ref`
+    clauses. The selection gives the signature now, as upstream's
+    `OverloadSet` gives the candidate it chose.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
+    programs. The static above was in no fixture.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

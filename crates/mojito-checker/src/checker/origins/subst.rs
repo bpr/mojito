@@ -861,7 +861,24 @@ pub(in crate::checker) fn substitute_struct_origins(
     if bindings.is_empty() {
         return ty.clone();
     }
-    rewritten_by(seam, ty, &BoundOrigins { seam, bindings })
+    rewritten(seam, ty, |ty| {
+        Ok(replace_struct_origins(seam, ty, bindings))
+    })
+}
+
+/// [`substitute_struct_origins`] over the dialects' type: `ty` itself where
+/// a part of it takes no such origin.
+pub(in crate::checker) fn replace_struct_origins(
+    seam: &Seam<'_>,
+    ty: AstType,
+    bindings: &OriginBindings,
+) -> AstType {
+    if bindings.is_empty() {
+        return ty;
+    }
+    Replacing::new(seam.ctx(), &BoundOrigins { seam, bindings })
+        .ty(ty.0)
+        .map_or(ty, AstType)
 }
 
 /// `ty` with each associated application's argument naming one of

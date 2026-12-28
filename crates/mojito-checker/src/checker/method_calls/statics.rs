@@ -318,9 +318,9 @@ impl Checker<'_> {
                 method: method.to_string(),
             })?;
         let mut matches = Vec::new();
-        // The signature behind each match, recovered after selection by its
-        // parameter shape (origin binding needs the declared binders).
-        let mut candidate_sigs: Vec<(&MethodSig, Vec<Ty>)> = Vec::new();
+        // The signature behind each match (origin binding needs the declared
+        // binders) and its binding of the struct application.
+        let mut candidate_sigs: Vec<&MethodSig> = Vec::new();
         let mut candidate_struct_args: Vec<BoundParameters> = Vec::new();
         let mut availability_failure = None;
         let single_candidate = signatures.iter().filter(|sig| !sig.has_self).count() == 1;
@@ -461,36 +461,37 @@ impl Checker<'_> {
                 args,
                 kwargs,
             ) {
-                candidate_sigs.push((sig, params.clone()));
+                let return_type = self.close_method_values(
+                    &method_subst.rebound(
+                        &self.seam,
+                        &super::super::generics::expand_solved_packs(
+                            &declared_ret,
+                            &sig.decls(),
+                            &method_arguments,
+                        ),
+                    ),
+                    &call_values,
+                );
+                let error = sig.error.as_ref().map(|error| {
+                    method_subst.rebound(&self.seam, &self.substitute_at(error.ty(), info, tyargs))
+                });
+                candidate_sigs.push(sig);
                 matches.push(MethodCallResolution {
                     conversion_score: scored.rank,
                     simd_erasures: scored.simd_erasures,
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic,
+                    variadic_element: self.optional_handle(variadic.as_ref())?,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic,
+                    keyword_element: self.optional_handle(kw_variadic.as_ref())?,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    return_type: self.close_method_values(
-                        &method_subst.rebound(
-                            &self.seam,
-                            &super::super::generics::expand_solved_packs(
-                                &declared_ret,
-                                &sig.decls(),
-                                &method_arguments,
-                            ),
-                        ),
-                        &call_values,
-                    ),
+                    return_type: self.type_handle(&return_type)?,
                     result_adapter: None,
                     raises: sig.raises,
-                    error: sig.error.as_ref().map(|error| {
-                        method_subst
-                            .rebound(&self.seam, &self.substitute_at(error.ty(), info, tyargs))
-                    }),
+                    error: self.optional_handle(error.as_ref())?,
                     mutates_receiver: false,
                     consumes_receiver: false,
                     lowered_name: if sig.overload.is_some() {
@@ -509,15 +510,16 @@ impl Checker<'_> {
                     declared_self_ref: None,
                     ref_params: sig.ref_params.clone(),
                     ref_return,
-                    param_types: params,
-                    param_decls: sig.declared.decls().to_vec(),
-                    instantiation,
-                    declared_instantiation,
+                    param_types: self.type_handles(&params)?,
+                    param_decls: sig.declared.clone(),
+                    instantiation: self.optional_argument_handles(instantiation.as_deref())?,
+                    declared_instantiation: self
+                        .optional_argument_handles(declared_instantiation.as_deref())?,
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
                     declared_return: None,
-                    declared_params: sig.param_tys(),
+                    declared_params: sig.param_handles(),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -534,7 +536,7 @@ impl Checker<'_> {
             });
         }
         let selected =
-            select_method_overload(method, matches, None).map_err(|kind| TypeError::BadCall {
+            select_method_overload_index(&matches, None).map_err(|kind| TypeError::BadCall {
                 func: format!("{sname}.{method}"),
                 reason: match kind {
                     OverloadSelect::NoMatch => "no overload matches the supplied arguments",
@@ -544,80 +546,73 @@ impl Checker<'_> {
             })?;
         // The selected static's binding of the struct application is the
         // receiver's one binding, which every record below reads.
-        let receiver_binding = candidate_sigs
-            .iter()
-            .position(|(_, params)| *params == selected.param_types)
-            .map(|index| candidate_struct_args.swap_remove(index))
-            .map_or_else(StaticReceiver::default, |bound| StaticReceiver {
-                arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket),
-                attributes: bound.attributes,
-            });
-        self.record_declared_attributes(span.clone(), &selected.bracket_attributes);
-        self.type_runtime_param_args(param_args, &selected.bracket_attributes.source_order())?;
-        if parameterized_syntax {
-            self.record_at(span.clone()).parameterized_method_call =
-                Some(selected.param_decls.clone());
-        }
-        if let Some(arguments) = &selected.instantiation {
-            self.record_dtype_parameter_arguments(param_args, arguments);
-            self.record_at(span.clone()).method_instantiation = Some(
-                selected
-                    .declared_instantiation
-                    .clone()
-                    .unwrap_or_else(|| arguments.clone()),
-            );
-            self.record_folded_bracket_attributes(
-                &span,
-                &crate::checker::call_inference::folded_parameter_attributes(
-                    &selected.param_decls,
-                    param_args,
-                    arguments,
-                ),
-            );
-        }
+        let bound = candidate_struct_args.swap_remove(selected);
+        let receiver_binding = StaticReceiver {
+            arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket),
+            attributes: bound.attributes,
+        };
         self.finish_static_call(
             span,
-            sname,
-            method,
-            selected,
-            &candidate_sigs,
+            (sname, method),
+            (matches.swap_remove(selected), candidate_sigs[selected]),
             info.params.decls(),
             &bracket.bound,
-            (param_args, args, kwargs),
+            call,
         )
         .map(|ty| (ty, receiver_binding))
     }
 
-    /// Complete a selected static call: bind the struct's origin parameters
-    /// from `ref [Self.o]` arguments (a static returning `V[Self.o]` is a
-    /// constructor in all but name — the explicit origins are checked against
-    /// those arguments and the result keeps them lent), retain `mut`/`ref`
-    /// caller places and alias-check as an instance call does (statics return
-    /// before that shared tail), then record the selected conversions, symbol,
-    /// and error effect.
-    #[allow(clippy::too_many_arguments)]
+    /// Complete a call of the static `selected`, of the signature `sig`:
+    /// record what its bracket and its arguments solved its own parameters
+    /// to, bind the struct's origin parameters from `ref [Self.o]` arguments
+    /// (a static returning `V[Self.o]` is a constructor in all but name — the
+    /// explicit origins are checked against those arguments and the result
+    /// keeps them lent), retain `mut`/`ref` caller places and alias-check as
+    /// an instance call does (statics return before that shared tail), then
+    /// record the selected conversions, symbol, and error effect.
     pub(super) fn finish_static_call(
         &self,
         span: SourceSpan,
-        sname: &str,
-        method: &str,
-        selected: MethodCallResolution,
-        candidate_sigs: &[(&MethodSig, Vec<Ty>)],
+        (sname, method): (&str, &str),
+        (selected, sig): (MethodCallResolution, &MethodSig),
         struct_params: &[ParamDecl],
         explicit_origins: &[crate::checker::BoundOrigin],
-        (param_args, args, kwargs): (
-            &[mojito_ast::ast::ParamArg],
-            &[Expr],
-            &[mojito_ast::ast::KwArg],
-        ),
+        call: MethodCallArguments<'_>,
     ) -> Result<Ty, TypeError> {
+        let MethodCallArguments {
+            param_args,
+            args,
+            kwargs,
+            parameterized_syntax,
+            ..
+        } = call;
+        self.record_declared_attributes(span.clone(), &selected.bracket_attributes);
+        self.type_runtime_param_args(param_args, &selected.bracket_attributes.source_order())?;
+        if parameterized_syntax {
+            self.record_at(span.clone()).parameterized_method_call =
+                Some(selected.param_decls.decls().to_vec());
+        }
+        // A generic static records its instantiation, as an instance call
+        // does: the elaborator instantiates its template per call.
+        if let Some(arguments) = &selected.instantiation {
+            let arguments = self.held_arguments(arguments)?;
+            self.record_dtype_parameter_arguments(param_args, &arguments);
+            self.record_at(span.clone()).method_instantiation =
+                Some(self.held_arguments(selected.whole_instantiation().unwrap_or_default())?);
+            self.record_folded_bracket_attributes(
+                &span,
+                &crate::checker::call_inference::folded_parameter_attributes(
+                    selected.param_decls.decls(),
+                    param_args,
+                    &arguments,
+                ),
+            );
+        }
+        let param_types = self.held_types(selected.param_types.clone())?;
+        let return_type = self.held_type(selected.return_type)?;
         let mut declared = selected.declared_params.clone();
         let mut accesses = selected.accesses.clone();
-        if let Some((sig, _)) = candidate_sigs
-            .iter()
-            .find(|(_, params)| *params == selected.param_types)
-            && (sig.origin_binders.iter().any(Option::is_some) || !explicit_origins.is_empty())
-        {
+        if sig.origin_binders.iter().any(Option::is_some) || !explicit_origins.is_empty() {
             let mut bound_slots = Vec::new();
             let mut arg_tys = Vec::new();
             for (index, slot) in selected.slots.iter().enumerate() {
@@ -626,7 +621,7 @@ impl Checker<'_> {
                     ArgSlot::Keyword(position) => &kwargs[*position].value,
                     ArgSlot::Default => continue,
                 };
-                bound_slots.push((index, expression, &selected.param_types[index]));
+                bound_slots.push((index, expression, &param_types[index]));
                 arg_tys.push(self.infer(expression)?);
             }
             let bindings = self.bind_constructor_origins(
@@ -644,7 +639,7 @@ impl Checker<'_> {
             )?;
             declared = declared
                 .iter()
-                .map(|parameter| bindings.substitute(&self.seam, parameter))
+                .map(|parameter| bindings.bind(&self.seam, *parameter))
                 .collect();
             // An own binder is bound already, to an origin whose ids are the
             // caller's; a refinement whose binder stays open refines nothing.
@@ -694,10 +689,14 @@ impl Checker<'_> {
                 )
             })?;
         let reference_result = returned.map(|mut reference| {
-            reference.referent = selected.return_type.clone();
+            reference.referent = return_type.clone();
             reference
         });
-        if let Some(reference) = reference_result.clone() {
+        let returned = reference_result
+            .as_ref()
+            .map(|reference| self.reference_handle(selected.return_type, reference))
+            .transpose()?;
+        if let Some(reference) = reference_result {
             self.record_at(span.clone()).reference_result = Some(reference);
         }
         for (index, slot) in selected.slots.iter().enumerate() {
@@ -706,7 +705,7 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            let Some(parameter) = selected.param_types.get(index) else {
+            let Some(parameter) = param_types.get(index) else {
                 continue;
             };
             let ty = self.infer_with_expected(expression, parameter, true)?;
@@ -721,7 +720,7 @@ impl Checker<'_> {
                 )?;
             }
         }
-        let collected = self.method_collected_arguments(&selected, args);
+        let collected = self.method_collected_arguments(&selected, args)?;
         self.check_argument_origin_exclusivity(
             &ExclusivityCallee {
                 call: &span,
@@ -765,7 +764,8 @@ impl Checker<'_> {
         }
         let raises = selected
             .raises
-            .then(|| selected.error.clone().unwrap_or_else(Ty::error));
+            .then(|| self.raised_type(selected.error))
+            .transpose()?;
         self.record_static_call_contract(
             &span,
             param_args,
@@ -775,10 +775,10 @@ impl Checker<'_> {
                     .lowered_name
                     .clone()
                     .unwrap_or_else(|| format!("{sname}.{method}")),
-                raises: raises.clone(),
+                raises,
                 receiver_convention: None,
                 conventions: effective_conventions,
-                reference_result,
+                reference_result: returned,
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
             },
         )?;
@@ -786,10 +786,10 @@ impl Checker<'_> {
             self.require_call_error(
                 span,
                 format!("call to raising method '{sname}.{method}'"),
-                error,
+                self.held_type(error)?,
             )?;
         }
-        Ok(selected.return_type)
+        Ok(return_type)
     }
 
     /// Solve a struct's compile-time parameters for a static-method call:

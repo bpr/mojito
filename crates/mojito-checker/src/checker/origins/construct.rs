@@ -240,6 +240,11 @@ impl ConstructorOriginBindings {
         substitute_struct_origins(seam, ty, &self.bound)
     }
 
+    /// [`Self::substitute`] over the dialects' type.
+    pub(in crate::checker) fn bind(&self, seam: &Seam<'_>, ty: AstType) -> AstType {
+        replace_struct_origins(seam, ty, &self.bound)
+    }
+
     /// [`Self::substitute`] together with the origins `own`, the
     /// initializer's own binders' a call bound, in one substitution, so a
     /// struct binder's origin naming a caller's binder whose id is an own

@@ -117,7 +117,7 @@ impl Checker<'_> {
         let mut availability_failure = None;
         let selection = self.resolve_receiver_method(site, &mut availability_failure)?;
         match selected_method(method, selection, availability_failure)? {
-            Some(resolved) => self.infer_selected_method_call(site, resolved),
+            Some(resolved) => self.infer_selected_method_call(site, &resolved),
             None => self.infer_unresolved_method(site),
         }
     }
@@ -156,7 +156,7 @@ impl Checker<'_> {
             }
         };
         self.borrow_reference_receiver(object);
-        self.infer_selected_method_call(site, resolved)
+        self.infer_selected_method_call(site, &resolved)
             .map(|result| Some(self.restore_pack_elements(result)))
     }
 
@@ -166,7 +166,7 @@ impl Checker<'_> {
     pub(super) fn infer_selected_method_call(
         &self,
         site: MethodCallSite<'_>,
-        resolved: MethodCallResolution,
+        resolved: &MethodCallResolution,
     ) -> Result<Ty, TypeError> {
         let MethodCallSite {
             span,
@@ -182,23 +182,24 @@ impl Checker<'_> {
             ..
         } = call;
         self.record_declared_attributes(span.clone(), &resolved.bracket_attributes);
-        self.record_method_call_instantiation(site, &resolved);
+        self.record_method_call_instantiation(site, resolved)?;
         self.type_runtime_param_args(call.param_args, &resolved.bracket_attributes.source_order())?;
         if parameterized_syntax {
             self.record_at(span.clone()).parameterized_method_call =
-                Some(resolved.param_decls.clone());
+                Some(resolved.param_decls.decls().to_vec());
         }
         let boundary_before = self.call_boundary_snapshot(span, args, kwargs);
-        self.record_selected_method_conversions(method, &resolved, args, kwargs)?;
+        self.record_selected_method_conversions(method, resolved, args, kwargs)?;
         let call_error = resolved
             .raises
-            .then(|| resolved.error.clone().unwrap_or_else(Ty::error))
-            .filter(|error| !self.is_never(self.asked(error)));
-        if let Some(error) = &call_error {
+            .then(|| self.raised_type(resolved.error))
+            .transpose()?
+            .filter(|error| !self.is_never(*error));
+        if let Some(error) = call_error {
             self.require_call_error(
                 span.clone(),
                 format!("call to raising method '{method}'"),
-                error.clone(),
+                self.held_type(error)?,
             )?;
         }
         let selected_target = resolved
@@ -218,41 +219,41 @@ impl Checker<'_> {
         if let Some(target) = &selected_target {
             self.record_at(span.clone()).overload_target = Some(target.clone());
         }
-        self.replay_callee_effects(site, &resolved, selected_target.as_deref())?;
-        self.check_mutated_receiver(site, &resolved)?;
-        let effective_receiver_convention = self.effective_receiver_convention(site, &resolved)?;
-        self.check_consumed_receiver(site, &resolved)?;
-        let (effective_conventions, solved_return) =
-            self.check_method_arguments(site, &resolved)?;
-        let reference_result = self.method_reference_result(site, &resolved, solved_return)?;
+        self.replay_callee_effects(site, resolved, selected_target.as_deref())?;
+        self.check_mutated_receiver(site, resolved)?;
+        let effective_receiver_convention = self.effective_receiver_convention(site, resolved)?;
+        self.check_consumed_receiver(site, resolved)?;
+        let (effective_conventions, solved_return) = self.check_method_arguments(site, resolved)?;
+        let reference_result = self.method_reference_result(site, resolved, solved_return)?;
         let boundary = self.checked_call_boundary(span, args, kwargs, &boundary_before);
         if let Some(target) = selected_target {
+            let reference_result = reference_result
+                .as_ref()
+                .map(|reference| self.reference_handle(resolved.return_type, reference))
+                .transpose()?;
             self.record_selected_method_call(
                 site,
-                &resolved,
+                resolved,
                 SelectedMethodCall {
                     target,
                     raises: call_error,
                     receiver_convention: effective_receiver_convention,
                     conventions: effective_conventions,
-                    reference_result: reference_result.clone(),
+                    reference_result,
                     boundary,
                 },
             )?;
         }
-        Ok(reference_result.map_or_else(
-            || {
-                self.bind_call_result_origins(
-                    span,
-                    self.rebase_self_place_pointer(
-                        self.rebase_self_struct_result(resolved.return_type, object),
-                        object,
-                        resolved.declared_return.as_ref(),
-                    ),
-                )
-            },
-            |reference| reference.referent,
-        ))
+        if let Some(reference) = reference_result {
+            return Ok(reference.referent);
+        }
+        let declared_return = resolved
+            .declared_return
+            .map(|declared| self.held_type(declared))
+            .transpose()?;
+        let result = self.rebase_self_struct_result(self.held_type(resolved.return_type)?, object);
+        let result = self.rebase_self_place_pointer(result, object, declared_return.as_ref());
+        Ok(self.bind_call_result_origins(span, result))
     }
 }
 
