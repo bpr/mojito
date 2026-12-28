@@ -1159,7 +1159,7 @@ impl Checker<'_> {
             TyKind::Param { .. } => {
                 let (params, result) =
                     self.lookup_trait_generator(&self.refined_bound(&subject)?, field)?;
-                return Some(self.generator_application(&subject, field, params, result, args));
+                return Some(self.generator_application(&subject, field, params, &result, args));
             }
             TyKind::SelfType => {
                 let CtMemberReq::Value(ty) = self.trait_self_comptime.last()?.get(field)? else {
@@ -1170,7 +1170,7 @@ impl Checker<'_> {
                     &subject,
                     field,
                     &generator.params,
-                    &generator.result,
+                    &generator.yielded(),
                     args,
                 ));
             }
@@ -3313,10 +3313,8 @@ impl Checker<'_> {
         else {
             return Ok(found);
         };
-        if matches!(
-            found.kind(),
-            TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Struct(..)
-        ) && self.declared_callable_contract(&found).is_none()
+        if (found.is_function() || matches!(found.kind(), TyKind::Struct(..)))
+            && self.declared_callable_contract(&found).is_none()
         {
             return Err(TypeError::BadCall {
                 func: func.to_string(),
@@ -3352,10 +3350,7 @@ impl Checker<'_> {
         else {
             return None;
         };
-        if !matches!(
-            found.kind(),
-            TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-        ) {
+        if !found.is_function_or_overload() {
             return None;
         }
         // A capture-free nested `def` or lambda is its generator applied
@@ -3366,7 +3361,7 @@ impl Checker<'_> {
                 Some((signature, callee)) => (signature, callee, false),
                 None => (found.clone(), self.nested_callable_symbol(argument)?, true),
             };
-        if !matches!(signature.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)) {
+        if !signature.is_function() {
             return None;
         }
         let inflated: Ty = TyKind::Struct(
@@ -3498,10 +3493,7 @@ impl Checker<'_> {
             if !self.overload_sets.is_function(name)
                 || self.is_local_binding(name)
                 || self.local_comptime_value(name).is_some()
-                || !matches!(
-                    self.lookup(name)?.kind(),
-                    TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-                )
+                || !self.lookup(name)?.is_function_or_overload()
             {
                 return None;
             }

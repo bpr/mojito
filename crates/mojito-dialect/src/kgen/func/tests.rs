@@ -18,9 +18,11 @@ use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
 use crate::kgen::param::domain::spelled_type;
+use crate::kgen::param::generator::signature_of;
+use crate::kgen::types::FuncType;
 use crate::kgen::utils::function;
 use crate::lit::type_decl_info::is_parametric_function;
-use crate::types::import_type;
+use crate::types::{import_type, isa};
 
 pub fn samples(params: &ParamContext) -> Vec<Ty> {
     let bare = |mutate: fn(&mut FuncTy)| -> Ty {
@@ -28,11 +30,10 @@ pub fn samples(params: &ParamContext) -> Vec<Ty> {
         mutate(&mut func);
         TyKind::Func(Box::new(func)).into()
     };
-    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+    let generic: Ty = Ty::func_generator(GenericFuncTy {
         decls: decls(params),
         func: full_func(params),
-    }))
-    .into();
+    });
     vec![
         TyKind::Func(Box::new(full_func(params))).into(),
         TyKind::Func(Box::new(func(0))).into(),
@@ -60,19 +61,18 @@ pub fn samples(params: &ParamContext) -> Vec<Ty> {
             func.keyword_only = Some(1);
         }),
         generic.clone(),
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: decls(params)[3..6].to_vec(),
             func: func(1),
-        }))
-        .into(),
+        }),
         TyKind::Generator(Box::new(GeneratorTy {
             params: decls(params),
-            result: TyKind::Struct(SymbolRef::new("S"), Vec::new()).into(),
+            body: TyKind::Struct(SymbolRef::new("S"), Vec::new()).into(),
         }))
         .into(),
         TyKind::Generator(Box::new(GeneratorTy {
             params: decls(params)[..1].to_vec(),
-            result: generic,
+            body: generic,
         }))
         .into(),
     ]
@@ -372,19 +372,44 @@ fn callable_types_round_trip_through_print_and_parse() {
 fn an_origin_only_generic_function_stays_a_runtime_function() {
     let params = ParamContext::shared();
     let ctx = context();
-    let ty: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+    let ty: Ty = Ty::func_generator(GenericFuncTy {
         decls: decls(&params)[3..6].to_vec(),
         func: func(1),
-    }))
-    .into();
+    });
     let handle = import_type(&ctx, &ty).expect("imports");
     assert!(function(&ctx, handle).is_some() && !is_parametric_function(&ctx, handle));
+}
+
+/// A generator that yields a function and a generic function are two types, the
+/// first over a generator of no parameters.
+#[test]
+fn a_generator_over_a_function_type_is_no_generic_function() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let decls = decls(&params);
+    let ty: Ty = TyKind::Func(Box::new(func(1))).into();
+    let yields = import_type(&ctx, &Ty::generator(decls.clone(), ty.clone())).expect("imports");
+    let body = signature_of(&ctx, yields).expect("a generator").body;
+    let inner = signature_of(&ctx, body).expect("a generator of no parameters");
+    assert!(inner.decls.is_empty() && isa::<FuncType>(&ctx, inner.body));
+    assert_eq!(inner.body, import_type(&ctx, &ty).expect("imports"));
+    assert!(function(&ctx, yields).is_none());
+
+    let generic = import_type(
+        &ctx,
+        &Ty::func_generator(GenericFuncTy {
+            decls,
+            func: func(1),
+        }),
+    )
+    .expect("imports");
+    assert_ne!(yields, generic);
+    assert!(function(&ctx, generic).is_some());
 }
 
 /// Each shape the type does not keep is refused by name.
 #[test]
 fn shapes_the_type_does_not_keep_are_refused() {
-    let params = ParamContext::shared();
     let ctx = context();
     let refused = |ty: Ty| assert!(import_type(&ctx, &ty).is_err(), "`{ty}` imported");
     let with = |mutate: fn(&mut FuncTy)| -> Ty {
@@ -416,11 +441,10 @@ fn shapes_the_type_does_not_keep_are_refused() {
     let decl = |mutate: fn(&mut ParamDecl)| -> Ty {
         let mut decls = decls(&ParamContext::shared());
         mutate(&mut decls[1]);
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls,
             func: func(0),
-        }))
-        .into()
+        })
     };
     refused(decl(|decl| {
         if let ParamDecl::Value { keyword_only, .. } = decl {
@@ -435,12 +459,5 @@ fn shapes_the_type_does_not_keep_are_refused() {
             *callable_default = Some(CallableDefault::Parameter(binder("g", 0, "h")));
         }
     }));
-    refused(
-        TyKind::Generator(Box::new(GeneratorTy {
-            params: decls(&params),
-            result: TyKind::Func(Box::new(func(0))).into(),
-        }))
-        .into(),
-    );
     refused(TyKind::Overload(vec![TyKind::Func(Box::new(func(0))).into()]).into());
 }

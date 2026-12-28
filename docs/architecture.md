@@ -2777,11 +2777,11 @@ origin parameters counted. A struct's list in the check (`StructInfo::params`,
 the struct's `GenericSite`), a function's or callable type's
 (`GenericFuncTy::decls`, the function's `GenericSite`), and a method's
 (`MethodSig::declared`, its `GenericSite`) hold the origin binders. A function
-with any binder, origins included, is a `GenericFunc` over that list, as
-upstream's is a generator over it, and so is a callable type with any binder
+with any binder, origins included, is typed by a generator over that list, as
+upstream's is, and so is a callable type with any binder
 (`lower_anonymous_callable_type`); a function value whose open binders are
 origins alone (a reference, or a partial binding leaving them `_`) is a runtime
-value of the generator over them (`GenericFuncTy::binds_only_origins`), so a
+value of the generator over them (`FuncGeneratorTy::binds_only_origins`), so a
 runtime parameter may declare one and each call through it binds them in the
 one solve. Elaboration erases those origins, as it erases every origin: an
 instance holds the generator's signature as a `Func` (`mono::close_type`),
@@ -2803,7 +2803,7 @@ binders its body (or a body nested in it) reads beside the argument view's
 `mojito_dialect::parameter_reads`), so only a body that reads one has an
 instance per mutability. Code that aligns a declaration's binders with its
 arguments reads that view: in the check `StructInfo::decls`, `MethodSig::decls`,
-and `GenericFuncTy::argument_view`; below it
+and `FuncGeneratorTy::argument_view`; below it
 `FunctionDeclaration::argument_view` and `StructDeclaration::argument_view`
 (`declaration.rs`), which the verifiers, the passes, and the elaborator read. A
 lowered call's `param_decls` (a method call's, an indirect call's, a
@@ -5389,7 +5389,7 @@ specialization reuses the template's spans (correct provenance), so struct
 annotation sites are identified by the struct's unique name and each
 specialization's subtree — and each unrolled accessor body — is stamped with a
 distinct source tag, keeping span-keyed checked facts separate. If an element
-is a function value, its exact checked `Func`/`GenericFunc` contract cannot be
+is a function value, its exact checked function type cannot be
 losslessly respelled as a source `def(...)` annotation: defaults, variadics,
 generic declarations, capture origins, and typed errors are richer semantic
 facts. Generated Tuple AST therefore carries only an opaque,
@@ -6424,10 +6424,19 @@ the retained declaration list against the callee register type, validates every
 value register, and rejects malformed raising and statically decidable
 reference-result metadata.
 
-`TyKind::Func` and `TyKind::GenericFunc` hold their signature behind one box, a
-`FuncTy` (the generic form's `GenericFuncTy` adds its parameter declarations to
-one), so a `Ty` is sized for its common variants; a compile-time assertion
-beside `Ty` pins that size. `Ty::callable` reads either form's signature.
+`TyKind::Func` holds its signature, a `FuncTy`, behind a box, so a `Ty` is sized
+for its common variants; a compile-time assertion beside `Ty` pins that size. A
+generic function's type is a `TyKind::Generator` whose body is a `TyKind::Func`,
+as upstream's `FuncTypeGeneratorType` is a view of a `GeneratorType` whose body
+is a `FuncType`: `Ty::as_generic_func` gives that view (`FuncGeneratorTy`), and
+`Ty::callable` reads either form's signature. A generator that *yields* a
+function type is another type, `__generator_type[n: Int] def() thin -> Int`
+beside `def[n: Int]() thin -> Int`. Its body is a generator of no parameters
+over the function, as upstream types every function by a generator.
+`GeneratorTy::body_of` adds that generator where a type becomes a generator's
+body, a replaced type parameter included, and `GeneratorTy::yielded` takes it
+off; `kgen::param::generator` has the same pair over handles. The type of a
+function with no parameters is a bare `TyKind::Func` anywhere else (R3743).
 The signature retains both the `raises` effect and its optional
 error type.
 
@@ -6490,7 +6499,7 @@ for trait requirements and bounded method calls. `kgen.call`,
 accessor's call) retain the selected optional error type for the ops'
 verification; the VM does not rediscover an effect from a source declaration.
 
-A `TyKind::GenericFunc` closed over its own binders (`types::has_free_binders`
+A generic function's type closed over its own binders (`types::has_free_binders`
 is false) is not symbolic: it is a concrete type argument (`OptionalReg[G]`, a
 `Pointer[G]` element, an op's type operand), as upstream's generator type is,
 and concrete ops may carry it there. No value of it has a runtime form, so the
@@ -6501,7 +6510,7 @@ binder is exempt from, and `infer_use_params`' pack arm). A `comptime` alias of
 a function type with its own binders lowers through
 `Checker::lower_anonymous_callable_type`, as a callable bound does.
 
-When a `TyKind::GenericFunc` appears where a concrete `TyKind::Func` is expected, the
+When a generic function's type appears where a concrete `TyKind::Func` is expected, the
 checker solves its type parameters from the expected parameter and result types
 and validates the resulting monomorphic signature. When both sides are generic,
 it alpha-normalizes their binder names, preserves arity and bounds, and compares
@@ -6514,7 +6523,7 @@ compile-time parameter list:
 
 - `F: def(T) -> T` declares a type parameter with a checked anonymous callable
   constraint. Its `ParamDecl::Type { callable_bound, ... }` retains the complete
-  dependent `TyKind::Func` or `TyKind::GenericFunc`, so a call through `F` inside the
+  dependent function type, generic or not, so a call through `F` inside the
   template is checked against that signature. A monomorphic contract requires
   one monomorphic function type or a struct with nominal `def(...)` conformance;
   a contract with its own `def[...]` binders accepts an alpha-equivalent generic
@@ -6707,7 +6716,7 @@ compile-time application) bind an enclosing type pack whole
 nested body folds. At a `def[...] thin` value binder the argument is the same
 symbol with its own binders left open, a module or static generic function, a
 nested generic `def`, or a capture-free generic lambda, so no register carries
-it: the elaborator names a nested generator's symbol at a `GenericFunc`
+it: the elaborator names a nested generator's symbol at a generic function's
 register as that generator under the instance its symbol applies it to
 (`Specializer::name_nested_callee`), and each call through the binder binds
 the rest. A function named where a compile-time value is read (`comptime h =
@@ -6925,7 +6934,12 @@ at once, an origin among them, so an argument that names the caller's own
 parameters is never replaced again. A generator type binds the parameters it
 declares wherever its own type names them, so whether one is open
 (`kgen::utils::is_parametric`, the check's `types::is_symbolic`) is a walk that
-hides them, as upstream's `isParameterizedType` is (R3726). An evaluator asks its
+hides them, as upstream's `isParameterizedType` is (R3726). A binding moves its
+arguments into the generator's scope before it replaces with them, and the
+result out of it, as upstream's `IndexDepthAdjuster` does by one and by minus
+one, so a slot of a signature around the generator keeps the signature it names
+(`kgen::parameter_evaluator::{within_one_signature, outside_one_signature}`,
+and `types.rs`'s own). An evaluator asks its
 `kgen::parameter_evaluation_context` (upstream's `ParameterEvaluationContext`)
 of each part it rebuilt: an inlined call's is the `KgenModule`, which closes an
 associated type its bindings made concrete. Only the taken arm of a conditional
@@ -10466,7 +10480,7 @@ generator body's types.
   (`Instantiation::erase_unread_generic_callees`), with the whole-slot reads
   and the local slot a body without the pre-elaboration pipeline spills the
   callee through, once only stores, declarations, and drops mention it; a
-  `GenericFunc` register or slot still read fails the concrete check.
+  generic function's register or slot still read fails the concrete check.
 
 - **CSE.** `cse` (`transforms::cse`,
   `crates/mojito-dialect/src/transforms/cse.rs`, R845) is MLIR's `CSE`: it

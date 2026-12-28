@@ -609,6 +609,8 @@ assets/ok/function_values_of_one_shape.mojo	main	exe-differential	sanitized
 assets/ok/generator_binds_origin_binder.mojo	main	exe-differential	sanitized
 assets/ok/generator_runtime_value.mojo	main	exe-differential	sanitized
 assets/ok/generator_type_construction.mojo	main	exe-differential	sanitized
+assets/ok/generator_type_nested_binders.mojo	main	exe-differential	sanitized
+assets/ok/generator_type_over_function.mojo	main	exe-differential	sanitized
 assets/ok/generator_type_parameter.mojo	main	exe-differential	sanitized
 assets/ok/generator_type_result_binders.mojo	main	exe-differential	sanitized
 assets/ok/generator_type_result_composition.mojo	main	exe-differential	sanitized

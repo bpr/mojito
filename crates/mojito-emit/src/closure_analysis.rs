@@ -503,11 +503,7 @@ pub fn nested_callable_ty(mut ty: Ty) -> Ty {
         .map(Ty::kind)
     {
         let storage = Ty::new(TyKind::Tuple(elements.clone()));
-        ty.update(|kind| {
-            if let Some(func) = kind.callable_mut() {
-                func.variadic = Some(storage);
-            }
-        });
+        ty.update_callable(|func| func.variadic = Some(storage));
     }
     ty
 }

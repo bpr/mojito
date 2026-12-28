@@ -1435,8 +1435,8 @@ impl Checker<'_> {
                         // A parametric function type (`var f: _B = add` over
                         // `comptime _B = def[dtype: DType, //](…) thin -> …`)
                         // has no runtime value, as the pin reports.
-                        if matches!(expected.kind(), TyKind::GenericFunc(_)) {
-                            let generic = if matches!(found.kind(), TyKind::GenericFunc(_)) {
+                        if expected.is_generic_function() {
+                            let generic = if found.is_generic_function() {
                                 &found
                             } else {
                                 &expected
@@ -1515,7 +1515,7 @@ impl Checker<'_> {
                     }
                     // Inferred `var x = e`: declare the value's materialized type.
                     None if self.specializes_callable_value(value)
-                        && !matches!(found.kind(), TyKind::GenericFunc(_)) =>
+                        && !found.is_generic_function() =>
                     {
                         // Explicitly specializing an Origin parameter produces
                         // a first-class, non-capturing function value whose
@@ -1704,7 +1704,7 @@ impl Checker<'_> {
                         // none of its parameters, so it converts to no
                         // function type. An overload set of thin functions
                         // converts to the one candidate the target selects.
-                        if matches!(found.kind(), TyKind::GenericFunc(_)) {
+                        if found.is_generic_function() {
                             return Err(TypeError::GeneratorConversion {
                                 found: found.to_string(),
                                 expected: target.to_string(),
@@ -2712,10 +2712,7 @@ impl Checker<'_> {
                 // converts to no return type but a generator type.
                 if !returning_reference
                     && super::is_unbound_parametric_function(&found)
-                    && !matches!(
-                        expected.kind(),
-                        TyKind::GenericFunc(_) | TyKind::Generator(_)
-                    )
+                    && !matches!(expected.kind(), TyKind::Generator(_))
                 {
                     return Err(TypeError::GeneratorConversion {
                         found: found.to_string(),
@@ -2723,10 +2720,7 @@ impl Checker<'_> {
                     });
                 }
                 if !returning_reference
-                    && (matches!(
-                        found.kind(),
-                        TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-                    ) || holds_closure(&found))
+                    && (found.is_function_or_overload() || holds_closure(&found))
                 {
                     return Err(TypeError::ClosureEscape);
                 }
@@ -3385,10 +3379,9 @@ impl Checker<'_> {
         // The body reads every value binder the function declares, an
         // origin's `mut=` binder included, as upstream's body is emitted with
         // its whole declared list in scope.
-        let declared = match fn_ty.kind() {
-            TyKind::GenericFunc(generic) => generic.decls.clone(),
-            _ => decls.clone(),
-        };
+        let declared = fn_ty
+            .as_generic_func()
+            .map_or_else(|| decls.clone(), |generic| generic.decls.to_vec());
         self.push_param_scope(&declared);
         let capture_policy = if self.function_bases.is_empty() {
             if captures.is_some() {
@@ -3475,7 +3468,7 @@ impl Checker<'_> {
         let mut known = self.declared_propositions(
             fn_ty
                 .as_generic_func()
-                .map_or(decls.as_slice(), |generic| generic.decls.as_slice()),
+                .map_or(decls.as_slice(), |generic| generic.decls),
         );
         known.extend(function_assumptions);
         self.push_assumptions(known);
@@ -4432,11 +4425,11 @@ impl Checker<'_> {
                 .map(|(_, solved)| solved)
                 .collect(),
         };
-        let fn_ty = Ty::new(if decls.is_empty() {
-            TyKind::Func(Box::new(func))
+        let fn_ty = if decls.is_empty() {
+            TyKind::Func(Box::new(func)).into()
         } else {
-            TyKind::GenericFunc(Box::new(GenericFuncTy { decls, func }))
-        });
+            Ty::func_generator(GenericFuncTy { decls, func })
+        };
         self.declaration_types.borrow_mut().insert(
             mojito_checked::checked::AnnotationSite::FunctionType {
                 module: stmt.module.clone(),
@@ -4760,12 +4753,9 @@ impl Checker<'_> {
         }
         names_read(default).into_iter().find(|name| {
             self.binding_scope(name).is_some_and(|scope| scope > 0)
-                && self.lookup(name).is_some_and(|ty| {
-                    !matches!(
-                        ty.kind(),
-                        TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-                    )
-                })
+                && self
+                    .lookup(name)
+                    .is_some_and(|ty| !ty.is_function_or_overload())
                 && !self.is_compile_time_binding(name)
                 && !self
                     .lookup_owner(name)
@@ -5135,12 +5125,10 @@ pub(super) fn reject_default_lambdas(params: &[FnParam]) -> Result<(), TypeError
 /// rule, spelled at each site.
 fn holds_closure(ty: &Ty) -> bool {
     match ty.kind() {
-        TyKind::Func(_) | TyKind::GenericFunc(_) => ty.callable().is_some_and(|func| {
-            !matches!(
-                func.environment,
-                mojito_types::origin::CallableEnvironment::Thin
-            )
-        }),
+        _ if let Some(func) = ty.callable() => !matches!(
+            func.environment,
+            mojito_types::origin::CallableEnvironment::Thin
+        ),
         TyKind::Overload(candidates) => candidates.iter().any(holds_closure),
         struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => arguments.iter().any(|argument| {
             matches!(argument, mojito_types::types::TyArg::Ty(element) if holds_closure(element))
@@ -5355,7 +5343,7 @@ fn closure_call_method(
         declared: contract
             .kind()
             .as_generic_func()
-            .map_or_default(|generic| generic.decls.clone()),
+            .map_or_default(|generic| generic.decls.to_vec()),
         names: func.names.clone(),
         required: func.required.clone(),
         defaults: func

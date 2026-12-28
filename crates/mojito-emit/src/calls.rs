@@ -2775,15 +2775,13 @@ impl Emitter<'_> {
                         || self.named_closure(node).is_some()
                         || node.ty.as_ref().is_some_and(|ty| {
                             origin_bearing_pointer(ty)
+                                || ty.is_function_or_overload()
                                 || matches!(
                                     ty.kind(),
-                                    TyKind::Func(_)
-                                        | TyKind::GenericFunc(_)
-                                        | TyKind::Overload(_)
-                                        | TyKind::Param {
-                                            callable_bound: Some(_),
-                                            ..
-                                        }
+                                    TyKind::Param {
+                                        callable_bound: Some(_),
+                                        ..
+                                    }
                                 )
                         })
                     {

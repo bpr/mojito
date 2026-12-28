@@ -14,6 +14,8 @@ use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use mojito_types::param_expr::{signature_depth, signature_owner};
+
 use super::declared_params::is_open;
 use super::param::boolean::as_bool;
 use super::param::domain::declared_struct;
@@ -118,9 +120,28 @@ pub fn mentions(ctx: &Context, ty: TypeHandle, holds: &dyn Fn(TypeHandle) -> boo
     if holds(ty) {
         return true;
     }
+    if let Some(generator) = dyn_cast::<GeneratorType>(ctx, ty)
+        && isa::<FuncType>(ctx, generator.body)
+    {
+        return mentions(ctx, generator.body, &|held| {
+            outside_signature(ctx, held).is_some_and(holds)
+        });
+    }
     let Parts { types, params } = Parts::of(ctx, ty);
     types.iter().any(|ty| mentions(ctx, *ty, holds))
         || params.iter().any(|key| param_mentions(ctx, *key, holds))
+}
+
+/// `ty` as it is named outside the signature around it: a slot one signature
+/// nearer, and `None` for a slot that signature declares.
+fn outside_signature(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    let mut body = dyn_cast::<ParamType>(ctx, ty).map(|held| held.0.clone());
+    if let Some(ParamTypeBody::Binder { binder, .. }) = &mut body
+        && let Some(depth) = signature_depth(&binder.owner)
+    {
+        binder.owner = signature_owner(depth.checked_sub(1)?).into_owned();
+    }
+    Some(body.map_or(ty, |body| ParamType::get(ctx, body).into()))
 }
 
 /// The function type `ty` is, or the one the generator `ty` yields.

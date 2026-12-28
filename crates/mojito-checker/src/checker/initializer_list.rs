@@ -720,7 +720,7 @@ impl Checker<'_> {
             })
             || self
                 .lookup(name)
-                .is_some_and(|ty| !matches!(ty.kind(), TyKind::Generator(_)))
+                .is_some_and(|ty| ty.as_generator().is_none())
             || self.structs.contains_key(name)
             || self
                 .compile_dependent_ct_expr(&Expr::new(

@@ -11,7 +11,7 @@ use mojito_types::origin::{CallableEnvironment, Origin};
 use mojito_types::param_expr::{ParamContext, ParamError};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    ConstraintOperand, DependentType, FuncTy, GENERATOR_BINDER_OWNER, GenericConstraint,
+    CONTRACT_BINDER_OWNER, ConstraintOperand, DependentType, FuncTy, GenericConstraint,
     GenericFuncTy, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind, dtype_value,
     kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
 };
@@ -118,7 +118,7 @@ fn values(params: &ParamContext, n: &ParamExpr) -> Vec<CtValue> {
     let big = IntLiteral::parse_radix("-123456789012345678901234567890", 10).expect("digits");
     let third = FloatLiteral::parse_exact("1/3").expect("a rational");
     let negative_zero = FloatLiteral::parse_exact("-0.0").expect("negative zero");
-    let x = params.decl_ref(ParamId::new(GENERATOR_BINDER_OWNER, 0), "x", MetaTy::int());
+    let x = params.decl_ref(ParamId::new(CONTRACT_BINDER_OWNER, 0), "x", MetaTy::int());
     let twice = params
         .infix(
             InfixOp::Mul,
@@ -190,7 +190,7 @@ fn values(params: &ParamContext, n: &ParamExpr) -> Vec<CtValue> {
             elements: vec![CtValue::Index(3), CtValue::Index(2)],
         },
         CtValue::Generator(Box::new(GeneratorValue {
-            params: vec![int_decl(GENERATOR_BINDER_OWNER, 0, "x")],
+            params: vec![int_decl(CONTRACT_BINDER_OWNER, 0, "x")],
             body: twice,
         })),
         // Over its declaration's binders, which `Ty::generator` would re-own.
@@ -1498,7 +1498,7 @@ fn function(argument: Ty, ret: Ty) -> FuncTy {
 /// as a parameter expression when `dependent`.
 fn generic_identity(dependent: bool) -> Ty {
     let binder = ParamRef {
-        id: ParamId::new(GENERATOR_BINDER_OWNER, 0),
+        id: ParamId::new(CONTRACT_BINDER_OWNER, 0),
         name: "T".into(),
     };
     let decl = ParamDecl::Type {
@@ -1525,11 +1525,10 @@ fn generic_identity(dependent: bool) -> Ty {
         }
         .into()
     };
-    TyKind::GenericFunc(Box::new(GenericFuncTy {
+    Ty::func_generator(GenericFuncTy {
         decls: vec![decl],
         func: function(named.clone(), named),
-    }))
-    .into()
+    })
 }
 
 /// Every parameter the tests here build, each constant form among them.
@@ -1615,7 +1614,8 @@ fn shapes(params: &ParamContext) -> Vec<Ty> {
 /// The function type `def[T, n: Int = default where constraint](T) -> ret`,
 /// its parameters `g`'s.
 fn declaring(default: Option<ParamExpr>, constraint: Option<GenericConstraint>, ret: Ty) -> Ty {
-    let TyKind::GenericFunc(identity) = generic_identity(false).kind().clone() else {
+    let identity = generic_identity(false);
+    let Some(identity) = identity.as_generic_func() else {
         unreachable!("a generic function type")
     };
     let mut t = identity.decls[0].clone();
@@ -1632,11 +1632,10 @@ fn declaring(default: Option<ParamExpr>, constraint: Option<GenericConstraint>, 
         *slot = default;
         constraints.extend(constraint);
     }
-    TyKind::GenericFunc(Box::new(GenericFuncTy {
+    Ty::func_generator(GenericFuncTy {
         decls: vec![t, n],
         func: function(type_binder("g", "T"), ret),
-    }))
-    .into()
+    })
 }
 
 /// The type parameter `name` in slot 0 of `owner`.

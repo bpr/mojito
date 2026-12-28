@@ -670,7 +670,7 @@ struct ProjectedBinding {
     /// function of their name.
     #[serde(skip)]
     name: String,
-    /// Whether the type is a `GenericFunc`, not a `Func`.
+    /// Whether the type is a generic function's.
     generic: bool,
     environment: mojito_types::origin::CallableEnvironment,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,
@@ -1744,31 +1744,13 @@ impl ProjectedBinding {
     /// What the `def` type `ty` of the binding `name` says beyond its
     /// lowered declaration; `None` for any other type.
     fn of(name: &str, ty: &Ty) -> Option<Self> {
-        let (generic, environment, ref_params, ref_return) = match ty.kind() {
-            TyKind::Func(func) => {
-                let FuncTy {
-                    environment,
-                    ref_params,
-                    ref_return,
-                    ..
-                } = &**func;
-                (false, environment, ref_params, ref_return)
-            }
-            TyKind::GenericFunc(generic) => {
-                let GenericFuncTy {
-                    func:
-                        FuncTy {
-                            environment,
-                            ref_params,
-                            ref_return,
-                            ..
-                        },
-                    ..
-                } = &**generic;
-                (true, environment, ref_params, ref_return)
-            }
-            _ => return None,
-        };
+        let FuncTy {
+            environment,
+            ref_params,
+            ref_return,
+            ..
+        } = ty.callable()?;
+        let generic = ty.is_generic_function();
         Some(Self {
             name: name.to_string(),
             generic,
@@ -1800,14 +1782,13 @@ impl ProjectedBinding {
             defaults: None,
         };
         if self.generic {
-            TyKind::GenericFunc(Box::new(GenericFuncTy {
+            Ty::func_generator(GenericFuncTy {
                 decls: declaration.param_decls.clone(),
                 func,
-            }))
+            })
         } else {
-            TyKind::Func(Box::new(func))
+            TyKind::Func(Box::new(func)).into()
         }
-        .into()
     }
 }
 

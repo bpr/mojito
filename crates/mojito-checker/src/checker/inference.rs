@@ -310,12 +310,7 @@ impl Checker<'_> {
                 None => self.infer(value)?,
             };
             let (Some(existing), Some(destination)) = (existing, destination) else {
-                let names_function = self.lookup(name).is_some_and(|ty| {
-                    matches!(
-                        ty.kind(),
-                        TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-                    )
-                });
+                let names_function = self.lookup(name).is_some_and(Ty::is_function_or_overload);
                 return Err(if names_function {
                     TypeError::ImmutableBinding(name.clone())
                 } else {

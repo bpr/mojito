@@ -17,7 +17,7 @@ use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind, is_simd_length};
 /// field, collection element) as a trait, not a storable callable-value type;
 /// callable values are limited to parameters and local bindings.
 pub(super) fn reject_stored_callable_type(ty: &Ty, position: &str) -> Result<(), TypeError> {
-    if matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)) {
+    if ty.is_function() {
         return Err(TypeError::Unsupported(format!(
             "a 'def(...)' type names a trait in {position} in current Mojo, not a storable \
              callable value; callable values are limited to parameters and 'def(...) thin' \
@@ -743,7 +743,7 @@ impl Checker<'_> {
         // A capture-free generic lambda is its generator's symbol with its
         // own binders open, a thin value as at the pin; the check types it
         // `capturing[]` only because it gives a generic lambda no thin type.
-        if matches!(ty.kind(), TyKind::GenericFunc(_))
+        if ty.is_generic_function()
             && matches!(expr.kind, ExprKind::Lambda { .. })
             && !super::is_closure_storage(&actual)
             && let Some(symbol) = self.nested_callable_symbol(expr)
@@ -792,7 +792,7 @@ impl Checker<'_> {
                 context: format!("callable-value parameter '{name}'"),
             });
         }
-        let symbolic = matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_));
+        let symbolic = ty.is_function();
         if symbolic && let Some(symbol) = self.nested_callable_symbol(expr) {
             return Ok(TyArg::value(CtValue::FuncSymbol(symbol)));
         }
@@ -853,21 +853,22 @@ impl Checker<'_> {
         generator: ParamExpr,
         expected: &Ty,
     ) -> Result<ParamExpr, TypeError> {
-        let (Some(CtValue::Generator(value)), TyKind::Generator(expected)) =
-            (generator.as_constant(), expected.kind())
+        let (Some(CtValue::Generator(value)), Some(expected)) =
+            (generator.as_constant(), expected.as_generator())
         else {
             return Ok(generator);
         };
+        let expected = expected.yielded();
         let Some(body) = value
             .body
             .as_constant()
-            .filter(|_| !value.body.meta().is_value_of(&expected.result))
+            .filter(|_| !value.body.meta().is_value_of(&expected))
         else {
             return Ok(generator);
         };
         let context = &self.param_context;
         let body = context
-            .constant_as(body.clone(), &expected.result)
+            .constant_as(body.clone(), &expected)
             .map_err(param_error)?;
         context
             .constant(CtValue::Generator(Box::new(
@@ -881,10 +882,10 @@ impl Checker<'_> {
 
     /// Upstream's generator type `__generator_type[params] result`
     /// ([`TyKind::Generator`]): its parameters classified as a declaration's
-    /// are (a value parameter by its type, a type parameter by its bounds),
-    /// under the one owner every generator type's binders share, since a
-    /// generator converts by signature, names aside. The list scopes the
-    /// result, so a result naming its own binders (`T`, `List[T]`) names
+    /// are (a value parameter by its type, a type parameter by its bounds).
+    /// While the list is open its binders are owned by the nesting level, as
+    /// an inline function type's are ([`Self::inline_callable_type`]), and the
+    /// type it closes to names them by slot. The list scopes the result, so a result naming its own binders (`T`, `List[T]`) names
     /// them; a result naming a trait is the trait used as a type, the type
     /// of a type a generator yields.
     fn generator_type(
@@ -892,8 +893,22 @@ impl Checker<'_> {
         params: &[mojito_ast::ast::TypeParam],
         result: &Expr,
     ) -> Result<Ty, TypeError> {
-        let decls =
-            self.classify_param_list(mojito_types::types::GENERATOR_BINDER_OWNER, params)?;
+        let level = self.inline_callable_depth.get();
+        self.inline_callable_depth.set(level + 1);
+        let lowered = self.generator_type_at(&format!("$generator:inline:{level}"), params, result);
+        self.inline_callable_depth.set(level);
+        lowered
+    }
+
+    /// [`Self::generator_type`], its binders owned by `owner` while its list
+    /// is open.
+    fn generator_type_at(
+        &self,
+        owner: &str,
+        params: &[mojito_ast::ast::TypeParam],
+        result: &Expr,
+    ) -> Result<Ty, TypeError> {
+        let decls = self.classify_param_list(owner, params)?;
         // The list scopes the result, as a declaration's list scopes its
         // signature: `__generator_type[T: Copyable] List[T]`.
         self.push_param_scope(&decls);
@@ -1065,7 +1080,7 @@ impl Checker<'_> {
     /// function-type expression. One with its own `def[...]` list is
     /// resolved in the scope of that list wherever it is spelled, as
     /// upstream emits every type in the scope of its own parameters: a
-    /// `GenericFunc` over its binders.
+    /// generator over its binders.
     fn function_type(&self, callable: &FunctionTypeExpr) -> Result<Ty, TypeError> {
         if !callable.type_params.is_empty() {
             return self.inline_callable_type(callable);
@@ -2967,7 +2982,7 @@ impl Checker<'_> {
             .into(),
             // A nested generic callable owns its own value-binder scope. Leave
             // that scope structural here; its own invocation resolves it.
-            TyKind::GenericFunc(_) => ty.clone(),
+            _ if ty.is_generic_function() => ty.clone(),
             TyKind::Func(func) => TyKind::Func(Box::new(
                 func.try_map_types(|ty| self.resolve_dependent_ty(ty, values))?,
             ))
@@ -3548,11 +3563,10 @@ impl Checker<'_> {
             TyKind::Func(func) => {
                 TyKind::Func(Box::new(func.map_types(|ty| self.resolve_assoc_ty(ty)))).into()
             }
-            TyKind::GenericFunc(generic) => TyKind::GenericFunc(Box::new(GenericFuncTy {
-                decls: generic.decls.clone(),
+            _ if let Some(generic) = ty.as_generic_func() => Ty::func_generator(GenericFuncTy {
+                decls: generic.decls.to_vec(),
                 func: generic.func.map_types(|ty| self.resolve_assoc_ty(ty)),
-            }))
-            .into(),
+            }),
             TyKind::Overload(candidates) => TyKind::Overload(
                 candidates
                     .iter()
@@ -3664,7 +3678,7 @@ impl Checker<'_> {
             ParamDecl::Value { ty, .. } if let TyKind::AnyTrait(bound) = ty.kind() => self
                 .resolve_trait_param_arg(decl, bound, arg)
                 .map(BoundArgument::attribute),
-            ParamDecl::Value { ty, .. } if matches!(ty.kind(), TyKind::Generator(_)) => self
+            ParamDecl::Value { ty, .. } if ty.as_generator().is_some() => self
                 .resolve_generator_param_arg(decl, ty, arg)
                 .map(BoundArgument::attribute),
             // A leading-dot argument (`f[.bool]()`) names a member of the
@@ -3700,7 +3714,7 @@ impl Checker<'_> {
             }
             ParamDecl::Value { name, ty, .. } => match arg {
                 ParamArg::Value(expr) => {
-                    if matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)) {
+                    if ty.is_function() {
                         return self
                             .resolve_callable_param_arg(decl, name, ty, expr)
                             .map(Into::into);
@@ -5645,10 +5659,10 @@ fn type_is_symbolic(ty: &Ty) -> bool {
         | TyKind::I1
         | TyKind::Ui8
         | TyKind::KgenDtype => false,
-        TyKind::Func(_) | TyKind::GenericFunc(_) => ty
-            .callable()
-            .is_some_and(|func| func.types().any(type_is_symbolic)),
-        TyKind::Generator(_) => mojito_types::types::is_symbolic(ty),
+        TyKind::Func(_) | TyKind::Generator(_) => ty.callable().map_or_else(
+            || mojito_types::types::is_symbolic(ty),
+            |func| func.types().any(type_is_symbolic),
+        ),
         TyKind::Overload(types)
         | TyKind::Tuple(types)
         | TyKind::RuntimePack(types)

@@ -273,7 +273,6 @@ pub fn modeled_conformance(
             }
             kind if kind.is_pointer() => false,
             TyKind::Func(_)
-            | TyKind::GenericFunc(_)
             | TyKind::Overload(_)
             | TyKind::None
             | TyKind::Index

@@ -244,11 +244,10 @@ mod tests {
             variadic: false,
             constraints: Vec::new(),
         };
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: vec![decl],
             func: takes(size),
-        }))
-        .into()
+        })
     }
 
     #[test]

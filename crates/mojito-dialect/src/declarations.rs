@@ -474,7 +474,7 @@ impl Declarations {
             | TyKind::Generator(_)
             | TyKind::PopIntLiteral
             | TyKind::PopFloatLiteral => true,
-            TyKind::Func(_) | TyKind::GenericFunc(_) => true,
+            TyKind::Func(_) => true,
             TyKind::Tuple(items) | TyKind::RuntimePack(items) => {
                 items.iter().all(|item| self.register_passable(item))
             }
@@ -695,7 +695,7 @@ impl Declarations {
             TyKind::KgenPointer { .. } | TyKind::Ref(_) | TyKind::LitRefPack { .. } => true,
             // A parametric function type no runtime value has, and a
             // function value that captures nothing.
-            TyKind::GenericFunc(_) if !ty.is_runtime_function() => true,
+            _ if ty.is_generic_function() && !ty.is_runtime_function() => true,
             TyKind::Func(func) => func.environment.captures().is_none(),
             pointer if pointer.is_pointer() => true,
             TyKind::Tuple(_) => true,
@@ -1071,8 +1071,8 @@ pub fn has_no_destructor(ty: &Ty) -> bool {
                 | TyKind::KgenString
                 | TyKind::KgenSimd { .. }
                 | TyKind::KgenAddressSimd { .. }
-                | TyKind::Generator(_)
         )
+        || ty.as_generator().is_some()
 }
 
 /// Whether a conformance row's `conditions` hold at a struct

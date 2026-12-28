@@ -5,9 +5,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangMethod;
+use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 pub use mojito_types::types::canonical_generic_signature;
-use mojito_types::types::{FuncTy, GenericFuncTy};
 
 /// Whether control can leave the owned iterator before exhaustion. A `break`
 /// belongs to the nearest loop, while return/raise escape through every nested
@@ -228,17 +228,7 @@ pub(super) fn canonical_generic_parameter_shape(
 }
 
 pub(super) fn callable_parameter_count(ty: &Ty) -> Option<usize> {
-    match ty.kind() {
-        TyKind::Func(func) => Some(func.params.len()),
-        TyKind::GenericFunc(generic) => {
-            let GenericFuncTy {
-                func: FuncTy { params, .. },
-                ..
-            } = &**generic;
-            Some(params.len())
-        }
-        _ => None,
-    }
+    ty.callable().map(|func| func.params.len())
 }
 
 pub(super) const fn method_arity_range(sig: &MethodSig) -> (usize, usize) {
@@ -262,25 +252,25 @@ pub(super) fn same_callable_signature(a: &Ty, b: &Ty) -> bool {
             .map(|collector| collector.position())
             == mojito_symbol::symbol::VariadicKey::from_callable(b)
                 .map(|collector| collector.position())
-        && match (a.kind(), b.kind()) {
-            (TyKind::Func(a), TyKind::Func(b)) => {
-                symbol_equivalent_params(&a.params, &b.params)
-                    && a.variadic == b.variadic
-                    && a.kw_variadic == b.kw_variadic
-            }
-            (TyKind::GenericFunc(a), TyKind::GenericFunc(b)) => {
+        && match (a.as_generic_func(), b.as_generic_func()) {
+            (Some(a), Some(b)) => {
                 canonical_generic_parameter_shape(
-                    &a.decls,
+                    a.decls,
                     &a.params,
                     a.variadic.as_ref(),
                     a.kw_variadic.as_ref(),
                 ) == canonical_generic_parameter_shape(
-                    &b.decls,
+                    b.decls,
                     &b.params,
                     b.variadic.as_ref(),
                     b.kw_variadic.as_ref(),
                 )
             }
+            (None, None) => a.callable().zip(b.callable()).is_some_and(|(a, b)| {
+                symbol_equivalent_params(&a.params, &b.params)
+                    && a.variadic == b.variadic
+                    && a.kw_variadic == b.kw_variadic
+            }),
             _ => false,
         }
 }
@@ -354,7 +344,7 @@ pub(super) fn callable_lowered_name(name: &str, ty: &Ty) -> Option<String> {
             keyword_names: names[collector_position..].to_vec(),
             decls: ty
                 .as_generic_func()
-                .map_or(&[][..], |generic| &generic.decls),
+                .map_or(&[][..], |generic| generic.decls),
             custom_receiver: None,
             generated: false,
         },
@@ -706,13 +696,7 @@ pub(super) fn with_callable_environment(
     mut callable: Ty,
     environment: mojito_types::origin::CallableEnvironment,
 ) -> Ty {
-    if callable.callable().is_some() {
-        callable.update(|kind| {
-            if let Some(func) = kind.callable_mut() {
-                func.environment = environment;
-            }
-        });
-    }
+    callable.update_callable(|func| func.environment = environment);
     callable
 }
 
@@ -1110,11 +1094,7 @@ pub(super) fn select_method_overload_index(
 pub(super) fn overload_candidates(existing: &Ty, new_ty: &Ty) -> Option<Vec<Ty>> {
     callable_parameter_count(new_ty)?;
     match existing.kind() {
-        TyKind::Func(_) | TyKind::GenericFunc(_)
-            if callable_parameter_count(existing).is_some() =>
-        {
-            Some(vec![existing.clone()])
-        }
+        _ if existing.is_function() => Some(vec![existing.clone()]),
         TyKind::Overload(candidates) => Some(candidates.clone()),
         _ => None,
     }

@@ -905,7 +905,7 @@ fn write_callable(
             (values.arg_types(), values.res_types())
         });
     f.write_str("def")?;
-    if let Some(generator) = generator {
+    if let Some(generator) = generator.filter(|generator| !generator.decls.is_empty()) {
         write_declarations(f, printer, generator)?;
     }
     f.write_str("(")?;

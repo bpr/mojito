@@ -189,7 +189,7 @@ impl ParamContext {
         // A pack of callables' list holds each bound function's symbol,
         // which a read of an element materializes as that function.
         if let TyKind::ParamList(element) = ty.kind()
-            && is_function(element)
+            && element.is_function()
             && let CtValue::Tuple(values) = &value
             && values
                 .iter()
@@ -232,7 +232,7 @@ impl ParamContext {
         }
         if (crate::types::tuple_elements(ty).is_some()
             || crate::types::is_nominal_string(ty)
-            || matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
+            || ty.is_function()
             || matches!(value, CtValue::Struct { .. } | CtValue::Trait(_)))
             && !crate::types::ct_value_is_symbolic(&value)
         {
@@ -847,7 +847,7 @@ impl ParamContext {
                 })
                 .and_then(|value| match list.meta() {
                     MetaTy::ParamList(element)
-                        if let Some(ty) = element.as_value().filter(|ty| is_function(ty)) =>
+                        if let Some(ty) = element.as_value().filter(|ty| ty.is_function()) =>
                     {
                         self.constant_as(value.clone(), ty)
                     }
@@ -1549,7 +1549,23 @@ impl ParamContext {
                 found: "a partial binding of a function".to_string(),
             });
         }
-        let bindings = generator_bindings(&ty.params, &args);
+        // The arguments are named outside the generator, whose parameter types
+        // and body are its own scope, so each is bound as that scope names it
+        // and what binding every parameter leaves is named outside again.
+        let inner: Vec<Option<ParamExpr>> = args
+            .iter()
+            .map(|arg| {
+                arg.as_ref()
+                    .map(|arg| self.shift(arg, Raise::INTO))
+                    .transpose()
+            })
+            .collect::<Result<_, _>>()?;
+        let bindings = generator_bindings(&ty.params, &inner);
+        let origins = generator_origins(&ty.params, &inner);
+        let rebound = |part: &Ty| {
+            let replaced = crate::types::replace_parameters(self, part, &bindings, 0)?;
+            Ok(crate::types::bind_origin_params(&replaced, &origins))
+        };
         match generator.kind() {
             ParamKind::Constant(CtValue::FuncSymbol(symbol))
                 if function
@@ -1572,10 +1588,7 @@ impl ParamContext {
                 // The specialization is a value of its instance's function
                 // type, as the unfolded node is and as
                 // [`Self::constant_as`] types a function's symbol.
-                let instance = crate::types::bind_origin_params(
-                    &crate::types::replace_parameters(self, &ty.result, &bindings, 0)?,
-                    &generator_origins(&ty.params, &args),
-                );
+                let instance = crate::types::outside_one_signature(&rebound(&ty.body)?);
                 return self.constant_typed(
                     CtValue::FuncSymbol(crate::ct::FuncSymbolRef {
                         symbol: symbol.symbol.clone(),
@@ -1619,7 +1632,7 @@ impl ParamContext {
                 args: applied,
             } if applied.is_empty() && complete => {
                 let applied: Vec<ParamExpr> = args.iter().flatten().cloned().collect();
-                let result = crate::types::replace_parameters(self, &ty.result, &bindings, 0)?;
+                let result = crate::types::outside_one_signature(&rebound(&ty.yielded())?);
                 return Ok(self.type_member(subject, name, &applied, MetaTy::value(result)));
             }
             ParamKind::BindParams {
@@ -1650,18 +1663,14 @@ impl ParamContext {
             }
             _ => {}
         }
-        let origins = generator_origins(&ty.params, &args);
-        let result = crate::types::bind_origin_params(
-            &crate::types::replace_parameters(self, &ty.result, &bindings, 0)?,
-            &origins,
-        );
+        let yielded = rebound(&ty.yielded())?;
         let meta = MetaTy::value(if complete {
-            result
+            crate::types::outside_one_signature(&yielded)
         } else {
             let open = ty.unbound_params(&args);
             Ty::generator(
                 bound_generator_params(self, &open, &bindings, &origins)?,
-                result,
+                yielded,
             )
         });
         Ok(self.make(meta, ParamKind::BindParams { generator, args }))
@@ -4169,7 +4178,7 @@ impl ParamContext {
             }
             (MetaTy::ParamList(element), Some(constant @ CtValue::Tuple(_)))
                 if *value.meta() != declared
-                    && element.as_value().is_some_and(is_function)
+                    && element.as_value().is_some_and(Ty::is_function)
                     && let Some(ty) = declared.value_ty() =>
             {
                 self.constant_as(constant.clone(), &ty)?
@@ -4224,11 +4233,15 @@ impl ParamContext {
                 None => expr.clone(),
             },
             ParamKind::Op { op, operands } => {
-                let operands: Vec<ParamExpr> = operands
+                let shifted: Vec<ParamExpr> = operands
                     .iter()
                     .map(|operand| self.shift(operand, raise))
                     .collect::<Result<_, _>>()?;
-                self.op(*op, &operands)?
+                if shifted == *operands {
+                    expr.clone()
+                } else {
+                    self.op(*op, &shifted)?
+                }
             }
             ParamKind::Identical(left, right) => {
                 self.identical(&self.shift(left, raise)?, &self.shift(right, raise)?)
@@ -4303,11 +4316,16 @@ impl ParamContext {
                 self.apply(function, &args, expr.meta().clone())
             }
             ParamKind::BindParams { generator, args } => {
-                let args: Vec<Option<ParamExpr>> = args
+                let shifted: Vec<Option<ParamExpr>> = args
                     .iter()
                     .map(|arg| arg.as_ref().map(|arg| self.shift(arg, raise)).transpose())
                     .collect::<Result<_, _>>()?;
-                self.bind_params(&self.shift(generator, raise)?, &args)?
+                let shifted_generator = self.shift(generator, raise)?;
+                if shifted_generator == *generator && shifted == *args {
+                    expr.clone()
+                } else {
+                    self.bind_params(&shifted_generator, &shifted)?
+                }
             }
             ParamKind::StructValue { fields, spelling } => self.struct_value(
                 &rebuilt_fields(fields, |value| self.shift(value, raise))?,
@@ -4665,8 +4683,8 @@ impl ParamExpr {
 
     /// Whether this residual is of a function type: a callable binder's
     /// reference, or a `#kgen.bind_params` over a generic one, which Mojo's
-    /// call carries as an attribute. A `GenericFunc`-typed expression is
-    /// not one.
+    /// call carries as an attribute. An expression of a generic function's
+    /// type is not one.
     pub fn is_function_valued(&self) -> bool {
         self.meta()
             .as_value()
@@ -4695,8 +4713,7 @@ impl ParamExpr {
                             | TyKind::PopFloatLiteral
                             | TyKind::KgenDeferred
                             | TyKind::KgenTarget
-                            | TyKind::Generator(_)
-                    )
+                    ) || ty.as_generator().is_some()
                 })
             })
     }
@@ -6630,7 +6647,7 @@ pub(crate) struct Raise {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Raised {
     pub cutoff: u32,
-    pub by: u32,
+    pub by: i32,
 }
 
 impl Raised {
@@ -6638,7 +6655,7 @@ impl Raised {
         if self.by == 0 || depth < self.cutoff {
             None
         } else {
-            Some(depth + self.by)
+            depth.checked_add_signed(self.by)
         }
     }
 
@@ -6661,7 +6678,10 @@ impl Raise {
     /// Each free index reference raised by `by`.
     pub const fn indices(by: u32) -> Self {
         Self {
-            indices: Raised { cutoff: 0, by },
+            indices: Raised {
+                cutoff: 0,
+                by: by.cast_signed(),
+            },
             slots: Raised { cutoff: 0, by: 0 },
         }
     }
@@ -6670,6 +6690,20 @@ impl Raise {
     pub const SLOTS: Self = Self {
         indices: Raised { cutoff: 0, by: 0 },
         slots: Raised { cutoff: 0, by: 1 },
+    };
+
+    /// Every free reference by position raised by one: what a part named
+    /// outside a signature is inside it.
+    pub const INTO: Self = Self {
+        indices: Raised { cutoff: 0, by: 1 },
+        slots: Raised { cutoff: 0, by: 1 },
+    };
+
+    /// Every free reference by position lowered by one: what a part of a
+    /// signature is outside it.
+    pub const OUT_OF: Self = Self {
+        indices: Raised { cutoff: 0, by: -1 },
+        slots: Raised { cutoff: 0, by: -1 },
     };
 
     /// This raise within one more signature.
@@ -7197,12 +7231,6 @@ fn is_scalar_domain(ty: &Ty) -> bool {
         || ty.is_numeric_literal()
         || ty.is_string_literal()
         || ty.is_bool()
-}
-
-/// Whether `ty` is a function type, whose compile-time value is the bound
-/// function's symbol.
-fn is_function(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
 }
 
 fn ordered(left: ParamExpr, right: ParamExpr) -> (ParamExpr, ParamExpr) {
@@ -7822,16 +7850,9 @@ fn bool_of_storage(expr: &ParamExpr) -> Option<&ParamExpr> {
 /// The generator `ty` is, if any, and whether it is a generic function's
 /// type: upstream gives a generic function a generator type over its own
 /// parameters, whose result is the function at the bound signature.
-fn generator_shape(ty: &Ty) -> Option<(Cow<'_, crate::types::GeneratorTy>, bool)> {
+fn generator_shape(ty: &Ty) -> Option<(&crate::types::GeneratorTy, bool)> {
     match ty.kind() {
-        TyKind::Generator(generator) => Some((Cow::Borrowed(generator.as_ref()), false)),
-        TyKind::GenericFunc(generic) => Some((
-            Cow::Owned(crate::types::GeneratorTy {
-                params: generic.decls.clone(),
-                result: Ty::new(TyKind::Func(Box::new(generic.func.clone()))),
-            }),
-            true,
-        )),
+        TyKind::Generator(generator) => Some((generator, generator.function().is_some())),
         _ => None,
     }
 }

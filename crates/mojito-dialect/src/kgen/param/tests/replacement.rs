@@ -428,7 +428,7 @@ fn generators(params: &ParamContext) -> Vec<ParamExpr> {
     );
     let view = generic_value(vec![t.clone(), o], params.type_shape(view.into()));
     let constants = [add, view].map(|value| params.constant(value).expect("constant"));
-    let generic = TyKind::GenericFunc(Box::new(GenericFuncTy {
+    let generic = Ty::func_generator(GenericFuncTy {
         decls: vec![t.clone()],
         func: function(
             match t.own_argument() {
@@ -437,7 +437,7 @@ fn generators(params: &ParamContext) -> Vec<ParamExpr> {
             },
             Ty::int(),
         ),
-    }));
+    });
     let symbol = CtValue::FuncSymbol(FuncSymbolRef::bare("identity"));
     let mut generators = constants.to_vec();
     generators.push(
@@ -463,7 +463,6 @@ fn generators_are_bound_as_the_checks_are() {
     let ctx = context();
     let slots = |expr: &ParamExpr| match expr.meta().as_value().map(Ty::kind) {
         Some(TyKind::Generator(own)) => own.params.clone(),
-        Some(TyKind::GenericFunc(own)) => own.decls.clone(),
         _ => Vec::new(),
     };
     let arguments_of = |decl: &ParamDecl| match decl {
@@ -526,6 +525,99 @@ fn generators_are_bound_as_the_checks_are() {
         }
     }
     assert!(constants > 10 && nodes > 40, "{constants} and {nodes}");
+}
+
+/// A generator's arguments are named outside it and its body inside it: a slot
+/// of the signature around the generator is one nearer in the type of what
+/// binding every parameter yields, and none is captured by a parameter a
+/// partial binding leaves open.
+#[test]
+fn an_outer_signatures_slot_is_kept_through_a_binding() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let slot =
+        |depth, index| params.decl_ref(ParamId::signature_slot(depth, index), "k", MetaTy::int());
+    let applied = |values: [ParamExpr; 3]| -> Ty {
+        TyKind::Struct(SymbolRef::new("S"), values.map(TyArg::expr).to_vec()).into()
+    };
+    let declares = |count| -> Vec<ParamDecl> {
+        (0..count)
+            .map(|index| int_decl(CONTRACT_BINDER_OWNER, index, "k"))
+            .collect()
+    };
+    let function =
+        |values| -> Ty { TyKind::Func(Box::new(function(applied(values), Ty::int()))).into() };
+    let three = params.constant(CtValue::Int(3)).expect("constant");
+    let outer = slot(0, 0);
+    // What the generator's body names: its two parameters, and slot 0 of the
+    // signature around it.
+    let body = [slot(0, 0), slot(0, 1), slot(1, 0)];
+    let whole = [outer.clone(), three.clone(), outer.clone()];
+    let rest = [slot(1, 0), slot(0, 0), slot(1, 0)];
+    for (yielded, whole, rest) in [
+        (
+            applied(body.clone()),
+            applied(whole.clone()),
+            applied(rest.clone()),
+        ),
+        (function(body), function(whole), function(rest)),
+    ] {
+        let ty = Ty::generator(declares(2), yielded);
+        let generator = params.decl_ref(ParamId::new("f", 0), "G", MetaTy::value(ty));
+        let key = import_key(&ctx, &generator).expect("imports");
+        for (last, expected) in [
+            (Some(three.clone()), whole),
+            (None, Ty::generator(declares(1), rest)),
+        ] {
+            let args = [Some(outer.clone()), last];
+            let keys = args.clone().map(|arg| {
+                arg.map_or(PayloadSlot::Unbound, |arg| {
+                    PayloadSlot::Bound(import_key(&ctx, &arg).expect("imports"))
+                })
+            });
+            let checked = params.bind_params(&generator, &args).expect("binds");
+            assert_eq!(checked.meta().as_value(), Some(&expected));
+            let built = generator::bind_params(&ctx, key, &keys, None);
+            assert_one(&ctx, Ok(checked), built, || {
+                format!("{generator} at {args:?}")
+            });
+        }
+    }
+}
+
+/// A function type bound to the parameter a generator yields a value of is what
+/// the generator yields, and leaves it no generic function.
+#[test]
+fn a_function_type_bound_in_a_generators_body_is_yielded() {
+    let params = ParamContext::shared();
+    let ctx = context();
+    let declares = || vec![int_decl(CONTRACT_BINDER_OWNER, 0, "n")];
+    let bound: Ty = TyKind::Func(Box::new(function(Ty::int(), Ty::int()))).into();
+    let open = Ty::generator(declares(), type_binder("f", "T"));
+    let expected = Ty::generator(declares(), bound.clone());
+    assert_ne!(
+        expected,
+        Ty::func_generator(GenericFuncTy {
+            decls: declares(),
+            func: function(Ty::int(), Ty::int()),
+        })
+    );
+    let id = ParamId::new("f", 0);
+    let subst = [(id.clone(), bound.clone())].into_iter().collect();
+    assert_eq!(substitute(&open, &subst), expected);
+    let mut bindings = Bound::new();
+    bindings.checked.bind_type(id.clone(), bound.clone());
+    let key = import_key(&ctx, &params.type_shape(bound)).expect("imports");
+    bindings.built.set_decl_binding(&id.owner, 0, key);
+    assert_eq!(
+        replace_parameters(&params, &open, &bindings.checked, 0),
+        Ok(expected.clone())
+    );
+    let import = |ty: &Ty| import_type(&ctx, ty).expect("imports");
+    assert_eq!(
+        bindings.built.rebound_type(&ctx, import(&open)),
+        Ok(import(&expected))
+    );
 }
 
 /// Only the arm a conditional takes is replaced, and so of a chain of
@@ -623,12 +715,12 @@ fn bound_origins_are_replaced_as_the_checks_are() {
 fn a_nested_generators_own_parameters_are_hidden() {
     let params = ParamContext::shared();
     let ctx = context();
-    let id = ParamId::new(GENERATOR_BINDER_OWNER, 0);
+    let id = ParamId::new(CONTRACT_BINDER_OWNER, 0);
     let own = params.decl_ref(id.clone(), "n", MetaTy::int());
     let applied =
         |argument: TyArg| -> Ty { TyKind::Struct(SymbolRef::new("S"), vec![argument]).into() };
     let inner = Ty::generator(
-        vec![int_decl(GENERATOR_BINDER_OWNER, 0, "n")],
+        vec![int_decl(CONTRACT_BINDER_OWNER, 0, "n")],
         applied(TyArg::Val(own.clone())),
     );
     let held = |argument| {
@@ -699,7 +791,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
         );
     }
     let read = |mutability| -> Ty {
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: vec![ParamDecl::Origin {
                 id: ParamId::new("g", 0),
                 name: "o".to_string(),
@@ -711,8 +803,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
                 mlir_origin: None,
             }],
             func: function(Ty::int(), Ty::int()),
-        }))
-        .into()
+        })
     };
     let m = ParamRef {
         id: id(2),
@@ -745,11 +836,10 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
             *ty = TyKind::Func(Box::new(function(Ty::int(), Ty::int()))).into();
             *slot = Some(callable_default);
         }
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: vec![f],
             func: function(Ty::int(), Ty::int()),
-        }))
-        .into()
+        })
     };
     let h = ParamRef {
         id: id(3),
@@ -894,11 +984,11 @@ fn a_types_references_leave_out_a_nested_signatures() {
     let params = ParamContext::shared();
     let ctx = context();
     let own = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
-    let hidden = params.decl_ref(ParamId::new(GENERATOR_BINDER_OWNER, 0), "n", MetaTy::int());
+    let hidden = params.decl_ref(ParamId::new(CONTRACT_BINDER_OWNER, 0), "n", MetaTy::int());
     let applied =
         |argument: ParamExpr| TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(argument)]);
     let nested = Ty::generator(
-        vec![int_decl(GENERATOR_BINDER_OWNER, 0, "n")],
+        vec![int_decl(CONTRACT_BINDER_OWNER, 0, "n")],
         applied(hidden).into(),
     );
     let arguments = vec![TyArg::expr(own), TyArg::Ty(nested)];

@@ -9,7 +9,7 @@ use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
-use mojito_types::types::{FuncTy, GenericFuncTy};
+use mojito_types::types::{FuncGeneratorTy, FuncTy};
 
 /// A call typed against one callable: its result, rank, error type, the
 /// erased-origin bindings, and how many arguments with a lane it binds to a
@@ -399,8 +399,12 @@ impl Checker<'_> {
                 // can contribute a retained diagnostic.
                 let mut unconstrained = candidate.clone();
                 unconstrained.update(|kind| {
-                    if let Some(GenericFuncTy { decls, .. }) = kind.as_generic_func_mut() {
-                        for constraints in decls.iter_mut().filter_map(ParamDecl::constraints_mut) {
+                    if let TyKind::Generator(generator) = kind {
+                        for constraints in generator
+                            .params
+                            .iter_mut()
+                            .filter_map(ParamDecl::constraints_mut)
+                        {
                             constraints.clear();
                         }
                     }
@@ -750,7 +754,7 @@ impl Checker<'_> {
             decls.iter().any(|decl| {
                 matches!(decl, ParamDecl::Value { name: parameter, ty, .. }
                     if parameter == name
-                        && matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)))
+                        && ty.is_function())
             })
         };
         match &object.kind {
@@ -1059,10 +1063,9 @@ impl Checker<'_> {
                                 &bindings.unwrap_or_default(),
                             )?;
                             self.record_call_through(name, &prepared, args);
-                            let callee_decls = match prepared.kind() {
-                                TyKind::GenericFunc(generic) => generic.argument_view(),
-                                _ => std::borrow::Cow::Borrowed(&[][..]),
-                            };
+                            let callee_decls = prepared
+                                .as_generic_func()
+                                .map_or_default(|generic| generic.argument_view());
                             self.apply_call_through_effects(
                                 name,
                                 &callee_decls,
@@ -1194,7 +1197,7 @@ impl Checker<'_> {
             _ => None,
         };
         let contract = self.closure_contract(&ty).unwrap_or_else(|| ty.clone());
-        if indirect_target.is_some() && matches!(contract.kind(), TyKind::GenericFunc(_)) {
+        if indirect_target.is_some() && contract.is_generic_function() {
             let (contract, arguments) =
                 self.instantiate_generic_callable_value(name, contract, param_args)?;
             self.record_at(span.clone()).instantiated_callable_contract =
@@ -1231,10 +1234,9 @@ impl Checker<'_> {
         // a call to a callee WITH such residues resolves them against the
         // concrete callables this call supplies.
         self.record_call_through(name, &ty, args);
-        let callee_decls = match ty.kind() {
-            TyKind::GenericFunc(generic) => generic.argument_view(),
-            _ => std::borrow::Cow::Borrowed(&[][..]),
-        };
+        let callee_decls = ty
+            .as_generic_func()
+            .map_or_default(|generic| generic.argument_view());
         self.apply_call_through_effects(name, &callee_decls, None, param_args, args, &span)?;
         // A callable struct value dispatches `Struct.__call__`; replay its
         // effects with the callee binding as the receiver actual.
@@ -1267,7 +1269,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).overload_target = Some(target);
         }
         self.record_view_result_borrow(&span, &ret);
-        if let TyKind::GenericFunc(generic) = ty.kind() {
+        if let Some(generic) = ty.as_generic_func() {
             self.record_at(span.clone()).declared_result = Some(generic.ret.clone());
         }
         self.record_free_call_result_origins(&span, &ty, origin_signatures.first(), args, kwargs);
@@ -1276,8 +1278,7 @@ impl Checker<'_> {
         // by the selected signature, is the call of that function, as
         // upstream folds a call of a `#kgen.func.symbol` constant; a local
         // one calls its slot.
-        let module_def = self.binding_scope(name) == Some(0)
-            && matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_));
+        let module_def = self.binding_scope(name) == Some(0) && ty.is_function();
         let mut bound_call =
             bound_call
                 .filter(|_| module_def || nested.is_some())
@@ -1298,7 +1299,7 @@ impl Checker<'_> {
                         .function_symbol_signature(&function.symbol)
                         .as_ref()
                         .and_then(Ty::as_generic_func)
-                        .map_or_default(|generic| generic.decls.clone());
+                        .map_or_default(|generic| generic.decls.to_vec());
                     contract.instantiated_args.clone_from(&arguments);
                 }
             }
@@ -1339,12 +1340,12 @@ impl Checker<'_> {
         value: &Ty,
         function: &mojito_types::ct::FuncSymbolRef,
     ) -> Vec<TyArg> {
-        let open = value.as_generic_func().map(|generic| &generic.decls);
+        let open = value.as_generic_func().map(|generic| generic.decls);
         let declared = self
             .function_symbol_signature(&function.symbol)
             .as_ref()
             .and_then(Ty::as_generic_func)
-            .map(|generic| generic.decls.clone());
+            .map(|generic| generic.decls.to_vec());
         let inferred = self.fact(span, |facts| {
             facts
                 .generic_instantiation
@@ -1529,7 +1530,7 @@ impl Checker<'_> {
         // bound is substituted into the signature; then the ordinary
         // arguments bind, and infer the compile-time parameters left open.
         if let Some(generic) = ty.as_generic_func() {
-            let explicit = self.explicit_type_args(name, &generic.decls, param_args)?;
+            let explicit = self.explicit_type_args(name, generic.decls, param_args)?;
             let bound = self.bind_bracket_origins(ty.clone(), explicit.origins());
             return self.infer_generic_call(
                 span,
@@ -1852,7 +1853,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<InferredCall, TypeError> {
-        let Some(GenericFuncTy {
+        let Some(FuncGeneratorTy {
             decls: binders,
             func:
                 func @ FuncTy {
@@ -2137,7 +2138,7 @@ impl Checker<'_> {
         attributes.merge(folded_parameter_attributes(binders, param_args, &tyargs));
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
-        let solved = (&binders[..], declared);
+        let solved = (binders, declared);
         self.record_generic_application(span, name, generic, (param_args, decls), &tyargs, solved)?;
         Ok((
             result,
@@ -3674,7 +3675,7 @@ fn reject_generic_function_value(
     found: &Ty,
     expected: &Ty,
 ) -> Result<(), TypeError> {
-    if matches!(found.kind(), TyKind::GenericFunc(_))
+    if found.is_generic_function()
         && matches!(expected.kind(), TyKind::Func(_))
         && (matches!(argument.kind, ExprKind::Identifier(_))
             || argument.bracket_application().is_some())

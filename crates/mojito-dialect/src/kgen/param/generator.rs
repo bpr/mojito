@@ -11,8 +11,8 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
-use mojito_types::param_expr::ParamError;
-use mojito_types::types::GENERATOR_BINDER_OWNER;
+use mojito_types::param_expr::{ParamError, signature_owner};
+use mojito_types::types::CONTRACT_BINDER_OWNER;
 
 use super::domain::{is_type, spelled, value_type};
 use super::order::same_type;
@@ -20,7 +20,10 @@ use super::type_value::{resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, PayloadSlot};
 use crate::kgen::parameter_evaluation_context::Evaluation;
-use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
+use crate::kgen::parameter_evaluator::{
+    ParameterEvaluator, folded, outside_one_signature, type_within_one_signature,
+    within_one_signature,
+};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogList, PogMetadata};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, TypeType};
@@ -73,7 +76,21 @@ pub fn bind_params(
         .iter()
         .filter_map(slot_value)
         .all(|arg| is_closed(ctx, arg));
-    let bindings = bindings(ctx, &ty.decls, args, context);
+    // The arguments are named outside the generator, whose parameter types and
+    // body are its own scope, so each is bound as that scope names it and what
+    // binding every parameter leaves is named outside again.
+    let inner = args
+        .iter()
+        .map(|arg| match arg {
+            PayloadSlot::Bound(value) => within_one_signature(ctx, *value).map(PayloadSlot::Bound),
+            PayloadSlot::Unbound => Ok(PayloadSlot::Unbound),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let bindings = bindings(ctx, &ty.decls, &inner, context);
+    let applied_type = || {
+        let bound = bindings.rebound_type(ctx, yielded(ctx, ty.body)?)?;
+        outside_one_signature(ctx, bound)
+    };
     match (&payload.node, &complete) {
         (PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }), Some(complete))
             if function && arguments.is_empty() && closed =>
@@ -82,7 +99,7 @@ pub fn bind_params(
                 symbol: symbol.clone(),
                 arguments: complete.iter().map(|arg| argument(ctx, *arg)).collect(),
             };
-            let instance = bindings.rebound_type(ctx, ty.body)?;
+            let instance = applied_type()?;
             return if is_symbolic(ctx, &specialized, false) {
                 Err(ParamError::NotConstant(spelled_value(ctx, &specialized)))
             } else {
@@ -117,7 +134,7 @@ pub fn bind_params(
             },
             Some(complete),
         ) if applied.is_empty() => {
-            let result = value_type(ctx, bindings.rebound_type(ctx, ty.body)?);
+            let result = value_type(ctx, applied_type()?);
             return Ok(type_member(ctx, *subject, name, complete.clone(), result));
         }
         (
@@ -155,7 +172,7 @@ pub fn bind_params(
         _ => {}
     }
     let ty = if complete.is_some() {
-        value_type(ctx, bindings.rebound_type(ctx, ty.body)?)
+        value_type(ctx, applied_type()?)
     } else {
         generator_type(ctx, bindings.rebound_signature(ctx, &unbound(&ty, args))?)
     };
@@ -177,7 +194,7 @@ pub fn generator_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
     let positions = signature.decls.iter().zip(0..);
     let owned = positions
         .clone()
-        .all(|(decl, position)| decl.id() == (GENERATOR_BINDER_OWNER, position));
+        .all(|(decl, position)| decl.id() == (CONTRACT_BINDER_OWNER, position));
     if owned || isa::<FuncType>(ctx, signature.body) {
         return declared_type(ctx, signature);
     }
@@ -196,7 +213,7 @@ pub fn generator_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
         let (DeclExtra::Type { owner, slot, .. }
         | DeclExtra::Value { owner, slot }
         | DeclExtra::Origin { owner, slot, .. }) = decl;
-        (*owner, *slot) = (GENERATOR_BINDER_OWNER.to_string(), position);
+        (*owner, *slot) = (CONTRACT_BINDER_OWNER.to_string(), position);
     }
     declared_type(ctx, renamed)
 }
@@ -211,6 +228,32 @@ pub fn declared_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
         decls,
     } = signature;
     GeneratorType::get(ctx, inputs, body, params, decls).into()
+}
+
+/// The body of a generator that yields a value of the type `yielded`, named in
+/// the generator's own scope.
+///
+/// A function type is a generator of no parameters over it, where a generic
+/// function's body is the function itself.
+/// `mojito_types::types::GeneratorTy::body_of` is the check's copy.
+pub fn body_of(ctx: &Context, yielded: TypeHandle) -> Result<TypeHandle, ParamError> {
+    if !isa::<FuncType>(ctx, yielded) {
+        return Ok(yielded);
+    }
+    let body = type_within_one_signature(ctx, yielded)?;
+    let params = PogList {
+        pogs: Vec::new(),
+        body_constraints: Vec::new(),
+    };
+    Ok(GeneratorType::get(ctx, Vec::new(), body, params, Vec::new()).into())
+}
+
+/// The type of the value a generator of the body `body` yields, in the
+/// generator's own scope: the inverse of [`body_of`].
+pub fn yielded(ctx: &Context, body: TypeHandle) -> Result<TypeHandle, ParamError> {
+    dyn_cast::<GeneratorType>(ctx, body)
+        .filter(|inner| inner.decls.is_empty() && isa::<FuncType>(ctx, inner.body))
+        .map_or(Ok(body), |inner| outside_one_signature(ctx, inner.body))
 }
 
 /// The signature of a generator, or of a generic function, of the type `ty`.
@@ -400,8 +443,8 @@ const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {
     }
 }
 
-/// Renames the parameters of a generator type to its own, each to the one at
-/// its position.
+/// Renames the parameters of a generator type to its own, each to the slot at
+/// its position, which a signature inside the type names a depth further out.
 struct Reowned {
     slots: HMap<(String, u64), u64>,
 }
@@ -411,7 +454,7 @@ impl Reowned {
         let named = walk.outside(binder)?;
         let slot = *self.slots.get(&(named.owner, named.slot))?;
         Some(PayloadBinder {
-            owner: GENERATOR_BINDER_OWNER.to_string(),
+            owner: signature_owner(walk.signatures()).into_owned(),
             slot,
             name: named.name,
         })

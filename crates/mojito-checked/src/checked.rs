@@ -5927,7 +5927,7 @@ pub enum AnnotationSite {
         syntax: mojito_common::token::SyntaxId,
     },
     /// The checked callable type of a free function declaration — the exact
-    /// `Func`/`GenericFunc` type the checker binds the name to. Lowering uses
+    /// function type, generic or not, the checker binds the name to. Lowering uses
     /// it to type closure values without reconstructing signatures.
     FunctionType {
         #[serde(with = "mojito_ast::ast::statement_module")]

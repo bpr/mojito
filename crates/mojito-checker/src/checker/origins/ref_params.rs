@@ -422,9 +422,8 @@ impl Checker<'_> {
                         collect(checker, &substitute(field, &subst), &own, out);
                     }
                 }
-                TyKind::Func(_) | TyKind::GenericFunc(_)
-                    if let Some(CaptureOriginSet(captures)) =
-                        ty.callable().and_then(|func| func.environment.captures()) =>
+                _ if let Some(CaptureOriginSet(captures)) =
+                    ty.callable().and_then(|func| func.environment.captures()) =>
                 {
                     out.extend(captures.iter().cloned());
                 }
@@ -530,9 +529,8 @@ impl Checker<'_> {
                     seen.remove(&key);
                     result
                 }
-                TyKind::Func(_) | TyKind::GenericFunc(_)
-                    if let Some(mojito_types::origin::CaptureOriginSet(captures)) =
-                        ty.callable().and_then(|func| func.environment.captures()) =>
+                _ if let Some(mojito_types::origin::CaptureOriginSet(captures)) =
+                    ty.callable().and_then(|func| func.environment.captures()) =>
                 {
                     captures.iter().any(|capture| {
                         matches!(
@@ -616,7 +614,7 @@ impl Checker<'_> {
                         .origin
                         .pointer_loan_origin()
                         .map_or_default(|origin| vec![origin]),
-                    Some(TyKind::Func(_) | TyKind::GenericFunc(_)) => self
+                    Some(kind) if kind.callable().is_some() => self
                         .capture_origins_in_type(found.expect("matched a callable"))
                         .into_iter()
                         .map(|capture| capture.origin)

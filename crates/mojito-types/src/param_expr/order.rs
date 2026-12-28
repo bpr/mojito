@@ -388,7 +388,7 @@ fn value_term(value: &CtValue) -> Part {
                 param(&generator.body),
                 kind(TyKind::Generator(Box::new(GeneratorTy {
                     params: generator.params.clone(),
-                    result: generator.result(),
+                    body: GeneratorTy::body_of(generator.result()),
                 }))),
             ],
         ),
@@ -545,16 +545,9 @@ fn type_term(held: &Ty) -> Part {
         TyKind::VariadicPack(element) => typed("mojito.variadic_pack", [ty(element)]),
         TyKind::ComptimeList(element) => typed("mojito.comptime_list", [ty(element)]),
         TyKind::Func(func) => func_term(func),
-        TyKind::GenericFunc(generic) => typed(
-            "kgen.generator",
-            [
-                list(&generic.decls, decl_term),
-                kind(TyKind::Func(Box::new(generic.func.clone()))),
-            ],
-        ),
         TyKind::Generator(generator) => typed(
             "kgen.generator",
-            [list(&generator.params, decl_term), ty(&generator.result)],
+            [list(&generator.params, decl_term), ty(&generator.body)],
         ),
         // An overload set has no Pliron type.
         TyKind::Overload(members) => typed("overload", [list(members, ty)]),

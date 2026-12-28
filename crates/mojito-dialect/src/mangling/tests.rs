@@ -255,7 +255,7 @@ fn a_generic_contract_is_named_over_its_slots() {
         takes(vec![elements], None, Some(bounded)),
     ] {
         let decls = decls.clone();
-        let generic = TyKind::GenericFunc(Box::new(GenericFuncTy { decls, func }));
+        let generic = Ty::func_generator(GenericFuncTy { decls, func });
         assert_types(
             &ctx,
             [read(9, "G", Some(generic.clone().into())), generic.into()],

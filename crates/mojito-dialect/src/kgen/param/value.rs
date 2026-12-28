@@ -583,7 +583,7 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
         CtValue::Generator(generator) => {
             let ty = TyKind::Generator(Box::new(GeneratorTy {
                 params: generator.params.clone(),
-                result: generator.result(),
+                body: GeneratorTy::body_of(generator.result()),
             }));
             PayloadValue::Generator {
                 ty: import_type(ctx, &ty.into())?,

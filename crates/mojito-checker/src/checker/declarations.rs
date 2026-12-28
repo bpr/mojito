@@ -1350,9 +1350,7 @@ impl Checker<'_> {
     fn generator_type_alias(&self, name: &str) -> Option<Ty> {
         let alias = self.comptime_aliases.get(name)?;
         match &alias.body {
-            AliasBody::Type(ty)
-                if alias.decls.is_empty() && matches!(ty.kind(), TyKind::Generator(_)) =>
-            {
+            AliasBody::Type(ty) if alias.decls.is_empty() && ty.as_generator().is_some() => {
                 Some(ty.clone())
             }
             _ => None,
@@ -1831,7 +1829,7 @@ impl Checker<'_> {
         // The list closes: the type names its binders by slot, as upstream's
         // signature does, and no declaration's.
         GenericFuncTy::contract(&decls, func)
-            .map(|contract| TyKind::GenericFunc(Box::new(contract)).into())
+            .map(Ty::func_generator)
             .map_err(param_error)
     }
 
@@ -2038,7 +2036,7 @@ impl Checker<'_> {
         }
         let ty = self.lookup(base)?;
         match ty.kind() {
-            TyKind::GenericFunc(_) if base == symbol => Some(ty.clone()),
+            _ if ty.is_generic_function() && base == symbol => Some(ty.clone()),
             TyKind::Overload(candidates) => candidates
                 .iter()
                 .find(|candidate| {
@@ -5115,7 +5113,7 @@ impl Checker<'_> {
                     Ok(source.clone())
                 } else if self.type_contains_reference(field) {
                     self.infer_storage_value(argument, field)
-                } else if matches!(field.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)) {
+                } else if field.is_function() {
                     // Callable fields keep uncontextualized inference: the
                     // storage rule below must still see a capturing closure's
                     // full environment rather than an adapted contract.
@@ -5199,7 +5197,7 @@ impl Checker<'_> {
             let contextual;
             let aty = if !mojito_types::types::is_symbolic(fty)
                 || self.type_contains_reference(fty)
-                || matches!(fty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
+                || fty.is_function()
             {
                 aty
             } else {
@@ -5936,7 +5934,7 @@ impl Checker<'_> {
                 // `String`-typed read of a value the binder types
                 // materializes yet; a function value whose signature
                 // names the binder (`f: def(Int) thin -> R`) is a symbol.
-                if !matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
+                if !ty.is_function()
                     && solved
                         .kind()
                         .as_non_pointer_struct()
@@ -6072,8 +6070,7 @@ impl Checker<'_> {
             let Some(actual) = self.bound_value_ty(&bound[index], ty) else {
                 continue;
             };
-            let (TyKind::Generator(expected), TyKind::Generator(actual)) =
-                (expected.kind(), actual.kind())
+            let (Some(expected), Some(actual)) = (expected.as_generator(), actual.as_generator())
             else {
                 continue;
             };
@@ -6106,7 +6103,7 @@ impl Checker<'_> {
                 }
             }
             if let (TyKind::Dependent(result), TyKind::Trait(traits)) =
-                (expected.result.kind(), actual.result.kind())
+                (expected.body.kind(), actual.body.kind())
                 && let Some(binder) = result.expr().as_decl_ref()
             {
                 solve(binder, traits.clone());
@@ -6125,7 +6122,7 @@ impl Checker<'_> {
         ty: &Ty,
     ) -> Option<Ty> {
         let dependent = match ty.kind() {
-            TyKind::Generator(_) => return Some(ty.clone()),
+            _ if ty.as_generator().is_some() => return Some(ty.clone()),
             TyKind::Dependent(dependent) => dependent,
             _ => return None,
         };

@@ -304,6 +304,22 @@ pub fn raised(ctx: &Context, key: ParamKey, by: u32) -> Result<ParamKey, ParamEr
     })
 }
 
+/// `key`, named outside a signature, as a part of that signature names it.
+pub fn within_one_signature(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+    Replacing::new(ctx, &IndexDepthAdjuster::INTO).param(key)
+}
+
+/// `ty`, named outside a signature, as a part of that signature names it.
+pub fn type_within_one_signature(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+    Replacing::new(ctx, &IndexDepthAdjuster::INTO).ty(ty)
+}
+
+/// `ty`, a part of a signature that names none of its own parameters, as it is
+/// named outside that signature.
+pub fn outside_one_signature(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+    Replacing::new(ctx, &IndexDepthAdjuster::OUT_OF).ty(ty)
+}
+
 /// `key` rebuilt through the folding constructors, so an operator left
 /// unfolded over parameters that are now bound takes its value. A type `key`
 /// holds is left as it is.
@@ -414,17 +430,29 @@ impl ParameterReplacer for References {
 /// position free in what it walks.
 struct IndexDepthAdjuster {
     /// By how many scopes an index reference is raised.
-    by: u32,
-    /// By how many signatures a function type's slot is.
-    signatures: u32,
+    by: i32,
+    /// By how many signatures a signature's slot is.
+    signatures: i32,
 }
 
 impl IndexDepthAdjuster {
+    /// The raise of a part moved into a signature.
+    const INTO: Self = Self {
+        by: 1,
+        signatures: 1,
+    };
+    /// The lowering of a part moved out of the signature around it.
+    const OUT_OF: Self = Self {
+        by: -1,
+        signatures: -1,
+    };
+
     /// The slot `binder` raised, `None` where it stays.
     fn slot(&self, walk: &Replacing<'_, Self>, binder: &PayloadBinder) -> Option<PayloadBinder> {
-        let depth = signature_depth(&binder.owner)?;
-        (self.signatures > 0 && depth >= walk.signatures()).then(|| PayloadBinder {
-            owner: signature_owner(depth + self.signatures).into_owned(),
+        let depth = signature_depth(&binder.owner)
+            .filter(|depth| self.signatures != 0 && *depth >= walk.signatures())?;
+        Some(PayloadBinder {
+            owner: signature_owner(depth.checked_add_signed(self.signatures)?).into_owned(),
             ..binder.clone()
         })
     }
@@ -441,7 +469,7 @@ impl ParameterReplacer for IndexDepthAdjuster {
         let node = match &payload.node {
             PayloadNode::IndexRef { depth, .. } if *depth < walk.depth() => return Ok(Some(key)),
             PayloadNode::IndexRef { depth, index } => PayloadNode::IndexRef {
-                depth: depth + self.by,
+                depth: depth.saturating_add_signed(self.by),
                 index: *index,
             },
             PayloadNode::DeclRef(binder) => match self.slot(walk, binder) {
@@ -581,7 +609,10 @@ fn constructed<R: ParameterReplacer>(
 
 /// The adjuster raising by `by` scopes, `None` for none.
 fn raised_by(by: u32) -> Option<IndexDepthAdjuster> {
-    (by > 0).then_some(IndexDepthAdjuster { by, signatures: 0 })
+    (by > 0).then_some(IndexDepthAdjuster {
+        by: by.cast_signed(),
+        signatures: 0,
+    })
 }
 
 /// The raise that moves a parameter from outside `walk` to the part it is at.
@@ -589,8 +620,8 @@ fn adjuster_into<R: ParameterReplacer + ?Sized>(
     walk: &Replacing<'_, R>,
 ) -> Option<IndexDepthAdjuster> {
     (walk.depth() > 0).then(|| IndexDepthAdjuster {
-        by: walk.depth(),
-        signatures: walk.signatures(),
+        by: walk.depth().cast_signed(),
+        signatures: walk.signatures().cast_signed(),
     })
 }
 

@@ -12132,7 +12132,7 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
     let pick = declared("pick");
     let func = pick.as_generic_func().map_or_else(
         || panic!("'pick' has type {pick:?}"),
-        |generic| &generic.func,
+        |generic| generic.func,
     );
     let binder = mojito::origin::SigOrigin::Bound(mojito::origin::Origin::Param(
         mojito::origin::OriginParamId(2),

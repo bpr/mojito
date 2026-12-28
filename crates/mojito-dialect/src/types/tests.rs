@@ -26,11 +26,10 @@ pub fn samples(params: &ParamContext) -> Vec<Ty> {
         Ty::never(),
         Ty::infer(),
         TyKind::Func(Box::new(func())).into(),
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: Vec::new(),
             func: func(),
-        }))
-        .into(),
+        }),
         TyKind::Overload(vec![TyKind::Func(Box::new(func())).into()]).into(),
         t.clone(),
         param(
@@ -140,7 +139,7 @@ fn kind_name(kind: &TyKind) -> &'static str {
         TyKind::Never => "Never",
         TyKind::Infer => "Infer",
         TyKind::Func(_) => "Func",
-        TyKind::GenericFunc(_) => "GenericFunc",
+        TyKind::Generator(generator) if generator.function().is_some() => "GenericFunc",
         TyKind::Overload(_) => "Overload",
         TyKind::Param { .. } => "Param",
         TyKind::Assoc { .. } => "Assoc",

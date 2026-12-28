@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3742**.
+Next free ID: **R3747**.
 
 ## Ordered Work
 
@@ -584,7 +584,7 @@ change that needs a new `MJRT_ABI_VERSION`.
   width: SIMDLength, //](SIMD[dtype, width], SIMD[dtype, width]) thin ->
   SIMD[dtype, width]` prints `False` on the VM and at the pin, and is
   rejected natively with "type has no native layout yet".
-  - `docs/native-abi.md` gives `TyKind::GenericFunc` no representation, so
+  - `docs/native-abi.md` gives a generic function's type no representation, so
     `Variant[NoneType, G]` has no layout.
   - Upstream lays out a `!kgen.generator` value. A layout for one here is
     the lever.
@@ -8229,13 +8229,38 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R452 (2026-11-12).
   - Depends on nothing.
   - Model: Opus, Not Planned.
+- [ ] **R3744 What a generator's application yields cannot itself be called or
+  applied**
+
+  `G[0](5)` over `G: __generator_type[k: Int] def(Int) thin -> Int` is rejected
+  with "'G' has type … and is not callable", where the pin applies `G`, then calls
+  the function it yields.
+  - The call reads the callee's own type, never the type its bracket yields.
+    Types of this form are held and compared as at the pin
+    (`assets/ok/generator_type_over_function.mojo`), so only the application is
+    missing.
+  - Probe: `G[0](5)` with `comptime Always[k: Int] = inc` bound to `G` prints `6`
+    at the pin.
+  - Probe: `G[3][4]` over `G: __generator_type[n: Int] __generator_type[m: Int]
+    Int`, bound to `comptime Outer[n: Int] = Inner[n, _]` over `n * 10 + m`,
+    prints `34` at the pin. Mojito reports "type '__generator_type[m: Int] Int'
+    cannot be indexed here".
+  - Probe: `M.make[3](4)` over a trait's `comptime make[k: Int]: def(Int) thin ->
+    Int`, bound to `inc`, prints `5` at the pin.
+  - Probe: `G[3][4]()` over `G: __generator_type[n: Int] def[m: Int]() thin ->
+    Int`, bound to `comptime K[n: Int] = f` over `def f[m: Int]() -> Int`, prints
+    `4` at the pin. It needs R2148 too, since `f` is a generic function.
+  - Found while landing R2144 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
 - [ ] **R2148 A generic function is no compile-time value of a parametric
   function type**
 
   `comptime u = g` over `def g[n: Int](x: Int) -> Int` reports "unknown
   type 'g'", where the pin accepts it.
   - `function_symbol_value` (`checker/constraints.rs`) answers only a
-    `TyKind::Func`; a `GenericFunc` falls to the alias path.
+    `TyKind::Func`; a generic function's type falls to the alias path.
   - A plugin that sets a `PluginHooks` math hook (`unary_math_fn =
     my_exp`, typed `def[dtype: DType, width: SIMDLength, //](...)`) needs
     this, and a native layout for the hook's `OptionalReg` (R1706).
@@ -9640,6 +9665,24 @@ Track: `divergences`.
   - Check first whether a re-pin accepts the probes. If it does, delete this
     entry.
   - Found while landing R1768 (2026-12-27).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3746 A `_` inside an argument type's generator application leaves a
+  partial binding, where the pin makes it a parameter of the function**
+
+  `def show(b: Foo[3, Rows[3, _]])` over `struct Foo[n: Int, G: __generator_type[b:
+  Int] Array[Int, n]]` and `comptime Rows[a: Int, b: Int]` runs in Mojito. The pin
+  rejects it: "'Foo' parameter 'G' has '__generator_type[b: Int] Array[Int,
+  Int(3)]' type, but value has type 'Array[Int, Int(3)]'".
+  - The pin reads `Rows[3, _]` there as the application to an unnamed parameter,
+    so its type is the generator's result. In a call's bracket or a `comptime`
+    initializer the same spelling is a partial binding, on both sides.
+  - Probe: the same argument inside a function type, `comptime A = def[n: Int](x:
+    Foo[n, Rows[n, _]]) thin -> Int`, is rejected at the pin and runs in Mojito.
+  - Probe: so is one that applies a generator parameter, `x: Foo[n, G[n, _]]` over
+    `G: __generator_type[a: Int, b: Int] Array[Int, a]`.
+  - Found while landing R2144 (2026-12-28).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12893,7 +12936,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   A call through a `def[...]` binder, a generic lambda, an expression
   callee, or a generic nested `def`'s closure passes its callee as a
-  `GenericFunc`-typed register (`const param(F)`, `closure.make`), where
+  register of a generic function's type (`const param(F)`, `closure.make`), where
   upstream's `kgen.call` names it as an attribute: a symbol, a
   `#kgen.param.decl.ref`, or a `#kgen.bind_params`.
   - The call already carries its instantiation
@@ -12902,8 +12945,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The elaborator erases the register once the call folds
     (`erase_folded_generic_callees`, `native/mono/specializer.rs`).
   - Lever: a call whose callee is a compile-time attribute (a `ParamExpr`
-    the elaborator closes to a symbol per instance), so no `GenericFunc`
-    register exists.
+    the elaborator closes to a symbol per instance), so no such register
+    exists.
   - Size: every `CallIndirect { callee, .. }` reader in `mojito-emit`,
     `mojito-dialect`, and `mojito-native` (about 30 files). Split it by
     reader group on planning if one session cannot land it.
@@ -14405,21 +14448,40 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2144 A generic function's type is apart from the generator type,
-  where upstream has one**
+- [ ] **R3742 Code that reads a function type matches its Rust type at each site,
+  instead of asking one view for the function**
 
-  Upstream types a generic function as a `!kgen.generator` over its own
-  parameters. Mojito keeps `TyKind::GenericFunc` beside
-  `TyKind::Generator`, so each consumer reads both.
-  - `Ty::generator_params` and `ParamContext::bind_params`'s
-    `generator_shape` (`mojito-types/src/param_expr.rs`) view a
-    `GenericFunc` as a generator for `#kgen.bind_params`.
-  - Conversions (`generator_converts`) and the native
-    layout (R1706) each have their own `GenericFunc` arm.
-  - Folding the two is a contract change across types, checker, and MIR
-    text. Split it on planning if it outgrows one session.
-  - Found while landing R2111 (2026-11-12).
-  - Depends on R1768 (the contract's binders move to slot form first).
+  Upstream reads a function through `FuncTypeGeneratorType`, whatever parameters
+  it has. Mojito's readers match `FuncType` themselves and take a generator as
+  the other case, so the type of a function with no parameters cannot move under
+  a generator (R3743) without changing all of them at once.
+  - Lever: one view in `mojito-dialect` that answers a function type's
+    parameters and signature for both forms, and each reader moved onto it. The
+    view is the check's `FuncGeneratorTy` (`mojito-types/src/types.rs`) over a
+    handle.
+  - Sites: 162 lines name `FuncType`, in 46 files (2026-12-28).
+  - Done when only the view, the type's own verifier, and its printer tell the
+    two forms apart.
+  - Found while landing R2144 (2026-12-28).
+  - Depends on R3586 (the check's second lattice goes first, with its 94 lines
+    that name `TyKind::Func`).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3743 The type of a function with no parameters is a bare function type,
+  where upstream's is a generator of no parameters**
+
+  Upstream types every function by a `!kgen.generator`, one with an empty
+  parameter list for `def() thin -> Int`. Mojito types that function by a bare
+  `kgen.func`, and adds the empty generator only where another generator yields
+  the function.
+  - `GeneratorTy::{body_of, yielded}` and `kgen::param::generator::{body_of,
+    yielded}` add and take off that empty generator. Both pairs go away with this
+    entry.
+  - The artifact's text of every function type changes, so the format's minor
+    version does too (`docs/artifact-format.md`).
+  - No program's output should change.
+  - Found while landing R2144 (2026-12-28).
+  - Depends on R3742 (the readers ask one view).
   - Model: Opus, Planned.
 
 - [ ] **R2052 A builtin body folds in one pass after signatures check,
@@ -15908,9 +15970,8 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3071 MIR's generator types are not upstream's one
   `!kgen.generator`**
 
-  `ParamDecl`, `GenericFuncTy`, and `GeneratorTy` keep fields and a kind
-  split upstream's generator type has no room for, so `kgen.generator`
-  holds a Mojito `DeclExtra` per declaration
+  `ParamDecl` keeps fields upstream's generator type has no room for, so
+  `kgen.generator` holds a Mojito `DeclExtra` per declaration
   (`crates/mojito-dialect/src/kgen/pog.rs`).
   - Probe: a binder's owner and slot, an origin binder's number, `lit`,
     and `mlir_origin` have no slot. Upstream names a declaration by its
@@ -15918,9 +15979,10 @@ follow-ups the landed producer stages filed come last.
   - Probe: a type binder bounded by a trait binder or a callable contract
     has input type `!lit.trait<bounds>`, where upstream's is the
     `!kgen.param<…>` or function type itself.
-  - Probe: a `Generator` yielding a `Func` is refused by the dialect, since
-    upstream's `!kgen.generator<…, !kgen.func>` is the one type a
-    `GenericFunc` already crosses as. The corpus holds none.
+  - Probe: a declared function's type names its parameters by the declaration
+    that owns them. A spelled `def[...]` type and a generator type name theirs by
+    position, as upstream's types all do (`ParamId::signature_slot`,
+    `FuncGeneratorTy::declares_slots`).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -16327,14 +16389,15 @@ follow-ups the landed producer stages filed come last.
   itself, where upstream binds them first**
 
   Upstream applies a generic callable value with `lit.bind_params` and
-  calls the bound `!kgen.func`. MIR's `call.indirect` takes the generic
+  calls the bound function, whose type is a generator of no parameters
+  (`KGENOps.td:983`). MIR's `call.indirect` takes the generic
   value and its compile-time arguments together, so the dialect's
   `kgen.call_indirect` accepts a `!kgen.generator` callee and carries the
   binding in `mojito.call_indirect`.
-  - Probe: 38 `call.indirect`s in 17 fixtures call a `GenericFunc` value
-    (`dialect_census --calls`).
+  - Probe: 38 `call.indirect`s in 17 fixtures call a generic function's
+    value (`dialect_census --calls`).
   - Lever: split the binding into its own instruction, then narrow
-    `CallIndirectOp`'s callee to `!kgen.func`.
+    `CallIndirectOp`'s callee to a function with no parameters of its own.
   - Found while landing R3052 (2026-12-11).
   - Probe: `mojito.call_indirect`'s `resolved`, the checker-selected
     `__call__`, rides beside the binding (`docs/notes/hlcf-dialect.md`

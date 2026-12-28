@@ -412,7 +412,7 @@ pub(super) fn method_callable_ty(method: &MethodSig) -> Ty {
 /// argument's implicit binders are no part of either: the contract's `ref`
 /// declares none.
 pub(super) fn call_method_matches_contract(method: &MethodSig, contract: &Ty) -> bool {
-    if matches!(contract.kind(), TyKind::GenericFunc(_)) {
+    if contract.is_generic_function() {
         return generic_callable_shapes_match(&method_generic_callable_ty(method), contract);
     }
     let mut method = method.clone();
@@ -736,11 +736,10 @@ fn method_generic_callable_ty(method: &MethodSig) -> Ty {
     if method.declared.is_empty() {
         return TyKind::Func(Box::new(func)).into();
     }
-    TyKind::GenericFunc(Box::new(GenericFuncTy {
+    Ty::func_generator(GenericFuncTy {
         decls: method.declared.clone(),
         func,
-    }))
-    .into()
+    })
 }
 
 /// Whether two generic callables are one contract: the same binders up to
@@ -763,7 +762,7 @@ fn generic_callable_shapes_match(actual: &Ty, expected: &Ty) -> bool {
 /// one), and one result over the binders both own. Their `where` clauses
 /// compare as every inherited member's constraints do, by implication.
 fn same_generator_type(left: &GeneratorTy, right: &GeneratorTy) -> bool {
-    left.result == right.result
+    left.body == right.body
         && same_generator_signature(&left.params, &right.params)
         && left
             .params

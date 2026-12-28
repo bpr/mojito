@@ -473,7 +473,7 @@ MIR form.
 | `mojito.conditions` | one `#kgen.constraint` | each synthesized `kgen.conformance` answer | R3072 |
 | `mojito.try_error_slots` (`mojito_try_error_slots`) | the handler's `__try_error__` declaration | each `lit.try` handler: 791 in 325 | R3148 |
 | `mojito.call` (`mojito_call`) | `kgen.call` of a callee applied to its compile-time arguments, over a `VariadicPack` the call builds | every `call`: 91,055 in 2,094 | `param_args`, `receiver` R3085; each `param_args` entry's dead `value` flag R3100; `spread` R3151 |
-| `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a `GenericFunc` in 17. `std`: 10 | R3088; `spread` R3151 |
+| `mojito.call_indirect` (`mojito_call_indirect`) | `lit.bind_params`, then `kgen.call_indirect` of a `!kgen.func` | every `call.indirect`: 207 in 58, 44 over a generic function's value in 17. `std`: 10 | R3088; `spread` R3151 |
 | `mojito.call_param` (`mojito_call_param`) | `kgen.call_param`'s witness and operands | every `call.param`: 1,449 in 476. `std`: 584 | `receiver` R3180; `refresult`, `recv_writes`, `receiver_convention` R3170; `result_adapter` R3156; `param_decls`, `instantiated_args`, `param_args` R3085; `spread` R3151 |
 | `mojito.const_form` (`mojito_const_form`) | the constant's attribute alone | a `Const` form the value does not say: 6,089 parameters of a constant node in 1,166, 14 function instances with a receiver in 3, 28 string lists read at an `Array` in 13 | R3093; the string lists R900 |
 | `mojito.source_sites` (`mojito_source_sites`), `mojito_inline_count_form` | the op's `callsite` location, each site with the point it reports (R3226); an `index` inline count | `kgen.source_loc`: 5 in 1, 3 with an `Int` count. `std`: 8 | R3092 |
@@ -1042,7 +1042,7 @@ node raw through `Ty::new`, so nothing folds.
 | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
 | `Index` | `mojito.index` | MLIR's `index` | none; a gap (§Gaps) until a Pliron release carries `builtin.index` (R3109) |
 | `Func` | `kgen.func` | `KGEN_FuncType` | values, `FnMetadata`, `PogList` (§Callable types) |
-| `GenericFunc`, `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
+| `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
 | `Overload` | none | none | refused by name: upstream resolves an overload set at its reference |
 
 Notes:
@@ -1093,11 +1093,12 @@ keeps more than upstream's slots.
 | `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args` and `ref_result` (R3171) |
 | `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Declared` where `required` is false and `defaults` names the function that declares it, with what that function is applied to, `Elided` where it names none, and an unnamed collector (R3176) |
 
-**`GenericFunc` and `Generator` are
-`!kgen.generator<inputParamTypes, body, paramListAttrs>`.** A
-`GenericFunc`'s body is its `kgen.func` (upstream's
-`FuncTypeGeneratorType`) and a `Generator`'s is its result's type, so a
-`Generator` yielding a `Func` would be the same type and is refused (R3071).
+**A `Generator` is
+`!kgen.generator<inputParamTypes, body, paramListAttrs>`.** A generic
+function's body is its `kgen.func` (upstream's `FuncTypeGeneratorType`) and
+any other generator's is its result's type. A generator that yields a
+function type is over a generator of no parameters over the `kgen.func`, as
+upstream's is, so the two are different types.
 Each `ParamDecl` gives:
 
 - an input type: a value binder's declared type, a type binder's
@@ -1120,13 +1121,13 @@ signature whose per-argument lists differ in length, a `/` before no
 argument or past the last, a `*` after the last argument, an argument both
 positional-only and keyword-only, an error type without `raises`, a
 declaration both infer-only and keyword-only or with both a value and a
-callable default, a `Generator` yielding a `Func`, and an `Overload`.
+callable default, and an `Overload`.
 
 On 2026-12-11 `dialect_census --params --types` over the 2085 counted
 fixtures gave the same totals as before: all 1,426,057 root types came back
 exact by `==`, display, re-imported handle, and encoding bytes, among them
-276 `Func` roots in 58 fixtures, 51 `GenericFunc` in 18, and 13 `Generator`
-in 1 (`assets/ok/generator_runtime_value.mojo`), and all 2,162,802 root
+276 `Func` roots in 58 fixtures, 51 generic functions' in 18, and 13 other
+generators in 1 (`assets/ok/generator_runtime_value.mojo`), and all 2,162,802 root
 expressions. None hit a refusal. The crate's unit tests cover the shapes the
 corpus does not spell: every convention, both markers with both
 collectors, a typed `raises`, each contract origin form, transfers, every
@@ -1579,7 +1580,7 @@ or changed. The census also counted:
 - `call.method` resolving to a declared method 36,335 times, to a
   trait-dispatch symbol 23,628 times, and to an undeclared symbol twice,
   with 357 reference results, 8 result adapters, and 22 refined bounds;
-- `call.indirect` of a `Func` value 160 times and of a `GenericFunc`
+- `call.indirect` of a `Func` value 160 times and of a generic function's
   value 38 times (R3088);
 - against the callee's declared signature, 13,519 `call`s one operand
   short (R3084), 12,881 with other operands and 5,179 identical, and

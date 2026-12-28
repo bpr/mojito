@@ -980,8 +980,6 @@ pub enum TyKind {
     /// A non-generic function, synthesized from a `def` signature or lowered
     /// from a function-type annotation.
     Func(Box<FuncTy>),
-    /// A generic function synthesized from a `def` with a `[params]` list.
-    GenericFunc(Box<GenericFuncTy>),
     /// A source name that denotes multiple callable signatures. The checker
     /// resolves an overload set at each call site. The first implementation
     /// supports distinct call shapes/arity; keeping this as a first-class type
@@ -1335,37 +1333,79 @@ dataless_types! {
 }
 
 impl Ty {
-    /// The generator type over `params` yielding `result`
-    /// ([`TyKind::Generator`]).
+    /// The type of a generator over `params` that yields a value of the type
+    /// `yielded` ([`TyKind::Generator`]), upstream's
+    /// `__generator_type[params] yielded`.
     ///
-    /// The type owns its binders: each is reowned by
-    /// [`GENERATOR_BINDER_OWNER`] at its position, and `result` and the
-    /// later declarations move with it, so two generator types that differ
-    /// only in where their binders were declared (`Add[1, _]`'s `b` and a
-    /// `__generator_type[b: Int] Int` annotation's) are one type, as
-    /// upstream's positional `!kgen.generator` input parameters are.
-    pub fn generator(params: Vec<ParamDecl>, result: Self) -> Self {
-        let owned = params.iter().enumerate().all(|(position, decl)| {
-            let id = decl.id();
-            &*id.owner == GENERATOR_BINDER_OWNER && id.slot == position
-        });
-        let (params, result) = if owned {
-            (params, result)
+    /// The type owns its binders: each is the signature slot at its position
+    /// ([`ParamId::signature_slot`]), and `yielded` and the later declarations
+    /// move with it. So two generator types that differ only in where their
+    /// binders were declared (`Add[1, _]`'s `b` and a `__generator_type[b:
+    /// Int] Int` annotation's) are one type, as upstream's positional
+    /// `!kgen.generator` input parameters are.
+    ///
+    /// A generator that yields a function is no generic function
+    /// ([`Self::func_generator`]): its body is itself a generator, of no
+    /// parameters, over the function ([`GeneratorTy::body_of`]).
+    pub fn generator(params: Vec<ParamDecl>, yielded: Self) -> Self {
+        let body = GeneratorTy::body_of(yielded);
+        let (params, body) = if declares_slots(&params) {
+            (params, body)
         } else {
-            let (params, bindings) = reown_as_own_parameters(&params, GENERATOR_BINDER_OWNER);
-            let result = bind_signature_slots(&result, &bindings);
-            (params, result)
+            let (params, bindings) = reown_as_own_parameters(&params, CONTRACT_BINDER_OWNER);
+            let body = bind_signature_slots(&body, &bindings);
+            (params, body)
         };
-        Self::new(TyKind::Generator(Box::new(GeneratorTy { params, result })))
+        Self::new(TyKind::Generator(Box::new(GeneratorTy { params, body })))
     }
 
-    /// This type's generator signature, when it is a generator type
-    /// ([`TyKind::Generator`]).
+    /// The type of the generic function of the signature `generic`: a
+    /// generator whose body is the function itself, over the binders as
+    /// `generic` declares them.
+    pub fn func_generator(GenericFuncTy { decls, func }: GenericFuncTy) -> Self {
+        Self::new(TyKind::Generator(Box::new(GeneratorTy {
+            params: decls,
+            body: TyKind::Func(Box::new(func)).into(),
+        })))
+    }
+
+    /// This type's signature, when it is the type of a generator of values:
+    /// any generator type but a generic function's
+    /// ([`Self::as_generic_func`]).
     pub fn as_generator(&self) -> Option<&GeneratorTy> {
         match self.kind() {
-            TyKind::Generator(generator) => Some(generator),
+            TyKind::Generator(generator) if generator.function().is_none() => Some(generator),
             _ => None,
         }
+    }
+
+    /// Rewrite the signature of a function type, generic or not, by `edit`.
+    pub fn update_callable(&mut self, edit: impl FnOnce(&mut FuncTy)) {
+        self.update(|kind| match kind {
+            TyKind::Func(func) => edit(func),
+            TyKind::Generator(generator) => generator.body.update(|body| {
+                if let TyKind::Func(func) = body {
+                    edit(func);
+                }
+            }),
+            _ => {}
+        });
+    }
+
+    /// Whether this is a function type, generic or not.
+    pub fn is_function(&self) -> bool {
+        self.callable().is_some()
+    }
+
+    /// Whether this is a function type or a set of them one name denotes.
+    pub fn is_function_or_overload(&self) -> bool {
+        self.is_function() || matches!(self.kind(), TyKind::Overload(_))
+    }
+
+    /// Whether this is a generic function's type
+    /// ([`Self::as_generic_func`]).
+    pub fn is_generic_function(&self) -> bool {
+        self.as_generic_func().is_some()
     }
 
     /// The type of the string literal `text`, `StringLiteral[text]`.
@@ -1544,7 +1584,6 @@ impl Ty {
     pub fn generator_params(&self) -> Option<&[ParamDecl]> {
         match self.kind() {
             TyKind::Generator(generator) => Some(&generator.params),
-            TyKind::GenericFunc(generic) => Some(&generic.decls),
             _ => None,
         }
     }
@@ -1555,7 +1594,7 @@ impl Ty {
     }
 
     /// The signature of a generic function type.
-    pub fn as_generic_func(&self) -> Option<&GenericFuncTy> {
+    pub fn as_generic_func(&self) -> Option<FuncGeneratorTy<'_>> {
         self.kind().as_generic_func()
     }
 
@@ -1939,7 +1978,7 @@ impl TyKind {
     pub fn callable(&self) -> Option<&FuncTy> {
         match self {
             Self::Func(func) => Some(func),
-            Self::GenericFunc(generic) => Some(&generic.func),
+            Self::Generator(generator) => generator.function().map(|generic| generic.func),
             _ => None,
         }
     }
@@ -1961,26 +2000,9 @@ impl TyKind {
     }
 
     /// The signature of a generic function type.
-    pub fn as_generic_func(&self) -> Option<&GenericFuncTy> {
+    pub fn as_generic_func(&self) -> Option<FuncGeneratorTy<'_>> {
         match self {
-            Self::GenericFunc(generic) => Some(generic),
-            _ => None,
-        }
-    }
-
-    /// The signature of a generic function type, for rewriting.
-    pub fn as_generic_func_mut(&mut self) -> Option<&mut GenericFuncTy> {
-        match self {
-            Self::GenericFunc(generic) => Some(generic),
-            _ => None,
-        }
-    }
-
-    /// The signature of a callable type, generic or not, for rewriting.
-    pub fn callable_mut(&mut self) -> Option<&mut FuncTy> {
-        match self {
-            Self::Func(func) => Some(func),
-            Self::GenericFunc(generic) => Some(&mut generic.func),
+            Self::Generator(generator) => generator.function(),
             _ => None,
         }
     }
@@ -2187,6 +2209,46 @@ pub struct GenericFuncTy {
     pub func: FuncTy,
 }
 
+/// A generic function's type read off its generator: the view upstream's
+/// `FuncTypeGeneratorType` is of a `GeneratorType` whose body is a `FuncType`.
+#[derive(Debug, Clone, Copy)]
+pub struct FuncGeneratorTy<'a> {
+    pub decls: &'a [ParamDecl],
+    pub func: &'a FuncTy,
+}
+
+impl<'a> FuncGeneratorTy<'a> {
+    /// The binders a call binds by position ([`ParamDecl::argument_view`]).
+    pub fn argument_view(&self) -> std::borrow::Cow<'a, [ParamDecl]> {
+        ParamDecl::argument_view(self.decls)
+    }
+
+    /// [`Self::argument_view`], borrowed binder by binder.
+    pub fn argument_binders(&self) -> impl Iterator<Item = &'a ParamDecl> {
+        ParamDecl::argument_binders(self.decls)
+    }
+
+    /// Whether every declared binder is an origin: a runtime closure's
+    /// type, whose binders erase from the runtime ABI and each call infers.
+    pub fn binds_only_origins(&self) -> bool {
+        self.decls.iter().all(ParamDecl::is_origin)
+    }
+
+    /// Whether the binders are signature slots, which an anonymous contract's
+    /// are ([`GenericFuncTy::contract`]) and a declared function's are not.
+    fn declares_slots(&self) -> bool {
+        declares_slots(self.decls)
+    }
+}
+
+impl Deref for FuncGeneratorTy<'_> {
+    type Target = FuncTy;
+
+    fn deref(&self) -> &FuncTy {
+        self.func
+    }
+}
+
 impl GenericFuncTy {
     /// The function type `def[decls](…)` an anonymous contract spells, over
     /// signature slots.
@@ -2207,39 +2269,18 @@ impl GenericFuncTy {
             func: func.replace_parameters(&bindings)?,
         })
     }
-
-    /// Whether the binders are signature slots, which an anonymous contract's
-    /// are ([`Self::contract`]) and a declared function's are not.
-    fn declares_slots(&self) -> bool {
-        declares_slots(&self.decls)
-    }
-
-    /// The binders a call binds by position ([`ParamDecl::argument_view`]).
-    pub fn argument_view(&self) -> std::borrow::Cow<'_, [ParamDecl]> {
-        ParamDecl::argument_view(&self.decls)
-    }
-
-    /// [`Self::argument_view`], borrowed binder by binder.
-    pub fn argument_binders(&self) -> impl Iterator<Item = &ParamDecl> {
-        ParamDecl::argument_binders(&self.decls)
-    }
-
-    /// Whether every declared binder is an origin: a runtime closure's
-    /// type, whose binders erase from the runtime ABI and each call infers.
-    pub fn binds_only_origins(&self) -> bool {
-        self.decls.iter().all(ParamDecl::is_origin)
-    }
 }
 
 impl Ty {
     /// Whether a value of this type is a runtime function value: a
     /// function type, or a generator over origin binders alone
-    /// ([`GenericFuncTy::binds_only_origins`]).
+    /// ([`FuncGeneratorTy::binds_only_origins`]).
     pub fn is_runtime_function(&self) -> bool {
         match self.kind() {
             TyKind::Func(_) => true,
-            TyKind::GenericFunc(generic) => generic.binds_only_origins(),
-            _ => false,
+            _ => self
+                .as_generic_func()
+                .is_some_and(|generic| generic.binds_only_origins()),
         }
     }
 }
@@ -2258,15 +2299,59 @@ impl DerefMut for GenericFuncTy {
     }
 }
 
-/// A generator type's input parameters over the type of what applying
-/// them yields, upstream's `GeneratorType { inputParamTypes, body }`.
+/// A generator type's input parameters over its body, upstream's
+/// `GeneratorType { inputParamTypes, body }`.
+///
+/// The body is the type of what binding every parameter yields, a function
+/// type standing for a function that is itself still a generator:
+/// - `def[n: Int]() thin -> Int` is `[n: Int]` over a [`TyKind::Func`]
+///   ([`Self::function`]).
+/// - `__generator_type[n: Int] def() thin -> Int` is `[n: Int]` over a
+///   generator of no parameters over that function, as upstream's `def() thin
+///   -> Int` is one wherever it is written. Mojito gives a value of it the
+///   function type alone, so [`Self::body_of`] and [`Self::yielded`] turn one
+///   into the other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct GeneratorTy {
     pub params: Vec<ParamDecl>,
-    pub result: Ty,
+    pub body: Ty,
 }
 
 impl GeneratorTy {
+    /// The body of a generator that yields a value of the type `yielded`,
+    /// which names what is around it as the generator's own scope does.
+    pub fn body_of(yielded: Ty) -> Ty {
+        if !matches!(yielded.kind(), TyKind::Func(_)) {
+            return yielded;
+        }
+        Ty::new(TyKind::Generator(Box::new(Self {
+            params: Vec::new(),
+            body: within_one_signature(&yielded),
+        })))
+    }
+
+    /// The type of the value the generator yields, in the generator's own
+    /// scope: the inverse of [`Self::body_of`].
+    pub fn yielded(&self) -> Ty {
+        match self.body.kind() {
+            TyKind::Generator(inner) if inner.params.is_empty() && inner.function().is_some() => {
+                outside_one_signature(&inner.body)
+            }
+            _ => self.body.clone(),
+        }
+    }
+
+    /// The generic function this is the type of, when its body is a function.
+    pub fn function(&self) -> Option<FuncGeneratorTy<'_>> {
+        match self.body.kind() {
+            TyKind::Func(func) => Some(FuncGeneratorTy {
+                decls: &self.params,
+                func,
+            }),
+            _ => None,
+        }
+    }
+
     /// The parameters a binding of `bound` leaves, in declaration order.
     pub fn unbound_params<T>(&self, bound: &[Option<T>]) -> Vec<ParamDecl> {
         self.params
@@ -2275,6 +2360,18 @@ impl GeneratorTy {
             .filter(|(_, slot)| slot.is_none())
             .map(|(decl, _)| decl.clone())
             .collect()
+    }
+
+    /// The generator type of `params` over `body`, what rewriting this one's
+    /// parts gives. A function type in place of a parameter this one's body
+    /// was is what the generator yields.
+    fn rewritten(&self, params: Vec<ParamDecl>, body: Ty) -> Ty {
+        let body = if self.function().is_some() {
+            body
+        } else {
+            Self::body_of(body)
+        };
+        Ty::new(TyKind::Generator(Box::new(Self { params, body })))
     }
 }
 
@@ -2286,13 +2383,11 @@ pub const ARRAY_LENGTH_PARAM: &str = "length";
 /// display binds to its element count.
 pub const ARRAY_LITERAL_SIZE_PARAM: &str = "__literal_size__";
 
-/// The owner of every generator type's own binders ([`Ty::generator`]):
-/// slot `i` is the generator's `i`th input parameter.
-pub const GENERATOR_BINDER_OWNER: &str = "$generator";
-
-/// The owner of a generic function type's own binders, its signature slots
-/// ([`ParamId::signature_slot`]): slot `i` of every contract is one identity,
-/// so where a contract was spelled is no part of it.
+/// The owner of a generator type's own binders, its signature slots
+/// ([`ParamId::signature_slot`]).
+///
+/// Slot `i` of every signature is one identity, so where a type was spelled is
+/// no part of it.
 pub const CONTRACT_BINDER_OWNER: &str = "$contract";
 
 /// The one field of an `AddressSpace`, the `SIMDLength` index its raw
@@ -5031,8 +5126,7 @@ impl ParamDecl {
     /// Whether this is a value binder whose values are callables (`f: def()
     /// -> None`, or a pack `*fs` of them).
     pub fn binds_callables(&self) -> bool {
-        self.value_element_ty()
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)))
+        self.value_element_ty().is_some_and(Ty::is_function)
     }
 
     /// Whether a call by name reads this binder as its parameter constant:
@@ -5717,7 +5811,9 @@ impl fmt::Display for TyKind {
             Self::None => write!(f, "None"),
             Self::Never => write!(f, "Never"),
             Self::Func(func) => write_callable(f, None, func, false),
-            Self::GenericFunc(generic) => write_callable(f, Some(&generic.decls), generic, false),
+            _ if let Some(generic) = self.as_generic_func() => {
+                write_callable(f, Some(generic.decls), generic.func, false)
+            }
             Self::Overload(candidates) => {
                 write!(f, "overload(")?;
                 for (i, candidate) in candidates.iter().enumerate() {
@@ -5810,7 +5906,7 @@ impl fmt::Display for TyKind {
                 if !generator.params.is_empty() {
                     write_param_decls(f, &generator.params)?;
                 }
-                write!(f, " {}", generator.result)
+                write!(f, " {}", generator.body)
             }
             Self::Tuple(elems) => {
                 write!(f, "{}[", LangItem::Tuple.name())?;
@@ -5850,8 +5946,8 @@ impl fmt::Display for TyKind {
                 if let Some(contract) = crate::closure_trait::storage_closure_trait(self) {
                     return match contract.kind() {
                         Self::Func(func) => write_callable(f, None, func, true),
-                        Self::GenericFunc(generic) => {
-                            write_callable(f, Some(&generic.decls), generic, true)
+                        contract if let Some(generic) = contract.as_generic_func() => {
+                            write_callable(f, Some(generic.decls), generic.func, true)
                         }
                         contract => contract.fmt(f),
                     };
@@ -6728,16 +6824,16 @@ pub fn same_generator_signature(left: &[ParamDecl], right: &[ParamDecl]) -> bool
 /// `actual`'s result coerces to `expected`'s once `actual`'s own type
 /// binders are `expected`'s.
 pub fn generator_converts(actual: &Ty, expected: &Ty) -> bool {
-    let (TyKind::Generator(actual), TyKind::Generator(expected)) = (actual.kind(), expected.kind())
-    else {
+    let (Some(actual), Some(expected)) = (actual.as_generator(), expected.as_generator()) else {
         return false;
     };
     if !same_generator_signature(&actual.params, &expected.params) {
         return false;
     }
     let renamed = generator_binder_renaming(&actual.params, &expected.params);
-    let result = substitute(&actual.result, &renamed);
-    result == expected.result || coerces(&result, &expected.result)
+    let result = substitute(&actual.yielded(), &renamed);
+    let expected = expected.yielded();
+    result == expected || coerces(&result, &expected)
 }
 
 /// The checker's value-coercion predicate, shared with the ops' verifiers so
@@ -7541,10 +7637,9 @@ pub fn builtin_copy_is_value_read(ty: &TyKind) -> bool {
                 | TyKind::Dependent(_)
                 | TyKind::Ref(_)
                 | TyKind::SelfType
-                | TyKind::Func(_)
-                | TyKind::GenericFunc(_)
                 | TyKind::Overload(_)
         )
+        && ty.callable().is_none()
 }
 
 /// Whether a body reads a value binder of this type from a frame slot
@@ -7612,7 +7707,7 @@ pub const fn has_no_llvm_type(ty: &TyKind) -> bool {
 /// by a function type or indirectly by a callable-bounded type parameter.
 pub fn callable_contract_ty(ty: &Ty) -> Option<&Ty> {
     match ty.kind() {
-        TyKind::Func(_) | TyKind::GenericFunc(_) => Some(ty),
+        _ if ty.is_function() => Some(ty),
         TyKind::Param {
             callable_bound: Some(bound),
             ..
@@ -7632,9 +7727,7 @@ pub fn callable_contract_ty(ty: &Ty) -> Option<&Ty> {
 /// precondition — while an unconstrained implementation may serve a
 /// constrained contract.
 pub fn callable_bound_accepts(actual: &Ty, contract: &Ty) -> bool {
-    if matches!(actual.kind(), TyKind::GenericFunc(_))
-        || matches!(contract.kind(), TyKind::GenericFunc(_))
-    {
+    if actual.is_generic_function() || contract.is_generic_function() {
         let (Some((actual_decls, actual)), Some((contract_decls, contract))) = (
             erase_generic_callable_binders(actual),
             erase_generic_callable_binders(contract),
@@ -7748,13 +7841,11 @@ pub fn callable_bound_accepts(actual: &Ty, contract: &Ty) -> bool {
 /// type identity. An anonymous contract is over its slots already; a declared
 /// function's binders are renamed to them.
 pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, Ty)> {
-    let TyKind::GenericFunc(generic) = callable.kind() else {
-        return None;
-    };
+    let generic = callable.as_generic_func()?;
     let (decls, func) = if generic.declares_slots() {
-        (contract_identity(&generic.decls), generic.func.clone())
+        (contract_identity(generic.decls), generic.func.clone())
     } else {
-        over_slots(generic)
+        over_slots(&generic)
     };
     Some((decls, TyKind::Func(Box::new(func)).into()))
 }
@@ -7777,13 +7868,13 @@ pub fn same_generic_callable(left: &Ty, right: &Ty) -> bool {
 /// One signature has one spelling, `$0` its first binder, whichever
 /// declaration owns and names its binders.
 pub fn canonical_generic_callable(callable: &Ty) -> Ty {
-    match callable.kind() {
-        TyKind::GenericFunc(generic) => {
-            let (decls, func) = over_slots(generic);
-            TyKind::GenericFunc(Box::new(GenericFuncTy { decls, func })).into()
-        }
-        _ => callable.clone(),
-    }
+    callable.as_generic_func().map_or_else(
+        || callable.clone(),
+        |generic| {
+            let (decls, func) = over_slots(&generic);
+            Ty::func_generator(GenericFuncTy { decls, func })
+        },
+    )
 }
 
 /// The binders `decls` as the slots of one signature, and `params`, the types
@@ -8133,14 +8224,6 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         TyKind::Func(func) => {
             TyKind::Func(Box::new(func.map_types(|ty| substitute(ty, subst)))).into()
         }
-        TyKind::GenericFunc(generic) => {
-            let (decls, nested) = substitute_decls(&generic.decls, subst);
-            TyKind::GenericFunc(Box::new(GenericFuncTy {
-                decls,
-                func: generic.map_types(|ty| substitute(ty, &nested)),
-            }))
-            .into()
-        }
         TyKind::Overload(candidates) => TyKind::Overload(
             candidates
                 .iter()
@@ -8150,7 +8233,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         .into(),
         TyKind::Generator(generator) => {
             let (params, nested) = substitute_decls(&generator.params, subst);
-            Ty::generator(params, substitute(&generator.result, &nested))
+            generator.rewritten(params, substitute(&generator.body, &nested))
         }
         _ => ty.clone(),
     }
@@ -8359,35 +8442,19 @@ pub fn rewrite_ty(ty: &Ty, rewrite: &mut dyn TyRewrite) -> Result<Ty, ParamError
         }
         .into(),
         TyKind::Func(func) => TyKind::Func(Box::new(rewrite_func(func, rewrite)?)).into(),
-        TyKind::GenericFunc(generic) => {
-            rewrite.enter_signature(&generic.decls);
-            let rebuilt = (|| {
-                Ok(TyKind::GenericFunc(Box::new(GenericFuncTy {
-                    decls: generic
-                        .decls
-                        .iter()
-                        .map(|decl| rewrite_decl(decl, rewrite))
-                        .collect::<Result<_, _>>()?,
-                    func: rewrite_func(&generic.func, rewrite)?,
-                })))
-            })();
-            rewrite.exit_signature();
-            Ty::new(rebuilt?)
-        }
         TyKind::Generator(generator) => {
             rewrite.enter_signature(&generator.params);
             let rebuilt = (|| {
-                Ok(TyKind::Generator(Box::new(GeneratorTy {
-                    params: generator
-                        .params
-                        .iter()
-                        .map(|decl| rewrite_decl(decl, rewrite))
-                        .collect::<Result<_, _>>()?,
-                    result: rewrite_ty(&generator.result, rewrite)?,
-                })))
+                let params = generator
+                    .params
+                    .iter()
+                    .map(|decl| rewrite_decl(decl, rewrite))
+                    .collect::<Result<_, _>>()?;
+                let body = rewrite_ty(&generator.body, rewrite)?;
+                Ok(generator.rewritten(params, body))
             })();
             rewrite.exit_signature();
-            Ty::new(rebuilt?)
+            rebuilt?
         }
         TyKind::KgenSimd { dtype, width } => {
             let vector = rewrite_ty(&simd_node(dtype.clone(), width.clone()), rewrite)?;
@@ -8652,6 +8719,18 @@ pub(crate) fn deepened(context: &ParamContext, ty: &Ty) -> Ty {
         return ty.clone();
     }
     shift_indices(context, ty, Raise::SLOTS).unwrap_or_else(|_| ty.clone())
+}
+
+/// `ty`, which names what is around it from outside a signature, as a part of
+/// that signature names it, upstream's `IndexDepthAdjuster(1)`.
+pub(crate) fn within_one_signature(ty: &Ty) -> Ty {
+    shift_indices(&ParamContext::shared(), ty, Raise::INTO).unwrap_or_else(|_| ty.clone())
+}
+
+/// `ty`, a part of a signature that names none of its own parameters, as it is
+/// named outside that signature, upstream's `IndexDepthAdjuster(-1)`.
+pub(crate) fn outside_one_signature(ty: &Ty) -> Ty {
+    shift_indices(&ParamContext::shared(), ty, Raise::OUT_OF).unwrap_or_else(|_| ty.clone())
 }
 
 /// [`replace_parameters`] over one compile-time value.
@@ -9055,7 +9134,7 @@ fn symbolic_in(ty: &Ty, keyed: bool) -> bool {
         TyKind::Func(_) => ty
             .callable()
             .is_some_and(|func| func.types().any(|ty| symbolic_in(ty, keyed))),
-        TyKind::GenericFunc(_) | TyKind::Generator(_) => has_free_binders(ty),
+        TyKind::Generator(_) => has_free_binders(ty),
         TyKind::Overload(types)
         | TyKind::Tuple(types)
         | TyKind::RuntimePack(types)
@@ -9554,10 +9633,11 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
         TyKind::Assoc { base, args, .. } => {
             mentions(base, predicate) || args.iter().any(argument_mentions)
         }
-        TyKind::GenericFunc(generic) => mentions(
-            &TyKind::Func(Box::new(generic.func.clone())).into(),
-            &|ty| shallower(ty).is_some_and(|ty| predicate(&ty)),
-        ),
+        TyKind::Generator(generator) if generator.function().is_some() => {
+            mentions(&generator.body, &|ty| {
+                shallower(ty).is_some_and(|ty| predicate(&ty))
+            })
+        }
         TyKind::Func(func) => {
             let FuncTy {
                 params,
@@ -10240,9 +10320,9 @@ fn write_collector(f: &mut fmt::Formatter<'_>, stars: &str, element: Option<&Ty>
     write!(f, "{stars}{}", element.trim_start_matches('*'))
 }
 
-/// Render a callable signature; a generic contract (`decls`) renders its
-/// binders and trailing `where` constraints so a constrained-vs-unconstrained
-/// mismatch is visible in diagnostics. A closure's storage struct
+/// Render a callable signature; a generic one (`decls`) renders the binders it
+/// declares, with trailing `where` constraints, so a
+/// constrained-vs-unconstrained mismatch is visible in diagnostics. A closure's storage struct
 /// ([`crate::closure_trait`]) renders as its closure trait, which names its
 /// parameters and no environment.
 fn write_callable(
@@ -10258,7 +10338,7 @@ fn write_callable(
         raises,
         ..
     } = func;
-    if let Some(decls) = decls {
+    if let Some(decls) = decls.filter(|decls| !decls.is_empty()) {
         write!(f, "def")?;
         write_param_decls(f, decls)?;
         write!(f, "(")?;
@@ -10740,8 +10820,8 @@ fn declares_slots(decls: &[ParamDecl]) -> bool {
 
 /// `generic`'s binders and signature over the slots its binders take by
 /// position, each spelled by it (`$0`).
-fn over_slots(generic: &GenericFuncTy) -> (Vec<ParamDecl>, FuncTy) {
-    let (decls, bindings) = positional_slots(&generic.decls);
+fn over_slots(generic: &FuncGeneratorTy<'_>) -> (Vec<ParamDecl>, FuncTy) {
+    let (decls, bindings) = positional_slots(generic.decls);
     let func = generic
         .func
         .replace_parameters(&bindings)
@@ -11482,7 +11562,7 @@ mod encoding_tests {
             SymbolRef::new("Array"),
             vec![TyArg::Ty(Ty::int()), TyArg::expr(doubled)],
         ));
-        let function = TyKind::GenericFunc(Box::new(GenericFuncTy {
+        let function = Ty::func_generator(GenericFuncTy {
             decls,
             func: FuncTy {
                 environment: crate::origin::CallableEnvironment::Default,
@@ -11506,7 +11586,7 @@ mod encoding_tests {
                 ref_return: None,
                 defaults: None,
             },
-        }));
+        });
         let decoded = round_trip(&function);
         assert_eq!(decoded, function);
         assert_eq!(hash_of(&decoded), hash_of(&function));
@@ -12681,7 +12761,7 @@ mod generic_callable_identity_tests {
             SymbolRef::new("Array"),
             vec![TyArg::Ty(Ty::int()), TyArg::expr(width)],
         ));
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: vec![ParamDecl::Value {
                 id: ParamId::new(owner, 0),
                 name: name.to_string(),
@@ -12711,8 +12791,7 @@ mod generic_callable_identity_tests {
                 ref_return: None,
                 defaults: None,
             },
-        }))
-        .into()
+        })
     }
 
     #[test]
@@ -12735,7 +12814,7 @@ mod generic_callable_identity_tests {
     fn contract(callable: &Ty) -> Ty {
         let generic = callable.as_generic_func().expect("a generic callable");
         GenericFuncTy::contract(&generic.decls, &generic.func)
-            .map(|contract| TyKind::GenericFunc(Box::new(contract)).into())
+            .map(Ty::func_generator)
             .expect("a contract")
     }
 

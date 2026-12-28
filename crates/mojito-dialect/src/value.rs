@@ -217,9 +217,7 @@ impl Const {
             }
             // A generator read as a run-time value is upstream's trivial
             // register value of `!kgen.generator` type, which holds nothing.
-            CtValue::Generator(_)
-                if slot_ty.is_some_and(|ty| matches!(ty.kind(), TyKind::Generator(_))) =>
-            {
+            CtValue::Generator(_) if slot_ty.is_some_and(|ty| ty.as_generator().is_some()) => {
                 Some(Self::Value(value.clone()))
             }
             CtValue::Pointer { .. } if slot_ty.is_some_and(Ty::is_pointer) => {

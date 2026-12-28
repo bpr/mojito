@@ -1267,10 +1267,10 @@ impl CtValue {
             }
             // A generator binds a generator-typed parameter whose
             // conversion the checker proved.
-            (value @ Self::Generator(_), TyKind::Generator(_)) => Some(value),
+            (value @ Self::Generator(_), _) if ty.as_generator().is_some() => Some(value),
             // A callable binder's value is the symbol of the function it is
             // bound to, which a read materializes as that function.
-            (value @ Self::FuncSymbol(_), TyKind::Func(_) | TyKind::GenericFunc(_)) => Some(value),
+            (value @ Self::FuncSymbol(_), _) if ty.is_function() => Some(value),
             // `Int`, `UInt`, and `Float64` hold their one lane as the host
             // scalar.
             (Self::Simd { dtype, lanes }, kind)

@@ -1092,11 +1092,8 @@ pub fn inflated_function_name(signature: &Ty) -> String {
     // (`raises E`) is digested beside it: two functions raising different
     // types are two signatures.
     let typed_error = mojito_types::types::callable_contract_ty(&canonical)
-        .and_then(|callable| match callable.kind() {
-            mojito_types::types::TyKind::Func(func) => func.raised_error(),
-            mojito_types::types::TyKind::GenericFunc(generic) => generic.func.raised_error(),
-            _ => None,
-        })
+        .and_then(mojito_types::types::Ty::callable)
+        .and_then(mojito_types::types::FuncTy::raised_error)
         .filter(|error| !error.is_error())
         .map(|error| format!("raises {error}"));
     let spelling = std::iter::once(canonical.to_string())

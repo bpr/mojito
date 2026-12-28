@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A generic function's type is a generator over its parameters (R2144), as
+  upstream's `FuncTypeGeneratorType` is a view of its one `GeneratorType`:
+  `TyKind::GenericFunc` is gone, `Ty::as_generic_func` reads the view, and
+  `GeneratorTy::result` is `body`. A generator that yields a function type,
+  `__generator_type[n: Int] def(x: Int) thin -> Int`, used to be refused below
+  the check. It is now a type of its own, distinct from `def[n: Int](x: Int)
+  thin -> Int`, as at the pin. Nested generator types that name each other's
+  parameters differently are now different types, and binding a generator's
+  parameters no longer moves a parameter of the signature around it. The
+  artifact format is 2.3, and 2.0 to 2.2 are still read.
+
 - A function type owns its own parameters by position (R1768), as upstream's
   signature does: `ParamId::signature_slot` is upstream's
   `#kgen.param.index.ref<depth, index>`. Two aliases, or an alias and an inline

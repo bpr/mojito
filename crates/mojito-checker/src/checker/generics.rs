@@ -10,7 +10,7 @@ use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
-use mojito_types::types::{FuncTy, GenericFuncTy};
+use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
 pub use mojito_types::types::{map_tyargs, substitute};
 
 pub(super) fn unify(
@@ -795,13 +795,18 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
         // names, its own binders excepted (`def(Scalar[Self.dtype])`), and
         // an existential over a trait-valued binder (`Some[Self.Tr]`) is
         // bounded by the trait it binds.
-        TyKind::Func(_)
-        | TyKind::GenericFunc(_)
-        | TyKind::Param {
-            trait_param: Some(_),
-            ..
-        } => mojito_types::types::replace_parameters(&context, ty, bindings, 0)
-            .unwrap_or_else(|_| ty.clone()),
+        kind if kind.callable().is_some()
+            || matches!(
+                kind,
+                TyKind::Param {
+                    trait_param: Some(_),
+                    ..
+                }
+            ) =>
+        {
+            mojito_types::types::replace_parameters(&context, ty, bindings, 0)
+                .unwrap_or_else(|_| ty.clone())
+        }
         // A symbolic lane dtype or width closes the same way and
         // re-canonicalizes (`Scalar[Self.dt]` at `dt = DType.int` is `Int`).
         // A symbolic literal value closes the same way.
@@ -1544,7 +1549,7 @@ impl Checker<'_> {
         callable: Ty,
         arguments: &[mojito_ast::ast::ParamArg],
     ) -> Result<BoundCallableValue, TypeError> {
-        let TyKind::GenericFunc(generic) = callable.kind() else {
+        let Some(generic) = callable.as_generic_func() else {
             return Ok(BoundCallableValue {
                 contract: callable,
                 view: Vec::new(),
@@ -1557,8 +1562,8 @@ impl Checker<'_> {
             arguments: tyargs,
             mut origins,
             ..
-        } = self.resolve_use_params(name, &generic.decls, arguments, &[], &[])?;
-        origins.extend(raw_origin_bindings(&generic.decls, &origins));
+        } = self.resolve_use_params(name, generic.decls, arguments, &[], &[])?;
+        origins.extend(raw_origin_bindings(generic.decls, &origins));
         let open = generic
             .decls
             .iter()
@@ -1568,9 +1573,9 @@ impl Checker<'_> {
             })
             .cloned()
             .collect();
-        let declared = self.declared_symbol_arguments(&generic.decls, &tyargs, &origins);
+        let declared = self.declared_symbol_arguments(generic.decls, &tyargs, &origins);
         let bound = self.bind_bracket_origins(callable.clone(), &origins);
-        let Some(GenericFuncTy { decls, func }) = bound.as_generic_func() else {
+        let Some(FuncGeneratorTy { decls, func }) = bound.as_generic_func() else {
             return Ok(BoundCallableValue {
                 contract: bound,
                 view: tyargs,
@@ -1662,8 +1667,9 @@ impl Checker<'_> {
             // A bare reference or an empty bracket binds none of the
             // declared parameters, defaulted ones included, so the function
             // stays parametric; only inferred origins are left to bind.
-            TyKind::GenericFunc(generic)
-                if arguments.is_empty() && ParamDecl::first_unbound(&generic.decls).is_some() =>
+            _ if let Some(generic) = callable.as_generic_func()
+                && arguments.is_empty()
+                && ParamDecl::first_unbound(generic.decls).is_some() =>
             {
                 Ok((callable, Vec::new()))
             }
@@ -1671,8 +1677,8 @@ impl Checker<'_> {
             // generator over them, as upstream's partial binding is: each
             // call of the value infers them. Only a `_`, a `...`, or an
             // infer-only binder leaves one open.
-            TyKind::GenericFunc(generic) => {
-                let decls = generic.decls.clone();
+            _ if let Some(generic) = callable.as_generic_func() => {
+                let decls = generic.decls.to_vec();
                 let BoundCallableValue {
                     contract,
                     declared: bound,
@@ -1680,16 +1686,14 @@ impl Checker<'_> {
                     ..
                 } = self.bind_generic_callable_value(name, callable, arguments)?;
                 reject_unspelled_origins(name, (&decls, arguments), &open)?;
-                let contract = match contract.into_kind() {
-                    TyKind::Func(func) if !open.is_empty() => {
-                        TyKind::GenericFunc(Box::new(GenericFuncTy {
-                            decls: open,
-                            func: *func,
-                        }))
-                    }
-                    other => other,
+                let contract = match contract.kind() {
+                    TyKind::Func(func) if !open.is_empty() => Ty::func_generator(GenericFuncTy {
+                        decls: open,
+                        func: (**func).clone(),
+                    }),
+                    _ => contract,
                 };
-                Ok((contract.into(), bound))
+                Ok((contract, bound))
             }
             TyKind::Func(_) if arguments.is_empty() => Ok((callable, Vec::new())),
             TyKind::Func(_) => Err(TypeError::WrongTypeArgCount {
@@ -1872,9 +1876,13 @@ impl Checker<'_> {
         }
         let mut function = declared.clone();
         match ty.kind() {
-            TyKind::GenericFunc(generic) if own.is_empty() => function
-                .arguments
-                .extend(generic.decls.iter().map(ParamDecl::own_argument)),
+            _ if let Some(generic) = ty.as_generic_func()
+                && own.is_empty() =>
+            {
+                function
+                    .arguments
+                    .extend(generic.decls.iter().map(ParamDecl::own_argument));
+            }
             TyKind::Func(_) if own.is_empty() => {
                 function = self.shared_defaults(function, None, &ty);
             }
@@ -2650,14 +2658,11 @@ impl Checker<'_> {
     /// callable (a callable parameter, a `comptime` binding) rather than a
     /// runtime value holding one.
     fn binds_bracket_parameters(&self, name: &str) -> bool {
-        self.lookup(name).is_some_and(|ty| {
-            matches!(
-                ty.kind(),
-                TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-            ) || super::is_closure_storage(ty)
-        }) && (self.lookup_callable_origins(name).is_some()
-            || self.is_compile_time_binding(name)
-            || self.is_value_parameter(name))
+        self.lookup(name)
+            .is_some_and(|ty| ty.is_function_or_overload() || super::is_closure_storage(ty))
+            && (self.lookup_callable_origins(name).is_some()
+                || self.is_compile_time_binding(name)
+                || self.is_value_parameter(name))
     }
 
     /// The candidates `source` reads as a function value, or `None` when it
@@ -2679,11 +2684,7 @@ impl Checker<'_> {
                 let Some(callable) = self.lookup(name).cloned() else {
                     return Ok(None);
                 };
-                if !matches!(
-                    callable.kind(),
-                    TyKind::Func(_) | TyKind::GenericFunc(_) | TyKind::Overload(_)
-                ) && !super::is_closure_storage(&callable)
-                {
+                if !callable.is_function_or_overload() && !super::is_closure_storage(&callable) {
                     return Ok(None);
                 }
                 self.check_capture_access(name, false)?;
@@ -3174,20 +3175,9 @@ fn takes_defaults(ty: &Ty) -> bool {
 }
 
 /// `ty`, a function type, with its defaults those `function` declares.
-fn holding_defaults(ty: Ty, function: FuncSymbolRef) -> Ty {
-    let defaults = Some(Box::new(function));
-    match ty.into_kind() {
-        TyKind::Func(func) => TyKind::Func(Box::new(FuncTy { defaults, ..*func })),
-        TyKind::GenericFunc(generic) => {
-            let GenericFuncTy { decls, func } = *generic;
-            TyKind::GenericFunc(Box::new(GenericFuncTy {
-                decls,
-                func: FuncTy { defaults, ..func },
-            }))
-        }
-        other => other,
-    }
-    .into()
+fn holding_defaults(mut ty: Ty, function: FuncSymbolRef) -> Ty {
+    ty.update_callable(|func| func.defaults = Some(Box::new(function)));
+    ty
 }
 
 /// The function values a callable read selects among, as
@@ -3247,11 +3237,10 @@ fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
     if sig.declared.is_empty() {
         return TyKind::Func(Box::new(func)).into();
     }
-    TyKind::GenericFunc(Box::new(GenericFuncTy {
+    Ty::func_generator(GenericFuncTy {
         decls: sig.declared.clone(),
         func,
-    }))
-    .into()
+    })
 }
 
 /// `func`, a method's call surface, with its `self` receiver of type
@@ -3341,15 +3330,12 @@ fn bind_callable_ref_origins(
     mut callable: Ty,
     tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
 ) -> Ty {
-    callable.update(|kind| {
-        let Some(FuncTy {
+    callable.update_callable(|func| {
+        let FuncTy {
             ref_params,
             ref_return,
             ..
-        }) = kind.callable_mut()
-        else {
-            return;
-        };
+        } = func;
         for signature in ref_params
             .iter_mut()
             .flatten()
@@ -3447,17 +3433,14 @@ fn bind_callable_origins(
     if callable.callable().is_none() {
         return callable;
     }
-    callable.update(|kind| {
-        let Some(FuncTy {
+    callable.update_callable(|func| {
+        let FuncTy {
             params,
             variadic,
             kw_variadic,
             ret,
             ..
-        }) = kind.callable_mut()
-        else {
-            return;
-        };
+        } = func;
         let bind = |ty: &mut Ty| *ty = bind_struct_origins(ty, tails, binder_mutability);
         params.iter_mut().for_each(bind);
         variadic

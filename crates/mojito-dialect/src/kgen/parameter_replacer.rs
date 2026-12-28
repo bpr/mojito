@@ -419,7 +419,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
 
     /// The declarations and the body of `generator` with their parts replaced,
     /// its own parameters among them: a walk enters no scope for a signature it
-    /// is given.
+    /// is given. A function type in place of a parameter the body was is what the
+    /// generator yields ([`generator::body_of`]).
     pub fn signature(&mut self, generator: &GeneratorType) -> Result<GeneratorType, ParamError> {
         let mut inputs = Vec::with_capacity(generator.inputs.len());
         let mut decls = Vec::with_capacity(generator.decls.len());
@@ -428,9 +429,15 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             inputs.push(input);
             decls.push(decl);
         }
+        let body = self.ty(generator.body)?;
+        let body = if isa::<FuncType>(self.ctx, generator.body) {
+            body
+        } else {
+            generator::body_of(self.ctx, body)?
+        };
         Ok(GeneratorType {
             inputs,
-            body: self.ty(generator.body)?,
+            body,
             params: self.pog_list(&generator.params)?,
             decls,
         })

@@ -608,6 +608,8 @@ assets/ok/function_values_of_one_shape.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_binds_origin_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_runtime_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_type_construction.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/generator_type_nested_binders.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/generator_type_over_function.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_type_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_type_result_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/generator_type_result_composition.mojo	-	ineligible	no-scalar-entry-shape

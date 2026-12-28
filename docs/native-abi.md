@@ -266,7 +266,7 @@ Rules:
   (`mjthunk_<n>`, outside the `mj_` mangle image); `env` points at the
   frame-local environment record of the creating `mojito.closure_make`, or is null
   for a bare function value or empty-capture closure. Generic callable
-  values (`TyKind::GenericFunc`) have no representation: monomorphization turns
+  values (a `TyKind::Generator` over a `TyKind::Func`) have no representation: monomorphization turns
   each call through one into a direct call to its instance, passing a
   by-reference environment's places as the lifted body's leading reference
   arguments. A by-value environment has nowhere to live and rejects.

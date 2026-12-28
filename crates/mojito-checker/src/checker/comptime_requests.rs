@@ -188,14 +188,9 @@ impl CalleeOracle for super::Checker<'_> {
     fn callee(&self, name: &str) -> Callee {
         let shadowed = self.binding_scope(name).is_some_and(|scope| scope != 0);
         let function = self.overload_sets.is_function(name)
-            || matches!(
-                self.lookup(name).map(mojito_types::types::Ty::kind),
-                Some(
-                    mojito_types::types::TyKind::Func(_)
-                        | mojito_types::types::TyKind::GenericFunc(_)
-                        | mojito_types::types::TyKind::Overload(_)
-                )
-            );
+            || self
+                .lookup(name)
+                .is_some_and(mojito_types::types::Ty::is_function_or_overload);
         if shadowed {
             Callee::Other
         } else if function {

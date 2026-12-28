@@ -20,8 +20,9 @@
 //! A `!kgen.generator` holds one input type and one pog per declaration,
 //! the `where` constraints as body constraints, and what a declaration
 //! keeps beyond those ([`DeclExtra`]). Its body is a `!kgen.func` exactly
-//! when it is a generic function's (`GenericFunc`): a `Generator` yielding
-//! a function type is refused, since the two would be one type.
+//! when it is a generic function's. One that yields a function type is over
+//! a generator of no parameters over that function
+//! ([`crate::kgen::param::generator::body_of`]).
 //!
 //! Import refuses a shape the type does not keep.
 

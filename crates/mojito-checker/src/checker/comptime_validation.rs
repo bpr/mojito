@@ -1039,9 +1039,7 @@ impl Checker<'_> {
     /// The symbol of the capture-free nested `def` the binding `name` holds
     /// ([`Self::record_nested_symbol`]), its own binders left open.
     pub(super) fn nested_binding_symbol(&self, name: &str) -> Option<FuncSymbolRef> {
-        let function = self
-            .lookup(name)
-            .is_some_and(|ty| matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)));
+        let function = self.lookup(name).is_some_and(Ty::is_function);
         if !function || !self.compile_time_callee(name) {
             return None;
         }
@@ -1060,8 +1058,7 @@ pub(super) fn admits_type(ty: &Ty) -> bool {
             | TyKind::AnyTrait(_)
             | TyKind::Dependent(_)
             | TyKind::ParamList(_)
-            | TyKind::Generator(_)
-    )
+    ) || ty.as_generator().is_some()
 }
 
 /// The rejection of a raw parameter list (`KGENParamList[T]`, a pack's
@@ -4714,7 +4711,7 @@ impl Checker<'_> {
             && generator
                 .meta()
                 .as_value()
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::Generator(_)))
+                .is_some_and(|ty| ty.as_generator().is_some())
         {
             if let Some(annotation) = annotation {
                 let expected = self
@@ -7964,10 +7961,8 @@ fn generator_result_traits(expr: &ParamExpr) -> Option<Vec<String>> {
     let ParamKind::BindParams { generator, args } = expr.kind() else {
         return None;
     };
-    let TyKind::Generator(ty) = generator.meta().as_value()?.kind() else {
-        return None;
-    };
-    match ty.result.kind() {
+    let ty = generator.meta().as_value()?.as_generator()?;
+    match ty.body.kind() {
         TyKind::Trait(traits) if args.iter().all(Option::is_some) => Some(traits.clone()),
         _ => None,
     }

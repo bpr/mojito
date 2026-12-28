@@ -32,7 +32,9 @@ use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, GenericFuncTy, VariantIndex, same_generic_callable};
+use mojito_types::types::{
+    FuncGeneratorTy, FuncTy, GenericFuncTy, VariantIndex, same_generic_callable,
+};
 use mojito_types::types::{ScalarKind, TyKind};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
@@ -356,7 +358,7 @@ pub(crate) fn is_unbound_parametric_function(ty: &Ty) -> bool {
 /// (`Add[1, _]`) is one: upstream's trivial register value of
 /// `!kgen.generator` type.
 pub(crate) fn is_unbound_generic_function(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::GenericFunc(_)) && is_unbound_parametric_function(ty)
+    ty.is_generic_function() && is_unbound_parametric_function(ty)
 }
 
 /// A static type checker over the parsed AST.
@@ -1807,7 +1809,7 @@ impl<'c> Checker<'c> {
                     .iter()
                     .any(|candidate| self.coerces_by_origins(candidate, &signature)),
                 TyKind::Func(_) => self.coerces_by_origins(from, &signature),
-                TyKind::GenericFunc(_) => {
+                _ if from.is_generic_function() => {
                     self.coerces_by_origins(from, &signature)
                         || same_generic_callable(from, &signature)
                 }
@@ -2047,21 +2049,11 @@ impl<'c> Checker<'c> {
         {
             return true;
         }
-        if matches!(
-            (from.kind(), to.kind()),
-            (TyKind::GenericFunc(_), TyKind::GenericFunc(_))
-        ) && callable_bound_accepts(from, to)
-        {
-            return true;
-        }
-        if matches!(
-            (from.kind(), to.kind()),
-            (TyKind::GenericFunc(_), TyKind::GenericFunc(_))
-        ) {
+        if from.is_generic_function() && to.is_generic_function() {
             return callable_bound_accepts(from, to);
         }
         let (
-            Some(GenericFuncTy { decls, func }),
+            Some(FuncGeneratorTy { decls, func }),
             Some(FuncTy {
                 params: expected_params,
                 ret: expected_ret,
@@ -2691,9 +2683,7 @@ impl<'c> Checker<'c> {
                     constructed,
                     lent_mutable,
                 );
-                if matches!(from.kind(), TyKind::GenericFunc(_))
-                    && matches!(parameter.kind(), TyKind::GenericFunc(_))
-                {
+                if from.is_generic_function() && parameter.is_generic_function() {
                     parametric_parameter.set(true);
                 }
                 (self.coerces_by_origins(from, &parameter)
@@ -5067,14 +5057,8 @@ impl RaiseSiteKind {
 /// The first declared binder of the generator `ty` a bare reference leaves
 /// unbound, read off its whole declared list ([`ParamDecl::first_unbound`]).
 fn first_unbound_parameter(ty: &Ty) -> Option<(String, String)> {
-    match ty.kind() {
-        TyKind::GenericFunc(generic) => {
-            mojito_types::types::ParamDecl::first_unbound(&generic.decls)
-        }
-        _ => ty
-            .generator_params()
-            .and_then(mojito_types::types::ParamDecl::first_unbound),
-    }
+    ty.generator_params()
+        .and_then(mojito_types::types::ParamDecl::first_unbound)
 }
 
 mod places;
@@ -5190,7 +5174,7 @@ mod dependent_callable_signature_tests {
                     .expect("an Int is a constant"),
             )
             .expect("Int + Int builds");
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: vec![ParamDecl::Value {
                 id: ParamId::new(&format!("$contract:{binder}"), 0),
                 name: binder.to_string(),
@@ -5224,14 +5208,13 @@ mod dependent_callable_signature_tests {
                 ref_return: None,
                 defaults: None,
             },
-        }))
-        .into()
+        })
     }
 
     fn callable_with_parameter_role(role: mojito_ast::ast::ParamKind) -> Ty {
         let mut callable = indexed_callable("index", 0);
-        callable.update(|kind| {
-            let Some(FuncTy {
+        callable.update_callable(|func| {
+            let FuncTy {
                 params,
                 names,
                 required,
@@ -5240,10 +5223,7 @@ mod dependent_callable_signature_tests {
                 conventions,
                 ref_params,
                 ..
-            }) = kind.callable_mut()
-            else {
-                unreachable!("indexed_callable constructs a generic function")
-            };
+            } = func;
             let parameter = params.pop().expect("one regular parameter");
             names.clear();
             required.clear();

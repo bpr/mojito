@@ -1747,11 +1747,10 @@ fn twice_ty() -> Ty {
     let TyKind::Func(func) = callable().kind().clone() else {
         unreachable!("`callable` builds a function type");
     };
-    TyKind::GenericFunc(Box::new(crate::types::GenericFuncTy {
+    Ty::func_generator(crate::types::GenericFuncTy {
         decls: vec![int_decl("twice", 0, "n")],
         func: *func,
-    }))
-    .into()
+    })
 }
 
 #[test]
@@ -1853,7 +1852,7 @@ fn a_partial_binding_is_read_in_what_it_leaves_open() {
     let rest = partial.meta().as_value().and_then(Ty::as_generator);
     let rest = rest.expect("a generator over the open slot");
     assert_eq!(
-        rest.result,
+        rest.body,
         TyKind::Struct(SymbolRef::new("S"), vec![TyArg::value(CtValue::Int(3))])
     );
     assert!(matches!(
@@ -1867,7 +1866,7 @@ fn a_partial_binding_is_read_in_what_it_leaves_open() {
 #[test]
 fn a_nested_generators_own_parameters_are_not_replaced() {
     let context = ParamContext::shared();
-    let owner = crate::types::GENERATOR_BINDER_OWNER;
+    let owner = crate::types::CONTRACT_BINDER_OWNER;
     let own = int_param(&context, owner, 0, "n");
     let result = TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(own.clone())]);
     let inner = Ty::generator(vec![int_decl(owner, 0, "n")], result.into());
@@ -1915,7 +1914,10 @@ fn an_index_is_raised_inside_a_type_and_a_proposition() {
 #[test]
 fn bind_params_applies_a_member_read_and_waits_on_a_parameter() {
     let context = ParamContext::shared();
-    let generator_ty = Ty::generator(vec![int_decl("$generator", 0, "Idx")], Ty::int());
+    let generator_ty = Ty::generator(
+        vec![int_decl(crate::types::CONTRACT_BINDER_OWNER, 0, "Idx")],
+        Ty::int(),
+    );
     let subject = context.type_shape(
         TyKind::Param {
             binder: ParamRef {

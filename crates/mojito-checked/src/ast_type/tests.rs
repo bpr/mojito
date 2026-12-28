@@ -429,12 +429,12 @@ fn samples() -> Vec<Ty> {
         function(vec![Ty::int()]),
         defaulted("use", Vec::new()),
         defaulted("times", Vec::new()),
-        TyKind::GenericFunc(Box::new(GenericFuncTy {
+        Ty::func_generator(GenericFuncTy {
             decls: Vec::new(),
             func: func(vec![Ty::int()], None),
-        }))
-        .into(),
+        }),
         Ty::generator(Vec::new(), Ty::int()),
+        Ty::generator(Vec::new(), function(vec![Ty::int()])),
         parameter(0, "T", None),
         parameter(6, "F", Some(function(vec![Ty::int()]))),
         pack.clone(),
@@ -561,11 +561,10 @@ fn each_type_shows_as_its_ty_does() {
         contract
     };
     let plain: Ty = TyKind::Func(Box::new(contract(CallableEnvironment::Thin))).into();
-    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+    let generic: Ty = Ty::func_generator(GenericFuncTy {
         decls: Vec::new(),
         func: contract(CallableEnvironment::Default),
-    }))
-    .into();
+    });
     declare_closure_trait("$closure$1$__storage", &plain);
     declare_closure_trait("$closure$2$__storage", &generic);
     let origin = || TyArg::Origin(Origin::Static, OriginKind::Origin);
@@ -660,7 +659,7 @@ fn an_instance_is_its_template_to_a_type_comparison_alone() {
 fn a_signatures_own_parameter_is_no_reference() {
     let ctx = registered_context();
     let own = parameter(0, "T", None);
-    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+    let generic: Ty = Ty::func_generator(GenericFuncTy {
         decls: vec![ParamDecl::Type {
             id: id("f", 0),
             name: "T".to_string(),
@@ -674,8 +673,7 @@ fn a_signatures_own_parameter_is_no_reference() {
             constraints: Vec::new(),
         }],
         func: func(vec![own.clone(), parameter(1, "U", None)], None),
-    }))
-    .into();
+    });
     assert!(handle(&ctx, &own).names_binder(&ctx, &id("f", 0)));
     let generic = handle(&ctx, &generic);
     assert!(!generic.names_binder(&ctx, &id("f", 0)));

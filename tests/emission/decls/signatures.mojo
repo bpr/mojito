@@ -234,3 +234,17 @@ struct Plain(Scaled):
 
     def factor(self) -> Int:
         return self.x
+
+
+# A generator that yields a function has a generator of no parameters over the
+# function for its body, where a generic function's body is the function.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "yields_a_function"
+# CHECK-SAME: Index(1)]>)>)]>], kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <Thin
+def yields_a_function[G: __generator_type[n: Int] def() thin -> None]():
+    pass
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "is_a_function"
+# CHECK-SAME: Index(1)]>)>)]>], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <Thin
+def is_a_function[F: def[n: Int]() thin -> None]():
+    pass

@@ -636,7 +636,7 @@ body names is declared by the function's own declaration
 (`MirFunctionDeclaration.param_decls`), by the struct a method's lowered
 name is prefixed with (`MirStructDeclaration.param_decls`, since a method's
 declaration carries only its own binders), by a generic callable signature
-enclosing the occurrence (`Ty::GenericFunc.decls`), or it is a *contract
+enclosing the occurrence (`GeneratorTy::params`), or it is a *contract
 binder*: one whose owner starts with `$` — a `$contract` slot (`$contract^1`
 for the contract a signature further out), a `$synthetic:Some[Trait]` witness
 request — bound by the construct that spells it. A reference's recorded kind is the binder's declared kind. A

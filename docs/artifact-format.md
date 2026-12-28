@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 2.2
+# Mojito Artifact Format, Version 2.3
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <2, 2>]
+  [mojito_artifact_version: mojito.artifact_version <2, 3>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -32,7 +32,10 @@ type's `where` clause is written (`Located<clause, file, start, end>`,
 `ConstraintPayload::Located`), and names a function type's own parameters by
 position (`$contract`, and `$contract^1` a signature further out) where 2.1
 gave each function type an owner of its own (`$callable:…`), which this reader
-still reads. A module without the attribute is
+still reads. Minor 3 names the parameters of every other generator type the
+same way, where 2.2 gave them all one owner (`$generator`), which this reader
+still reads, and holds a generator that yields a function as one over a
+generator of no parameters over the function. A module without the attribute is
 plain dialect text, the form `mojito emit-dialect` and `mojito import-mojo`
 print and the pass goldens under `tests/dialect_passes` hold. `import-mojo`
 prints what the emitter built, linking `std`, its drops not elaborated and

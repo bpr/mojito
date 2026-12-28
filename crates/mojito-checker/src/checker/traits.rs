@@ -1345,7 +1345,7 @@ impl Checker<'_> {
             self.resolve_struct_fields(declaration)?;
         if callable_conformance
             .as_ref()
-            .is_some_and(|ty| !matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_)))
+            .is_some_and(|ty| !ty.is_function())
         {
             return Err(TypeError::Unsupported(
                 "callable conformance must be a def(...) function type".to_string(),
@@ -2904,10 +2904,7 @@ impl Checker<'_> {
                 .then(|| self.function_symbol_signature(&function.symbol))
                 .flatten()
                 .filter(|ty| matches!(ty.kind(), TyKind::Func(_)))
-                .or_else(|| {
-                    matches!(self_ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
-                        .then(|| self_ty.clone())
-                }),
+                .or_else(|| self_ty.is_function().then(|| self_ty.clone())),
             CtValue::Simd { dtype, lanes } => Some(mojito_types::types::canonical_simd_ty(
                 *dtype,
                 lanes.len() as i64,
@@ -4564,14 +4561,14 @@ impl Checker<'_> {
         &self,
         bounds: &[String],
         member: &str,
-    ) -> Option<(&[ParamDecl], &Ty)> {
+    ) -> Option<(&[ParamDecl], Ty)> {
         bounds
             .iter()
             .filter_map(|b| self.traits.get(b))
             .find_map(|info| match info.comptime_members.get(member) {
                 Some(CtMemberReq::Value(ty)) => ty
                     .as_generator()
-                    .map(|generator| (generator.params.as_slice(), &generator.result)),
+                    .map(|generator| (generator.params.as_slice(), generator.yielded())),
                 _ => None,
             })
     }
@@ -4999,7 +4996,7 @@ fn generator_witnesses(decls: &[ParamDecl], body: &ParamExpr, expected: &Ty) -> 
                 && value
                     .clone()
                     .materialize_as(&rebind_generator_result(
-                        &required.result,
+                        &required.yielded(),
                         &required.params,
                         decls,
                     ))

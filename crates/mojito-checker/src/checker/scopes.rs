@@ -564,10 +564,10 @@ impl Checker<'_> {
             {
                 Ok(value_ty.clone())
             }
-            TyKind::GenericFunc(_) if super::is_unbound_parametric_function(value_ty) => {
+            _ if super::is_unbound_generic_function(value_ty) => {
                 Err(super::parametric_runtime_closure(value_ty))
             }
-            TyKind::GenericFunc(_) => Ok(value_ty.clone()),
+            _ if value_ty.is_generic_function() => Ok(value_ty.clone()),
             TyKind::Func(_) | TyKind::Overload(_) => Err(TypeError::ClosureEscape),
             _ => Ok(default_literal(value_ty)),
         }
