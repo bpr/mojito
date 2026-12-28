@@ -34,7 +34,7 @@ fn each_op_declares_its_effects() {
 fn an_ordering_is_its_attribute_or_its_expression() {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
-    let params = ParamContext::detached();
+    let params = ParamContext::shared();
     let closed = order(AtomicOrdering::AcqRel);
     let ordering = Ordering::import(&ctx, &closed).unwrap();
     assert_eq!(ordering, Ordering::Known(AtomicOrdering::AcqRel));

@@ -1413,6 +1413,11 @@ copies.
     cycle.
   - `Compiler` makes the one Pliron context of a compile and hands it to the
     check, the emitter, and the elaborator.
+  - The check's own types are nodes of one context per process
+    (`ParamContext::shared`, R609), which `Ty::new` reaches without being
+    handed it. The bundled package's types are decoded once per process and
+    shared by its compiles, so they cannot be nodes of a compile's context
+    until R3571 decodes them into it.
   - Correct the entries of `waist-w7a`, `waist-w7b`, and `waist-w7c`.
   - Done when the checker holds the context the emitter builds in.
   - The owner approved the crate edges of stages W7 and W9 on 2026-12-25
@@ -13719,27 +13724,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     declaration on decode; then the permit goes.
   - Found while landing R604's first slices (2026-10-10).
   - Depends on R561.
-  - Model: Opus, Not Planned.
-
-- [ ] **R609 A type's identity below the check is its structure, not its
-  storage**
-
-  Mono, HIR, the emitter, and the artifact reader build types without the
-  compilation's context, so two equal types there may be distinct nodes and
-  equality keeps a structural fallback where MLIR compares pointers.
-  - Only the checker's recorded types are uniqued
-    (`ParamContext::intern_ty`, at `body_carry`'s handoff); a type built
-    later is a fresh node.
-  - `ParamExpr`'s detached contexts (`ParamContext::detached()`, about 70
-    sites below the check) have the same gap.
-  - The lever: one compilation context reaches every phase that builds a
-    type, carried by `CheckedProgram` across the waist, and `Ty::new`
-    takes it.
-  - Probe: two struct values of one value and two spellings are equal and
-    are two nodes (`param_expr::is_one_node`), so equality between two nodes
-    of one context still compares their fields.
-  - Found while landing R585 (2026-10-10).
-  - Depends on R610.
   - Model: Opus, Not Planned.
 
 - [ ] **R3160 An op's location is fused from its results' spans, where

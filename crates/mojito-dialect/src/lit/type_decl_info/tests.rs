@@ -271,7 +271,7 @@ fn a_pack_s_field_holds_the_application_s_types() {
     assert_eq!(asked.fields(&forwarding), stored(vec![forwarded]));
     let own = bounded(name, 0, "*Ts", &[]);
     assert_eq!(asked.fields(&over(name, &[&own])), stored(vec![own]));
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let own = context.decl_ref(id(name, 0), "Ts", MetaTy::type_pack_of(&[], None));
     let reversed = context.list_reverse(&own).expect("a list");
     assert_eq!(
@@ -362,7 +362,7 @@ fn a_type_is_translated_as_its_one_register_field() {
 /// included, and a removed argument a field reads leaves the fields open.
 #[test]
 fn a_field_is_read_at_the_struct_s_arguments() {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let length = context.decl_ref(id("Counter", 1), "length", MetaTy::Value(Ty::int()));
     let counted = |length: TyArg| applied("Held", vec![length]);
     let counter = structure(
@@ -478,7 +478,7 @@ fn a_vector_is_its_instance_or_its_template() {
     let asked = Asked::of(vec![template, declared], Vec::new());
     let open = mojito_types::types::simd_ty_from_slots(
         SimdDtype::Known(Dtype::Int),
-        SimdWidth::Expr(ParamContext::detached().decl_ref(
+        SimdWidth::Expr(ParamContext::shared().decl_ref(
             id("f", 0),
             "n",
             MetaTy::Value(mojito_types::types::simd_length_ty()),

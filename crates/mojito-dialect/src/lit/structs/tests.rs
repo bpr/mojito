@@ -53,7 +53,7 @@ fn written() -> StructDeclaration {
         id: ParamId::new("S.Iter", slot),
         name: name.into(),
     };
-    let n = ParamContext::detached().decl_ref(ParamId::new("S", 0), "n", MetaTy::int());
+    let n = ParamContext::shared().decl_ref(ParamId::new("S", 0), "n", MetaTy::int());
     let holds = GenericConstraint::Bool(true);
     StructDeclaration {
         name: "S".to_string(),

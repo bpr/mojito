@@ -738,7 +738,7 @@ impl Checker {
         );
         let moved = |ty: &Ty| {
             mojito_types::types::replace_parameters(
-                &mojito_types::param_expr::ParamContext::detached(),
+                &mojito_types::param_expr::ParamContext::shared(),
                 ty,
                 &bindings,
                 0,

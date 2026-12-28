@@ -826,7 +826,7 @@ impl Checker {
         if value.is_placeholder() {
             return;
         }
-        let value = self.param_context.intern(value);
+        let value = value.clone();
         let mut record = self.record_at(span.clone());
         if let Some((recorded, literal_target)) = record.param_constant_mut() {
             *recorded = value;

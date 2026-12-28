@@ -54,7 +54,7 @@ fn a_pointer_lends_what_its_type_decodes_to() {
         Mutability::Immutable,
         Mutability::Param(Box::new(ParamRef::unbound("m"))),
     ];
-    for origin in samples(&ParamContext::new()) {
+    for origin in samples(&ParamContext::shared()) {
         for mutability in &mutabilities {
             let ty = Ty::pointer(
                 Ty::int(),

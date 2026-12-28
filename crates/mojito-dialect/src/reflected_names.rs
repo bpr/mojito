@@ -430,7 +430,7 @@ mod tests {
     fn a_closed_type_is_named_as_the_check_names_it() {
         let mut ctx = Context::new();
         crate::register(&mut ctx).expect("registers");
-        let params = ParamContext::new();
+        let params = ParamContext::shared();
         let module_of = |name: &str| (name != "List").then(|| "probe".to_string());
         let mut samples = crate::types::tests::samples(&params);
         samples.extend(crate::kgen::func::tests::samples(&params));

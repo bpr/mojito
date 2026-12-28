@@ -1544,7 +1544,7 @@ mod tests {
     #[test]
     fn an_applications_arguments_erase_their_origins() {
         let ctx = &Context::new();
-        let params = ParamContext::new();
+        let params = ParamContext::shared();
         let erased = |origin| {
             let shape = params.type_shape(span(immutable(), origin));
             let applied = params.apply("len", &[shape], MetaTy::value(Ty::int()));
@@ -1562,7 +1562,7 @@ mod tests {
     #[test]
     fn an_applications_origins_do_not_part_two_structs() {
         let ctx = &Context::new();
-        let params = ParamContext::new();
+        let params = ParamContext::shared();
         let holding = |function: &str, origin| {
             let shape = params.type_shape(span(immutable(), origin));
             let applied = params.apply(function, &[shape], MetaTy::value(Ty::int()));

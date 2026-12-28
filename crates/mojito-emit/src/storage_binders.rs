@@ -50,7 +50,7 @@ impl StorageBinders {
     /// in `own`, the storage's own parameters.
     pub fn new(enclosing: &[ParamDecl], own: &[ParamDecl]) -> Self {
         Self {
-            context: ParamContext::detached(),
+            context: ParamContext::shared(),
             bindings: own_parameter_bindings(enclosing, own),
             owned: enclosing
                 .iter()

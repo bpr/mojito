@@ -551,7 +551,7 @@ impl ComptimeThunks {
         lifted: Option<&ParamExpr>,
         binders: &EnclosingBinders,
     ) -> Option<ParamExpr> {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         // A compile-time query the check recorded (`Self.Ts.length`, a
         // `comptime for` index) is its parameter expression.
         if let CheckedOp::ParamConstant { value, .. } = &node.op {
@@ -624,7 +624,7 @@ impl ComptimeThunks {
         if !converts {
             return Some(value);
         }
-        simd_length_image(&ParamContext::detached(), &value).ok()
+        simd_length_image(&ParamContext::shared(), &value).ok()
     }
 }
 

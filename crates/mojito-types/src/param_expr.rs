@@ -4,10 +4,10 @@
 //! parameter expression: a constant, a reference to a declared parameter, a
 //! primitive operator over such nodes, or one of a few contextual queries.
 //! Every node is built by a canonicalizing constructor on a [`ParamContext`],
-//! so two expressions the front end can prove equal are the *same* node
-//! within one compilation and structurally equal across compilations. Type
-//! equality over value arguments (`Buf[n + 1]` against `Buf[1 + n]`) is
-//! therefore node identity, decided before any value is supplied.
+//! so two expressions the front end can prove equal are the *same* node, in
+//! every phase. Type equality over value arguments (`Buf[n + 1]` against
+//! `Buf[1 + n]`) is therefore node identity, decided before any value is
+//! supplied.
 //!
 //! The normal form is deliberately bounded, and no stronger than the pinned
 //! Mojo's: typed integer `+`, `-`, and `*` form a sum of products with
@@ -17,7 +17,7 @@
 //! established equal*, never *proved unequal*.
 //!
 //! Concrete values stay [`CtValue`]s, which a [`ParamKind::Constant`] node
-//! wraps: the interner is for symbolic, type, and constraint boundaries, and
+//! wraps: nodes are for symbolic, type, and constraint boundaries, and
 //! the shared concrete folder is [`fold`]. A residual is always a node, never
 //! a `CtValue`, as a type's value argument holds it
 //! ([`crate::types::TyArg::Val`]).
@@ -34,76 +34,38 @@ use crate::ct::CtValue;
 use crate::symbol_ref::SymbolRef;
 use crate::types::TyKind;
 use crate::types::{PackPredicateRef, TrivialLifecycle, Ty};
+use crate::uniquer::{Interned, Unique, Uniquer, comparing_nodes};
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::IntLiteral;
 use mojito_common::token::SourceSpan;
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
 
 /// The largest polynomial a canonicalizing constructor builds. Exceeding it is
 /// a resource diagnostic; no half-normalized node is ever produced.
 pub const MAX_MONOMIALS: usize = 4_096;
 
-/// The per-compilation hash-consing context.
+/// The context every type and parameter expression is a node of.
 ///
-/// Cloning shares the context. A [`ParamContext::detached`] context
-/// canonicalizes without interning, for pure helpers with no compilation at
-/// hand; its nodes are structurally equal to interned ones and are re-homed
-/// by [`ParamContext::intern`].
-#[derive(Debug, Clone, Default)]
+/// A process has one, as `mojo` makes one `MLIRContext` for the packages it
+/// loads and the program it compiles: the bundled package's types are decoded
+/// once and read by every program the process compiles. So [`Self::shared`]
+/// is the same context in every phase, and an expression built through any
+/// handle of it is the one node that holds it ([`crate::uniquer`]).
+#[derive(Debug, Clone)]
 pub struct ParamContext {
-    shared: Option<Arc<ContextState>>,
+    state: &'static ContextState,
 }
 
 impl ParamContext {
-    /// A fresh interning context, one per compilation.
-    pub fn new() -> Self {
-        CONTEXTS_CREATED.fetch_add(1, AtomicOrdering::Relaxed);
-        Self {
-            shared: Some(Arc::new(ContextState::default())),
-        }
-    }
-
-    /// A context that canonicalizes but does not intern.
-    pub const fn detached() -> Self {
-        Self { shared: None }
-    }
-
-    /// Record a declared parameter so later references can be validated
-    /// against its slot and meta-type, and return the reference to it.
-    pub fn register(&self, id: ParamId, name: &str, meta: MetaTy) -> ParamExpr {
-        if let Some(shared) = &self.shared {
-            shared
-                .binders
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(
-                    id.clone(),
-                    BinderInfo {
-                        name: name.to_string(),
-                        meta: meta.clone(),
-                    },
-                );
-        }
-        self.decl_ref(id, name, meta)
-    }
-
-    /// The registered declaration of `id`, when this context saw it.
-    pub fn binder(&self, id: &ParamId) -> Option<BinderInfo> {
-        self.shared.as_ref().and_then(|shared| {
-            shared
-                .binders
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(id)
-                .cloned()
-        })
+    /// The process's context.
+    pub const fn shared() -> Self {
+        Self { state: &CONTEXT }
     }
 
     /// A closed constant. A symbolic value (a placeholder) is rejected,
@@ -525,10 +487,7 @@ impl ParamContext {
                 found: operands.len(),
             });
         }
-        let operands = operands
-            .iter()
-            .map(|operand| self.intern(operand))
-            .collect::<Vec<_>>();
+        let operands = operands.to_vec();
         if is_pop_literal_operation(op, &operands) {
             return self.build_pop_literal(op, operands);
         }
@@ -603,10 +562,7 @@ impl ParamContext {
                 found: operands.len(),
             });
         }
-        let operands = operands
-            .iter()
-            .map(|operand| self.intern(operand))
-            .collect::<Vec<_>>();
+        let operands = operands.to_vec();
         if is_pop_literal_operation(op, &operands) {
             return self.build_pop_literal(op, operands);
         }
@@ -623,7 +579,7 @@ impl ParamContext {
     /// Whole-value identity of two expressions of one meta-type. Distinct from
     /// numeric `==`: types, generic arguments, and float bits compare here.
     pub fn identical(&self, left: &ParamExpr, right: &ParamExpr) -> ParamExpr {
-        let (left, right) = (self.intern(left), self.intern(right));
+        let (left, right) = (left.clone(), right.clone());
         if left == right {
             return self.boolean(true);
         }
@@ -641,7 +597,7 @@ impl ParamContext {
         Ok(self.make(
             MetaTy::bool(),
             ParamKind::Conforms {
-                subject: self.intern(subject),
+                subject: subject.clone(),
                 trait_name: trait_name.to_string(),
             },
         ))
@@ -658,7 +614,7 @@ impl ParamContext {
             MetaTy::bool(),
             ParamKind::Trivial {
                 lifecycle,
-                subject: self.intern(subject),
+                subject: subject.clone(),
             },
         ))
     }
@@ -762,7 +718,6 @@ impl ParamContext {
             crate::types::TyArg::Ty(ty) => Ok(self.type_shape(ty.clone())),
             crate::types::TyArg::Val(_) => argument
                 .value_expr()
-                .map(|value| self.intern(&value))
                 .ok_or_else(|| ParamError::NotConstant(argument.to_string())),
             crate::types::TyArg::Origin(origin, ..) => {
                 let ty =
@@ -794,7 +749,7 @@ impl ParamContext {
         index: &ParamExpr,
         element: &MetaTy,
     ) -> Result<ParamExpr, ParamError> {
-        let index = self.intern(index);
+        let index = index.clone();
         if !index.meta().is_integer() {
             return Err(ParamError::TypeMismatch {
                 operation: "type selection".to_string(),
@@ -855,7 +810,7 @@ impl ParamContext {
                 element,
             );
         }
-        let list = self.intern(list);
+        let list = list.clone();
         // A list typed by a trait types its elements by it, whatever trait
         // the read declares, as KGEN types `#kgen.param_list.get` from its
         // list's type.
@@ -874,7 +829,7 @@ impl ParamContext {
         {
             return self.select_as(elements, index, element.unwrap_or(&MetaTy::Type));
         }
-        let index = self.intern(index);
+        let index = index.clone();
         if let Some(values) = list
             .as_constant()
             .and_then(CtValue::comptime_iteration_elements)
@@ -1056,7 +1011,7 @@ impl ParamContext {
         count: &ParamExpr,
         element: &ParamExpr,
     ) -> Result<ParamExpr, ParamError> {
-        let count = self.intern(count);
+        let count = count.clone();
         if !count.meta().is_integer() {
             return Err(ParamError::TypeMismatch {
                 operation: "parameter list tabulation".to_string(),
@@ -1064,7 +1019,7 @@ impl ParamContext {
                 found: count.meta().to_string(),
             });
         }
-        let element = self.intern(element);
+        let element = element.clone();
         // `tabulate(length(L), L[i])` is `L` itself.
         if let ParamKind::ListGet { list, index } = element.kind()
             && *index == self.tabulate_index()
@@ -1096,11 +1051,7 @@ impl ParamContext {
     /// merge, so one list or none is that list or the empty constant.
     pub fn list_concat(&self, lists: &[ParamExpr]) -> Result<ParamExpr, ParamError> {
         let mut flat: Vec<ParamExpr> = Vec::new();
-        let mut pending = lists
-            .iter()
-            .rev()
-            .map(|list| self.intern(list))
-            .collect::<Vec<_>>();
+        let mut pending = lists.iter().rev().cloned().collect::<Vec<_>>();
         while let Some(list) = pending.pop() {
             match list.kind() {
                 ParamKind::ListConcat { lists } => pending.extend(lists.iter().rev().cloned()),
@@ -1349,10 +1300,7 @@ impl ParamContext {
     /// has the tuple of their kinds, as a constant list of them does, which
     /// a list binder accepts as it accepts that constant.
     pub fn value_list(&self, elements: &[ParamExpr]) -> ParamExpr {
-        let elements: Vec<ParamExpr> = elements
-            .iter()
-            .map(|element| self.intern(element))
-            .collect();
+        let elements: Vec<ParamExpr> = elements.to_vec();
         if let Some(values) = elements
             .iter()
             .map(|element| element.as_constant().cloned())
@@ -1402,7 +1350,7 @@ impl ParamContext {
                 .and_then(|ty| ty.kind().literal_value_slot())
                 .and_then(crate::types::TyArg::value_expr)
         {
-            return Ok(self.intern(&slot));
+            return Ok(slot);
         }
         if name == crate::ct::MLIR_VALUE_FIELD
             && BoolDomain::of(base.meta()) == Some(BoolDomain::Bool)
@@ -1459,7 +1407,7 @@ impl ParamContext {
                     found: name.to_string(),
                 });
         }
-        let base = self.intern(base);
+        let base = base.clone();
         Ok(self.make(
             meta,
             ParamKind::Field {
@@ -1488,15 +1436,10 @@ impl ParamContext {
                 MetaTy::bool()
             }
         };
-        let query = match query {
-            PackQuery::Contains(element) => PackQuery::Contains(self.intern(&element)),
-            PackQuery::IndexOf(element) => PackQuery::IndexOf(self.intern(&element)),
-            other => other,
-        };
         self.make(
             meta,
             ParamKind::PackQuery {
-                pack: self.intern(pack),
+                pack: pack.clone(),
                 query,
             },
         )
@@ -1531,7 +1474,7 @@ impl ParamContext {
     /// expression; the checker never builds a node over a closed struct,
     /// which it reflects from its own table.
     pub fn reflect_query(&self, subject: &ParamExpr, query: ReflectQuery) -> ParamExpr {
-        let subject = self.intern(subject);
+        let subject = subject.clone();
         self.make(query.meta(), ParamKind::Reflect { subject, query })
     }
 
@@ -1548,8 +1491,8 @@ impl ParamContext {
         args: &[ParamExpr],
         meta: MetaTy,
     ) -> ParamExpr {
-        let subject = self.intern(subject);
-        let args = args.iter().map(|arg| self.intern(arg)).collect();
+        let subject = subject.clone();
+        let args = args.to_vec();
         self.make(
             meta,
             ParamKind::TypeMember {
@@ -1577,7 +1520,7 @@ impl ParamContext {
         generator: &ParamExpr,
         args: &[Option<ParamExpr>],
     ) -> Result<ParamExpr, ParamError> {
-        let generator = self.intern(generator);
+        let generator = generator.clone();
         let Some((ty, function)) = generator.meta().as_value().and_then(generator_shape) else {
             return Err(ParamError::TypeMismatch {
                 operation: "parameter binding".to_string(),
@@ -1592,10 +1535,7 @@ impl ParamContext {
                 found: args.len().to_string(),
             });
         }
-        let args: Vec<Option<ParamExpr>> = args
-            .iter()
-            .map(|arg| arg.as_ref().map(|arg| self.intern(arg)))
-            .collect();
+        let args: Vec<Option<ParamExpr>> = args.to_vec();
         let complete = args.iter().all(Option::is_some);
         if function && !complete {
             return Err(ParamError::TypeMismatch {
@@ -1726,7 +1666,7 @@ impl ParamContext {
     /// The arguments keep their order; nothing folds, since only the
     /// elaborator evaluates an application.
     pub fn apply(&self, function: &str, args: &[ParamExpr], meta: MetaTy) -> ParamExpr {
-        let args = args.iter().map(|arg| self.intern(arg)).collect();
+        let args = args.to_vec();
         self.make(
             meta,
             ParamKind::Apply {
@@ -1818,13 +1758,13 @@ impl ParamContext {
     pub fn construction(&self, fields: &[(String, ParamExpr)], spelling: &ParamExpr) -> ParamExpr {
         let fields = fields
             .iter()
-            .map(|(name, value)| (name.clone(), self.intern(value)))
+            .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         self.make(
             spelling.meta().clone(),
             ParamKind::StructValue {
                 fields,
-                spelling: Spelling(self.intern(spelling)),
+                spelling: Spelling(spelling.clone()),
             },
         )
     }
@@ -1901,7 +1841,7 @@ impl ParamContext {
         self.make(meta, ParamKind::Unsolved)
     }
 
-    /// The node `meta` and `kind` encode, built as written and interned: the
+    /// The node `meta` and `kind` encode, built as written: the
     /// in-memory twin of `ParamExpr`'s `Deserialize`, and upstream's raw
     /// attribute builder beside its canonicalizing one. Only a decoder of an
     /// encoding a canonical constructor wrote may call it; it checks and
@@ -1935,9 +1875,9 @@ impl ParamContext {
         expr: &ParamExpr,
         bindings: &ParamBindings,
     ) -> Result<ParamExpr, ParamError> {
-        if let Some(shared) = &self.shared {
-            shared.replacements.fetch_add(1, AtomicOrdering::Relaxed);
-        }
+        self.state
+            .replacements
+            .fetch_add(1, AtomicOrdering::Relaxed);
         let mut memo = HashMap::new();
         self.replace_at(expr, bindings, 0, &mut memo)
     }
@@ -2135,7 +2075,7 @@ impl ParamContext {
                             .constant_as(value.clone(), ty)
                             .or_else(|_| self.constant(value.clone())),
                         (Some(value), None) => self.constant(value.clone()),
-                        (None, _) => Ok(self.intern(&answer)),
+                        (None, _) => Ok(answer),
                     },
                 )
                 .transpose(),
@@ -2194,53 +2134,17 @@ impl ParamContext {
         })
     }
 
-    /// Re-home `expr` (and its operands) into this context. Importing re-uses
-    /// binder identities as they are; it never merges same-spelled binders.
-    pub fn intern(&self, expr: &ParamExpr) -> ParamExpr {
-        let Some(shared) = &self.shared else {
-            return expr.clone();
-        };
-        let existing = shared.lookup_or_insert(expr);
-        let counter = if existing.is_some() {
-            &shared.hits
-        } else {
-            &shared.interned
-        };
-        counter.fetch_add(1, AtomicOrdering::Relaxed);
-        existing.unwrap_or_else(|| expr.clone())
-    }
-
-    /// The context's node equal to `ty`, which becomes it when the context
-    /// holds none yet, as MLIR's context uniques a type; `ty` itself when
-    /// the context is detached.
-    pub fn intern_ty(&self, ty: &Ty) -> Ty {
-        let Some(shared) = &self.shared else {
-            return ty.clone();
-        };
-        let existing = shared.lookup_or_insert_ty(ty);
-        let counter = if existing.is_some() {
-            &shared.type_hits
-        } else {
-            &shared.types_interned
-        };
-        counter.fetch_add(1, AtomicOrdering::Relaxed);
-        existing.unwrap_or_else(|| ty.clone())
-    }
-
     /// Instrumentation for `--timings`: never part of user output.
     pub fn stats(&self) -> ParamStats {
-        let load = |counter: &AtomicU64| counter.load(AtomicOrdering::Relaxed);
-        self.shared
-            .as_ref()
-            .map_or_else(ParamStats::default, |shared| ParamStats {
-                interned: load(&shared.interned),
-                hits: load(&shared.hits),
-                types_interned: load(&shared.types_interned),
-                type_hits: load(&shared.type_hits),
-                constant_folds: load(&shared.constant_folds),
-                replacements: load(&shared.replacements),
-                contexts: load(&CONTEXTS_CREATED),
-            })
+        let (types_interned, type_hits) = Ty::unique_counts();
+        ParamStats {
+            interned: self.state.nodes.created(),
+            hits: self.state.nodes.hits(),
+            types_interned,
+            type_hits,
+            constant_folds: self.state.constant_folds.load(AtomicOrdering::Relaxed),
+            replacements: self.state.replacements.load(AtomicOrdering::Relaxed),
+        }
     }
 
     /// Rebuild `expr` bottom-up, replacing each reflection query or
@@ -2428,7 +2332,7 @@ impl ParamContext {
     }
 
     fn make(&self, meta: MetaTy, kind: ParamKind) -> ParamExpr {
-        self.intern(&ParamExpr(Arc::new(Node::new(meta, kind))))
+        ParamExpr(self.state.nodes.unique(Node { meta, kind }))
     }
 
     /// The selection among `elements` by an index that is not a constant:
@@ -2826,7 +2730,7 @@ impl ParamContext {
             }
             _ => {
                 let spelling = match spelling {
-                    Some(spelling) if whole => self.intern(spelling),
+                    Some(spelling) if whole => spelling.clone(),
                     _ => self.apply(
                         SCALAR_FROM_STORAGE_FUNCTION,
                         std::slice::from_ref(atom),
@@ -2908,8 +2812,7 @@ impl ParamContext {
                 .meta()
                 .as_value()
                 .and_then(|ty| ty.kind().int_literal_slot())
-                .and_then(crate::types::TyArg::value_expr)
-                .map(|slot| self.intern(&slot)),
+                .and_then(crate::types::TyArg::value_expr),
         };
         let image = operands
             .iter()
@@ -3604,13 +3507,13 @@ impl ParamContext {
                 BoolDomain::Bool => self.make(
                     to.meta(),
                     ParamKind::Field {
-                        base: self.intern(expr),
+                        base: expr.clone(),
                         name: crate::ct::MLIR_VALUE_FIELD.to_string(),
                     },
                 ),
                 BoolDomain::Storage => {
                     let spelling = match spelling {
-                        Some(spelling) => self.intern(spelling),
+                        Some(spelling) => spelling.clone(),
                         None => self.apply(
                             SCALAR_FROM_STORAGE_FUNCTION,
                             std::slice::from_ref(expr),
@@ -3946,9 +3849,9 @@ impl ParamContext {
     }
 
     fn count_fold(&self) {
-        if let Some(shared) = &self.shared {
-            shared.constant_folds.fetch_add(1, AtomicOrdering::Relaxed);
-        }
+        self.state
+            .constant_folds
+            .fetch_add(1, AtomicOrdering::Relaxed);
     }
 
     pub(crate) fn replace_at(
@@ -3958,7 +3861,7 @@ impl ParamContext {
         depth: u32,
         memo: &mut HashMap<(usize, u32), ParamExpr>,
     ) -> Result<ParamExpr, ParamError> {
-        let key = (Arc::as_ptr(&expr.0) as usize, depth);
+        let key = (expr.0.address(), depth);
         if let Some(done) = memo.get(&key) {
             return Ok(done.clone());
         }
@@ -4481,20 +4384,20 @@ pub fn builtin_application_value(
 
 /// A cheap handle to an immutable, canonical expression node.
 ///
-/// Equality is pointer identity first and canonical structure otherwise, so it
-/// also holds across contexts; hashing is the cached structural fingerprint,
-/// never an address. Ordering is the deterministic canonical order operands
-/// sort by.
-#[derive(Clone)]
-pub struct ParamExpr(Arc<Node>);
+/// Equality is the identity of the node's canonical node
+/// ([`crate::uniquer`]); hashing is the cached structural fingerprint, never
+/// an address. Ordering is the deterministic canonical order operands sort
+/// by.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ParamExpr(Unique<Node>);
 
 impl ParamExpr {
     pub fn meta(&self) -> &MetaTy {
-        &self.0.meta
+        &self.0.value().meta
     }
 
     pub fn kind(&self) -> &ParamKind {
-        &self.0.kind
+        &self.0.value().kind
     }
 
     /// The constant this node is, when it is closed and folded.
@@ -4512,10 +4415,10 @@ impl ParamExpr {
         }
     }
 
-    /// The node a value argument holding `value` holds, built detached
+    /// The node a value argument holding `value` holds
     /// ([`ParamContext::value_argument`]).
     pub fn of_value(value: CtValue) -> Self {
-        ParamContext::detached().value_argument(value)
+        ParamContext::shared().value_argument(value)
     }
 
     /// The value a key or a spelling of this node reads: the closed value
@@ -4547,7 +4450,7 @@ impl ParamExpr {
     /// node a value argument holds ([`ParamContext::argument_node`]), a
     /// type element as its type; `None` for any other expression.
     pub fn value_list_elements(&self) -> Option<Vec<Self>> {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         match self.as_constant() {
             Some(CtValue::Tuple(values)) => Some(
                 values
@@ -4598,7 +4501,7 @@ impl ParamExpr {
         if meta == *self.meta() && kind == *self.kind() {
             self.clone()
         } else {
-            Self(Arc::new(Node::new(meta, kind)))
+            ParamContext::shared().make(meta, kind)
         }
     }
 
@@ -4738,8 +4641,8 @@ impl ParamExpr {
         &self,
         parameters: &HashMap<String, Self, S>,
     ) -> Result<CtValue, ParamError> {
-        let context = ParamContext::detached();
-        let bindings = ParamBindings::from_named_values(&context, parameters);
+        let context = ParamContext::shared();
+        let bindings = ParamBindings::from_named_values(parameters);
         context.evaluate(self, &bindings)?.require_constant()
     }
 
@@ -4960,26 +4863,8 @@ impl ParamExpr {
     }
 }
 
-impl PartialEq for ParamExpr {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-            || (self.0.fingerprint == other.0.fingerprint
-                && self.0.meta == other.0.meta
-                && self.0.kind == other.0.kind)
-    }
-}
-
-impl Eq for ParamExpr {}
-
-impl Hash for ParamExpr {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.fingerprint);
-    }
-}
-
-/// A node is written as its meta-type and payload; a read one is built
-/// afresh, with the fingerprint its structure hashes to, so it equals and
-/// hashes like the node it was written from in any context.
+/// An expression is written as its node's meta-type and payload, and read as
+/// the node that holds them.
 impl serde::Serialize for ParamExpr {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (self.meta(), self.kind()).serialize(serializer)
@@ -4989,7 +4874,7 @@ impl serde::Serialize for ParamExpr {
 impl<'de> serde::Deserialize<'de> for ParamExpr {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (meta, kind) = <(MetaTy, ParamKind)>::deserialize(deserializer)?;
-        Ok(Self(Arc::new(Node::new(meta, kind))))
+        Ok(ParamContext::shared().make(meta, kind))
     }
 }
 
@@ -5025,7 +4910,7 @@ impl Ord for ParamExpr {
                     &order::ExprNode::Param(other.clone()),
                 )
             })
-            .then_with(|| self.0.fingerprint.cmp(&other.0.fingerprint))
+            .then_with(|| self.0.digest().cmp(&other.0.digest()))
     }
 }
 
@@ -5191,14 +5076,15 @@ pub enum ParamKind {
 /// elaborated.
 ///
 /// Every spelling of one struct value is equal and hashes alike, so two of
-/// them are one parameter by their fields. A context keeps each spelling a
-/// node of its own ([`is_one_node`]).
+/// them are one parameter by their fields. Each spelling is a node of its own
+/// ([`comparing_nodes`]), as a `#kgen.sugar` attribute is over its canonical
+/// form.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Spelling(pub ParamExpr);
 
 impl PartialEq for Spelling {
     fn eq(&self, other: &Self) -> bool {
-        !COMPARING_NODES.get() || self.0 == other.0
+        !comparing_nodes() || self.0 == other.0
     }
 }
 
@@ -5814,6 +5700,9 @@ pub const COMPTIME_FOR_OWNER: &str = "$comptime_for@";
 pub const UNBOUND_BINDER_PREFIX: &str = "$unbound:";
 
 /// A reference to a declared parameter, with its source spelling attached.
+///
+/// The identity decides equality. Each spelling is a node of its own, as a
+/// [`Spelling`]'s is, so a reference shows the name it was built with.
 #[derive(Debug, Clone)]
 pub struct ParamRef {
     pub id: ParamId,
@@ -5852,7 +5741,7 @@ impl ParamRef {
     /// (`Bool(mlir_value=x_is_mut)`), as upstream's `Origin[mut=x_is_mut]`
     /// converts it.
     pub fn mutability_read(&self) -> ParamExpr {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let read = context.decl_ref(self.id.clone(), &self.name, self.mutability_meta());
         context.bool_at(&read, &MetaTy::bool()).unwrap_or(read)
     }
@@ -5876,7 +5765,7 @@ impl<'de> serde::Deserialize<'de> for ParamRef {
 
 impl PartialEq for ParamRef {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id == other.id && (!comparing_nodes() || self.name == other.name)
     }
 }
 
@@ -6130,13 +6019,11 @@ impl MetaTy {
             bounds.to_vec()
         };
         let element = match trait_param {
-            Some(binder) => {
-                crate::types::DependentType::resolve(ParamContext::detached().decl_ref(
-                    binder.id.clone(),
-                    &binder.name,
-                    Self::Value(TyKind::AnyTrait(traits).into()),
-                ))
-            }
+            Some(binder) => crate::types::DependentType::resolve(ParamContext::shared().decl_ref(
+                binder.id.clone(),
+                &binder.name,
+                Self::Value(TyKind::AnyTrait(traits).into()),
+            )),
             None => TyKind::Trait(crate::types::trait_set(traits)).into(),
         };
         Self::ParamList(Box::new(Self::Trait(element)))
@@ -6522,13 +6409,6 @@ pub enum HoleKind {
     Unbound,
 }
 
-/// A registered declaration parameter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BinderInfo {
-    pub name: String,
-    pub meta: MetaTy,
-}
-
 /// The replacement environment: values for declared parameters, for
 /// signature slots, and the type bindings embedded types substitute.
 ///
@@ -6548,14 +6428,13 @@ impl ParamBindings {
     }
 
     /// Bindings from a declaration's own name → parameter expression map,
-    /// the form upstream's binder takes, each entry interned in `context`.
-    /// A placeholder binds nothing, so its references stay.
+    /// the form upstream's binder takes. A placeholder binds nothing, so its
+    /// references stay.
     pub fn from_named_values<'a>(
-        context: &ParamContext,
         values: impl IntoIterator<Item = (&'a String, &'a ParamExpr)>,
     ) -> Self {
         let mut bindings = Self::new();
-        bindings.bind_named_values(context, values);
+        bindings.bind_named_values(values);
         bindings
     }
 
@@ -6563,12 +6442,11 @@ impl ParamBindings {
     /// identity entries, as [`Self::from_named_values`] builds it.
     pub fn bind_named_values<'a>(
         &mut self,
-        context: &ParamContext,
         values: impl IntoIterator<Item = (&'a String, &'a ParamExpr)>,
     ) {
         for (name, value) in values {
             if !value.is_placeholder() {
-                self.bind_name(name, context.intern(value));
+                self.bind_name(name, value.clone());
             }
         }
     }
@@ -6582,7 +6460,6 @@ impl ParamBindings {
     /// argument binds nothing.
     pub fn bind_value_arguments(
         &mut self,
-        context: &ParamContext,
         decls: &[crate::types::ParamDecl],
         arguments: &[crate::types::TyArg],
     ) {
@@ -6590,7 +6467,7 @@ impl ParamBindings {
             if let crate::types::ParamDecl::Value { id, .. } = decl
                 && let Some(value) = argument.value_expr()
             {
-                self.bind(id.clone(), context.intern(&value));
+                self.bind(id.clone(), value);
             }
         }
     }
@@ -6788,7 +6665,7 @@ impl ParamConstraint {
     }
 }
 
-/// Counters behind `--timings`.
+/// Counters behind `--timings`, over the process's whole life.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ParamStats {
     pub interned: u64,
@@ -6797,105 +6674,25 @@ pub struct ParamStats {
     pub type_hits: u64,
     pub constant_folds: u64,
     pub replacements: u64,
-    pub contexts: u64,
 }
 
-/// Whether `left` and `right` are one node of a context: equal, with every
-/// construction within them spelled alike.
-///
-/// Two spellings of one struct value are one parameter, which `==` answers,
-/// and two nodes, so a context that uniques a node never shows one
-/// construction by another's call.
-pub(crate) fn is_one_node<T: PartialEq>(left: &T, right: &T) -> bool {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            COMPARING_NODES.set(self.0);
-        }
-    }
-    let _outer = Restore(COMPARING_NODES.replace(true));
-    left == right
-}
-
-thread_local! {
-    /// Whether [`Spelling`]s compare by their construction: set for the span
-    /// of one [`is_one_node`].
-    static COMPARING_NODES: Cell<bool> = const { Cell::new(false) };
-}
-
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ContextState {
-    nodes: Mutex<HashMap<u64, Vec<ParamExpr>>>,
-    /// The context's types, by digest, as MLIR's context uniques types
-    /// beside attributes.
-    types: Mutex<HashMap<u64, Vec<Ty>>>,
-    binders: Mutex<HashMap<ParamId, BinderInfo>>,
-    interned: AtomicU64,
-    hits: AtomicU64,
-    types_interned: AtomicU64,
-    type_hits: AtomicU64,
+    nodes: Uniquer<Node>,
     constant_folds: AtomicU64,
     replacements: AtomicU64,
 }
 
-impl ContextState {
-    /// The interned twin of `ty`, or `None` after recording `ty` as the
-    /// node of its class. The table is locked for exactly this lookup.
-    fn lookup_or_insert_ty(&self, ty: &Ty) -> Option<Ty> {
-        let mut table = self
-            .types
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = table.entry(ty.digest()).or_default();
-        let found = bucket
-            .iter()
-            .find(|candidate| is_one_node(*candidate, ty))
-            .cloned();
-        if found.is_none() {
-            bucket.push(ty.clone());
-        }
-        drop(table);
-        found
-    }
-
-    /// The interned twin of `expr`, or `None` after recording `expr` as the
-    /// node of its class. The table is locked for exactly this lookup.
-    fn lookup_or_insert(&self, expr: &ParamExpr) -> Option<ParamExpr> {
-        let mut table = self
-            .nodes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bucket = table.entry(expr.0.fingerprint).or_default();
-        let found = bucket
-            .iter()
-            .find(|candidate| is_one_node(*candidate, expr))
-            .cloned();
-        if found.is_none() {
-            bucket.push(expr.clone());
-        }
-        drop(table);
-        found
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
+/// What a [`ParamExpr`]'s node holds.
+#[derive(PartialEq, Eq, Hash)]
 struct Node {
-    fingerprint: u64,
     meta: MetaTy,
     kind: ParamKind,
 }
 
-impl Node {
-    /// The node of `meta` and `kind`, with its structural fingerprint.
-    fn new(meta: MetaTy, kind: ParamKind) -> Self {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        meta.hash(&mut hasher);
-        kind.hash(&mut hasher);
-        Self {
-            fingerprint: hasher.finish(),
-            meta,
-            kind,
-        }
+impl Interned for Node {
+    fn uniquer() -> &'static Uniquer<Self> {
+        &CONTEXT.nodes
     }
 }
 
@@ -7080,7 +6877,11 @@ enum ZeroTerms {
     Keep,
 }
 
-static CONTEXTS_CREATED: AtomicU64 = AtomicU64::new(0);
+static CONTEXT: ContextState = ContextState {
+    nodes: Uniquer::new(),
+    constant_folds: AtomicU64::new(0),
+    replacements: AtomicU64::new(0),
+};
 static NEXT_HOLE: AtomicU64 = AtomicU64::new(0);
 
 /// Fold one primitive over concrete operands through the shared folder.
@@ -7672,7 +7473,7 @@ fn pulled_cast(expr: &ParamExpr) -> Option<ParamExpr> {
             )
         });
     casts_only
-        .then(|| ParamContext::detached().int_of_index(expr).ok())
+        .then(|| ParamContext::shared().int_of_index(expr).ok())
         .flatten()
 }
 

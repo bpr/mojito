@@ -88,7 +88,7 @@ fn operands(params: &ParamContext) -> Vec<ParamExpr> {
 
 #[test]
 fn every_type_shows_as_the_check_shows_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     assert_types(&ctx, crate::types::tests::samples(&params));
     assert_types(&ctx, crate::kgen::func::tests::samples(&params));
@@ -96,7 +96,7 @@ fn every_type_shows_as_the_check_shows_it() {
 
 #[test]
 fn every_parameter_shows_as_the_check_shows_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     assert_parameters(&ctx, crate::kgen::param::tests::samples(&params));
     let values = crate::kgen::param::tests::samples(&params);
@@ -114,7 +114,7 @@ fn every_parameter_shows_as_the_check_shows_it() {
 /// operand of another.
 #[test]
 fn every_operator_shows_as_the_check_shows_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let operands = operands(&params);
     let node = |op, meta: &MetaTy, operands: Vec<ParamExpr>| {
@@ -156,7 +156,7 @@ fn every_operator_shows_as_the_check_shows_it() {
 
 #[test]
 fn an_application_shows_the_source_that_spells_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let n = binder(&params, 0, "n", MetaTy::int());
     let k = binder(&params, 1, "k", MetaTy::int());
@@ -211,7 +211,7 @@ fn an_application_shows_the_source_that_spells_it() {
 
 #[test]
 fn a_vector_and_a_pack_show_their_arguments() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let n = binder(&params, 0, "n", MetaTy::int());
     let width = binder(&params, 1, "w", MetaTy::value(simd_length_ty()));
@@ -271,7 +271,7 @@ fn a_vector_and_a_pack_show_their_arguments() {
 /// and address space, and captured.
 #[test]
 fn every_origin_shows_as_the_check_shows_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let id = ParamId::new("f", 7);
     let deciding = ParamRef {

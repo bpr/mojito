@@ -248,7 +248,7 @@ pub fn member_table_name(ty: &Ty) -> Option<Cow<'_, str>> {
         kind if let Some(value @ mojito_types::ct::CtValue::KgenString(_)) = kind
             .string_literal_value()
             .and_then(mojito_types::types::TyArg::as_value)
-            && let Ok(key) = ParamContext::detached().constant(value.clone()) =>
+            && let Ok(key) = ParamContext::shared().constant(value.clone()) =>
         {
             Some(Cow::Owned(instance_symbol(
                 LangItem::StringLiteral.linked(),
@@ -2362,7 +2362,7 @@ mod tests {
     use mojito_types::symbol_ref::SymbolRef;
 
     fn constant(value: CtValue) -> ParamExpr {
-        ParamContext::detached()
+        ParamContext::shared()
             .constant(value)
             .expect("a closed value is a constant")
     }
@@ -2446,7 +2446,7 @@ mod tests {
 
     #[test]
     fn an_application_keyed_unevaluated_names_apart_from_a_value_spelled_alike() {
-        let context = mojito_types::param_expr::ParamContext::detached();
+        let context = mojito_types::param_expr::ParamContext::shared();
         let three = context
             .constant(CtValue::Int(3))
             .expect("an integer is a constant");
@@ -2526,7 +2526,7 @@ mod tests {
     fn a_value_binder_argument_keys_as_its_binder_name_and_type() {
         use mojito_types::param_expr::{ParamContext, ParamId};
         let reference =
-            ParamContext::detached().decl_ref(ParamId::new("f", 0), "k", MetaTy::value(Ty::int()));
+            ParamContext::shared().decl_ref(ParamId::new("f", 0), "k", MetaTy::value(Ty::int()));
         let checked = Ty::new(TyKind::Struct(
             SymbolRef::new("Array"),
             vec![TyArg::Ty(Ty::int()), TyArg::expr(reference)],

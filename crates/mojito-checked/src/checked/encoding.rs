@@ -352,7 +352,7 @@ mod tests {
     fn a_parameter_constant_round_trips() {
         let node = CheckedExpr {
             op: CheckedOp::ParamConstant {
-                value: mojito_types::param_expr::ParamContext::detached().boolean(true),
+                value: mojito_types::param_expr::ParamContext::shared().boolean(true),
                 literal_target: Some(Ty::int()),
                 applications: vec![super::super::CheckedNodeId(2)],
                 lifted: Some(super::super::CheckedNodeId(3)),

@@ -97,7 +97,7 @@ impl EnclosingBinders {
     /// declaration is respelled as the enclosing declaration's of that
     /// spelling.
     pub fn comptime_test_value(&self, value: &ParamExpr) -> Option<Const> {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
         value.visit(&mut |node| {
             let mojito_types::param_expr::ParamKind::DeclRef(reference) = node.kind() else {
@@ -176,7 +176,7 @@ impl EnclosingBinders {
             .values
             .iter()
             .find(|(candidate, _)| candidate.id == binder.id)?;
-        Some(ParamContext::detached().decl_ref(
+        Some(ParamContext::shared().decl_ref(
             binder.id.clone(),
             &binder.name,
             mojito_types::param_expr::MetaTy::value(ty.clone()),
@@ -194,7 +194,7 @@ impl EnclosingBinders {
         } else {
             binders.rfind(named)
         }?;
-        Some(ParamContext::detached().decl_ref(
+        Some(ParamContext::shared().decl_ref(
             binder.id.clone(),
             name,
             mojito_types::param_expr::MetaTy::value(ty.clone()),
@@ -209,7 +209,7 @@ impl EnclosingBinders {
             ParamDecl::Value {
                 name: declared, ty, ..
             } if declared == name => Some((
-                ParamContext::detached().decl_ref(decl.id().clone(), name, decl.binder_meta()),
+                ParamContext::shared().decl_ref(decl.id().clone(), name, decl.binder_meta()),
                 ty.clone(),
             )),
             _ => None,

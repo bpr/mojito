@@ -31,7 +31,7 @@ fn each_op_declares_its_effects() {
 fn a_mask_is_its_expression_or_its_lanes() {
     let mut ctx = Context::new();
     crate::register(&mut ctx).unwrap();
-    let params = ParamContext::detached();
+    let params = ParamContext::shared();
     let ty = Ty::new(TyKind::PopArray {
         size: ArraySize::Known(4),
         element: Ty::index(),
@@ -57,7 +57,7 @@ fn a_constant_template_mask_is_refused() {
         element: Ty::index(),
         elements: vec![CtValue::Index(0)],
     };
-    let expr = ParamContext::detached().constant(lanes).unwrap();
+    let expr = ParamContext::shared().constant(lanes).unwrap();
     let error = import_mask(&ctx, &LaneMask::Attribute(expr)).unwrap_err();
     assert!(error.to_string().contains("is a constant"), "{error}");
 }

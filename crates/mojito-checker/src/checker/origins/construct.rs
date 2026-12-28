@@ -595,7 +595,7 @@ impl Checker {
         origin: &Origin,
         bound: Option<&Mutability>,
     ) -> Option<ParamExpr> {
-        let context = mojito_types::param_expr::ParamContext::detached();
+        let context = mojito_types::param_expr::ParamContext::shared();
         Some(match self.decided_slot_mutability(origin, bound) {
             Some(Mutability::Mutable) => context.value_argument(CtValue::Bool(true)),
             Some(Mutability::Immutable) => context.value_argument(CtValue::Bool(false)),
@@ -626,16 +626,15 @@ impl Checker {
     /// `arguments`. A `mut=` binder the call leaves unsolved is bound to
     /// nothing and listed for [`Self::defer_mutability_reads`].
     pub(in crate::checker) fn call_values(
-        &self,
         (binders, declared): (&[ParamDecl], &[TyArg]),
         decls: &[ParamDecl],
         arguments: &[TyArg],
     ) -> CallValues {
         let whole = declared.len() == binders.len();
         let values = if whole {
-            DependentValues::own(&self.param_context, binders, declared)
+            DependentValues::own(binders, declared)
         } else {
-            DependentValues::own(&self.param_context, decls, arguments)
+            DependentValues::own(decls, arguments)
         };
         let open = binders
             .iter()

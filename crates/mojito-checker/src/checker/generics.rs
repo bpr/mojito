@@ -425,7 +425,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
                 && let Some(value) = mojito_types::types::int_literal_as_float(actual)
             {
                 out.entry(reference.name.to_string())
-                    .or_insert_with(|| ParamContext::detached().argument_node(value));
+                    .or_insert_with(|| ParamContext::shared().argument_node(value));
             }
         }
         (kind, _) if let Some((dtype, width)) = kind.as_simd() => {
@@ -471,7 +471,7 @@ pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<Stri
             // specialization symbol (a later discovery round); its retained
             // element types are the list either way.
             let type_list = |types: Vec<Ty>| {
-                let context = ParamContext::detached();
+                let context = ParamContext::shared();
                 context.argument_node(context.type_list(types))
             };
             let elements = match aargs.as_slice() {
@@ -673,7 +673,7 @@ pub(super) struct AssocBindings {
 pub(super) fn substitute_assoc(ty: &Ty, bindings: &AssocBindings) -> Ty {
     let bound = mojito_types::types::bind_origin_params(ty, &bindings.origins);
     let mut values = bindings.ids.clone();
-    values.bind_named_values(&ParamContext::detached(), &bindings.values);
+    values.bind_named_values(&bindings.values);
     substitute(&substitute_values(&bound, &values), &bindings.types)
 }
 
@@ -695,7 +695,7 @@ pub(super) fn bind_struct_origins(
 
 fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings) -> Ty {
     let recur = |t: &Ty| substitute_values(t, bindings);
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let space = |slot: &mojito_types::types::AddressSpaceSlot| {
         slot.map_or_keep(|space| context.replace(space, bindings))
     };
@@ -816,7 +816,7 @@ fn forwarded_pack_lists(
     decls: &[ParamDecl],
     targs: &[TyArg],
 ) -> mojito_types::param_expr::ParamBindings {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut bindings = mojito_types::param_expr::ParamBindings::new();
     for (decl, argument) in ParamDecl::aligned_pairs(decls, targs) {
         if let (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(spread)) = (decl, argument)
@@ -890,7 +890,7 @@ fn solve_applied_args(
         match (arg.kind(), actual.kind()) {
             (ParamKind::DeclRef(reference), _) => {
                 out.entry(reference.name.to_string())
-                    .or_insert_with(|| ParamContext::detached().argument_node(actual.clone()));
+                    .or_insert_with(|| ParamContext::shared().argument_node(actual.clone()));
             }
             (
                 ParamKind::TypeShape(pattern),
@@ -914,11 +914,11 @@ fn unify_operator_pattern(
     if let Some(reference) = pattern.as_decl_ref() {
         return match solved.entry(reference.name.to_string()) {
             std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(ParamContext::detached().argument_node(actual.clone()));
+                slot.insert(ParamContext::shared().argument_node(actual.clone()));
                 true
             }
             std::collections::hash_map::Entry::Occupied(slot) => {
-                *slot.get() == ParamContext::detached().argument_node(actual.clone())
+                *slot.get() == ParamContext::shared().argument_node(actual.clone())
             }
         };
     }
@@ -950,7 +950,7 @@ fn solve_simd_slot_values(
     actual_width: Option<SimdWidth>,
     out: &mut HashMap<String, ParamExpr>,
 ) {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     if let SimdDtype::Expr(lane) = dtype
         && let Some(reference) = lane.as_decl_ref()
         && let Some(actual_dtype) = actual_dtype
@@ -1030,7 +1030,7 @@ impl Checker {
             for name in unresolved {
                 scope.insert(
                     name.to_string(),
-                    ParamContext::detached().decl_ref(
+                    ParamContext::shared().decl_ref(
                         ParamRef::unbound(name).id,
                         name,
                         MetaTy::Value(Ty::bool()),
@@ -1568,7 +1568,7 @@ impl Checker {
                 open,
             });
         };
-        let values = self.call_values(
+        let values = Self::call_values(
             (decls, &declared),
             &ParamDecl::argument_view(decls),
             &tyargs,
@@ -2305,7 +2305,7 @@ impl Checker {
             &bracket_origins,
             origin_bindings.as_ref(),
         );
-        let values = self.call_values(
+        let values = Self::call_values(
             (&signature.declared, &declared),
             &signature.decls(),
             &tyargs,
@@ -2458,7 +2458,7 @@ impl Checker {
                     // A default reading the struct's own binder
                     // (`[n: Int = Self.k]`) reads the receiver's argument.
                     if let Some(value) = default
-                        && let Ok(replaced) = mojito_types::param_expr::ParamContext::detached()
+                        && let Ok(replaced) = mojito_types::param_expr::ParamContext::shared()
                             .replace(value, &owner_values)
                         && replaced != *value
                     {
@@ -2493,7 +2493,7 @@ impl Checker {
                             .unwrap_or_else(|_| (*ty).clone());
                         let at_receiver = self.substitute_at(&rewritten, info, targs);
                         let at_receiver = mojito_types::types::replace_parameters(
-                            &mojito_types::param_expr::ParamContext::detached(),
+                            &mojito_types::param_expr::ParamContext::shared(),
                             &at_receiver,
                             &owner_values,
                             0,
@@ -3468,9 +3468,8 @@ fn owner_value_bindings(
     decls: &[ParamDecl],
     targs: &[TyArg],
 ) -> mojito_types::param_expr::ParamBindings {
-    let context = mojito_types::param_expr::ParamContext::detached();
     let mut bindings = mojito_types::param_expr::ParamBindings::new();
-    bindings.bind_value_arguments(&context, decls, targs);
+    bindings.bind_value_arguments(decls, targs);
     bindings
 }
 

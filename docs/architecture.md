@@ -2252,15 +2252,21 @@ node, as upstream's type parameter is one typed attribute.
 A type is a handle to shared, immutable storage, as MLIR's `Type` is a
 pointer to storage its context uniques (`mojito_types::types`):
 
-- `Ty` is one pointer to a `TyNode`, which holds the variant (`TyKind`)
-  and two facts cached when the node is built: the variant's hash and
-  whether the type is closed (`Ty::is_closed`). A node's children are
-  handles too, so a clone copies a pointer and a nested type holds each
-  level once.
-- Equality compares the handles first, then the digests, and the variants
-  only when both agree; hashing writes the digest. A variant that carries
-  no data (`Ty::bool()`, `Ty::none()`, …) is one node per process, and so
-  is each of the three named scalars.
+- `Ty` is one pointer to a node, which holds the variant (`TyKind`) and
+  the facts cached when the node is built: the variant's hash, whether the
+  type is closed (`Ty::is_closed`), and its canonical node. A node's
+  children are handles too, so a clone copies a pointer and a nested type
+  holds each level once.
+- Every constructor, and the decoder of a package's types, gives back the
+  one node that holds the variant (`mojito_types::uniquer`), whichever
+  phase calls it. So `==` compares two addresses and never reads a variant,
+  and hashing writes the digest. A second table holds a `ParamExpr`'s
+  nodes, as MLIR's context uniques types beside attributes.
+- A process has one such context, as `mojo` makes one `MLIRContext` for
+  the packages it loads and the program it compiles: the bundled package's
+  types are decoded once and read by every program the process compiles. A
+  table's entries are weak, so a process that compiles many programs keeps
+  only the nodes something still holds.
 - `Int`, `UInt`, and `Float64` are no variants of their own: as upstream's
   `Scalar[DType.int]`, `Scalar[DType.uint]`, and `Scalar[DType.float64]`
   aliases are, each is the width-one `SIMD` struct application of its dtype
@@ -2277,44 +2283,36 @@ pointer to storage its context uniques (`mojito_types::types`):
   for their `**` and literal materialization; below it, their `pop.cmp` defines
   a `Bool` directly, so `canonicalize` folds away the `Bool` creation that ends
   their inlined `__bool__`, where any other vector's comparison keeps it.
-- A write is explicit: `Ty::update` unshares the node and refreshes its
-  facts, and a rewriting walk rebuilds through `Ty::reusing`, which keeps
-  the handle it read when the rebuilt variant is equal.
-- The checker's `ParamContext` uniques the types it records
-  (`ParamContext::intern_ty`, beside the parameter expressions it already
-  uniques, as MLIR's context uniques types beside attributes): every
-  recorded expression, place, binding, declaration, and conversion type
-  becomes the context's node for it when the check hands its facts off
-  (`body_carry`'s `interned` over the emitter's records, `uniqued` over
-  the declaration types), so lowering, which clones them into registers, shares
-  one node per distinct type (`--timings` counts `types.interned` and
-  `types.intern_hits`).
-- The context uniques every type and expression it is given; none is
-  refused. The one thing `==` leaves out is the call a folded struct value
-  was built by (`param_expr::Spelling`), which a diagnostic shows and the
-  elaborator runs. Two spellings of one value are equal and are two nodes
-  (`param_expr::is_one_node`), so sharing never shows one by the other's
-  call.
-- Below the check (mono, HIR, the emitter, the artifact reader) types are
-  still built without the context, so identity stays structural there:
-  equal types may be distinct nodes, and equality falls back to comparing
-  them.
+- A write is explicit: `Ty::update` gives one handle the node of the
+  written variant, and a rewriting walk rebuilds through `Ty::reusing`,
+  which keeps the handle it read when the rebuilt variant is equal.
+- `==` leaves out two parts of a node, both of which only show the reader
+  source: the call a folded struct value was built by
+  (`param_expr::Spelling`) and a binder reference's name (`ParamRef::name`,
+  whose identity is its declaration's slot). Each spelling is a node of its
+  own (`uniquer::is_one_node`), so sharing never shows one by the other's,
+  nor one program's binder by another's name.
+- Each node keeps the canonical node of its class, as upstream's
+  `!lit.struct` caches its canonical type beside its sugared parameters, and
+  `==` compares those, as upstream's `isEqualCanon` does. Here the canonical
+  node is the first of its class, not one with the sugar taken out.
+- `--timings` counts the nodes made and the requests a live node answered
+  (`types.interned` and `types.intern_hits`, `param_expr.interned` and
+  `param_expr.intern_hits`).
 
 ### Parameter Expressions
 
 A value argument such as the `n + 1` of `Buf[n + 1]` is a typed, immutable,
 canonical node: `mojito_types::param_expr::ParamExpr`, built only by the
-canonicalizing constructors of a per-compilation `ParamContext`. Two
+canonicalizing constructors of a `ParamContext`. Two
 expressions the front end can prove equal are the same node, so type equality
 over value arguments is decided before any value is supplied. A value
 parameter's default, a conditional callable default's condition, and a
 dependent type (`DependentType::Parameter`) are the same nodes; there is no
 second expression tree.
 
-- The context rides in the checker's `CheckContext`, so every transfer
-  round of one compilation shares it. Pure helpers in
-  `mojito-types` canonicalize on a detached context; equality is structural
-  across contexts.
+- Every handle of the context builds the same node (§Types), so no phase is
+  lent one and equality never compares two nodes' structure.
 - The normal form is no stronger than the pinned Mojo's: integer `+`, binary
   `-`, and `*` are a sum of products, a left shift by a constant is a
   multiplication, and unary `-`, `//`, `%`, and `**` are opaque atoms.
@@ -3421,11 +3419,11 @@ checker::check_program_in(program, context) -> Result<CheckedProgram, TypeError>
 `check` is the compatibility validation wrapper, and `check_program` the
 whole-handoff entry phase tests and direct clients use, in a default
 `CheckContext`. The compiler driver calls `check_program_in` with the
-compilation's context (its `ParamContext`, the body-fact carry switch, and
-the requirement defaults bound at calls through a bound), which runs every
-rejecting check — the transfer-effect fixpoint, reference-result reads,
-context-manager splicing, explicit destruction — and then seals its own
-module, as upstream's parser finishes the module it emitted: the final
+compilation's context (the body-fact carry switch and the requirement
+defaults bound at calls through a bound), which runs every rejecting check —
+the transfer-effect fixpoint, reference-result reads, context-manager
+splicing, explicit destruction — and then seals its own module, as
+upstream's parser finishes the module it emitted: the final
 pass's `HandoffStores` (`Checker::into_handoff`) seals the emitted nodes,
 each holding its facts as one `NodeFacts` record, as an op holds its
 attributes, into the checked tables and declares them

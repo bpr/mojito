@@ -497,7 +497,7 @@ mod tests {
 
     fn open_pack(ctx: &Context, owner: &str) -> ParamKey {
         let list =
-            ParamContext::detached().decl_ref(ParamId::new(owner, 0), "Us", MetaTy::type_list());
+            ParamContext::shared().decl_ref(ParamId::new(owner, 0), "Us", MetaTy::type_list());
         import_param(ctx, &list).expect("imports").0
     }
 

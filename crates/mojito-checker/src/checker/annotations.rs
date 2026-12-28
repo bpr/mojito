@@ -225,7 +225,7 @@ pub(super) fn params_as_args(decls: &[ParamDecl]) -> Vec<TyArg> {
 /// The reference to the value binder `decl` typed `ty`, at the meta-type its
 /// binder declares: a pack (`*values: Int`) or a raw list is a parameter list.
 pub(super) fn value_parameter_expr(decl: &ParamDecl, ty: &Ty) -> ParamExpr {
-    ParamContext::detached().decl_ref(
+    ParamContext::shared().decl_ref(
         decl.id().clone(),
         decl.name().trim_start_matches('*'),
         decl.with_value_type(ty.clone()).binder_meta(),
@@ -383,7 +383,7 @@ pub(super) fn declare_existential(
 
 /// The reference to the value binder `id` spelled `name`, typed `ty`.
 pub(super) fn value_binder_expr(id: ParamId, name: &str, ty: &Ty) -> ParamExpr {
-    ParamContext::detached().decl_ref(
+    ParamContext::shared().decl_ref(
         id,
         name.trim_start_matches('*'),
         mojito_types::param_expr::MetaTy::value(ty.clone()),
@@ -427,7 +427,7 @@ pub(super) fn pack_scope(decls: &[ParamDecl]) -> HashMap<String, ParamExpr> {
             } => Some((
                 name.trim_start_matches('*').to_string(),
                 pack_list_expr(decls, decl).unwrap_or_else(|| {
-                    ParamContext::detached().decl_ref(
+                    ParamContext::shared().decl_ref(
                         decl.id().clone(),
                         name.trim_start_matches('*'),
                         decl.binder_meta(),

@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn associated_member_refuses_an_argument_of_another_kind() {
         let n = param("Box.Wrap", "n");
-        let read = ParamContext::detached().decl_ref(
+        let read = ParamContext::shared().decl_ref(
             n.id.clone(),
             "n",
             mojito_types::param_expr::MetaTy::Value(Ty::int()),
@@ -1365,7 +1365,7 @@ mod tests {
                 types: Vec::new(),
                 values: vec![(
                     member_mut(),
-                    ParamContext::detached()
+                    ParamContext::shared()
                         .constant(CtValue::Bool(false))
                         .unwrap()
                 )],

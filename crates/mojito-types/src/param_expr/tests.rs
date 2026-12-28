@@ -6,7 +6,7 @@ use crate::types::{DependentType, FuncTy, TyArg};
 use std::collections::hash_map::DefaultHasher;
 
 fn int_param(context: &ParamContext, owner: &str, slot: usize, name: &str) -> ParamExpr {
-    context.register(ParamId::new(owner, slot), name, MetaTy::int())
+    context.decl_ref(ParamId::new(owner, slot), name, MetaTy::int())
 }
 
 fn literal(context: &ParamContext, value: i64) -> ParamExpr {
@@ -24,7 +24,7 @@ fn infix(context: &ParamContext, op: InfixOp, left: &ParamExpr, right: &ParamExp
 /// `Bool` parameters `b`, `c`, and `d` of one signature.
 fn bool_params(context: &ParamContext) -> [ParamExpr; 3] {
     [(0, "b"), (1, "c"), (2, "d")]
-        .map(|(slot, name)| context.register(ParamId::new("f", slot), name, MetaTy::bool()))
+        .map(|(slot, name)| context.decl_ref(ParamId::new("f", slot), name, MetaTy::bool()))
 }
 
 fn hash_of(value: &impl Hash) -> u64 {
@@ -63,7 +63,7 @@ fn callable() -> Ty {
 fn param_expr_canonicalization_contract() {
     use InfixOp::{Add, FloorDiv, Mul, Pow, Shl, Sub};
 
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let m = int_param(&context, "f", 1, "m");
     let lit = |value| literal(&context, value);
@@ -113,9 +113,9 @@ fn param_expr_canonicalization_contract() {
     assert_ne!(n, other_n);
     assert_ne!(op(Add, &n, &lit(1)), op(Add, &other_n, &lit(1)));
 
-    // Canonicalization is idempotent under re-interning and replacement.
+    // Canonicalization is idempotent under replacement.
     let expression = op(Mul, &op(Add, &n, &lit(1)), &op(Add, &m, &lit(2)));
-    assert_eq!(context.intern(&expression), expression);
+    assert_eq!(expression, expression);
     assert_eq!(
         context
             .replace(&expression, &ParamBindings::new())
@@ -124,34 +124,54 @@ fn param_expr_canonicalization_contract() {
     );
 }
 
+/// An expression is one node whichever handle of the context builds it, in
+/// whichever order, and decoding one gives that node.
 #[test]
-fn equal_graphs_built_in_different_orders_agree_across_contexts() {
+fn equal_graphs_built_in_different_orders_are_one_node() {
     let build = |reverse: bool| {
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let (first, second) = if reverse { ("m", "n") } else { ("n", "m") };
-        // Allocation order differs between the two contexts.
         let a = int_param(&context, "f", usize::from(first == "m"), first);
         let b = int_param(&context, "f", usize::from(second == "m"), second);
         let sum = infix(&context, InfixOp::Add, &a, &b);
         infix(&context, InfixOp::Mul, &sum, &literal(&context, 3))
     };
     let (left, right) = (build(false), build(true));
-    assert_eq!(left, right);
+    assert_eq!(left.0.address(), right.0.address());
     assert_eq!(hash_of(&left), hash_of(&right));
-    assert_eq!(left.to_string(), right.to_string());
     assert_eq!(left.to_string(), "3 * n + 3 * m");
+    let encoded = postcard::to_stdvec(&left).expect("encodes");
+    let decoded: ParamExpr = postcard::from_bytes(&encoded).expect("decodes");
+    assert_eq!(left.0.address(), decoded.0.address());
 
     // A same-spelled free binder of another declaration is not merged in.
-    let foreign = ParamContext::new();
-    let other = int_param(&foreign, "g", 0, "n");
-    let imported = ParamContext::new().intern(&other);
-    assert_eq!(imported, other);
-    assert_ne!(imported, int_param(&foreign, "f", 0, "n"));
+    let context = ParamContext::shared();
+    assert_ne!(
+        int_param(&context, "g", 0, "n"),
+        int_param(&context, "f", 0, "n")
+    );
+}
+
+/// Two programs one process compiles may each declare an `f` whose first
+/// binder has its own name. Their references are equal, and each shows its
+/// own program's.
+#[test]
+fn a_binder_reference_keeps_the_name_it_was_built_with() {
+    let context = ParamContext::shared();
+    let of = |name: &str| -> Ty {
+        let binder = int_param(&context, "two_programs", 0, name);
+        TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(binder)]).into()
+    };
+    let (rows, columns) = (of("rows"), of("columns"));
+    assert_eq!(rows, columns);
+    assert_eq!(hash_of(&rows), hash_of(&columns));
+    assert_eq!(rows.to_string(), "Buf[rows]");
+    assert_eq!(columns.to_string(), "Buf[columns]");
 }
 
 #[test]
 fn replacement_folds_and_is_order_independent() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let m = int_param(&context, "f", 1, "m");
     let expression = infix(
@@ -192,7 +212,7 @@ fn replacement_folds_and_is_order_independent() {
 fn lane_ops_fold_closed_and_stay_nodes_over_a_binder() {
     use crate::ct::CtLane;
     use mojito_ast::ast::Dtype;
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let storage = crate::types::kgen_simd_ty(Dtype::Int32, 4);
     let vector = context.type_shape(storage.clone());
     let scalar = context.type_shape(crate::types::kgen_simd_ty(Dtype::UInt8, 1));
@@ -251,7 +271,7 @@ fn lane_ops_fold_closed_and_stay_nodes_over_a_binder() {
 
 #[test]
 fn literal_and_machine_arguments_agree_after_contextual_conversion() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let from_literal = context
         .constant_as(CtValue::IntLiteral(IntLiteral::from(3_i64)), &Ty::int())
         .expect("a literal converts to Int");
@@ -278,9 +298,9 @@ fn literal_and_machine_arguments_agree_after_contextual_conversion() {
 
 #[test]
 fn a_literal_compared_with_a_simd_parameter_materializes_at_its_type() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let uint8 = crate::types::canonical_simd_ty(Dtype::UInt8, 1);
-    let x = context.register(ParamId::new("g", 0), "x", MetaTy::value(uint8.clone()));
+    let x = context.decl_ref(ParamId::new("g", 0), "x", MetaTy::value(uint8.clone()));
     let below = infix(&context, InfixOp::Lt, &x, &literal(&context, 10));
     assert_eq!(*below.meta(), MetaTy::bool());
     let at_ten = context
@@ -291,7 +311,7 @@ fn a_literal_compared_with_a_simd_parameter_materializes_at_its_type() {
         .expect("two UInt8 operands compare");
     assert_eq!(below, bound);
     // A vector's literal splats across its lanes.
-    let lanes = context.register(
+    let lanes = context.decl_ref(
         ParamId::new("g", 1),
         "v",
         MetaTy::value(crate::types::canonical_simd_ty(Dtype::Int32, 4)),
@@ -316,13 +336,13 @@ fn a_literal_compared_with_a_simd_parameter_materializes_at_its_type() {
 /// symbolic storage, which folds to the scalar once the dtype closes.
 #[test]
 fn a_literal_compared_at_an_open_simd_type_folds_once_the_dtype_closes() {
-    let context = ParamContext::new();
-    let dt = context.register(ParamId::new("g", 0), "dt", MetaTy::value(Ty::dtype()));
+    let context = ParamContext::shared();
+    let dt = context.decl_ref(ParamId::new("g", 0), "dt", MetaTy::value(Ty::dtype()));
     let open = Ty::simd(
         crate::types::SimdDtype::Expr(dt),
         crate::types::SimdWidth::Known(1),
     );
-    let x = context.register(ParamId::new("g", 1), "x", MetaTy::value(open));
+    let x = context.decl_ref(ParamId::new("g", 1), "x", MetaTy::value(open));
     let differs = infix(&context, InfixOp::Eq, &x, &literal(&context, 3));
     assert_eq!(*differs.meta(), MetaTy::bool());
     let int32 = crate::types::canonical_simd_ty(Dtype::Int32, 1);
@@ -351,7 +371,7 @@ fn a_literal_compared_at_an_open_simd_type_folds_once_the_dtype_closes() {
 
 #[test]
 fn signature_slots_are_alpha_equivalent_and_capture_avoiding() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let slot = context.index_ref(0, 0, MetaTy::int());
     let outer = context.index_ref(1, 0, MetaTy::int());
     let body = infix(&context, InfixOp::Add, &slot, &outer);
@@ -374,7 +394,7 @@ fn signature_slots_are_alpha_equivalent_and_capture_avoiding() {
 
 #[test]
 fn constants_keep_bits_order_and_field_identity() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let zero = context
         .constant(CtValue::Float(0.0_f64.to_bits()))
         .expect("constant");
@@ -405,11 +425,11 @@ fn constants_keep_bits_order_and_field_identity() {
 }
 
 /// Two constructions storing the same fields are one parameter and two
-/// nodes, so a context that uniques every node keeps what each one shows,
+/// nodes, so the context keeps what each one shows,
 /// above it in an expression and inside a type too.
 #[test]
 fn a_context_keeps_each_spelling_of_a_struct_value() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let zero = context.constant(CtValue::Int(0)).expect("a constant");
     let point: Ty = TyKind::Struct(SymbolRef::new("L"), Vec::new()).into();
@@ -425,26 +445,26 @@ fn a_context_keeps_each_spelling_of_a_struct_value() {
 
     assert_eq!(short(), long());
     assert_eq!(hash_of(&short()), hash_of(&long()));
-    assert_eq!(context.intern(&short()).to_string(), "L(n)");
-    assert_eq!(context.intern(&long()).to_string(), "L(n, 0)");
+    assert_eq!(short().to_string(), "L(n)");
+    assert_eq!(long().to_string(), "L(n, 0)");
     let ord =
         |value: &ParamExpr| context.apply("L.ord", std::slice::from_ref(value), MetaTy::int());
     assert_eq!(ord(&short()), ord(&long()));
     assert_ne!(ord(&short()).to_string(), ord(&long()).to_string());
 
-    let [short_ty, long_ty] = [short(), long()].map(|value| context.intern_ty(&of(value)));
+    let [short_ty, long_ty] = [short(), long()].map(of);
     assert_eq!(short_ty, long_ty);
     assert_ne!(short_ty.to_string(), long_ty.to_string());
-    assert!(short_ty.ptr_eq(&context.intern_ty(&of(short()))));
-    assert!(long_ty.ptr_eq(&context.intern_ty(&of(long()))));
+    assert!(short_ty.ptr_eq(&of(short())));
+    assert!(long_ty.ptr_eq(&of(long())));
     assert!(!short_ty.ptr_eq(&long_ty));
 }
 
 #[test]
 fn invalid_nodes_are_rejected() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
-    let flag = context.register(ParamId::new("f", 1), "flag", MetaTy::bool());
+    let flag = context.decl_ref(ParamId::new("f", 1), "flag", MetaTy::bool());
     assert!(matches!(
         context.infix(InfixOp::Add, &n, &flag),
         Err(ParamError::TypeMismatch { .. })
@@ -472,7 +492,7 @@ fn invalid_nodes_are_rejected() {
 
 #[test]
 fn partial_operators_stay_unevaluated_until_required() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let divided = infix(
         &context,
         InfixOp::FloorDiv,
@@ -507,7 +527,7 @@ fn partial_operators_stay_unevaluated_until_required() {
 /// or cancels it, and is `op` on every other canonical node.
 #[test]
 fn rebuild_keeps_unfolded_atoms_and_canceled_partial_terms() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let rebuilt = |expr: &ParamExpr| match expr.kind() {
         ParamKind::Op { op, operands } => context.rebuild(*op, operands).expect("rebuilds"),
         _ => expr.clone(),
@@ -555,7 +575,7 @@ fn rebuild_keeps_unfolded_atoms_and_canceled_partial_terms() {
 
 #[test]
 fn propositions_are_three_valued() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let m = int_param(&context, "f", 1, "m");
     let increment = infix(&context, InfixOp::Add, &n, &literal(&context, 1));
@@ -604,7 +624,7 @@ fn propositions_are_three_valued() {
 
 #[test]
 fn expansion_is_budgeted() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     // (a0 + ... + a69) squared has 2_485 monomials; cubed exceeds the budget.
     let mut sum = int_param(&context, "f", 0, "a0");
     for slot in 1..70 {
@@ -622,7 +642,7 @@ fn expansion_is_budgeted() {
 
 #[test]
 fn finite_selection_folds_to_its_type() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let index = int_param(&context, "f", 0, "i");
     let selection = context
         .select(vec![Ty::int(), Ty::bool()], &index)
@@ -648,7 +668,7 @@ fn finite_selection_folds_to_its_type() {
 /// type itself.
 #[test]
 fn a_trait_typed_selection_keeps_its_trait_through_every_fold() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let any_type = MetaTy::Trait(TyKind::Trait(vec!["AnyType".to_string()]).into());
     assert!(any_type.is_type() && any_type.is_canonical());
     assert!(!MetaTy::int().is_type());
@@ -705,7 +725,7 @@ fn a_trait_typed_selection_keeps_its_trait_through_every_fold() {
 /// default over the same expression has the value `4`.
 #[test]
 fn replacement_keeps_opaque_atoms_unfolded_and_evaluation_folds_them() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let halved = infix(&context, InfixOp::FloorDiv, &n, &literal(&context, 2));
     let shifted = infix(&context, InfixOp::Add, &halved, &literal(&context, 1));
@@ -801,8 +821,8 @@ fn true_division_truncates_machine_integers() {
 /// the index too gives the element.
 #[test]
 fn pack_element_resolves_as_its_pack_and_index_bind() {
-    let context = ParamContext::new();
-    let pack = context.register(ParamId::new("S", 0), "Ts", MetaTy::type_list());
+    let context = ParamContext::shared();
+    let pack = context.decl_ref(ParamId::new("S", 0), "Ts", MetaTy::type_list());
     let index = int_param(&context, "S.get", 0, "i");
     let element = context.list_get(&pack, &index).expect("element builds");
     assert_eq!(element.meta(), &MetaTy::Type);
@@ -831,7 +851,7 @@ fn pack_element_resolves_as_its_pack_and_index_bind() {
     );
 
     // One pack forwarded as another keeps the residual element.
-    let outer = context.register(ParamId::new("Outer", 0), "Us", MetaTy::type_list());
+    let outer = context.decl_ref(ParamId::new("Outer", 0), "Us", MetaTy::type_list());
     let mut forwarded = ParamBindings::new();
     forwarded.bind_name("Ts", outer);
     let renamed = context.replace(&element, &forwarded).expect("replacement");
@@ -849,8 +869,8 @@ fn pack_element_resolves_as_its_pack_and_index_bind() {
 /// pointer in the map's address space.
 #[test]
 fn pointer_map_and_remove_undo_each_other() {
-    let context = ParamContext::new();
-    let pack = context.register(ParamId::new("S", 0), "Ts", MetaTy::type_list());
+    let context = ParamContext::shared();
+    let pack = context.decl_ref(ParamId::new("S", 0), "Ts", MetaTy::type_list());
     let space = crate::types::AddressSpaceSlot::Known(1);
     let pointers = context
         .list_pointer_map(&pack, space.clone())
@@ -891,7 +911,7 @@ fn pointer_map_and_remove_undo_each_other() {
 /// `idx._mlir_value`.
 #[test]
 fn simd_length_index_reads_as_its_lane_count() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let types = context
         .constant(CtValue::Tuple(vec![
             CtValue::Type(Ty::int()),
@@ -904,8 +924,8 @@ fn simd_length_index_reads_as_its_lane_count() {
     let element = context.list_get(&types, &one).expect("element builds");
     assert_eq!(DependentType::resolve(element), Ty::bool());
 
-    let pack = context.register(ParamId::new("S", 0), "Ts", MetaTy::type_list());
-    let length = context.register(
+    let pack = context.decl_ref(ParamId::new("S", 0), "Ts", MetaTy::type_list());
+    let length = context.decl_ref(
         ParamId::new("S.get", 0),
         "idx",
         MetaTy::value(crate::types::simd_length_ty()),
@@ -922,7 +942,7 @@ fn simd_length_index_reads_as_its_lane_count() {
 /// Mojo spells it: `f(3)`.
 #[test]
 fn param_apply_is_structural_and_unfolded() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let seven = literal(&context, 7);
     let applied = context.apply("f", std::slice::from_ref(&seven), MetaTy::int());
     assert_eq!(
@@ -1002,7 +1022,7 @@ fn param_apply_is_structural_and_unfolded() {
 /// value it computes.
 #[test]
 fn struct_value_identity_is_its_fields() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let point = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
     let n = int_param(&context, "f", 0, "n");
     let zero = context.constant(CtValue::Int(0)).expect("constant");
@@ -1044,11 +1064,11 @@ fn struct_value_identity_is_its_fields() {
 /// value, or a construction of another type, are not.
 #[test]
 fn struct_value_of_own_fields_is_the_value() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let length = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
     let other = MetaTy::value(TyKind::Struct(SymbolRef::new("K"), Vec::new()).into());
-    let m = context.register(ParamId::new("f", 0), "m", length.clone());
-    let k = context.register(ParamId::new("f", 1), "k", length.clone());
+    let m = context.decl_ref(ParamId::new("f", 0), "m", length.clone());
+    let k = context.decl_ref(ParamId::new("f", 1), "k", length.clone());
     let read = |base: &ParamExpr| {
         context
             .field(base, "v", MetaTy::int())
@@ -1079,7 +1099,7 @@ fn struct_value_of_own_fields_is_the_value() {
 /// parameter does not.
 #[test]
 fn nested_closed_construction_freezes() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let inner_ty = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
     let outer_ty = MetaTy::value(TyKind::Struct(SymbolRef::new("K"), Vec::new()).into());
     let construct = |meta: &MetaTy, init: &str, field: &str, value: &ParamExpr| {
@@ -1116,7 +1136,7 @@ fn nested_closed_construction_freezes() {
 /// shows a folded struct operator: forward, reflected, and unary.
 #[test]
 fn dunder_application_displays_as_its_operator() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let point = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
     let n = int_param(&context, "f", 0, "n");
     let left = context.apply("L.__init__", std::slice::from_ref(&n), point.clone());
@@ -1140,7 +1160,7 @@ fn dunder_application_displays_as_its_operator() {
 /// `Int` operand casts its storage, as `Int.__mlir_index__()` does.
 #[test]
 fn builtin_casts_distribute_and_cancel() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let k = int_param(&context, "h", 0, "k");
     let j = int_param(&context, "h", 1, "j");
     let to = |x: &ParamExpr| context.cast_to_builtin(x).expect("an Int casts");
@@ -1151,7 +1171,7 @@ fn builtin_casts_distribute_and_cancel() {
     let zero = infix(&context, InfixOp::Add, &k, &literal(&context, 0));
     assert_eq!(to(&zero), to(&k));
     assert_eq!(int(&to(&k)), k);
-    let i = context.register(ParamId::new("g", 0), "i", MetaTy::value(Ty::index()));
+    let i = context.decl_ref(ParamId::new("g", 0), "i", MetaTy::value(Ty::index()));
     assert_eq!(to(&from(&i)), i);
     assert_eq!(to(&int(&i)), i);
     assert_eq!(
@@ -1185,7 +1205,7 @@ fn builtin_casts_distribute_and_cancel() {
 /// 1).__mlir_index__())` is `n + 1`.
 #[test]
 fn int_storage_extract_and_create_are_inverse() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let storage = MetaTy::value(crate::types::storage_ty(&Ty::int()));
     let n = int_param(&context, "f", 0, "n");
     let m = int_param(&context, "f", 1, "m");
@@ -1215,7 +1235,7 @@ fn int_storage_extract_and_create_are_inverse() {
     assert_eq!(closed.meta(), &storage);
     assert_eq!(closed.as_constant(), Some(&CtValue::Int(3)));
     assert_eq!(create(&closed), three);
-    let i = context.register(ParamId::new("g", 0), "i", MetaTy::value(Ty::index()));
+    let i = context.decl_ref(ParamId::new("g", 0), "i", MetaTy::value(Ty::index()));
     let created = context.int_of_index(&i).expect("an index");
     let doubled = infix(&context, InfixOp::Mul, &literal(&context, 2), &created);
     assert_eq!(
@@ -1236,8 +1256,8 @@ fn int_storage_extract_and_create_are_inverse() {
 /// (`assets/ok/int_literal_index_constructor.mojo`).
 #[test]
 fn literal_slot_cast_folds_like_an_int_cast() {
-    let context = ParamContext::new();
-    let value = context.register(
+    let context = ParamContext::shared();
+    let value = context.decl_ref(
         ParamId::new("SL.__init__", 0),
         "value",
         MetaTy::value(Ty::int_literal_of(&0.into())),
@@ -1276,7 +1296,7 @@ fn ui8_code(context: &ParamContext, code: u8) -> ParamExpr {
 /// back to the dtype.
 #[test]
 fn dtype_code_folds_through_ui8() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let int32 = context
         .typed_constant(CtValue::Dtype(Dtype::Int32), &Ty::kgen_dtype())
         .expect("a dtype is a constant");
@@ -1294,7 +1314,7 @@ fn dtype_code_folds_through_ui8() {
 /// A code no `DType` member has does not fold to a dtype.
 #[test]
 fn dtype_from_unknown_code_is_an_error() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let codes: Vec<u8> = Dtype::ALL.iter().map(|dtype| dtype.code()).collect();
     let unknown = (0..=u8::MAX)
         .find(|code| !codes.contains(code))
@@ -1310,8 +1330,8 @@ fn dtype_from_unknown_code_is_an_error() {
 /// pairs, so a round trip through either is the identity.
 #[test]
 fn ui8_round_trips_are_the_identity() {
-    let context = ParamContext::new();
-    let dtype = context.register(ParamId::new("f", 0), "d", MetaTy::value(Ty::kgen_dtype()));
+    let context = ParamContext::shared();
+    let dtype = context.decl_ref(ParamId::new("f", 0), "d", MetaTy::value(Ty::kgen_dtype()));
     let code = context
         .op(ParamOp::DtypeToUi8, std::slice::from_ref(&dtype))
         .expect("a dtype has a code");
@@ -1341,7 +1361,7 @@ fn ui8_round_trips_are_the_identity() {
 /// storage type, as a `pop` op yields its operands' type.
 #[test]
 fn closed_storage_and_keeps_its_storage_type() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let storage = crate::types::kgen_simd_ty(Dtype::UInt8, 1);
     let lane = |value: i128| {
         context
@@ -1366,7 +1386,7 @@ fn closed_storage_and_keeps_its_storage_type() {
 /// referent, as the pin spells the call that passes them.
 #[test]
 fn store_to_mem_folds_closed_and_closes_on_replacement() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let ab = context
         .constant(CtValue::Str("ab".to_string()))
         .expect("a string is a constant");
@@ -1400,7 +1420,7 @@ fn store_to_mem_folds_closed_and_closes_on_replacement() {
 /// node typed by the referent, which an answered application closes.
 #[test]
 fn load_from_mem_reads_a_reference() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let two = literal(&context, 2);
     let frozen = context.store_to_mem(&two).expect("a reference builds");
     let read = context.load_from_mem(&frozen).expect("a read builds");
@@ -1432,8 +1452,8 @@ fn load_from_mem_reads_a_reference() {
 /// subject lacks is the instantiation's error.
 #[test]
 fn answered_reflection_closes_its_enclosing_expression() {
-    let context = ParamContext::new();
-    let subject = context.register(ParamId::new("count", 0), "T", MetaTy::Type);
+    let context = ParamContext::shared();
+    let subject = context.decl_ref(ParamId::new("count", 0), "T", MetaTy::Type);
     let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
     let fields = [
         ("left".to_string(), Ty::int()),
@@ -1484,8 +1504,8 @@ fn answered_reflection_closes_its_enclosing_expression() {
 /// node, and replacing the subject's binder keeps the read until answered.
 #[test]
 fn answered_type_member_closes_its_enclosing_expression() {
-    let context = ParamContext::new();
-    let subject = context.register(ParamId::new("read", 0), "T", MetaTy::Type);
+    let context = ParamContext::shared();
+    let subject = context.decl_ref(ParamId::new("read", 0), "T", MetaTy::Type);
     let member = context.type_member(&subject, "K", &[], MetaTy::int());
     let sum = infix(&context, InfixOp::Add, &member, &literal(&context, 3));
     assert_eq!(sum.to_string(), "T.K + 3");
@@ -1518,8 +1538,8 @@ fn answered_type_member_closes_its_enclosing_expression() {
 
 #[test]
 fn expanded_type_member_is_its_application_under_a_field_read() {
-    let context = ParamContext::new();
-    let subject = context.register(ParamId::new("show", 0), "T", MetaTy::Type);
+    let context = ParamContext::shared();
+    let subject = context.decl_ref(ParamId::new("show", 0), "T", MetaTy::Type);
     let p = MetaTy::value(TyKind::Struct(SymbolRef::new("P"), Vec::new()).into());
     let member = context.type_member(&subject, "V", &[], p.clone());
     let read = context
@@ -1547,7 +1567,7 @@ fn expanded_type_member_is_its_application_under_a_field_read() {
 
 #[test]
 fn frozen_collection_parameter_projection() {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     // `List` stores an `Allocation` whose `ThinAllocation` holds the buffer.
     let list = |memory, size| CtValue::Struct {
         name: SymbolRef::new("List$mono$Int"),
@@ -1596,8 +1616,8 @@ fn frozen_collection_parameter_projection() {
 
 #[test]
 fn type_comparison_is_a_bool_decided_by_type_identity() {
-    let context = ParamContext::new();
-    let t = context.register(ParamId::new("g", 0), "T", MetaTy::Type);
+    let context = ParamContext::shared();
+    let t = context.decl_ref(ParamId::new("g", 0), "T", MetaTy::Type);
     let int = context.type_shape(Ty::int());
     let same = infix(&context, InfixOp::Eq, &t, &int);
     assert_eq!(*same.meta(), MetaTy::bool());
@@ -1622,11 +1642,11 @@ fn type_comparison_is_a_bool_decided_by_type_identity() {
 /// binder's spelling decides nothing.
 #[test]
 fn operands_order_by_structure() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let constant = |value| context.constant(value).expect("constant");
     let dtype = |dtype| constant(crate::types::dtype_value(dtype));
     let n = int_param(&context, "f", 0, "n");
-    let renamed = ParamContext::detached().decl_ref(ParamId::new("f", 0), "z", MetaTy::int());
+    let renamed = ParamContext::shared().decl_ref(ParamId::new("f", 0), "z", MetaTy::int());
     let applied = |name| {
         let ty = TyKind::Struct(SymbolRef::new(name), vec![TyArg::Ty(Ty::bool())]);
         context.type_shape(ty.into())
@@ -1659,8 +1679,8 @@ fn operands_order_by_structure() {
 
 #[test]
 fn ordering_is_not_defined_on_types() {
-    let context = ParamContext::new();
-    let t = context.register(ParamId::new("k", 0), "T", MetaTy::Type);
+    let context = ParamContext::shared();
+    let t = context.decl_ref(ParamId::new("k", 0), "T", MetaTy::Type);
     let int = context.type_shape(Ty::int());
     for op in [InfixOp::Lt, InfixOp::Le, InfixOp::Gt, InfixOp::Ge] {
         assert!(context.infix(op, &t, &int).is_err(), "{op:?} on types");
@@ -1699,7 +1719,7 @@ fn add_generator(context: &ParamContext) -> ParamExpr {
 
 #[test]
 fn bind_params_folds_a_constant_generator_and_binds_one_partially() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let add = add_generator(&context);
     let three = context.constant(CtValue::Int(3)).expect("a constant");
     let four = context.constant(CtValue::Int(4)).expect("a constant");
@@ -1736,7 +1756,7 @@ fn twice_ty() -> Ty {
 
 #[test]
 fn bind_params_folds_a_function_symbol_to_its_specialization() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let twice = context
         .constant_as(
             CtValue::FuncSymbol(crate::ct::FuncSymbolRef::bare("twice")),
@@ -1762,7 +1782,7 @@ fn bind_params_folds_a_function_symbol_to_its_specialization() {
 
 #[test]
 fn bind_params_keeps_a_generic_callable_binder_symbolic() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let binder = context.decl_ref(ParamId::new("run", 0), "f", MetaTy::value(twice_ty()));
     let four = context.constant(CtValue::Int(4)).expect("a constant");
     let applied = context
@@ -1796,7 +1816,7 @@ fn bind_params_keeps_a_generic_callable_binder_symbolic() {
 
 #[test]
 fn bind_params_reads_a_bound_argument_outside_the_generator() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let add = add_generator(&context);
     // `Add[_, b=a]`: a generator owns its binders by position, so the
     // bound `b` reads an `a` of the enclosing scope, not the open slot, and
@@ -1817,7 +1837,7 @@ fn bind_params_reads_a_bound_argument_outside_the_generator() {
 /// generator still unbound, and an open parameter's default.
 #[test]
 fn a_partial_binding_is_read_in_what_it_leaves_open() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let a = int_param(&context, "G", 0, "a");
     let mut b = int_decl("G", 1, "b");
     if let crate::types::ParamDecl::Value { default, .. } = &mut b {
@@ -1825,7 +1845,7 @@ fn a_partial_binding_is_read_in_what_it_leaves_open() {
     }
     let result = TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(a)]);
     let ty = Ty::generator(vec![int_decl("G", 0, "a"), b], result.into());
-    let g = context.register(ParamId::new("f", 0), "g", MetaTy::value(ty));
+    let g = context.decl_ref(ParamId::new("f", 0), "g", MetaTy::value(ty));
     let three = context.constant(CtValue::Int(3)).expect("a constant");
     let partial = context
         .bind_params(&g, &[Some(three.clone()), None])
@@ -1846,7 +1866,7 @@ fn a_partial_binding_is_read_in_what_it_leaves_open() {
 /// so a binding of the outer one's names none of them.
 #[test]
 fn a_nested_generators_own_parameters_are_not_replaced() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let owner = crate::types::GENERATOR_BINDER_OWNER;
     let own = int_param(&context, owner, 0, "n");
     let result = TyKind::Struct(SymbolRef::new("S"), vec![TyArg::expr(own.clone())]);
@@ -1870,8 +1890,8 @@ fn a_nested_generators_own_parameters_are_not_replaced() {
 /// question asked of one among them.
 #[test]
 fn an_index_is_raised_inside_a_type_and_a_proposition() {
-    let context = ParamContext::new();
-    let ts = context.register(ParamId::new("f", 0), "Ts", MetaTy::type_list());
+    let context = ParamContext::shared();
+    let ts = context.decl_ref(ParamId::new("f", 0), "Ts", MetaTy::type_list());
     let build = |index: &ParamExpr| -> Vec<ParamExpr> {
         let element = context.list_get(&ts, index).expect("an element");
         let held = crate::types::DependentType::resolve(element.clone());
@@ -1894,7 +1914,7 @@ fn an_index_is_raised_inside_a_type_and_a_proposition() {
 
 #[test]
 fn bind_params_applies_a_member_read_and_waits_on_a_parameter() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let generator_ty = Ty::generator(vec![int_decl("$generator", 0, "Idx")], Ty::int());
     let subject = context.type_shape(
         TyKind::Param {
@@ -1916,7 +1936,7 @@ fn bind_params_applies_a_member_read_and_waits_on_a_parameter() {
     assert!(matches!(applied.kind(), ParamKind::TypeMember { args, .. } if args.len() == 1));
     assert_eq!(*applied.meta(), MetaTy::int());
     // A generator parameter stays a node until it is bound.
-    let g = context.register(ParamId::new("apply", 0), "G", MetaTy::value(generator_ty));
+    let g = context.decl_ref(ParamId::new("apply", 0), "G", MetaTy::value(generator_ty));
     let residual = context
         .bind_params(&g, &[Some(four)])
         .expect("a parameter applies");
@@ -1957,7 +1977,7 @@ fn type_name_queries_round_trip_their_spelling() {
 /// and a value of a symbolic `StringLiteral[v]` reads `v` itself.
 #[test]
 fn literal_value_reads_the_type_slot() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let kgen_string = MetaTy::value(TyKind::KgenString.into());
     let ab = context
         .constant(CtValue::Str("ab".to_string()))
@@ -1970,8 +1990,8 @@ fn literal_value_reads_the_type_slot() {
             .constant(CtValue::KgenString("ab".to_string()))
             .expect("a KGEN string is a constant")
     );
-    let v = context.register(ParamId::new("F", 0), "v", kgen_string.clone());
-    let s = context.register(
+    let v = context.decl_ref(ParamId::new("F", 0), "v", kgen_string.clone());
+    let s = context.decl_ref(
         ParamId::new("F", 1),
         "s",
         MetaTy::value(Ty::string_literal_at(crate::types::TyArg::expr(v.clone()))),
@@ -1993,7 +2013,7 @@ fn vector_param(
 ) -> (ParamExpr, ParamExpr) {
     let storage = crate::types::kgen_simd_ty(Dtype::Int32, width);
     let vector = crate::types::storage_simd(&storage).expect("a storage's vector");
-    let value = context.register(ParamId::new("f", slot), name, MetaTy::value(vector));
+    let value = context.decl_ref(ParamId::new("f", slot), name, MetaTy::value(vector));
     let field = context
         .field(&value, crate::ct::MLIR_VALUE_FIELD, MetaTy::value(storage))
         .expect("a vector's storage");
@@ -2055,7 +2075,7 @@ fn reduce(
 #[test]
 fn lane_compares_reduce_to_the_source_comparisons() {
     use crate::mlir::{CmpPredicate, SimdReduction};
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let (v, x) = vector_param(&context, 0, "v", 1);
     let (w, y) = vector_param(&context, 1, "w", 1);
     assert_eq!(
@@ -2100,7 +2120,7 @@ fn lane_compares_reduce_to_the_source_comparisons() {
 #[test]
 fn vector_reductions_keep_other_shapes() {
     use crate::mlir::{CmpPredicate, SimdReduction};
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let (v, x) = vector_param(&context, 0, "v", 4);
     let (w, y) = vector_param(&context, 1, "w", 4);
     let equal = compare(&context, CmpPredicate::Eq, &x, &y);
@@ -2130,7 +2150,7 @@ fn vector_reductions_keep_other_shapes() {
 #[test]
 fn closed_lane_compares_fold() {
     use crate::mlir::{CmpPredicate, SimdReduction};
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let storage = crate::types::kgen_simd_ty(Dtype::Float32, 1);
     let nan = context
         .typed_constant(
@@ -2174,7 +2194,7 @@ fn from_storage(context: &ParamContext, storage: &ParamExpr, spelling: &ParamExp
 /// `-v`, and a nested `v.__add__(w).__mul__(v)` is `(v + w) * v`.
 #[test]
 fn lane_arithmetic_over_storages_is_the_vector_operator() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     for width in [1, 4] {
         let (v, x) = vector_param(&context, 0, "v", width);
         let (w, y) = vector_param(&context, 1, "w", width);
@@ -2219,7 +2239,7 @@ fn lane_arithmetic_over_storages_is_the_vector_operator() {
 /// `pop` op, and `Bool`'s connectives take no vector storage.
 #[test]
 fn storage_takes_only_lane_arithmetic() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let (_, x) = vector_param(&context, 0, "v", 1);
     let (_, y) = vector_param(&context, 1, "w", 1);
     assert!(!ParamOp::Pow.is_lane_arithmetic());
@@ -2231,7 +2251,7 @@ fn storage_takes_only_lane_arithmetic() {
 /// over `Int` is the polynomial `v - w` is.
 #[test]
 fn integer_sub_is_the_infix_difference() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let v = int_param(&context, "f", 0, "v");
     let w = int_param(&context, "f", 1, "w");
     assert_eq!(
@@ -2247,7 +2267,7 @@ fn integer_sub_is_the_infix_difference() {
 /// across a vector's lanes.
 #[test]
 fn integer_literal_beside_a_vector_converts() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     for width in [1, 4] {
         let (v, _) = vector_param(&context, 0, "v", width);
         let one = context
@@ -2272,7 +2292,7 @@ fn integer_literal_beside_a_vector_converts() {
 /// and `b & c` against `b and c` stay apart.
 #[test]
 fn bool_operators_canonicalize_in_both_bool_domains() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let bools = bool_params(&context);
     let storages = bools.clone().map(|b| {
         context
@@ -2324,7 +2344,7 @@ fn bool_operators_canonicalize_in_both_bool_domains() {
 /// `#kgen.simd` constant.
 #[test]
 fn bool_storage_extract_and_create_are_inverse() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let [b, c, d] = bool_params(&context);
     let extract = |x: &ParamExpr| {
         context
@@ -2365,7 +2385,7 @@ fn bool_storage_extract_and_create_are_inverse() {
 /// end of its list. An open condition replaces both.
 #[test]
 fn only_the_taken_arm_of_a_conditional_is_replaced() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let ParamKind::DeclRef(id) = n.kind() else {
         unreachable!("a parameter reference")
@@ -2402,7 +2422,7 @@ fn only_the_taken_arm_of_a_conditional_is_replaced() {
 
 #[test]
 fn answer_propositions_folds_the_operators_above_an_answered_proposition() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let subject = context.type_shape(
         TyKind::Param {
             binder: ParamRef {
@@ -2453,7 +2473,7 @@ fn struct_arguments(ty: &Ty) -> Vec<TyArg> {
 
 #[test]
 fn a_value_argument_keeps_a_closed_declared_type() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let writable = CtValue::Trait(vec!["Writable".to_string()]);
     let typed = context
         .constant_typed(writable.clone(), any_type_trait())
@@ -2483,7 +2503,7 @@ fn a_value_argument_keeps_a_closed_declared_type() {
 /// constant or an unbound reference under a replacement.
 #[test]
 fn a_substitution_rewrites_a_value_argument_type_naming_a_binder() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let id = ParamId::new("f", 0);
     let binder: Ty = TyKind::Param {
         binder: ParamRef {
@@ -2524,15 +2544,15 @@ fn a_substitution_rewrites_a_value_argument_type_naming_a_binder() {
 }
 
 /// An unsolved slot (upstream's `?`) names no binder: two of one meta-type
-/// are one node, across contexts and through an encoding, as two unbound
+/// are one node, through an encoding too, as two unbound
 /// origins are, and it is neither closed nor a free parameter.
 #[test]
 fn unsolved_slots_of_one_meta_type_are_one_node() {
-    let unsolved = ParamContext::detached().unsolved(MetaTy::bool());
-    let other = ParamContext::new().unsolved(MetaTy::bool());
+    let unsolved = ParamContext::shared().unsolved(MetaTy::bool());
+    let other = ParamContext::shared().unsolved(MetaTy::bool());
     assert_eq!(unsolved, other);
     assert_eq!(hash_of(&unsolved), hash_of(&other));
-    assert_ne!(unsolved, ParamContext::detached().unsolved(MetaTy::int()));
+    assert_ne!(unsolved, ParamContext::shared().unsolved(MetaTy::int()));
     assert!(unsolved.is_unsolved());
     assert_eq!(unsolved.to_string(), "?");
     assert!(!unsolved.is_closed());
@@ -2541,7 +2561,7 @@ fn unsolved_slots_of_one_meta_type_are_one_node() {
     let decoded: ParamExpr =
         postcard::from_bytes(&postcard::to_stdvec(&unsolved).expect("encode")).expect("decode");
     assert_eq!(decoded, unsolved);
-    let own = ParamContext::detached().register(ParamId::new("S", 0), "mut", MetaTy::bool());
+    let own = ParamContext::shared().decl_ref(ParamId::new("S", 0), "mut", MetaTy::bool());
     assert_ne!(unsolved, own);
     assert!(!unsolved.leaves_open(&ParamId::new("S", 0)));
 }
@@ -2550,8 +2570,8 @@ fn unsolved_slots_of_one_meta_type_are_one_node() {
 /// kind without re-canonicalizing: equal, and spelled alike, even where
 /// identity leaves the spelling out.
 #[test]
-fn decode_rebuilds_the_interned_node() {
-    let context = ParamContext::new();
+fn decode_rebuilds_the_node() {
+    let context = ParamContext::shared();
     let n = int_param(&context, "f", 0, "n");
     let sum = infix(&context, InfixOp::Add, &n, &literal(&context, 1));
     let point = MetaTy::value(TyKind::Struct(SymbolRef::new("L"), Vec::new()).into());
@@ -2570,8 +2590,8 @@ fn decode_rebuilds_the_interned_node() {
 /// retypes the list, not its types (`_ldexp_impl`'s rebound tabulation).
 #[test]
 fn a_rebound_type_list_gets_its_operands_element() {
-    let context = ParamContext::new();
-    let pack = context.register(ParamId::new("S", 0), "Ts", MetaTy::type_pack_of(&[], None));
+    let context = ParamContext::shared();
+    let pack = context.decl_ref(ParamId::new("S", 0), "Ts", MetaTy::type_pack_of(&[], None));
     let space = crate::types::AddressSpaceSlot::Known(0);
     let pointers = context.list_pointer_map(&pack, space).expect("a pack maps");
     let any: Ty = TyKind::Trait(vec!["AnyType".to_string()]).into();
@@ -2607,7 +2627,7 @@ fn a_rebound_type_list_gets_its_operands_element() {
 /// a closed mismatch stays a node for the instance to judge.
 #[test]
 fn rebind_folds_to_its_operand_once_the_types_agree() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let int = context.type_shape(Ty::int());
     let n = int_param(&context, "f", 0, "n");
     assert_eq!(
@@ -2665,7 +2685,7 @@ fn rebind_folds_to_its_operand_once_the_types_agree() {
 
 #[test]
 fn variadic_to_array_folds_a_closed_list_and_sizes_an_open_one() {
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let closed = context
         .constant(CtValue::Tuple(vec![
             CtValue::Int(4),

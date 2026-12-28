@@ -39,7 +39,7 @@ use crate::value::Const;
 #[test]
 fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     let ctx = registered();
-    let params = ParamContext::detached();
+    let params = ParamContext::shared();
     let constant = |value| params.constant(value).expect("a constant");
     let instance = |arguments, receiver| Const::FunctionInstance {
         function: SymbolRef::new("g"),

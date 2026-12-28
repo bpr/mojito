@@ -57,38 +57,35 @@ default's condition, and a dependent index are `ParamExpr`s.
 
 ## Interning, equality, hashing
 
-`ParamContext::new()` is a per-compilation hash-consing context; cloning
-shares it. The compilation's context rides in `TemplateCatalog`
-(`param_context()`), which already travels through source validation, every
-discovery and transfer round, and finalization, so each checker run of one
-compilation interns into one table. `ParamContext::detached()` canonicalizes
-without interning, for pure helpers in `mojito-types` (`substitute`,
-`canonical_generic_signature`) that have no compilation at hand; its nodes are
-structurally equal to interned ones, and `intern` re-homes them.
+`ParamContext::shared()` is a handle to the one context of the process
+(R609). Every handle builds in the same table (`mojito_types::uniquer`), so an
+expression is one node whichever phase builds it, a decoder included. Upstream's
+`mojo` also makes one `MLIRContext`, for the packages it loads and the program
+it compiles. The bundled package's types are decoded once per process and shared
+by every program it compiles, so its context cannot be one compilation's.
+Entries are weak: a node goes when its last handle does.
 
-Equality is pointer identity first and canonical structure otherwise, so it
-holds across contexts. Hashing is the cached structural fingerprint, never an
-address. Operand order (`Ord`) is kind, then payload, then type, read from the
+Equality compares the addresses of two nodes' canonical nodes and never their
+structure. Hashing is the cached structural fingerprint, never an address.
+Operand order (`Ord`) is kind, then payload, then type, read from the
 nodes' structure (`param_expr::order`) as upstream's `ParameterAttr::compare`
 reads sub-elements: a shorter list first, two types by their Pliron types'
 names, two `DType`s by code. It is never printed text, a pointer, an
 allocation order, a randomized hash, or a source location. Where it differs
 from the pin's is R3709.
 
-A `Ty` hashes as the digest its node caches, the hash of its variant
-(`TyKind`), and everything the variant reaches derives `Hash`. The context
-uniques types by that digest too (`ParamContext::intern_ty`). It uniques
-every node and type it is given (R610). A folded construction's `Spelling`
-is all that equality leaves out, and the context's tables compare it
-(`is_one_node`), so two spellings of one struct value are equal and are two
-nodes (`a_context_keeps_each_spelling_of_a_struct_value`).
+A `Ty` is uniqued alike, by the hash of its variant (`TyKind`), and everything
+the variant reaches derives `Hash`.
+
+Equality leaves out a folded construction's `Spelling` and a `ParamRef`'s name.
+Two such spellings are two nodes of one class (`is_one_node`), each holding the
+class's canonical node, so they are equal and each shows its own
+(`a_context_keeps_each_spelling_of_a_struct_value`,
+`a_binder_reference_keeps_the_name_it_was_built_with`). Upstream's
+`#kgen.sugar` holds its canonical attribute, and `isEqualCanon` compares those.
 
 `TyArg` equality is derived: a value argument is its node, so a constant
 compares by its declared type and its value.
-
-A CTFE subprogram is a standalone checker boundary and makes its own context
-(`--timings` reports `param_expr.contexts`). Nothing depends on sharing it:
-cross-context equality is structural.
 
 ## The normal form, and why it is this small
 
@@ -394,7 +391,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 | Here | Parametric dialect |
 |---|---|
 | `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings and binder names are kept. |
-| `ParamContext::intern` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
+| `uniquer::Unique::new` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
 | raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a fixed point of `kgen::param::operator::rebuild`. |
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |
 | `MetaTy` | `TypedAttrInterface::get_type`: `kgen.type`, `kgen.param_list`, a value domain's own type, or a `mojito` gap type for an aggregate (R3074), from `MetaTy::value`'s one canonical spelling. |

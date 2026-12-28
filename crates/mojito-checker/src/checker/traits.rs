@@ -3163,7 +3163,7 @@ impl Checker {
                                 !mojito_types::types::ct_value_is_symbolic(constant)
                             })
                     })
-                    .map(|(member, value)| (member.clone(), self.param_context.intern(value)))
+                    .map(|(member, value)| (member.clone(), value.clone()))
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
                 (name.clone(), members)
@@ -3404,7 +3404,7 @@ impl Checker {
                     // A residual hook is an expression operand; a value
                     // operand is closed.
                     let operand = hook.as_constant().cloned().map_or_else(
-                        || ConstraintOperand::Expr(self.param_context.intern(hook)),
+                        || ConstraintOperand::Expr(hook.clone()),
                         ConstraintOperand::Value,
                     );
                     let holds = GenericConstraint::Eq(

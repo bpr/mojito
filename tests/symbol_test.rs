@@ -904,7 +904,7 @@ fn param_expr_closed_specialization_keys() {
     );
 
     // A residual inside a type payload: direct and nested in an aggregate.
-    let context = ParamContext::new();
+    let context = ParamContext::shared();
     let n = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let buf = CtValue::Type(TyKind::Struct(SymbolRef::new("Buf"), vec![TyArg::expr(n)]).into());
     let open = [

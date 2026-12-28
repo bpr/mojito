@@ -252,7 +252,7 @@ fn literal_ct_value(expr: &Expr) -> Option<CtValue> {
 /// evaluates a default from its source expression, so `None` here only means
 /// the metadata carries no symbolic form.
 fn ct_expr_from_ast(expr: &Expr, siblings: &[TypeParam], owner: &str) -> Option<ParamExpr> {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     match &expr.kind {
         ExprKind::Identifier(name) => {
             let sibling = siblings.iter().find(|sibling| sibling.name == *name)?;

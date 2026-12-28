@@ -85,7 +85,7 @@ fn form_name(origin: &Origin) -> &'static str {
 const FORMS: usize = 11;
 
 fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
-    params.register(ParamId::new("f", slot), name, meta)
+    params.decl_ref(ParamId::new("f", slot), name, meta)
 }
 
 fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
@@ -97,7 +97,7 @@ fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
 
 #[test]
 fn samples_cover_every_form() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let forms: std::collections::BTreeSet<_> = samples(&params).iter().map(form_name).collect();
     assert_eq!(forms.len(), FORMS, "{forms:?}");
 }
@@ -105,7 +105,7 @@ fn samples_cover_every_form() {
 /// Each sample imports to one key, which is spelled as the sample is.
 #[test]
 fn every_form_imports_to_one_key() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     for origin in samples(&params) {
         let key =
@@ -119,7 +119,7 @@ fn every_form_imports_to_one_key() {
 /// that parses, in a fresh context, to the handle it imports to there.
 #[test]
 fn references_round_trip_through_print_and_parse() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let source = context();
     let mutabilities = [
         Mutability::Immutable,

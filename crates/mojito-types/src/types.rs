@@ -10,14 +10,15 @@ use mojito_ast::lang_items::LangItem;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use crate::ct::CtValue;
 use crate::param_expr::{
     HoleKind, MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind,
-    ParamRef, is_one_node,
+    ParamRef,
 };
 use crate::symbol_ref::SymbolRef;
+use crate::uniquer::{Interned, Unique, Uniquer, is_one_node};
 use mojito_ast::ast::{ArgConvention, Dtype};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 
@@ -108,7 +109,7 @@ impl DependentType {
     #[must_use]
     pub fn map_types(&self, f: impl FnMut(&Ty) -> Ty) -> Ty {
         match self.selection() {
-            Some((elements, index)) => ParamContext::detached()
+            Some((elements, index)) => ParamContext::shared()
                 .select_as(elements.iter().map(f).collect(), index, self.expr().meta())
                 .map_or_else(|_| TyKind::Dependent(self.clone()).into(), Self::resolve),
             None => TyKind::Dependent(self.clone()).into(),
@@ -226,7 +227,7 @@ impl SimdWidth {
     pub fn known(&self) -> Option<i64> {
         match self {
             Self::Known(width) => Some(*width),
-            Self::Expr(_) => self.lanes(&ParamContext::detached()).ok()?.as_i64(),
+            Self::Expr(_) => self.lanes(&ParamContext::shared()).ok()?.as_i64(),
         }
     }
 
@@ -250,7 +251,7 @@ impl fmt::Display for SimdWidth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Known(width) => write!(f, "{width}"),
-            Self::Expr(length) => match self.lanes(&ParamContext::detached()) {
+            Self::Expr(length) => match self.lanes(&ParamContext::shared()) {
                 Ok(lanes) => write!(f, "{lanes}"),
                 Err(_) => write!(f, "{length}"),
             },
@@ -468,10 +469,8 @@ impl AddressSpaceSlot {
     /// [`AddressSpaceSlot::parameter`], consuming the slot.
     pub fn into_parameter(self) -> ParamExpr {
         match self {
-            Self::Known(space) => {
-                ParamContext::detached().value_argument(address_space_value(space))
-            }
-            Self::Expr(space) => ParamContext::detached().argument_node(space),
+            Self::Known(space) => ParamContext::shared().value_argument(address_space_value(space)),
+            Self::Expr(space) => ParamContext::shared().argument_node(space),
         }
     }
 
@@ -570,7 +569,7 @@ pub fn address_space_index(space: &ParamExpr) -> Option<u32> {
     if let Some(space) = space.as_constant().and_then(address_space_of_value) {
         return Some(space);
     }
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let length = context
         .field(
             space,
@@ -1227,18 +1226,21 @@ const _: () = assert!(std::mem::size_of::<TyKind>() <= 88);
 /// Cloning a type copies the handle, and every clone shares one node; a
 /// node's children are handles too, so a nested type (`W[W[Int]]`) copied
 /// into every register, key, and binding that names it holds each level
-/// once. A write is explicit — [`Ty::update`] unshares one node, and a
+/// once. A write is explicit — [`Ty::update`] gives one handle a new node, and a
 /// rewriting walk rebuilds through [`Ty::reusing`] — so a walk that
 /// changes nothing never copies the levels it passes through.
 ///
+/// A type is one node ([`Unique`]), as a type of an MLIR context is, so two
+/// types are equal when their nodes' canonical nodes are one, and equality
+/// never reads a variant.
+///
 /// Each node caches two facts about everything below it, computed once when
-/// it is built: its hash, so hashing a type reads one word and equality
-/// compares the handles first, then the digests, and the variants only when
-/// both agree; and whether it is [closed](Ty::is_closed), so a walk that only
-/// looks for or rewrites open positions stops there. A deeply nested type
-/// then costs each walk its own level, not its depth.
-#[derive(Clone)]
-pub struct Ty(Arc<TyNode>);
+/// it is built: its hash, so hashing a type reads one word; and whether it is
+/// [closed](Ty::is_closed), so a walk that only looks for or rewrites open
+/// positions stops there. A deeply nested type then costs each walk its own
+/// level, not its depth.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Ty(Unique<TyNode>);
 
 /// A handle is one pointer, and an absent type costs nothing beside it.
 const _: () = assert!(std::mem::size_of::<Ty>() <= 8);
@@ -1251,19 +1253,10 @@ macro_rules! dataless_types {
                 $(#[$doc])*
                 pub fn $name() -> Self {
                     static TY: LazyLock<Ty> =
-                        LazyLock::new(|| Ty(Arc::new(TyNode::new(TyKind::$variant))));
+                        LazyLock::new(|| Ty::unique(TyKind::$variant));
                     TY.clone()
                 }
             )*
-
-            /// The shared node of a variant that carries no data, or of one
-            /// of the three named scalars.
-            fn dataless(kind: &TyKind) -> Option<Self> {
-                match kind {
-                    $(TyKind::$variant => Some(Self::$name()),)*
-                    _ => None,
-                }
-            }
         }
     };
 }
@@ -1272,20 +1265,17 @@ impl Ty {
     /// `Bool`, the struct `std.builtin.bool` declares.
     pub fn bool() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
-            Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::from(LangItem::Bool),
-                Vec::new(),
-            ))))
+            Ty::unique(TyKind::Struct(SymbolRef::from(LangItem::Bool), Vec::new()))
         });
         TY.clone()
     }
     /// `NoneType`, the struct `std.builtin.none` declares over `!kgen.none`.
     pub fn none_type() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
-            Ty(Arc::new(TyNode::new(TyKind::Struct(
+            Ty::unique(TyKind::Struct(
                 SymbolRef::from(LangItem::NoneType),
                 Vec::new(),
-            ))))
+            ))
         });
         TY.clone()
     }
@@ -1311,20 +1301,14 @@ impl Ty {
     /// `!kgen.dtype` field.
     pub fn dtype() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
-            Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::from(LangItem::DType),
-                Vec::new(),
-            ))))
+            Ty::unique(TyKind::Struct(SymbolRef::from(LangItem::DType), Vec::new()))
         });
         TY.clone()
     }
     /// `Error`, the struct `std.builtin.error` declares over its message.
     pub fn error() -> Self {
         static TY: LazyLock<Ty> = LazyLock::new(|| {
-            Ty(Arc::new(TyNode::new(TyKind::Struct(
-                SymbolRef::from(LangItem::Error),
-                Vec::new(),
-            ))))
+            Ty::unique(TyKind::Struct(SymbolRef::from(LangItem::Error), Vec::new()))
         });
         TY.clone()
     }
@@ -1458,8 +1442,8 @@ impl Ty {
         self.kind().is_numeric_literal()
     }
 
-    /// The type of variant `kind`. A variant that carries no data shares one
-    /// node per compilation.
+    /// The type of variant `kind`: the one node that holds it, whichever
+    /// phase or program builds it.
     ///
     /// A `SIMD[dtype, length]` application canonicalizes its slots
     /// ([`canonical_simd_application`]): a closed slot folds, so `Int`,
@@ -1470,35 +1454,30 @@ impl Ty {
     /// ([`canonical_numeric_literal_application`]). A
     /// `Pointer[mut, T, origin, address_space]` application is the
     /// compiler's pointer type ([`canonical_pointer_application`]).
-    /// `Bool` shares one node ([`Ty::bool`]).
     pub fn new(kind: TyKind) -> Self {
-        Self::dataless(&kind)
-            .or_else(|| canonical_simd_application(&kind))
+        canonical_simd_application(&kind)
             .or_else(|| canonical_pointer_application(&kind))
             .or_else(|| canonical_string_literal_application(&kind))
             .or_else(|| canonical_numeric_literal_application(&kind))
-            .or_else(|| shared_bool(&kind))
-            .unwrap_or_else(|| Self(Arc::new(TyNode::new(kind))))
+            .unwrap_or_else(|| Self::unique(kind))
     }
 
     /// The type's variant.
     pub fn kind(&self) -> &TyKind {
-        &self.0.kind
+        &self.0.value().kind
     }
 
-    /// The type's variant, owned: moved out when this handle is the node's
-    /// only one, copied otherwise.
+    /// The type's variant, owned: a copy, since a node is its table's too.
     pub fn into_kind(self) -> TyKind {
-        Arc::unwrap_or_clone(self.0).kind
+        self.kind().clone()
     }
 
-    /// Apply `write` to this type's variant, unshared from every other
-    /// handle first, and refresh the node's cached facts after it.
+    /// Make this handle the type `write` turns this type's variant into. No
+    /// other handle of the node changes.
     pub fn update<R>(&mut self, write: impl FnOnce(&mut TyKind) -> R) -> R {
-        let node = Arc::make_mut(&mut self.0);
-        let result = write(&mut node.kind);
-        node.digest = TyNode::digest(&node.kind);
-        node.closed = closed_kind(&node.kind);
+        let mut kind = self.kind().clone();
+        let result = write(&mut kind);
+        *self = Self::unique(kind);
         result
     }
 
@@ -1512,7 +1491,7 @@ impl Ty {
     /// and callable-environment canonicalizers leave it as it is, and a
     /// [`TyRewrite`] that rewrites only those positions passes it whole.
     pub fn is_closed(&self) -> bool {
-        self.0.closed
+        self.0.value().closed
     }
 
     /// The type of variant `rebuilt`, keeping this handle when a rewrite
@@ -1529,17 +1508,27 @@ impl Ty {
 
     /// Whether the two handles share one node.
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.address() == other.address()
+    }
+
+    /// How many type nodes the process has made, and how many times a type
+    /// built was already one of them.
+    pub(crate) fn unique_counts() -> (u64, u64) {
+        let types = TyNode::uniquer();
+        (types.created(), types.hits())
+    }
+
+    /// The node holding `kind` as it is, which [`Ty::new`] canonicalizes.
+    fn unique(kind: TyKind) -> Self {
+        Self(Unique::new(TyNode {
+            closed: closed_kind(&kind),
+            kind,
+        }))
     }
 
     /// The address of the node this handle shares.
     pub(crate) fn address(&self) -> usize {
-        Arc::as_ptr(&self.0).addr()
-    }
-
-    /// The node's cached hash of its variant.
-    pub(crate) fn digest(&self) -> u64 {
-        self.0.digest
+        self.0.address()
     }
 
     /// The signature of a callable type, generic or not.
@@ -2010,14 +1999,6 @@ impl Deref for Ty {
     }
 }
 
-impl PartialEq for Ty {
-    fn eq(&self, other: &Self) -> bool {
-        self.ptr_eq(other) || (self.0.digest == other.0.digest && self.0.kind == other.0.kind)
-    }
-}
-
-impl Eq for Ty {}
-
 impl PartialEq<TyKind> for Ty {
     fn eq(&self, other: &TyKind) -> bool {
         self.kind() == other
@@ -2027,12 +2008,6 @@ impl PartialEq<TyKind> for Ty {
 impl PartialEq<Ty> for TyKind {
     fn eq(&self, other: &Ty) -> bool {
         self == other.kind()
-    }
-}
-
-impl std::hash::Hash for Ty {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.digest);
     }
 }
 
@@ -3097,7 +3072,7 @@ pub fn expand_pack_spread(ty: &Ty, pack: &str, elements: &[Ty]) -> Ty {
         // A spread of a list computed from packs closes over the bound
         // pack, to its elements once every length in it is known.
         TyKind::Struct(name, arguments) if let Some(list) = list_spread_argument(arguments) => {
-            let context = ParamContext::detached();
+            let context = ParamContext::shared();
             let mut bindings = ParamBindings::new();
             bindings.bind_name(pack, context.type_list(elements.to_vec()));
             context
@@ -3197,7 +3172,7 @@ pub fn list_spread(ty: &Ty) -> Option<&ParamExpr> {
 /// The element types a spread of `list` stands for: its elements once
 /// its length is known, and the spread itself while it is open.
 pub fn list_spread_elements(list: &ParamExpr) -> Result<Vec<Ty>, ParamError> {
-    Ok(match ParamContext::detached().list_elements(list)? {
+    Ok(match ParamContext::shared().list_elements(list)? {
         Some(elements) => elements.into_iter().map(DependentType::resolve).collect(),
         None => vec![TyKind::Dependent(DependentType::Parameter(list.clone())).into()],
     })
@@ -3217,7 +3192,7 @@ pub fn list_spread_argument(arguments: &[TyArg]) -> Option<&ParamExpr> {
 /// one bound list as [`expand_pack_spread`] spells a pack, and the spread
 /// itself while a length is open.
 pub fn spread_arguments(name: &str, list: &ParamExpr) -> Result<Vec<TyArg>, ParamError> {
-    let Some(elements) = ParamContext::detached().list_elements(list)? else {
+    let Some(elements) = ParamContext::shared().list_elements(list)? else {
         return Ok(vec![TyArg::Ty(
             TyKind::Dependent(DependentType::Parameter(list.clone())).into(),
         )]);
@@ -4768,11 +4743,8 @@ impl ParamDecl {
         insert_pack(decls, at, visible, |list, bindings| {
             let element = bind_signature_slots(&element, bindings);
             let list = list.with_value_type(TyKind::ParamList(element.clone()).into());
-            let reference = ParamContext::detached().decl_ref(
-                list.id().clone(),
-                list.name(),
-                list.binder_meta(),
-            );
+            let reference =
+                ParamContext::shared().decl_ref(list.id().clone(), list.name(), list.binder_meta());
             let ty = TyKind::Struct(
                 SymbolRef::from(LangItem::ParameterList),
                 vec![TyArg::Ty(element), TyArg::expr(reference)],
@@ -4805,7 +4777,7 @@ impl ParamDecl {
                 || trait_value.clone(),
                 |expr| {
                     TyArg::expr(
-                        ParamContext::detached()
+                        ParamContext::shared()
                             .replace(expr, bindings)
                             .unwrap_or_else(|_| expr.clone()),
                     )
@@ -5055,7 +5027,7 @@ impl ParamDecl {
     /// element, length, or `TypeList` reads it. A type pack's list is
     /// spelled as the pack, `Ts`, as its spread is `*Ts`.
     pub fn list_reference(&self, id: &ParamId) -> ParamExpr {
-        ParamContext::detached().decl_ref(
+        ParamContext::shared().decl_ref(
             id.clone(),
             self.binder().name.trim_start_matches('*'),
             self.binder_meta(),
@@ -5067,7 +5039,7 @@ impl ParamDecl {
     /// value its own slot holds while no argument decides it
     /// ([`TyArg::deferred`]).
     pub fn reference(&self) -> ParamExpr {
-        ParamContext::detached().decl_ref(
+        ParamContext::shared().decl_ref(
             self.id().clone(),
             self.name().trim_start_matches('*'),
             self.binder_meta(),
@@ -5134,7 +5106,7 @@ impl ParamDecl {
                 TyArg::origin_for(self, crate::origin::Origin::Param(*origin))
             }
             Self::Value { .. } if let Some(value) = self.pack_value() => TyArg::value(value),
-            Self::Value { .. } => TyArg::expr(ParamContext::detached().decl_ref(
+            Self::Value { .. } => TyArg::expr(ParamContext::shared().decl_ref(
                 self.id().clone(),
                 self.name().trim_start_matches('*'),
                 self.binder_meta(),
@@ -5310,7 +5282,7 @@ impl TyArg {
     /// at the binder's declared type `AnyTrait[bound]`
     /// ([`ParamContext::trait_argument`]).
     pub fn trait_value(traits: Vec<String>, bound: Vec<String>) -> Self {
-        Self::expr(ParamContext::detached().trait_argument(traits, bound))
+        Self::expr(ParamContext::shared().trait_argument(traits, bound))
     }
 
     /// The trait argument of a `type_of(AnyType)` slot: a type pack's
@@ -5330,14 +5302,14 @@ impl TyArg {
     /// [`ParamContext::type_list`], the constant tuple when every type is
     /// closed and the tabulation selecting among them otherwise.
     pub fn type_list(elements: Vec<Ty>) -> Self {
-        Self::expr(ParamContext::detached().type_list(elements))
+        Self::expr(ParamContext::shared().type_list(elements))
     }
 
     /// [`Self::type_list`] rebuilt for a list of meta-type `meta`, which
     /// keeps the trait typing an open list
     /// ([`ParamContext::list_at`]).
     pub fn type_list_as(elements: Vec<Ty>, meta: &MetaTy) -> Self {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         Self::expr(context.list_at(&context.type_list(elements), meta))
     }
 
@@ -5360,12 +5332,12 @@ impl TyArg {
         let elements = elements
             .iter()
             .map(|element| match element {
-                Self::Ty(ty) => Some(ParamContext::detached().type_shape(ty.clone())),
+                Self::Ty(ty) => Some(ParamContext::shared().type_shape(ty.clone())),
                 Self::Val(_) => element.value_expr(),
                 Self::Origin(..) => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Self::expr(ParamContext::detached().value_list(&elements)))
+        Some(Self::expr(ParamContext::shared().value_list(&elements)))
     }
 
     /// The elements of a list of values ([`Self::value_list`]) whose length
@@ -5393,7 +5365,7 @@ impl TyArg {
     /// annotation's unbound `mut=`, or a callee's `mut=` binder before its
     /// call decides it. It is never `decl`'s own read.
     pub fn unsolved(decl: &ParamDecl) -> Self {
-        Self::expr(ParamContext::detached().unsolved(decl.binder_meta()))
+        Self::expr(ParamContext::shared().unsolved(decl.binder_meta()))
     }
 
     /// Whether this value argument is an unsolved slot ([`Self::unsolved`]).
@@ -5599,14 +5571,14 @@ impl TyArg {
     /// constant node, a placeholder's built by [`ParamContext::placeholder`]
     /// (a removed argument, or a function symbol over a binder).
     fn held(value: CtValue) -> Self {
-        Self::Val(ParamContext::detached().value_argument(value))
+        Self::Val(ParamContext::shared().value_argument(value))
     }
 
     /// The value argument holding the node `expr`, as
     /// [`ParamContext::argument_node`] remakes it: a type as its type node
     /// or constant type, and a constant with its declared type.
     fn held_expr(expr: ParamExpr) -> Self {
-        Self::Val(ParamContext::detached().argument_node(expr))
+        Self::Val(ParamContext::shared().argument_node(expr))
     }
 
     /// The value argument holding `value`, the constant node `expr`
@@ -5626,7 +5598,7 @@ impl TyArg {
         }
         let meta = retype(expr.meta())?;
         Ok(Self::Val(
-            ParamContext::detached().typed_value_argument(value, meta),
+            ParamContext::shared().typed_value_argument(value, meta),
         ))
     }
 }
@@ -6437,7 +6409,7 @@ pub fn bind_instance_mutabilities<'a>(
     ty: &Ty,
     decls_of: &impl Fn(&str) -> Option<&'a [ParamDecl]>,
 ) -> Option<Ty> {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut bindings = ParamBindings::new();
     let mut open = Vec::new();
     let whole = arguments.len() == decls.len();
@@ -6455,7 +6427,7 @@ pub fn bind_instance_mutabilities<'a>(
             Some(argument @ TyArg::Val(_))
                 if argument.as_residual().is_some() || !argument.is_symbolic() =>
             {
-                bindings.bind(decl.id().clone(), context.intern(&argument.value_expr()?));
+                bindings.bind(decl.id().clone(), argument.value_expr()?);
             }
             _ => open.push(decl.id().clone()),
         }
@@ -6742,10 +6714,10 @@ fn simd_node(dtype: SimdDtype, width: SimdWidth) -> Ty {
         SimdWidth::Known(lanes) => TyArg::value(simd_length_value(lanes)),
         SimdWidth::Expr(length) => TyArg::expr(length),
     };
-    Ty(Arc::new(TyNode::new(TyKind::Struct(
+    Ty::unique(TyKind::Struct(
         SymbolRef::from(LangItem::Simd),
         vec![dtype, length],
-    ))))
+    ))
 }
 
 /// The slots of a canonical `SIMD[dtype, length]` application, as
@@ -6803,13 +6775,13 @@ fn canonical_simd_application(kind: &TyKind) -> Option<Ty> {
             if name == LangItem::SimdLength.linked() =>
         {
             SimdWidth::of_length(
-                &ParamContext::detached(),
-                ParamContext::detached().constant(value.clone()).ok()?,
+                &ParamContext::shared(),
+                ParamContext::shared().constant(value.clone()).ok()?,
             )
             .ok()?
         }
         (_, Some(expr), None) => {
-            SimdWidth::of_length(&ParamContext::detached(), expr.clone()).ok()?
+            SimdWidth::of_length(&ParamContext::shared(), expr.clone()).ok()?
         }
         _ => return None,
     };
@@ -6892,7 +6864,7 @@ fn raw_pointer(
     mutability: &crate::origin::Mutability,
     address_space: AddressSpaceSlot,
 ) -> Ty {
-    Ty(Arc::new(TyNode::new(TyKind::Struct(
+    Ty::unique(TyKind::Struct(
         SymbolRef::from(LangItem::Pointer),
         vec![
             TyArg::expr(mutability.mut_argument()),
@@ -6900,7 +6872,7 @@ fn raw_pointer(
             TyArg::origin(origin),
             address_space.into_argument(),
         ],
-    ))))
+    ))
 }
 
 /// The arguments of a `Pointer` application in [`Ty::pointer`]'s canonical
@@ -6973,7 +6945,7 @@ pub fn simd_ty_from_slots(dtype: SimdDtype, width: SimdWidth) -> Result<Ty, Para
         known @ SimdDtype::Known(_) => known,
     };
     let width = match width {
-        SimdWidth::Expr(length) => SimdWidth::of_length(&ParamContext::detached(), length)?,
+        SimdWidth::Expr(length) => SimdWidth::of_length(&ParamContext::shared(), length)?,
         known @ SimdWidth::Known(_) => known,
     };
     Ok(match (dtype, width) {
@@ -7100,7 +7072,7 @@ pub fn scalar_simd_dtype(ty: &TyKind) -> Option<Dtype> {
 /// attribute `#pop<int_to_float_literal<x.value>>`. `None` for any other
 /// type.
 pub fn int_literal_as_float(actual: &Ty) -> Option<ParamExpr> {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     match actual.kind().int_literal_slot()?.as_residual() {
         Some(slot) => context
             .op(
@@ -7875,7 +7847,7 @@ pub fn canonical_generic_signature(
                 if *variadic {
                     value_slots.bind(
                         id.clone(),
-                        ParamContext::detached().decl_ref(
+                        ParamContext::shared().decl_ref(
                             canonical_id.clone(),
                             &canonical_name,
                             decl.binder_meta(),
@@ -7926,7 +7898,7 @@ pub fn canonical_generic_signature(
                 let canonical_ty = bind_signature_slots(&substitute(ty, &subst), &value_slots);
                 value_slots.bind_name(
                     name,
-                    ParamContext::detached().index_ref(
+                    ParamContext::shared().index_ref(
                         0,
                         u32::try_from(index).unwrap_or(u32::MAX),
                         MetaTy::value((*ty).clone()),
@@ -8149,7 +8121,7 @@ pub fn struct_instance_types(
     arguments: &[TyArg],
     types: &[Ty],
 ) -> Option<Vec<Ty>> {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let bindings = struct_argument_bindings(&context, decls, arguments);
     let packs = struct_pack_arguments(decls, arguments);
     let spreads = struct_pack_spreads(decls, arguments);
@@ -8199,7 +8171,7 @@ pub fn struct_argument_bindings(
                 argument @ TyArg::Val(_),
             ) if !argument.is_removed() => {
                 if let Some(value) = argument.value_expr() {
-                    bindings.bind(id.clone(), context.intern(&value));
+                    bindings.bind(id.clone(), value);
                 }
             }
             _ => {}
@@ -8262,7 +8234,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
             // A value argument's expression names type binders too (`Box[T.K]`).
             if !subst.is_empty() && args.iter().any(|argument| argument.as_residual().is_some()) {
                 let bindings = type_bindings(subst);
-                let context = ParamContext::detached();
+                let context = ParamContext::shared();
                 for argument in &mut args {
                     if argument.as_residual().is_some()
                         && let Ok(replaced) =
@@ -8280,7 +8252,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         | TyKind::LitOrigin(_)
             if is_symbolic(ty) =>
         {
-            replace_parameters(&ParamContext::detached(), ty, &type_bindings(subst), 0)
+            replace_parameters(&ParamContext::shared(), ty, &type_bindings(subst), 0)
                 .unwrap_or_else(|_| ty.clone())
         }
         TyKind::ComptimeList(elem) => TyKind::ComptimeList(substitute(elem, subst)).into(),
@@ -8296,7 +8268,7 @@ pub fn substitute(ty: &Ty, subst: &TySubst) -> Ty {
         TyKind::PopArray { size, element } => TyKind::PopArray {
             size: match size {
                 ArraySize::Expr(_) if !subst.is_empty() => {
-                    let context = ParamContext::detached();
+                    let context = ParamContext::shared();
                     size.try_map(|size| context.replace(size, &type_bindings(subst)))
                         .unwrap_or_else(|_| size.clone())
                 }
@@ -9018,7 +8990,7 @@ pub fn map_tyargs(args: &[TyArg], mut f: impl FnMut(&Ty) -> Ty) -> Vec<TyArg> {
                     .unwrap_or_else(|never| match never {});
                 TyArg::type_list_as(elements.iter().map(&mut f).collect(), &meta)
             }
-            TyArg::Val(v) => TyArg::Val(ParamContext::detached().map_leaf_type(v, &mut f)),
+            TyArg::Val(v) => TyArg::Val(ParamContext::shared().map_leaf_type(v, &mut f)),
             // Origin substitution is threaded separately; pass origins through.
             TyArg::Origin(o, kind) => TyArg::Origin(o.clone(), *kind),
         })
@@ -9073,7 +9045,7 @@ pub fn rename_constraint_parameters(
         },
         &|operand| match operand {
             ConstraintOperand::Expr(expr) => ConstraintOperand::Expr(
-                ParamContext::detached()
+                ParamContext::shared()
                     .replace(expr, value_slots)
                     .unwrap_or_else(|_| expr.clone()),
             ),
@@ -9415,7 +9387,7 @@ pub(crate) fn residual_type_list(expr: &ParamExpr) -> Option<Vec<Ty>> {
     if !expr.meta().is_type_list() {
         return None;
     }
-    ParamContext::detached()
+    ParamContext::shared()
         .list_elements(expr)
         .ok()
         .flatten()?
@@ -9631,7 +9603,7 @@ impl TyRewrite for EraseDefaults {
     }
 
     fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(ParamContext::detached().map_leaf_type(expr, &mut |ty| {
+        Ok(ParamContext::shared().map_leaf_type(expr, &mut |ty| {
             rewrite_ty(ty, self).unwrap_or_else(|_| ty.clone())
         }))
     }
@@ -9747,29 +9719,30 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
     }
 }
 
-/// The storage behind a [`Ty`]: its variant with the variant's cached facts.
-#[derive(Clone)]
+/// What a [`Ty`]'s node holds: the type's variant, with the facts it caches.
 struct TyNode {
     kind: TyKind,
-    digest: u64,
     closed: bool,
 }
 
-impl TyNode {
-    fn new(kind: TyKind) -> Self {
-        Self {
-            digest: Self::digest(&kind),
-            closed: closed_kind(&kind),
-            kind,
-        }
+impl PartialEq for TyNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
     }
+}
 
-    /// A fixed-key hash, so equal variants digest alike in every node.
-    fn digest(kind: &TyKind) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
-        kind.hash(&mut hasher);
-        hasher.finish()
+impl Eq for TyNode {}
+
+impl std::hash::Hash for TyNode {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+    }
+}
+
+impl Interned for TyNode {
+    fn uniquer() -> &'static Uniquer<Self> {
+        static TYPES: Uniquer<TyNode> = Uniquer::new();
+        &TYPES
     }
 }
 
@@ -9837,7 +9810,7 @@ fn expand_address_space<S: std::hash::BuildHasher>(
     if values.is_empty() || slot.expr().is_none() {
         return slot.clone();
     }
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let bindings = pack_bindings(&context, subst, packs, values);
     slot.map_or_keep(|space| context.replace(space, &bindings))
 }
@@ -9847,7 +9820,7 @@ fn substitute_address_space(slot: &AddressSpaceSlot, subst: &TySubst) -> Address
     if subst.is_empty() || slot.expr().is_none() {
         return slot.clone();
     }
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     slot.map_or_keep(|space| context.replace(space, &type_bindings(subst)))
 }
 
@@ -9994,7 +9967,7 @@ fn rewrite_trait_param(
     let Some(binder) = trait_param else {
         return (bounds.to_vec(), None);
     };
-    let reference = ParamContext::detached().decl_ref(
+    let reference = ParamContext::shared().decl_ref(
         binder.id.clone(),
         &binder.name,
         MetaTy::Value(TyKind::AnyTrait(bounds.to_vec()).into()),
@@ -10152,7 +10125,7 @@ fn expand_packs<S: std::hash::BuildHasher>(
             // A value argument naming a folded value binder closes
             // (`_StridedRange[dtype]` at `dtype = DType.int`).
             if !values.is_empty() {
-                let context = ParamContext::detached();
+                let context = ParamContext::shared();
                 let bindings = pack_bindings(&context, subst, packs, values);
                 for argument in &mut arguments {
                     if argument.is_value()
@@ -10171,7 +10144,7 @@ fn expand_packs<S: std::hash::BuildHasher>(
         TyKind::PopArray { size, element } => TyKind::PopArray {
             size: match size {
                 ArraySize::Expr(_) if !values.is_empty() => {
-                    let context = ParamContext::detached();
+                    let context = ParamContext::shared();
                     let bindings = pack_bindings(&context, subst, packs, values);
                     size.try_map(|size| context.replace(size, &bindings))
                         .unwrap_or_else(|_| size.clone())
@@ -10182,7 +10155,7 @@ fn expand_packs<S: std::hash::BuildHasher>(
         }
         .into(),
         TyKind::LitOrigin(mutability @ LitOriginMut::Expr(_)) if !values.is_empty() => {
-            let context = ParamContext::detached();
+            let context = ParamContext::shared();
             let bindings = pack_bindings(&context, subst, packs, values);
             TyKind::LitOrigin(
                 mutability
@@ -10216,7 +10189,7 @@ fn expand_packs<S: std::hash::BuildHasher>(
         }
         .into(),
         TyKind::Dependent(dependent) => {
-            let context = ParamContext::detached();
+            let context = ParamContext::shared();
             context
                 .replace(
                     dependent.expr(),
@@ -10229,7 +10202,7 @@ fn expand_packs<S: std::hash::BuildHasher>(
         TyKind::KgenSimd { .. } | TyKind::KgenAddressSimd { .. }
             if !values.is_empty() && is_symbolic(ty) =>
         {
-            let context = ParamContext::detached();
+            let context = ParamContext::shared();
             replace_parameters(
                 &context,
                 ty,
@@ -10254,7 +10227,7 @@ fn substitute_decls(decls: &[ParamDecl], subst: &TySubst) -> (Vec<ParamDecl>, Ty
     if nested.is_empty() {
         return (decls.to_vec(), nested);
     }
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let bindings = type_bindings(&nested);
     let constrained = |constraints: &[GenericConstraint]| {
         constraints
@@ -10331,7 +10304,7 @@ fn substitute_decls(decls: &[ParamDecl], subst: &TySubst) -> (Vec<ParamDecl>, Ty
 /// computed from the list (`Us[idx]`) names the caller's pack (`Ts[idx]`),
 /// as upstream substitutes the list parameter.
 fn type_bindings(subst: &TySubst) -> ParamBindings {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut bindings = ParamBindings::new();
     for (id, ty) in subst {
         if let Some(TyKind::Param {
@@ -10383,7 +10356,7 @@ fn pack_bindings<S: std::hash::BuildHasher>(
 /// Bind a generic signature's own value binders to their slots. A type the
 /// slots do not type (a binder declared over another binder) stays as it is.
 fn bind_signature_slots(ty: &Ty, slots: &ParamBindings) -> Ty {
-    replace_parameters(&ParamContext::detached(), ty, slots, 0).unwrap_or_else(|_| ty.clone())
+    replace_parameters(&ParamContext::shared(), ty, slots, 0).unwrap_or_else(|_| ty.clone())
 }
 
 fn expr_mentions(expr: &ParamExpr, predicate: &dyn Fn(&Ty) -> bool) -> bool {
@@ -10563,11 +10536,6 @@ fn struct_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> HashMap<Pa
         .collect()
 }
 
-/// The shared node of the declared `Bool` struct.
-fn shared_bool(kind: &TyKind) -> Option<Ty> {
-    kind.is_bool().then(Ty::bool)
-}
-
 /// The canonical form of a `StringLiteral[value]` application: a closed
 /// `!kgen.string` slot folds to its text, so `StringLiteral[Expr("ab")]`
 /// and the [`Ty::string_literal_of`] of `"ab"` are one type. Any other shape (the
@@ -10585,10 +10553,10 @@ fn canonical_string_literal_application(kind: &TyKind) -> Option<Ty> {
     let value @ CtValue::KgenString(_) = slot.as_residual()?.as_constant()? else {
         return None;
     };
-    Some(Ty(Arc::new(TyNode::new(TyKind::Struct(
+    Some(Ty::unique(TyKind::Struct(
         name.clone(),
         vec![TyArg::value(value.clone())],
-    )))))
+    )))
 }
 
 /// The canonical form of an `IntLiteral[value]` or `FloatLiteral[value]`
@@ -10611,10 +10579,10 @@ fn canonical_numeric_literal_application(kind: &TyKind) -> Option<Ty> {
     };
     let value = expr.as_constant()?;
     numeric_literal_attribute(value, float).then(|| {
-        Ty(Arc::new(TyNode::new(TyKind::Struct(
+        Ty::unique(TyKind::Struct(
             name.clone(),
             vec![TyArg::value(value.clone())],
-        ))))
+        ))
     })
 }
 
@@ -10969,7 +10937,7 @@ fn reown_parameters(
                 } => {
                     *ty = moved(ty);
                     if let Some(default) = default {
-                        *default = ParamContext::detached()
+                        *default = ParamContext::shared()
                             .replace(default, &bindings)
                             .unwrap_or_else(|_| default.clone());
                     }
@@ -11027,7 +10995,7 @@ fn bind_reowned(bindings: &mut ParamBindings, decl: &ParamDecl, reowned: &ParamR
         ParamDecl::Value { name, ty, .. } => {
             bindings.bind(
                 declared.id,
-                ParamContext::detached().decl_ref(
+                ParamContext::shared().decl_ref(
                     reowned.id.clone(),
                     name.trim_start_matches('*'),
                     crate::param_expr::MetaTy::value((*ty).clone()),
@@ -11306,7 +11274,7 @@ mod simd_slot_tests {
 
     #[test]
     fn closed_slots_fold_to_known_and_canonicalize() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let float64 = context
             .constant(dtype_value(Dtype::Float64))
             .expect("a constant");
@@ -11333,7 +11301,7 @@ mod simd_slot_tests {
 
     #[test]
     fn literals_splat_into_a_symbolic_lane_and_concrete_scalars_do_not() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let lane = SimdDtype::Expr(dtype_binder(&context));
         assert!(splats_to(&Ty::int_literal_of(&0.into()), &lane));
         assert!(splats_to(
@@ -11384,7 +11352,7 @@ mod simd_slot_tests {
 
     #[test]
     fn replacement_closes_symbolic_slots_through_the_canonical_form() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let scalar = Ty::simd(
             SimdDtype::Expr(dtype_binder(&context)),
             SimdWidth::Expr(width_binder(&context)),
@@ -11404,7 +11372,7 @@ mod simd_slot_tests {
                 context.constant(CtValue::Int(1)).expect("closed"),
             ),
         ]);
-        let bindings = ParamBindings::from_named_values(&context, &values);
+        let bindings = ParamBindings::from_named_values(&values);
         assert_eq!(
             replace_parameters(&context, &scalar, &bindings, 0).expect("closed"),
             Ty::float64()
@@ -11481,7 +11449,7 @@ mod encoding_tests {
 
     #[test]
     fn checked_vocabulary_round_trips() {
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let n = context.decl_ref(ParamId::new("f", 1), "n", MetaTy::int());
         let doubled = context
             .infix(mojito_ast::ast::InfixOp::Mul, &n, &n)
@@ -11550,7 +11518,7 @@ mod encoding_tests {
 
     #[test]
     fn every_encoded_kind_round_trips() {
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let n = context.decl_ref(ParamId::new("f", 1), "n", MetaTy::int());
         let field = context.field(&n, "rows", MetaTy::int()).expect("a field");
         assert_eq!(round_trip(&field), field);
@@ -11611,7 +11579,7 @@ mod parameter_replacement_tests {
         );
         let pack = ParamRef {
             id: ParamId::new("f", 0),
-            name: Arc::from("Ts"),
+            name: std::sync::Arc::from("Ts"),
         };
         let open = ConstraintOperand::Values(Box::new(ConstraintOperand::Param(pack.clone())));
         let test = GenericConstraint::conforms(open.clone(), "Copyable");
@@ -11643,10 +11611,10 @@ mod parameter_replacement_tests {
 
     #[test]
     fn constraint_replacement_binds_values_and_renames_type_binders() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let reference = |owner: &str, name: &str| ParamRef {
             id: ParamId::new(owner, 0),
-            name: Arc::from(name),
+            name: std::sync::Arc::from(name),
         };
         let (n, t, u) = (
             reference("f", "n"),
@@ -11708,10 +11676,10 @@ mod parameter_replacement_tests {
     /// upstream's `TypeList` queries take the list as an operand.
     #[test]
     fn pack_query_replacement_holds_the_bound_list() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let pack = ParamRef {
             id: ParamId::new("f", 0),
-            name: Arc::from("Ts"),
+            name: std::sync::Arc::from("Ts"),
         };
         let list = CtValue::Tuple(vec![CtValue::Type(Ty::int()), CtValue::Type(Ty::bool())]);
         let mut bindings = ParamBindings::new();
@@ -11744,7 +11712,7 @@ mod parameter_replacement_tests {
 
     #[test]
     fn a_forwarded_pack_substitutes_its_list_inside_a_dependent_type() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let list = |owner: &str| {
             context.decl_ref(
                 ParamId::new(owner, 0),
@@ -11762,7 +11730,7 @@ mod parameter_replacement_tests {
         let pack: Ty = TyKind::Param {
             binder: ParamRef {
                 id: ParamId::new("caller", 0),
-                name: Arc::from("*Ts"),
+                name: std::sync::Arc::from("*Ts"),
             },
             bounds: Vec::new(),
             callable_bound: None,
@@ -11790,7 +11758,7 @@ mod canonical_signature_tests {
     /// The canonical parameter type of `def get[*Us](x: Us[index])` whose
     /// pack `Us` the declaration `owner` declares.
     fn pack_element_signature(owner: &str, index: i64) -> Ty {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let pack = ParamDecl::Type {
             id: ParamId::new(owner, 0),
             name: "*Us".to_string(),
@@ -11865,7 +11833,7 @@ mod struct_field_types_tests {
 
     /// `SIMD[DType.int64, n]` over the value binder `decl`.
     fn lanes_over(decl: &ParamDecl) -> Ty {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let width = context.decl_ref(decl.id().clone(), "n", decl.binder_meta());
         let width = simd_length_converted(&context, "SIMDLength.__init__$ov$Int", &width)
             .expect("an Int converts");
@@ -11890,14 +11858,14 @@ mod struct_field_types_tests {
         );
         let caller = value_param("plain_nested");
         let forwarded =
-            ParamContext::detached().decl_ref(caller.id().clone(), "n", caller.binder_meta());
+            ParamContext::shared().decl_ref(caller.id().clone(), "n", caller.binder_meta());
         assert_eq!(at(&[TyArg::expr(forwarded)]), Some(lanes_over(&caller)));
         assert_eq!(at(&[TyArg::value(CtValue::RemovedArg)]), None);
         assert_eq!(at(&[]), None);
-        let own = ParamContext::detached().decl_ref(arr.id().clone(), "n", arr.binder_meta());
+        let own = ParamContext::shared().decl_ref(arr.id().clone(), "n", arr.binder_meta());
         assert_eq!(at(&[TyArg::expr(own.clone())]), Some(lanes_over(&arr)));
         // `Arr[-n]` inside `Arr`'s own members keeps the member's `n`.
-        let negated = ParamContext::detached().neg(&own).expect("an Int negates");
+        let negated = ParamContext::shared().neg(&own).expect("an Int negates");
         let field = at(&[TyArg::expr(negated)]).expect("the argument binds `n`");
         assert_ne!(field, lanes_over(&arr));
         assert!(names_binder(&field, &arr.binder()));
@@ -11969,7 +11937,7 @@ mod struct_field_types_tests {
         let caller = Ty::new(TyKind::Param {
             binder: ParamRef {
                 id: ParamId::new("Caller", 0),
-                name: Arc::from("*Ts"),
+                name: std::sync::Arc::from("*Ts"),
             },
             bounds: vec!["TrivialRegisterPassable".to_string()],
             callable_bound: None,
@@ -12075,7 +12043,7 @@ mod string_literal_application_tests {
 
     #[test]
     fn a_closed_slot_folds_to_its_text() {
-        let closed = ParamContext::detached()
+        let closed = ParamContext::shared()
             .constant(CtValue::KgenString("ab".to_string()))
             .expect("a KGEN string constant");
         assert_eq!(
@@ -12197,7 +12165,7 @@ mod pointer_application_tests {
     }
 
     fn declared_mut() -> TyArg {
-        TyArg::expr(ParamContext::detached().decl_ref(
+        TyArg::expr(ParamContext::shared().decl_ref(
             ParamId::new(LangItem::Pointer.linked(), 0),
             "mut",
             MetaTy::value(Ty::bool()),
@@ -12205,7 +12173,7 @@ mod pointer_application_tests {
     }
 
     fn symbolic_space() -> AddressSpaceSlot {
-        AddressSpaceSlot::of(ParamContext::detached().decl_ref(
+        AddressSpaceSlot::of(ParamContext::shared().decl_ref(
             ParamId::new(LangItem::Pointer.linked(), 3),
             "address_space",
             MetaTy::value(address_space_ty()),
@@ -12450,7 +12418,7 @@ mod numeric_literal_application_tests {
 
     #[test]
     fn a_closed_slot_folds_to_its_attribute() {
-        let context = crate::param_expr::ParamContext::new();
+        let context = crate::param_expr::ParamContext::shared();
         let closed = context
             .constant(CtValue::PopIntLiteral(4.into()))
             .expect("a literal attribute is a constant");
@@ -12481,8 +12449,8 @@ mod numeric_literal_application_tests {
 
     #[test]
     fn a_symbolic_literal_type_spells_its_attribute() {
-        let context = crate::param_expr::ParamContext::new();
-        let value = context.register(
+        let context = crate::param_expr::ParamContext::shared();
+        let value = context.decl_ref(
             crate::param_expr::ParamId::new("f", 0),
             "value",
             crate::param_expr::MetaTy::value(TyKind::PopIntLiteral.into()),
@@ -12711,7 +12679,7 @@ mod generic_callable_identity_tests {
     /// `def[name: binder](Array[Int, name]) -> param` with its binder
     /// owned by `owner`.
     fn signature(owner: &str, name: &str, binder: Ty, param: Ty) -> Ty {
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let width = context.decl_ref(ParamId::new(owner, 0), name, MetaTy::int());
         let array = Ty::new(TyKind::Struct(
             SymbolRef::new("Array"),
@@ -12885,7 +12853,7 @@ mod type_list_tests {
     fn binder(owner: &str, name: &str) -> (ParamRef, Ty) {
         let reference = ParamRef {
             id: ParamId::new(owner, 0),
-            name: Arc::from(name),
+            name: std::sync::Arc::from(name),
         };
         let ty = TyKind::Param {
             binder: reference.clone(),
@@ -12904,7 +12872,7 @@ mod type_list_tests {
         let list = TyArg::type_list(elements.clone());
         assert_eq!(
             list,
-            TyArg::expr(ParamContext::detached().type_list(elements.clone()))
+            TyArg::expr(ParamContext::shared().type_list(elements.clone()))
         );
         let residual = list.as_residual().expect("an open list is a residual");
         assert!(matches!(residual.kind(), ParamKind::ListTabulate { .. }));
@@ -12939,7 +12907,7 @@ mod type_list_tests {
 
     #[test]
     fn an_open_value_list_is_the_list_node() {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         let n = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
         let list = TyArg::value_list([TyArg::expr(n.clone()), TyArg::value(CtValue::Int(4))])
             .expect("no origin");
@@ -12986,7 +12954,7 @@ mod type_list_tests {
     #[test]
     fn an_expression_within_an_origin_is_replaced_where_a_type_holds_it() {
         use crate::origin::{ElementIndex, Mutability, Origin, OriginParamId, OriginSeg, RefTy};
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let id = crate::param_expr::ParamId::new("f", 0);
         let held = |index| -> [Ty; 3] {
             let origin = Origin::Projected(
@@ -13017,7 +12985,7 @@ mod type_list_tests {
                 .into(),
             ]
         };
-        let index = context.register(id.clone(), "i", MetaTy::int());
+        let index = context.decl_ref(id.clone(), "i", MetaTy::int());
         let mut bindings = ParamBindings::new();
         bindings.bind(id, context.constant(CtValue::Int(3)).expect("a constant"));
         let known = held(ElementIndex::Known(3));
@@ -13041,7 +13009,7 @@ mod type_list_tests {
         let mut bindings = ParamBindings::new();
         bindings.bind_type(reference.id, Ty::bool());
         let closed =
-            replace_parameters(&ParamContext::detached(), &open, &bindings, 0).expect("replaced");
+            replace_parameters(&ParamContext::shared(), &open, &bindings, 0).expect("replaced");
         let expected: Ty = TyKind::Struct(
             crate::symbol_ref::SymbolRef::new("S"),
             vec![TyArg::value(CtValue::Tuple(vec![

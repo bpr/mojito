@@ -93,6 +93,7 @@ rust-version = "1.100.1"
 
 [workspace.dependencies]
 half = "2.7.1"
+hashbrown = { version = "0.17.1", default-features = false }
 num-bigint = "0.4.6"
 num-integer = "0.1.46"
 num-rational = "0.4.2"

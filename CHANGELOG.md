@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Every type and parameter expression is one node, whichever phase builds it
+  (R609), as an `MLIRContext` uniques them, so equality compares pointers and
+  never structure. The emitter and the package decoder built nodes of their
+  own. Two spellings of one struct value, or of one binder, are two nodes with
+  one canonical node, as upstream's sugar is over its canonical type.
+  `param_expr::ParamContext::shared` replaces `new` and `detached`; `intern`,
+  `intern_ty`, `register`, `binder`, and `CheckContext::param_context` are
+  gone, and `--timings` no longer reports `param_expr.contexts`. No program's
+  output changes.
+
 - A type holds nothing its identity leaves out (R610), as upstream's uniqued
   types hold nothing, so a compilation's context shares every type and parameter
   it is given. A function type no longer lists what its function's body stores:

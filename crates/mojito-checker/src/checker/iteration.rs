@@ -869,11 +869,7 @@ impl Checker {
         // A receiver's value parameter is not a type substitution, so a lane
         // it keys (`Scalar[Self.dtype]` on a range) closes only under its
         // value environment, exactly as an ordinary call's result does.
-        let values = DependentValues::own(
-            &self.param_context,
-            &info.decls(),
-            &info.view_arguments(receiver_arguments),
-        );
+        let values = DependentValues::own(&info.decls(), &info.view_arguments(receiver_arguments));
         let instantiate = |ty: &Ty| {
             let substituted = substitute(
                 &instantiated.bound_result(

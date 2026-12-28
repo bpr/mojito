@@ -257,7 +257,7 @@ fn variant_is_tag_plus_aligned_payload_overlay() {
 #[test]
 fn layout_symbolic_types_are_refused() {
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let width = context.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let binder = ParamRef {
         id: ParamId::new("f", 1),
@@ -276,7 +276,7 @@ fn layout_symbolic_types_are_refused() {
             SimdDtype::Known(Dtype::Int32),
             SimdWidth::Expr(
                 mojito_types::types::simd_length_converted(
-                    &mojito_types::param_expr::ParamContext::detached(),
+                    &mojito_types::param_expr::ParamContext::shared(),
                     "SIMDLength.__init__$ov$Int",
                     &width,
                 )

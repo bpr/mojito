@@ -220,7 +220,7 @@ fn param_list_element(
     if let Some(ParamDecl::Value { id, ty, .. }) = trait_binder
         && matches!(ty.kind(), TyKind::AnyTrait(_))
     {
-        let reference = mojito_types::param_expr::ParamContext::detached().decl_ref(
+        let reference = mojito_types::param_expr::ParamContext::shared().decl_ref(
             id,
             element,
             mojito_types::param_expr::MetaTy::Value(ty),

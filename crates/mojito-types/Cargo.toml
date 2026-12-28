@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+hashbrown.workspace = true
 mojito-ast = { path = "../mojito-ast" }
 mojito-common = { path = "../mojito-common" }
 postcard.workspace = true

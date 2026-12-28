@@ -100,14 +100,14 @@ fn arguments(params: &ParamContext, meta: &MetaTy) -> Vec<ParamExpr> {
     match meta {
         MetaTy::Type | MetaTy::Trait(_) => vec![
             params.type_shape(Ty::bool()),
-            params.register(ParamId::new("v", 0), "U", MetaTy::Type),
+            params.decl_ref(ParamId::new("v", 0), "U", MetaTy::Type),
         ],
         MetaTy::ParamList(element) if element.is_type() => vec![
             constant(CtValue::Tuple(vec![
                 CtValue::Type(Ty::int()),
                 CtValue::Type(Ty::bool()),
             ])),
-            params.register(ParamId::new("v", 1), "Us", MetaTy::type_list()),
+            params.decl_ref(ParamId::new("v", 1), "Us", MetaTy::type_list()),
         ],
         MetaTy::ParamList(element) if **element == MetaTy::int() => {
             vec![constant(CtValue::Tuple(ints(CtValue::Int)))]
@@ -140,7 +140,7 @@ fn named(expr: &ParamExpr) -> Vec<(ParamId, MetaTy)> {
 
 #[test]
 fn a_walk_that_replaces_nothing_gives_back_each_handle() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut walk = Replacing::new(&ctx, &Nothing);
     let mut exprs = every_operand(&params);
@@ -179,7 +179,7 @@ pub(super) fn every_canonical(params: &ParamContext) -> Vec<ParamExpr> {
 
 #[test]
 fn bound_parameters_are_replaced_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut replaced = 0;
     for (expr, key) in keyed(&ctx, every_canonical(&params)) {
@@ -206,7 +206,7 @@ fn bound_parameters_are_replaced_as_the_checks_are() {
 /// inside a tabulation is raised past the tabulation's index.
 #[test]
 fn bound_indices_are_replaced_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let values = arguments(&params, &MetaTy::int());
     let mut replaced = 0;
@@ -244,7 +244,7 @@ fn bound_indices_are_replaced_as_the_checks_are() {
 /// A value is typed by the parameter it is bound to: each value at each type.
 #[test]
 fn bound_values_are_typed_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let id = ParamId::new("d", 0);
     let unbound = ParamBindings::new();
@@ -301,7 +301,7 @@ fn bound_values_are_typed_as_the_checks_are() {
 /// Both forms of a fold of one list give one parameter or one error.
 #[test]
 fn lists_are_tabulated_reversed_and_mapped_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let canonical: Vec<_> = lists(&params)
         .iter()
@@ -369,7 +369,7 @@ fn lists_are_tabulated_reversed_and_mapped_as_the_checks_are() {
 
 #[test]
 fn a_type_is_read_as_a_parameter_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     for ty in every_type(&params) {
         let handle = import_type(&ctx, &ty).expect("imports");
@@ -448,10 +448,10 @@ fn generators(params: &ParamContext) -> Vec<ParamExpr> {
     let subject = params.type_shape(Ty::self_type());
     for (slot, constant) in constants.iter().enumerate() {
         generators.push(params.type_member(&subject, "member", &[], constant.meta().clone()));
-        generators.push(params.register(ParamId::new("G", slot), "G", constant.meta().clone()));
+        generators.push(params.decl_ref(ParamId::new("G", slot), "G", constant.meta().clone()));
     }
     let named = generators[2].meta().clone();
-    generators.push(params.register(ParamId::new("G", 9), "f", named));
+    generators.push(params.decl_ref(ParamId::new("G", 9), "f", named));
     generators
 }
 
@@ -459,7 +459,7 @@ fn generators(params: &ParamContext) -> Vec<ParamExpr> {
 /// what a partial one leaves open.
 #[test]
 fn generators_are_bound_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let slots = |expr: &ParamExpr| match expr.meta().as_value().map(Ty::kind) {
         Some(TyKind::Generator(own)) => own.params.clone(),
@@ -533,7 +533,7 @@ fn generators_are_bound_as_the_checks_are() {
 /// past the end of its list.
 #[test]
 fn a_taken_arm_is_replaced_as_the_checks_is() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let constant = |value| params.constant(value).expect("constant");
     let n = value_binder(&params, 66, "n", Ty::int());
@@ -578,7 +578,7 @@ fn a_taken_arm_is_replaced_as_the_checks_is() {
 /// and in a struct value's fields and spelling.
 #[test]
 fn bound_origins_are_replaced_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let id = OriginParamId(1);
     let binder = Origin::Param(id);
@@ -621,7 +621,7 @@ fn bound_origins_are_replaced_as_the_checks_are() {
 /// and hides a binding of the outer one's.
 #[test]
 fn a_nested_generators_own_parameters_are_hidden() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let id = ParamId::new(GENERATOR_BINDER_OWNER, 0);
     let own = params.decl_ref(id.clone(), "n", MetaTy::int());
@@ -653,7 +653,7 @@ fn a_nested_generators_own_parameters_are_hidden() {
 /// signature around it, and take what is bound to it.
 #[test]
 fn an_outer_parameter_a_declaration_names_is_replaced() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let id = |slot| ParamId::new("f", slot);
     let n = params.decl_ref(id(1), "n", MetaTy::int());
@@ -790,7 +790,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
 /// spread, bounded by traits or by a trait-valued parameter.
 #[test]
 fn a_forwarded_pack_is_the_spread_of_the_pack_it_is_bound_to() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let bounds = vec!["Writable".to_string()];
     let id = |owner, slot| ParamId::new(owner, slot);
@@ -836,7 +836,7 @@ fn a_forwarded_pack_is_the_spread_of_the_pack_it_is_bound_to() {
 /// replaced wherever a type holds the origin.
 #[test]
 fn a_types_slots_and_origins_are_replaced_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let n = value_binder(&params, 70, "n", Ty::int());
     let two = params.constant(CtValue::Int(2)).expect("constant");
@@ -891,7 +891,7 @@ fn a_types_slots_and_origins_are_replaced_as_the_checks_are() {
 /// within it declares.
 #[test]
 fn a_types_references_leave_out_a_nested_signatures() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let own = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let hidden = params.decl_ref(ParamId::new(GENERATOR_BINDER_OWNER, 0), "n", MetaTy::int());
@@ -945,7 +945,7 @@ fn a_known_mutability_is_kept_over_a_replaced_origin() {
 /// value bound to its parameter has.
 #[test]
 fn a_references_mutability_is_a_binders_one_read() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let binder = |owner, slot, name: &str| ParamRef {
         id: ParamId::new(owner, slot),

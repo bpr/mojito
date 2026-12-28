@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn a_compile_time_index_reads_its_solved_residual() {
-        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
+        let residual = mojito_types::param_expr::ParamContext::shared().decl_ref(
             mojito_types::param_expr::ParamId::new("f", 0),
             "i",
             mojito_types::param_expr::MetaTy::Value(Ty::int()),
@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn a_compile_time_index_is_read_among_the_accessors_own_parameters() {
-        let residual = mojito_types::param_expr::ParamContext::detached().decl_ref(
+        let residual = mojito_types::param_expr::ParamContext::shared().decl_ref(
             mojito_types::param_expr::ParamId::new("f", 0),
             "i",
             mojito_types::param_expr::MetaTy::Value(Ty::int()),

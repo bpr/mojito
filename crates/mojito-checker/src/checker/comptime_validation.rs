@@ -485,7 +485,7 @@ pub(super) fn binder_slots(
             Some((id.clone(), ty.into()))
         })
         .collect();
-    let context = mojito_types::param_expr::ParamContext::detached();
+    let context = mojito_types::param_expr::ParamContext::shared();
     let mut values = mojito_types::param_expr::ParamBindings::new();
     for (slot, decl) in own.iter().enumerate() {
         if let ParamDecl::Value { id, name, ty, .. } = decl {
@@ -2696,7 +2696,7 @@ impl Checker {
         let own = (!own_arguments.is_empty()).then(|| {
             (
                 struct_subst(&decls, &own_arguments),
-                DependentValues::own(&self.param_context, &decls, &own_arguments),
+                DependentValues::own(&decls, &own_arguments),
             )
         });
         let resolve = |declared: &Ty| match &own {
@@ -3279,7 +3279,7 @@ impl Checker {
             None => ty.clone(),
         };
         let subst = mojito_types::types::struct_argument_substitution(&decls, &own);
-        let values = DependentValues::own(&self.param_context, &decls, &own);
+        let values = DependentValues::own(&decls, &own);
         let resolve = |ty: &Ty| {
             self.resolve_dependent_ty(&substitute(&at_owner(ty), &subst), &values)
                 .ok()
@@ -3643,7 +3643,7 @@ impl Checker {
         else {
             return Some(Err(()));
         };
-        let values = DependentValues::own(&self.param_context, &decls, &bound.arguments);
+        let values = DependentValues::own(&decls, &bound.arguments);
         let resolve = |ty: &Ty| {
             self.resolve_dependent_ty(&substitute(ty, &bound.subst), &values)
                 .ok()
@@ -5820,11 +5820,8 @@ impl Checker {
     /// struct's own.
     pub(super) fn pack_reference(&self, pack: &str) -> Option<ParamExpr> {
         let bare = pack.trim_start_matches('*');
-        self.type_pack_in_scope(bare).or_else(|| {
-            pack_scope(&self.self_decls)
-                .remove(bare)
-                .map(|reference| self.param_context.intern(&reference))
-        })
+        self.type_pack_in_scope(bare)
+            .or_else(|| pack_scope(&self.self_decls).remove(bare))
     }
 
     /// Whether `list` is the parameter-list reference of a variadic pack in
@@ -6167,10 +6164,7 @@ impl Checker {
                 let ParamDecl::Value { ty, .. } = decl else {
                     return None;
                 };
-                Some(
-                    self.param_context
-                        .intern(&super::annotations::value_parameter_expr(decl, ty)),
-                )
+                Some(super::annotations::value_parameter_expr(decl, ty))
             }
             ExprKind::Identifier(name)
                 if self.type_pack_in_scope(name).is_some()
@@ -6190,10 +6184,9 @@ impl Checker {
                 name,
                 variadic: true,
                 ..
-            } if name.trim_start_matches('*') == field && !decl.is_type_pack() => Some(
-                self.param_context
-                    .intern(&super::annotations::pack_list_expr(&self.self_decls, decl)?),
-            ),
+            } if name.trim_start_matches('*') == field && !decl.is_type_pack() => {
+                super::annotations::pack_list_expr(&self.self_decls, decl)
+            }
             _ => None,
         })
     }
@@ -6726,7 +6719,7 @@ impl Checker {
                 }
             })
             .collect();
-        self.resolve_dependent_ty(&ty, &DependentValues::named(&self.param_context, &values))
+        self.resolve_dependent_ty(&ty, &DependentValues::named(&values))
             .unwrap_or(ty)
     }
 

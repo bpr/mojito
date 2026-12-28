@@ -1311,7 +1311,7 @@ impl Mutability {
     /// ties a pointer's `mut` to `m`).
     #[must_use]
     pub fn mut_argument(&self) -> crate::param_expr::ParamExpr {
-        let context = crate::param_expr::ParamContext::detached();
+        let context = crate::param_expr::ParamContext::shared();
         match self {
             Self::Mutable => context.value_argument(crate::ct::CtValue::Bool(true)),
             Self::Immutable => context.value_argument(crate::ct::CtValue::Bool(false)),
@@ -1325,7 +1325,7 @@ impl Mutability {
     /// other expression.
     #[must_use]
     pub fn of_mut_argument(argument: &crate::param_expr::ParamExpr) -> Option<Self> {
-        let argument = &crate::param_expr::ParamContext::detached()
+        let argument = &crate::param_expr::ParamContext::shared()
             .bool_at(argument, &crate::param_expr::MetaTy::bool())
             .ok()?;
         match argument.as_constant() {
@@ -2251,7 +2251,7 @@ mod tests {
         );
         let symbolic = Origin::MutCast(
             Box::new(Origin::Param(OriginParamId(2))),
-            LitOriginMut::Expr(crate::param_expr::ParamContext::detached().decl_ref(
+            LitOriginMut::Expr(crate::param_expr::ParamContext::shared().decl_ref(
                 crate::param_expr::ParamId::new("f", 0),
                 "m",
                 crate::param_expr::MetaTy::value(crate::types::Ty::bool()),
@@ -2303,7 +2303,7 @@ mod tests {
     /// instantiation decides.
     fn binder_element() -> OriginSeg {
         OriginSeg::Element(ElementIndex::Expr(
-            crate::param_expr::ParamContext::detached().decl_ref(
+            crate::param_expr::ParamContext::shared().decl_ref(
                 crate::param_expr::ParamId::new("f", 0),
                 "i",
                 crate::param_expr::MetaTy::value(crate::types::Ty::int()),
@@ -2383,7 +2383,7 @@ mod tests {
 
     #[test]
     fn an_element_index_folds_from_an_int_constant() {
-        let context = crate::param_expr::ParamContext::detached();
+        let context = crate::param_expr::ParamContext::shared();
         assert_eq!(
             ElementIndex::of(context.value_argument(crate::ct::CtValue::Int(2))),
             Ok(ElementIndex::Known(2))

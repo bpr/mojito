@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn a_bound_residual_folds_to_its_constant() {
         let ctx = &Context::new();
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let contract = import_type(ctx, &generic(&context, "f")).expect("imports");
         let three = TyArg::value(CtValue::Int(3));
         let arguments = import_ty_args(ctx, &[three]).expect("imports");
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn an_argument_naming_the_callers_parameter_of_one_name_stays_open() {
         let ctx = &Context::new();
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let contract = import_type(ctx, &generic(&context, "f")).expect("imports");
         let outer = context.decl_ref(ParamId::new("g", 0), "n", MetaTy::int());
         let arguments = import_ty_args(ctx, &[TyArg::expr(outer.clone())]).expect("imports");
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn a_contract_binds_one_argument_for_each_parameter() {
         let ctx = &Context::new();
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         let contract = import_type(ctx, &generic(&context, "f")).expect("imports");
         assert!(instantiate_generic_callable_contract(ctx, contract, &[]).is_err());
         assert_eq!(applied_callable_contract(ctx, contract, &[]), None);

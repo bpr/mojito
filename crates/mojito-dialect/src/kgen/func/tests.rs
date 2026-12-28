@@ -115,7 +115,7 @@ fn place(root: u32, path: Vec<OriginSeg>) -> Origin {
 
 /// Every contract origin form, one over the `n` that [`decls`] declares.
 fn sig_origins(params: &ParamContext) -> Vec<SigOrigin> {
-    let i = params.register(ParamId::new("g", 1), "n", MetaTy::int());
+    let i = params.decl_ref(ParamId::new("g", 1), "n", MetaTy::int());
     vec![
         SigOrigin::Self_,
         SigOrigin::Param(1),
@@ -194,8 +194,8 @@ fn full_func(params: &ParamContext) -> FuncTy {
 /// declarations, and every constraint and callable default form. The last
 /// four are plain ones the others name.
 fn decls(params: &ParamContext) -> Vec<ParamDecl> {
-    let n = params.register(ParamId::new("g", 1), "n", MetaTy::int());
-    let flag = params.register(ParamId::new("g", 7), "flag", MetaTy::bool());
+    let n = params.decl_ref(ParamId::new("g", 1), "n", MetaTy::int());
+    let flag = params.decl_ref(ParamId::new("g", 7), "flag", MetaTy::bool());
     let pack = ConstraintOperand::Param(binder("g", 0, "T"));
     let operand = |value| ConstraintOperand::Value(CtValue::Int(value));
     let symbol = CallableDefault::Symbol(FuncSymbolRef {
@@ -329,7 +329,7 @@ fn decls(params: &ParamContext) -> Vec<ParamDecl> {
 /// fresh context, to the handle the sample imports to there.
 #[test]
 fn callable_types_round_trip_through_print_and_parse() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let source = context();
     for ty in samples(&params) {
         let handle = import_type(&source, &ty).unwrap_or_else(|error| panic!("`{ty}`: {error}"));
@@ -347,7 +347,7 @@ fn callable_types_round_trip_through_print_and_parse() {
 /// A generic function over origin binders alone stays a runtime function.
 #[test]
 fn an_origin_only_generic_function_stays_a_runtime_function() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let ty: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
         decls: decls(&params)[3..6].to_vec(),
@@ -361,7 +361,7 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
 /// Each shape the type does not keep is refused by name.
 #[test]
 fn shapes_the_type_does_not_keep_are_refused() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let refused = |ty: Ty| assert!(import_type(&ctx, &ty).is_err(), "`{ty}` imported");
     let with = |mutate: fn(&mut FuncTy)| -> Ty {
@@ -391,7 +391,7 @@ fn shapes_the_type_does_not_keep_are_refused() {
     }));
     refused(with(|func| func.error = Some(Ty::error())));
     let decl = |mutate: fn(&mut ParamDecl)| -> Ty {
-        let mut decls = decls(&ParamContext::new());
+        let mut decls = decls(&ParamContext::shared());
         mutate(&mut decls[1]);
         TyKind::GenericFunc(Box::new(GenericFuncTy {
             decls,

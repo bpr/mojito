@@ -841,7 +841,6 @@ impl Checker {
         let slot = |value: &TyArg| {
             value
                 .value_expr()
-                .map(|value| context.intern(&value))
                 .ok_or_else(|| ParamError::NotConstant(value.to_string()))
         };
         slot(left)

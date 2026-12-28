@@ -1096,7 +1096,7 @@ fn row_holds_at(
     arguments: &[TyArg],
     conforms: &dyn Fn(&Ty, &str) -> Option<bool>,
 ) -> Option<bool> {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let bindings = mojito_types::types::struct_argument_bindings(&context, decls, arguments);
     let packs = struct_pack_arguments(decls, arguments);
     let judge = Judge {

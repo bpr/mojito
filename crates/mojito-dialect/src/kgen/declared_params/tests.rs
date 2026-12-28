@@ -165,7 +165,7 @@ fn an_application_is_aligned_as_the_check_aligns_it() {
 #[test]
 fn an_instance_binds_its_parameters() {
     let ctx = context();
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let generator = generator(&ctx, &origin_list());
     let declared = DeclaredParams::new(&ctx, &generator);
     let own = params.decl_ref(id(0), "m", MetaTy::bool());

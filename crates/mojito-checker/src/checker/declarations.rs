@@ -6138,7 +6138,7 @@ impl Checker {
             .value;
         let context = &self.param_context;
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
-        bindings.bind(binder.id.clone(), context.intern(&value.value_expr()?));
+        bindings.bind(binder.id.clone(), value.value_expr()?);
         mojito_types::types::replace_parameters(context, ty, &bindings, 0).ok()
     }
 
@@ -6531,10 +6531,7 @@ impl Checker {
                 if values.is_empty() {
                     return Ok(parameter);
                 }
-                self.resolve_dependent_ty(
-                    &parameter,
-                    &DependentValues::named(&self.param_context, &values),
-                )
+                self.resolve_dependent_ty(&parameter, &DependentValues::named(&values))
             })
             .collect::<Result<_, _>>()?;
         Ok(Ok((params, bindings)))
@@ -6555,10 +6552,7 @@ impl Checker {
         if values.is_empty() {
             return Ok(expected);
         }
-        self.resolve_dependent_ty(
-            &expected,
-            &DependentValues::named(&self.param_context, values),
-        )
+        self.resolve_dependent_ty(&expected, &DependentValues::named(values))
     }
 
     /// The overload cost of passing `actual` where a constructor candidate
@@ -6721,7 +6715,7 @@ impl Checker {
             }
         }
         let CallValues { values, open } =
-            self.call_values((&declared, &declared_arguments), &decls, &arguments);
+            Self::call_values((&declared, &declared_arguments), &decls, &arguments);
         Ok(OwnParameters {
             values,
             open,
@@ -7365,9 +7359,9 @@ fn with_earlier_arguments(
     let ParamDecl::Value { ty, .. } = decl else {
         return None;
     };
-    let context = mojito_types::param_expr::ParamContext::detached();
     let mut bindings = mojito_types::param_expr::ParamBindings::new();
-    bindings.bind_value_arguments(&context, decls, arguments);
+    bindings.bind_value_arguments(decls, arguments);
+    let context = mojito_types::param_expr::ParamContext::shared();
     let solved = mojito_types::types::replace_parameters(&context, ty, &bindings, 0).ok()?;
     (solved != **ty).then(|| decl.with_value_type(solved))
 }
@@ -7393,7 +7387,7 @@ fn default_argument(
         // earlier parameters it reads are their arguments (`w[dtype]()` at
         // `dtype = DType.float32`).
         Err(_) if value.meta().is_value_of(ty) => {
-            let bindings = environment_bindings(params, decls, environment);
+            let bindings = environment_bindings(decls, environment);
             return Ok(TyArg::expr(
                 params
                     .replace(value, &bindings)
@@ -7472,7 +7466,6 @@ fn omitted_callable_value(
 /// under its spelling: its constant, or its residual expression over the
 /// caller's binders.
 fn environment_bindings(
-    params: &mojito_types::param_expr::ParamContext,
     decls: &[ParamDecl],
     environment: &HashMap<String, ParamExpr>,
 ) -> mojito_types::param_expr::ParamBindings {
@@ -7482,7 +7475,7 @@ fn environment_bindings(
             .get(decl.spelling())
             .filter(|argument| !argument.is_placeholder())
         {
-            bindings.bind(decl.id().clone(), params.intern(argument));
+            bindings.bind(decl.id().clone(), argument.clone());
         }
     }
     bindings
@@ -7500,7 +7493,7 @@ fn callable_default_value(
     match default {
         CallableDefault::Symbol(symbol) => {
             let value = TyArg::value(CtValue::FuncSymbol(symbol.clone()));
-            let mut bindings = environment_bindings(params, decls, environment);
+            let mut bindings = environment_bindings(decls, environment);
             for (id, ty) in subst {
                 bindings.bind_type(id.clone(), ty.clone());
             }
@@ -7536,7 +7529,7 @@ fn callable_default_value(
                     if !binds_every_read(decls, &read, (environment, subst)) {
                         return None;
                     }
-                    let bindings = environment_bindings(params, decls, environment);
+                    let bindings = environment_bindings(decls, environment);
                     let operand = |value: TyArg| match (value.as_residual(), value.as_value()) {
                         (Some(expr), _) => Some(expr.clone()),
                         (_, Some(closed @ CtValue::FuncSymbol(symbol)))

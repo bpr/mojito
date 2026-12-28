@@ -100,11 +100,8 @@ fn applied(mutable: bool, origin: Origin) -> [TyArg; 2] {
 /// `BagIter[iterable_mut, origin]`, its `mut=` slot reading the
 /// member's own binder.
 fn bag_iter(origin: Origin) -> Ty {
-    let read = ParamContext::detached().decl_ref(
-        member_mut().id,
-        "iterable_mut",
-        MetaTy::Value(Ty::bool()),
-    );
+    let read =
+        ParamContext::shared().decl_ref(member_mut().id, "iterable_mut", MetaTy::Value(Ty::bool()));
     TyKind::Struct(
         SymbolRef::new("BagIter"),
         vec![TyArg::expr(read), TyArg::origin(origin)],
@@ -135,7 +132,7 @@ fn boxed(value: bool) -> StructDeclaration {
     let t = param("Box", "T");
     let u = param("Box.Wrap", "U");
     let (parameter, argument) = if value {
-        let read = ParamContext::detached().decl_ref(u.id.clone(), "n", MetaTy::Value(Ty::int()));
+        let read = ParamContext::shared().decl_ref(u.id.clone(), "n", MetaTy::Value(Ty::int()));
         (AssociatedParameter::Value(u), TyArg::expr(read))
     } else {
         (AssociatedParameter::Type(u.clone()), TyArg::Ty(param_ty(u)))
@@ -273,7 +270,7 @@ fn a_member_s_own_mutability_is_bound() {
             Some(closed(mutable)),
         );
     }
-    let deferred = TyArg::expr(ParamContext::detached().decl_ref(
+    let deferred = TyArg::expr(ParamContext::shared().decl_ref(
         member_mut().id,
         "iterable_mut",
         MetaTy::Value(Ty::bool()),

@@ -100,9 +100,6 @@ pub fn check_program_in(
 /// check and reads it back; every other entry point checks in a default one.
 #[derive(Debug)]
 pub struct CheckContext {
-    /// The compilation's parameter-expression context, shared by every
-    /// checker pass. A defaulted context holds a detached one.
-    param_context: ParamContext,
     /// Carry an unchanged body's raw facts from one checker pass to the
     /// next instead of inferring it again (`checker/body_carry.rs`).
     body_fact_reuse: bool,
@@ -118,9 +115,8 @@ pub struct CheckContext {
 }
 
 impl CheckContext {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
-            param_context: ParamContext::new(),
             body_fact_reuse: true,
             installed: None,
             record_interfaces: false,
@@ -151,10 +147,6 @@ impl CheckContext {
         self.interfaces
             .take()
             .unwrap_or_else(|| Err("the check exported no interface".to_string()))
-    }
-
-    pub const fn param_context(&self) -> &ParamContext {
-        &self.param_context
     }
 
     /// Whether a body whose inputs are unchanged since the previous checker
@@ -230,7 +222,6 @@ fn check_program_carrying(
             checker.fresh_owner_cursor.set(previous.next_owner());
         }
         checker.previous = previous.take();
-        checker.param_context = context.param_context().clone();
         checker.context.replace(std::mem::take(context));
         let body_check = {
             let _check = timing::span("check_program");
@@ -536,8 +527,7 @@ pub struct Checker {
     /// The dependent pack element each bounded view of one stands for, by the
     /// view's parameter name (see `opaque_element`).
     pack_element_views: RefCell<HashMap<String, Ty>>,
-    /// The compilation's parameter-expression context, shared with every
-    /// checker run and the elaborator of the same compilation.
+    /// The context the checker builds types and parameter expressions in.
     param_context: ParamContext,
     /// The enclosing struct's parameters while checking its fields and methods,
     /// so `Self.T` resolves to `TyKind::Param` and `Self.n` to a value parameter.
@@ -1180,7 +1170,7 @@ impl Checker {
             traits: declaration_table::DeclarationTable::default(),
             param_scopes: RefCell::new(ParamScopes::default()),
             pack_element_views: RefCell::new(HashMap::new()),
-            param_context: ParamContext::detached(),
+            param_context: ParamContext::shared(),
             self_decls: Vec::new(),
             assumptions: RefCell::new(Vec::new()),
             local_type_aliases: vec![HashMap::new()],
@@ -2150,9 +2140,9 @@ impl Checker {
             // A contract naming the call's value arguments (`def[w:
             // SIMDLength](SIMD[d, w])` after `d: DType`) reads them; its own
             // binders stay its own.
-            let context = mojito_types::param_expr::ParamContext::detached();
+            let context = mojito_types::param_expr::ParamContext::shared();
             let mut bindings = mojito_types::param_expr::ParamBindings::new();
-            bindings.bind_value_arguments(&context, decls, arguments);
+            bindings.bind_value_arguments(decls, arguments);
             let contract =
                 mojito_types::types::replace_parameters(&context, &contract, &bindings, 0)
                     .unwrap_or(contract);
@@ -4393,7 +4383,7 @@ impl ParameterizedMember {
                 declared, template, ..
             } => (
                 declared,
-                ParamContext::detached().type_shape(template.clone()),
+                ParamContext::shared().type_shape(template.clone()),
             ),
         }
     }
@@ -5170,7 +5160,7 @@ mod dependent_callable_signature_tests {
     use super::*;
 
     fn indexed_callable(binder: &str, offset: i64) -> Ty {
-        let context = ParamContext::new();
+        let context = ParamContext::shared();
         // Each contract owns its binder: alpha-equivalence must come from the
         // signature slots, not from two declarations sharing an identity.
         let reference = value_binder_expr(

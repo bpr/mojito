@@ -207,11 +207,7 @@ pub(super) struct DependentValues {
 
 impl DependentValues {
     /// `decls`' value arguments, bound by their declarations' identities.
-    pub(super) fn own(
-        context: &mojito_types::param_expr::ParamContext,
-        decls: &[ParamDecl],
-        arguments: &[TyArg],
-    ) -> Self {
+    pub(super) fn own(decls: &[ParamDecl], arguments: &[TyArg]) -> Self {
         let mut values = Self::default();
         for (decl, argument) in ParamDecl::aligned_pairs(decls, arguments) {
             // An unsolved `mut=` binds nothing: `defer_mutability_reads`
@@ -220,9 +216,7 @@ impl DependentValues {
                 continue;
             }
             if let Some(bound) = argument.value_expr() {
-                values
-                    .bindings
-                    .bind(decl.id().clone(), context.intern(&bound));
+                values.bindings.bind(decl.id().clone(), bound);
             }
         }
         values
@@ -230,12 +224,9 @@ impl DependentValues {
 
     /// A name → parameter expression map's bindings, each reference bound
     /// by its spelling.
-    pub(super) fn named(
-        context: &mojito_types::param_expr::ParamContext,
-        values: &HashMap<String, ParamExpr>,
-    ) -> Self {
+    pub(super) fn named(values: &HashMap<String, ParamExpr>) -> Self {
         Self {
-            bindings: mojito_types::param_expr::ParamBindings::from_named_values(context, values),
+            bindings: mojito_types::param_expr::ParamBindings::from_named_values(values),
         }
     }
 

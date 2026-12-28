@@ -65,7 +65,7 @@ pub(super) fn rebind_slots(
     from_owner: &str,
     to: &[ParamDecl],
 ) -> GenericConstraint {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
     for target in to {
         renamed.bind(
@@ -100,7 +100,7 @@ pub(super) fn rebind_slots(
 /// SIMD[DType.int32, n]` in a trait and in its conformer). A result that
 /// does not restate keeps its own binders.
 pub(super) fn rebind_generator_result(result: &Ty, from: &[ParamDecl], to: &[ParamDecl]) -> Ty {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
     for (source, target) in from.iter().zip(to) {
         renamed.bind(
@@ -381,7 +381,7 @@ pub(super) fn canonical_availability(method: &MethodSig) -> Vec<GenericConstrain
                 },
             )
     };
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let renamed = canonical_binder_refs(method);
     let operand = |operand: &ConstraintOperand| match operand {
         ConstraintOperand::Expr(expr) => ConstraintOperand::Expr(
@@ -511,7 +511,7 @@ fn canonical_method_shape(method: &MethodSig) -> MethodSig {
 /// binder ids name its owner, and a method numbers its own origin ids past
 /// every origin its owner declares.
 fn canonical_own_binder_reads(method: &MethodSig) -> MethodSig {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
     for (slot, decl) in method.declared.iter().enumerate() {
         if decl.is_origin_mutability_binder(&method.declared) {
@@ -578,7 +578,7 @@ fn own_origin_slots(
 /// position, the identity [`canonical_method_shape`] and
 /// [`canonical_availability`] give it.
 fn canonical_binder_refs(method: &MethodSig) -> mojito_types::param_expr::ParamBindings {
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let mut renamed = mojito_types::param_expr::ParamBindings::new();
     for (index, decl) in method.decls().iter().enumerate() {
         renamed.bind(
@@ -633,7 +633,7 @@ fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
         }
     }
     let origins: HashMap<OriginParamId, OriginParamId> = own_origin_slots(method).collect();
-    let context = ParamContext::detached();
+    let context = ParamContext::shared();
     let values = canonical_binder_refs(method);
     // A `mut=` binder is named by its place in the own list too. Its
     // `BoolParam` index counts the owner's parameters, as each own origin

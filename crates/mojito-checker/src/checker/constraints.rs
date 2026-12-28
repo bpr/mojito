@@ -728,7 +728,7 @@ impl Checker {
     /// The form a struct's associated member holds of its folded body
     /// `value`: a type as itself, a closed value as its constant with the
     /// declared type a value argument keeps
-    /// ([`ParamContext::typed_value_argument`]), and a residual interned.
+    /// ([`ParamContext::typed_value_argument`]), and a residual as it is.
     fn associated_member(&self, value: ParamExpr) -> ParamExpr {
         if value.as_type().is_some() {
             return value;
@@ -737,7 +737,7 @@ impl Checker {
             Some(constant) => self
                 .param_context
                 .typed_value_argument(constant.clone(), value.meta().clone()),
-            None => self.param_context.intern(&value),
+            None => value,
         }
     }
 
@@ -1901,7 +1901,6 @@ impl Checker {
         local
             .map(|(_, expression)| expression.clone())
             .or_else(|| parameter.map(|(_, reference)| reference))
-            .map(|expression| self.param_context.intern(&expression))
     }
 
     /// Whether `value` is a bare name of a compile-time value in scope — a
@@ -2007,12 +2006,11 @@ impl Checker {
                     .is_some_and(|found| found.id == binder.id)
             })
             .unwrap_or_else(|| {
-                self.param_context
-                    .intern(&ParamContext::detached().decl_ref(
-                        binder.id.clone(),
-                        binder.name.trim_start_matches('*'),
-                        mojito_types::param_expr::MetaTy::type_pack_of(bounds, trait_param),
-                    ))
+                self.param_context.decl_ref(
+                    binder.id.clone(),
+                    binder.name.trim_start_matches('*'),
+                    mojito_types::param_expr::MetaTy::type_pack_of(bounds, trait_param),
+                )
             })
     }
 
@@ -2047,7 +2045,7 @@ impl Checker {
                     && struct_name == list_struct
                     && list.as_decl_ref().is_some() =>
             {
-                Some(self.param_context.intern(list))
+                Some(list.clone())
             }
             _ => None,
         }
@@ -2074,8 +2072,6 @@ impl Checker {
     /// The template's own binder `Self.<name>` reads: a value binder's
     /// reference, or a type binder's shape.
     pub(super) fn self_param_expr(&self, name: &str) -> Option<ParamExpr> {
-        let value_parameter =
-            |decl: &ParamDecl, ty: &Ty| self.param_context.intern(&value_parameter_expr(decl, ty));
         let type_shape = |ty: Ty| self.param_context.type_shape(ty);
         self.self_decls
             .iter()
@@ -2089,10 +2085,12 @@ impl Checker {
                 } if n == name || (*variadic && n.trim_start_matches('*') == name) => {
                     // A pack's elements are its list binder's.
                     match ParamDecl::pack_list(&self.self_decls, decl) {
-                        Some(list @ ParamDecl::Value { ty, .. }) => Some(value_parameter(list, ty)),
+                        Some(list @ ParamDecl::Value { ty, .. }) => {
+                            Some(value_parameter_expr(list, ty))
+                        }
                         Some(list @ ParamDecl::Type { .. }) => type_parameter(list).map(type_shape),
                         Some(ParamDecl::Origin { .. }) => None,
-                        None => Some(value_parameter(decl, ty)),
+                        None => Some(value_parameter_expr(decl, ty)),
                     }
                 }
                 // `Self.Ts` names the struct's pack by its unstarred spelling.
@@ -2107,7 +2105,7 @@ impl Checker {
             // type as upstream's is; the argument view holds no origin.
             .or_else(|| {
                 self.self_origin_value(name)
-                    .map(|(decl, ty)| value_parameter(decl, &ty))
+                    .map(|(decl, ty)| value_parameter_expr(decl, &ty))
             })
     }
 
@@ -3228,7 +3226,7 @@ impl Checker {
         // whatever literal the elaborator folded it to.
         if let Some(entry) = self.module_constant_entry(name) {
             return match entry {
-                ModuleConstant::Applied(applied) => Ok(self.param_context.intern(applied)),
+                ModuleConstant::Applied(applied) => Ok(applied.clone()),
                 ModuleConstant::Int(n) => self.ct_param(CtValue::IntLiteral(n.clone())),
                 ModuleConstant::Value(value) => self.ct_param(value.clone()),
                 ModuleConstant::Literal(literal) => self.build_ct(literal, recording),
@@ -3239,7 +3237,7 @@ impl Checker {
         if let Some(dtype) = self.comptime_dtype(name) {
             return match dtype {
                 SimdDtype::Known(dtype) => self.ct_param(mojito_types::types::dtype_value(*dtype)),
-                SimdDtype::Expr(expr) => Ok(self.param_context.intern(expr)),
+                SimdDtype::Expr(expr) => Ok(expr.clone()),
             };
         }
         // The enclosing struct's own parameter is spelled `Self.<name>`
@@ -4151,13 +4149,12 @@ impl Checker {
         }
     }
 
-    /// The parameter expression a value argument's node `expr` denotes in
-    /// this context: a residual interned, a closed value as
-    /// [`Self::ct_param`] builds it.
+    /// The parameter expression a value argument's node `expr` denotes: a
+    /// residual as it is, a closed value as [`Self::ct_param`] builds it.
     pub(super) fn expr_param(&self, expr: &ParamExpr) -> Result<ParamExpr, TypeError> {
         match expr.as_constant() {
             Some(value) => self.ct_param(value.clone()),
-            None => Ok(self.param_context.intern(expr)),
+            None => Ok(expr.clone()),
         }
     }
 
@@ -5881,10 +5878,7 @@ impl Checker {
             } if name == LangItem::TypeList.linked() && args.is_empty() && kwargs.is_empty() => {
                 let (ty, _) = self.applied_type(name, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
-                    derived(
-                        argument_binding(&self.param_context, &values),
-                        self.type_list_trait(&ty),
-                    )
+                    derived(argument_binding(&values), self.type_list_trait(&ty))
                 })
             }
             // A construction through a member alias (`TypeList.of[Trait=
@@ -5914,10 +5908,7 @@ impl Checker {
                 }
                 let ty = self.member_type(object, member, param_args)?;
                 self.type_list_construction(&ty).map_or(Ok(None), |values| {
-                    derived(
-                        argument_binding(&self.param_context, &values),
-                        self.type_list_trait(&ty),
-                    )
+                    derived(argument_binding(&values), self.type_list_trait(&ty))
                 })
             }
             _ => Ok(None),
@@ -6938,8 +6929,8 @@ impl Checker {
                     }
                     (Some(left), Some(right)) if residual_values(&left, &right) => context.infix(
                         InfixOp::Eq,
-                        &argument_binding(context, &left)?,
-                        &argument_binding(context, &right)?,
+                        &argument_binding(&left)?,
+                        &argument_binding(&right)?,
                     )?,
                     (Some(left), Some(right)) => context.boolean(ty_args_equal(&left, &right)),
                     _ => unknown(),
@@ -6961,11 +6952,9 @@ impl Checker {
                     self.constraint_value(left, environment),
                     self.constraint_value(right, environment),
                 ) {
-                    (Some(left), Some(right)) if residual_values(&left, &right) => context.infix(
-                        op,
-                        &argument_binding(context, &left)?,
-                        &argument_binding(context, &right)?,
-                    )?,
+                    (Some(left), Some(right)) if residual_values(&left, &right) => {
+                        context.infix(op, &argument_binding(&left)?, &argument_binding(&right)?)?
+                    }
                     (Some(ref left), Some(ref right))
                         if let (Some(left), Some(right)) = (left.as_value(), right.as_value()) =>
                     {
@@ -6998,7 +6987,7 @@ impl Checker {
                 let replaced = mojito_types::types::replace_parameters(
                     &self.param_context,
                     &ty,
-                    &self.constraint_bindings(environment),
+                    &Self::constraint_bindings(environment),
                     0,
                 )
                 .unwrap_or(ty);
@@ -7013,7 +7002,7 @@ impl Checker {
             // stays symbolic is returned residual.
             ConstraintOperand::Expr(expression) => {
                 let context = &self.param_context;
-                let bindings = self.constraint_bindings(environment);
+                let bindings = Self::constraint_bindings(environment);
                 // As for a type argument, an opaque atom stays unfolded: the
                 // pin finds no evidence for `n // -2 == -4` even at `n = 7`
                 // (`assets/type_error/param_expr_where_unfolded_atom.mojo`).
@@ -7042,7 +7031,6 @@ impl Checker {
     /// value binder's constant, by identity or, for an erased binder, by
     /// name, and each bound type binder's type.
     fn constraint_bindings(
-        &self,
         environment: &ConstraintEnvironment<'_>,
     ) -> mojito_types::param_expr::ParamBindings {
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
@@ -7050,7 +7038,6 @@ impl Checker {
             match argument {
                 TyArg::Val(_) => {
                     if let Some(value) = argument.value_expr() {
-                        let value = self.param_context.intern(&value);
                         match id.owner.strip_prefix(UNBOUND_BINDER_PREFIX) {
                             Some(erased) => bindings.bind_name(erased, value),
                             None => bindings.bind(id.clone(), value),
@@ -7449,7 +7436,7 @@ impl Checker {
         let view = info.view_arguments(arguments);
         let declared = mojito_types::types::lone_pack_arguments(&decls, &view);
         self.bind_declared(&mut bindings, &decls, declared.as_deref().unwrap_or(&view))?;
-        let value = context.intern(value);
+        let value = value.clone();
         context
             .replace(&value, &bindings)
             .and_then(|replaced| context.fold(&replaced))
@@ -7550,7 +7537,7 @@ impl Checker {
             return Some(context.constant_as(symbol.clone(), ty).map_err(param_error));
         }
         Some(
-            argument_binding(context, &value)
+            argument_binding(&value)
                 .and_then(|value| context.fold(&value))
                 .map_err(param_error),
         )
@@ -7592,10 +7579,7 @@ impl Checker {
                     bindings.bind_type(id.clone(), ty.clone());
                 }
                 (ParamDecl::Value { id, .. } | ParamDecl::Type { id, .. }, TyArg::Val(_)) => {
-                    bindings.bind(
-                        id.clone(),
-                        argument_binding(&self.param_context, argument).map_err(param_error)?,
-                    );
+                    bindings.bind(id.clone(), argument_binding(argument).map_err(param_error)?);
                 }
                 (ParamDecl::Origin { id, .. }, TyArg::Origin(..)) => {
                     bindings.bind(
@@ -7959,17 +7943,13 @@ fn argument_type(argument: &TyArg) -> Option<&Ty> {
     }
 }
 
-/// The expression a value binder bound to `operand` takes in `context`,
-/// the error [`ParamContext::constant`] gives where it has none.
+/// The expression a value binder bound to `operand` takes, or the error
+/// [`ParamContext::constant`] gives where it has none.
 ///
 /// [`ParamContext::constant`]: mojito_types::param_expr::ParamContext::constant
-fn argument_binding(
-    context: &mojito_types::param_expr::ParamContext,
-    operand: &TyArg,
-) -> Result<ParamExpr, ParamError> {
+fn argument_binding(operand: &TyArg) -> Result<ParamExpr, ParamError> {
     operand
         .value_expr()
-        .map(|value| context.intern(&value))
         .ok_or_else(|| ParamError::NotConstant(operand.to_string()))
 }
 

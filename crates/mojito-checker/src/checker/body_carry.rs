@@ -598,62 +598,14 @@ fn carried_result(checker: &Checker) -> HandoffStores {
         conformances: mojito_checked::checked::ConformanceFacts::default(),
         overloads: std::sync::Arc::clone(&checker.overload_sets),
         constants: std::sync::Arc::clone(&checker.program_constants),
-        emitter: interned(checker, checker.emitter.take()),
-        checked_types: uniqued(checker, checker.declaration_types.take()),
+        emitter: checker.emitter.take(),
+        checked_types: checker.declaration_types.take(),
         generic_parameters: checker.generic_parameters.take(),
         declaration_effects: checker.declaration_effects.take(),
         default_wrappers: checker.checked_default_wrappers(),
         trait_members: checker.checked_trait_members(),
         declaration_symbols: checker.declaration_symbols.take(),
     }
-}
-
-/// `types` with each type the check's context's own node for it, so the
-/// lowering that clones them into registers shares one node per distinct
-/// type, as MLIR's context uniques the types its operations hold.
-fn uniqued<K: Eq + Hash + Clone>(
-    checker: &Checker,
-    mut types: FactMap<K, mojito_types::types::Ty>,
-) -> FactMap<K, mojito_types::types::Ty> {
-    let context = &checker.param_context;
-    types.retain(|_, ty| {
-        *ty = context.intern_ty(ty);
-        true
-    });
-    types
-}
-
-/// `records` with each type a record holds the context's own node for it,
-/// as [`uniqued`] does for a table of types.
-fn interned(checker: &Checker, mut records: Emitter) -> Emitter {
-    let context = &checker.param_context;
-    records.for_each_record_mut(|facts| {
-        let (conversion_ty, conversion_raises) = facts
-            .implicit_conversion
-            .as_deref_mut()
-            .map_or((None, None), |conversion| {
-                (Some(&mut conversion.ty), conversion.raises.as_mut())
-            });
-        for ty in [
-            facts.ty.as_mut(),
-            facts.place_ty.as_mut(),
-            facts.binding_ty.as_mut(),
-            conversion_ty,
-            conversion_raises,
-        ]
-        .into_iter()
-        .flatten()
-        .chain(
-            facts
-                .declared_leaves
-                .iter_mut()
-                .flatten()
-                .filter_map(|leaf| leaf.binding_ty.as_mut()),
-        ) {
-            *ty = context.intern_ty(ty);
-        }
-    });
-    records
 }
 
 fn copy_map<K: Eq + Hash + Clone, V: Clone>(

@@ -2007,7 +2007,7 @@ impl Checker {
             .map(|bound| (bound.id, bound.origin.clone()))
             .collect::<HashMap<_, _>>();
         let declared = self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref());
-        let CallValues { values, open } = self.call_values((binders, &declared), decls, &tyargs);
+        let CallValues { values, open } = Self::call_values((binders, &declared), decls, &tyargs);
         let resolve = |ty: &Ty| {
             let expanded = super::generics::expand_solved_packs(ty, decls, &tyargs);
             let substituted = self.resolve_assoc_ty(&substitute(&expanded, &subst));
@@ -2751,7 +2751,7 @@ impl Checker {
         let declared =
             self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref());
         let view = ParamDecl::argument_view(&binders);
-        let CallValues { values, .. } = self.call_values((&binders, &declared), &view, &arguments);
+        let CallValues { values, .. } = Self::call_values((&binders, &declared), &view, &arguments);
         let expanded = super::generics::expand_solved_packs(&pattern, &view, &arguments);
         let solved = self
             .resolve_dependent_ty(

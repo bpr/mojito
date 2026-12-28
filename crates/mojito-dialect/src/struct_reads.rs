@@ -629,7 +629,7 @@ mod tests {
 
     /// A value argument naming the binder `name` of `owner`.
     fn value(owner: &str, name: &str) -> TyArg {
-        let context = ParamContext::detached();
+        let context = ParamContext::shared();
         TyArg::expr(context.decl_ref(ParamId::new(owner, 0), name, MetaTy::int()))
     }
 
@@ -651,7 +651,7 @@ mod tests {
     }
 
     fn declarations() -> Declarations {
-        let width = ParamContext::detached().decl_ref(ParamId::new("Arr", 0), "n", MetaTy::int());
+        let width = ParamContext::shared().decl_ref(ParamId::new("Arr", 0), "n", MetaTy::int());
         Declarations {
             structs: vec![
                 structure("Box", value_decl("Box", "n"), vec![Ty::int()]),
@@ -662,7 +662,7 @@ mod tests {
                         SimdDtype::Known(mojito_ast::ast::Dtype::Int64),
                         SimdWidth::Expr(
                             mojito_types::types::simd_length_converted(
-                                &ParamContext::detached(),
+                                &ParamContext::shared(),
                                 "SIMDLength.__init__$ov$Int",
                                 &width,
                             )
@@ -790,7 +790,7 @@ mod tests {
             mlir_origin: None,
         };
         let width = slotted(value_decl("View", "n"), 3);
-        let length = ParamContext::detached().decl_ref(id(3), "n", MetaTy::int());
+        let length = ParamContext::shared().decl_ref(id(3), "n", MetaTy::int());
         let mut view = structure(
             "View",
             mutability,

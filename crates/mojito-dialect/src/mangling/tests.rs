@@ -118,7 +118,7 @@ fn assert_parameters(ctx: &Context, exprs: impl IntoIterator<Item = ParamExpr>) 
 
 #[test]
 fn every_type_is_named_as_the_check_names_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     assert_types(&ctx, crate::types::tests::samples(&params));
     assert_types(&ctx, crate::kgen::func::tests::samples(&params));
@@ -126,7 +126,7 @@ fn every_type_is_named_as_the_check_names_it() {
 
 #[test]
 fn every_parameter_is_named_as_the_check_names_it() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let samples = crate::kgen::param::tests::samples(&params);
     assert_parameters(&ctx, samples.iter().cloned());
@@ -137,7 +137,7 @@ fn every_parameter_is_named_as_the_check_names_it() {
 
 #[test]
 fn a_vector_an_address_and_a_text_are_named_as_the_check_names_them() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let width = params.decl_ref(ParamId::new("f", 0), "w", MetaTy::value(simd_length_ty()));
     let space = params.decl_ref(
@@ -200,7 +200,7 @@ fn a_vector_an_address_and_a_text_are_named_as_the_check_names_them() {
 #[test]
 fn a_generic_contract_is_named_over_its_slots() {
     let ctx = context();
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let id = |slot| ParamId::new("f", slot);
     let decl = |slot, name: &str, callable_bound, variadic| ParamDecl::Type {
         id: id(slot),

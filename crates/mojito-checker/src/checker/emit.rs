@@ -405,20 +405,6 @@ impl Emitter {
         }
     }
 
-    /// Rewrite every record in place, unlogged: for after the check.
-    pub(super) fn for_each_record_mut(&mut self, mut rewrite: impl FnMut(&mut NodeFacts)) {
-        self.statements
-            .iter_mut()
-            .map(|node| &mut node.facts)
-            .chain(self.expressions.iter_mut().map(|node| &mut node.facts))
-            .filter_map(|facts| facts.as_deref_mut())
-            .for_each(&mut rewrite);
-        self.pending.retain(|_, facts| {
-            rewrite(facts);
-            true
-        });
-    }
-
     /// The emitted nodes, each holding the facts set on it, less any
     /// record a cleared fact left empty. Nothing is pending: every site
     /// types its evaluation-only syntax inside an evaluation, which erases

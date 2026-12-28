@@ -97,7 +97,7 @@ fn agree(
     check: impl Fn(&ParamContext, &ParamExpr) -> Checked,
     built: impl Fn(&Context, ParamKey) -> std::result::Result<ParamKey, ParamError>,
 ) {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut found = 0;
     for (expr, key) in keyed(&ctx, asked(&params)) {
@@ -201,7 +201,7 @@ fn a_type_member_is_answered_as_the_checks_is() {
         5,
         |params, expr| params.expand_type_members(expr, &mut |_, _, _| Ok(Some(body(params)))),
         |ctx, key| {
-            let body = import_key(ctx, &body(&ParamContext::detached())).expect("imports");
+            let body = import_key(ctx, &body(&ParamContext::shared())).expect("imports");
             let answer = |_: ParamKey, _: &str, _: &[ParamKey]| Ok(Some(body));
             let context = QueryEvaluationContext {
                 type_member_body: Some(&answer),
@@ -211,7 +211,7 @@ fn a_type_member_is_answered_as_the_checks_is() {
         },
     );
     // A `String` member keeps that type, where its value is a literal.
-    let params = ParamContext::detached();
+    let params = ParamContext::shared();
     let string: Ty = TyKind::Struct(SymbolRef::new(LangItem::String.linked()), Vec::new()).into();
     let read = params.type_member(
         &params.type_shape(Ty::int()),
@@ -250,7 +250,7 @@ fn a_call_is_evaluated_as_the_checks_is() {
     agree(8, ParamContext::answer_builtin_applications, |ctx, key| {
         answered(ctx, key, Some(&CallEvaluation))
     });
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let unbound = ParamBindings::new();
     for (expr, key) in keyed(&ctx, asked(&params)) {

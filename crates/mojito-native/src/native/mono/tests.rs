@@ -674,7 +674,7 @@ fn a_binder_keeps_its_first_binding() {
     let mut bindings = Bindings::default();
     let erased = CtValue::RemovedArg;
     for value in [&erased, &CtValue::Int(2), &CtValue::Int(3), &erased] {
-        let argument = ParamContext::detached()
+        let argument = ParamContext::shared()
             .constant(value.clone())
             .expect("a constant");
         let argument = import_param(&ctx, &argument)
@@ -930,7 +930,7 @@ fn substitution_resolves_nested_type_and_value_arguments() {
                 }
                 .into(),
             ),
-            TyArg::expr(ParamContext::detached().decl_ref(
+            TyArg::expr(ParamContext::shared().decl_ref(
                 mojito_types::param_expr::ParamId::new("Holder", 1),
                 "n",
                 mojito_types::param_expr::MetaTy::int(),
@@ -961,7 +961,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         bindings.values.insert(binder(owner), value);
     }
     let reference = |owner: &str| {
-        TyArg::expr(ParamContext::detached().decl_ref(
+        TyArg::expr(ParamContext::shared().decl_ref(
             mojito_types::param_expr::ParamId::new(owner, 0),
             "n",
             mojito_types::param_expr::MetaTy::int(),

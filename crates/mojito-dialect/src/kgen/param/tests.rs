@@ -215,22 +215,22 @@ fn values(params: &ParamContext, n: &ParamExpr) -> Vec<CtValue> {
 /// folds. A kind whose constructor needs more setup than the node's shape
 /// (a generator-typed binder, a pack's element list) is built raw.
 pub fn samples(params: &ParamContext) -> Vec<ParamExpr> {
-    let n = params.register(ParamId::new("f", 0), "n", MetaTy::int());
+    let n = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let renamed = params.decl_ref(ParamId::new("f", 0), "m", MetaTy::int());
-    let k = params.register(ParamId::new("f", 1), "k", MetaTy::int());
-    let t = params.register(ParamId::new("f", 2), "T", MetaTy::Type);
-    let pack = params.register(
+    let k = params.decl_ref(ParamId::new("f", 1), "k", MetaTy::int());
+    let t = params.decl_ref(ParamId::new("f", 2), "T", MetaTy::Type);
+    let pack = params.decl_ref(
         ParamId::new("f", 3),
         "Ts",
         MetaTy::ParamList(Box::new(MetaTy::Type)),
     );
-    let values_pack = params.register(
+    let values_pack = params.decl_ref(
         ParamId::new("f", 4),
         "vs",
         MetaTy::ParamList(Box::new(MetaTy::int())),
     );
     let point = MetaTy::value(struct_ty("L"));
-    let s = params.register(ParamId::new("f", 5), "s", point.clone());
+    let s = params.decl_ref(ParamId::new("f", 5), "s", point.clone());
     let one = params.constant(CtValue::Int(1)).expect("constant");
     let zero = params.constant(CtValue::Int(0)).expect("constant");
     let sum = params.infix(InfixOp::Add, &n, &one).expect("a sum");
@@ -334,7 +334,7 @@ fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
 
 #[test]
 fn every_kind_imports_to_one_key() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let samples = samples(&params);
     let kinds: BTreeSet<_> = samples.iter().map(|expr| kind_name(expr.kind())).collect();
     assert_eq!(kinds.len(), KINDS, "kinds covered: {kinds:?}");
@@ -359,18 +359,18 @@ fn every_kind_imports_to_one_key() {
 fn equal_expressions_share_one_key() {
     let ctx = context();
     let sum = |params: &ParamContext, addend: i64| {
-        let n = params.register(ParamId::new("f", 0), "n", MetaTy::int());
+        let n = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
         let addend = params.constant(CtValue::Int(addend)).expect("constant");
         params.infix(InfixOp::Add, &n, &addend).expect("a sum")
     };
-    let first = import_param(&ctx, &sum(&ParamContext::new(), 1)).expect("imports");
-    let second = import_param(&ctx, &sum(&ParamContext::new(), 1)).expect("imports");
-    let other = import_param(&ctx, &sum(&ParamContext::new(), 2)).expect("imports");
+    let first = import_param(&ctx, &sum(&ParamContext::shared(), 1)).expect("imports");
+    let second = import_param(&ctx, &sum(&ParamContext::shared(), 1)).expect("imports");
+    let other = import_param(&ctx, &sum(&ParamContext::shared(), 2)).expect("imports");
     assert_eq!(first, second);
     assert_ne!(first, other);
 
-    let params = ParamContext::new();
-    let n = params.register(ParamId::new("f", 0), "n", MetaTy::int());
+    let params = ParamContext::shared();
+    let n = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let point = MetaTy::value(struct_ty("L"));
     let zero = params.constant(CtValue::Int(0)).expect("constant");
     let one_arg = params.apply("L.__init__", std::slice::from_ref(&n), point.clone());
@@ -387,7 +387,7 @@ fn equal_expressions_share_one_key() {
 
 #[test]
 fn cross_context_clone_reinterns() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let samples = samples(&params);
     let source = context();
     let mut target = context();
@@ -420,7 +420,7 @@ fn cross_context_clone_reinterns() {
 
 #[test]
 fn print_and_parse_agree() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let source = context();
     for expr in &samples(&params) {
         let attr: AttrObj = Box::new(import_param(&source, expr).expect("imports"));
@@ -441,7 +441,7 @@ fn print_and_parse_agree() {
 #[test]
 fn a_non_canonical_operator_is_found() {
     let ctx = context();
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let constant = |value| {
         import_param(
             &ctx,
@@ -480,7 +480,7 @@ fn a_non_canonical_operator_is_found() {
 #[test]
 fn the_attribute_is_typed_by_its_canonical_meta_type() {
     let ctx = context();
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let typed = |meta: MetaTy| {
         let expr = params.decode(meta, ParamKind::Unsolved);
         import_param(&ctx, &expr)
@@ -519,7 +519,7 @@ fn the_attribute_is_typed_by_its_canonical_meta_type() {
 /// their expressions apart.
 #[test]
 fn keys_order_as_their_expressions_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut exprs = samples(&params);
     let types = crate::types::tests::samples(&params)
@@ -788,7 +788,7 @@ fn operator_agrees(
 /// The first binder of `f` spelled `name`: a context keeps one spelling of
 /// a binder, and a key every one.
 fn respelled(name: &str) -> ParamExpr {
-    ParamContext::detached().decl_ref(ParamId::new("f", 0), name, MetaTy::int())
+    ParamContext::shared().decl_ref(ParamId::new("f", 0), name, MetaTy::int())
 }
 
 /// Operands of every integer domain: constants, binders, a binder under
@@ -796,29 +796,29 @@ fn respelled(name: &str) -> ParamExpr {
 fn integer_operands(params: &ParamContext) -> Vec<ParamExpr> {
     let build = |result: std::result::Result<ParamExpr, ParamError>| result.expect("builds");
     let int = |value| params.constant(CtValue::Int(value)).expect("constant");
-    let n = params.register(ParamId::new("f", 0), "n", MetaTy::int());
+    let n = params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int());
     let renamed = respelled("m");
-    let k = params.register(ParamId::new("f", 1), "k", MetaTy::int());
-    let u = params.register(ParamId::new("f", 2), "u", MetaTy::value(Ty::uint()));
-    let i = params.register(ParamId::new("f", 3), "i", MetaTy::value(Ty::index()));
-    let slot = params.register(
+    let k = params.decl_ref(ParamId::new("f", 1), "k", MetaTy::int());
+    let u = params.decl_ref(ParamId::new("f", 2), "u", MetaTy::value(Ty::uint()));
+    let i = params.decl_ref(ParamId::new("f", 3), "i", MetaTy::value(Ty::index()));
+    let slot = params.decl_ref(
         ParamId::new("f", 4),
         "v",
         MetaTy::value(TyKind::PopIntLiteral.into()),
     );
-    let literal = params.register(
+    let literal = params.decl_ref(
         ParamId::new("f", 5),
         "x",
         MetaTy::value(Ty::int_literal_at(TyArg::expr(slot.clone()))),
     );
-    let float = params.register(
+    let float = params.decl_ref(
         ParamId::new("f", 6),
         "w",
         MetaTy::value(TyKind::PopFloatLiteral.into()),
     );
-    let byte = params.register(ParamId::new("f", 7), "b", MetaTy::value(Ty::ui8()));
+    let byte = params.decl_ref(ParamId::new("f", 7), "b", MetaTy::value(Ty::ui8()));
     let storage = MetaTy::value(mojito_types::types::storage_ty(&Ty::int()));
-    let stored = params.register(ParamId::new("f", 8), "s", storage.clone());
+    let stored = params.decl_ref(ParamId::new("f", 8), "s", storage.clone());
     let sum = build(params.infix(InfixOp::Add, &n, &int(1)));
     let divided = build(params.infix(InfixOp::FloorDiv, &n, &int(0)));
     let spelling = params.apply("Int.__init__", std::slice::from_ref(&stored), MetaTy::int());
@@ -852,7 +852,7 @@ fn integer_operands(params: &ParamContext) -> Vec<ParamExpr> {
 /// both forms, built and rebuilt, or one error.
 #[test]
 fn integer_operators_fold_as_the_checks_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let exprs: Vec<_> = integer_operands(&params)
         .into_iter()
@@ -883,7 +883,7 @@ fn integer_operators_fold_as_the_checks_do() {
 
 /// The binder `slot` of `g`, a value of the type `ty`.
 fn value_binder(params: &ParamContext, slot: usize, name: &str, ty: Ty) -> ParamExpr {
-    params.register(ParamId::new("g", slot), name, MetaTy::value(ty))
+    params.decl_ref(ParamId::new("g", slot), name, MetaTy::value(ty))
 }
 
 /// The types of the vectors the operators below are over: a scalar and a
@@ -945,7 +945,7 @@ fn value_operands(params: &ParamContext) -> Vec<ParamExpr> {
         ),
         params.boolean(true),
         params.boolean(false),
-        params.register(ParamId::new("g", 6), "T", MetaTy::Type),
+        params.decl_ref(ParamId::new("g", 6), "T", MetaTy::Type),
         params.type_shape(Ty::int()),
         build(params.constant(CtValue::Str("a".to_string()))),
         value_binder(params, 7, "s", Ty::string_literal_at(TyArg::expr(text))),
@@ -967,7 +967,7 @@ fn value_operands(params: &ParamContext) -> Vec<ParamExpr> {
         let storage = MetaTy::value(simd_storage(&ty).expect("a vector's storage"));
         let v = value_binder(params, 20 + at, &format!("v{at}"), ty);
         let stored = build(params.field(&v, "_mlir_value", storage.clone()));
-        let other = params.register(ParamId::new("g", 30 + at), "stored", storage);
+        let other = params.decl_ref(ParamId::new("g", 30 + at), "stored", storage);
         let less = build(params.op(ParamOp::SimdCmpLt, &[stored.clone(), other.clone()]));
         operands.extend([
             build(params.op(ParamOp::Neg, &one(&v))),
@@ -1003,7 +1003,7 @@ fn value_operands(params: &ParamContext) -> Vec<ParamExpr> {
 /// of them, is one parameter in both forms, or one error. Answers how many
 /// folds gave a parameter.
 fn value_operators_agree(operators: impl IntoIterator<Item = ParamOp>) -> usize {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let operands = keyed(&ctx, value_operands(&params));
     let mut folded = 0;
@@ -1046,7 +1046,7 @@ fn comparisons_fold_as_the_checks_do() {
 /// compare of two storages, and over its truth test.
 #[test]
 fn mask_reductions_fold_as_the_checks_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut masks = Vec::new();
     for (at, ty) in vector_types(&params).into_iter().enumerate() {
@@ -1054,7 +1054,7 @@ fn mask_reductions_fold_as_the_checks_do() {
         let v = value_binder(&params, 20 + at, "v", ty);
         let stored = params.field(&v, "_mlir_value", storage.clone());
         let stored = stored.expect("a field read");
-        let raw = params.register(ParamId::new("g", 30 + at), "stored", storage);
+        let raw = params.decl_ref(ParamId::new("g", 30 + at), "stored", storage);
         for op in LANE_COMPARES {
             for operands in [[&stored, &raw], [&raw, &stored], [&stored, &stored]] {
                 let operands = operands.map(ParamExpr::clone);
@@ -1085,11 +1085,11 @@ fn mask_reductions_fold_as_the_checks_do() {
 /// kind of condition and of arms.
 #[test]
 fn conditionals_fold_as_the_checks_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let trait_ty: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
     let mut arms = value_operands(&params);
-    arms.push(params.register(ParamId::new("g", 50), "C", MetaTy::Trait(trait_ty)));
+    arms.push(params.decl_ref(ParamId::new("g", 50), "C", MetaTy::Trait(trait_ty)));
     let conditions = keyed(
         &ctx,
         vec![
@@ -1115,7 +1115,7 @@ fn conditionals_fold_as_the_checks_do() {
 /// every kind of vector and storage.
 #[test]
 fn literal_conversions_fold_as_the_checks_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut types = vec![Ty::int(), Ty::bool(), struct_ty("L")];
     for ty in vector_types(&params) {
@@ -1268,7 +1268,7 @@ fn read_operands(params: &ParamContext) -> Vec<ParamExpr> {
     let one = |op, value: &ParamExpr| build(params.op(op, std::slice::from_ref(value)));
     let list = |slot, name, element| {
         let meta = MetaTy::ParamList(Box::new(element));
-        params.register(ParamId::new("h", slot), name, meta)
+        params.decl_ref(ParamId::new("h", slot), name, meta)
     };
     let copyable: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
     let text = value_binder(params, 60, "text", TyKind::KgenString.into());
@@ -1283,7 +1283,7 @@ fn read_operands(params: &ParamContext) -> Vec<ParamExpr> {
     let ints = list(2, "vs", MetaTy::int());
     let type_list: Ty = TyKind::ParamList(TyKind::TypeType.into()).into();
     let copied_list: Ty = TyKind::ParamList(copyable.clone()).into();
-    let t = params.register(ParamId::new("h", 3), "T", MetaTy::Type);
+    let t = params.decl_ref(ParamId::new("h", 3), "T", MetaTy::Type);
     let element = params.type_shape(TyKind::Dependent(DependentType::Parameter(t)).into());
     let rebind = |ty: &Ty, value: &ParamExpr| {
         build(params.op(
@@ -1293,7 +1293,7 @@ fn read_operands(params: &ParamContext) -> Vec<ParamExpr> {
     };
     let evaluated = params.apply("f", &[], ints.meta().clone());
     let stored = one(ParamOp::StoreToMem, &n);
-    let reference = params.register(ParamId::new("h", 4), "r", stored.meta().clone());
+    let reference = params.decl_ref(ParamId::new("h", 4), "r", stored.meta().clone());
     let count = params
         .rebuild(
             ParamOp::FloorDiv,
@@ -1348,7 +1348,7 @@ fn read_operands(params: &ParamContext) -> Vec<ParamExpr> {
 /// pair of them, is one parameter in both forms, or one error.
 fn read_operators_agree(operators: &[ParamOp]) {
     use mojito_types::param_expr::fold::{CompileTimeDefines, with_compile_time_defines};
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut exprs = read_operands(&params);
     exprs.extend(samples(&params));
@@ -1431,7 +1431,7 @@ fn rebinds_and_arrays_fold_as_the_checks_do() {
 /// The length of a list is one parameter in both forms, or one error.
 #[test]
 fn list_lengths_are_counted_as_the_checks_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut lists = read_operands(&params);
     lists.extend(samples(&params));
@@ -1514,7 +1514,7 @@ fn generic_identity(dependent: bool) -> Ty {
         constraints: Vec::new(),
     };
     let named: Ty = if dependent {
-        let params = ParamContext::detached();
+        let params = ParamContext::shared();
         DependentType::resolve(params.decl_ref(binder.id, "T", MetaTy::Type))
     } else {
         TyKind::Param {
@@ -1549,7 +1549,7 @@ fn every_operand(params: &ParamContext) -> Vec<ParamExpr> {
 /// each.
 #[test]
 fn propositions_are_built_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut exprs = every_operand(&params);
     // One value at two types.
@@ -1593,9 +1593,9 @@ fn propositions_are_built_as_the_checks_are() {
 /// The types the tests build a list of or a shape over: closed, open, and
 /// generic functions, which name a parameter they bind.
 fn shapes(params: &ParamContext) -> Vec<Ty> {
-    let t = params.register(ParamId::new("h", 3), "T", MetaTy::Type);
+    let t = params.decl_ref(ParamId::new("h", 3), "T", MetaTy::Type);
     let at_index = params.list_get(
-        &params.register(ParamId::new("h", 0), "Ts", MetaTy::type_list()),
+        &params.decl_ref(ParamId::new("h", 0), "Ts", MetaTy::type_list()),
         &params.tabulate_index(),
     );
     let mut types = vec![
@@ -1657,7 +1657,7 @@ fn type_binder(owner: &str, name: &str) -> Ty {
 /// them, in both forms: only another's leaves it open.
 #[test]
 fn a_generic_function_type_binds_what_it_declares() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let n = |owner| params.decl_ref(ParamId::new(owner, 1), "n", MetaTy::int());
     let conforms = |owner| GenericConstraint::Conforms {
@@ -1719,7 +1719,7 @@ fn kinds() -> [MetaTy; 4] {
 /// each reflection of it, and a member of it.
 #[test]
 fn types_are_built_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     for ty in shapes(&params) {
         let handle = import_type(&ctx, &ty).expect("imports");
@@ -1790,7 +1790,7 @@ fn lists(params: &ParamContext) -> Vec<ParamExpr> {
     let constant = |value| build(params.constant(value));
     let int = |value| constant(CtValue::Int(value));
     let binder = |slot, name: &str, element| {
-        params.register(
+        params.decl_ref(
             ParamId::new("l", slot),
             name,
             MetaTy::ParamList(Box::new(element)),
@@ -1922,7 +1922,7 @@ fn indices(params: &ParamContext) -> Vec<ParamExpr> {
 /// in both forms, or one error, at every index and declared type.
 #[test]
 fn elements_are_read_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let indices = keyed(&ctx, indices(&params));
     let kinds = kinds().map(|meta| {
@@ -1973,7 +1973,7 @@ fn elements_are_read_as_the_checks_are() {
 /// error.
 #[test]
 fn lists_are_built_as_the_checks_are() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut declared: Vec<_> = kinds()
         .into_iter()
@@ -2072,7 +2072,7 @@ fn lists_are_built_as_the_checks_are() {
 #[test]
 fn packs_and_applications_are_built_as_the_checks_are() {
     use mojito_types::param_expr::LayoutQuery;
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let operands = keyed(&ctx, every_operand(&params));
     assert_one(
@@ -2124,7 +2124,7 @@ fn packs_and_applications_are_built_as_the_checks_are() {
 /// every operand, at the storage type its value has.
 #[test]
 fn fields_and_struct_values_fold_as_the_checks_do() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let imported = |expr: &ParamExpr| import_param(&ctx, expr).expect("imports").0;
     let pair = CtValue::Struct {
@@ -2189,7 +2189,7 @@ fn fields_and_struct_values_fold_as_the_checks_do() {
 #[test]
 fn types_answer_as_the_checks_do() {
     use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let mut exprs = samples(&params);
     exprs.extend(value_operands(&params));
@@ -2229,7 +2229,7 @@ fn types_answer_as_the_checks_do() {
 /// The identities the integer polynomial gives, on the attribute alone.
 #[test]
 fn integer_operators_are_canonical_on_the_attribute() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     let key = |expr: &ParamExpr| import_param(&ctx, expr).expect("imports").0;
     let n = key(&params.decl_ref(ParamId::new("f", 0), "n", MetaTy::int()));

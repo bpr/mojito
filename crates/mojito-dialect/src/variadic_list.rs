@@ -360,7 +360,7 @@ mod tests {
         let element = pack(&["Copyable"]);
         let handle = import_type(&ctx, &element).expect("imports");
         let list =
-            ParamContext::detached().decl_ref(ParamId::new("caller", 0), "Us", MetaTy::type_list());
+            ParamContext::shared().decl_ref(ParamId::new("caller", 0), "Us", MetaTy::type_list());
         let list = Ty::from(TyKind::Dependent(
             mojito_types::types::DependentType::Parameter(list),
         ));

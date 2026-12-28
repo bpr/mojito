@@ -1513,7 +1513,7 @@ fn inferred_mut_argument(
     origin: &mojito_types::origin::Origin,
     binder_mutability: BinderMutability<'_>,
 ) -> Option<ParamExpr> {
-    let context = mojito_types::param_expr::ParamContext::detached();
+    let context = mojito_types::param_expr::ParamContext::shared();
     if let Some(expression) = origin.symbolic_cast_mutability() {
         return Some(context.argument_node(expression.clone()));
     }

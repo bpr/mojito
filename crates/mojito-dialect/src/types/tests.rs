@@ -219,12 +219,12 @@ fn func() -> FuncTy {
 }
 
 fn binder_expr(params: &ParamContext, slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
-    params.register(ParamId::new("f", slot), name, meta)
+    params.decl_ref(ParamId::new("f", slot), name, meta)
 }
 
 #[test]
 fn samples_cover_every_kind() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let kinds: std::collections::BTreeSet<_> = samples(&params)
         .iter()
         .map(|ty| kind_name(ty.kind()))
@@ -236,7 +236,7 @@ fn samples_cover_every_kind() {
 /// fresh context, to the handle the sample imports to there.
 #[test]
 fn every_kind_round_trips_through_print_and_parse() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let source = context();
     for ty in samples(&params) {
         if matches!(ty.kind(), TyKind::Overload(_)) {
@@ -257,7 +257,7 @@ fn every_kind_round_trips_through_print_and_parse() {
 /// Every kind but `Overload` has a named type; an overload set is refused.
 #[test]
 fn only_an_overload_set_is_refused() {
-    let params = ParamContext::new();
+    let params = ParamContext::shared();
     let ctx = context();
     for ty in samples(&params) {
         let refused = import_type(&ctx, &ty).is_err();

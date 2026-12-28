@@ -2164,11 +2164,7 @@ impl Checker {
                 std::slice::from_ref(target),
             )
             .ok()?;
-        let values = super::type_resolution::DependentValues::own(
-            &self.param_context,
-            own,
-            &bound.arguments,
-        );
+        let values = super::type_resolution::DependentValues::own(own, &bound.arguments);
         let constructed = self
             .resolve_dependent_ty(&substitute(&refined, &bound.subst), &values)
             .ok()?;

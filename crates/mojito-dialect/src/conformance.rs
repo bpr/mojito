@@ -173,7 +173,7 @@ mod tests {
     fn a_type_conforms_as_the_check_has_it() {
         let mut ctx = Context::new();
         crate::register(&mut ctx).expect("registers");
-        let params = ParamContext::new();
+        let params = ParamContext::shared();
         let mut samples = crate::types::tests::samples(&params);
         samples.extend(crate::kgen::func::tests::samples(&params));
         for ty in samples
