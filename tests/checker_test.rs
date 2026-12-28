@@ -1,7 +1,10 @@
-use mojito::Ty;
+use mojito::ast_type::{AstType, Seam};
 use mojito::checked::{CheckedOp, ImplicitOp};
+use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
+use mojito::dialect::types::PayloadTyArg;
 use mojito::{CheckedSource, Compiler, CompilerError, Lexer, Parser, TypeError, check, parse};
+use mojito::{Ty, TyArg};
 
 /// The prelude functions whose call makes a snippet link the library.
 const LIBRARY_CALLS: &[&str] = &["print(", "len(", "range(", "abs(", "min(", "max(", "input("];
@@ -69,6 +72,22 @@ fn checked_source_with_std(source: &str, file: &str) -> Result<CheckedSource, Ty
         Err(CompilerError::Comptime(error)) => panic!("elaborate: {error}"),
         Err(error) => panic!("check: {error}"),
     }
+}
+
+/// `ty`, a checked fact's type, as a test reads it.
+fn held_type(ctx: &Context, ty: AstType) -> Ty {
+    Seam::new(ctx).ty(ty).expect("a checked fact's type")
+}
+
+/// `argument`, a checked fact's compile-time one, as a test reads it.
+fn held_argument(ctx: &Context, argument: &PayloadTyArg) -> TyArg {
+    let held = Seam::new(ctx).arguments(std::slice::from_ref(argument));
+    held.expect("a checked fact's argument").remove(0)
+}
+
+/// Whether `argument` is a parameter expression that did not fold.
+fn is_symbolic(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    held_argument(ctx, argument).as_residual().is_some()
 }
 
 /// The callable the check resolved each node of `checked` to, by the
@@ -263,7 +282,7 @@ fn accepts_lexical_capture_downward_funarg() {
 fn checked_declarations_preserve_shadowed_function_and_unused_capture_identities() {
     let source = "def main():\n    var values: List[Int] = [40]\n    var marker = 1\n    if True:\n        def choose() -> Int:\n            return 1\n        print(choose())\n    if True:\n        def choose(x: Int) -> Int:\n            return x\n        print(choose(42))\n    def inspect() {var marker}:\n        pass\n    def take() {var values^}:\n        pass\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
 
     let choices = own_declaring(checked, "choose");
     assert_eq!(choices.len(), 2);
@@ -304,7 +323,8 @@ fn checked_declarations_preserve_shadowed_function_and_unused_capture_identities
             if capture.binding == values
                 && capture.kind == mojito::ast::CaptureKind::Move
     ));
-    assert_eq!(take.captures[0].ty, mojito::types::list_type(Ty::int()));
+    let element = take.captures[0].ty.list_element(ctx);
+    assert!(element.is_some_and(|element| element.is_int(ctx)));
     let marker = own_declaring(checked, "marker")[0]
         .binding
         .expect("marker binding");
@@ -315,7 +335,7 @@ fn checked_declarations_preserve_shadowed_function_and_unused_capture_identities
             if capture.binding == marker
                 && capture.kind == mojito::ast::CaptureKind::Copy
     ));
-    assert_eq!(inspect.captures[0].ty, Ty::int());
+    assert!(inspect.captures[0].ty.is_int(ctx));
 }
 
 #[test]
@@ -1611,7 +1631,7 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
     // `__init__` the elaborator evaluates.
     let source = "@fieldwise_init\nstruct Q(ImplicitlyCopyable):\n    var a: Int\n\ndef tup[p: Tuple[Int, Q]]():\n    print(p[0])\n\ndef one[q: Q]():\n    print(q.a)\n\ndef s[n: Int]():\n    print(n)\n\ndef f[n: Int]():\n    s[n]()\n\ndef main():\n    tup[(1, Q(8))]()\n    one[Q(8)]()\n    s[1 + 2]()\n    f[2]()\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let is_value = |arguments: &[mojito::checked::CheckedParamArg]| {
         matches!(arguments, [mojito::checked::CheckedParamArg::Value(_)])
     };
@@ -1621,7 +1641,7 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
             [mojito::checked::CheckedParamArg::Attribute {
                 value: Some(argument),
                 ..
-            }] if argument.as_residual().is_some()
+            }] if is_symbolic(ctx, argument)
         )
     };
     let tup = bracket_arguments(checked, "tup");
@@ -1643,7 +1663,8 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
             [mojito::checked::CheckedParamArg::Attribute {
                 value: Some(argument),
                 ..
-            }] if argument.as_value() == Some(&mojito::CtValue::Int(3))
+            }] if held_argument(ctx, argument).as_value()
+                == Some(&mojito::CtValue::Int(3))
         )),
         "{scalar:#?}"
     );
@@ -1660,7 +1681,7 @@ fn forwarded_callable_binder_is_the_calls_parameter_attribute() {
     // alone: the checked call carries it as an attribute, not a value node.
     let source = "def seven() -> Int:\n    return 7\n\ndef g[f: def() thin -> Int]() -> Int:\n    return f()\n\ndef fwd[f: def() thin -> Int]() -> Int:\n    return g[f]()\n\ndef main():\n    print(fwd[seven]())\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let forwarded = bracket_arguments(checked, "g");
     assert!(
         matches!(
@@ -1670,7 +1691,7 @@ fn forwarded_callable_binder_is_the_calls_parameter_attribute() {
                 [mojito::checked::CheckedParamArg::Attribute {
                     value: Some(argument),
                     ..
-                }] if argument.as_residual().is_some()
+                }] if is_symbolic(ctx, argument)
             )
         ),
         "{forwarded:#?}"
@@ -4284,26 +4305,26 @@ fn read_temporaries_record_register_passability() {
     // (`CheckedCallee::conventions`), which lowering reads them by.
     let source = "def show(s: String) -> Int:\n    return s.byte_length()\n\ndef bump(x: Int) -> Int:\n    return x + 1\n\ndef main():\n    print(show(String(\"ab\")))\n    print(bump(Int(3)))\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let read_temporaries = own_expressions(checked)
         .filter_map(|expression| match &expression.op {
             mojito::checked::CheckedOp::Implicit {
                 op: mojito::checked::ImplicitOp::Read { by_address, .. },
                 ..
-            } => Some((expression.ty.clone(), !by_address)),
+            } => Some((expression.ty, !by_address)),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert!(
-        read_temporaries.iter().any(|(ty, by_value)| {
-            ty.as_ref().is_some_and(|ty| ty.to_string() == "String") && !by_value
-        }),
+        read_temporaries
+            .iter()
+            .any(|(ty, by_value)| { ty.is_some_and(|ty| ty.is_nominal_string(ctx)) && !by_value }),
         "{read_temporaries:#?}"
     );
     assert!(
         read_temporaries
             .iter()
-            .any(|(ty, by_value)| *ty == Some(Ty::int()) && *by_value),
+            .any(|(ty, by_value)| ty.is_some_and(|ty| ty.is_int(ctx)) && *by_value),
         "{read_temporaries:#?}"
     );
     let reads_its_argument = |callee: &str| {
@@ -4387,7 +4408,7 @@ fn display_argument_to_generic_constructor_constructs_its_parameter() {
     // bare `Array` literal a solving inference would have left.
     let source = "struct W[K: Copyable & Deinitable]:\n    var keys: List[Self.K]\n\n    def __init__(out self, var keys: List[Self.K], n: Optional[Int]):\n        self.keys = keys^\n\ndef main():\n    var w = W[String](['a', 'b'], None)\n    print(len(w.keys))\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let constructions = own_expressions(checked)
         .filter(|expression| expression.op.callee().is_some_and(|callee| callee.display))
         .map(|expression| {
@@ -4396,7 +4417,7 @@ fn display_argument_to_generic_constructor_constructs_its_parameter() {
                     .op
                     .callee()
                     .and_then(|callee| callee.target.clone()),
-                expression.ty.as_ref().map(ToString::to_string),
+                expression.ty.map(|ty| held_type(ctx, ty).to_string()),
             )
         })
         .collect::<Vec<_>>();
@@ -4424,7 +4445,7 @@ fn losing_overload_probe_leaves_no_compile_time_argument_fact() {
         kind_arguments.iter().any(|arguments| matches!(
             arguments.as_slice(),
             [mojito::checked::CheckedParamArg::Attribute {
-                value: Some(mojito::types::TyArg::Ty(_)),
+                value: Some(PayloadTyArg::Ty(_)),
                 ..
             }]
         )),
@@ -4451,7 +4472,7 @@ fn value_shaped_origin_argument_is_an_attribute() {
             [arguments] if matches!(
                 arguments.as_slice(),
                 [mojito::checked::CheckedParamArg::Attribute {
-                    value: Some(mojito::types::TyArg::Origin(..)),
+                    value: Some(PayloadTyArg::Origin { .. }),
                     ..
                 }]
             )
@@ -4532,7 +4553,7 @@ fn explicit_origin_argument_binds_its_binders_declared_slot() {
                             matches!(
                                 argument,
                                 mojito::checked::CheckedParamArg::Attribute {
-                                    value: Some(mojito::types::TyArg::Origin(..)),
+                                    value: Some(PayloadTyArg::Origin { .. }),
                                     ..
                                 }
                             )
@@ -6873,7 +6894,7 @@ fn subscript_store(
 fn augmented_subscript_retains_distinct_getter_and_setter_contracts() {
     let source = include_str!("../conformance/fixtures/augmented_subscript_contract.mojo");
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let expression = checked
         .expressions()
         .iter()
@@ -6886,8 +6907,8 @@ fn augmented_subscript_retains_distinct_getter_and_setter_contracts() {
             .as_ref()
             .is_some_and(|setter| setter.target.starts_with("Counter.__setitem__"))
     );
-    assert_eq!(pair.operand_ty, Ty::int());
-    assert_eq!(pair.result_ty, Ty::int());
+    assert!(pair.operand_ty.is_int(ctx));
+    assert!(pair.result_ty.is_int(ctx));
     assert!(
         expression
             .op
@@ -6921,9 +6942,10 @@ fn augmented_subscript_freezes_distinct_getter_and_setter_value_adjustments() {
     );
     let setter = pair.setter.as_ref().expect("value getter needs setter");
     let setter_index = &setter.boundary.arguments[0];
-    assert_eq!(
-        setter_index.adjustments,
-        [] as [mojito::checked::CheckedCallValueAdjustment; 0]
+    assert!(
+        setter_index.adjustments.is_empty(),
+        "{:?}",
+        setter_index.adjustments
     );
     assert_eq!(getter_index.value_source, setter_index.value_source);
 }
@@ -7009,7 +7031,7 @@ fn multi_index_subscript_converts_no_indexer_to_an_int_position() {
 fn checked_subscript_retains_the_selected_call_contract() {
     let source = "@fieldwise_init\nstruct Box(Copyable, Movable):\n    var value: Int\n    def __getitem__(\n        ref self, mut index: Int\n    ) raises -> ref[origin_of(self.value)] Int:\n        if index < 0:\n            raise Error(\"negative\")\n        index += 1\n        return self.value\n\ndef main():\n    var box = Box(40)\n    var index = 0\n    try:\n        print(box[index])\n    except error:\n        pass\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let contract = own_expressions(checked)
         .find_map(|expression| {
             matches!(expression.op, mojito::checked::CheckedOp::Index { .. })
@@ -7017,7 +7039,7 @@ fn checked_subscript_retains_the_selected_call_contract() {
         })
         .expect("selected Index contract");
     assert_eq!(contract.target, "Box.__getitem__");
-    assert_eq!(contract.raises, Some(Ty::error()));
+    assert!(contract.raises.is_some_and(|raised| raised.is_error(ctx)));
     assert!(contract.receiver_requires_place);
     assert_eq!(
         contract.receiver_convention,
@@ -7081,11 +7103,11 @@ fn user_iterator_protocol_typing() {
 fn raising_iterator_protocol_ends_on_its_typed_error_without_len() {
     let source = "@fieldwise_init\nstruct StopIteration:\n    var marker: Int\n\n@fieldwise_init\nstruct I:\n    var current: Int\n    var end: Int\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.current >= self.end:\n            raise StopIteration(0)\n        var result = self.current\n        self.current += 1\n        return result\n\n@fieldwise_init\nstruct C:\n    var end: Int\n    def __iter__(self) -> I:\n        return I(0, self.end)\n\ndef main():\n    for value in C(3):\n        print(value)\n";
     let program = checked_with_std(source).expect("check value-yielding iterator");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let value = *own_declaring(checked, "value")
         .first()
         .expect("loop binding");
-    assert_eq!(value.binding_ty.as_ref(), Some(&Ty::int()));
+    assert!(value.binding_ty.is_some_and(|ty| ty.is_int(ctx)));
 
     // The pin ends the loop on whatever `__next__` raises, not only on
     // `StopIteration`.
@@ -7140,7 +7162,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
         ),
     ] {
         let program = checked_with_std(source).expect("check borrowed loop");
-        let checked = program.checked();
+        let (ctx, checked) = (program.context(), program.checked());
         let root = own_declaring(checked, owner)[0]
             .binding
             .expect("source binding");
@@ -7158,8 +7180,8 @@ fn borrowed_loop_element_reference_names_the_source_place() {
             "{owner}: element origin {:?}",
             reference.origin
         );
-        let (_, arguments) = protocol
-            .iterator_ty
+        let iterator = held_type(ctx, protocol.iterator_ty);
+        let (_, arguments) = iterator
             .kind()
             .as_non_pointer_struct()
             .expect("struct iterator");
@@ -7169,8 +7191,7 @@ fn borrowed_loop_element_reference_names_the_source_place() {
                 mojito::TyArg::Origin(origin, ..)
                     if matches!(origin.uncast().projection_base(), Origin::Param(_) | Origin::SelfParam)
             )),
-            "{owner}: iterator {}",
-            protocol.iterator_ty
+            "{owner}: iterator {iterator}"
         );
         if owner == "xs" {
             assert!(
@@ -10936,7 +10957,7 @@ fn leading_dot_chain_is_checked_as_its_resolved_construction() {
             mojito::checked::CheckedOp::MethodCall { object, method, .. }
                 if method == "brighten" =>
             {
-                Some((*object, expression.binding_ty.clone()))
+                Some((*object, expression.binding_ty))
             }
             _ => None,
         })
@@ -11120,7 +11141,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     let ctx = registered_context();
     let checked =
         check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
-    let lowered = mojito::emit::declare_program(&checked, None).declarations;
+    let lowered = mojito::emit::declare_program(&ctx, &checked, None).declarations;
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
         mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11177,7 +11198,7 @@ fn overloaded_requirement_package(
     let ctx = registered_context();
     let checked = mojito::checker::check_program_in(&ctx, &library, None, &mut building)
         .expect("the library checks");
-    let mut lowered = mojito::emit::declare_program(&checked, None).declarations;
+    let mut lowered = mojito::emit::declare_program(&ctx, &checked, None).declarations;
     edit(&mut lowered.traits);
     let interfaces = building.take_interfaces().expect("the library exports");
     mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11267,7 +11288,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     let ctx = registered_context();
     let checked =
         check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
-    let lowered = mojito::emit::declare_program(&checked, None).declarations;
+    let lowered = mojito::emit::declare_program(&ctx, &checked, None).declarations;
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
         mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11342,7 +11363,7 @@ fn scalar_construction_from_a_literal_binds_the_declared_initializer() {
     // `UInt(7)` binds `SIMD`'s declared `__init__(IntLiteral)`, as at the
     // pin, rather than materializing the literal by a checker rule.
     let program = checked_with_std("def main():\n    print(UInt(7))\n").expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     assert!(!own_expressions(checked).any(|expression| {
         matches!(
             expression.op,
@@ -11352,7 +11373,9 @@ fn scalar_construction_from_a_literal_binds_the_declared_initializer() {
             }
         )
     }));
-    assert!(own_expressions(checked).any(|expression| expression.ty == Some(Ty::uint())));
+    assert!(
+        own_expressions(checked).any(|expression| expression.ty.is_some_and(|ty| ty.is_uint(ctx)))
+    );
 }
 
 #[test]
@@ -11363,14 +11386,14 @@ fn an_implicit_conversion_materializes_its_literal_source_at_the_parameter() {
                   def g(t: Tag):\n    print(t.v)\n\
                   def main():\n    g(5)\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     assert!(own_expressions(checked).any(|expression| {
         matches!(
             &expression.op,
             CheckedOp::Implicit {
                 op: ImplicitOp::Construct(conversion),
                 ..
-            } if conversion.source_literal == Some(Ty::int())
+            } if conversion.source_literal.is_some_and(|ty| ty.is_int(ctx))
         )
     }));
 }
@@ -11383,7 +11406,7 @@ fn a_nonmaterializable_value_materializes_before_the_parameter_types_constructor
                   def f[x: Optional[String] = None]():\n    if x:\n        print(x.value())\n\
                   def main():\n    g(\"a\")\n    f[\"a\"]()\n";
     let program = checked_with_std(source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     assert!(own_expressions(checked).any(|expression| {
         matches!(
             &expression.op,
@@ -11393,7 +11416,7 @@ fn a_nonmaterializable_value_materializes_before_the_parameter_types_constructor
             } if conversion
                 .materialization
                 .as_ref()
-                .is_some_and(|materialization| materialization.ty.to_string() == "String")
+                .is_some_and(|materialization| materialization.ty.is_nominal_string(ctx))
         )
     }));
 }
@@ -11782,13 +11805,13 @@ fn struct_callable_parameter_instance_carries_function_symbol() {
     // `S[#kgen.func.symbol<@seven>]`, so it is not `S[eight]`.
     let source = format!("{CALLABLE_STRUCT}def main():\n    var s = S[seven](1)\n");
     let program = checked_with_std(&source).expect("check");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let symbol = mojito::types::TyArg::value(mojito::ct::CtValue::FuncSymbol(
         mojito::ct::FuncSymbolRef::bare("seven"),
     ));
     assert!(own_expressions(checked).any(|expression| {
-        expression.ty.as_ref().is_some_and(|ty| {
-            matches!(ty.kind(), mojito::types::TyKind::Struct(name, arguments)
+        expression.ty.is_some_and(|ty| {
+            matches!(held_type(ctx, ty).kind(), mojito::types::TyKind::Struct(name, arguments)
                 if name == "S" && arguments.as_slice() == std::slice::from_ref(&symbol))
         })
     }));
@@ -12147,8 +12170,10 @@ fn function_and_method_param_lists_declare_origin_binders_in_place() {
                     declaration: statement.span,
                     syntax: statement.syntax_id,
                 })
-                .cloned()
-                .unwrap_or_else(|| panic!("'{name}' has a type"))
+                .map_or_else(
+                    || panic!("'{name}' has a type"),
+                    |ty| held_type(checked.context(), *ty),
+                )
         })
         .collect();
     let Some(generic) = types[0].as_generic_func() else {
@@ -12177,15 +12202,15 @@ fn a_ref_contract_names_its_origin_binder_and_a_call_binds_it_to_the_union_it_na
     // `_mlir_origin` binders ahead of `o`, so `o` is the third binder.
     let source = "def pick[o: Origin](ref [o] a: Int, ref [o] b: Int) -> ref [o] Int:\n    return b\n\ndef main():\n    var x = 1\n    var y = 2\n    ref both = pick[origin_of(x, y)](x, y)\n    print(both)\n";
     let program = checked_with_std(source).expect("check a binder-named ref contract");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let declared = |name: &str| {
         own_declaring(checked, name)
             .first()
             .and_then(|node| match node.op {
-                mojito::checked::CheckedStmtOp::Def(_) => checked.function_type(node).cloned(),
-                _ => node.binding_ty.clone(),
+                mojito::checked::CheckedStmtOp::Def(_) => checked.function_type(node).copied(),
+                _ => node.binding_ty,
             })
-            .unwrap_or_else(|| panic!("declaration '{name}'"))
+            .map_or_else(|| panic!("declaration '{name}'"), |ty| held_type(ctx, ty))
     };
     let pick = declared("pick");
     let func = pick.as_generic_func().map_or_else(
@@ -12224,19 +12249,19 @@ fn a_callee_origin_binder_bound_from_an_argument_roots_its_reference_result() {
     // an unsolved binder.
     let source = "struct S:\n    def __init__(out self):\n        pass\n    def read[o: ImmOrigin](self, r: Pointer[Int, o]) -> ref[o] Int:\n        return r[]\n\ndef read[T: ImplicitlyCopyable & Movable, o: ImmOrigin](r: Pointer[T, o]) -> ref[o] T:\n    return r[]\n\ndef main():\n    var x = 222\n    ref generic = read(Pointer(to=x))\n    ref method = S().read(Pointer(to=x))\n    print(generic, method)\n";
     let program = checked_with_std(source).expect("check origin-binder reference results");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     for name in ["generic", "method"] {
         let binding = *own_declaring(checked, name)
             .first()
             .unwrap_or_else(|| panic!("binding '{name}'"));
+        let binding_ty = binding.binding_ty.map(|ty| held_type(ctx, ty));
         assert!(
             matches!(
-                binding.binding_ty.as_ref().map(Ty::kind),
+                binding_ty.as_ref().map(Ty::kind),
                 Some(mojito::TyKind::Ref(reference))
                     if matches!(reference.origin, mojito::origin::Origin::Place(_))
             ),
-            "'{name}' has type {:?}",
-            binding.binding_ty
+            "'{name}' has type {binding_ty:?}"
         );
     }
 }
@@ -12249,20 +12274,20 @@ fn an_interior_tag_binder_takes_the_tag_its_call_binds() {
     use mojito::origin::{InteriorTag, Origin, OriginSeg};
     let source = "from std.os import abort\n\nstruct S[n: Int]:\n    var x: Int\n    def __init__(out self):\n        self.x = Self.n\n    def at[name: StringLiteral](ref self) -> ref[origin_of(self)._get_owned_interior[name]] Int:\n        abort(\"x\")\n\ndef at[name: StringLiteral, o: Origin]() -> ref[o._get_owned_interior[name]] Int:\n    abort(\"x\")\n\ndef main():\n    var l = List[Int]()\n    l.append(1)\n    var s = S[1]()\n    ref function = at[\"tag\", origin_of(l)]()\n    ref method = s.at[\"tag\"]()\n    print(function, method)\n";
     let program = checked_with_std(source).expect("check interior tag binders");
-    let checked = program.checked();
+    let (ctx, checked) = (program.context(), program.checked());
     let tag = OriginSeg::Interior(InteriorTag::Known("tag".into()));
     for name in ["function", "method"] {
         let binding = *own_declaring(checked, name)
             .first()
             .unwrap_or_else(|| panic!("binding '{name}'"));
+        let binding_ty = binding.binding_ty.map(|ty| held_type(ctx, ty));
         assert!(
             matches!(
-                binding.binding_ty.as_ref().map(Ty::kind),
+                binding_ty.as_ref().map(Ty::kind),
                 Some(mojito::TyKind::Ref(reference))
                     if matches!(&reference.origin, Origin::Place(place) if place.path.last() == Some(&tag))
             ),
-            "'{name}' has type {:?}",
-            binding.binding_ty
+            "'{name}' has type {binding_ty:?}"
         );
     }
 }

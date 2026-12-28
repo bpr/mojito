@@ -7,6 +7,8 @@
 //! built. An assignment to `__get_address_as_uninit_lvalue(k)` stores through
 //! the same untracked pointer ([`Emitter::store_uninitialized`]).
 
+use mojito_dialect::kgen::types::PointerType;
+use mojito_dialect::lit::application::untracked_pointer;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
@@ -18,11 +20,9 @@ use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::mojito::lifecycle::{PointerDestroyOp, PointerTakeOp};
 use mojito_dialect::place::Place;
-use mojito_dialect::types::import_type;
+use mojito_dialect::types::dyn_cast;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, Origin};
-use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter};
 
@@ -43,7 +43,7 @@ impl Emitter<'_> {
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Address");
         };
-        let Some(ty) = self.or_imported(ctx, result, node.ty.as_ref())? else {
+        let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         match op {
@@ -68,7 +68,7 @@ impl Emitter<'_> {
                 let (pointer, _) = self.untracked_pointer(ctx, &location, operand)?;
                 let index = self.constant(ctx, node, &Const::Int(0))?;
                 let taken = self.fresh(&location, None);
-                let into = import_type(ctx, element).map_err(|error| self.failed(&error))?;
+                let into = element.0;
                 let op = PointerTakeOp::new(ctx, pointer, index, into, into).get_operation();
                 self.define(ctx, op, &[taken]);
                 let taken = op.deref(ctx).get_result(0);
@@ -84,11 +84,10 @@ impl Emitter<'_> {
                 let index = self.constant(ctx, node, &Const::Int(0))?;
                 let dest = self.fresh(&location, None);
                 let destructor = self
-                    .declarations
-                    .destructor(element)
-                    .map(|destructor| self.callee_symbol(ctx, destructor, &[]))
+                    .struct_member(ctx, element.0, "__deinit__")
+                    .map(|destructor| self.applied_symbol(ctx, destructor, Vec::new()))
                     .transpose()?;
-                let element = import_type(ctx, element).map_err(|error| self.failed(&error))?;
+                let element = element.0;
                 let op = PointerDestroyOp::new(ctx, pointer, index, element, ty, destructor)
                     .get_operation();
                 self.define(ctx, op, &[dest]);
@@ -145,25 +144,18 @@ impl Emitter<'_> {
         address: &HirExpr,
     ) -> Result<(Value, TypeHandle), EmitError> {
         let value = self.value(ctx, address)?;
-        let ty = self
-            .tables
-            .expression(self.handled(address).node)
-            .and_then(|node| node.ty.clone());
-        let Some(TyKind::KgenPointer {
+        let address = self.node_ty(self.handled(address).node);
+        let pointer =
+            address.and_then(|ty| dyn_cast::<PointerType>(ctx, ty).map(|pointer| pointer.clone()));
+        let Some(PointerType {
             element,
             address_space,
-        }) = ty.as_ref().map(|ty| ty.kind().clone())
+        }) = pointer
         else {
             return self.refuse("address.untyped");
         };
-        let pointer = Ty::pointer(
-            element,
-            Origin::Untracked { mutable: true },
-            &Mutability::Mutable,
-            address_space,
-        );
+        let handle = untracked_pointer(ctx, element, &address_space);
         let dest = self.fresh(location, None);
-        let handle = self.imported(ctx, &pointer)?;
         let op = StructCreateOp::new(ctx, vec![value], handle).get_operation();
         self.define(ctx, op, &[dest]);
         let value = op.deref(ctx).get_result(0);

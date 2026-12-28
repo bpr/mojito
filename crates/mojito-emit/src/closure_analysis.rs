@@ -7,6 +7,16 @@
 //! body is emitted. The declaration pass declares what it finds
 //! ([`crate::declare::nested`]), and [`crate::closures`] emits it.
 
+use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::pog::VariadicKind;
+use mojito_dialect::kgen::types::{FuncType, GeneratorType, StructType as LiteralStructType};
+use mojito_dialect::lit::origin::TypedOrigin;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
+use mojito_dialect::mojito::RuntimePackType;
+use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
+use pliron::builtin::type_interfaces::FunctionTypeInterface;
+use pliron::builtin::types::FunctionType;
+use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
@@ -17,10 +27,8 @@ use mojito_checked::checked::{
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::declaration::FunctionDeclaration;
-use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId, RefTy};
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{AddressSpaceSlot, ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::origin::{Mutability, Origin, OriginParamId, OwnerId};
+use mojito_types::types::{ParamDecl, TyArg};
 
 use crate::declare::{FieldwiseParameter, SynthesizedMember};
 
@@ -62,11 +70,11 @@ pub struct NestedInfo {
     /// The checker's exact type for the nested `def`'s value, used to type
     /// its slot and closure-value registers: its storage struct when it
     /// has one. `None` only on unchecked paths.
-    pub callable_ty: Option<Ty>,
+    pub callable_ty: Option<AstType>,
     /// The closure's function type, whose signature a call binds: the
     /// closure trait its storage conforms to
     /// (`CheckedClosureStorage::contract`), else `callable_ty`.
-    pub contract: Option<Ty>,
+    pub contract: Option<AstType>,
 }
 
 /// The `__storage` struct of a capture-list closure.
@@ -81,13 +89,13 @@ pub struct ClosureStorage {
     /// (`CheckedClosureStorage::name`): each enclosing binder, then each
     /// origin parameter a reference field refers through, as itself. Its
     /// members take it.
-    pub ty: Ty,
+    pub ty: AstType,
     /// The closure's value at its declaration: `ty` with each origin
     /// parameter applied to the origin it captures
     /// (`CheckedClosureStorage::origin_arguments`), as upstream's
     /// `emitClosureInstance` applies the promoted origins.
-    pub instance_ty: Ty,
-    pub fields: Vec<(String, Ty)>,
+    pub instance_ty: AstType,
+    pub fields: Vec<(String, AstType)>,
     /// The struct's declared list, `ty`'s arguments: the enclosing binders
     /// the closure names, in its fields, its signature, or its body, as the
     /// check collected them (`CheckedClosureUses::binders`), which
@@ -133,7 +141,7 @@ impl ClosureStorage {
                     "self" => "__capture_self",
                     name => name,
                 },
-                ty: ty.clone(),
+                ty: *ty,
                 convention: match capture.kind {
                     CaptureKind::Copy => None,
                     CaptureKind::Move => Some(ArgConvention::Var),
@@ -212,11 +220,11 @@ pub enum ForwardedArgument {
     Value,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct NestedCapture {
     pub name: String,
     pub binding: OwnerId,
-    pub ty: Ty,
+    pub ty: AstType,
     pub kind: CaptureKind,
     /// The captured binding is a `ref` declaration
     /// ([`mojito_checked::checked::CheckedCapture::binds_reference`]).
@@ -236,9 +244,9 @@ pub struct NestedNode {
     /// The checked symbol.
     pub mangled: String,
     pub captures: Vec<NestedCapture>,
-    pub callable_ty: Option<Ty>,
+    pub callable_ty: Option<AstType>,
     /// The closure's function type ([`NestedInfo::contract`]).
-    pub contract: Option<Ty>,
+    pub contract: Option<AstType>,
     /// The storage struct the check declared for its closure
     /// ([`CheckedDef::storage`]).
     ///
@@ -295,7 +303,7 @@ impl CaptureSlots {
                 .collect(),
             storage: storage.map(|storage| CaptureStorage {
                 slot: 0,
-                ty: storage.ty.clone(),
+                ty: storage.ty,
                 fields: captures
                     .iter()
                     .zip(&storage.fields)
@@ -304,7 +312,7 @@ impl CaptureSlots {
                     .map(|(index, ((capture, (field, ty)), declared))| CaptureField {
                         slot: slot(index),
                         field: field.clone(),
-                        ty: ty.clone(),
+                        ty: *ty,
                         mutable: capture.kind == CaptureKind::Move,
                         reference: declared.reference.is_some(),
                     })
@@ -332,7 +340,7 @@ impl CaptureSlots {
 pub struct CaptureStorage {
     /// The storage parameter's slot.
     pub slot: VarId,
-    pub ty: Ty,
+    pub ty: AstType,
     pub fields: Vec<CaptureField>,
     pub location: SourceSpan,
 }
@@ -342,7 +350,7 @@ pub struct CaptureField {
     /// The capture's slot.
     pub slot: VarId,
     pub field: String,
-    pub ty: Ty,
+    pub ty: AstType,
     /// Whether a write through the capture may reach an owned field.
     pub mutable: bool,
     /// Whether the field is declared a reference field
@@ -354,25 +362,17 @@ pub struct CaptureField {
 impl CaptureField {
     /// Whether the capture's slot binds the handle the field stores, else
     /// a reference to the field.
-    pub fn stores_handle(&self) -> bool {
-        self.reference && matches!(self.ty.kind(), TyKind::Ref(_))
+    pub fn stores_handle(&self, ctx: &Context) -> bool {
+        self.reference && self.ty.isa::<RefType>(ctx)
     }
 
     /// The type of the reference the capture's slot holds: the field's own
     /// when it stores one, else one to the owned field.
-    pub fn handle_ty(&self) -> Ty {
-        if self.stores_handle() {
-            return self.ty.clone();
+    pub fn handle_ty(&self, ctx: &Context) -> AstType {
+        if self.stores_handle(ctx) {
+            return self.ty;
         }
-        TyKind::Ref(RefTy {
-            referent: self.ty.clone(),
-            origin: Origin::Untracked {
-                mutable: self.mutable,
-            },
-            mutability: Mutability::of(self.mutable),
-            address_space: AddressSpaceSlot::GENERIC,
-        })
-        .into()
+        untracked_reference(ctx, self.ty, self.mutable)
     }
 }
 
@@ -386,12 +386,13 @@ impl CaptureField {
 ///
 /// [`CheckedTables::lifted_lambda_defs`]: mojito_checked::checked::CheckedTables::lifted_lambda_defs
 pub fn analyze_root_children(
+    ctx: &Context,
     checked: &CheckedProgram,
     ids: &[CheckedStmtId],
     returned: Option<CheckedNodeId>,
 ) -> Vec<NestedNode> {
     let direct = match returned {
-        None => checked.tables().nested_defs(ids),
+        None => checked.tables().nested_defs(ctx, ids),
         Some(returned) => checked
             .tables()
             .lifted_lambda_defs(returned)
@@ -404,7 +405,7 @@ pub fn analyze_root_children(
     };
     direct
         .into_iter()
-        .map(|site| analyze_node(checked, site))
+        .map(|site| analyze_node(ctx, checked, site))
         .collect()
 }
 
@@ -426,6 +427,7 @@ pub fn analyze_root_children(
 /// declaration binds or one no lowering unit reaches, is an invariant
 /// failure, recorded in `invariant_errors`.
 pub fn scope_registry<S: BuildHasher + Clone>(
+    ctx: &Context,
     children: &[NestedNode],
     inherited: &HashMap<OwnerId, NestedInfo, S>,
     invariant_errors: &mut Vec<String>,
@@ -447,7 +449,7 @@ pub fn scope_registry<S: BuildHasher + Clone>(
         let storage = child
             .storage
             .as_ref()
-            .and_then(|declared| closure_storage(child, declared, &registry));
+            .and_then(|declared| closure_storage(ctx, child, declared, &registry));
         if child.storage.is_some() && storage.is_none() {
             invariant_errors.push(format!(
                 "nested def `{}`: the check recorded no enclosing binders for its closure storage",
@@ -467,8 +469,8 @@ pub fn scope_registry<S: BuildHasher + Clone>(
                 slotted: captured_by_sibling && storage.is_none(),
                 storage,
                 captures: child.captures.clone(),
-                callable_ty: child.callable_ty.clone(),
-                contract: child.contract.clone(),
+                callable_ty: child.callable_ty,
+                contract: child.contract,
             },
         );
     }
@@ -496,16 +498,40 @@ pub fn thunk_callables<S: BuildHasher + Default>(
 /// A nested direct call is lowered through a closure-value
 /// register, so erase that declaration-only discriminator to the Tuple storage
 /// actually carried by the lifted function's single collector slot.
-pub fn nested_callable_ty(mut ty: Ty) -> Ty {
-    if let Some(TyKind::RuntimePack(elements)) = ty
-        .callable()
-        .and_then(|func| func.variadic.as_ref())
-        .map(Ty::kind)
-    {
-        let storage = Ty::new(TyKind::Tuple(elements.clone()));
-        ty.update_callable(|func| func.variadic = Some(storage));
+pub fn nested_callable_ty(ctx: &Context, ty: AstType) -> AstType {
+    let stored = |func: &FuncType| {
+        let collector = func
+            .args
+            .pogs
+            .iter()
+            .position(|pog| pog.variadic == VariadicKind::PosVararg)?;
+        let values = dyn_cast::<FunctionType>(ctx, func.values)?;
+        let mut inputs = values.arg_types();
+        let elements = dyn_cast::<RuntimePackType>(ctx, inputs[collector])?
+            .0
+            .clone();
+        inputs[collector] = LiteralStructType::get(ctx, elements).into();
+        let values = FunctionType::get(ctx, inputs, values.res_types()).into();
+        Some(FuncType::get(ctx, values, func.metadata.clone(), func.args.clone()).into())
+    };
+    if let Some(generic) = ty.generic_func(ctx) {
+        let body = dyn_cast::<FuncType>(ctx, generic.body).and_then(|func| stored(&func));
+        return body.map_or(ty, |body| {
+            let generic = GeneratorType::clone(&generic);
+            let generic =
+                GeneratorType::get(ctx, generic.inputs, body, generic.params, generic.decls);
+            AstType(generic.into())
+        });
     }
-    ty
+    ty.dyn_cast::<FuncType>(ctx)
+        .and_then(|func| stored(&func))
+        .map_or(ty, AstType)
+}
+
+/// The untracked `!lit.ref` to `referent`, as mutable as `mutable`.
+pub fn untracked_reference(ctx: &Context, referent: AstType, mutable: bool) -> AstType {
+    let mutability = OriginMutSlot::Known(mutable);
+    AstType(RefType::untracked(ctx, referent.0, mutability))
 }
 
 /// The `def` of the nested declaration at statement node `node`.
@@ -527,19 +553,20 @@ pub fn def_of(checked: &CheckedProgram, node: CheckedStmtId) -> &CheckedDef {
 /// immutable borrow at the call; a `mut` or `ref` one may write its place,
 /// and so may a call of a captured sibling through storage it writes.
 pub fn capture_parameters<S: BuildHasher>(
+    ctx: &Context,
     captures: &[NestedCapture],
     registry: &HashMap<OwnerId, NestedInfo, S>,
-) -> (Vec<Ty>, Vec<bool>) {
+) -> (Vec<AstType>, Vec<bool>) {
     captures
         .iter()
         .map(|capture| match captured_storage(registry, capture) {
-            Some(storage) => (storage.instance_ty.clone(), storage.declared.writes),
+            Some(storage) => (storage.instance_ty, storage.declared.writes),
             None => (
                 match capture.kind {
                     CaptureKind::Imm | CaptureKind::Mut | CaptureKind::Ref => {
-                        capture_referent(capture)
+                        capture_referent(ctx, capture)
                     }
-                    _ => nested_callable_ty(capture.ty.clone()),
+                    _ => nested_callable_ty(ctx, capture.ty),
                 },
                 capture.kind != CaptureKind::Imm,
             ),
@@ -568,7 +595,7 @@ pub fn shadowed_captures(captures: &[NestedCapture], writes: &[bool]) -> HashSet
 pub fn storage_parameter(
     storage: &ClosureStorage,
     captures: &[NestedCapture],
-) -> (Vec<String>, Vec<Ty>, Vec<bool>) {
+) -> (Vec<String>, Vec<AstType>, Vec<bool>) {
     let name = if captures.iter().any(|capture| capture.name == "self") {
         "__closure_self"
     } else {
@@ -577,26 +604,11 @@ pub fn storage_parameter(
     let writes = captures
         .iter()
         .any(|capture| capture.kind == CaptureKind::Move);
-    (
-        vec![name.to_string()],
-        vec![storage.ty.clone()],
-        vec![writes],
-    )
-}
-
-/// The reference a storage's `__call__` witness returns of its `method`'s
-/// reference result; `None` for a method returning a value.
-pub fn forwarded_reference(method: &FunctionDeclaration) -> Option<RefTy> {
-    method.returns_reference.then(|| RefTy {
-        referent: method.ret_ty.clone(),
-        origin: Origin::Untracked { mutable: false },
-        mutability: Mutability::Immutable,
-        address_space: AddressSpaceSlot::GENERIC,
-    })
+    (vec![name.to_string()], vec![storage.ty], vec![writes])
 }
 
 /// The declaration at `site`, named as the check named it.
-fn analyze_node(checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
+fn analyze_node(ctx: &Context, checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
     let NestedDefSite { node, loops } = site;
     let statement = checked
         .tables()
@@ -609,11 +621,10 @@ fn analyze_node(checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
         .expect("checked nested function has no value binding");
 
     let captures = analyze_captures(def);
-    let children = analyze_root_children(checked, &def.body, None);
+    let children = analyze_root_children(ctx, checked, &def.body, None);
     let callable_ty = checked
         .function_type(statement)
-        .cloned()
-        .map(nested_callable_ty);
+        .map(|ty| nested_callable_ty(ctx, *ty));
 
     NestedNode {
         node,
@@ -628,8 +639,8 @@ fn analyze_node(checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
         contract: def
             .storage
             .as_ref()
-            .map(|storage| nested_callable_ty(storage.contract.clone()))
-            .or_else(|| callable_ty.clone()),
+            .map(|storage| nested_callable_ty(ctx, storage.contract))
+            .or(callable_ty),
         callable_ty,
         storage: def.storage.clone(),
         defaults: def.params.iter().map(|param| param.default).collect(),
@@ -645,7 +656,7 @@ fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
         .map(|capture| NestedCapture {
             name: capture.name.clone(),
             binding: capture.binding,
-            ty: capture.ty.clone(),
+            ty: capture.ty,
             kind: capture.kind,
             binds_reference: capture.binds_reference,
         })
@@ -664,6 +675,7 @@ fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
 ///
 /// [`CheckedClosureStorage::uses`]: CheckedClosureStorage::uses
 fn closure_storage<S: BuildHasher>(
+    ctx: &Context,
     child: &NestedNode,
     declared: &CheckedClosureStorage,
     registry: &HashMap<OwnerId, NestedInfo, S>,
@@ -672,48 +684,35 @@ fn closure_storage<S: BuildHasher>(
     // The origin parameters follow the binders among the struct's
     // parameters, which number them.
     let origin_param = |origin: OriginParamId| OriginParamId(uses.binders.len() as u32 + origin.0);
-    let fields: Vec<(String, Ty)> = declared
+    let fields: Vec<(String, AstType)> = declared
         .fields
         .iter()
         .zip(&child.captures)
         .map(|(field, capture)| {
-            let ty = match field.reference.clone() {
-                None => nested_callable_ty(field.ty.clone()),
+            let ty = match &field.reference {
+                None => nested_callable_ty(ctx, field.ty),
                 Some(reference) => {
                     let referent = captured_storage(registry, capture)
-                        .map_or_else(|| field.ty.clone(), |storage| storage.instance_ty.clone());
-                    TyKind::Ref(RefTy {
-                        referent,
-                        origin: Origin::Param(origin_param(reference.origin)),
-                        mutability: reference.mutability,
-                        address_space: AddressSpaceSlot::GENERIC,
-                    })
-                    .into()
+                        .map_or(field.ty, |storage| storage.instance_ty);
+                    let origin = Origin::Param(origin_param(reference.origin));
+                    reference_to(ctx, referent, &origin, &reference.mutability).ok()?
                 }
             };
-            (field.name.clone(), ty)
+            Some((field.name.clone(), ty))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let param_decls: Vec<ParamDecl> = uses
         .binders
         .iter()
         .chain(&uses.parameters[uses.binders.len()..])
         .cloned()
         .collect();
-    let binders = || uses.binders.iter().map(ParamDecl::own_argument);
+    let applied = |arguments: Vec<TyArg>| Seam::new(ctx).applied(&declared.name, &arguments).ok();
+    let origins = declared.origin_arguments.iter().cloned().map(TyArg::origin);
+    let binders = uses.binders.iter().map(ParamDecl::own_argument);
     Some(ClosureStorage {
-        ty: TyKind::Struct(
-            SymbolRef::new(declared.name.clone()),
-            param_decls.iter().map(ParamDecl::own_argument).collect(),
-        )
-        .into(),
-        instance_ty: TyKind::Struct(
-            SymbolRef::new(declared.name.clone()),
-            binders()
-                .chain(declared.origin_arguments.iter().cloned().map(TyArg::origin))
-                .collect(),
-        )
-        .into(),
+        ty: applied(param_decls.iter().map(ParamDecl::own_argument).collect())?,
+        instance_ty: applied(binders.chain(origins).collect())?,
         fields,
         param_decls,
         parameters: uses.parameters.clone(),
@@ -732,9 +731,25 @@ fn captured_storage<'r, S: BuildHasher>(
 
 /// The type a reference capture names: the referent of a captured `ref`
 /// binding (a loop's reference target), else the capture's own.
-fn capture_referent(capture: &NestedCapture) -> Ty {
-    match capture.ty.kind() {
-        TyKind::Ref(reference) if capture.binds_reference => reference.referent.clone(),
-        _ => nested_callable_ty(capture.ty.clone()),
-    }
+fn capture_referent(ctx: &Context, capture: &NestedCapture) -> AstType {
+    capture
+        .ty
+        .dyn_cast::<RefType>(ctx)
+        .filter(|_| capture.binds_reference)
+        .map_or_else(
+            || nested_callable_ty(ctx, capture.ty),
+            |reference| AstType(reference.referent),
+        )
+}
+
+/// The `!lit.ref` to `referent` at `origin`, as mutable as `mutability`.
+fn reference_to(
+    ctx: &Context,
+    referent: AstType,
+    origin: &Origin,
+    mutability: &Mutability,
+) -> pliron::result::Result<AstType> {
+    let origin = TypedOrigin::import(ctx, origin, mutability)?;
+    let space = PayloadAddressSpace::Known(0);
+    Ok(AstType(RefType::get(ctx, referent.0, origin, space).into()))
 }

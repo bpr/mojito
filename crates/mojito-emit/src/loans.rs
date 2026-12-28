@@ -93,7 +93,7 @@ impl Emitter<'_> {
             }
             return match conversion.source {
                 ConversionSource::Borrow { mutable } => {
-                    self.view_loans(ctx, (source, self.imported(ctx, &conversion.ty)?), mutable)
+                    self.view_loans(ctx, (source, conversion.ty.0), mutable)
                 }
                 _ => self.aggregate_borrows(ctx, source),
             };
@@ -118,8 +118,9 @@ impl Emitter<'_> {
         {
             return Ok(loans);
         }
-        let holds_references = self
-            .imported_option(ctx, node.ty.as_ref())?
+        let holds_references = node
+            .ty
+            .map(TypeHandle::from)
             .is_some_and(|ty| carries_references(ctx, ty));
         match &node.op {
             CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) | CheckedOp::IfExpr { .. } => {
@@ -145,7 +146,7 @@ impl Emitter<'_> {
                 Ok(Vec::new())
             }
             CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                if callable_value(node).is_some() =>
+                if callable_value(ctx, node).is_some() =>
             {
                 Ok(Vec::new())
             }
@@ -170,7 +171,7 @@ impl Emitter<'_> {
                 self.method_loans(ctx, used, node)
             }
             CheckedOp::Invoke { .. } => {
-                Ok(self.contract_pointer_loans(ctx, node)?.unwrap_or_default())
+                Ok(self.contract_pointer_loans(ctx, node).unwrap_or_default())
             }
             CheckedOp::Index { object, .. } | CheckedOp::MultiIndex { object, .. } => {
                 match child(used, *object) {
@@ -248,7 +249,7 @@ impl Emitter<'_> {
             | CheckedOp::Variant {
                 op: VariantOp::Project { .. },
                 ..
-            } if callable_value(node).is_none() && !fresh_temporary(node) => self
+            } if callable_value(ctx, node).is_none() && !fresh_temporary(node) => self
                 .storage_loans(ctx, expression, mutable, false)
                 .map(Some),
             _ => Ok(None),
@@ -273,11 +274,11 @@ impl Emitter<'_> {
             return Ok(Vec::new());
         }
         let loans = self.aggregate_borrows(ctx, object)?;
-        if !loans.is_empty() || !(self.names_place(object) || self.crosses_reference(object)) {
+        if !loans.is_empty() || !(self.names_place(ctx, object) || self.crosses_reference(object)) {
             return Ok(loans);
         }
         let lent = self.storage_loans(ctx, object, false, false)?;
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         let receiver = lent.first().map(|loan| loan.place.root);
@@ -303,7 +304,7 @@ impl Emitter<'_> {
         expression: &HirExpr,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         if is_construction(&node.op)
@@ -467,7 +468,7 @@ impl Emitter<'_> {
         let Some(source) = expression.children.first() else {
             return self.refuse("bind.aggregate_borrow");
         };
-        let ty = self.imported_option(ctx, node.ty.as_ref())?;
+        let ty = node.ty.map(TypeHandle::from);
         let named = |reference: RefType| uncast(ctx, reference.origin.origin);
         if let Some(origin) = ty
             .and_then(|ty| pointer_or_lit_ref(ctx, ty))
@@ -504,15 +505,10 @@ impl Emitter<'_> {
         &mut self,
         ctx: &Context,
         node: &CheckedExpr,
-    ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
+    ) -> Option<Vec<PlaceLoan>> {
         let result = node.op.selected_call().map(|contract| &contract.result_ty);
-        let Some((origin, mutable)) = self
-            .imported_option(ctx, result)?
-            .and_then(|ty| pointer_loan_parts(ctx, ty))
-        else {
-            return Ok(None);
-        };
-        Ok(self.loaned(ctx, |slots| pointer_origin_loans(slots, origin, mutable)))
+        let (origin, mutable) = pointer_loan_parts(ctx, result?.0)?;
+        self.loaned(ctx, |slots| pointer_origin_loans(slots, origin, mutable))
     }
 
     /// The loans the result of method call `node`, an operator's call of its
@@ -535,7 +531,7 @@ impl Emitter<'_> {
         ) else {
             return self.refuse("bind.aggregate_borrow");
         };
-        let ty = self.imported_option(ctx, node.ty.as_ref())?;
+        let ty = node.ty.map(TypeHandle::from);
         if borrowed_ref_arguments(&node.op).is_some()
             && let Some(ty) = ty
             && let Some(loans) = self.construction_loans(ctx, expression, node, ty)?
@@ -546,11 +542,11 @@ impl Emitter<'_> {
         if callee.is_some_and(|callee| callee.receiver_value_result) {
             return self.aggregate_borrows(ctx, object);
         }
-        if let Some(loans) = self.contract_pointer_loans(ctx, node)? {
+        if let Some(loans) = self.contract_pointer_loans(ctx, node) {
             return Ok(loans);
         }
         let Some(named) = callee.and_then(|callee| callee.view_result.clone()) else {
-            if self.type_receiver(object).is_none()
+            if self.type_receiver(ctx, object).is_none()
                 || !ty.is_none_or(|ty| carries_references(ctx, ty))
             {
                 return Ok(Vec::new());
@@ -577,7 +573,7 @@ impl Emitter<'_> {
             let source = self
                 .converted(argument)
                 .map_or(argument, |(_, source)| source);
-            if self.lends_to_view(source) {
+            if self.lends_to_view(ctx, source) {
                 loans.extend(self.lent_to_view(ctx, source, &[])?);
             }
         }
@@ -626,7 +622,7 @@ impl Emitter<'_> {
             }
             return Ok(loans);
         }
-        if !self.names_place(source) {
+        if !self.names_place(ctx, source) {
             return Ok(loans);
         }
         let mutable = self.lent(source)?.1 == Some(true);
@@ -1094,7 +1090,7 @@ impl Emitter<'_> {
             let source = self
                 .converted(argument)
                 .map_or(argument, |(_, source)| source);
-            if self.lends_to_view(source) {
+            if self.lends_to_view(ctx, source) {
                 lent.extend(self.storage_loans(ctx, source, false, false)?);
             }
         }
@@ -1114,13 +1110,13 @@ impl Emitter<'_> {
     /// Whether a view result lends it place argument `expression`: a place a
     /// view can borrow whose type is a struct but a `SIMD`, or one its call
     /// retains.
-    fn lends_to_view(&self, expression: &HirExpr) -> bool {
-        self.names_place(expression)
+    fn lends_to_view(&self, ctx: &Context, expression: &HirExpr) -> bool {
+        self.names_place(ctx, expression)
             && (self
                 .tables
                 .expression(self.handled(expression).node)
                 .and_then(|node| node.ty.as_ref())
-                .is_some_and(|ty| ty.kind().is_non_simd_struct())
+                .is_some_and(|ty| ty.non_simd_struct(ctx).is_some())
                 || self.retains(expression))
     }
 

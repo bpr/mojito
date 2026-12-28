@@ -1,4 +1,5 @@
 pub use mojito_ast::{ast, call, lang_items};
+pub use mojito_checked::ast_type;
 pub use mojito_checked::checked;
 pub use mojito_checked::package as checked_package;
 pub use mojito_checked::unit as checked_unit;
@@ -90,7 +91,7 @@ pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipErro
     let emit::Declared {
         declarations,
         invariant_errors,
-    } = emit::declare_program(&checked, None);
+    } = emit::declare_program(&ctx, &checked, None);
     if !invariant_errors.is_empty() {
         return Err(invalid(invariant_errors));
     }

@@ -53,7 +53,7 @@ impl Checker<'_> {
         &self,
         target: String,
         bound: BoundCall<'_>,
-    ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
+    ) -> mojito_checked::checked::CheckedCallContract {
         use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
         let BoundCall {
             slots,
@@ -81,7 +81,7 @@ impl Checker<'_> {
                     ArgSlot::Keyword(position) => CheckedCallArgumentSource::Keyword(*position),
                     ArgSlot::Default => CheckedCallArgumentSource::Default,
                 },
-                parameter_ty: self.held_parameter(param_types.get(index))?,
+                parameter_ty: self.held_parameter(param_types.get(index)),
                 requires_place: matches!(
                     conventions.get(index).copied().flatten(),
                     Some(ArgConvention::Mut | ArgConvention::Ref)
@@ -93,16 +93,16 @@ impl Checker<'_> {
         for (position, parameter) in gathered {
             arguments.push(CheckedCallArgument {
                 source: CheckedCallArgumentSource::Positional(position),
-                parameter_ty: self.held_type(parameter)?,
+                parameter_ty: parameter,
                 requires_place: false,
                 convention: collector,
                 by_address: false,
             });
         }
-        let (result_ty, reference_result) = self.held_result(result, reference_result)?;
-        Ok(mojito_checked::checked::CheckedCallContract {
+        let (result_ty, reference_result) = self.held_result(result, reference_result);
+        mojito_checked::checked::CheckedCallContract {
             target,
-            raises: raises.map(|error| self.held_type(error)).transpose()?,
+            raises,
             result_ty,
             result_adapter: None,
             receiver_requires_place: false,
@@ -113,10 +113,10 @@ impl Checker<'_> {
             reference_result,
             parameter_arguments: Vec::new(),
             param_decls,
-            instantiated_args: self.held_arguments(&instantiated_args)?,
+            instantiated_args,
             boundary: mojito_checked::checked::CheckedCallBoundary::default(),
             refined_bound: None,
-        })
+        }
     }
 
     /// Hold the contract the call at `span` of the `def` `name` bound
@@ -166,7 +166,7 @@ impl Checker<'_> {
                     .optional_handle(raises)?
                     .filter(|error| !self.is_never(*error)),
             },
-        )?;
+        );
         self.bound_direct_calls
             .borrow_mut()
             .insert(span.clone(), contract);
@@ -233,7 +233,7 @@ impl Checker<'_> {
             &resolved.declared_params,
             &resolved.param_types,
         );
-        let arguments = self.checked_call_arguments(resolved, &conventions, &by_address)?;
+        let arguments = self.checked_call_arguments(resolved, &conventions, &by_address);
         // A capturing closure bound to a compile-time callable parameter
         // runs while the call is active, as a runtime callable argument does,
         // and a closure's own `__call__` runs it, as a call through it does.
@@ -247,7 +247,6 @@ impl Checker<'_> {
                 .chain(kwargs.iter().map(|argument| &argument.value))
                 .filter_map(|expression| {
                     self.fact(&expression.source_span(), |facts| facts.ty.as_ref())
-                        .map(|ty| self.asked(&ty))
                 }),
         );
         let captures = self.call_capture_effects(argument_types);
@@ -276,14 +275,14 @@ impl Checker<'_> {
         }
         let return_type = self.bind_call_result_origins(span, self.held_type(return_type)?);
         if reference_result.is_none() {
-            self.record_at(span.clone()).declared_result = declared_return
+            let declared = declared_return
                 .as_ref()
                 .map(mojito_types::types::settle_symbolic_cast_pointers);
+            self.record_at(span.clone()).declared_result =
+                self.optional_handle(declared.as_ref())?;
         }
         let (result_ty, reference_result) =
-            self.held_result(self.type_handle(&return_type)?, reference_result)?;
-        let raises = raises.map(|error| self.held_type(error)).transpose()?;
-        let instantiated_args = self.held_instantiation(resolved)?;
+            self.held_result(self.type_handle(&return_type)?, reference_result);
         self.record_at(span.clone()).selected_call =
             Some(Box::new(mojito_checked::checked::CheckedCallContract {
                 target,
@@ -301,7 +300,7 @@ impl Checker<'_> {
                 reference_result,
                 parameter_arguments,
                 param_decls: resolved.param_decls.decls().to_vec(),
-                instantiated_args,
+                instantiated_args: resolved.whole_instantiation().unwrap_or_default().to_vec(),
                 boundary,
                 refined_bound: resolved.refined_bound.clone(),
             }));
@@ -321,9 +320,9 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         resolved: &MethodCallResolution,
         selected: SelectedMethodCall,
-    ) -> Result<(), TypeError> {
+    ) {
         if self.crosses_to_runtime() {
-            return Ok(());
+            return;
         }
         let SelectedMethodCall {
             target,
@@ -344,10 +343,8 @@ impl Checker<'_> {
                 .unwrap_or_default(),
         );
         let (result_ty, reference_result) =
-            self.held_result(resolved.return_type, reference_result)?;
-        let raises = raises.map(|error| self.held_type(error)).transpose()?;
-        let arguments = self.checked_call_arguments(resolved, &conventions, &by_address)?;
-        let instantiated_args = self.held_instantiation(resolved)?;
+            self.held_result(resolved.return_type, reference_result);
+        let arguments = self.checked_call_arguments(resolved, &conventions, &by_address);
         self.record_at(span.clone()).selected_call =
             Some(Box::new(mojito_checked::checked::CheckedCallContract {
                 target,
@@ -362,11 +359,10 @@ impl Checker<'_> {
                 reference_result,
                 parameter_arguments,
                 param_decls: resolved.param_decls.decls().to_vec(),
-                instantiated_args,
+                instantiated_args: resolved.whole_instantiation().unwrap_or_default().to_vec(),
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
                 refined_bound: None,
             }));
-        Ok(())
     }
 
     /// A `@staticmethod` reached through an instance takes no receiver: the
@@ -482,7 +478,7 @@ impl Checker<'_> {
         resolved: &MethodCallResolution,
         effective_conventions: &[Option<ArgConvention>],
         by_address: &[bool],
-    ) -> Result<Vec<mojito_checked::checked::CheckedCallArgument>, TypeError> {
+    ) -> Vec<mojito_checked::checked::CheckedCallArgument> {
         use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
         let mut arguments = Vec::with_capacity(resolved.slots.len());
         for (index, slot) in resolved.slots.iter().enumerate() {
@@ -494,7 +490,7 @@ impl Checker<'_> {
                     ArgSlot::Keyword(position) => CheckedCallArgumentSource::Keyword(*position),
                     ArgSlot::Default => CheckedCallArgumentSource::Default,
                 },
-                parameter_ty: self.held_parameter(resolved.param_types.get(index))?,
+                parameter_ty: self.held_parameter(resolved.param_types.get(index)),
                 requires_place: matches!(
                     resolved.conventions.get(index).copied().flatten(),
                     Some(ArgConvention::Mut | ArgConvention::Ref)
@@ -512,7 +508,7 @@ impl Checker<'_> {
                 arguments.push(CheckedCallArgument {
                     source: CheckedCallArgumentSource::Positional(*position),
                     parameter_ty: self
-                        .held_parameter(self.collected_type(element, pack_index).as_ref())?,
+                        .held_parameter(self.collected_type(element, pack_index).as_ref()),
                     requires_place: false,
                     convention: collector,
                     by_address: false,
@@ -522,24 +518,25 @@ impl Checker<'_> {
         // The keyword collector's dictionary takes each value it gathers, as its
         // `_insert` takes an owned value.
         if let Some(element) = resolved.keyword_element {
-            let element = self.held_type(element)?;
             arguments.extend(resolved.keyword_overflow.iter().map(|position| {
                 CheckedCallArgument {
                     source: CheckedCallArgumentSource::Keyword(*position),
-                    parameter_ty: element.clone(),
+                    parameter_ty: element,
                     requires_place: false,
                     convention: Some(ArgConvention::Var),
                     by_address: false,
                 }
             }));
         }
-        Ok(arguments)
+        arguments
     }
 
     /// The type of the parameter an argument binds, as a checked call holds
     /// it.
-    fn held_parameter(&self, parameter: Option<&AstType>) -> Result<Ty, TypeError> {
-        parameter.map_or_else(|| Ok(Ty::error()), |ty| self.held_type(*ty))
+    fn held_parameter(&self, parameter: Option<&AstType>) -> AstType {
+        parameter
+            .copied()
+            .unwrap_or_else(|| AstType::error(self.ctx))
     }
 
     /// The type of a call's result, as a checked call holds it: the value
@@ -549,18 +546,11 @@ impl Checker<'_> {
         &self,
         result: AstType,
         reference: Option<AstType>,
-    ) -> Result<(Ty, Option<mojito_types::origin::RefTy>), TypeError> {
-        let ty = self.held_type(reference.unwrap_or(result))?;
-        Ok((
-            ty,
+    ) -> (AstType, Option<mojito_types::origin::RefTy>) {
+        (
+            reference.unwrap_or(result),
             reference.and_then(|reference| self.seam.held_reference(reference)),
-        ))
-    }
-
-    /// The compile-time arguments `resolved` binds over its whole declared
-    /// list, as a checked call holds them.
-    fn held_instantiation(&self, resolved: &MethodCallResolution) -> Result<Vec<TyArg>, TypeError> {
-        self.held_arguments(resolved.whole_instantiation().unwrap_or_default())
+        )
     }
 }
 
@@ -575,7 +565,7 @@ fn checked_parameter_arguments(
     binding: &mojito_checked::checked::BracketBinding,
 ) -> Vec<mojito_checked::checked::CheckedCallParameter> {
     use mojito_checked::checked::{CheckedCallParameter, CheckedCallParameterArgument};
-    let argument = |argument: &mojito_ast::ast::ParamArg, attribute: Option<&TyArg>| {
+    let argument = |argument: &mojito_ast::ast::ParamArg, attribute: Option<&PayloadTyArg>| {
         let argument = match argument {
             mojito_ast::ast::ParamArg::Named { value, .. } => &**value,
             argument @ mojito_ast::ast::ParamArg::Value(_) => argument,

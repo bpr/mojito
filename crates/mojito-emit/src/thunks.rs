@@ -9,6 +9,7 @@
 //! denotes one is a parameter constant, and a display (`comptime L = [1,
 //! 2]`) has no run-time form until it crosses (`materialize[L]()`).
 
+use mojito_checked::ast_type::{AstType, Seam};
 use std::collections::{HashMap, HashSet};
 
 use pliron::context::Context;
@@ -32,7 +33,6 @@ use mojito_dialect::types::PayloadAddressSpace;
 use mojito_hir::hir::{Cfg, HirExpr};
 use mojito_types::origin::{Mutability, Origin, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::Ty;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::child;
@@ -43,25 +43,34 @@ use crate::declare::{DefaultSite, ParameterDefault};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
 
 /// The function of each default among `sites` that is not a constant, over the
-/// binders the default reads.
+/// binders the default reads. One no declaration holds is the failure of the
+/// function it is a default of.
 pub fn emit_defaults<'s>(
     ctx: &mut Context,
     input: &EmitInput<'_>,
     sites: impl Iterator<Item = DefaultSite<'s>>,
 ) -> Vec<Emitted> {
-    sites
-        .filter_map(ParameterDefault::of)
-        .filter_map(|default| match default {
-            ParameterDefault::Evaluated(thunk) => Some(thunk),
-            ParameterDefault::Constant(_) => None,
+    let defaults: Vec<_> = sites
+        .filter_map(|site| {
+            ParameterDefault::of(&Seam::new(ctx), site)
+                .map_err(|message| failed(site.owner, message))
+                .transpose()
         })
-        .flat_map(|thunk| {
+        .collect();
+    defaults
+        .into_iter()
+        .flat_map(|default| {
+            let thunk = match default {
+                Ok(ParameterDefault::Evaluated(thunk)) => thunk,
+                Ok(ParameterDefault::Constant(_)) => return Vec::new(),
+                Err(failure) => return vec![failure],
+            };
             let expression = LiftedExpression {
                 name: &thunk.name,
                 prologue: &[],
                 node: thunk.node,
                 binders: &thunk.binders,
-                ty: &thunk.ty,
+                ty: thunk.ty,
             };
             expression.emit(ctx, input, &HashMap::new())
         })
@@ -86,7 +95,7 @@ pub fn emit_thunks(
                 prologue: &request.prologue(input.checked.tables()),
                 node: request.node,
                 binders: &request.binders,
-                ty: &request.ty,
+                ty: request.ty,
             };
             expression.emit(ctx, input, &callables)
         })
@@ -136,7 +145,7 @@ impl Emitter<'_> {
         };
         if let Some(application) = self.thunks.application(node) {
             let literal_target = match &node.op {
-                CheckedOp::ParamConstant { literal_target, .. } => literal_target.as_ref(),
+                CheckedOp::ParamConstant { literal_target, .. } => *literal_target,
                 _ => None,
             };
             return self
@@ -144,7 +153,7 @@ impl Emitter<'_> {
                     ctx,
                     node,
                     &application,
-                    self.imported_option(ctx, literal_target)?,
+                    literal_target.map(TypeHandle::from),
                 )
                 .map(Some);
         }
@@ -154,8 +163,7 @@ impl Emitter<'_> {
         }
         if node
             .ty
-            .as_ref()
-            .is_some_and(|ty| ty.is_int() || ty.is_bool() || ty.kind().is_int_literal())
+            .is_some_and(|ty| ty.is_int(ctx) || ty.is_bool(ctx) || ty.is_int_literal(ctx))
         {
             return self.refuse("comptime.display_read");
         }
@@ -283,7 +291,7 @@ struct LiftedExpression<'a> {
     prologue: &'a [CheckedStmtId],
     node: CheckedNodeId,
     binders: &'a EnclosingBinders,
-    ty: &'a Ty,
+    ty: AstType,
 }
 
 impl LiftedExpression<'_> {
@@ -297,10 +305,10 @@ impl LiftedExpression<'_> {
     ) -> Vec<Emitted> {
         let expression = (self.prologue, self.node);
         let binders = self.binders.clone();
-        match ClosureScope::of_expression(input.checked, expression, binders, callables) {
+        match ClosureScope::of_expression(ctx, input.checked, expression, binders, callables) {
             Ok(scope) => Frame {
                 name: self.name.to_string(),
-                cfg: Cfg::build_checked_thunk(input.checked, &[], self.prologue, self.node),
+                cfg: Cfg::build_checked_thunk(ctx, input.checked, &[], self.prologue, self.node),
                 params: Vec::new(),
                 scope,
                 error: None,
@@ -310,7 +318,7 @@ impl LiftedExpression<'_> {
                 named_result: None,
                 captures: CaptureSlots::default(),
                 returns_reference: false,
-                source: BodySource::Expression(self.ty.clone()),
+                source: BodySource::Expression(self.ty),
             }
             .emit(ctx, input),
             Err(message) => vec![failed(self.name, message)],

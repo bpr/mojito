@@ -786,7 +786,7 @@ impl Checker<'_> {
                     method: index,
                     param,
                 },
-                ty.ty().clone(),
+                ty.handle(),
             );
         }
         let return_site = AnnotationSite::MethodReturn {
@@ -796,7 +796,7 @@ impl Checker<'_> {
         };
         self.declaration_types
             .borrow_mut()
-            .insert(return_site.clone(), sig.ret.ty().clone());
+            .insert(return_site.clone(), sig.ret.handle());
         let self_ty = Ty::self_type();
         let ref_arguments = super::origins::ref_argument_types(
             sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
@@ -813,7 +813,7 @@ impl Checker<'_> {
                     .error
                     .clone()
                     .filter(|_| sig.raises)
-                    .map(TableType::into_ty),
+                    .map(|error| error.handle()),
                 returns_reference: sig.ref_return.is_some(),
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),

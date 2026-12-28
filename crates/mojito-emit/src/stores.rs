@@ -1,6 +1,7 @@
 //! Stores through an accessor or an in-place dunder, the counterpart of
 //! upstream's `emitAugAssign` and `SubscriptDLValue::emitStore`.
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
@@ -15,7 +16,6 @@ use mojito_checked::checked::{
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::addressed_operand;
-use mojito_dialect::kgen::param::domain::closed_type;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
 use mojito_dialect::lit::types::RefType;
@@ -24,11 +24,10 @@ use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::place::Place;
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage};
-use mojito_dialect::types::{import_type, isa};
+use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::{CallInvalidation, CallSetup, CallTail, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
@@ -135,18 +134,8 @@ impl<'a> Emitter<'a> {
         match node.op.subscript_lvalue() {
             Some(CheckedSubscriptLValue::Store(plan)) if plan.setter.is_none() => {
                 let handle = self.store_getter(ctx, (target, node), &plan.getter, false)?;
-                let handle = self.peel_handle(
-                    ctx,
-                    handle,
-                    self.imported(ctx, &plan.operand_ty)?,
-                    &node.location(),
-                );
-                self.write_through(
-                    ctx,
-                    (target, node),
-                    handle,
-                    (value, self.imported(ctx, &plan.operand_ty)?),
-                )?;
+                let handle = self.peel_handle(ctx, handle, plan.operand_ty.0, &node.location());
+                self.write_through(ctx, (target, node), handle, (value, plan.operand_ty.0))?;
                 Ok(Stored::Reference(handle))
             }
             Some(CheckedSubscriptLValue::Set { .. }) => {
@@ -208,7 +197,7 @@ impl<'a> Emitter<'a> {
         let edge = self.raise_edge(
             ctx,
             (
-                self.imported_option(ctx, contract.raises.as_ref())?,
+                contract.raises.map(TypeHandle::from),
                 raise_conversion(node),
             ),
             &node.location(),
@@ -317,10 +306,7 @@ impl<'a> Emitter<'a> {
             ctx,
             node,
             call,
-            (
-                ResultRegister::Fresh,
-                self.imported(ctx, &getter.result_ty)?,
-            ),
+            (ResultRegister::Fresh, getter.result_ty.0),
             Self::call_boundary(getter, &location),
         )?;
         let Some(reg) = self.value_regs.get(&current).copied() else {
@@ -390,7 +376,7 @@ impl<'a> Emitter<'a> {
             ctx,
             node,
             call,
-            (ResultRegister::Late(span), self.imported(ctx, &Ty::none())?),
+            (ResultRegister::Late(span), AstType::none(ctx).0),
             Self::call_boundary(setter, &location),
         )?;
         Ok(())
@@ -411,13 +397,13 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         let zero = Const::Int(0);
-        let zero_ty = self.imported(ctx, &Ty::int())?;
+        let zero_ty = AstType::int(ctx).0;
         let index = self.constant_at(ctx, location, (Some(zero_ty), None), &zero)?;
         let member = self
             .struct_member(ctx, element, "__deinit__")
-            .map(|destructor| self.callee_symbol(ctx, destructor, &[]))
+            .map(|destructor| self.applied_symbol(ctx, destructor, Vec::new()))
             .transpose()?;
-        let none = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+        let none = AstType::none(ctx).0;
         let dest = self.fresh(location, None);
         let op = PointerDestroyOp::new(ctx, handle, index, element, none, member).get_operation();
         self.define(ctx, op, &[dest]);
@@ -446,7 +432,7 @@ impl<'a> Emitter<'a> {
         let handle = self.reference_handle(ctx, target, &reference)?;
         let reference = match self.held_reference_ty(ctx, handle) {
             Some(held) => held,
-            None => self.imported(ctx, &Ty::new(TyKind::Ref(reference)))?,
+            None => self.imported_reference(ctx, &reference)?,
         };
         self.held_reference_place(
             ctx,
@@ -503,28 +489,25 @@ impl<'a> Emitter<'a> {
         let location = site.location();
         let conversion = raise_conversion(site).cloned();
         let target = self.method_callee(&contract.target)?;
-        let ty = contract.result_ty.clone();
+        let ty = contract.result_ty;
         let call_target = self.method_call_target(
             ctx,
             (contract, &contract.instantiated_args),
             target,
             (receiver, 1, None),
-            self.imported(ctx, &ty)?,
+            ty.0,
         )?;
         let dest = self.fresh(&location, None);
         let edge = self.raise_edge(
             ctx,
-            (
-                self.imported_option(ctx, contract.raises.as_ref())?,
-                conversion.as_ref(),
-            ),
+            (contract.raises.map(TypeHandle::from), conversion.as_ref()),
             &location,
         )?;
         self.call_op(
             ctx,
             call_target,
             vec![receiver, operand],
-            (dest, self.imported(ctx, &ty)?),
+            (dest, ty.0),
             CallTail {
                 invalidations: stored
                     .into_iter()
@@ -552,16 +535,12 @@ impl<'a> Emitter<'a> {
         let held = matches!(node.op, CheckedOp::Index { .. });
         let location = node.location();
         let handle = self.store_getter(ctx, (target, node), &plan.getter, held)?;
-        let handle = self.peel_handle(
-            ctx,
-            handle,
-            self.imported(ctx, &plan.operand_ty)?,
-            &location,
-        );
-        let declared = plan.getter.reference_result.clone();
-        let declared = declared.map(|reference| Ty::new(TyKind::Ref(reference)));
+        let handle = self.peel_handle(ctx, handle, plan.operand_ty.0, &location);
+        let declared = plan.getter.reference_result.as_ref();
+        let declared = declared.map(|reference| self.imported_reference(ctx, reference));
+        let declared = declared.transpose()?;
         let held = self.held_reference_ty(ctx, handle);
-        let Some(reference) = self.or_imported(ctx, held, declared.as_ref())? else {
+        let Some(reference) = held.or(declared) else {
             return self.refuse("aug.subscript_reference");
         };
         let place = self.held_reference_place(
@@ -605,7 +584,7 @@ impl<'a> Emitter<'a> {
             ctx,
             (target, node),
             &lvalue,
-            (&plan.getter, self.imported(ctx, &plan.operand_ty)?),
+            (&plan.getter, plan.operand_ty.0),
         )?;
         let wanted = inplace
             .receiver_requires_place
@@ -697,7 +676,7 @@ impl<'a> Emitter<'a> {
         let value = self.value_adjustments(
             ctx,
             adjustments,
-            self.imported_option(ctx, parameter_ty)?,
+            parameter_ty.copied().map(TypeHandle::from),
             (value, &location),
         )?;
         if owned || !by_address {
@@ -835,7 +814,7 @@ impl<'a> Emitter<'a> {
             ctx,
             node,
             call,
-            (ResultRegister::Late(span), self.imported(ctx, &Ty::none())?),
+            (ResultRegister::Late(span), AstType::none(ctx).0),
             invalidations,
         )?;
         Ok(())
@@ -891,7 +870,7 @@ impl<'a> Emitter<'a> {
                 .tables
                 .expression(value.node)
                 .map_or_else(|| node.location(), CheckedExpr::location);
-            stored = self.materialize_at(ctx, stored, self.imported(ctx, ty)?, &at)?;
+            stored = self.materialize_at(ctx, stored, ty.0, &at)?;
         }
         self.yield_stored(ctx, value, stored)?;
         Ok(stored)
@@ -946,10 +925,7 @@ impl<'a> Emitter<'a> {
             ctx,
             node,
             call,
-            (
-                ResultRegister::Fresh,
-                self.imported(ctx, &getter.result_ty)?,
-            ),
+            (ResultRegister::Fresh, getter.result_ty.0),
             Self::call_boundary(getter, &location),
         )
     }
@@ -1004,7 +980,7 @@ impl<'a> Emitter<'a> {
                 else {
                     return self.refuse("expr.unchecked");
                 };
-                let ty = self.imported(ctx, &reference.referent)?;
+                let ty = self.handle_of(ctx, &reference.referent)?;
                 let handle = self.reference_handle(ctx, call, reference)?;
                 let read = self.fresh(&location, None);
                 let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
@@ -1033,7 +1009,7 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             if held.is_some()
-                && self.held_by_address(ctx, value, *source, accessors)?
+                && self.held_by_address(ctx, value, *source, accessors)
                 && let Some(ty) = self.value_tys.get(&value).copied()
             {
                 let (value, held) =
@@ -1062,7 +1038,7 @@ impl<'a> Emitter<'a> {
         let place = self.lvalue(ctx, operand)?;
         let ty = self.operand_ty(ctx, &place);
         let wanted = match first {
-            Some(first) => self.index_address(ctx, first, source, ty)?,
+            Some(first) => index_address(ctx, first, source, ty),
             None => None,
         };
         let location = node.location();
@@ -1166,8 +1142,9 @@ impl<'a> Emitter<'a> {
             .arguments
             .iter()
             .find(|argument| argument.source == source);
-        let parameter_ty =
-            self.imported_option(ctx, argument.map(|argument| &argument.parameter_ty))?;
+        let parameter_ty = argument
+            .map(|argument| argument.parameter_ty)
+            .map(TypeHandle::from);
         let adjustments = contract
             .boundary
             .arguments
@@ -1184,7 +1161,7 @@ impl<'a> Emitter<'a> {
             }
             let holds = self.holds_reference(ctx, place);
             let ty = self.operand_ty(ctx, place);
-            if let Some(wanted) = self.index_address(ctx, contract, source, ty)? {
+            if let Some(wanted) = index_address(ctx, contract, source, ty) {
                 if holds {
                     return self.stored_handle_operand(ctx, (place, wanted), &location);
                 }
@@ -1247,7 +1224,7 @@ impl<'a> Emitter<'a> {
         let place = self.materialized_place(ctx, value, ty)?;
         let slot = place.root;
         let passed_as_is = match first {
-            Some(contract) => self.passes_as_is(ctx, contract, source, ty)?,
+            Some(contract) => passes_as_is(ctx, contract, source, ty),
             None => false,
         };
         if passed_as_is {
@@ -1269,9 +1246,9 @@ impl<'a> Emitter<'a> {
         value: Value,
         source: CheckedCallArgumentSource,
         accessors: [Option<&CheckedCallContract>; 2],
-    ) -> Result<bool, EmitError> {
+    ) -> bool {
         let Some(ty) = self.value_tys.get(&value).copied() else {
-            return Ok(false);
+            return false;
         };
         for contract in accessors.into_iter().flatten() {
             let by_address = OperandBinding::of_argument(contract, source)
@@ -1281,65 +1258,20 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .find(|argument| argument.source == source);
             if let Some(argument) = argument.filter(|_| by_address) {
-                let parameter = self.imported(ctx, &argument.parameter_ty)?;
+                let parameter = argument.parameter_ty.0;
                 if addressed_operand(ctx, ty, parameter).is_none() {
-                    return Ok(true);
+                    return true;
                 }
             }
         }
-        Ok(false)
+        false
     }
 
     /// The type of the value an operand at `place` passes, an untyped one's
     /// an error.
     fn operand_ty(&self, ctx: &Context, place: &Place) -> TypeHandle {
         self.place_value_ty(ctx, place)
-            .unwrap_or_else(|| closed_type(ctx, &Ty::error()))
-    }
-
-    /// How mutable a reference to the place of an index typed `ty` `contract`
-    /// takes at `source`: a mutable one as a place, an immutable one read by
-    /// address as it is, none by value.
-    fn index_address(
-        &self,
-        ctx: &Context,
-        contract: &CheckedCallContract,
-        source: CheckedCallArgumentSource,
-        ty: TypeHandle,
-    ) -> Result<Option<Mutability>, EmitError> {
-        if requires_place(contract, source) {
-            return Ok(Some(Mutability::Mutable));
-        }
-        let as_is = self.passes_as_is(ctx, contract, source, ty)?;
-        Ok(as_is.then_some(Mutability::Immutable))
-    }
-
-    /// Whether `contract` passes an index typed `ty` at `source` as it is, by
-    /// address: read by address, with no adjustment and no literal to
-    /// materialize.
-    fn passes_as_is(
-        &self,
-        ctx: &Context,
-        contract: &CheckedCallContract,
-        source: CheckedCallArgumentSource,
-        ty: TypeHandle,
-    ) -> Result<bool, EmitError> {
-        let adjusted = contract
-            .boundary
-            .arguments
-            .iter()
-            .any(|argument| argument.source == source && !argument.adjustments.is_empty());
-        let argument = contract
-            .arguments
-            .iter()
-            .find(|argument| argument.source == source);
-        let parameter =
-            self.imported_option(ctx, argument.map(|argument| &argument.parameter_ty))?;
-        let materialized =
-            parameter.is_some_and(|parameter| literal_materializes_to(ctx, ty, parameter));
-        let by_address = OperandBinding::of_argument(contract, source)
-            == Some(OperandBinding::Read { by_address: true });
-        Ok(by_address && !adjusted && !materialized)
+            .unwrap_or_else(|| AstType::error(ctx).0)
     }
 }
 
@@ -1381,4 +1313,47 @@ fn writes_index(contract: &CheckedCallContract, source: CheckedCallArgumentSourc
                 Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out)
             )
     })
+}
+
+/// How mutable a reference to the place of an index typed `ty` `contract`
+/// takes at `source`: a mutable one as a place, an immutable one read by
+/// address as it is, none by value.
+fn index_address(
+    ctx: &Context,
+    contract: &CheckedCallContract,
+    source: CheckedCallArgumentSource,
+    ty: TypeHandle,
+) -> Option<Mutability> {
+    if requires_place(contract, source) {
+        return Some(Mutability::Mutable);
+    }
+    passes_as_is(ctx, contract, source, ty).then_some(Mutability::Immutable)
+}
+
+/// Whether `contract` passes an index typed `ty` at `source` as it is, by
+/// address: read by address, with no adjustment and no literal to
+/// materialize.
+fn passes_as_is(
+    ctx: &Context,
+    contract: &CheckedCallContract,
+    source: CheckedCallArgumentSource,
+    ty: TypeHandle,
+) -> bool {
+    let adjusted = contract
+        .boundary
+        .arguments
+        .iter()
+        .any(|argument| argument.source == source && !argument.adjustments.is_empty());
+    let argument = contract
+        .arguments
+        .iter()
+        .find(|argument| argument.source == source);
+    let parameter = argument
+        .map(|argument| argument.parameter_ty)
+        .map(TypeHandle::from);
+    let materialized =
+        parameter.is_some_and(|parameter| literal_materializes_to(ctx, ty, parameter));
+    let by_address = OperandBinding::of_argument(contract, source)
+        == Some(OperandBinding::Read { by_address: true });
+    by_address && !adjusted && !materialized
 }

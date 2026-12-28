@@ -49,7 +49,7 @@
 use super::{PackageScope, ProgramConstants, ProgramOverloads};
 use crate::unit::{CheckedUnit, UnitProgram};
 use mojito_common::timing;
-use mojito_dialect::bytecode::{SectionWriter, encoding};
+use mojito_dialect::bytecode::{SectionWriter, decoding, encoding};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::package_declarations::{
     DeclarationRecords, InterfaceTable, LibraryRoot, LoweredDeclaration, PackageBytes,
@@ -63,7 +63,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 367";
+pub const PACKAGE_FORMAT: &str = "mojito-package 368";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.
@@ -96,22 +96,29 @@ pub struct Package {
 
 impl Package {
     /// The unit placing the function at `row` of the package's function
-    /// table, decoded through a view of the package of its own and not
-    /// emitted.
+    /// table, decoded into `ctx` through a view of the package of its own and
+    /// not emitted.
     ///
     /// # Errors
     ///
     /// The package holds no unit for the row, or its record does not
     /// decode.
-    pub fn unit(&self, row: usize) -> Result<PackageUnit, String> {
+    pub fn unit(&self, ctx: &mut Context, row: usize) -> Result<PackageUnit, String> {
         let range = self
             .declarations
             .body_range(row)
             .ok_or_else(|| "the package holds no unit for it".to_string())?;
         let unit = {
             let _decode = timing::span("package.unit.decode");
+            let decode = || CheckedUnit::decode(self.payload.get(&range), &self.root);
             self.payload
-                .decoding(|| CheckedUnit::decode(self.payload.get(&range), &self.root))?
+                .decoding(|| match self.payload.dialect_types() {
+                    Some(section) => {
+                        section.attach(ctx);
+                        decoding(ctx, section, decode)
+                    }
+                    None => decode(),
+                })?
         };
         let reached = ReachedFailures::default();
         let declarations =
@@ -210,7 +217,8 @@ pub fn write_package(
             if names.is_empty() {
                 continue;
             }
-            let range = record(&unit.encode(root).map_err(|error| {
+            let encoded = encoding(ctx, &mut dialect_types, || unit.encode(root));
+            let range = record(&encoded.map_err(|error| {
                 PackageError(format!(
                     "the unit of `{}` does not encode: {error}",
                     names[0]

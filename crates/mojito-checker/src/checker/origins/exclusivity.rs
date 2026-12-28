@@ -815,10 +815,7 @@ impl Checker<'_> {
                 let argument = &args[position];
                 let bound = if pack {
                     self.fact(&argument.source_span(), |facts| facts.ty.as_ref())
-                        .map_or_else(
-                            || self.infer(argument).ok(),
-                            |found| self.seam.handle(&found).ok(),
-                        )
+                        .or_else(|| self.infer(argument).ok())
                 } else {
                     Some(resolve(element)?)
                 };

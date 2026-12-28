@@ -590,7 +590,7 @@ impl Checker<'_> {
                         method: index,
                         param,
                     })
-                    .cloned()
+                    .copied()
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
                             "requirement parameter {param} of '{trait_name}.{}' has no checked type",
@@ -602,8 +602,8 @@ impl Checker<'_> {
         let (self_ty, saved_scope) = self.enter_trait_scope(trait_name)?;
         let types: Vec<Ty> = types
             .iter()
-            .map(|ty| self.substitute_self(ty, &self_ty))
-            .collect();
+            .map(|ty| Ok(self.substitute_self(&self.held_type(*ty)?, &self_ty)))
+            .collect::<Result<_, TypeError>>()?;
         let saved_site = self
             .method_site
             .replace((module.cloned(), trait_name.to_string()));
@@ -612,9 +612,10 @@ impl Checker<'_> {
         self.enclosing_param_decls.extend(declared.iter().cloned());
         let checked = self
             .check_parameter_defaults(&m.params, &types, &declared)
-            .map(|solves| {
-                for (param, solved) in solves.into_iter().enumerate() {
+            .and_then(|solves| {
+                for (param, solved) in solves.iter().enumerate() {
                     if let Some(solved) = solved {
+                        let solved = self.type_handle(solved)?;
                         self.declaration_types.borrow_mut().insert(
                             mojito_checked::checked::AnnotationSite::MethodParamDefault {
                                 module: module.cloned(),
@@ -626,6 +627,7 @@ impl Checker<'_> {
                         );
                     }
                 }
+                Ok(())
             });
         self.pop_param_scope();
         self.method_site = saved_site;
@@ -1511,7 +1513,7 @@ impl Checker<'_> {
                     declaration: name.to_string(),
                     field: field_index,
                 },
-                ty.clone(),
+                row.handle(),
             );
             if let Some(bindings) =
                 self.field_origin_binder_arguments(&f.ty, declaration.associated)
@@ -1770,7 +1772,7 @@ impl Checker<'_> {
                     method: method_index,
                     param,
                 },
-                ty.clone(),
+                self.type_handle(ty)?,
             );
         }
         let result = AnnotationSite::MethodReturn {
@@ -1778,7 +1780,7 @@ impl Checker<'_> {
             declaration: name.to_string(),
             method: method_index,
         };
-        types.insert(result.clone(), sig.ret.ty().clone());
+        types.insert(result.clone(), sig.ret.handle());
         // A custom receiver and a refined `out self` are exclusive: only an
         // `out self` refines, and only a non-`out` one is custom.
         if let Some(receiver) = sig.custom_self.as_ref().or(sig.refined_self.as_ref()) {
@@ -1788,7 +1790,7 @@ impl Checker<'_> {
                     declaration: name.to_string(),
                     method: method_index,
                 },
-                receiver.ty().clone(),
+                receiver.handle(),
             );
         }
         let self_ty = Ty::self_type();
@@ -1807,7 +1809,7 @@ impl Checker<'_> {
                     .error
                     .clone()
                     .filter(|_| sig.raises)
-                    .map(TableType::into_ty),
+                    .map(|error| error.handle()),
                 returns_reference: sig.ref_return.is_some(),
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
@@ -3183,10 +3185,12 @@ impl Checker<'_> {
         let associated = own
             .iter()
             .map(|(name, info)| {
-                let mut members: Vec<(String, Ty)> = info
+                let mut members: Vec<(String, AstType)> = info
                     .associated
                     .iter()
-                    .filter_map(|(member, value)| Some((member.clone(), value.as_type()?.clone())))
+                    .filter_map(|(member, value)| {
+                        Some((member.clone(), self.asked(value.as_type()?)))
+                    })
                     .collect();
                 members.sort_by(|left, right| left.0.cmp(&right.0));
                 (name.clone(), members)
@@ -3617,7 +3621,7 @@ impl Checker<'_> {
             .or_else(|| self.nullary_initializer(LangItem::Defaultable.linked()))
             .map(
                 |(trait_name, requirement)| mojito_checked::checked::CheckedInitializer {
-                    ty: ty.clone(),
+                    ty: self.asked(ty),
                     trait_name,
                     requirement: SymbolRef::new(requirement),
                 },

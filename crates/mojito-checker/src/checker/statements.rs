@@ -1195,19 +1195,20 @@ impl Checker<'_> {
         })?;
         let mut plan = elements
             .into_iter()
-            .cloned()
-            .map(|ty| mojito_checked::checked::CheckedTupleUnpackElement {
-                ty,
-                accessor: None,
-                param_decls: Vec::new(),
-                instantiated_args: Vec::new(),
-                temporary: None,
-                reference: None,
-                carries_loans: false,
-                consumed: false,
-                elements: Vec::new(),
+            .map(|ty| {
+                Ok(mojito_checked::checked::CheckedTupleUnpackElement {
+                    ty: self.type_handle(ty)?,
+                    accessor: None,
+                    param_decls: Vec::new(),
+                    instantiated_args: Vec::new(),
+                    temporary: None,
+                    reference: None,
+                    carries_loans: false,
+                    consumed: false,
+                    elements: Vec::new(),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, TypeError>>()?;
         // The nominal `Tuple` reads each element through its
         // compile-time-index accessor, `__getitem_param__[index]`, on the
         // reference the unpacked place (or materialized temporary) yields.
@@ -1223,33 +1224,35 @@ impl Checker<'_> {
                 let index = i64::try_from(index).map_err(|_| {
                     TypeError::InvariantViolation("tuple element index overflows Int".into())
                 })?;
-                element.instantiated_args = self.declared_call_arguments(
-                    accessor.declared.decls(),
-                    &[TyArg::value(CtValue::Int(index))],
-                    &HashMap::new(),
-                    receiver.as_ref(),
-                );
+                element.instantiated_args =
+                    self.argument_handles(&self.declared_call_arguments(
+                        accessor.declared.decls(),
+                        &[TyArg::value(CtValue::Int(index))],
+                        &HashMap::new(),
+                        receiver.as_ref(),
+                    ))?;
                 // A reference-valued element forwards its own handle. Any
                 // other is at the element the accessor's result names
                 // (`origin_of(self)._get_element[idx]`); an untracked origin
                 // stands whole.
-                let reference = self
-                    .held_reference(self.type_handle(&element.ty)?)
-                    .unwrap_or_else(|| mojito_types::origin::RefTy {
-                        referent: element.ty.clone(),
+                let reference = match self.held_reference(element.ty) {
+                    Some(reference) => reference,
+                    None => mojito_types::origin::RefTy {
+                        referent: self.held_type(element.ty)?,
                         origin: source
                             .origin
                             .element(mojito_types::origin::ElementIndex::Known(index))
                             .unwrap_or_else(|| source.origin.clone()),
                         mutability: source.mutability.clone(),
                         address_space: source.address_space.clone(),
-                    });
-                element.ty = reference.referent.clone();
+                    },
+                };
+                element.ty = self.type_handle(&reference.referent)?;
                 element.reference = Some(reference);
             }
         }
         for element in &mut plan {
-            element.carries_loans = self.type_carries_loans(self.asked(&element.ty));
+            element.carries_loans = self.type_carries_loans(element.ty);
         }
         Ok(plan)
     }
@@ -1331,7 +1334,7 @@ impl Checker<'_> {
                 }
                 self.record_at(value.source_span()).reference_value_use = Some(mutable);
                 self.record_at(stmt.source_span()).binding_ty =
-                    Some(Ty::lit_ref(reference.clone()));
+                    Some(self.type_handle(&Ty::lit_ref(reference.clone()))?);
                 self.declare_reference(name, reference, mutable)?;
                 self.record_statement_binding(stmt, name);
                 Ok(())
@@ -1359,7 +1362,7 @@ impl Checker<'_> {
                     let declared = self
                         .resolve_storage_annotation(annotation, super::StorageStrictness::Full)?;
                     self.declare(name, declared.handle())?;
-                    self.record_at(stmt.source_span()).binding_ty = Some(declared.into_ty());
+                    self.record_at(stmt.source_span()).binding_ty = Some(declared.handle());
                     self.record_statement_binding(stmt, name);
                     if let Some(owner) = self.lookup_owner(name) {
                         self.uninitialized.borrow_mut().insert(owner);
@@ -1551,8 +1554,8 @@ impl Checker<'_> {
                 if ty.is_none() {
                     self.record_literal_materializations(value, found, binding)?;
                 }
-                self.record_at(value.source_span()).binding_ty = Some(declared.clone());
-                self.record_binding_verdict(value.source_span(), &declared);
+                self.record_at(value.source_span()).binding_ty = Some(binding);
+                self.record_binding_verdict(value.source_span(), binding);
                 let (aggregate_origins, aggregate_field_origins) =
                     if self.type_may_carry_loans(binding) {
                         (
@@ -1903,14 +1906,12 @@ impl Checker<'_> {
                 };
                 if nominal_subscript {
                     let site = place.source_span();
-                    let operand_ty = self.held_type(target)?;
-                    let result_ty = self.held_type(result)?;
                     let getter = getter.expect("nominal getter was captured above");
                     if getter.reference_result.is_some() {
                         // The store writes the element through the handle, so
                         // it stales every view lent below that element.
                         self.record_place_write_invalidation(site.clone(), place);
-                        self.record_at(site.clone()).ty = Some(operand_ty.clone());
+                        self.record_at(site.clone()).ty = Some(target);
                         // The occurrence is the accessor pair, whose getter's
                         // contract carries the reference it writes through.
                         let mut record = self.record_at(site);
@@ -1919,8 +1920,8 @@ impl Checker<'_> {
                             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                                 getter,
                                 setter: None,
-                                operand_ty,
-                                result_ty,
+                                operand_ty: target,
+                                result_ty: result,
                             }));
                         record.augmented_in_place = inplace_contract.map(Box::new);
                         return Ok(());
@@ -1937,7 +1938,7 @@ impl Checker<'_> {
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_call_boundary_invalidations(&site, &getter.boundary);
 
-                    let computed = self.synthetic_store_value(place, &result_ty);
+                    let computed = self.synthetic_store_value(place, result);
                     let mut setter = self.store_through_subscript(place, value_name, &computed)?;
                     self.release_synthetic_store_value(&site, &computed, &mut setter);
                     let before_write = self
@@ -1962,7 +1963,7 @@ impl Checker<'_> {
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_call_boundary_invalidations(&site, &setter.boundary);
                     self.record_at(site.clone()).selected_call = Some(Box::new(setter.clone()));
-                    self.record_at(site.clone()).ty = Some(operand_ty.clone());
+                    self.record_at(site.clone()).ty = Some(target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
                     let mut record = self.record_at(site);
@@ -1971,8 +1972,8 @@ impl Checker<'_> {
                         Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                             getter,
                             setter: Some(setter),
-                            operand_ty,
-                            result_ty,
+                            operand_ty: target,
+                            result_ty: result,
                         }));
                     record.augmented_in_place = inplace_contract.map(Box::new);
                 }
@@ -2388,8 +2389,7 @@ impl Checker<'_> {
                         // The materialized type is the one a handling
                         // `try` routes the raise by.
                         let error = self.merge_target(ty).unwrap_or(ty);
-                        self.record_at(stmt.source_span()).raised_error =
-                            Some(self.held_type(error)?);
+                        self.record_at(stmt.source_span()).raised_error = Some(error);
                         self.require_raise_value(expr, ty, error)
                     }
                 }
@@ -2462,15 +2462,15 @@ impl Checker<'_> {
                 if source_mode == mojito_checked::checked::IterationMode::Owned
                     && binding_plan.action
                         == mojito_checked::checked::IterationBindingAction::MoveValue
-                    && !self.is_deinitable(self.asked(&binding_plan.binding_ty))
+                    && !self.is_deinitable(binding_plan.binding_ty)
                     && block_can_escape_owned_iteration(body, 0)
                 {
                     // Name the element's declared obligation so the rejection
                     // says what each residual element still requires.
-                    let obligation = self.residual_obligation_suffix(&binding_plan.binding_ty);
+                    let obligation = self.residual_obligation_suffix(binding_plan.binding_ty);
                     return Err(TypeError::Unsupported(format!(
                         "owned iteration over non-Deinitable '{}' cannot exit early; its residual elements would require explicit destruction{obligation}",
-                        binding_plan.binding_ty
+                        binding_plan.binding_ty.display(self.printer())
                     )));
                 }
                 // A linear-element body must also be free of unhandled raising
@@ -2481,13 +2481,13 @@ impl Checker<'_> {
                 let linear_element = (source_mode == mojito_checked::checked::IterationMode::Owned
                     && binding_plan.action
                         == mojito_checked::checked::IterationBindingAction::MoveValue
-                    && !self.is_deinitable(self.asked(&binding_plan.binding_ty)))
-                .then(|| binding_plan.binding_ty.clone());
-                let binding_ty = binding_plan.binding_ty.clone();
+                    && !self.is_deinitable(binding_plan.binding_ty))
+                .then_some(binding_plan.binding_ty);
+                let binding_ty = binding_plan.binding_ty;
                 self.record_at(iter.source_span()).iteration_protocol = Some(Box::new(protocol));
                 self.push_scope();
-                self.record_at(stmt.source_span()).binding_ty = Some(binding_ty.clone());
-                self.record_binding_verdict(stmt.source_span(), &binding_ty);
+                self.record_at(stmt.source_span()).binding_ty = Some(binding_ty);
+                self.record_binding_verdict(stmt.source_span(), binding_ty);
                 if linear_element.is_some() {
                     let baseline = self.handled_raise_depth;
                     self.raise_observation_frames
@@ -2511,9 +2511,10 @@ impl Checker<'_> {
                         .is_some_and(|(_, flag)| flag);
                 result?;
                 if raised && let Some(element) = linear_element {
-                    let obligation = self.residual_obligation_suffix(&element);
+                    let obligation = self.residual_obligation_suffix(element);
                     return Err(TypeError::Unsupported(format!(
-                        "owned iteration over non-Deinitable '{element}' cannot contain an unhandled raising call; a propagating error would abandon its residual elements{obligation}",
+                        "owned iteration over non-Deinitable '{}' cannot contain an unhandled raising call; a propagating error would abandon its residual elements{obligation}",
+                        element.display(self.printer())
                     )));
                 }
                 if let Some(body) = orelse {
@@ -3455,7 +3456,7 @@ impl Checker<'_> {
                         binding,
                         ty,
                         capture.kind,
-                    )?);
+                    ));
                     entries.insert(capture.name.clone(), capture.kind);
                 }
             }
@@ -3839,7 +3840,7 @@ impl Checker<'_> {
                 let storage = self.closure_storage(
                     &captures,
                     collector,
-                    with_callable_environment(
+                    &with_callable_environment(
                         fn_ty,
                         mojito_types::origin::CallableEnvironment::Capturing(concrete),
                     ),
@@ -3874,6 +3875,7 @@ impl Checker<'_> {
             {
                 *existing = super::scopes::ScopeValue::new(self.ctx, finalized.clone())?;
             }
+            let finalized = self.type_handle(&finalized)?;
             self.declaration_types.borrow_mut().insert(
                 mojito_checked::checked::AnnotationSite::FunctionType {
                     module: stmt.module.clone(),
@@ -3956,7 +3958,7 @@ impl Checker<'_> {
         &self,
         captures: &[mojito_checked::checked::CheckedCapture],
         collector: Option<mojito_checked::checked::CheckedCollector>,
-        contract: Ty,
+        contract: &Ty,
         parameters_by_address: Vec<bool>,
     ) -> Result<mojito_checked::checked::CheckedClosureStorage, TypeError> {
         use mojito_ast::ast::CaptureKind;
@@ -3968,9 +3970,9 @@ impl Checker<'_> {
             .map(|capture| {
                 // A capture of a `ref` binding holds its referent.
                 let ty = if self.owner_binds_reference(capture.binding) {
-                    self.read_through(self.type_handle(&capture.ty)?)
+                    self.read_through(capture.ty)
                 } else {
-                    self.type_handle(&capture.ty)?
+                    capture.ty
                 };
                 let reference = match capture.kind {
                     CaptureKind::Copy | CaptureKind::Move => None,
@@ -3996,7 +3998,7 @@ impl Checker<'_> {
                 Ok(mojito_checked::checked::CheckedStorageField {
                     name: capture.name.clone(),
                     by_address: capture.kind == CaptureKind::Copy && self.memory_only(ty),
-                    ty: self.held_type(ty)?,
+                    ty,
                     reference,
                 })
             })
@@ -4008,17 +4010,16 @@ impl Checker<'_> {
                     .as_ref()
                     .is_none_or(|reference| reference.mutability != Mutability::Immutable)
             }),
-            copyable: captures.iter().all(|capture| {
-                capture.kind != CaptureKind::Move || self.is_copyable(self.asked(&capture.ty))
-            }),
+            copyable: captures
+                .iter()
+                .all(|capture| capture.kind != CaptureKind::Move || self.is_copyable(capture.ty)),
             passability: if !fields.iter().all(|field| {
-                self.register_passability(self.asked(&field.ty))
-                    == super::traits::RegisterPassability::Proven
+                self.register_passability(field.ty) == super::traits::RegisterPassability::Proven
             }) {
                 StoragePassability::MemoryOnly
             } else if fields
                 .iter()
-                .all(|field| self.is_trivial_register_passable(self.asked(&field.ty)))
+                .all(|field| self.is_trivial_register_passable(field.ty))
             {
                 StoragePassability::TriviallyRegisterPassable
             } else {
@@ -4027,7 +4028,7 @@ impl Checker<'_> {
             name: String::new(),
             fields,
             origin_arguments,
-            contract,
+            contract: self.type_handle(contract)?,
             collector,
             uses: None,
             parameters_by_address,
@@ -4041,8 +4042,8 @@ impl Checker<'_> {
         &self,
         capture: &mojito_checked::checked::CheckedCapture,
     ) -> Option<mojito_checked::checked::CheckedClosureStorage> {
-        let (name, _) = capture.ty.kind().as_non_pointer_struct()?;
-        let site = self.closure_sites.get(name.as_str())?;
+        let storage = capture.ty.non_pointer_struct(self.ctx)?;
+        let site = self.closure_sites.get(storage.symbol.as_str())?;
         (self.fact(site, |facts| facts.statement_binding.as_ref()) == Some(capture.binding))
             .then(|| self.fact(site, |facts| facts.closure_storage.as_deref()))
             .flatten()
@@ -4320,6 +4321,7 @@ impl Checker<'_> {
             })
             .transpose()?;
         for (param, ty) in param_tys.iter().enumerate() {
+            let ty = self.type_handle(ty)?;
             self.declaration_types.borrow_mut().insert(
                 mojito_checked::checked::AnnotationSite::FunctionParam {
                     module: stmt.module.clone(),
@@ -4327,21 +4329,23 @@ impl Checker<'_> {
                     syntax: stmt.syntax_id,
                     param,
                 },
-                ty.clone(),
+                ty,
             );
         }
+        let result = self.type_handle(&ret_ty)?;
         self.declaration_types.borrow_mut().insert(
             mojito_checked::checked::AnnotationSite::FunctionReturn {
                 module: stmt.module.clone(),
                 declaration: stmt.span,
                 syntax: stmt.syntax_id,
             },
-            ret_ty.clone(),
+            result,
         );
         let arguments = ParamDecl::argument_decls(&decls);
         let default_solves = self.check_parameter_defaults(params, &param_tys, &decls)?;
         for (param, solved) in default_solves.iter().enumerate() {
             if let Some(solved) = solved {
+                let solved = self.type_handle(solved)?;
                 self.declaration_types.borrow_mut().insert(
                     mojito_checked::checked::AnnotationSite::FunctionParamDefault {
                         module: stmt.module.clone(),
@@ -4349,7 +4353,7 @@ impl Checker<'_> {
                         syntax: stmt.syntax_id,
                         param,
                     },
-                    solved.clone(),
+                    solved,
                 );
             }
         }
@@ -4382,7 +4386,7 @@ impl Checker<'_> {
             },
             mojito_checked::checked::DeclarationEffect {
                 raises: effect_raises,
-                error: effect_raises.then(|| declared_error.clone()).flatten(),
+                error: self.optional_handle(declared_error.as_ref().filter(|_| effect_raises))?,
                 returns_reference: ref_return.is_some(),
                 availability: Vec::new(),
                 ref_arguments: mojito_checked::checked::DeclarationEffect::ref_arguments(
@@ -4467,13 +4471,14 @@ impl Checker<'_> {
         } else {
             Ty::func_generator(GenericFuncTy { decls, func })
         };
+        let declared = self.type_handle(&fn_ty)?;
         self.declaration_types.borrow_mut().insert(
             mojito_checked::checked::AnnotationSite::FunctionType {
                 module: stmt.module.clone(),
                 declaration: stmt.span,
                 syntax: stmt.syntax_id,
             },
-            fn_ty.clone(),
+            declared,
         );
         Ok(DefSignature {
             symbol: name.clone(),
@@ -4651,7 +4656,7 @@ impl Checker<'_> {
             return Ok(None);
         };
         let name = mojito_symbol::symbol::nested_closure_storage_name(syntax);
-        let contract = storage.contract.clone();
+        let contract = self.held_type(storage.contract)?;
         let mut conforms = vec!["Movable".to_string()];
         if storage.copyable {
             conforms.extend(["Copyable".to_string(), "ImplicitlyCopyable".to_string()]);
@@ -4677,17 +4682,16 @@ impl Checker<'_> {
             .fields
             .iter()
             .map(|field| {
-                let ty = field.reference.clone().map_or_else(
-                    || field.ty.clone(),
-                    |reference| {
-                        Ty::lit_ref(mojito_types::origin::RefTy {
-                            referent: field.ty.clone(),
-                            origin: mojito_types::origin::Origin::Param(reference.origin),
-                            mutability: reference.mutability,
-                            address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                        })
-                    },
-                );
+                let held = self.held_type(field.ty)?;
+                let ty = match field.reference.clone() {
+                    None => held,
+                    Some(reference) => Ty::lit_ref(mojito_types::origin::RefTy {
+                        referent: held,
+                        origin: mojito_types::origin::Origin::Param(reference.origin),
+                        mutability: reference.mutability,
+                        address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
+                    }),
+                };
                 Ok((field.name.clone(), self.table_type(ty)?))
             })
             .collect::<Result<Vec<_>, TypeError>>()?;

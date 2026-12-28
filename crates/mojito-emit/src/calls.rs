@@ -63,6 +63,10 @@
 //! label. A call records the accesses it makes to the owners the closures it
 //! reaches capture ([`crate::closure_storage`]).
 
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::module::Callee;
+use mojito_dialect::lit::origin::single_place;
+use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::Op;
@@ -79,22 +83,22 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::declaration::{ResultConvention, TraitRequirement};
+use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::call::{
     CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
 };
-use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::func::import_generator;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::kgen::types::{
+    NoneType, ParamType, StructType as LiteralStructType, VariantType,
+};
 use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
-use mojito_dialect::lit::traits::requirement_declaration;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
-use mojito_dialect::lit::types::{OriginMutSlot, RefType};
+use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
@@ -109,12 +113,12 @@ use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::slots::{ARG_LOAN_SLOT, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::owns_droppable_storage;
-use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{ScalarKind, Ty, TyArg, TyKind};
+use mojito_types::types::{ScalarKind, struct_template};
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{CallShape, ShapedCallee};
@@ -124,7 +128,7 @@ use crate::collector_rules::pack_value_type;
 use crate::collectors::{Gathered, Postlude};
 use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
-use crate::emitter::{EmitError, Emitter};
+use crate::emitter::{EmitError, Emitter, yields_nothing};
 use crate::exprs::Uses;
 use crate::loans::TransferRoots;
 use crate::origin_loans::anchors_call_arguments;
@@ -296,9 +300,9 @@ pub struct FunctionCall {
     pub closure: Option<NestedInfo>,
     pub keywords: Vec<CheckedKwArg>,
     pub copies: bool,
-    pub arguments: Vec<TyArg>,
+    pub arguments: Vec<PayloadTyArg>,
     pub param_args: Vec<PayloadParamArg>,
-    pub receiver: Option<Ty>,
+    pub receiver: Option<AstType>,
     pub result: Option<TypeHandle>,
     pub anchors: bool,
     pub transfers: bool,
@@ -355,7 +359,7 @@ pub enum CallTarget {
     Function {
         callee: FuncSymbolAttr,
         param_args: Vec<PayloadParamArg>,
-        receiver: Option<Ty>,
+        receiver: Option<AstType>,
     },
     Witness {
         witness: GetWitnessAttr,
@@ -401,7 +405,7 @@ pub struct CollectorOperand {
     pub location: Option<SourceSpan>,
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// The direct call `node`, which `expression` evaluates, of `name`: a
     /// scalar's nullary construction is its zero, a `copy=` construction the
     /// struct's copy ([`Self::copy_construction`]), and a construction through
@@ -466,9 +470,10 @@ impl Emitter<'_> {
         if name == "__RuntimeTuple" && kwargs.is_empty() && !self.overloads.is_function(name) {
             return self.refuse("call.runtime_tuple");
         }
-        let constructs_itself = node.ty.as_ref().is_some_and(
-            |ty| matches!(ty.kind(), TyKind::Struct(constructed, _) if constructed == name),
-        );
+        let constructs_itself = node.ty.as_ref().is_some_and(|ty| {
+            ty.dyn_cast::<StructType>(ctx)
+                .is_some_and(|constructed| constructed.symbol == name)
+        });
         if let [keyword] = kwargs.as_slice()
             && keyword.name == "copy"
             && args.is_empty()
@@ -489,8 +494,8 @@ impl Emitter<'_> {
         let constructs_own_type = node
             .ty
             .as_ref()
-            .and_then(|ty| ty.kind().as_non_simd_struct())
-            .is_some_and(|(constructed, _)| constructed == name);
+            .and_then(|ty| ty.non_simd_struct(ctx))
+            .is_some_and(|constructed| constructed.symbol == name);
         let param_args = unnamed_param_args(param_args);
         self.function_call(
             ctx,
@@ -533,20 +538,25 @@ impl Emitter<'_> {
         target: &str,
         call: FunctionCall,
     ) -> Result<Value, EmitError> {
-        let Some(declaration) = self.declarations.function(target) else {
+        let Some(callee) = self.callee(ctx, target)? else {
             return self.refuse("call.undeclared");
         };
         let written = written(args, &call.keywords);
-        let callee = ShapedCallee::Declared(declaration);
-        let shape = self.shape(ctx, callee)?;
+        let callee = ShapedCallee::Declared(callee);
+        let shape = self.shape(ctx, &callee)?;
         let storage = call
             .closure
             .as_ref()
             .and_then(|info| info.storage.as_ref())
             .map(|storage| &storage.ty);
-        let receiver_ty = self.imported_option(ctx, call.receiver.as_ref().or(storage))?;
+        let receiver_ty = call
+            .receiver
+            .as_ref()
+            .or(storage)
+            .copied()
+            .map(TypeHandle::from);
         let bindings =
-            || self.callee_bindings(ctx, (target, callee, &shape), receiver_ty, &call.arguments);
+            || self.callee_bindings(ctx, (target, &callee, &shape), receiver_ty, &call.arguments);
         let filled = self.place_filled_call(ctx, &shape, bindings, (args.len(), &call.keywords))?;
         let collects = filled.collects().then(bindings).transpose()?;
         let mut setup = CallSetup::default();
@@ -567,7 +577,7 @@ impl Emitter<'_> {
             &written.iter().copied().map(Some).collect::<Vec<_>>(),
             &vec![None; filled.built()],
         );
-        let callee = self.callee_symbol(ctx, target, &call.arguments)?;
+        let callee = self.applied_symbol(ctx, target, call.arguments.clone())?;
         let location = node.location();
         let receiver = match &call.closure {
             Some(info) => self.closure_receiver(ctx, info, &location)?,
@@ -578,12 +588,12 @@ impl Emitter<'_> {
         let edge = self.raise_edge(
             ctx,
             (
-                self.imported_option(ctx, node.effects.raises.as_ref())?,
+                node.effects.raises.map(TypeHandle::from),
                 raise_conversion(node),
             ),
             &location,
         )?;
-        let Some(ty) = self.or_imported(ctx, call.result, node.ty.as_ref())? else {
+        let Some(ty) = call.result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let roots = if call.transfers {
@@ -697,7 +707,7 @@ impl Emitter<'_> {
                 Ok(Gathered {
                     value: operands[index],
                     ty: match argument {
-                        Some(argument) => self.node_ty(ctx, argument)?,
+                        Some(argument) => self.node_ty(argument),
                         None => None,
                     },
                     unpacked: argument.is_some_and(|argument| self.unpacks(argument)),
@@ -784,14 +794,8 @@ impl Emitter<'_> {
             }
             _ => return self.refuse("call.keywords"),
         };
-        let ty = initializer.ty.clone();
-        let Some(requirement) = self
-            .declarations
-            .witness_requirement(&initializer.trait_name, &initializer.requirement)
-        else {
-            return self.refuse("method.witness");
-        };
-        let type_value = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let ty = initializer.ty;
+        let type_value = ty.0;
         let witness = (type_value, initializer.trait_name.as_str());
         let gap = CallParamAttr {
             receiver: false,
@@ -805,43 +809,20 @@ impl Emitter<'_> {
             spread: import_spread(None).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),
         };
-        let target = self.witness_call_target(ctx, witness, requirement, gap)?;
+        let target = self.witness_call_target(ctx, witness, &initializer.requirement, gap)?;
         let dest = self.fresh(&node.location(), None);
-        self.call_op(
-            ctx,
-            target,
-            operands,
-            (dest, self.imported(ctx, &ty)?),
-            (None, None),
-        )
+        self.call_op(ctx, target, operands, (dest, ty.0), (None, None))
     }
 
     /// The callee `symbol` names at compile-time arguments `arguments`,
     /// with the signature its declaration gives it.
-    pub fn callee_symbol(
-        &self,
-        ctx: &Context,
-        symbol: &str,
-        arguments: &[TyArg],
-    ) -> Result<FuncSymbolAttr, EmitError> {
-        let arguments = import_ty_args(ctx, arguments).map_err(|error| self.failed(&error))?;
-        self.applied_symbol(ctx, symbol, arguments)
-    }
-
-    /// [`Self::callee_symbol`] at `arguments` the dialects hold.
     pub fn applied_symbol(
         &self,
         ctx: &Context,
         symbol: &str,
         arguments: Vec<PayloadTyArg>,
     ) -> Result<FuncSymbolAttr, EmitError> {
-        let Some(declaration) = self.declarations.function(symbol) else {
-            return self.refuse("call.undeclared");
-        };
-        let signature = import_declaration(ctx, declaration)
-            .map_err(|error| self.failed(&error))?
-            .0
-            .func_type_generator;
+        let signature = self.signature(ctx, symbol)?;
         Ok(FuncSymbolAttr {
             symbol: symbol.to_string(),
             arguments,
@@ -849,25 +830,47 @@ impl Emitter<'_> {
         })
     }
 
-    /// The `kgen.call_param` callee of the witness of `requirement` in the
-    /// conformance of `type_value` to the trait `trait_name` declaring it,
-    /// carrying `gap`: its `#kgen.get_witness`, with the requirement's
+    /// The function `symbol`, as its op declares it, and `None` for one no op
+    /// declares.
+    pub fn callee(&self, ctx: &Context, symbol: &str) -> Result<Option<&'a Callee>, EmitError> {
+        self.types
+            .module()
+            .callee(ctx, symbol)
+            .map_err(|error| self.failed(&error))
+    }
+
+    /// The `!kgen.generator` a call of `symbol` types its callee by; an
+    /// undeclared one is refused.
+    pub fn signature(&self, ctx: &Context, symbol: &str) -> Result<TypeHandle, EmitError> {
+        self.callee(ctx, symbol)?.map_or_else(
+            || self.refuse("call.undeclared"),
+            |callee| Ok(callee.signature),
+        )
+    }
+
+    /// The `kgen.call_param` callee of the witness of the requirement of the
+    /// dispatch symbol `requirement` in the conformance of `type_value` to
+    /// the trait `trait_name` declaring it, carrying `gap`: its `#kgen.get_witness`, with the requirement's
     /// signature.
     pub fn witness_call_target(
         &self,
         ctx: &Context,
         (type_value, trait_name): (TypeHandle, &str),
-        requirement: &TraitRequirement,
+        requirement: &str,
         gap: CallParamAttr,
     ) -> Result<CallTarget, EmitError> {
-        let signature = import_declaration(ctx, &requirement_declaration(requirement))
+        let Some(signature) = self
+            .types
+            .module()
+            .witness_signature(ctx, trait_name, requirement)
             .map_err(|error| self.failed(&error))?
-            .0
-            .func_type_generator;
+        else {
+            return self.refuse("method.witness");
+        };
         let witness = GetWitnessAttr {
             type_value,
             trait_symbol: trait_name.to_string(),
-            witness_name: requirement.dispatch.clone(),
+            witness_name: requirement.to_string(),
             signature,
         };
         Ok(CallTarget::Witness { witness, gap })
@@ -916,7 +919,7 @@ impl Emitter<'_> {
         let mut results = Vec::new();
         if let Some(edge) = edge {
             values.push(self.slot(edge.slot)?);
-            types.push(import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?);
+            types.push(AstType::bool(ctx).0);
             results.push(edge.flag.clone());
         }
         types.push(ty);
@@ -933,9 +936,7 @@ impl Emitter<'_> {
                 receiver,
             } => {
                 let receiver = match receiver {
-                    Some(receiver) => OptionalType::Some(
-                        import_type(ctx, &receiver).map_err(|error| self.failed(&error))?,
-                    ),
+                    Some(receiver) => OptionalType::Some(receiver.0),
                     None => OptionalType::Absent,
                 };
                 let gap = CallAttr {
@@ -976,8 +977,7 @@ impl Emitter<'_> {
         }
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
-            self.value_tys
-                .insert(flag, self.imported(ctx, &Ty::bool())?);
+            self.value_tys.insert(flag, AstType::bool(ctx).0);
             self.error_region(ctx, flag, (edge.slot, edge.ty), edge.conversion.as_ref())?;
         }
         Ok(value)
@@ -999,7 +999,7 @@ impl Emitter<'_> {
         let mut registers = vec![self.next_register()];
         if let Some(slot) = self.error_slot {
             operands.push(self.slot(slot)?);
-            let flag = import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?;
+            let flag = AstType::bool(ctx).0;
             types.insert(0, flag);
             registers.insert(0, self.next_register());
         }
@@ -1036,14 +1036,14 @@ impl Emitter<'_> {
         let operands = self.call_operands(ctx, expression, node, args);
         self.anchors_allowed = anchors;
         let operands = operands?;
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
-        let returns = !ty.kind().is_none_or_none_type();
+        let returns = !yields_nothing(ctx, ty.0);
         let dest = returns.then(|| self.fresh(&location, None));
         let invalidations = self.call_invalidations(expression, node, args);
-        let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let handle = ty.0;
         let op = ExternalCallOp::new(ctx, symbol, operands, dest.iter().map(|_| handle).collect())
             .map_err(|error| self.failed(&error))?
             .get_operation();
@@ -1054,7 +1054,7 @@ impl Emitter<'_> {
         self.install_call_transfers(ctx, node, &roots)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
-        let ty = self.imported(ctx, &ty)?;
+        let ty = ty.0;
         if returns {
             let value = op.deref(ctx).get_result(0);
             self.value_tys.insert(value, ty);
@@ -1079,7 +1079,10 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let Some(ty) = self
-            .or_imported(ctx, self.value_tys.get(&value).copied(), node.ty.as_ref())?
+            .value_tys
+            .get(&value)
+            .copied()
+            .or_else(|| node.ty.map(TypeHandle::from))
             .filter(|ty| {
                 owns_droppable_storage(ctx, *ty) || is_trivially_register_passable_leaf(ctx, *ty)
             })
@@ -1371,7 +1374,10 @@ impl Emitter<'_> {
             return Ok(None);
         }
         let Some(ty) = self
-            .or_imported(ctx, self.value_tys.get(&value).copied(), node.ty.as_ref())?
+            .value_tys
+            .get(&value)
+            .copied()
+            .or_else(|| node.ty.map(TypeHandle::from))
             .filter(|ty| owns_droppable_storage(ctx, *ty))
         else {
             return Ok(None);
@@ -1398,9 +1404,9 @@ impl Emitter<'_> {
         node: &CheckedExpr,
         name: &str,
     ) -> Result<Option<Value>, EmitError> {
-        let Some(scalar) = ScalarKind::named(name).filter(|scalar| {
-            node.ty.as_ref().and_then(|ty| ScalarKind::of(ty.kind())) == Some(*scalar)
-        }) else {
+        let Some(scalar) = ScalarKind::named(name)
+            .filter(|scalar| node.ty.is_some_and(|ty| is_scalar(ctx, ty, *scalar)))
+        else {
             return Ok(None);
         };
         let zero = match scalar {
@@ -1408,12 +1414,7 @@ impl Emitter<'_> {
             ScalarKind::UInt => {
                 let value = self.constant(ctx, node, &Const::IntLiteral(0.into()))?;
                 return self
-                    .materialize(
-                        ctx,
-                        value,
-                        self.imported(ctx, &Ty::uint())?,
-                        &node.location(),
-                    )
+                    .materialize(ctx, value, AstType::uint(ctx).0, &node.location())
                     .map(Some);
             }
             ScalarKind::Float64 => Const::Float(0.0),
@@ -1442,10 +1443,10 @@ impl Emitter<'_> {
         (expression, node): (&HirExpr, &CheckedExpr),
         (source, keyword): (&HirExpr, &CheckedKwArg),
     ) -> Result<Value, EmitError> {
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
-        let handle = self.imported(ctx, &ty)?;
+        let handle = ty.0;
         let (read, place_ty, by_address) = if self.simple_place(source) {
             self.copy_source(ctx, node, source)?
         } else {
@@ -1470,7 +1471,7 @@ impl Emitter<'_> {
         self.call_sites
             .insert(call_location.clone().without_syntax());
         self.called.insert(node.id);
-        if ty.is_pointer() {
+        if ty.is_pointer(ctx) {
             if by_address || pointer_struct(ctx, place_ty).is_none() {
                 return self.refuse("call.copy_pointer");
             }
@@ -1481,14 +1482,12 @@ impl Emitter<'_> {
             self.value_tys.insert(value, handle);
             return Ok(value);
         }
-        if let Some(initializer) = self.declarations.copy_initializer(&ty) {
-            let Some(declaration) = self.declarations.function(initializer) else {
-                return self.refuse("call.undeclared");
-            };
-            let signature = import_declaration(ctx, declaration)
-                .map_err(|error| self.failed(&error))?
-                .0
-                .func_type_generator;
+        let initializer = ty.dyn_cast::<StructType>(ctx).and_then(|copied| {
+            self.declarations
+                .lifecycle_member(struct_template(&copied.symbol), "__copyinit__")
+        });
+        if let Some(initializer) = initializer {
+            let signature = self.signature(ctx, initializer)?;
             let callee = FuncSymbolAttr {
                 symbol: initializer.to_string(),
                 arguments: initializer_arguments(ctx, handle, signature),
@@ -1546,7 +1545,7 @@ impl Emitter<'_> {
         );
         let location = value_node.location();
         let value_ty = self.place_value_ty(ctx, &place);
-        let Some(place_ty) = self.or_imported(ctx, value_ty, value_node.ty.as_ref())? else {
+        let Some(place_ty) = value_ty.or_else(|| value_node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let read = if by_address {
@@ -1945,7 +1944,7 @@ impl Emitter<'_> {
         let (borrowed, borrow) = self.used(unrebound(self.tables, operand), "arg").ok()?;
         let (_, call) = self.read_reference(borrowed)?;
         let node = self.tables.expression(call.node)?;
-        if borrow.is_some() || node.ty.as_ref().is_some_and(origin_bearing_pointer) {
+        if borrow.is_some() || node.ty.is_some_and(|ty| origin_bearing_pointer(ctx, ty)) {
             return None;
         }
         let reads = match node.op {
@@ -2075,7 +2074,7 @@ impl Emitter<'_> {
                 op: ImplicitOp::MaterializeTemporary(_),
                 ..
             } => self.refuse("arg.materialized"),
-            _ if self.call_setup_read(operand) => {
+            _ if self.call_setup_read(ctx, operand) => {
                 let before = self.block().deref(ctx).iter(ctx).count();
                 let value = self.value(ctx, operand)?;
                 setup.defer(self, ctx, before, true);
@@ -2157,7 +2156,7 @@ impl Emitter<'_> {
         let name = matches!(node.op, CheckedOp::Identifier(..));
         (name && !self.unplaced_constant(read) && !self.comptime_name(node)).then_some(())?;
         self.place(ctx, read).ok()?;
-        (!self.aggregate_name(read)).then_some(read)
+        (!self.aggregate_name(ctx, read)).then_some(read)
     }
 
     /// Whether a reference reaches `place`: a `ref` binding it is reached
@@ -2208,9 +2207,9 @@ impl Emitter<'_> {
         );
         let at_setup = !retained
             && if by_address {
-                self.place_setup_read(read)
+                self.place_setup_read(ctx, read)
             } else {
-                self.call_setup_read(read)
+                self.call_setup_read(ctx, read)
             };
         let before = self.block().deref(ctx).iter(ctx).count();
         let copies = self.copies(read);
@@ -2240,9 +2239,9 @@ impl Emitter<'_> {
             self.addressed_read(ctx, &place, &node.location())?
         } else if !copies && self.borrows_reference_result(ctx, read) {
             self.uncopied_reference_value(ctx, read)?
-        } else if !copies && self.aggregate_name(read) {
+        } else if !copies && self.aggregate_name(ctx, read) {
             let place = self.place(ctx, read)?;
-            let Some(ty) = self.or_imported(ctx, place.ty, node.ty.as_ref())? else {
+            let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
                 return self.refuse("expr.untyped");
             };
             let value = self.load_place(ctx, &place, ty, (&node.location(), place.root))?;
@@ -2326,7 +2325,7 @@ impl Emitter<'_> {
             Some((_, source)) => Some(source),
             None => self.materialized_literal(value),
         };
-        let source_read = source.is_some_and(|source| self.call_setup_read(source));
+        let source_read = source.is_some_and(|source| self.call_setup_read(ctx, source));
         if !source_read {
             return self.temporary_operand_at(ctx, setup, (operand, value), binding, by_address);
         }
@@ -2516,10 +2515,10 @@ impl Emitter<'_> {
                     .contains_key(&self.handled(expression).node));
         if !(call_temporary || subscript_view)
             || anchored_by_conversion
-            || !node
+            || node
                 .ty
                 .as_ref()
-                .is_some_and(|ty| ty.kind().is_non_pointer_struct())
+                .is_none_or(|ty| ty.non_pointer_struct(ctx).is_none())
         {
             return Ok(None);
         }
@@ -2532,7 +2531,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unnumbered");
         };
         let value_ty = self.value_tys.get(&value).copied();
-        let Some(ty) = self.or_imported(ctx, value_ty, node.ty.as_ref())? else {
+        let Some(ty) = value_ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         if self.indirect_result(expression) {
@@ -2575,7 +2574,7 @@ impl Emitter<'_> {
         if defined_by::<RefLoadOp>(ctx, value) {
             return self.refuse("arg.materialized_load");
         }
-        let Some(ty) = self.value_or_node_ty(ctx, value, expression.node)? else {
+        let Some(ty) = self.value_or_node_ty(value, expression.node) else {
             return Ok(value);
         };
         if !owned_temporary(ctx, value, Some(ty)) {
@@ -2721,14 +2720,14 @@ impl Emitter<'_> {
     /// Whether `operand`, under the uses over it, is a place the call reads at
     /// its setup: a name of a local or a field chain over one, read as a
     /// value, which no reference reaches.
-    pub fn call_setup_read(&mut self, operand: &HirExpr) -> bool {
+    pub fn call_setup_read(&mut self, ctx: &Context, operand: &HirExpr) -> bool {
         let operand = self.materialized_literal(operand).unwrap_or(operand);
         let denoted = self
             .used(unrebound(self.tables, operand), "arg")
             .ok()
             .and_then(|(used, _)| self.tables.expression(used.node))
             .is_some_and(|node| self.denoted_name(node).is_some());
-        !denoted && self.place_setup_read(operand)
+        !denoted && self.place_setup_read(ctx, operand)
     }
 
     /// The literal `operand` materializes at its parameter's type, which the
@@ -2746,7 +2745,7 @@ impl Emitter<'_> {
 
     /// [`Self::call_setup_read`] of an operand its callee takes by address,
     /// which has storage whatever its name denotes.
-    fn place_setup_read(&mut self, operand: &HirExpr) -> bool {
+    fn place_setup_read(&mut self, ctx: &Context, operand: &HirExpr) -> bool {
         let Ok((used, _)) = self.used(unrebound(self.tables, operand), "arg") else {
             return false;
         };
@@ -2774,15 +2773,9 @@ impl Emitter<'_> {
                     if self.function_name(node, name).is_some()
                         || self.named_closure(node).is_some()
                         || node.ty.as_ref().is_some_and(|ty| {
-                            origin_bearing_pointer(ty)
-                                || ty.is_function()
-                                || matches!(
-                                    ty.kind(),
-                                    TyKind::Param {
-                                        callable_bound: Some(_),
-                                        ..
-                                    }
-                                )
+                            origin_bearing_pointer(ctx, *ty)
+                                || ty.callable(ctx).is_some()
+                                || ty.callable_bound(ctx).is_some()
                         })
                     {
                         return false;
@@ -2801,7 +2794,7 @@ impl Emitter<'_> {
     /// Whether `expression` is the name of a local no reference reaches,
     /// whose type is an aggregate, a struct but a `SIMD`, a tuple, a pack, or
     /// a parameter, which an in-place read loads where it lies.
-    fn aggregate_name(&mut self, expression: &HirExpr) -> bool {
+    fn aggregate_name(&mut self, ctx: &Context, expression: &HirExpr) -> bool {
         let Some(node) = self.tables.expression(expression.node) else {
             return false;
         };
@@ -2809,18 +2802,13 @@ impl Emitter<'_> {
             return false;
         };
         let aggregate = node.ty.as_ref().is_some_and(|ty| {
-            !origin_bearing_pointer(ty)
-                && (ty.is_non_simd_struct()
-                    || matches!(
-                        ty.kind(),
-                        TyKind::Tuple(_)
-                            | TyKind::RuntimePack(_)
-                            | TyKind::VariadicPack(_)
-                            | TyKind::Variant(_)
-                            | TyKind::Param { .. }
-                            | TyKind::Assoc { .. }
-                            | TyKind::Dependent(_)
-                    ))
+            !origin_bearing_pointer(ctx, *ty)
+                && (ty.non_simd_struct(ctx).is_some()
+                    || ty.isa::<LiteralStructType>(ctx)
+                    || ty.isa::<RuntimePackType>(ctx)
+                    || ty.isa::<VariadicPackType>(ctx)
+                    || ty.isa::<VariantType>(ctx)
+                    || (ty.isa::<ParamType>(ctx) && !ty.is_self_type(ctx)))
         });
         if !aggregate || self.function_name(node, name).is_some() {
             return false;
@@ -2971,10 +2959,9 @@ impl Emitter<'_> {
     fn borrows_reference_result(&self, ctx: &Context, read: &HirExpr) -> bool {
         self.used(read, "arg").is_ok_and(|(used, _)| {
             self.read_reference(used).is_some_and(|(reference, _)| {
-                matches!(reference.referent.kind(), TyKind::Dependent(_))
-                    || self
-                        .imported(ctx, &reference.referent)
-                        .is_ok_and(|ty| owns_droppable_storage(ctx, ty))
+                self.handle_of(ctx, &reference.referent).is_ok_and(|ty| {
+                    AstType(ty).expression(ctx).is_some() || owns_droppable_storage(ctx, ty)
+                })
             })
         })
     }
@@ -3071,9 +3058,23 @@ fn forwards_value(ctx: &Context, value: Value) -> bool {
 
 /// Whether `ty` is a pointer whose origin names a single place, which a
 /// call reads as a value rather than at its setup.
-fn origin_bearing_pointer(ty: &Ty) -> bool {
-    ty.pointer_lit_ref()
-        .is_some_and(|reference| reference.origin.single_place())
+fn origin_bearing_pointer(ctx: &Context, ty: AstType) -> bool {
+    ty.pointer_lit_ref(ctx)
+        .is_some_and(|reference| single_place(ctx, reference.origin.origin))
+}
+
+/// Whether `ty` is the built-in scalar `scalar`, a literal type whatever its
+/// value.
+fn is_scalar(ctx: &Context, ty: AstType, scalar: ScalarKind) -> bool {
+    match scalar {
+        ScalarKind::Int => ty.is_int(ctx),
+        ScalarKind::UInt => ty.is_uint(ctx),
+        ScalarKind::Float64 => ty.is_float64(ctx),
+        ScalarKind::Bool => ty.is_bool(ctx),
+        ScalarKind::IntLiteral => ty.is_int_literal(ctx),
+        ScalarKind::FloatLiteral => ty.is_float_literal(ctx),
+        ScalarKind::StringLiteral => ty.is_string_literal(ctx),
+    }
 }
 
 /// Whether the `read` implicit operation `node` is reads its operand by

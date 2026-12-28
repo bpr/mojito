@@ -225,7 +225,7 @@ impl Checker<'_> {
         if let Some(target) = self.indirect_callable_target(callable) {
             self.record_at(span.clone()).overload_target = Some(target);
         }
-        self.record_at(span.clone()).field_invocation = Some(self.held_type(callable)?);
+        self.record_at(span.clone()).field_invocation = Some(callable);
         if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
             self.require_call_error(span, "call through a stored callable field", error)?;
         }

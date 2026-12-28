@@ -617,7 +617,6 @@ impl Checker<'_> {
         construction: Expr,
         ty: AstType,
     ) -> Result<(), TypeError> {
-        let ty = self.held_type(ty)?;
         let node = self
             .emitter
             .borrow_mut()

@@ -10,6 +10,9 @@
 //! method through which the storage conforms to its closure trait
 //! ([`StorageReceiver::emit_call_witness`]).
 
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::types::NoneType;
+use mojito_dialect::types::import_ty_args;
 use std::collections::{HashMap, HashSet};
 
 use pliron::context::Context;
@@ -20,23 +23,24 @@ use mojito_checked::checked::CheckedDef;
 use mojito_common::slot::VarId;
 use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
-use mojito_dialect::kgen::param::domain::closed_type;
 use mojito_dialect::place::{Place, UseMode};
 use mojito_hir::hir::Cfg;
-use mojito_types::types::{ParamDecl, Ty, TyKind};
+use mojito_types::types::ParamDecl;
 
-use crate::closure_analysis::{CaptureSlots, ForwardedArgument, forwarded_reference};
+use crate::closure_analysis::{CaptureSlots, ForwardedArgument, untracked_reference};
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
 use crate::declare::body_parameter_ty;
-use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, refused};
+use crate::emitter::{
+    BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, emit_frame, refused,
+};
 use crate::synthesized::{SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 
 /// The body of a storage's `__call__` witness: the method it calls and how
 /// it hands each of its slots, its receiver first, to the method.
 pub struct StorageCall {
     method: String,
-    arguments: Vec<(Ty, ForwardedArgument)>,
+    arguments: Vec<(AstType, ForwardedArgument)>,
 }
 
 impl StorageReceiver<'_> {
@@ -50,10 +54,15 @@ impl StorageReceiver<'_> {
             location: &location,
         };
         let parameters = storage.initializer_parameters(self.captures);
-        let mut functions = fieldwise_frame(input, &owner, &parameters).emit(ctx, input);
+        let mut functions = {
+            let symbol = format!("{}.__init__", storage.declared.name);
+            let frame = fieldwise_frame(ctx, input, &owner, &parameters);
+            emit_frame(ctx, input, &symbol, frame)
+        };
         for &member in storage.lifecycle_members() {
-            let frame = lifecycle_frame(input, &owner, &storage.fields, member);
-            functions.extend(frame.emit(ctx, input));
+            let symbol = member.symbol(&storage.declared.name);
+            let frame = lifecycle_frame(ctx, input, &owner, &storage.fields, member);
+            functions.extend(emit_frame(ctx, input, &symbol, frame));
         }
         functions
     }
@@ -68,7 +77,7 @@ impl StorageReceiver<'_> {
         def: &CheckedDef,
     ) -> Vec<Emitted> {
         let name = format!("{}.__call__", self.storage.declared.name);
-        match self.call_witness(input, (name.clone(), def)) {
+        match self.call_witness(ctx, input, (name.clone(), def)) {
             Ok(frame) => frame.emit(ctx, input),
             Err(error) => vec![(name, Err(error))],
         }
@@ -78,6 +87,7 @@ impl StorageReceiver<'_> {
     /// ([`Self::emit_call_witness`]).
     fn call_witness(
         &self,
+        ctx: &Context,
         input: &EmitInput<'_>,
         (name, def): (String, &CheckedDef),
     ) -> Result<Frame, EmitError> {
@@ -86,29 +96,39 @@ impl StorageReceiver<'_> {
             return Err(refused(&name, "call.undeclared"));
         };
         let mut names = vec!["self".to_string()];
-        let mut arguments = vec![(storage.ty.clone(), storage.forwarded_receiver())];
+        let mut arguments = vec![(storage.ty, storage.forwarded_receiver())];
         let parameters = def
             .params
             .iter()
             .enumerate()
             .filter(|(_, parameter)| !parameter.is_named_result());
         for (index, (position, parameter)) in parameters.enumerate() {
-            let Some(ty) = def.signature.param(position).cloned() else {
+            let Some(ty) = def.signature.param(position).copied() else {
                 return Err(refused(&name, "frame.unchecked"));
             };
             let collectors = input.declarations.collector_decls();
             let forwarded = storage.forwarded_argument(index, parameter.convention);
             names.push(parameter.name.clone());
-            arguments.push((body_parameter_ty(parameter, ty, collectors), forwarded));
+            let ty = body_parameter_ty(ctx, parameter, ty, collectors);
+            let ty = ty.map_err(|message| EmitError::Failed {
+                body: name.clone(),
+                message,
+            })?;
+            arguments.push((ty, forwarded));
         }
+        let error = def
+            .signature
+            .effect
+            .as_ref()
+            .and_then(|effect| effect.error);
         Ok(Frame {
             name,
-            cfg: Cfg::build_checked_fn(input.checked, &names, &[]),
-            params: arguments.iter().map(|(ty, _)| ty.clone()).collect(),
+            cfg: Cfg::build_checked_fn(ctx, input.checked, &names, &[]),
+            params: arguments.iter().map(|(ty, _)| *ty).collect(),
             scope: ClosureScope::default(),
             error: method
                 .raises
-                .then(|| method.error_ty.clone().unwrap_or_else(Ty::error)),
+                .then(|| error.unwrap_or_else(|| AstType::error(ctx))),
             reference_params: HashSet::new(),
             read_params: HashSet::new(),
             handle_binders: HashMap::new(),
@@ -136,14 +156,14 @@ impl Emitter<'_> {
         let mut operands = Vec::with_capacity(call.arguments.len());
         for (slot, (ty, forwarded)) in call.arguments.iter().enumerate() {
             let slot = slot as VarId;
-            let ty = self.imported(ctx, ty)?;
+            let ty = ty.0;
             let place = Place::root(slot, Some(ty));
             operands.push(match forwarded {
                 ForwardedArgument::Owned => self.take_slot(ctx, slot, ty, UseMode::Forward)?,
                 ForwardedArgument::Address(mutability) => {
                     let handle = self
                         .handle_ty(ctx, &place, false, Some(mutability))?
-                        .unwrap_or_else(|| closed_type(ctx, &Ty::error()));
+                        .unwrap_or_else(|| AstType::error(ctx).0);
                     self.lend_place(ctx, &place, handle)?
                 }
                 ForwardedArgument::Value => self.take_place(ctx, &place, ty, UseMode::Copy)?,
@@ -155,14 +175,19 @@ impl Emitter<'_> {
             .argument_binders()
             .map(ParamDecl::own_argument)
             .collect();
-        let callee = self.callee_symbol(ctx, &call.method, &arguments)?;
-        let ty = forwarded_reference(method).map_or_else(
-            || method.ret_ty.clone(),
-            |reference| TyKind::Ref(reference).into(),
-        );
-        let value =
-            self.forwarding_call(ctx, callee, operands, (spread, self.imported(ctx, &ty)?))?;
-        let returned = (method.ret_ty != TyKind::None).then_some(value);
+        let arguments = import_ty_args(ctx, &arguments).map_err(|error| self.failed(&error))?;
+        let callee = self.applied_symbol(ctx, &call.method, arguments)?;
+        let Some(called) = self.callee(ctx, &call.method)? else {
+            return self.refuse("call.undeclared");
+        };
+        let returned = AstType(called.results.returned);
+        let ty = if called.results.returns_reference {
+            untracked_reference(ctx, returned, false)
+        } else {
+            returned
+        };
+        let value = self.forwarding_call(ctx, callee, operands, (spread, ty.0))?;
+        let returned = (!returned.isa::<NoneType>(ctx)).then_some(value);
         let exit = ReturnOp::new(ctx, returned).get_operation();
         self.terminate(ctx, exit);
         Ok(())

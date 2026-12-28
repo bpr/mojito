@@ -18,6 +18,7 @@
 //! terminator jumps between blocks, and every region is one block. A local name resolves to its slot once, here, recorded per node in
 //! [`Cfg::slots`].
 
+use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedExpr,
     CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt,
@@ -26,8 +27,8 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 use mojito_types::origin::OwnerId;
-use mojito_types::types::Ty;
 use petgraph::stable_graph::{NodeIndex, StableGraph};
+use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -48,16 +49,16 @@ pub struct HirExpr {
 #[derive(Debug, Clone)]
 pub struct HirPlace {
     pub owner: mojito_types::origin::OwnerId,
-    pub root_ty: Ty,
+    pub root_ty: AstType,
     pub projections: Vec<HirPlaceProjection>,
-    pub ty: Ty,
+    pub ty: AstType,
 }
 
 #[derive(Debug, Clone)]
 pub struct HirPlaceProjection {
     pub kind: HirPlaceProjectionKind,
-    pub base_ty: Ty,
-    pub ty: Ty,
+    pub base_ty: AstType,
+    pub ty: AstType,
 }
 
 #[derive(Debug, Clone)]
@@ -90,7 +91,7 @@ pub enum HirInstr {
     /// with no def. The first assignment initializes it.
     Declare {
         dest: VarId,
-        ty: Ty,
+        ty: AstType,
         binding: Option<mojito_types::origin::OwnerId>,
     },
     /// A variable definition (`var x = e`, or a reassignment): a dataflow *def*.
@@ -99,7 +100,7 @@ pub enum HirInstr {
     Bind {
         dest: VarId,
         expr: HirExpr,
-        binding_ty: Option<Ty>,
+        binding_ty: Option<AstType>,
         /// Stable checker identity introduced by this binding, when this is a
         /// declaration rather than a write to an existing slot.
         binding: Option<mojito_types::origin::OwnerId>,
@@ -154,9 +155,9 @@ pub enum HirInstr {
         /// Exact checker-selected reference/value result and effect contract.
         call: mojito_checked::checked::CheckedIteratorCall,
         /// The checked exhaustion type the call raises.
-        error: Ty,
+        error: AstType,
         /// The binding plan's yielded type `raw` holds.
-        element_ty: Ty,
+        element_ty: AstType,
     },
     /// Adapt one raw iterator result into the user-visible target. This executes
     /// only in the yielded body, so reference copies and value moves never run on
@@ -184,7 +185,7 @@ pub enum HirInstr {
         orelse: Option<HirRegion>,
         finalbody: Option<HirRegion>,
         routes: Vec<mojito_checked::checked::CheckedRaiseRoute>,
-        error_ty: Option<Ty>,
+        error_ty: Option<AstType>,
         reraise_conversion: Option<Box<mojito_checked::checked::ConversionMaterialization>>,
     },
     /// `hlcf.if`: `then` when the checked condition `cond` holds, else each
@@ -274,7 +275,7 @@ pub struct HirElif {
 pub struct HirExcept {
     pub binding: Option<OwnerId>,
     pub slot: Option<VarId>,
-    pub error_ty: Option<Ty>,
+    pub error_ty: Option<AstType>,
     pub body: HirRegion,
 }
 
@@ -337,7 +338,7 @@ pub enum Terminator {
     /// [`HirInstr::Try`]'s raise edge, or out of the function. The type is
     /// the one the value raises before its conversion, which the `try`
     /// routes it by.
-    Raise(HirExpr, Option<Ty>),
+    Raise(HirExpr, Option<AstType>),
     /// `hlcf.unreachable`: no execution reaches the region's end — a case
     /// earlier ones cover, the fall-through of a `match` whose cases cover
     /// its subject, or the rest of a block after a `comptime assert` whose
@@ -406,12 +407,15 @@ impl Cfg {
     /// variable interner **first**, so `VarId`s `0..params.len()` are the
     /// parameters — the call ABI the emitter and the VM rely on to bind
     /// arguments. The final fall-through block gets an implicit `return None`.
+    /// `ctx` holds the types `checked` was checked in.
     pub fn build_checked_fn(
+        ctx: &Context,
         checked: &CheckedProgram,
         params: &[String],
         body: &[CheckedStmtId],
     ) -> Self {
         Self::build_fn_with_context(
+            ctx,
             params,
             HashSet::new(),
             body,
@@ -423,12 +427,14 @@ impl Cfg {
     /// [`Cfg::build_checked_fn`] for a nested `def` whose immutable captures
     /// a body assignment shadows rather than writes.
     pub fn build_checked_fn_with_captures(
+        ctx: &Context,
         checked: &CheckedProgram,
         params: &[String],
         shadow_captures: HashSet<String>,
         body: &[CheckedStmtId],
     ) -> Self {
         Self::build_fn_with_context(
+            ctx,
             params,
             shadow_captures,
             body,
@@ -440,12 +446,14 @@ impl Cfg {
     /// [`Cfg::build_checked_fn`] for an expression thunk: the `prologue`
     /// statements, then `return value`.
     pub fn build_checked_thunk(
+        ctx: &Context,
         checked: &CheckedProgram,
         params: &[String],
         prologue: &[CheckedStmtId],
         value: CheckedNodeId,
     ) -> Self {
         Self::build_fn_with_context(
+            ctx,
             params,
             HashSet::new(),
             prologue,
@@ -479,6 +487,7 @@ impl Cfg {
     }
 
     fn build_fn_with_context(
+        ctx: &Context,
         params: &[String],
         shadow_captures: HashSet<String>,
         body: &[CheckedStmtId],
@@ -491,6 +500,7 @@ impl Cfg {
         let mut root_scope: HashMap<String, String> =
             params.iter().map(|n| (n.clone(), n.clone())).collect();
         let mut lower = Lower {
+            ctx,
             g,
             cur: entry,
             loops: Vec::new(),
@@ -505,10 +515,10 @@ impl Cfg {
             statement: None,
         };
         let checked = Arc::clone(&lower.checked);
-        let body = checked.live_statements(body);
-        let explicit = explicit_local_names(&checked, body);
+        let body = checked.live_statements(ctx, body);
+        let explicit = explicit_local_names(ctx, &checked, body);
         let mut implicit = HashSet::new();
-        collect_function_implicit_names(&checked, body, &explicit, &mut implicit);
+        collect_function_implicit_names(ctx, &checked, body, &explicit, &mut implicit);
         let mut implicit: Vec<_> = implicit.into_iter().collect();
         implicit.sort();
         for name in implicit {
@@ -531,13 +541,14 @@ impl Cfg {
 }
 
 fn collect_function_implicit_names(
+    ctx: &Context,
     checked: &CheckedTables,
     body: &[CheckedStmtId],
     explicit: &HashSet<String>,
     names: &mut HashSet<String>,
 ) {
     for statement in checked
-        .live_statements(body)
+        .live_statements(ctx, body)
         .iter()
         .filter_map(|id| checked.statement(*id))
     {
@@ -581,7 +592,7 @@ fn collect_function_implicit_names(
             _ => Vec::new(),
         };
         for body in bodies {
-            collect_function_implicit_names(checked, body, explicit, names);
+            collect_function_implicit_names(ctx, checked, body, explicit, names);
         }
     }
 }
@@ -599,7 +610,9 @@ struct PatternState {
 /// Lowering cursor: appends to the "current" block of the region being
 /// built. Invariant: `cur` is the current insertion point; a block gets its
 /// terminator exactly once, via [`Lower::seal`].
-struct Lower {
+struct Lower<'c> {
+    /// The context the checked types are held in.
+    ctx: &'c Context,
     g: StableGraph<BasicBlock, ()>,
     cur: BlockId,
     /// Innermost-last stack of enclosing loops.
@@ -623,24 +636,24 @@ struct Lower {
     statement: Option<CheckedStmtId>,
 }
 
-impl Lower {
+impl Lower<'_> {
     fn checked_place(&self, node: &CheckedExpr) -> Option<HirPlace> {
         match &node.op {
             CheckedOp::Identifier(..) => Some(HirPlace {
                 owner: node.binding?,
-                root_ty: node.place_ty.clone()?,
+                root_ty: node.place_ty?,
                 projections: Vec::new(),
-                ty: node.place_ty.clone()?,
+                ty: node.place_ty?,
             }),
             CheckedOp::Member { object, field, .. } => {
                 let base = self.checked.expression(*object)?;
                 let mut place = self.checked_place(base)?;
-                let ty = node.place_ty.clone()?;
-                let base_ty = place.ty.clone();
+                let ty = node.place_ty?;
+                let base_ty = place.ty;
                 place.projections.push(HirPlaceProjection {
                     kind: HirPlaceProjectionKind::Field(field.clone()),
                     base_ty,
-                    ty: ty.clone(),
+                    ty,
                 });
                 place.ty = ty;
                 Some(place)
@@ -648,8 +661,8 @@ impl Lower {
             CheckedOp::Index { object, index, .. } => {
                 let base = self.checked.expression(*object)?;
                 let mut place = self.checked_place(base)?;
-                let ty = node.place_ty.clone()?;
-                let base_ty = place.ty.clone();
+                let ty = node.place_ty?;
+                let base_ty = place.ty;
                 // A type-keyed accessor's key is an attribute: its place is
                 // the accessor's reference result, never a projection.
                 let mojito_checked::checked::CheckedParamArg::Value(index) = index else {
@@ -658,7 +671,7 @@ impl Lower {
                 place.projections.push(HirPlaceProjection {
                     kind: HirPlaceProjectionKind::Index(*index),
                     base_ty,
-                    ty: ty.clone(),
+                    ty,
                 });
                 place.ty = ty;
                 Some(place)
@@ -672,12 +685,12 @@ impl Lower {
             } => {
                 let base = self.checked.expression(*operands.first()?)?;
                 let mut place = self.checked_place(base)?;
-                let ty = node.place_ty.clone()?;
-                let base_ty = place.ty.clone();
+                let ty = node.place_ty?;
+                let base_ty = place.ty;
                 place.projections.push(HirPlaceProjection {
                     kind: HirPlaceProjectionKind::Variant(index.clone()),
                     base_ty,
-                    ty: ty.clone(),
+                    ty,
                 });
                 place.ty = ty;
                 Some(place)
@@ -969,7 +982,7 @@ impl Lower {
 
     fn block(&mut self, body: &[CheckedStmtId]) {
         let checked = Arc::clone(&self.checked);
-        for s in checked.live_statements(body) {
+        for s in checked.live_statements(self.ctx, body) {
             self.stmt(*s);
         }
     }
@@ -1052,7 +1065,7 @@ impl Lower {
             CheckedStmtOp::Return(value) => self.ret(*value),
             CheckedStmtOp::Raise { value, raised } => {
                 let value = self.expr(*value);
-                self.seal(Terminator::Raise(value, raised.clone()));
+                self.seal(Terminator::Raise(value, *raised));
             }
 
             CheckedStmtOp::VarDecl { name, value, .. }
@@ -1060,7 +1073,7 @@ impl Lower {
                     .expression(*value)
                     .is_some_and(|node| matches!(node.op, CheckedOp::Uninitialized)) =>
             {
-                let Some(ty) = s.binding_ty.clone() else {
+                let Some(ty) = s.binding_ty else {
                     self.push_statement(id);
                     return;
                 };
@@ -1072,9 +1085,7 @@ impl Lower {
                 });
             }
             CheckedStmtOp::VarDecl { name, value, .. } => {
-                let binding_ty = checked
-                    .expression(*value)
-                    .and_then(|node| node.binding_ty.clone());
+                let binding_ty = checked.expression(*value).and_then(|node| node.binding_ty);
                 let value = self.expr(*value);
                 let v = self.declare_binding(name, s.binding);
                 self.push(HirInstr::Bind {
@@ -1113,8 +1124,8 @@ impl Lower {
             // A type or trait read as a value has no run-time form: its
             // discard, or its statement, lowers to nothing.
             CheckedStmtOp::Assign { name, value, .. }
-                if name == "_" && is_metatype_value(&checked, *value) => {}
-            CheckedStmtOp::Expr(value) if is_metatype_value(&checked, *value) => {}
+                if name == "_" && is_metatype_value(self.ctx, &checked, *value) => {}
+            CheckedStmtOp::Expr(value) if is_metatype_value(self.ctx, &checked, *value) => {}
             // `_ = __get_address_as_owned_value(k)` destroys the pointee
             // where it lies: the value is evaluated, and nothing is bound.
             CheckedStmtOp::Assign { name, value, .. }
@@ -1217,7 +1228,7 @@ impl Lower {
             CheckedStmtOp::Expr(e) => {
                 let e = self.expr(*e);
                 self.push(HirInstr::Eval(e));
-                if checked.never_returns(id) {
+                if checked.never_returns(self.ctx, id) {
                     self.seal(Terminator::Unreachable);
                 }
             }
@@ -1235,7 +1246,7 @@ impl Lower {
                 (orelse.as_deref(), finalbody.as_deref()),
                 routes,
                 (
-                    handlers.is_empty().then(|| s.binding_ty.clone()).flatten(),
+                    handlers.is_empty().then_some(s.binding_ty).flatten(),
                     reraise_conversion.clone(),
                 ),
             ),
@@ -1760,7 +1771,7 @@ impl Lower {
         (orelse, finalbody): (Option<&[CheckedStmtId]>, Option<&[CheckedStmtId]>),
         routes: &[mojito_checked::checked::CheckedRaiseRoute],
         (error_ty, reraise_conversion): (
-            Option<Ty>,
+            Option<AstType>,
             Option<Box<mojito_checked::checked::ConversionMaterialization>>,
         ),
     ) {
@@ -1782,7 +1793,7 @@ impl Lower {
                 HirExcept {
                     binding: handler.name.as_ref().and(handler.binding),
                     slot,
-                    error_ty: handler.error_ty.clone(),
+                    error_ty: handler.error_ty,
                     body,
                 }
             })
@@ -2134,7 +2145,10 @@ impl Lower {
             .binding
             .expect("checked for-loop binding has a stable owner");
         let v = self.declare_binding(var, Some(binding));
-        debug_assert_eq!(s.binding_ty.as_ref(), Some(&binding_plan.binding_ty));
+        debug_assert!(
+            s.binding_ty
+                .is_some_and(|ty| ty.is_equal_canon(self.ctx, binding_plan.binding_ty))
+        );
         let raw_var = self.var(&format!("$yield{}", self.vars.len()));
         let label = self.label();
         // The yielded slot is not listed: the binding always consumes it.
@@ -2153,8 +2167,8 @@ impl Lower {
                     iter: iter_var,
                     raw: raw_var,
                     call: (*protocol.next).clone(),
-                    error: protocol.exhaustion.clone(),
-                    element_ty: binding_plan.yielded_ty.clone(),
+                    error: protocol.exhaustion,
+                    element_ty: binding_plan.yielded_ty,
                 });
                 Terminator::TryYield
             });
@@ -2222,10 +2236,19 @@ impl Lower {
     }
 }
 
-fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> HashSet<String> {
-    fn walk(checked: &CheckedTables, body: &[CheckedStmtId], names: &mut HashSet<String>) {
+fn explicit_local_names(
+    ctx: &Context,
+    checked: &CheckedTables,
+    body: &[CheckedStmtId],
+) -> HashSet<String> {
+    fn walk(
+        ctx: &Context,
+        checked: &CheckedTables,
+        body: &[CheckedStmtId],
+        names: &mut HashSet<String>,
+    ) {
         for statement in checked
-            .live_statements(body)
+            .live_statements(ctx, body)
             .iter()
             .filter_map(|id| checked.statement(*id))
         {
@@ -2238,22 +2261,22 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
                     branches, orelse, ..
                 } => {
                     for (_, body) in branches {
-                        walk(checked, body, names);
+                        walk(ctx, checked, body, names);
                     }
                     if let Some(body) = orelse {
-                        walk(checked, body, names);
+                        walk(ctx, checked, body, names);
                     }
                 }
                 CheckedStmtOp::While { body, .. }
                 | CheckedStmtOp::For { body, .. }
                 | CheckedStmtOp::ComptimeFor { body, .. }
                 | CheckedStmtOp::With { body, .. }
-                | CheckedStmtOp::Scope(body) => walk(checked, body, names),
+                | CheckedStmtOp::Scope(body) => walk(ctx, checked, body, names),
                 CheckedStmtOp::Match { .. }
                 | CheckedStmtOp::ComptimeMatch { .. }
                 | CheckedStmtOp::Guard { .. } => {
                     for body in statement.op.bodies() {
-                        walk(checked, body, names);
+                        walk(ctx, checked, body, names);
                     }
                 }
                 CheckedStmtOp::Try {
@@ -2263,15 +2286,15 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
                     finalbody,
                     ..
                 } => {
-                    walk(checked, body, names);
+                    walk(ctx, checked, body, names);
                     for handler in handlers {
-                        walk(checked, &handler.body, names);
+                        walk(ctx, checked, &handler.body, names);
                     }
                     if let Some(body) = orelse {
-                        walk(checked, body, names);
+                        walk(ctx, checked, body, names);
                     }
                     if let Some(body) = finalbody {
-                        walk(checked, body, names);
+                        walk(ctx, checked, body, names);
                     }
                 }
                 _ => {}
@@ -2280,7 +2303,7 @@ fn explicit_local_names(checked: &CheckedTables, body: &[CheckedStmtId]) -> Hash
     }
 
     let mut names = HashSet::new();
-    walk(checked, body, &mut names);
+    walk(ctx, checked, body, &mut names);
     names
 }
 
@@ -2398,9 +2421,9 @@ fn is_reference_result(checked: &CheckedTables, id: CheckedNodeId) -> bool {
 }
 
 /// Whether the expression `id` is a type or a trait read as a value.
-fn is_metatype_value(checked: &CheckedTables, id: CheckedNodeId) -> bool {
+fn is_metatype_value(ctx: &Context, checked: &CheckedTables, id: CheckedNodeId) -> bool {
     checked
         .expression(id)
-        .and_then(|node| node.ty.as_ref())
-        .is_some_and(mojito_types::types::is_metatype)
+        .and_then(|node| node.ty)
+        .is_some_and(|ty| ty.is_metatype(ctx))
 }

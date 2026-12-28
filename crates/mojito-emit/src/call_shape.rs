@@ -12,6 +12,7 @@
 
 use pliron::context::Context;
 use pliron::input_err_noloc;
+use pliron::printable::Printable;
 use pliron::result::Result as BuildResult;
 use pliron::r#type::TypeHandle;
 
@@ -19,18 +20,13 @@ use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::{ArgSlot, CallSlots, CallVariadics, match_call_slots};
 use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
 use mojito_dialect::call_contract::CalleeSignature;
-use mojito_dialect::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_dialect::declarations::Declarations;
-use mojito_dialect::kgen::decl::import_declaration;
+use mojito_dialect::kgen::module::{Callee, KgenModule};
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, PassingKind, PogDefault, PogMetadata, VariadicKind,
 };
 use mojito_dialect::kgen::types::{FuncType, GeneratorType};
-use mojito_dialect::lit::traits::requirement_declaration;
-use mojito_dialect::lit::type_decl_info::parameter_bounds;
-use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::types::dyn_cast;
-use mojito_symbol::symbol::is_trait_dispatch_symbol;
 
 /// What a call binds its arguments by: its callee's declared parameters
 /// and collectors, or, for a call through a bound whose requirement has no
@@ -141,16 +137,21 @@ impl CallShape {
     }
 }
 
-/// The declaration a call binds its arguments against and takes each
-/// omitted one's default from.
+/// The function a call binds its arguments against and takes each omitted
+/// one's default from, as its op declares it.
 ///
-/// It is the callee's, or, for a call through a bound whose requirement has
-/// no body, the requirement's, as upstream's requirement function type
+/// It is the callee, or, for a call through a bound whose requirement has
+/// no body, the requirement, as upstream's requirement function type
 /// declares its parameters and their default attributes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ShapedCallee<'a> {
-    Declared(&'a FunctionDeclaration),
-    Required(&'a TraitRequirement),
+    Declared(&'a Callee),
+    Required {
+        /// The trait declaring the requirement.
+        trait_name: String,
+        /// The requirement's `!kgen.generator`.
+        signature: TypeHandle,
+    },
 }
 
 impl ShapedCallee<'_> {
@@ -158,29 +159,20 @@ impl ShapedCallee<'_> {
     ///
     /// # Errors
     ///
-    /// A declaration that has no signature in the dialects.
-    pub fn shape(self, ctx: &Context) -> BuildResult<CallShape> {
-        let (signature, method) = match self {
-            Self::Declared(declaration) => (
-                import_declaration(ctx, declaration)?.0,
-                declaration.has_receiver,
-            ),
-            Self::Required(requirement) => (
-                import_declaration(ctx, &requirement_declaration(requirement))?.0,
-                true,
-            ),
+    /// A signature that is no function's.
+    pub fn shape(&self, ctx: &Context) -> BuildResult<CallShape> {
+        let (signature, operands) = match self {
+            Self::Declared(callee) => (callee.signature, Some(callee.operands.clone())),
+            Self::Required { signature, .. } => {
+                (*signature, CalleeSignature::of_requirement(ctx, *signature))
+            }
         };
-        let generator = signature.func_type_generator;
-        let operands = match self {
-            Self::Declared(_) => CalleeSignature::of_declaration(ctx, generator, method),
-            Self::Required(_) => CalleeSignature::of_requirement(ctx, generator),
-        };
-        let params = dyn_cast::<GeneratorType>(ctx, generator).map(|params| params.clone());
+        let params = dyn_cast::<GeneratorType>(ctx, signature).map(|params| params.clone());
         let func = params
             .as_ref()
             .and_then(|params| dyn_cast::<FuncType>(ctx, params.body));
         let (Some(func), Some(operands)) = (func, operands) else {
-            return input_err_noloc!("`{}` is declared as no function", signature.symbol);
+            return input_err_noloc!("`{}` is no function's signature", signature.disp(ctx));
         };
         Ok(CallShape::read(&func, params.clone(), operands))
     }
@@ -189,46 +181,39 @@ impl ShapedCallee<'_> {
 /// The callee a call of `name` over a receiver of type `receiver` binds
 /// its arguments against, and the name it fills them as.
 ///
-/// It is `name`'s declaration; for a call through a trait bound
+/// It is the function `name`; for a call through a trait bound
 /// (`__trait_dispatch.…`), its trait's member when the requirement has a
 /// body ([`requirement_member`]), else the requirement the bound declares
-/// ([`bound_requirement`]), whose defaults run whatever the witness declares.
+/// ([`KgenModule::called_requirement`]), whose defaults run whatever the
+/// witness declares.
+///
+/// # Errors
+///
+/// As [`KgenModule::callee`].
 pub fn resolve_callee<'a>(
     ctx: &Context,
     name: &str,
     receiver: Option<TypeHandle>,
     refined_bound: Option<&[String]>,
-    declarations: &'a Declarations,
-) -> Option<(String, ShapedCallee<'a>)> {
-    if let Some(declaration) = declarations.function(name) {
-        return Some((name.to_string(), ShapedCallee::Declared(declaration)));
+    (module, declarations): (&'a KgenModule, &Declarations),
+) -> BuildResult<Option<(String, ShapedCallee<'a>)>> {
+    if let Some(callee) = module.callee(ctx, name)? {
+        return Ok(Some((name.to_string(), ShapedCallee::Declared(callee))));
     }
     if let Some(member) = requirement_member(name, declarations) {
-        let declaration = declarations.function(&member)?;
-        return Some((member, ShapedCallee::Declared(declaration)));
+        return Ok(module
+            .callee(ctx, &member)?
+            .map(|callee| (member, ShapedCallee::Declared(callee))));
     }
-    bound_requirement(ctx, name, receiver, refined_bound, declarations)
-        .map(|requirement| (name.to_string(), ShapedCallee::Required(requirement)))
-}
-
-/// The requirement a call of the trait-dispatch symbol `dispatch` binds on
-/// a receiver of type `receiver`.
-///
-/// It is the one the bound it was selected through (`refined_bound`)
-/// declares, else the one the type parameter's own bounds do, through any
-/// reference to it.
-pub fn bound_requirement<'a>(
-    ctx: &Context,
-    dispatch: &str,
-    receiver: Option<TypeHandle>,
-    refined_bound: Option<&[String]>,
-    declarations: &'a Declarations,
-) -> Option<&'a TraitRequirement> {
-    if !is_trait_dispatch_symbol(dispatch) {
-        return None;
-    }
-    let own = receiver.and_then(|ty| parameter_bounds(ctx, referent(ctx, ty).unwrap_or(ty)));
-    declarations.bound_requirement(refined_bound.or(own.as_deref())?, dispatch)
+    Ok(module
+        .called_requirement(ctx, name, receiver, refined_bound)?
+        .map(|(trait_name, signature)| {
+            let callee = ShapedCallee::Required {
+                trait_name,
+                signature,
+            };
+            (name.to_string(), callee)
+        }))
 }
 
 /// The lowered body of the trait member whose requirement dispatches as
@@ -330,6 +315,8 @@ pub mod tests {
     use mojito_common::literal::IntLiteral;
     use mojito_dialect::declaration::CheckedConst;
     use mojito_dialect::declaration::FunctionDeclaration;
+    use mojito_dialect::kgen::decl::import_declaration;
+    use mojito_dialect::kgen::module::Callee;
     use mojito_types::types::Ty;
     use pliron::context::Context;
 
@@ -366,7 +353,9 @@ pub mod tests {
 
     /// The shape of a call of `declaration`.
     pub fn shape(ctx: &Context, declaration: &FunctionDeclaration) -> CallShape {
-        ShapedCallee::Declared(declaration)
+        let (signature, extra) = import_declaration(ctx, declaration).expect("imports");
+        let callee = Callee::declared(ctx, signature, &extra).expect("a function's signature");
+        ShapedCallee::Declared(&callee)
             .shape(ctx)
             .expect("the declaration has a signature")
     }

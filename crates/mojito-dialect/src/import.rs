@@ -79,7 +79,7 @@ use crate::kgen::module::{
     ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, declare_function, load_package,
     trait_decls,
 };
-use crate::kgen::ops::GeneratorOp;
+use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
@@ -138,14 +138,15 @@ pub struct GeneratorModule<'a> {
 
 impl<'a> GeneratorModule<'a> {
     /// The module of a program declaring `declarations`, holding their
-    /// traits and structs and no function yet: the emitter defines each
-    /// body in it ([`Self::define`]), then declares the rest
-    /// ([`Self::declare_bodiless`]). A package the program links is loaded
-    /// in `ctx`, which the module names.
+    /// traits, their structs, and each function as a `kgen.extern_generator`,
+    /// as upstream resolves every signature before a body: the emitter
+    /// defines each body in its declaration's place ([`Self::define`]), then
+    /// places the declarations left ([`Self::place_bodiless`]). A package the
+    /// program links is loaded in `ctx`, which the module names.
     ///
     /// # Errors
     ///
-    /// A type's declaration that does not import.
+    /// A declaration that does not import.
     pub fn declaring(ctx: &mut Context, declarations: &Declarations) -> Result<Self> {
         let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
         if let Some(imported) = &declarations.imported {
@@ -156,7 +157,18 @@ impl<'a> GeneratorModule<'a> {
             load_package(ctx, STD_PACKAGE, imported.clone())?;
         }
         let mut legalizer = Legaliser::default();
-        declare_types(ctx, module.get_body(ctx, 0), &mut legalizer, declarations)?;
+        let block = module.get_body(ctx, 0);
+        declare_types(ctx, block, &mut legalizer, declarations)?;
+        let mut declared = HashSet::new();
+        for declaration in &declarations.functions {
+            if !declared.insert(&declaration.lowered_name) {
+                continue;
+            }
+            let (signature, extra) = import_declaration(ctx, declaration)?;
+            // Named apart from the others where the module places it.
+            let name = Legaliser::default().legalise(&declaration.lowered_name);
+            declare_function(ctx, name, &signature, extra)?.insert_at_back(block, ctx);
+        }
         Ok(Self {
             module,
             legalizer,
@@ -166,7 +178,8 @@ impl<'a> GeneratorModule<'a> {
     }
 
     /// Define the function `name` as the detached generator `op`, at the
-    /// module's end, its symbol legalized apart from the module's others.
+    /// module's end, its symbol legalized apart from the module's others, in
+    /// place of the op that declares it.
     ///
     /// # Errors
     ///
@@ -177,31 +190,32 @@ impl<'a> GeneratorModule<'a> {
             generator.set_symbol_name(ctx, symbol);
         }
         op.insert_at_back(self.module.get_body(ctx, 0), ctx);
-        self.symbols.insert(ctx, op)
-    }
-
-    /// Declare each function of `declarations`, the program's, the module
-    /// defines no body for, a `kgen.extern_generator` at its end.
-    ///
-    /// # Errors
-    ///
-    /// A declaration that does not import.
-    pub fn declare_bodiless(
-        &mut self,
-        ctx: &mut Context,
-        declarations: &Declarations,
-    ) -> Result<()> {
-        for declaration in &declarations.functions {
-            if self.function(&declaration.lowered_name).is_some() {
-                continue;
-            }
-            let (signature, extra) = import_declaration(ctx, declaration)?;
-            let name = self.legalizer.legalise(&declaration.lowered_name);
-            let op = declare_function(ctx, name, &signature, extra)?;
-            op.insert_at_back(self.module.get_body(ctx, 0), ctx);
-            self.symbols.insert(ctx, op)?;
+        let declared = self
+            .function(name)
+            .filter(|declared| Operation::is_op::<ExternGeneratorOp>(*declared, ctx));
+        self.symbols.functions().define(ctx, op)?;
+        if let Some(declared) = declared {
+            Operation::erase(declared, ctx);
         }
         Ok(())
+    }
+
+    /// Place the op of each function of `declarations`, the program's, the
+    /// module defines no body for at its end, its symbol legalized apart from
+    /// the module's others.
+    pub fn place_bodiless(&mut self, ctx: &mut Context, declarations: &Declarations) {
+        let block = self.module.get_body(ctx, 0);
+        for declaration in &declarations.functions {
+            let declared = self
+                .function(&declaration.lowered_name)
+                .and_then(|op| Operation::get_op::<ExternGeneratorOp>(op, ctx));
+            let Some(declared) = declared else { continue };
+            let symbol = self.legalizer.legalise(&declaration.lowered_name);
+            declared.set_symbol_name(ctx, symbol);
+            let op = declared.get_operation();
+            op.unlink(ctx);
+            op.insert_at_back(block, ctx);
+        }
     }
 
     /// Declare each trait, struct, and function of the package the module

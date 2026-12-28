@@ -32,7 +32,8 @@ use mojito_common::timing;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{CallThroughEffect, ExplicitDestroyInfo, TransferEffect};
 use mojito_types::origin::OwnerId;
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::types::ParamDecl;
+use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
@@ -160,7 +161,7 @@ pub struct InternalStores {
 pub struct HandoffStores {
     desugars: HashMap<SourceSpan, super::desugar::StatementDesugar>,
     emitter: Emitter,
-    checked_types: FactMap<AnnotationSite, Ty>,
+    checked_types: FactMap<AnnotationSite, AstType>,
     generic_parameters: FactMap<GenericSite, Vec<ParamDecl>>,
     declaration_effects: FactMap<AnnotationSite, DeclarationEffect>,
     explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
@@ -181,7 +182,7 @@ impl HandoffStores {
     /// and declared, beside the declaration-level tables. An occurrence the
     /// check emitted no node for is an invariant violation, the first such
     /// occurrence named.
-    pub(crate) fn into_program(self) -> Result<CheckedProgram, TypeError> {
+    pub(crate) fn into_program(self, ctx: &Context) -> Result<CheckedProgram, TypeError> {
         let mut emitted = self.emitter.into_nodes();
         emitted.desugars = emitted_desugars(&emitted.index, &self.desugars);
         let sites = DeclarationSites {
@@ -192,6 +193,7 @@ impl HandoffStores {
         };
         let mut default_wrappers = self.default_wrappers;
         let tables = mojito_checked::emitted::seal(
+            ctx,
             &emitted,
             &mut default_wrappers,
             &sites,
@@ -200,6 +202,7 @@ impl HandoffStores {
         .map_err(|unsealed| TypeError::InvariantViolation(unsealed.to_string()))?;
         let occurrences = OccurrenceIndex::recorded(&emitted);
         Ok(CheckedProgram::new(
+            ctx,
             tables,
             sites,
             occurrences,

@@ -192,21 +192,22 @@ impl Checker<'_> {
             return Ok(());
         }
         let arguments = &self.held_arguments(arguments)?;
-        let declared = self.held_arguments(resolved.whole_instantiation().unwrap_or_default())?;
+        let declared = resolved.whole_instantiation().unwrap_or_default();
         self.record_dtype_parameter_arguments(param_args, arguments);
         self.record_folded_bracket_attributes(
             span,
             &crate::checker::call_inference::folded_parameter_attributes(
+                &self.seam,
                 resolved.param_decls.decls(),
                 param_args,
                 arguments,
-            ),
+            )?,
         );
         if nominal {
-            self.record_at(span.clone()).method_instantiation = Some(declared.clone());
+            self.record_at(span.clone()).method_instantiation = Some(declared.to_vec());
         }
         if through_bound {
-            self.record_at(span.clone()).bound_instantiation = Some(declared);
+            self.record_at(span.clone()).bound_instantiation = Some(declared.to_vec());
         }
         Ok(())
     }

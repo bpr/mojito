@@ -1987,10 +1987,13 @@ def main():
     print(outer[4](5))
 ",
     );
-    let declared = mojito::emit::declare_program(compiled.checked(), None);
+    let (ctx, module) = compiled
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the module is not taken");
+    let declared = mojito::emit::declare_program(&ctx, compiled.checked(), None);
     assert_eq!(declared.invariant_errors, Vec::<String>::new());
     let declarations = declared.declarations;
-    for name in emitted_names(&compiled) {
+    for name in module_ops::names(&ctx, module) {
         assert!(
             name == "__toplevel__" || declarations.function(&name).is_some(),
             "`{name}` is emitted undeclared"
@@ -9006,13 +9009,13 @@ fn library_bodies_emit() {
 /// Emit every function of the package unit placing the function at `row`,
 /// which is among them.
 fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
-    let unit = package.unit(row)?;
+    let mut ctx = Context::new();
+    mojito::dialect::register(&mut ctx).expect("the dialects register");
+    let unit = package.unit(&mut ctx, row)?;
     let lowering = unit
         .program
         .unit()
         .ok_or("the unit's nodes are not of its kind")?;
-    let mut ctx = Context::new();
-    mojito::dialect::register(&mut ctx).expect("the dialects register");
     let imported = unit.declarations.imported.clone();
     load_package(
         &mut ctx,

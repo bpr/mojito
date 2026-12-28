@@ -786,9 +786,7 @@ pub(in crate::checker) fn call_value_adjustments(
             .collect()
     } else {
         facts.literal_materialization().map_or_default(|target| {
-            vec![CheckedCallValueAdjustment::MaterializeLiteral {
-                target: target.clone(),
-            }]
+            vec![CheckedCallValueAdjustment::MaterializeLiteral { target: *target }]
         })
     }
 }

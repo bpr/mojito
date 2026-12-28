@@ -10,6 +10,10 @@
 //! A target the check desugars (a `Sequence`) and an element without an
 //! accessor are refused by label.
 
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::lit::application::untracked_pointer;
+use mojito_dialect::lit::types::RefType;
+use mojito_dialect::types::PayloadAddressSpace;
 use std::collections::VecDeque;
 
 use pliron::context::Context;
@@ -34,8 +38,7 @@ use mojito_dialect::mojito::lifecycle::PointerTakeOp;
 use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::value::{CallParamArg, Const};
 use mojito_hir::hir::HirExpr;
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::types::{Ty, TyKind};
+use mojito_types::origin::{Mutability, RefTy};
 
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
@@ -105,7 +108,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         if matches!(node.op, CheckedOp::Identifier(..)) {
-            let Some(ty) = node.place_ty.clone().or_else(|| node.ty.clone()) else {
+            let Some(ty) = node.place_ty.or(node.ty) else {
                 return self.refuse("expr.untyped");
             };
             return Ok(Destination::Name(place, self.local_slot(node)?, ty));
@@ -134,7 +137,7 @@ impl<'a> Emitter<'a> {
             return self.lvalue(ctx, value);
         };
         let tuple = self.value(ctx, value)?;
-        let ty = self.value_or_node_ty(ctx, tuple, value.node)?;
+        let ty = self.value_or_node_ty(tuple, value.node);
         let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&tuple).copied()) else {
             return self.refuse("expr.untyped");
         };
@@ -175,8 +178,7 @@ impl<'a> Emitter<'a> {
                     if let Some(owner) = owner.filter(|_| element.consumed) {
                         let taken =
                             self.take_element(ctx, handle, (element, reference), &location)?;
-                        let place =
-                            self.materialized_place(ctx, taken, self.imported(ctx, &element.ty)?)?;
+                        let place = self.materialized_place(ctx, taken, element.ty.0)?;
                         self.owner_slots.insert(owner, place.root);
                         self.destructure_elements(ctx, nested, (&place, &place), unpacking)?;
                     } else {
@@ -190,17 +192,11 @@ impl<'a> Emitter<'a> {
                     binding_ty,
                     ..
                 } => {
-                    let leaf = self.declared_leaf(
-                        unpacking,
-                        self.imported_option(ctx, binding_ty.as_ref())?,
-                    )?;
+                    let leaf = self.declared_leaf(unpacking, binding_ty.map(TypeHandle::from))?;
                     self.bind_element_reference(ctx, leaf, handle, (root, &location))?;
                 }
                 CheckedTargetKind::Declare { binding_ty, .. } => {
-                    let leaf = self.declared_leaf(
-                        unpacking,
-                        self.imported_option(ctx, binding_ty.as_ref())?,
-                    )?;
+                    let leaf = self.declared_leaf(unpacking, binding_ty.map(TypeHandle::from))?;
                     let value = self.element_value(
                         ctx,
                         handle,
@@ -257,7 +253,7 @@ impl<'a> Emitter<'a> {
             lent(ctx, handle_ty, lends),
             (location, source.root),
         )?;
-        let callee = self.callee_symbol(ctx, accessor, &element.instantiated_args)?;
+        let callee = self.applied_symbol(ctx, accessor, element.instantiated_args.clone())?;
         let arguments: Vec<CallParamArg> = element
             .param_decls
             .iter()
@@ -275,14 +271,8 @@ impl<'a> Emitter<'a> {
             param_args,
             receiver: None,
         };
-        let ty = Ty::new(TyKind::Ref(reference.clone()));
-        self.call_op(
-            ctx,
-            target,
-            vec![receiver],
-            (dest, self.imported(ctx, &ty)?),
-            (None, None),
-        )
+        let ty = self.imported_reference(ctx, reference)?;
+        self.call_op(ctx, target, vec![receiver], (dest, ty), (None, None))
     }
 
     /// The value of `element` its leaf owns: taken out of the tuple rooted
@@ -299,18 +289,12 @@ impl<'a> Emitter<'a> {
             return self.take_element(ctx, handle, (element, reference), location);
         }
         let read = self.fresh(location, Some(root));
-        let ty = self.imported(ctx, &element.ty)?;
+        let ty = element.ty.0;
         let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
         self.define(ctx, op, &[read]);
         let value = op.deref(ctx).get_result(0);
-        self.value_tys
-            .insert(value, self.imported(ctx, &element.ty)?);
-        self.copy_read(
-            ctx,
-            value,
-            self.imported(ctx, &element.ty)?,
-            (location, None),
-        )
+        self.value_tys.insert(value, element.ty.0);
+        self.copy_read(ctx, value, element.ty.0, (location, None))
     }
 
     /// `element` taken out of its tuple's storage through `handle`, as
@@ -323,22 +307,22 @@ impl<'a> Emitter<'a> {
         (element, reference): (&CheckedTupleUnpackElement, &RefTy),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let pointer_ty = Ty::pointer(
-            element.ty.clone(),
-            Origin::Untracked { mutable: true },
-            &Mutability::Mutable,
-            reference.address_space.clone(),
-        );
-        let ty = self.imported(ctx, &pointer_ty)?;
+        let held = self.imported_reference(ctx, reference)?;
+        let space = AstType(held)
+            .dyn_cast::<RefType>(ctx)
+            .map_or(PayloadAddressSpace::Known(0), |held| {
+                held.address_space.clone()
+            });
+        let ty = untracked_pointer(ctx, element.ty.0, &space);
         let dest = self.fresh(location, None);
         let op = pointer_conversion(ctx, handle, ty);
         self.define(ctx, op, &[dest]);
         let pointer = op.deref(ctx).get_result(0);
         self.value_tys.insert(pointer, ty);
         let zero = Const::Int(0);
-        let zero_ty = self.imported(ctx, &Ty::int())?;
+        let zero_ty = AstType::int(ctx).0;
         let index = self.constant_at(ctx, location, (Some(zero_ty), None), &zero)?;
-        let ty = self.imported(ctx, &element.ty)?;
+        let ty = element.ty.0;
         let dest = self.fresh(location, None);
         let op = PointerTakeOp::new(ctx, pointer, index, ty, ty).get_operation();
         self.define(ctx, op, &[dest]);
@@ -360,7 +344,7 @@ impl<'a> Emitter<'a> {
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        let storage = self.imported(ctx, &Ty::new(TyKind::Ref(reference.clone())))?;
+        let storage = self.imported_reference(ctx, reference)?;
         let slot = self.hidden_slot(ctx, handle, (&format!("$destr_ref_r{reg}"), storage))?;
         self.bind_reference(ctx, slot)?;
         let loan = element_loan(root, reference.mutability == Mutability::Mutable);
@@ -368,7 +352,7 @@ impl<'a> Emitter<'a> {
         self.establish_loans(ctx, slot, &reference_binding_loans(&loans), location)?;
         self.aggregate_loans.insert(slot, loans);
         let mut place = Place::root(slot, Some(storage));
-        place.ty = Some(self.imported(ctx, &reference.referent)?);
+        place.ty = Some(self.handle_of(ctx, &reference.referent)?);
         place.through = Some(slot);
         Ok(place)
     }
@@ -437,12 +421,7 @@ impl<'a> Emitter<'a> {
                 if self.write_through_binding(ctx, slot, value, &location)? {
                     return Ok(());
                 }
-                self.store_element(
-                    ctx,
-                    (slot, self.imported(ctx, &ty)?),
-                    value,
-                    (element, unpacking),
-                )
+                self.store_element(ctx, (slot, ty.0), value, (element, unpacking))
             }
             Some(Destination::Place(leaf, place)) => {
                 self.invalidate_leaf(ctx, leaf, place.root)?;
@@ -477,7 +456,7 @@ impl<'a> Emitter<'a> {
 /// a name's slot, typed as the name's binding, the place a leaf designates,
 /// or an open setter.
 enum Destination<'e, 'a> {
-    Name(&'e HirExpr, VarId, Ty),
+    Name(&'e HirExpr, VarId, AstType),
     Place(&'e HirExpr, Place),
     Setter(Box<OpenSetter<'e, 'a>>),
 }

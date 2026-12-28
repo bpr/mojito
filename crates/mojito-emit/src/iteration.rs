@@ -97,7 +97,7 @@ impl Emitter<'_> {
         };
         let span = node.location();
         let place_ty = place.ty;
-        let Some(value_ty) = self.node_ty(ctx, node.id)?.or(place_ty) else {
+        let Some(value_ty) = self.node_ty(node.id).or(place_ty) else {
             return self.refuse("expr.untyped");
         };
         let mut loans = Vec::new();
@@ -158,8 +158,7 @@ impl Emitter<'_> {
         (source, dest): (VarId, VarId),
         protocol: &IterationProtocol,
     ) -> Result<(), EmitError> {
-        self.slot_tys
-            .insert(dest, self.imported(ctx, &protocol.iterator_ty)?);
+        self.slot_tys.insert(dest, protocol.iterator_ty.0);
         let borrowed_place = self.iteration_sources.remove(&source);
         let span = SourceSpan::new(None, DUMMY_SPAN);
         let contract = protocol.prepare_contract();
@@ -198,25 +197,22 @@ impl Emitter<'_> {
             (&contract, &protocol.prepare_instantiated_args),
             callee,
             (receiver, 0, None),
-            self.imported(ctx, &protocol.iterator_ty)?,
+            protocol.iterator_ty.0,
         )?;
         let iterator = self.fresh(&span, Some(dest));
         let edge = self.raise_edge(
             ctx,
-            (
-                self.imported_option(ctx, protocol.prepare_raises.as_ref())?,
-                None,
-            ),
+            (protocol.prepare_raises.map(TypeHandle::from), None),
             &span,
         )?;
         let value = self.call_op(
             ctx,
             target,
             vec![receiver],
-            (iterator, self.imported(ctx, &protocol.iterator_ty)?),
+            (iterator, protocol.iterator_ty.0),
             (edge.as_ref(), None),
         )?;
-        self.store_binding(ctx, dest, value, self.imported(ctx, &protocol.iterator_ty)?)?;
+        self.store_binding(ctx, dest, value, protocol.iterator_ty.0)?;
         if protocol.borrowed_origin.is_some() && protocol.source_retained {
             let loans = self
                 .aggregate_loans
@@ -255,7 +251,7 @@ impl Emitter<'_> {
             (&contract, &call.instantiated_args),
             callee,
             (receiver, 0, None),
-            self.imported(ctx, &call.result_ty)?,
+            call.result_ty.0,
         )?;
         let element = self.fresh(&span, Some(iter));
         let edge = self.raise_edge(ctx, (Some(error), None), &span)?;
@@ -263,7 +259,7 @@ impl Emitter<'_> {
             ctx,
             target,
             vec![receiver],
-            (element, self.imported(ctx, &call.result_ty)?),
+            (element, call.result_ty.0),
             (edge.as_ref(), None),
         )?;
         self.slot_tys.insert(raw, raw_ty);
@@ -331,8 +327,8 @@ impl Emitter<'_> {
         if plan.yields_reference() {
             self.mark_ref_binding(ctx, raw)?;
         }
-        let yielded = self.imported(ctx, &plan.yielded_ty)?;
-        let bound = self.imported(ctx, &plan.binding_ty)?;
+        let yielded = plan.yielded_ty.0;
+        let bound = plan.binding_ty.0;
         match plan.action {
             IterationBindingAction::MoveValue | IterationBindingAction::BorrowValue => {
                 let value = self.move_out_of(ctx, (raw, bound), Some((&span, Some(raw))))?;

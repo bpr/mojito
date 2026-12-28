@@ -1765,10 +1765,12 @@ fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
             .is_none(),
         "the receiver is its trait's `Self`, no custom receiver"
     );
-    assert_eq!(
-        checked.checked_type_at(&site(0)).map(ToString::to_string),
-        Some("_Self".to_string())
-    );
+    let (ctx, _) = compiled
+        .module_at(mojito::compiler::ModuleStage::Lifetimes)
+        .expect("the program's module");
+    let other = checked.checked_type_at(&site(0)).expect("a checked type");
+    let seam = mojito::ast_type::Seam::new(&ctx);
+    assert_eq!(seam.ty(*other).expect("a type").to_string(), "_Self");
     let body = mojito::comptime::prepare(parse(src).unwrap())
         .unwrap()
         .into_iter()
@@ -1788,7 +1790,8 @@ fn a_trait_members_self_resolves_to_its_binder_unrespelled() {
         body.contains("Identifier(\"Self\")"),
         "the body keeps `Self`: {body}"
     );
-    assert_eq!(compiler.execute(&compiled).unwrap().output, "12\n");
+    let executed = compiler.compile_unlinked(src).unwrap();
+    assert_eq!(compiler.execute(&executed).unwrap().output, "12\n");
 }
 
 #[test]

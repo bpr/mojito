@@ -131,17 +131,6 @@ impl Declarations {
         self.structure(name)?.member(member)
     }
 
-    /// The lifecycle member `member` of the struct `ty` names, `None` for a
-    /// struct without one or any other type.
-    pub fn struct_member(&self, ty: &Ty, member: &str) -> Option<&str> {
-        match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_simd_struct() => {
-                self.lifecycle_member(name, member)
-            }
-            _ => None,
-        }
-    }
-
     /// The member a call through a bound runs on a `receiver`.
     ///
     /// It is the one the receiver's struct (a reference's referent's, an
@@ -176,26 +165,6 @@ impl Declarations {
                 .callable_witness(),
             _ => None,
         }
-    }
-
-    /// The copy initializer a copy construction (`T(copy=x)`) of `ty` runs:
-    /// the `__copyinit__` the struct `ty` names (an instance's template's)
-    /// records in its member table. `None` for a struct whose copy is its
-    /// trivial fieldwise copy, and any other type.
-    pub fn copy_initializer(&self, ty: &Ty) -> Option<&str> {
-        match ty.kind() {
-            TyKind::Struct(name, _) => {
-                self.lifecycle_member(mojito_types::types::struct_template(name), "__copyinit__")
-            }
-            _ => None,
-        }
-    }
-
-    /// The destructor a drop of a value of type `ty` names: the `__deinit__`
-    /// its struct's member table records, `None` for a struct without one
-    /// or any other type. Drop producers name it; consumers read the drop.
-    pub fn destructor(&self, ty: &Ty) -> Option<&str> {
-        self.struct_member(ty, "__deinit__")
     }
 
     /// Whether the program or its package declares the trait `name`,

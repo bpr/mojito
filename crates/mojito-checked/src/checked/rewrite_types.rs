@@ -5,7 +5,7 @@
 //! replacement (MLIR's `AttrTypeReplacer`). [`RewriteTypes`] is that walk
 //! over the checked tables and the program's own maps: every type, type
 //! argument, compile-time value, binder, and parameter expression they
-//! hold is rebuilt through one [`TyRewrite`]. The walks destructure every
+//! hold is rebuilt through one [`Rewrite`]. The walks destructure every
 //! field and variant, so a new one must say whether it holds a type.
 //!
 //! The program's overload and constant tables are not walked: they hold
@@ -25,25 +25,68 @@ use super::{
     DeclarationEffect, EffectFacts, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
     ReflectedFieldStep, VariantOp,
 };
+use crate::ast_type::AstType;
 use mojito_dialect::declaration::{
     ParameterizedAssociatedType, ParameterizedAssociatedValue, TraitDeclaration, TraitRequirement,
 };
+use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replacing};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_types::ct::CtValue;
 use mojito_types::origin::RefTy;
-use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind, TyRewrite, rewrite_func_ref};
+use mojito_types::param_expr::{ParamError, ParamExpr};
+use mojito_types::types::{ParamDecl, Ty, TyKind, TyRewrite, rewrite_func_ref};
+use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 
-/// A checked value whose recorded types a [`TyRewrite`] rebuilds in
+/// One rewrite of the types a program records, over both forms it records
+/// them in.
+pub struct Rewrite<'r> {
+    /// The rewrite of a handle.
+    pub handles: &'r mut dyn RewriteHandles,
+    /// The rewrite of a binder, a reference, a parameter expression, and a
+    /// compile-time value, which a fact still holds in the check's own form
+    /// (R3585).
+    pub recorded: &'r mut dyn TyRewrite,
+}
+
+/// The rewrite of a handle: a [`ParameterReplacer`] under way, whichever it
+/// is.
+pub trait RewriteHandles {
+    /// The type `ty` with its parts replaced.
+    ///
+    /// # Errors
+    ///
+    /// Parts that no longer make a type.
+    fn ty(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError>;
+
+    /// The parameter argument `argument` with its parts replaced.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ty`].
+    fn argument(&mut self, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError>;
+}
+
+impl<R: ParameterReplacer + ?Sized> RewriteHandles for Replacing<'_, R> {
+    fn ty(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        Replacing::ty(self, ty)
+    }
+
+    fn argument(&mut self, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError> {
+        self.ty_arg(argument)
+    }
+}
+
+/// A checked value whose recorded types a [`Rewrite`] rebuilds in
 /// place. A type the rewrite cannot rebuild stays as it was.
 pub trait RewriteTypes {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite);
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>);
 }
 
 impl CheckedProgram {
     /// Rebuild every type the program records through `rewrite`
     /// ([`RewriteTypes`]). The check's tables must be unshared.
-    pub(crate) fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    pub(crate) fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             warnings: _,
             checked_types,
@@ -71,51 +114,56 @@ impl CheckedProgram {
     }
 }
 
-impl RewriteTypes for Ty {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        if let Ok(rebuilt) = mojito_types::types::rewrite_ty(self, rewrite) {
+impl RewriteTypes for AstType {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
+        if let Ok(rebuilt) = rewrite.handles.ty(self.0) {
+            self.0 = rebuilt;
+        }
+    }
+}
+
+impl RewriteTypes for PayloadTyArg {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
+        if let Ok(rebuilt) = rewrite.handles.argument(self) {
             *self = rebuilt;
         }
     }
 }
 
-impl RewriteTypes for TyArg {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        if let Ok(rebuilt) =
-            mojito_types::types::rewrite_tyargs(std::slice::from_ref(self), rewrite)
-            && let Some(rebuilt) = rebuilt.into_iter().next()
-        {
+impl RewriteTypes for Ty {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
+        if let Ok(rebuilt) = mojito_types::types::rewrite_ty(self, rewrite.recorded) {
             *self = rebuilt;
         }
     }
 }
 
 impl RewriteTypes for CtValue {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        if let Ok(rebuilt) = mojito_types::types::rewrite_value(self, rewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
+        if let Ok(rebuilt) = mojito_types::types::rewrite_value(self, rewrite.recorded) {
             *self = rebuilt;
         }
     }
 }
 
 impl RewriteTypes for ParamDecl {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        if let Ok(rebuilt) = mojito_types::types::rewrite_decl(self, rewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
+        if let Ok(rebuilt) = mojito_types::types::rewrite_decl(self, rewrite.recorded) {
             *self = rebuilt;
         }
     }
 }
 
 impl RewriteTypes for ParamExpr {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
-        if let Ok(rebuilt) = rewrite.expr(self) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
+        if let Ok(rebuilt) = rewrite.recorded.expr(self) {
             *self = rebuilt;
         }
     }
 }
 
 impl RewriteTypes for RefTy {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let mut ty = Ty::from(TyKind::Ref(self.clone()));
         ty.rewrite_types(rewrite);
         if let TyKind::Ref(rebuilt) = ty.kind() {
@@ -125,7 +173,7 @@ impl RewriteTypes for RefTy {
 }
 
 impl<T: RewriteTypes> RewriteTypes for Option<T> {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         if let Some(value) = self {
             value.rewrite_types(rewrite);
         }
@@ -133,13 +181,13 @@ impl<T: RewriteTypes> RewriteTypes for Option<T> {
 }
 
 impl<T: RewriteTypes> RewriteTypes for Box<T> {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         T::rewrite_types(self, rewrite);
     }
 }
 
 impl<T: RewriteTypes> RewriteTypes for Vec<T> {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         for value in self {
             value.rewrite_types(rewrite);
         }
@@ -147,7 +195,7 @@ impl<T: RewriteTypes> RewriteTypes for Vec<T> {
 }
 
 impl<T: RewriteTypes, const N: usize> RewriteTypes for [T; N] {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         for value in self {
             value.rewrite_types(rewrite);
         }
@@ -156,7 +204,7 @@ impl<T: RewriteTypes, const N: usize> RewriteTypes for [T; N] {
 
 /// A map's keys name sites, never types.
 impl<K, V: RewriteTypes, S> RewriteTypes for HashMap<K, V, S> {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         for value in self.values_mut() {
             value.rewrite_types(rewrite);
         }
@@ -165,13 +213,13 @@ impl<K, V: RewriteTypes, S> RewriteTypes for HashMap<K, V, S> {
 
 /// A named entry: an associated type or value.
 impl<T: RewriteTypes> RewriteTypes for (String, T) {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         self.1.rewrite_types(rewrite);
     }
 }
 
 impl RewriteTypes for EffectFacts {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             raises,
             may_suspend: _,
@@ -183,7 +231,7 @@ impl RewriteTypes for EffectFacts {
 }
 
 impl RewriteTypes for CheckedCallArgument {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             source: _,
             parameter_ty,
@@ -196,7 +244,7 @@ impl RewriteTypes for CheckedCallArgument {
 }
 
 impl RewriteTypes for CheckedCallValueAdjustment {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::ImplicitConversion {
                 target: _,
@@ -217,7 +265,7 @@ impl RewriteTypes for CheckedCallValueAdjustment {
 }
 
 impl RewriteTypes for ConversionMaterialization {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             constructor: _,
             ty,
@@ -231,7 +279,7 @@ impl RewriteTypes for ConversionMaterialization {
 }
 
 impl RewriteTypes for ImplicitConstruct {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             constructor: _,
             ty,
@@ -251,7 +299,7 @@ impl RewriteTypes for ImplicitConstruct {
 }
 
 impl RewriteTypes for CheckedCallArgumentBoundary {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             source: _,
             value_source: _,
@@ -263,7 +311,7 @@ impl RewriteTypes for CheckedCallArgumentBoundary {
 }
 
 impl RewriteTypes for CheckedCallBoundary {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             arguments,
             invalidations: _,
@@ -273,7 +321,7 @@ impl RewriteTypes for CheckedCallBoundary {
 }
 
 impl RewriteTypes for CheckedCallContract {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             target: _,
             raises,
@@ -302,7 +350,7 @@ impl RewriteTypes for CheckedCallContract {
 }
 
 impl RewriteTypes for CheckedSubscriptStore {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             getter,
             setter,
@@ -317,7 +365,7 @@ impl RewriteTypes for CheckedSubscriptStore {
 }
 
 impl RewriteTypes for CheckedSubscriptLValue {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Store(store) => store.rewrite_types(rewrite),
             Self::WriteBack(write_back) => write_back.rewrite_types(rewrite),
@@ -327,7 +375,7 @@ impl RewriteTypes for CheckedSubscriptLValue {
 }
 
 impl RewriteTypes for CheckedSubscriptWriteBack {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             getter,
             setter,
@@ -341,7 +389,7 @@ impl RewriteTypes for CheckedSubscriptWriteBack {
 }
 
 impl RewriteTypes for CheckedIterationBinding {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             mode: _,
             action: _,
@@ -355,7 +403,7 @@ impl RewriteTypes for CheckedIterationBinding {
 }
 
 impl RewriteTypes for CheckedIteratorCall {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             target: _,
             result_ty,
@@ -375,7 +423,7 @@ impl RewriteTypes for CheckedIteratorCall {
 }
 
 impl RewriteTypes for IterationProtocol {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             mode: _,
             binding,
@@ -403,7 +451,7 @@ impl RewriteTypes for IterationProtocol {
 }
 
 impl RewriteTypes for ComptimeIteration {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             binder: _,
             initial,
@@ -419,7 +467,7 @@ impl RewriteTypes for ComptimeIteration {
 }
 
 impl RewriteTypes for CheckedCompareLink {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             target: _,
             call,
@@ -438,7 +486,7 @@ impl RewriteTypes for CheckedCompareLink {
 }
 
 impl RewriteTypes for CheckedTruthinessCall {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             call,
             instantiated_args,
@@ -451,7 +499,7 @@ impl RewriteTypes for CheckedTruthinessCall {
 }
 
 impl RewriteTypes for ImplicitOp {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Inflate { ty, signature }
             | Self::Rebind {
@@ -482,7 +530,7 @@ impl RewriteTypes for ImplicitOp {
 }
 
 impl RewriteTypes for ReflectedFieldStep {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::At(f0) => {
                 f0.rewrite_types(rewrite);
@@ -493,7 +541,7 @@ impl RewriteTypes for ReflectedFieldStep {
 }
 
 impl RewriteTypes for CheckedTupleUnpackElement {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             ty,
             accessor: _,
@@ -513,7 +561,7 @@ impl RewriteTypes for CheckedTupleUnpackElement {
 }
 
 impl RewriteTypes for CheckedExpr {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             id: _,
             op,
@@ -539,7 +587,7 @@ impl RewriteTypes for CheckedExpr {
 }
 
 impl RewriteTypes for CheckedOp {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::TypeValue {
                 ty,
@@ -689,7 +737,7 @@ impl RewriteTypes for CheckedOp {
 }
 
 impl RewriteTypes for CheckedCallee {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             target: _,
             contract,
@@ -716,7 +764,7 @@ impl RewriteTypes for CheckedCallee {
             arguments.rewrite_types(rewrite);
         }
         if let Some(function) = callable_defaults
-            && let Ok(rebuilt) = rewrite_func_ref(function, rewrite)
+            && let Ok(rebuilt) = rewrite_func_ref(function, rewrite.recorded)
         {
             **function = rebuilt;
         }
@@ -725,7 +773,7 @@ impl RewriteTypes for CheckedCallee {
 }
 
 impl RewriteTypes for CheckedConstruction {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Collection(collection) => collection.target.rewrite_types(rewrite),
             Self::Initializer(initializer) => initializer.ty.rewrite_types(rewrite),
@@ -734,7 +782,7 @@ impl RewriteTypes for CheckedConstruction {
 }
 
 impl RewriteTypes for MlirOpKind {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Pop { op: _, fastmath } => fastmath.rewrite_types(rewrite),
             Self::Atomic {
@@ -776,7 +824,7 @@ impl RewriteTypes for MlirOpKind {
 }
 
 impl RewriteTypes for VariantOp {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::MakeInitWith {
                 alternatives,
@@ -813,7 +861,7 @@ impl RewriteTypes for VariantOp {
 }
 
 impl RewriteTypes for AddressOp {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::OwnedValue { element }
             | Self::DestroyOwnedValue { element }
@@ -824,7 +872,7 @@ impl RewriteTypes for AddressOp {
 }
 
 impl RewriteTypes for CheckedParameter {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             declaration: _,
             arguments,
@@ -834,7 +882,7 @@ impl RewriteTypes for CheckedParameter {
 }
 
 impl RewriteTypes for CheckedParamArg {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Attribute {
                 value,
@@ -848,7 +896,7 @@ impl RewriteTypes for CheckedParamArg {
 }
 
 impl RewriteTypes for CheckedComprehensionClause {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::For {
                 var: _,
@@ -866,7 +914,7 @@ impl RewriteTypes for CheckedComprehensionClause {
 }
 
 impl RewriteTypes for CheckedComprehensionUnpack {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             target,
             value: _,
@@ -878,7 +926,7 @@ impl RewriteTypes for CheckedComprehensionUnpack {
 }
 
 impl RewriteTypes for CheckedStmt {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             id: _,
             op,
@@ -894,7 +942,7 @@ impl RewriteTypes for CheckedStmt {
 }
 
 impl RewriteTypes for CheckedStmtOp {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Destructure {
                 target,
@@ -1031,7 +1079,7 @@ impl RewriteTypes for CheckedStmtOp {
 }
 
 impl RewriteTypes for CheckedDef {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             symbol: _,
@@ -1055,7 +1103,7 @@ impl RewriteTypes for CheckedDef {
 }
 
 impl RewriteTypes for CheckedSignature {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             parameters,
             params,
@@ -1074,7 +1122,7 @@ impl RewriteTypes for CheckedSignature {
 }
 
 impl RewriteTypes for CheckedStruct {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             conforms: _,
@@ -1092,7 +1140,7 @@ impl RewriteTypes for CheckedStruct {
 }
 
 impl RewriteTypes for CheckedField {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             ty,
@@ -1103,7 +1151,7 @@ impl RewriteTypes for CheckedField {
 }
 
 impl RewriteTypes for CheckedMethod {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             registered: _,
@@ -1125,7 +1173,7 @@ impl RewriteTypes for CheckedMethod {
 }
 
 impl RewriteTypes for CheckedTarget {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             kind,
             span: _,
@@ -1136,7 +1184,7 @@ impl RewriteTypes for CheckedTarget {
 }
 
 impl RewriteTypes for CheckedTargetKind {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Declare {
                 name: _,
@@ -1158,7 +1206,7 @@ impl RewriteTypes for CheckedTargetKind {
 }
 
 impl RewriteTypes for CheckedSequenceTarget {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         match self {
             Self::Element(f0) => {
                 f0.rewrite_types(rewrite);
@@ -1171,7 +1219,7 @@ impl RewriteTypes for CheckedSequenceTarget {
 }
 
 impl RewriteTypes for CheckedComprehensionBinding {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             owner: _,
@@ -1185,7 +1233,7 @@ impl RewriteTypes for CheckedComprehensionBinding {
 }
 
 impl RewriteTypes for CheckedClosureStorage {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             fields,
@@ -1205,7 +1253,7 @@ impl RewriteTypes for CheckedClosureStorage {
 }
 
 impl RewriteTypes for CheckedClosureUses {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             binders,
             parameters,
@@ -1216,7 +1264,7 @@ impl RewriteTypes for CheckedClosureUses {
 }
 
 impl RewriteTypes for CheckedStorageField {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             ty,
@@ -1228,7 +1276,7 @@ impl RewriteTypes for CheckedStorageField {
 }
 
 impl RewriteTypes for CheckedCapture {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             binding: _,
@@ -1242,7 +1290,7 @@ impl RewriteTypes for CheckedCapture {
 }
 
 impl RewriteTypes for CheckedTables {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             expressions,
             statements,
@@ -1255,7 +1303,7 @@ impl RewriteTypes for CheckedTables {
 }
 
 impl RewriteTypes for CheckedDefaultWrapper {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             module: _,
             declaration: _,
@@ -1274,7 +1322,7 @@ impl RewriteTypes for CheckedDefaultWrapper {
 }
 
 impl RewriteTypes for ConformanceFacts {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             traits,
             structs: _,
@@ -1295,7 +1343,7 @@ impl RewriteTypes for ConformanceFacts {
 }
 
 impl RewriteTypes for DeclarationEffect {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             raises: _,
             error,
@@ -1311,7 +1359,7 @@ impl RewriteTypes for DeclarationEffect {
 }
 
 impl RewriteTypes for ParameterizedAssociatedType {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             params: _,
@@ -1322,7 +1370,7 @@ impl RewriteTypes for ParameterizedAssociatedType {
 }
 
 impl RewriteTypes for ParameterizedAssociatedValue {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             params,
@@ -1334,7 +1382,7 @@ impl RewriteTypes for ParameterizedAssociatedValue {
 }
 
 impl RewriteTypes for TraitDeclaration {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             param_decls,
@@ -1347,7 +1395,7 @@ impl RewriteTypes for TraitDeclaration {
 }
 
 impl RewriteTypes for TraitRequirement {
-    fn rewrite_types(&mut self, rewrite: &mut dyn TyRewrite) {
+    fn rewrite_types(&mut self, rewrite: &mut Rewrite<'_>) {
         let Self {
             name: _,
             arity: _,
@@ -1379,15 +1427,26 @@ impl RewriteTypes for TraitRequirement {
 mod tests {
     use super::super::{CheckedInitializer, CheckedNodeId, ValueCategory};
     use super::*;
+    use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced};
+    use pliron::context::Context;
+    use pliron::r#type::TypeHandle;
 
     /// Rewrites `Int` to `Bool`.
     struct IntToBool;
 
-    impl TyRewrite for IntToBool {
-        fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-            (*ty == Ty::int()).then(Ty::bool)
+    impl ParameterReplacer for IntToBool {
+        fn try_replace_type(
+            &self,
+            walk: &mut Replacing<'_, Self>,
+            ty: TypeHandle,
+        ) -> Replaced<TypeHandle> {
+            let ctx = walk.context();
+            let is_int = AstType(ty).is_equal_canon(ctx, AstType::int(ctx));
+            Ok(is_int.then(|| AstType::bool(ctx).0))
         }
+    }
 
+    impl TyRewrite for IntToBool {
         fn expr(
             &mut self,
             expr: &ParamExpr,
@@ -1396,47 +1455,61 @@ mod tests {
         }
     }
 
+    /// `holder` with its `Int`s rewritten to `Bool`.
+    fn rewritten(ctx: &Context, holder: &mut impl RewriteTypes) {
+        holder.rewrite_types(&mut Rewrite {
+            handles: &mut Replacing::new(ctx, &IntToBool),
+            recorded: &mut IntToBool,
+        });
+    }
+
     #[test]
     fn rewrites_a_node_type_and_its_op() {
+        let ctx = &Context::new();
         let mut node = CheckedExpr {
             id: CheckedNodeId::default(),
             op: CheckedOp::Implicit {
-                op: ImplicitOp::Materialize { target: Ty::int() },
+                op: ImplicitOp::Materialize {
+                    target: AstType::int(ctx),
+                },
                 operand: CheckedNodeId::default(),
             },
             span: (3, 7),
             source: None,
             syntax_id: mojito_common::token::SyntaxId(0),
-            ty: Some(Ty::int()),
+            ty: Some(AstType::int(ctx)),
             place_ty: None,
-            binding_ty: Some(TyKind::Tuple(vec![Ty::int()]).into()),
+            binding_ty: Some(AstType::list_of(ctx, AstType::int(ctx))),
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
             comprehension_bindings: Vec::new(),
             call_transfers: Vec::new(),
         };
-        node.rewrite_types(&mut IntToBool);
-        assert_eq!(node.ty, Some(Ty::bool()));
-        assert_eq!(
-            node.binding_ty,
-            Some(TyKind::Tuple(vec![Ty::bool()]).into())
+        rewritten(ctx, &mut node);
+        let is_bool = |ty: AstType| ty.is_equal_canon(ctx, AstType::bool(ctx));
+        assert!(node.ty.is_some_and(is_bool));
+        let bools = AstType::list_of(ctx, AstType::bool(ctx));
+        assert!(
+            node.binding_ty
+                .is_some_and(|ty| ty.is_equal_canon(ctx, bools))
         );
         assert!(matches!(
             &node.op,
             CheckedOp::Implicit {
                 op: ImplicitOp::Materialize { target, .. },
                 ..
-            } if *target == Ty::bool()
+            } if is_bool(*target)
         ));
     }
 
     #[test]
     fn rewrites_the_type_a_callee_constructs() {
+        let ctx = &Context::new();
         let mut callee = CheckedCallee {
             construction: Some(Box::new(CheckedConstruction::Initializer(Box::new(
                 CheckedInitializer {
-                    ty: Ty::int(),
+                    ty: AstType::int(ctx),
                     trait_name: "Defaultable".to_string(),
                     requirement: mojito_types::symbol_ref::SymbolRef::new(
                         "__trait_dispatch.__init__$ov$",
@@ -1445,10 +1518,10 @@ mod tests {
             )))),
             ..CheckedCallee::default()
         };
-        callee.rewrite_types(&mut IntToBool);
+        rewritten(ctx, &mut callee);
         assert!(matches!(
             callee.construction.as_deref(),
-            Some(CheckedConstruction::Initializer(initializer)) if initializer.ty == Ty::bool()
+            Some(CheckedConstruction::Initializer(initializer)) if initializer.ty.is_equal_canon(ctx, AstType::bool(ctx))
         ));
     }
 }

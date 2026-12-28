@@ -396,8 +396,10 @@ impl Checker<'_> {
             )?;
             // Lowering names the static by, and hands the elaborator, the
             // instance the receiver denotes.
-            self.record_at(object.source_span()).ty =
-                Some(self.instance_of(name, &self.held_arguments(&applied.args)?)?);
+            self.record_at(object.source_span()).ty = Some(held(
+                self.seam
+                    .applied(name, &self.held_arguments(&applied.args)?),
+            )?);
             // A receiver spelled through an alias names no struct for
             // lowering to compose the symbol from.
             self.record_at(span.clone())
@@ -680,7 +682,7 @@ impl Checker<'_> {
             let arguments = mojito_types::types::nominal_parts(&instance)
                 .map_or_default(|(_, arguments)| arguments.into_owned());
             if record {
-                self.record_at(object.source_span()).ty = Some(instance);
+                self.record_at(object.source_span()).ty = Some(self.type_handle(&instance)?);
             }
             return Ok(arguments);
         }
@@ -693,7 +695,7 @@ impl Checker<'_> {
         {
             let arguments = arguments.clone();
             if record {
-                self.record_at(object.source_span()).ty = Some(instance);
+                self.record_at(object.source_span()).ty = Some(self.type_handle(&instance)?);
             }
             return Ok(arguments);
         }

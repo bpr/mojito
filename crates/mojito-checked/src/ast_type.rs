@@ -170,6 +170,12 @@ impl AstType {
         Self::scalar(ctx, Dtype::Int)
     }
 
+    /// `UInt`.
+    #[must_use]
+    pub fn uint(ctx: &Context) -> Self {
+        Self::scalar(ctx, Dtype::UInt)
+    }
+
     /// `Bool`.
     #[must_use]
     pub fn bool(ctx: &Context) -> Self {
@@ -237,6 +243,20 @@ impl AstType {
     #[must_use]
     pub fn string_literal(ctx: &Context, slot: ParamKey) -> Self {
         Self::item(ctx, LangItem::StringLiteral, vec![PayloadTyArg::Val(slot)])
+    }
+
+    /// The type of the string literal `text`.
+    ///
+    /// # Panics
+    ///
+    /// Never: a string is a constant.
+    #[must_use]
+    pub fn string_literal_of(ctx: &Context, text: &str) -> Self {
+        let slot = PayloadValue::KgenString(text.to_string());
+        Self::string_literal(
+            ctx,
+            value::constant_of(ctx, slot).expect("a string is a constant"),
+        )
     }
 
     /// The builtin `index`.
@@ -739,6 +759,14 @@ impl AstType {
     pub fn generic_func(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
         self.dyn_cast::<GeneratorType>(ctx)
             .filter(|generator| isa::<FuncType>(ctx, generator.body))
+    }
+
+    /// Whether a value of the type is a function value: a function's, or a
+    /// generic one's that declares origins alone.
+    #[must_use]
+    pub fn is_runtime_function(self, ctx: &Context) -> bool {
+        utils::function(ctx, self.0).is_some()
+            && !type_decl_info::is_parametric_function(ctx, self.0)
     }
 
     /// The generator the type is, when applying it yields no function.

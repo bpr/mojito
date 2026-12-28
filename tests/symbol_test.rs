@@ -55,8 +55,9 @@ fn emitted_names(program: &[mojito::Stmt]) -> HashSet<String> {
 
 /// The declarations of `program`.
 fn declared(program: &[mojito::Stmt]) -> Declarations {
-    let checked = mojito::check_program(&registered_context(), program).expect("type error");
-    mojito::emit::declare_program(&checked, None).declarations
+    let ctx = registered_context();
+    let checked = mojito::check_program(&ctx, program).expect("type error");
+    mojito::emit::declare_program(&ctx, &checked, None).declarations
 }
 
 #[test]

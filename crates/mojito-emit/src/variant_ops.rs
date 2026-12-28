@@ -6,6 +6,8 @@
 //! ([`Emitter::lvalue`]'s payload step) its value read loads, and so is
 //! `unsafe_get` of a storage that has a place.
 
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::types::VariantType;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -17,9 +19,8 @@ use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use mojito_dialect::mojito::variant::{VariantTagOp, VariantTakeOp};
 use mojito_dialect::place::UseMode;
-use mojito_dialect::types::import_type;
 use mojito_hir::hir::HirExpr;
-use mojito_types::types::{Ty, TyKind, VariantIndex};
+use mojito_types::types::VariantIndex;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
@@ -37,7 +38,7 @@ impl Emitter<'_> {
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Variant");
         };
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         match op {
@@ -57,8 +58,7 @@ impl Emitter<'_> {
                 index,
                 payload,
             } => {
-                let payload =
-                    self.placed_payload(ctx, node, operand, self.imported(ctx, payload)?)?;
+                let payload = self.placed_payload(ctx, node, operand, payload.0)?;
                 self.made_variant(ctx, node, (alternatives, index), payload)
             }
             VariantOp::Project { .. } => self.payload_read(ctx, (expression, node), ty, uses),
@@ -142,15 +142,18 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        (alternatives, index): (&[Ty], &VariantIndex),
+        (alternatives, index): (&[AstType], &VariantIndex),
         payload: Value,
     ) -> Result<Value, EmitError> {
         let dest = self.fresh(&node.location(), None);
-        let ty = Ty::new(TyKind::Variant(alternatives.to_vec()));
-        let into = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+        let held = alternatives
+            .iter()
+            .map(|alternative| alternative.0)
+            .collect();
+        let into = VariantType::get(ctx, held).into();
         let index = GepIndex::import(ctx, index).map_err(|error| self.failed(&error))?;
         let payload_ty = index.known().and_then(|at| alternatives.get(at));
-        let moved_by = match self.imported_option(ctx, payload_ty)? {
+        let moved_by = match payload_ty.copied().map(TypeHandle::from) {
             Some(ty) => self.constructor(ctx, ty, UseMode::Move)?,
             None => None,
         };

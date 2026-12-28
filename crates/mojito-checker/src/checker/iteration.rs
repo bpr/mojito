@@ -112,9 +112,10 @@ impl Checker<'_> {
         let mode = protocol.mode;
         self.attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
         self.resolve_iterator_origin(source, &mut protocol)?;
-        protocol.iterator_ty = self.settle_member_mutabilities(&protocol.iterator_ty);
+        let iterator_ty = self.held_type(protocol.iterator_ty)?;
+        protocol.iterator_ty = self.type_handle(&self.settle_member_mutabilities(&iterator_ty))?;
         if let Some(resolved) =
-            Self::resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)
+            self.resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)?
         {
             yielded_ty = resolved;
         }
@@ -197,8 +198,8 @@ impl Checker<'_> {
                     Ok(CheckedIterationBinding {
                         mode,
                         action: IterationBindingAction::BorrowReference,
-                        yielded_ty: yielded_ty.clone(),
-                        binding_ty: Ty::lit_ref(binding),
+                        yielded_ty: self.type_handle(yielded_ty)?,
+                        binding_ty: self.type_handle(&Ty::lit_ref(binding))?,
                         mutable: false,
                     })
                 }
@@ -217,16 +218,16 @@ impl Checker<'_> {
                     Ok(CheckedIterationBinding {
                         mode,
                         action: IterationBindingAction::CopyReference,
-                        yielded_ty: yielded_ty.clone(),
-                        binding_ty: reference.referent.clone(),
+                        yielded_ty: self.type_handle(yielded_ty)?,
+                        binding_ty: self.type_handle(&reference.referent)?,
                         mutable: true,
                     })
                 }
                 BindingMode::Ref => Ok(CheckedIterationBinding {
                     mode,
                     action: IterationBindingAction::BorrowReference,
-                    yielded_ty: yielded_ty.clone(),
-                    binding_ty: yielded_ty.clone(),
+                    yielded_ty: self.type_handle(yielded_ty)?,
+                    binding_ty: self.type_handle(yielded_ty)?,
                     mutable: reference.mutability == Mutability::Mutable,
                 }),
             };
@@ -244,8 +245,8 @@ impl Checker<'_> {
             return Ok(CheckedIterationBinding {
                 mode,
                 action: IterationBindingAction::MoveValue,
-                yielded_ty: yielded_ty.clone(),
-                binding_ty: yielded_ty.clone(),
+                yielded_ty: self.type_handle(yielded_ty)?,
+                binding_ty: self.type_handle(yielded_ty)?,
                 mutable: true,
             });
         }
@@ -276,8 +277,8 @@ impl Checker<'_> {
         Ok(CheckedIterationBinding {
             mode,
             action: IterationBindingAction::BorrowValue,
-            yielded_ty: yielded_ty.clone(),
-            binding_ty: yielded_ty.clone(),
+            yielded_ty: self.type_handle(yielded_ty)?,
+            binding_ty: self.type_handle(yielded_ty)?,
             mutable: mode == BindingMode::Ref,
         })
     }
@@ -357,17 +358,20 @@ impl Checker<'_> {
     /// binder, and stays. Fixed `mut=True`/`mut=False` declarations are never
     /// touched. Returns the resolved yielded type when anything changed.
     pub(super) fn resolve_borrowed_iteration_reference(
+        &self,
         source_mutable: bool,
         iter_ty: &Ty,
         protocol: &mut mojito_checked::checked::IterationProtocol,
-    ) -> Option<Ty> {
+    ) -> Result<Option<Ty>, TypeError> {
         use mojito_types::origin::{Mutability, Origin};
 
         if protocol.mode != mojito_checked::checked::IterationMode::Borrowed {
-            return None;
+            return Ok(None);
         }
         let next = &mut protocol.next;
-        let reference = next.reference_result.as_mut()?;
+        let Some(reference) = next.reference_result.as_mut() else {
+            return Ok(None);
+        };
         let mut resolved = matches!(reference.mutability, Mutability::Param(_));
         if resolved {
             reference.mutability = if source_mutable {
@@ -386,11 +390,11 @@ impl Checker<'_> {
             resolved = true;
         }
         if !resolved {
-            return None;
+            return Ok(None);
         }
         let yielded = Ty::lit_ref(reference.clone());
-        next.result_ty = yielded.clone();
-        Some(yielded)
+        next.result_ty = self.type_handle(&yielded)?;
+        Ok(Some(yielded))
     }
 
     /// Materialize a `StringLiteral` iterable as its nominal `String`
@@ -492,7 +496,7 @@ impl Checker<'_> {
                             .then_some(mojito_types::origin::Mutability::Immutable),
                         prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(&iter, &iter_arguments),
-                        prepare_instantiated_args: iter_arguments,
+                        prepare_instantiated_args: self.argument_handles(&iter_arguments)?,
                         next: Box::new(mojito_checked::checked::CheckedIteratorCall {
                             target: SymbolRef::new(method_lowered_name(
                                 TRAIT_DISPATCH,
@@ -500,9 +504,9 @@ impl Checker<'_> {
                                 &next,
                                 None,
                             )),
-                            result_ty: element,
+                            result_ty: self.type_handle(&element)?,
                             reference_result: None,
-                            raises: Some(exhaustion.clone()),
+                            raises: Some(self.type_handle(&exhaustion)?),
                             result_adapter: Some(
                                 mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference,
                             ),
@@ -510,8 +514,8 @@ impl Checker<'_> {
                             param_decls: Vec::new(),
                             instantiated_args: Vec::new(),
                         }),
-                        iterator_ty,
-                        exhaustion,
+                        iterator_ty: self.type_handle(&iterator_ty)?,
+                        exhaustion: self.type_handle(&exhaustion)?,
                     },
                 ))
             }
@@ -707,13 +711,13 @@ impl Checker<'_> {
         };
         let checked_next = mojito_checked::checked::CheckedIteratorCall {
             target: SymbolRef::new(next_symbol),
-            result_ty: element.clone(),
+            result_ty: self.type_handle(element)?,
             reference_result: reference_result.clone(),
-            raises: next_error.clone(),
+            raises: self.optional_handle(next_error.as_ref())?,
             result_adapter: None,
             refined_bound: None,
             param_decls: declared_call_list(next_sig, next_arguments),
-            instantiated_args: next_arguments.clone(),
+            instantiated_args: self.argument_handles(next_arguments)?,
         };
         // The declared interior projection of the yielded reference. It is
         // retained only while the instantiated origin is still the abstract
@@ -748,7 +752,7 @@ impl Checker<'_> {
                 source_retained: reference_result.is_some()
                     || struct_may_refer_elsewhere(self.ctx, iinfo),
                 prepare: prepare_symbol,
-                prepare_raises: iter_error.clone(),
+                prepare_raises: self.optional_handle(iter_error.as_ref())?,
                 prepare_receiver: match iter_sig.self_convention {
                     Some(
                         mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref,
@@ -762,10 +766,10 @@ impl Checker<'_> {
                 },
                 prepare_refined_bound: None,
                 prepare_param_decls: declared_call_list(iter_sig, iter_arguments),
-                prepare_instantiated_args: iter_arguments.clone(),
-                iterator_ty: it_ty.clone(),
+                prepare_instantiated_args: self.argument_handles(iter_arguments)?,
+                iterator_ty: self.type_handle(&it_ty)?,
                 next: Box::new(checked_next),
-                exhaustion,
+                exhaustion: self.type_handle(&exhaustion)?,
             },
         ))
     }
@@ -773,15 +777,11 @@ impl Checker<'_> {
     /// The parenthesized `@explicit_destroy` obligation of an element type,
     /// appended to residual-abandonment diagnostics so the rejection names
     /// what each abandoned element still requires; empty when undeclared.
-    pub(super) fn residual_obligation_suffix(&self, ty: &Ty) -> String {
-        match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => self
-                .structs
-                .get(name)
-                .and_then(|info| info.explicit_destroy_message.clone())
-                .map_or_default(|message| format!(" ({message})")),
-            _ => String::new(),
-        }
+    pub(super) fn residual_obligation_suffix(&self, ty: AstType) -> String {
+        ty.non_pointer_struct(self.ctx)
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|info| info.explicit_destroy_message.as_ref())
+            .map_or_default(|message| format!(" ({message})"))
     }
 
     /// Enforce current Mojo's owned-iteration element bounds: the consuming
@@ -800,7 +800,7 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        let obligation = self.residual_obligation_suffix(element);
+        let obligation = self.residual_obligation_suffix(self.asked(element));
         Err(TypeError::Unsupported(format!(
             "owned iteration requires 'Movable & Deinitable' elements; non-Deinitable \
              '{element}' cannot be consumed implicitly{obligation}"
@@ -1000,7 +1000,7 @@ impl Checker<'_> {
         let place = source.clone();
         let bound = crate::checker::origins::bind_self_origin_arguments(
             &self.seam,
-            &protocol.iterator_ty,
+            &self.held_type(protocol.iterator_ty)?,
             &place,
             &place,
         );
@@ -1029,7 +1029,7 @@ impl Checker<'_> {
         };
         let args = held(args.into_iter().map(resolve).collect())?;
         let resolved = ParamTypeBody::Assoc { base, name, args };
-        protocol.iterator_ty = self.held_type(ParamType::get(self.ctx, resolved))?;
+        protocol.iterator_ty = AstType(ParamType::get(self.ctx, resolved).into());
         Ok(())
     }
 

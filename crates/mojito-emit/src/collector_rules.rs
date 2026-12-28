@@ -419,7 +419,7 @@ mod tests {
     use mojito_dialect::kgen::param::{ParamKey, import_param};
     use mojito_dialect::kgen::types::{ParamType, ParamTypeBody};
     use mojito_dialect::place::{Place, Proj};
-    use mojito_dialect::types::{PayloadTyArg, import_type};
+    use mojito_dialect::types::PayloadTyArg;
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::types::{Ty, TyKind};
     use pliron::context::Context;
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn whole_slots_are_kept_arguments_then_latest_first_once_and_parts_each_time() {
         let ctx = Context::new();
-        let int = import_type(&ctx, &Ty::int()).expect("imports");
+        let int = closed_type(&ctx, &Ty::int());
         let part = |root| {
             let mut place = Place::root(root, Some(int));
             place.project(Proj::Field("x".into()), int);

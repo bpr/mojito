@@ -194,7 +194,7 @@ impl Checker<'_> {
         self.record_declared_attributes(object.source_span(), &receiver.attributes);
         if !receiver.arguments.is_empty() {
             self.record_at(object.source_span()).ty =
-                self.instance_of(sname, &receiver.arguments).ok();
+                self.seam.applied(sname, &receiver.arguments).ok();
         }
     }
 
@@ -597,14 +597,15 @@ impl Checker<'_> {
             let arguments = self.held_arguments(arguments)?;
             self.record_dtype_parameter_arguments(param_args, &arguments);
             self.record_at(span.clone()).method_instantiation =
-                Some(self.held_arguments(selected.whole_instantiation().unwrap_or_default())?);
+                Some(selected.whole_instantiation().unwrap_or_default().to_vec());
             self.record_folded_bracket_attributes(
                 &span,
                 &crate::checker::call_inference::folded_parameter_attributes(
+                    &self.seam,
                     selected.param_decls.decls(),
                     param_args,
                     &arguments,
-                ),
+                )?,
             );
         }
         let param_types = self.held_types(selected.param_types.clone())?;
@@ -778,7 +779,7 @@ impl Checker<'_> {
                 reference_result: returned,
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
             },
-        )?;
+        );
         if let Some(error) = raises {
             self.require_call_error(
                 span,

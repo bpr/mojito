@@ -5,6 +5,7 @@
 //! `SIMD` methods the check reads as one lane op, a parameter member read
 //! through a value, and `external_call` are the same node.
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -44,7 +45,6 @@ use mojito_types::ct::CtValue;
 use mojito_types::mlir::{AtomicOp, MlirLowering, MlirOp, PointerOp, PopOp, SimdReduction};
 use mojito_types::origin::Mutability;
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::Ty;
 
 use crate::emitter::{EmitError, Emitter};
 
@@ -64,7 +64,7 @@ impl Emitter<'_> {
     ) -> Result<Value, EmitError> {
         let operands = &expression.children;
         let location = node.location();
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         let at = (&location, ty);
@@ -143,7 +143,7 @@ impl Emitter<'_> {
             }
             MlirOpKind::MarkInitialized | MlirOpKind::MarkDestroyed => {
                 self.ownership_mark(ctx, operands, matches!(op, MlirOpKind::MarkInitialized))?;
-                self.none_at(ctx, &location, self.imported(ctx, &Ty::none())?)
+                self.none_at(ctx, &location, AstType::none(ctx).0)
             }
         }
     }
@@ -174,11 +174,11 @@ impl Emitter<'_> {
             });
         if unused {
             for operand in &self.handled(expression).children {
-                if self.unread_place(operand) {
+                if self.unread_place(ctx, operand) {
                     continue;
                 }
                 let value = self.value(ctx, operand)?;
-                if self.owned_operand_ty(ctx, operand)?.is_some() {
+                if self.owned_operand_ty(ctx, operand).is_some() {
                     self.temporary_operand_slot(ctx, operand, value, ARRAY_SLOT)?;
                 }
             }
@@ -353,7 +353,7 @@ impl Emitter<'_> {
             return self.refuse("mlir.operands");
         };
         let value = self.value(ctx, operand)?;
-        let Some(source) = self.node_ty(ctx, operand.node)? else {
+        let Some(source) = self.node_ty(operand.node) else {
             return self.refuse("expr.untyped");
         };
         Ok(self.rebound_value(ctx, value, (source, ty), location))
@@ -417,7 +417,7 @@ impl Emitter<'_> {
                 let reference = untracked(ctx, element, true, space);
                 let reference = self.converted_pointer(ctx, *pointer, (at.0, reference))?;
                 let op = RefStoreOp::new(ctx, bits, reference, None).get_operation();
-                self.yielded(ctx, op, (at.0, self.imported(ctx, &Ty::none())?))
+                self.yielded(ctx, op, (at.0, AstType::none(ctx).0))
             }
             _ => self.refuse("mlir.operands"),
         }
@@ -529,10 +529,10 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        let Some(ty) = self.owned_operand_ty(ctx, operand)? else {
+        let Some(ty) = self.owned_operand_ty(ctx, operand) else {
             return self.value(ctx, operand);
         };
-        if self.names_place(operand) && self.field_chain(operand) {
+        if self.names_place(ctx, operand) && self.field_chain(operand) {
             let place = self.place(ctx, operand)?;
             let value = self.load_place(ctx, &place, ty, (&location, place.root))?;
             self.value_tys.insert(value, ty);
@@ -544,14 +544,9 @@ impl Emitter<'_> {
     }
 
     /// The type of `operand` when it is concrete and owns droppable storage.
-    fn owned_operand_ty(
-        &self,
-        ctx: &Context,
-        operand: &HirExpr,
-    ) -> Result<Option<TypeHandle>, EmitError> {
-        Ok(self
-            .node_ty(ctx, self.handled(operand).node)?
-            .filter(|ty| owns_droppable_storage(ctx, *ty) && !isa::<ParamType>(ctx, *ty)))
+    fn owned_operand_ty(&self, ctx: &Context, operand: &HirExpr) -> Option<TypeHandle> {
+        self.node_ty(self.handled(operand).node)
+            .filter(|ty| owns_droppable_storage(ctx, *ty) && !isa::<ParamType>(ctx, *ty))
     }
 
     /// The hidden slot, named `prefix` and its register, that `value`, the
@@ -563,7 +558,7 @@ impl Emitter<'_> {
         value: Value,
         prefix: &str,
     ) -> Result<VarId, EmitError> {
-        let ty = self.value_or_node_ty(ctx, value, operand.node)?;
+        let ty = self.value_or_node_ty(value, operand.node);
         let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied()) else {
             return self.refuse("expr.untyped");
         };

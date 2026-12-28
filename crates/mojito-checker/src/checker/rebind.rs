@@ -23,25 +23,19 @@ impl Checker<'_> {
     /// `ty` to the arm. `None` when nothing refines.
     pub(super) fn refined_use(&self, expr: &Expr, ty: AstType) -> Option<AstType> {
         let arm = self.select_conditional_arm(ty)?;
-        self.record_rebind(expr, ty, arm).ok()?;
+        self.record_rebind(expr, ty, arm);
         Some(arm)
     }
 
     /// Record that the value of `expr` is rebound from `operand` to
     /// `dest`, replacing any assertion the node held.
-    pub(super) fn record_rebind(
-        &self,
-        expr: &Expr,
-        operand: AstType,
-        dest: AstType,
-    ) -> Result<(), TypeError> {
+    pub(super) fn record_rebind(&self, expr: &Expr, operand: AstType, dest: AstType) {
         let assertion = mojito_checked::checked::RebindAssertion {
-            operand: self.held_type(operand)?,
-            dest: self.held_type(dest)?,
+            operand,
+            dest,
             by_value: self.rebinds_by_value(operand),
         };
         self.record_at(expr.source_span()).rebind_assertion = Some(assertion);
-        Ok(())
     }
 
     /// Record that the value of `expr`, converted to `refined` (the arm
@@ -49,27 +43,20 @@ impl Checker<'_> {
     /// rebound to `to`, as upstream's `emitZeroCostConvert` emits the
     /// `kgen.rebind`. An assertion already on the node keeps its operand,
     /// the two composing into one; an identity records nothing.
-    pub(super) fn record_conversion_rebind(
-        &self,
-        expr: &Expr,
-        refined: AstType,
-        to: AstType,
-    ) -> Result<(), TypeError> {
-        let (refined, to) = (self.held_type(refined)?, self.held_type(to)?);
+    pub(super) fn record_conversion_rebind(&self, expr: &Expr, refined: AstType, to: AstType) {
         let mut facts = self.record_at(expr.source_span());
         let operand = facts
             .rebind_assertion
             .as_ref()
-            .filter(|assertion| assertion.dest == refined)
-            .map_or_else(|| refined, |assertion| assertion.operand.clone());
-        facts.rebind_assertion =
-            (operand != to).then(|| mojito_checked::checked::RebindAssertion {
-                by_value: self.rebinds_by_value(self.asked(&operand)),
+            .filter(|assertion| assertion.dest.is_equal_canon(self.ctx, refined))
+            .map_or(refined, |assertion| assertion.operand);
+        facts.rebind_assertion = (!operand.is_equal_canon(self.ctx, to)).then(|| {
+            mojito_checked::checked::RebindAssertion {
+                by_value: self.rebinds_by_value(operand),
                 operand,
                 dest: to,
-            });
-        drop(facts);
-        Ok(())
+            }
+        });
     }
 
     /// Whether a refinement rebind of a value of type `operand` is by

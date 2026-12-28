@@ -1309,16 +1309,18 @@ package's checked syntax.
 | W7.13d | R3754 (landed 2026-12-28) | A resolved call holds its types as `Ty`s. Landed with a call's types made handles once, when it is resolved, and a static called by the signature selected. What was found is below. | None of the four rows holds a `Ty`. | W7.13c |
 | W7.13e | R3755 (landed 2026-12-28) | Inferring an expression gives a `Ty`. Landed as an `AstType` from `infer` and every function that types an argument by its expected type, with the rule of each expression kind still over a `Ty` (W7.13f). What was found is below. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
 | W7.13f | R3760 (landed 2026-12-28) | The rule of each expression kind gives a `Ty`, which `infer` converts. Landed with every such rule, `Checker::lookup`, and the operand rules of the MLIR ops over handles. What was found is below. | No `infer_*` function names `Ty` in its signature, and `Checker::lookup` gives an `AstType`. | W7.13e |
-| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
+| W7.14 | R3579 (landed 2026-12-28) | A checked fact holds a `Ty`, which the emitter imports. Landed with every type and bracket argument of a fact a handle, the emitter typing a value by its fact and a callee by its op. What was found is below. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
+| W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
+| W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
 | W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14b |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
-| W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.20 |
+| W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20 |
 | W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
 
 #### W8: a body is final when its check ends
@@ -2496,6 +2498,27 @@ package's checked syntax.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over
     2,273. Checking the bundled library from source takes the time it did
     (9.2 s in a release build).
+- What R3579 (W7.14) found, on 2026-12-28:
+  - The entry's test, that no file of `mojito-emit` calls `import_type`, could
+    be met with the work undone: `closed_type`, `Emitter::imported`, and
+    `import_ty_args` import types as well. None has a caller there now, but for
+    `import_ty_args` over the arguments of a `ParamDecl` (R3750).
+  - A callee's op did not exist until its body was emitted, so a call further up
+    had no op to read. Each function's op is placed first, and its body fills
+    it.
+  - The closures' rewrite, a package unit's encoding, and the seal each took a
+    context. A program of the check is read in the context it was checked in,
+    which a compile already kept (R3735).
+  - `AstType` has no `==`. The facts that derived one are compared by
+    `is_equal_canon`, or not at all.
+  - Two things still hold `Ty`s that a handle stands for: a table's row, whose
+    readers are the resolver's too (W7.14c), and a lowered declaration, whose
+    trait requirements are `static` and which every context shares (W7.14d).
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over the
+    397 programs sampled. The bundled library's package is 5% smaller (5.73 MB
+    from 6.00), a type being an entry of its section once. Checking the library
+    from source takes the time it did (9 s in a release build), and so does
+    checking a program against its package.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

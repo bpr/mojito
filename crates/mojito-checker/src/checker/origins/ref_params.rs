@@ -390,7 +390,7 @@ impl Checker<'_> {
         binding: mojito_types::origin::OwnerId,
         ty: AstType,
         kind: mojito_ast::ast::CaptureKind,
-    ) -> Result<mojito_checked::checked::CheckedCapture, TypeError> {
+    ) -> mojito_checked::checked::CheckedCapture {
         use mojito_types::origin::{CaptureAccess, CaptureOrigin, Origin, OriginPlace};
         // A `ref` capture takes the captured binding's mutability, as
         // upstream's `ref` convention takes its origin's.
@@ -421,14 +421,14 @@ impl Checker<'_> {
             mojito_ast::ast::CaptureKind::Copy | mojito_ast::ast::CaptureKind::Move => {}
         }
         let origins = mojito_types::origin::CaptureOriginSet::concrete(origins).0;
-        Ok(mojito_checked::checked::CheckedCapture {
+        mojito_checked::checked::CheckedCapture {
             name: name.to_string(),
             binding,
-            ty: self.held_type(ty)?,
+            ty,
             kind,
             origins,
             binds_reference: self.owner_binds_reference(binding),
-        })
+        }
     }
 
     pub(in crate::checker) fn type_storage_contains(
@@ -703,8 +703,7 @@ impl Checker<'_> {
                     .borrow()
                     .get(&expression.source_span())
                     .and_then(|facts| facts.selected_call.as_deref())
-                    && let Some(pointer) = contract.result_ty.pointer_lit_ref()
-                    && let Some(origin) = pointer.origin.pointer_loan_origin()
+                    && let Some(origin) = self.pointer_loan_origin(contract.result_ty)
                 {
                     return vec![origin];
                 }
@@ -807,24 +806,26 @@ impl Checker<'_> {
                 facts.implicit_conversion.as_ref()
             })
             .and_then(|conversion| {
-                mojito_types::types::nominal_parts(&conversion.ty).map(|(_, arguments)| {
-                    arguments
-                        .iter()
-                        .filter_map(|argument| match argument {
-                            mojito_types::types::TyArg::Origin(origin, ..) => {
-                                Some(origin.uncast().clone())
-                            }
-                            _ => None,
-                        })
-                        .filter(|origin| {
-                            matches!(origin, Origin::Place(place)
-                            if place.path.iter().any(|segment| matches!(
-                                segment,
-                                mojito_types::origin::OriginSeg::Interior(_)
-                            )))
-                        })
-                        .collect()
-                })
+                mojito_types::types::nominal_parts(&self.held_type(conversion.ty).ok()?).map(
+                    |(_, arguments)| {
+                        arguments
+                            .iter()
+                            .filter_map(|argument| match argument {
+                                mojito_types::types::TyArg::Origin(origin, ..) => {
+                                    Some(origin.uncast().clone())
+                                }
+                                _ => None,
+                            })
+                            .filter(|origin| {
+                                matches!(origin, Origin::Place(place)
+                                if place.path.iter().any(|segment| matches!(
+                                    segment,
+                                    mojito_types::origin::OriginSeg::Interior(_)
+                                )))
+                            })
+                            .collect()
+                    },
+                )
             })
             .unwrap_or_default();
         if !named.is_empty() {
@@ -937,11 +938,21 @@ impl Checker<'_> {
         expression: &Expr,
     ) -> Option<Vec<mojito_types::origin::Origin>> {
         let ty = self.fact(&expression.source_span(), |facts| facts.ty.as_ref())?;
-        if self.asked(&ty).kgen_pointee(self.ctx).is_some() {
+        if ty.kgen_pointee(self.ctx).is_some() {
             return Some(Vec::new());
         }
-        ty.pointer_lit_ref()
-            .map(|pointer| pointer.origin.pointer_loan_origin().into_iter().collect())
+        ty.is_pointer(self.ctx)
+            .then(|| self.pointer_loan_origin(ty).into_iter().collect())
+    }
+
+    /// The origin a use of a pointer of `ty` borrows.
+    fn pointer_loan_origin(&self, ty: AstType) -> Option<mojito_types::origin::Origin> {
+        let pointer = ty.pointer_lit_ref(self.ctx)?;
+        self.seam
+            .reference_record(&pointer)
+            .ok()?
+            .origin
+            .pointer_loan_origin()
     }
 }
 

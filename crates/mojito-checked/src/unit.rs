@@ -6,6 +6,7 @@
 //! whose applications are lifted. It lowers to one function (none for a
 //! constant or a requirement) and every function lifted from it.
 
+use crate::ast_type::{AstType, Seam};
 use crate::checked::{
     AnnotationSite, CheckedDefaultWrapper, CheckedProgram, CheckedStmtId, CheckedStmtOp,
     CheckedStruct, CheckedTables, DeclarationEffect, DeclarationSites, GenericSite, StructShell,
@@ -16,7 +17,8 @@ use mojito_common::token::SyntaxId;
 use mojito_dialect::declaration::{StructDeclaration, TraitDeclaration};
 use mojito_dialect::package_declarations::LibraryRoot;
 use mojito_types::origin::encoding_packaged_owners;
-use mojito_types::types::{GenericConstraint, ParamDecl, Ty};
+use mojito_types::types::{GenericConstraint, ParamDecl};
+use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -192,11 +194,15 @@ impl<'a> MemberOwner<'a> {
     /// The type a member's `self` names when its signature records none:
     /// a struct's [`StructDeclaration::self_type`] over `binders`, its
     /// [`Self::binders`], a trait's [`TraitDeclaration::self_type`].
-    pub fn self_type(&self, binders: &[ParamDecl]) -> Ty {
-        match self {
+    ///
+    /// # Errors
+    ///
+    /// Binders no dialect holds.
+    pub fn self_type(&self, ctx: &Context, binders: &[ParamDecl]) -> Result<AstType, String> {
+        Seam::new(ctx).handle(&match self {
             Self::Trait { name, .. } => TraitDeclaration::self_type(name),
             Self::Struct { name, .. } => StructDeclaration::self_type(name, binders),
-        }
+        })
     }
 }
 
@@ -811,7 +817,7 @@ impl UnitKey for GenericSite {
 /// site, as a declaration's op holds its attributes.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct SiteFacts {
-    checked_types: Vec<(AnnotationSite, Ty)>,
+    checked_types: Vec<(AnnotationSite, AstType)>,
     generic_parameters: Vec<(GenericSite, Vec<ParamDecl>)>,
     declaration_effects: Vec<(AnnotationSite, DeclarationEffect)>,
 }
@@ -920,45 +926,21 @@ fn shares<K: SiteKey + Clone, V: Clone>(
 mod tests {
     use super::*;
 
+    use crate::checked::{
+        CheckedCallee, CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, EffectFacts,
+        ValueCategory,
+    };
+    use mojito_ast::ast::{Expr, ExprKind, Stmt, StmtKind};
+    use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
+    use mojito_dialect::types::PayloadTyArg;
+    use mojito_types::origin::Origin;
+    use mojito_types::param_expr::ParamContext;
+    use mojito_types::types::{Ty, TyArg, list_type};
+    use pliron::printable::Printable;
+
     #[test]
     fn a_unit_decodes_under_another_root() {
-        use crate::checked::{
-            CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, EffectFacts, ValueCategory,
-        };
-        use mojito_ast::ast::{Expr, ExprKind, Stmt, StmtKind};
-        let mut statement = Stmt::new(
-            StmtKind::Expr(Expr::new(ExprKind::Bool(true), (4, 8))),
-            (4, 8),
-        );
-        mojito_ast::ast::stamp_source(std::slice::from_mut(&mut statement), "/a/stdlib/std/x.mojo");
-        let StmtKind::Expr(expression) = &statement.kind else {
-            return;
-        };
-        let mut program = CheckedTables::default();
-        program.expressions.push(CheckedExpr {
-            id: CheckedNodeId(0),
-            op: CheckedOp::Bool(true),
-            span: expression.span,
-            source: expression.source.clone(),
-            syntax_id: expression.syntax_id,
-            ty: None,
-            place_ty: None,
-            binding_ty: None,
-            category: ValueCategory::Value,
-            binding: None,
-            effects: EffectFacts::default(),
-            comprehension_bindings: Vec::new(),
-            call_transfers: Vec::new(),
-        });
-        program.statements.push(CheckedStmt {
-            id: CheckedStmtId(0),
-            op: CheckedStmtOp::Expr(CheckedNodeId(0)),
-            span: statement.span,
-            module: statement.module.clone(),
-            syntax_id: statement.syntax_id,
-            binding: None,
-            binding_ty: None,
-        });
+        let program = one_expression(CheckedOp::Bool(true), None);
         let unit = CheckedUnit::extracted(
             &LoweringUnit::Function {
                 root: CheckedStmtId(0),
@@ -998,5 +980,114 @@ mod tests {
             canonical: "/c/stdlib".to_string(),
         };
         assert!(unit.encode(&elsewhere).is_err());
+    }
+
+    /// A unit holds its facts' types as entries of its package's section, a
+    /// callee's arguments of each kind among them.
+    #[test]
+    fn a_unit_round_trips_the_types_it_holds() {
+        let ctx = &mut Context::new();
+        let seam = Seam::new(ctx);
+        let arguments = [
+            TyArg::Ty(list_type(Ty::int())),
+            TyArg::Val(ParamContext::shared().boolean(true)),
+            TyArg::origin(Origin::Static),
+        ]
+        .map(|argument| seam.argument(&argument).expect("the argument is held"))
+        .to_vec();
+        let callee = CheckedCallee {
+            instantiated_args: Some(arguments.clone()),
+            ..CheckedCallee::default()
+        };
+        let ty = AstType::int(ctx);
+        let program = one_expression(
+            CheckedOp::Identifier("f".to_string(), Some(Box::new(callee))),
+            Some(ty),
+        );
+        let unit = CheckedUnit::extracted(
+            &LoweringUnit::Function {
+                root: CheckedStmtId(0),
+            },
+            &program,
+        );
+        let root = LibraryRoot {
+            stamped: "/a/stdlib".to_string(),
+            canonical: "/a/stdlib".to_string(),
+        };
+        let mut section = SectionWriter::new(None);
+        let bytes = encoding(ctx, &mut section, || unit.encode(&root)).expect("encodes");
+        let entries = section.finish();
+        let range = 0..entries.len();
+        let section = Arc::new(Section::new(Arc::new(entries), range, None).expect("opens"));
+
+        let into = &mut Context::new();
+        section.attach(into);
+        let decoded = decoding(into, &section, || CheckedUnit::decode(&bytes, &root))
+            .expect("decodes under a context of its own");
+        let node = decoded
+            .tables
+            .expression(CheckedNodeId(0))
+            .expect("the unit holds its expression");
+        assert!(node.ty.is_some_and(|ty| ty.is_int(into)));
+        let CheckedOp::Identifier(_, Some(callee)) = &node.op else {
+            panic!("the expression keeps its op: {:?}", node.op);
+        };
+        let read = callee
+            .instantiated_args
+            .as_deref()
+            .expect("the callee keeps its arguments");
+        assert_eq!(displayed(into, read), displayed(ctx, &arguments));
+        assert!(matches!(
+            read,
+            [
+                PayloadTyArg::Ty(_),
+                PayloadTyArg::Val(_),
+                PayloadTyArg::Origin { .. }
+            ]
+        ));
+    }
+
+    fn displayed(ctx: &Context, arguments: &[PayloadTyArg]) -> Vec<String> {
+        arguments
+            .iter()
+            .map(|argument| argument.disp(ctx).to_string())
+            .collect()
+    }
+
+    /// The nodes of one statement, an expression of the operation `op`.
+    fn one_expression(op: CheckedOp, ty: Option<AstType>) -> CheckedTables {
+        let mut statement = Stmt::new(
+            StmtKind::Expr(Expr::new(ExprKind::Bool(true), (4, 8))),
+            (4, 8),
+        );
+        mojito_ast::ast::stamp_source(std::slice::from_mut(&mut statement), "/a/stdlib/std/x.mojo");
+        let mut program = CheckedTables::default();
+        if let StmtKind::Expr(expression) = &statement.kind {
+            program.expressions.push(CheckedExpr {
+                id: CheckedNodeId(0),
+                op,
+                span: expression.span,
+                source: expression.source.clone(),
+                syntax_id: expression.syntax_id,
+                ty,
+                place_ty: None,
+                binding_ty: None,
+                category: ValueCategory::Value,
+                binding: None,
+                effects: EffectFacts::default(),
+                comprehension_bindings: Vec::new(),
+                call_transfers: Vec::new(),
+            });
+        }
+        program.statements.push(CheckedStmt {
+            id: CheckedStmtId(0),
+            op: CheckedStmtOp::Expr(CheckedNodeId(0)),
+            span: statement.span,
+            module: statement.module.clone(),
+            syntax_id: statement.syntax_id,
+            binding: None,
+            binding_ty: None,
+        });
+        program
     }
 }

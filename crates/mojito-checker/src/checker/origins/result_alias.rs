@@ -160,9 +160,9 @@ impl Checker<'_> {
     ) -> Vec<mojito_types::origin::Origin> {
         let checked = self.fact(&expression.source_span(), |facts| facts.ty.as_ref());
         if checked.is_some_and(|ty| {
-            !ty.is_pointer()
-                && !self.type_may_carry_loans(self.asked(&ty))
-                && !self.type_contains_reference(self.asked(&ty))
+            !ty.is_pointer(self.ctx)
+                && !self.type_may_carry_loans(ty)
+                && !self.type_contains_reference(ty)
         }) {
             return Vec::new();
         }

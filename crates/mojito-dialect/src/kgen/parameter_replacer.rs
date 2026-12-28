@@ -111,6 +111,18 @@ pub trait ParameterReplacer {
         Ok(None)
     }
 
+    /// The replacement of a reference to the function `symbol` at
+    /// `arguments`, a constant's, a callable default's, or the one a function
+    /// type's defaults are declared by.
+    fn try_replace_symbol(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        _symbol: &str,
+        _arguments: &[PayloadTyArg],
+    ) -> Replaced<(String, Vec<PayloadTyArg>)> {
+        Ok(None)
+    }
+
     /// The replacement of the binder a constraint or a callable default
     /// names, which has no type there.
     fn try_replace_binder(
@@ -335,10 +347,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     body,
                 }
             }
-            PayloadValue::FuncSymbol { symbol, arguments } => PayloadValue::FuncSymbol {
-                symbol: symbol.clone(),
-                arguments: self.ty_args(arguments)?,
-            },
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                let (symbol, arguments) = self.symbol(symbol, arguments)?;
+                PayloadValue::FuncSymbol { symbol, arguments }
+            }
             PayloadValue::Int(_)
             | PayloadValue::UInt(_)
             | PayloadValue::Index(_)
@@ -1086,10 +1098,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     PogDefault::Value(key) => PogDefault::Value(walk.param(*key)?),
                     PogDefault::Type(ty) => PogDefault::Type(walk.ty(*ty)?),
                     PogDefault::Callable(key) => PogDefault::Callable(walk.callable_default(*key)?),
-                    PogDefault::Declared { symbol, arguments } => PogDefault::Declared {
-                        symbol: symbol.clone(),
-                        arguments: walk.ty_args(arguments)?,
-                    },
+                    PogDefault::Declared { symbol, arguments } => {
+                        let (symbol, arguments) = walk.symbol(symbol, arguments)?;
+                        PogDefault::Declared { symbol, arguments }
+                    }
                     // An argument's default is its own function's, which
                     // names none of the signature's parameters.
                     known @ (PogDefault::Absent | PogDefault::Elided | PogDefault::Argument(_)) => {
@@ -1108,6 +1120,20 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             pogs,
             body_constraints,
         })
+    }
+
+    /// A reference to the function `symbol` at `arguments` with its parts
+    /// replaced.
+    fn symbol(
+        &mut self,
+        symbol: &str,
+        arguments: &[PayloadTyArg],
+    ) -> Result<(String, Vec<PayloadTyArg>), ParamError> {
+        let replacer = self.replacer;
+        match replacer.try_replace_symbol(self, symbol, arguments)? {
+            Some(replaced) => Ok(replaced),
+            None => Ok((symbol.to_string(), self.ty_args(arguments)?)),
+        }
     }
 
     fn callable_default(
@@ -1135,10 +1161,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 }
             }
             CallableDefaultPayload::Symbol { symbol, arguments } => {
-                CallableDefaultPayload::Symbol {
-                    symbol: symbol.clone(),
-                    arguments: self.ty_args(arguments)?,
-                }
+                let (symbol, arguments) = self.symbol(symbol, arguments)?;
+                CallableDefaultPayload::Symbol { symbol, arguments }
             }
             CallableDefaultPayload::If {
                 condition,

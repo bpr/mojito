@@ -675,6 +675,17 @@ pub fn place_parts(ctx: &Context, origin: OriginKey) -> Option<(OwnerId, Vec<Pay
     }
 }
 
+/// Whether `origin` designates one place, a local or the receiver or a
+/// projection of one, rather than the elements an interior holds.
+pub fn single_place(ctx: &Context, origin: OriginKey) -> bool {
+    let (root, path) = root_and_path(ctx, uncast(ctx, origin));
+    let place = matches!(
+        root.get(ctx),
+        OriginPayload::Local(_) | OriginPayload::SelfRef
+    );
+    place && !matches!(path.last(), Some(PayloadSeg::Interior(_)))
+}
+
 /// The owner of the storage place `origin` is ([`place_parts`]).
 pub fn place_owner(ctx: &Context, origin: OriginKey) -> Option<OwnerId> {
     let mut at = origin;

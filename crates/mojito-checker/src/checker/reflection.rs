@@ -758,6 +758,7 @@ impl Checker<'_> {
             self.type_param_argument(argument, "reflect")?
         };
         let attributes = DeclaredAttributes::of_builtin(
+            &self.seam,
             "reflect",
             T_PARAMS,
             args,

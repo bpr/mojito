@@ -20,6 +20,8 @@
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::types::{DeferredType, ParamListType};
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -45,7 +47,7 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::comptime::{ParamAssertOp, import_assertion};
 use mojito_dialect::kgen::constant::import_const;
-use mojito_dialect::kgen::param::domain::{closed_type, is_function};
+use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::{ParamDeclAttr, import_param};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
@@ -65,14 +67,13 @@ use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::owns_droppable_storage;
-use mojito_dialect::types::{import_type, isa};
+use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::{Mutability, OwnerId};
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
@@ -126,7 +127,7 @@ impl Emitter<'_> {
         if place.proj.is_empty() && place.through.is_none() {
             return self.keep_alive(ctx, place.root);
         }
-        let ty = place.ty.unwrap_or_else(|| closed_type(ctx, &Ty::none()));
+        let ty = place.ty.unwrap_or_else(|| AstType::none(ctx).0);
         let handle = element_lit_ref_type(ctx, ty, false);
         self.place_reference(ctx, place, handle, (location, place.root))
             .map(drop)
@@ -165,7 +166,7 @@ impl Emitter<'_> {
                 include_base_generation: invalidation.include_base_generation,
             };
             let marker = self.fresh(site, Some(root));
-            let ty = import_type(ctx, &Ty::none()).map_err(|error| self.failed(&error))?;
+            let ty = AstType::none(ctx).0;
             let root = self.slot(root)?;
             let op = InteriorsInvalidateOp::new(ctx, root, except, attr, ty).get_operation();
             self.define(ctx, op, &[marker]);
@@ -284,14 +285,14 @@ impl Emitter<'_> {
             ..
         } = &core.op
         {
-            self.store_uninitialized(ctx, (designated, core), self.imported(ctx, element)?, value)?;
+            self.store_uninitialized(ctx, (designated, core), element.0, value)?;
             return Ok(Stored::NoPlace);
         }
         let pointer = match &core.op {
             CheckedOp::Member { field, .. } if field == MLIR_VALUE_FIELD => designated
                 .children
                 .first()
-                .filter(|object| self.pointer_valued(object)),
+                .filter(|object| self.pointer_valued(ctx, object)),
             _ => None,
         };
         let Some(stored) = self.tables.expression(self.tables.held(value.node)) else {
@@ -301,7 +302,7 @@ impl Emitter<'_> {
         let src = self.value(ctx, value)?;
         let mut src = self.call_result_operand(ctx, value, src)?;
         if let Some(ty) = &core.ty {
-            src = self.materialize_at(ctx, src, self.imported(ctx, ty)?, &location)?;
+            src = self.materialize_at(ctx, src, ty.0, &location)?;
         }
         self.flush_anchors(ctx)?;
         let evaluated = self
@@ -315,13 +316,13 @@ impl Emitter<'_> {
             let Some(node) = self.tables.expression(self.handled(object).node) else {
                 return self.refuse("expr.unchecked");
             };
-            let ty = node.ty.clone().unwrap_or_else(Ty::none);
+            let ty = node.ty.unwrap_or_else(|| AstType::none(ctx));
             let retyped = self.fresh(&node.location(), None);
-            let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+            let handle = ty.0;
             let op = mojito_dialect::import::pointer_conversion(ctx, src, handle);
             self.define(ctx, op, &[retyped]);
             let src = op.deref(ctx).get_result(0);
-            self.value_tys.insert(src, self.imported(ctx, &ty)?);
+            self.value_tys.insert(src, ty.0);
             self.store_at(ctx, &place, src)?;
             return Ok(Stored::Place(place));
         }
@@ -512,7 +513,7 @@ impl Emitter<'_> {
     fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
         match instruction {
             HirInstr::Declare { dest, ty, binding } => {
-                self.slot_tys.insert(*dest, self.imported(ctx, ty)?);
+                self.slot_tys.insert(*dest, ty.0);
                 if let Some(binding) = binding {
                     self.owner_slots.insert(*binding, *dest);
                 }
@@ -684,7 +685,7 @@ impl Emitter<'_> {
             } => self.bind(
                 ctx,
                 (*dest, expr),
-                (self.imported_option(ctx, binding_ty.as_ref())?, *binding),
+                (binding_ty.map(TypeHandle::from), *binding),
                 invalidations,
             ),
             HirInstr::BorrowIter {
@@ -710,7 +711,7 @@ impl Emitter<'_> {
                 (orelse.as_ref(), finalbody.as_ref()),
                 (
                     routes,
-                    self.imported_option(ctx, error_ty.as_ref())?,
+                    error_ty.map(TypeHandle::from),
                     reraise_conversion.as_deref(),
                 ),
             ),
@@ -725,12 +726,7 @@ impl Emitter<'_> {
                 call,
                 error,
                 element_ty,
-            } => self.call_next(
-                ctx,
-                (*iter, *raw, self.imported(ctx, element_ty)?),
-                call,
-                self.imported(ctx, error)?,
-            ),
+            } => self.call_next(ctx, (*iter, *raw, element_ty.0), call, error.0),
             HirInstr::BindIteration {
                 raw,
                 dest,
@@ -795,7 +791,7 @@ impl Emitter<'_> {
             Terminator::Raise(value, raised) => {
                 let value = self.value(ctx, value)?;
                 self.flush_anchors(ctx)?;
-                self.raise_exit(ctx, value, self.imported_option(ctx, raised.as_ref())?)?
+                self.raise_exit(ctx, value, raised.map(TypeHandle::from))?
             }
         })
     }
@@ -885,7 +881,7 @@ impl Emitter<'_> {
         let compile_time_only = node
             .ty
             .as_ref()
-            .is_none_or(|ty| matches!(ty.kind(), TyKind::KgenDeferred | TyKind::ParamList(_)));
+            .is_none_or(|ty| ty.isa::<DeferredType>(ctx) || ty.isa::<ParamListType>(ctx));
         if (binding.is_none() && compile_time_only) || (denotes && binding.is_some() && !lifted) {
             return Ok(());
         }
@@ -920,11 +916,11 @@ impl Emitter<'_> {
             CheckedOp::Implicit {
                 op: ImplicitOp::Materialize { target, .. },
                 ..
-            } => Some(self.imported(ctx, target)?),
+            } => Some(target.0),
             _ => None,
         };
         let literal = |ty: TypeHandle| default_literal(ctx, ty) != ty;
-        let node_ty = self.imported_option(ctx, node.ty.as_ref())?;
+        let node_ty = node.ty.map(TypeHandle::from);
         let source_ty = self.value_tys.get(&source).copied();
         let converted = source_ty.filter(|register| {
             self.converts(value) || (node_ty.is_some_and(literal) && !literal(*register))
@@ -1164,9 +1160,9 @@ impl Emitter<'_> {
         if let Some(ty) = node
             .binding_ty
             .as_ref()
-            .filter(|ty| node.binding.is_some() && matches!(ty.kind(), TyKind::Ref(_)))
+            .filter(|ty| node.binding.is_some() && ty.isa::<RefType>(ctx))
         {
-            self.slot_tys.insert(reference, self.imported(ctx, ty)?);
+            self.slot_tys.insert(reference, ty.0);
         }
         let mutability = if mutable {
             Mutability::Mutable
@@ -1251,7 +1247,7 @@ impl Emitter<'_> {
             self.reference_handle(ctx, call, reference)?;
             return Ok(());
         }
-        if self.discard_array_op(ctx, expression)? || self.unread_place(expression) {
+        if self.discard_array_op(ctx, expression)? || self.unread_place(ctx, expression) {
             return Ok(());
         }
         let (_, evaluated) = self.assertions(expression);
@@ -1283,7 +1279,7 @@ impl Emitter<'_> {
                 ..Uses::default()
             };
             let value = self.operand(ctx, expression, uses)?;
-            let ty = self.value_or_node_ty(ctx, value, node.id)?;
+            let ty = self.value_or_node_ty(value, node.id);
             if let (Some(ty), Some(reg)) = (ty, self.value_regs.get(&value).copied())
                 && owns_droppable_storage(ctx, ty)
             {
@@ -1298,7 +1294,7 @@ impl Emitter<'_> {
             }
             return Ok(());
         }
-        if self.names_place(expression)
+        if self.names_place(ctx, expression)
             && (self.rooted_at_temporary(expression)
                 || self.reaches_reference_result(expression)
                 || self.takes_ops(expression))
@@ -1340,18 +1336,14 @@ impl Emitter<'_> {
                 _ => break node,
             }
         };
-        if !(self.names_place(used) || matches!(node.op, CheckedOp::Named { .. })) {
+        if !(self.names_place(ctx, used) || matches!(node.op, CheckedOp::Named { .. })) {
             return Ok(false);
         }
         let location = node.location();
         self.at(Some(location.clone()), |this| {
             let mut place = this.lvalue(ctx, used)?;
             if place.ty.is_none() {
-                place.ty = node
-                    .ty
-                    .as_ref()
-                    .map(|ty| this.imported(ctx, ty))
-                    .transpose()?;
+                place.ty = node.ty.map(TypeHandle::from);
             }
             this.use_place(ctx, &place, &location)
         })?;
@@ -1396,7 +1388,7 @@ impl Emitter<'_> {
         if !through_reference && !typed {
             let annotated = binding_ty.filter(|ty| is_function(ctx, *ty));
             let ty = annotated.or_else(|| self.value_tys.get(&value).copied());
-            if let Some(ty) = self.or_imported(ctx, ty, node.ty.as_ref())?.or(binding_ty) {
+            if let Some(ty) = ty.or_else(|| node.ty.map(TypeHandle::from)).or(binding_ty) {
                 self.slot_tys.insert(dest, ty);
             }
         }
@@ -1502,7 +1494,7 @@ impl Emitter<'_> {
         }
         for (slot, except) in slots.iter().zip(handlers) {
             if let Some(ty) = &except.error_ty {
-                self.slot_tys.insert(*slot, self.imported(ctx, ty)?);
+                self.slot_tys.insert(*slot, ty.0);
             }
             if let Some(binding) = except.binding.filter(|_| except.slot.is_some()) {
                 self.owner_slots.insert(binding, *slot);

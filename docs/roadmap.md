@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3761**.
+Next free ID: **R3763**.
 
 ## Ordered Work
 
@@ -1432,27 +1432,6 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
 one's answer through `Checker::held_type`.
 
-- [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
-
-  Slice W7.14 of `docs/pliron-backend-pivot-plan.md`.
-  - `NodeFacts` and `CheckedTables` hold handles, and so do the emitter's 225
-    mentions of a `Ty`, with its 71 of `TyKind`.
-  - Sites that import most: `exprs.rs`, `stmts.rs`, `calls.rs`,
-    `operators.rs`, and `collectors.rs`.
-  - The emitter imports a callee's signature from its declaration, where the
-    callee's op, a package's among them, holds it: `import_declaration` in
-    `emitter.rs`, `exprs.rs`, `calls.rs` (3), and `call_shape.rs` (2).
-  - `TableType` becomes `AstType` once its last `.ty()` goes. The rows' `join`
-    (`checker/interface.rs`) then takes a type from the declaration's
-    `DeclarationForms`, where it imports the lowered declaration's `Ty`.
-  - A resolved call's bracket arguments move with the fact they fill:
-    `DeclaredAttributes` (`type_resolution.rs`) holds the fact's
-    `BracketBound`s.
-  - Done when `import_type` is called by no file of `mojito-emit`.
-  - Depends on R3735 (a fact is a node of the one context its program is
-    emitted in).
-  - Model: Opus, Planned.
-
 - [ ] **R3749 A type expression is built as a `Ty` and then imported**
 
   Slice W7.14a of `docs/pliron-backend-pivot-plan.md`.
@@ -1468,6 +1447,41 @@ one's answer through `Checker::held_type`.
     R3582 and R3583.
   - Done when neither `type_resolution.rs` nor `annotations.rs` names `TyKind`.
   - Depends on R3579 (W7.14).
+  - Model: Opus, Planned.
+
+- [ ] **R3762 A lowered declaration holds `Ty`s that its op holds as handles**
+
+  Slice W7.14d of `docs/pliron-backend-pivot-plan.md`.
+  - `FunctionDeclaration`, `StructDeclaration`, and `TraitRequirement`
+    (`mojito-dialect/src/declaration.rs`) hold the types their ops hold. The
+    emitter makes a `Ty` of a fact's handle to fill them (`Seam::ty` in
+    `declare.rs` and `declare/nested.rs`), and the op's import makes the handle
+    again.
+  - `TraitDeclaration::lifecycle` and two requirements are `static`, and a
+    handle cannot outlive its context.
+  - A package's declarations are shared by every context
+    (`Arc<PackageDeclarations>`), and `Declarations::structure` answers with no
+    context.
+  - Hold `TypeHandle`s, or have the reader ask the op, as W10 will. Other sites:
+    `kgen/decl.rs` and `checker/interface.rs`.
+  - Done when `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or
+    `CtValue`.
+  - Depends on R3579 (W7.14).
+  - Model: Opus, Planned.
+
+- [ ] **R3761 A declaration table's row holds a `Ty` beside its handle**
+
+  Slice W7.14c of `docs/pliron-backend-pivot-plan.md`.
+  - `TableType` holds both, and 174 lines in 31 files of `mojito-checker` still
+    read the `Ty`. Most are in `declarations.rs`, `type_resolution.rs`,
+    `constraints.rs`, and `traits.rs`.
+  - `checker/interface.rs` compares a package's rows with their lowered
+    declarations byte for byte, and its `join` imports the lowered
+    declaration's `Ty`. It takes the type from the package's
+    `DeclarationForms`.
+  - Done when `TableType` is gone and each row holds an `AstType`.
+  - Depends on R3749 (W7.14a), whose resolver builds the `Ty`s, and R3762
+    (W7.14d), whose handles `join` reads.
   - Model: Opus, Planned.
 
 - [ ] **R3750 A declaration's parameter list is built as `ParamDecl`s and then
@@ -1558,6 +1572,9 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     `import_origin` lose their callers.
   - `mojito_checked::ast_type::Seam`, whose last callers are the solves' over
     `ParamExpr`s and `Origin`s, goes too.
+  - `import_reference` (`mojito_dialect::types`) goes with the `RefTy`s, and so
+    does the `TyRewrite` half of the closures' rewrite
+    (`checked/rewrite_types.rs`).
   - The `Ty` entry points of `mojito-symbol` go with them.
   - A package has two type sections until then: the dialects'
     (`mojito_dialect::bytecode`) and the one of `Ty`s
@@ -1578,7 +1595,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     (`Checker::printer`).
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
   - Done when a type, a parameter, a value, and an origin each have one form.
-  - Depends on R3585 (W7.20).
+  - Depends on R3585 (W7.20), R3761 (W7.14c).
   - Model: Opus, Not Planned.
 
 - [ ] **R3587 Every parameter expression is one attribute class, where

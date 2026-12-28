@@ -169,7 +169,7 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         use mojito_ast::ast::BindingMode;
         use mojito_checked::checked::IterationBindingAction;
-        self.declare_with_mutability(name, self.type_handle(&plan.binding_ty)?, plan.mutable)?;
+        self.declare_with_mutability(name, plan.binding_ty, plan.mutable)?;
         let Some(owner) = self.lookup_owner(name) else {
             return Ok(());
         };
@@ -873,7 +873,7 @@ impl Checker<'_> {
                         "capture '{name}' lost its checked storage type"
                     ))
                 })?;
-                let checked = self.checked_capture(name, binding, ty, kind)?;
+                let checked = self.checked_capture(name, binding, ty, kind);
                 let mut record = self.record_at(policy.declaration.clone());
                 let captures = record.captures.get_or_insert_default();
                 if !captures.iter().any(|capture| capture.binding == binding) {
@@ -935,19 +935,19 @@ impl Checker<'_> {
     /// Record a name-based call as a capture when an enclosing policy permits
     /// it, without changing the historical rule that synthesized sibling calls
     /// may be reconstructed when no capture policy names them.
-    pub(super) fn record_permitted_call_capture(&self, name: &str) -> Result<(), TypeError> {
+    pub(super) fn record_permitted_call_capture(&self, name: &str) {
         let contexts = self.capture_contexts.borrow();
         let Some(scope) = self.binding_scope(name) else {
-            return Ok(());
+            return;
         };
         if scope == 0 || self.is_value_parameter(name) {
-            return Ok(());
+            return;
         }
         let Some(binding) = self.lookup_owner(name) else {
-            return Ok(());
+            return;
         };
         let Some(ty) = self.lookup(name) else {
-            return Ok(());
+            return;
         };
         for policy in contexts
             .iter()
@@ -956,14 +956,13 @@ impl Checker<'_> {
             let Some(kind) = policy.entries.get(name).copied().or(policy.default) else {
                 continue;
             };
-            let checked = self.checked_capture(name, binding, ty, kind)?;
+            let checked = self.checked_capture(name, binding, ty, kind);
             let mut record = self.record_at(policy.declaration.clone());
             let captures = record.captures.get_or_insert_default();
             if !captures.iter().any(|capture| capture.binding == binding) {
                 captures.push(checked);
             }
         }
-        Ok(())
     }
 
     pub(super) fn check_capture_capability(

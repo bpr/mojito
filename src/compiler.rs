@@ -937,7 +937,7 @@ impl Compiler {
             package,
             ..
         } = self.check_importing(linked, package, context)?;
-        let declarations = declare_importing(&checked, package.as_deref())?;
+        let declarations = declare_importing(&ctx, &checked, package.as_deref())?;
         let (
             module,
             EmittedProgram {
@@ -1263,7 +1263,7 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
         package,
         ..
     } = front;
-    let declarations = declare_importing(&checked, package.as_deref())?;
+    let declarations = declare_importing(&ctx, &checked, package.as_deref())?;
     let EmittedProgram { module, .. } =
         crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
             sources.locate(span)
@@ -1289,6 +1289,7 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
 ///
 /// As [`CompilerError::Verify`], each declaration that was not built.
 fn declare_importing(
+    ctx: &Context,
     checked: &CheckedProgram,
     package: Option<&ImportedPackage>,
 ) -> Result<Declarations, CompilerError> {
@@ -1296,7 +1297,7 @@ fn declare_importing(
     let Declared {
         declarations,
         invariant_errors,
-    } = declare_program(checked, package.map(|package| &package.declarations));
+    } = declare_program(ctx, checked, package.map(|package| &package.declarations));
     if invariant_errors.is_empty() {
         Ok(declarations)
     } else {

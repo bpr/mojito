@@ -32,8 +32,8 @@ use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::r#type::{Type, TypeHandle};
 use pliron::uniqued_any::Uniqued;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::package_declarations::LibraryRoot;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
@@ -432,6 +432,38 @@ pub fn decoded_type(index: u32) -> Result<TypeHandle, String> {
         return Err("a type decodes from a package's records alone".to_string());
     }
     CONTEXT.with(|ctx| READING.with(|section| section.type_at(ctx, index)))
+}
+
+/// A type argument encodes as the bytes of a record of the section, inside
+/// [`encoding`] alone.
+impl Serialize for PayloadTyArg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !WRITING.is_set() {
+            return Err(serde::ser::Error::custom(
+                "a type argument encodes in a package's records alone",
+            ));
+        }
+        CONTEXT
+            .with(|ctx| WRITING.with(|section| section.borrow_mut().record(ctx, self)))
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+
+/// The argument of a record, its types and attributes read into the context
+/// the records decode in, inside [`decoding`] alone.
+impl<'de> Deserialize<'de> for PayloadTyArg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        if !READING.is_set() {
+            return Err(serde::de::Error::custom(
+                "a type argument decodes from a package's records alone",
+            ));
+        }
+        CONTEXT
+            .with(|ctx| READING.with(|section| section.record(ctx, &bytes)))
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 /// A struct's fields, or an enum's cases under their codes, each written and

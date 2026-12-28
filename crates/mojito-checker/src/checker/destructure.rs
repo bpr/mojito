@@ -573,10 +573,11 @@ impl Checker<'_> {
                     if element.consumed && binds_reference(inner) =>
                 {
                     let owner = self.fresh_owner()?;
-                    let source = temporary_source(owner, &element.ty, false);
+                    let held = self.held_type(element.ty)?;
+                    let source = temporary_source(owner, &held, false);
                     element.elements = self.destructure_elements(
                         inner,
-                        &element.ty,
+                        &held,
                         Some(&source),
                         false,
                         element_value,
@@ -589,7 +590,7 @@ impl Checker<'_> {
                 DestructureTargetKind::Tuple(inner) => {
                     element.elements = self.destructure_elements(
                         inner,
-                        &element.ty,
+                        &self.held_type(element.ty)?,
                         element.reference.as_ref(),
                         element.consumed,
                         element_value,
@@ -643,15 +644,15 @@ impl Checker<'_> {
             return Ok(());
         }
         let context = "unpacking a Tuple place copies each element".to_string();
-        if !self.is_copyable(self.asked(&element.ty)) {
+        if !self.is_copyable(element.ty) {
             return Err(TypeError::NonCopyable {
-                ty: self.printed_type(&element.ty),
+                ty: element.ty.display(self.printer()).to_string(),
                 context,
             });
         }
-        if !self.is_implicitly_copyable(self.asked(&element.ty)) {
+        if !self.is_implicitly_copyable(element.ty) {
             return Err(TypeError::ImplicitCopy {
-                ty: element.ty.to_string(),
+                ty: element.ty.display(self.printer()).to_string(),
                 context,
                 transferable: false,
                 copyable: true,
@@ -665,7 +666,7 @@ impl Checker<'_> {
     fn declared_leaf(&self, name: &str) -> DeclaredLeaf {
         DeclaredLeaf {
             binding: self.lookup_owner(name),
-            binding_ty: self.lookup(name).and_then(|ty| self.held_type(ty).ok()),
+            binding_ty: self.lookup(name),
         }
     }
 
@@ -733,7 +734,7 @@ impl Checker<'_> {
                 context: "unpacking into a place".to_string(),
             });
         }
-        let value = self.synthetic_store_value(place, element);
+        let value = self.synthetic_store_value(place, self.type_handle(element)?);
         let mut setter = self.store_through_subscript(place, value_name, &value)?;
         let site = place.source_span();
         self.release_synthetic_store_value(&site, &value, &mut setter);
@@ -779,11 +780,9 @@ impl Checker<'_> {
             // expression, so its complete slot metadata is retained explicitly
             // for the emitter and for a nested closure that captures the
             // introduction.
-            let existing = self.held_type(existing)?;
-            let value_ty =
-                reference.map_or_else(|| existing.clone(), |reference| reference.referent);
-            self.record_at(place.source_span()).ty = Some(value_ty);
-            self.record_at(place.source_span()).place_ty = Some(existing.clone());
+            let referent = self.optional_handle(reference.as_ref().map(|held| &held.referent))?;
+            self.record_at(place.source_span()).ty = Some(referent.unwrap_or(existing));
+            self.record_at(place.source_span()).place_ty = Some(existing);
             self.record_at(place.source_span()).binding_ty = Some(existing);
         }
         Ok(())

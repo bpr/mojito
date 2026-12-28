@@ -39,6 +39,7 @@
 //! `def(...)` bound's `__call__`, an unresolved call, and a receiver no slice
 //! builds yet are refused by label.
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -54,11 +55,11 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::{lends_receiver_immutably, passes_receiver};
-use mojito_dialect::call_contract::method_witness;
+use mojito_dialect::call_contract::{CalleeSignature, method_witness};
 use mojito_dialect::kgen::func::import_generator;
-use mojito_dialect::kgen::param::domain::{closed_type, declared_struct};
+use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::types::NoneType;
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::{
     CallParamAttr, OptionalConvention, PayloadParamArg, PayloadResultAdapter, import_spread,
@@ -68,7 +69,7 @@ use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::pop::scalar::CastToBuiltinOp;
 use mojito_dialect::slots::VIEW_RECEIVER_SLOT;
 use mojito_dialect::type_facts::{owns_droppable_storage, simd_storage};
-use mojito_dialect::types::{dyn_cast, import_ty_args, isa};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::ResultAdapter;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::{
@@ -77,7 +78,6 @@ use mojito_symbol::symbol::{
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::origin::Mutability;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyArg, builtin_copy_is_value_read};
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{CallShape, resolve_callee};
@@ -156,15 +156,15 @@ impl Emitter<'_> {
         let receiver_ty = self
             .tables
             .expression(self.handled(receiver).node)
-            .and_then(|node| node.ty.clone());
+            .and_then(|node| node.ty);
         if args.is_empty() && kwargs.is_empty() {
-            if method == "__mlir_index__" && receiver_ty.as_ref().is_some_and(Ty::is_int_literal) {
+            if method == "__mlir_index__" && receiver_ty.is_some_and(|ty| ty.is_int_literal(ctx)) {
                 return self.literal_index(ctx, receiver, &node.location());
             }
             if method == "copy"
                 && receiver_ty
                     .as_ref()
-                    .is_some_and(|ty| builtin_copy_is_value_read(ty.kind()))
+                    .is_some_and(|ty| ty.builtin_copy_is_value_read(ctx))
             {
                 let uses = Uses {
                     copy: self.copies_value(receiver),
@@ -173,7 +173,7 @@ impl Emitter<'_> {
                 return self.operand(ctx, self.handled(receiver), uses);
             }
         }
-        if let Some(type_name) = self.type_receiver(receiver) {
+        if let Some(type_name) = self.type_receiver(ctx, receiver) {
             let target = node
                 .op
                 .callable_target()
@@ -352,7 +352,7 @@ impl Emitter<'_> {
             &written.iter().copied().map(Some).collect::<Vec<_>>(),
             &vec![None; filled.built()],
         );
-        let Some(ty) = self.or_imported(ctx, result, node.ty.as_ref())? else {
+        let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let spread = filled.collector_position();
@@ -375,7 +375,10 @@ impl Emitter<'_> {
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(
             ctx,
-            (self.imported_option(ctx, raised)?, raise_conversion(node)),
+            (
+                raised.copied().map(TypeHandle::from),
+                raise_conversion(node),
+            ),
             &location,
         )?;
         let roots = self.transfer_roots(
@@ -437,26 +440,28 @@ impl Emitter<'_> {
         receiver: &HirExpr,
         contract: &CheckedCallContract,
         (args, keywords): (&[CheckedNodeId], &[CheckedKwArg]),
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
     ) -> Result<(FilledCall, Option<(CallShape, DefaultBindings)>), EmitError> {
         let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
-        let receiver_ty = self.node_ty(ctx, self.handled(receiver).node)?;
+        let receiver_ty = self.node_ty(self.handled(receiver).node);
         let Some((resolved, callee)) = resolve_callee(
             ctx,
             name,
             receiver_ty,
             contract.refined_bound.as_deref(),
-            self.declarations,
-        ) else {
+            (self.types.module(), self.declarations),
+        )
+        .map_err(|error| self.failed(&error))?
+        else {
             return if keywords.is_empty() {
                 Ok((FilledCall::as_written((0..args.len()).collect()), None))
             } else {
                 self.refuse("call.keywords")
             };
         };
-        let shape = self.shape(ctx, callee)?;
+        let shape = self.shape(ctx, &callee)?;
         let bindings =
-            || self.callee_bindings(ctx, (&resolved, callee, &shape), receiver_ty, arguments);
+            || self.callee_bindings(ctx, (&resolved, &callee, &shape), receiver_ty, arguments);
         let filled = self.place_filled_call(ctx, &shape, bindings, (args.len(), keywords))?;
         let bindings = filled.collects().then(bindings).transpose()?;
         Ok((filled, bindings.map(|bindings| (shape, bindings))))
@@ -498,7 +503,7 @@ impl Emitter<'_> {
             (contract, &instantiated_args(node)),
             target,
             (receiver_value, 1, None),
-            self.imported(ctx, &Ty::bool())?,
+            AstType::bool(ctx).0,
         )?;
         let location = node.location();
         let dest = self.fresh(&location, None);
@@ -510,7 +515,10 @@ impl Emitter<'_> {
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(
             ctx,
-            (self.imported_option(ctx, raised)?, raise_conversion(node)),
+            (
+                raised.copied().map(TypeHandle::from),
+                raise_conversion(node),
+            ),
             &location,
         )?;
         self.called.insert(node.id);
@@ -521,7 +529,7 @@ impl Emitter<'_> {
             ctx,
             target,
             operands,
-            (dest, self.imported(ctx, &Ty::bool())?),
+            (dest, AstType::bool(ctx).0),
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
@@ -530,12 +538,7 @@ impl Emitter<'_> {
             },
         )?;
         if negated {
-            return self.unary(
-                ctx,
-                node,
-                (PrefixOp::Not, contains),
-                self.imported(ctx, &Ty::bool())?,
-            );
+            return self.unary(ctx, node, (PrefixOp::Not, contains), AstType::bool(ctx).0);
         }
         Ok(contains)
     }
@@ -637,7 +640,7 @@ impl Emitter<'_> {
             AwaitedStart::Head => setup.defer_first(self, ctx, None, true),
             AwaitedStart::After(after) => setup.defer_first(self, ctx, Some(after), true),
             AwaitedStart::Unbuilt if by_value => {
-                let read = self.call_setup_read(receiver);
+                let read = self.call_setup_read(ctx, receiver);
                 setup.defer_first(self, ctx, tail, read);
             }
             AwaitedStart::Unbuilt => {}
@@ -868,7 +871,7 @@ impl Emitter<'_> {
     pub fn method_call_target(
         &self,
         ctx: &Context,
-        (contract, arguments): (&CheckedCallContract, &[TyArg]),
+        (contract, arguments): (&CheckedCallContract, &[PayloadTyArg]),
         target: MethodCallee,
         (receiver, count, spread): (Value, usize, Option<usize>),
         ty: TypeHandle,
@@ -879,9 +882,11 @@ impl Emitter<'_> {
             arguments
         };
         match target {
-            MethodCallee::Direct(symbol) => Ok(CallTarget::function(
-                self.callee_symbol(ctx, &symbol, arguments)?,
-            )),
+            MethodCallee::Direct(symbol) => Ok(CallTarget::function(self.applied_symbol(
+                ctx,
+                &symbol,
+                arguments.to_vec(),
+            )?)),
             MethodCallee::Bound(dispatch) => self.witness_target(
                 ctx,
                 contract,
@@ -962,13 +967,13 @@ impl Emitter<'_> {
             (contract, &truthiness.instantiated_args),
             callee,
             (receiver, 0, None),
-            self.imported(ctx, &Ty::bool())?,
+            AstType::bool(ctx).0,
         )?;
         let dest = self.fresh(location, None);
         let edge = self.raise_edge(
             ctx,
             (
-                self.imported_option(ctx, contract.raises.as_ref())?,
+                contract.raises.map(TypeHandle::from),
                 truthiness.raise_conversion.as_deref(),
             ),
             location,
@@ -977,7 +982,7 @@ impl Emitter<'_> {
             ctx,
             target,
             vec![receiver],
-            (dest, self.imported(ctx, &Ty::bool())?),
+            (dest, AstType::bool(ctx).0),
             CallTail {
                 invalidations: Self::call_boundary(contract, location),
                 edge: edge.as_ref(),
@@ -1012,15 +1017,15 @@ impl Emitter<'_> {
     /// rather than a value: a bracket's base type name, `type_of(operand)`'s
     /// instance, or a name the check bound to nothing that is no binder of the
     /// enclosing declaration.
-    pub fn type_receiver(&self, receiver: &HirExpr) -> Option<String> {
+    pub fn type_receiver(&self, ctx: &Context, receiver: &HirExpr) -> Option<String> {
         let receiver = self.handled(receiver);
         let node = self.tables.expression(receiver.node)?;
         match &node.op {
             CheckedOp::Call { name, .. } if name == "type_of" => node
                 .ty
                 .as_ref()
-                .and_then(mojito_types::types::nominal_parts)
-                .map(|(name, _)| name.to_string()),
+                .and_then(|ty| ty.dyn_cast::<StructType>(ctx))
+                .map(|instance| instance.symbol.clone()),
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
                 let base = self.handled(receiver.children.first()?);
                 self.type_name(self.tables.expression(base.node)?)
@@ -1046,13 +1051,14 @@ impl Emitter<'_> {
         ctx: &Context,
         contract: &CheckedCallContract,
         (receiver, dispatch): (Value, &str),
-        (count, spread, arguments): (usize, Option<usize>, &[TyArg]),
+        (count, spread, arguments): (usize, Option<usize>, &[PayloadTyArg]),
         ty: TypeHandle,
     ) -> Result<CallTarget, EmitError> {
         let Some(receiver_ty) = self.value_tys.get(&receiver) else {
             return self.refuse("expr.untyped");
         };
         let receiver_ty = *receiver_ty;
+        let module = self.types.module();
         let mut declared = None;
         let witness = method_witness(
             ctx,
@@ -1060,9 +1066,9 @@ impl Emitter<'_> {
             (requirement_method(dispatch), dispatch),
             contract.refined_bound.as_deref(),
             |bounds, dispatch| {
-                let declaring = self.declarations.declaring_trait(bounds, dispatch);
-                Ok(declaring.map(|(trait_name, requirement)| {
-                    declared = Some(requirement);
+                let declaring = module.declaring_trait(ctx, bounds, dispatch)?;
+                Ok(declaring.map(|(trait_name, signature)| {
+                    declared = CalleeSignature::of_requirement(ctx, signature);
                     trait_name
                 }))
             },
@@ -1071,10 +1077,10 @@ impl Emitter<'_> {
         let Some(((ty_value, trait_name), requirement)) = witness.zip(declared) else {
             return self.refuse("method.dispatch");
         };
-        if requirement.variadic.is_some() && spread.is_none() {
+        if requirement.collector.is_some() && spread.is_none() {
             return self.refuse("call.variadic");
         }
-        if count < requirement.call_layout().len() {
+        if count < requirement.layout.len() {
             return self.refuse("call.omitted");
         }
         let adapter = contract.result_adapter.map(|kind| {
@@ -1092,12 +1098,11 @@ impl Emitter<'_> {
             receiver_convention: OptionalConvention::import(contract.receiver_convention),
             param_decls: import_generator(ctx, &contract.param_decls, NoneType::get(ctx).into())
                 .map_err(|error| self.failed(&error))?,
-            instantiated_args: import_ty_args(ctx, arguments)
-                .map_err(|error| self.failed(&error))?,
+            instantiated_args: arguments.to_vec(),
             spread: import_spread(spread).map_err(|error| self.failed(&error))?,
             param_args: Vec::new(),
         };
-        self.witness_call_target(ctx, (ty_value, &trait_name), requirement, gap)
+        self.witness_call_target(ctx, (ty_value, &trait_name), dispatch, gap)
     }
 
     /// The call `node`, which `expression` evaluates, of a method on
@@ -1115,7 +1120,7 @@ impl Emitter<'_> {
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
-        if self.type_receiver(receiver).is_some() {
+        if self.type_receiver(ctx, receiver).is_some() {
             let Some(target) = node.op.callable_target() else {
                 return self.refuse("method.unresolved");
             };
@@ -1162,7 +1167,7 @@ impl Emitter<'_> {
         (expression, node): (&HirExpr, &CheckedExpr),
         receiver: &HirExpr,
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
-        (target, arguments, param_args): (&str, Vec<TyArg>, Vec<PayloadParamArg>),
+        (target, arguments, param_args): (&str, Vec<PayloadTyArg>, Vec<PayloadParamArg>),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         self.refuse_call_shapes(node, result.as_ref().copied())?;
@@ -1172,7 +1177,7 @@ impl Emitter<'_> {
             copies: false,
             arguments,
             param_args,
-            receiver: self.static_receiver(receiver),
+            receiver: self.static_receiver(ctx, receiver),
             result,
             anchors: anchors_call_arguments(node),
             transfers: false,
@@ -1207,7 +1212,7 @@ impl Emitter<'_> {
                 instantiated_args(node)
             },
             param_args: method_param_args(node),
-            receiver: self.static_receiver(receiver),
+            receiver: self.static_receiver(ctx, receiver),
             result,
             anchors: anchors_call_arguments(node),
             transfers: false,
@@ -1237,7 +1242,7 @@ impl Emitter<'_> {
             .expression(self.handled(core).node)
             .is_some_and(|node| matches!(node.op, CheckedOp::ParamConstant { .. }));
         let placed = !self.reaches_reference_result(core) && !self.rooted_at_temporary(core);
-        if constant || self.comptime_name(node) || (placed && self.names_place(core)) {
+        if constant || self.comptime_name(node) || (placed && self.names_place(ctx, core)) {
             return Ok(());
         }
         if placed && fresh_temporary(node) && self.aggregate_borrows(ctx, receiver)?.is_empty() {
@@ -1249,10 +1254,10 @@ impl Emitter<'_> {
     }
 
     /// The instance a static call's spelled receiver `receiver` names.
-    fn static_receiver(&self, receiver: &HirExpr) -> Option<Ty> {
+    fn static_receiver(&self, ctx: &Context, receiver: &HirExpr) -> Option<AstType> {
         self.tables
             .expression(self.handled(receiver).node)
-            .and_then(CheckedExpr::static_receiver)
+            .and_then(|receiver| receiver.static_receiver(ctx))
     }
 
     /// The receiver `place` passes, the place of node `node` at `location`:
@@ -1276,7 +1281,7 @@ impl Emitter<'_> {
         else {
             let held = self.place_value_ty(ctx, place);
             let typed = held.filter(|ty| pointer_struct(ctx, *ty).is_none());
-            let Some(ty) = self.or_imported(ctx, typed, node.ty.as_ref())?.or(held) else {
+            let Some(ty) = typed.or_else(|| node.ty.map(TypeHandle::from)).or(held) else {
                 return self.refuse("expr.untyped");
             };
             let value = self.load_place(ctx, place, ty, (location, place.root))?;
@@ -1363,7 +1368,7 @@ impl Emitter<'_> {
         let Some(reg) = self.value_regs.get(&value).copied() else {
             return self.refuse("expr.unnumbered");
         };
-        let Some(ty) = self.value_or_node_ty(ctx, value, core_node.id)? else {
+        let Some(ty) = self.value_or_node_ty(value, core_node.id) else {
             return self.refuse("expr.untyped");
         };
         let slot = if self.indirect_result(core) {
@@ -1408,33 +1413,23 @@ impl Emitter<'_> {
             } => {
                 let place = self
                     .reference_result_place(ctx, core, (false, written))?
-                    .rebound(self.imported(ctx, dest)?);
+                    .rebound(dest.0);
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Index { .. } if core_node.op.selected_call().is_none() => {
-                let place = self.lvalue(ctx, core)?.rebound(self.imported(ctx, dest)?);
+                let place = self.lvalue(ctx, core)?.rebound(dest.0);
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Identifier(..) | CheckedOp::Member { .. } => {
                 if self.reaches_reference_result(core) || self.rooted_at_temporary(core) {
                     return self.refuse("receiver.rebind");
                 }
-                let place = self.place(ctx, core)?.rebound(self.imported(ctx, dest)?);
+                let place = self.place(ctx, core)?.rebound(dest.0);
                 self.place_receiver(ctx, &place, (&location, core_node), wanted)
             }
             CheckedOp::Call { name, .. } => {
-                let value = self.call_returning(
-                    ctx,
-                    core,
-                    core_node,
-                    (name, Some(self.imported(ctx, operand)?)),
-                )?;
-                let value = self.rebound_value(
-                    ctx,
-                    value,
-                    (self.imported(ctx, operand)?, self.imported(ctx, dest)?),
-                    &rebind.location(),
-                );
+                let value = self.call_returning(ctx, core, core_node, (name, Some(operand.0)))?;
+                let value = self.rebound_value(ctx, value, (operand.0, dest.0), &rebind.location());
                 match self.result_storage(ctx, core, value)? {
                     Some(slot) => {
                         let ty = self.slot_ty(ctx, slot);
@@ -1461,7 +1456,7 @@ impl Emitter<'_> {
         match wanted.map(|wanted| wanted.mutability) {
             None => Ok(value),
             Some(Mutability::Immutable) => {
-                let Some(ty) = self.value_or_node_ty(ctx, value, expression.node)? else {
+                let Some(ty) = self.value_or_node_ty(value, expression.node) else {
                     return Ok(value);
                 };
                 if isa::<RefType>(ctx, ty)
@@ -1579,7 +1574,7 @@ impl Emitter<'_> {
             Some(source) => self.field_copy(ctx, source, copy_node)?,
             None => self.value(ctx, copy)?,
         };
-        let Some(ty) = self.value_or_node_ty(ctx, value, copy_node.id)? else {
+        let Some(ty) = self.value_or_node_ty(value, copy_node.id) else {
             return self.refuse("expr.untyped");
         };
         if by_value || declared_struct(ctx, ty).is_none() || !owns_droppable_storage(ctx, ty) {
@@ -1616,7 +1611,7 @@ impl Emitter<'_> {
         let location = copy_node.location();
         let place = self.place(ctx, source)?;
         let place_ty = self.place_value_ty(ctx, &place);
-        let Some(ty) = self.or_imported(ctx, place_ty, copy_node.ty.as_ref())? else {
+        let Some(ty) = place_ty.or_else(|| copy_node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let loaded = self.load_place(ctx, &place, ty, (&location, place.root))?;
@@ -1638,8 +1633,8 @@ impl Emitter<'_> {
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let value = self.value(ctx, receiver)?;
-        let int = self.materialize_at(ctx, value, self.imported(ctx, &Ty::int())?, location)?;
-        let Some(storage_ty) = simd_storage(ctx, closed_type(ctx, &Ty::int())) else {
+        let int = self.materialize_at(ctx, value, AstType::int(ctx).0, location)?;
+        let Some(storage_ty) = simd_storage(ctx, AstType::int(ctx).0) else {
             return self.refuse("method.mlir_conversion");
         };
         let storage = self.fresh(location, None);
@@ -1647,7 +1642,7 @@ impl Emitter<'_> {
         self.define(ctx, op, &[storage]);
         let field = op.deref(ctx).get_result(0);
         self.value_tys.insert(field, storage_ty);
-        let index = closed_type(ctx, &Ty::index());
+        let index = AstType::index(ctx).0;
         let dest = self.fresh(location, None);
         let op = CastToBuiltinOp::new(ctx, vec![field], index).get_operation();
         self.define(ctx, op, &[dest]);
@@ -1728,7 +1723,7 @@ pub enum MethodCallee {
 }
 
 /// The compile-time arguments the check solved for call `node`'s callee.
-pub fn instantiated_args(node: &CheckedExpr) -> Vec<TyArg> {
+pub fn instantiated_args(node: &CheckedExpr) -> Vec<PayloadTyArg> {
     node.op
         .callee()
         .and_then(|callee| callee.instantiated_args.clone())

@@ -66,7 +66,7 @@ impl<'a> Emitter<'a> {
         if self.stores_through_setter(target) {
             let walrus = WalrusYield {
                 value: self.handled(value).node,
-                ty: self.imported_option(ctx, node.ty.as_ref())?,
+                ty: node.ty.map(TypeHandle::from),
                 copy: None,
             };
             let enclosing = self.walrus_yield.replace(walrus);
@@ -79,7 +79,7 @@ impl<'a> Emitter<'a> {
             };
         }
         let place = self.walrus_place(ctx, (expression, node))?;
-        let Some(ty) = self.or_imported(ctx, place.ty, node.ty.as_ref())? else {
+        let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
@@ -305,7 +305,7 @@ impl<'a> Emitter<'a> {
         });
         let op = RefStoreOp::new(ctx, stored, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        self.slot_place(ctx, slot, target)
+        Ok(self.slot_place(slot, target))
     }
 
     /// The place walrus target `target`, node `node`, designates through

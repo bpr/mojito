@@ -1126,11 +1126,11 @@ impl Checker<'_> {
                 self.record_at(span.clone()).generic_instantiation =
                     Some(mojito_checked::checked::GenericInstantiation {
                         callee: target.clone(),
-                        arguments: instance_arguments,
+                        arguments: self.argument_handles(&instance_arguments)?,
                     });
             }
             self.record_at(span.clone()).overload_target = Some(target);
-            self.record_at(span).ty = Some(selected.clone());
+            self.record_at(span).ty = Some(self.type_handle(&selected)?);
         }
         self.type_handle(&selected).map(Some)
     }

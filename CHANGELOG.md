@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A checked fact holds its types in the dialects' form (R3579), and the emitter
+  types a value by its fact and a callee by its op, as upstream's parser holds an
+  `ASTType` and reads a callee's signature from the op of its declaration.
+  Before, a fact held the old form, which the emitter converted at each read, and
+  a callee's signature was converted again at each call. A checked program and a
+  package's unit are read in a context: `emit::declare_program`,
+  `CheckedProgram::new`, `checked_package::Package::unit`, and `hir::Cfg`'s
+  constructors take one, and `Declarations::{struct_member, copy_initializer,
+  destructor}` are removed. The package format is 368. No program's output
+  changes.
+
 - A compile emits its program into one context, and a second read of a
   `CompiledProgram` is an error (R3735), as upstream's pass manager runs once
   over a compile's one module. Before, a second read emitted the program again

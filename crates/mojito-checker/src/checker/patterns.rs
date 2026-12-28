@@ -299,7 +299,7 @@ impl Checker<'_> {
             reference.mutability = mojito_types::origin::Mutability::Immutable;
             let ty = Ty::lit_ref(reference);
             self.set_binding_type(name, self.type_handle(&ty)?)?;
-            self.record_at(declaration.source_span()).binding_ty = Some(ty);
+            self.record_at(declaration.source_span()).binding_ty = Some(self.type_handle(&ty)?);
         }
         Ok(())
     }
@@ -318,7 +318,7 @@ impl Checker<'_> {
                 diverges: facts
                     .get(&expr.source_span())
                     .and_then(|facts| facts.ty.as_ref())
-                    .is_some_and(|ty| self.is_never(self.asked(ty))),
+                    .is_some_and(|ty| self.is_never(*ty)),
                 ..StmtReach::default()
             };
         }

@@ -325,7 +325,7 @@ impl DeclaredAttributes {
 
     /// Bind the argument at source `position` of the parameter declared at
     /// `index` to `attribute`, replacing what it was bound to.
-    pub(super) fn bind(&mut self, index: usize, position: usize, attribute: Option<TyArg>) {
+    pub(super) fn bind(&mut self, index: usize, position: usize, attribute: Option<PayloadTyArg>) {
         if self.slots.len() <= index {
             self.slots.resize(index + 1, Vec::new());
         }
@@ -376,7 +376,7 @@ impl DeclaredAttributes {
     }
 
     /// The attributes laid out by source position.
-    pub(super) fn source_order(&self) -> BracketAttributes {
+    pub(super) fn source_order(&self) -> Vec<Option<PayloadTyArg>> {
         self.binding().source_order()
     }
 
@@ -384,6 +384,7 @@ impl DeclaredAttributes {
     /// `args` to, each keyed by the declaration of `params` its argument
     /// binds by [`mojito_ast::call::match_parameter_slots`]' rule.
     pub(super) fn of_builtin(
+        seam: &Seam<'_>,
         name: &str,
         params: &[BuiltinParam],
         args: &[mojito_ast::ast::ParamArg],
@@ -394,7 +395,8 @@ impl DeclaredAttributes {
             .map_err(|error| error.into_type_error(name))?;
         let mut declared = Self::new(params);
         for (position, (index, attribute)) in slots.into_iter().zip(attributes).enumerate() {
-            declared.bind(index, position, attribute);
+            let attribute = attribute.map(|bound| held(seam.argument(&bound)));
+            declared.bind(index, position, attribute.transpose()?);
         }
         Ok(declared)
     }
@@ -2255,12 +2257,14 @@ impl Checker<'_> {
         }
         if name == "$pack" {
             let (elements, attributes) = self.tuple_element_types(args)?;
-            let attributes = DeclaredAttributes::of_builtin(name, PACK_PARAMS, args, attributes)?;
+            let attributes =
+                DeclaredAttributes::of_builtin(&self.seam, name, PACK_PARAMS, args, attributes)?;
             return Ok(Some((TyKind::RuntimePack(elements).into(), attributes)));
         }
         if name == "__RuntimeTuple" {
             let (elements, attributes) = self.tuple_element_types(args)?;
-            let attributes = DeclaredAttributes::of_builtin(name, PACK_PARAMS, args, attributes)?;
+            let attributes =
+                DeclaredAttributes::of_builtin(&self.seam, name, PACK_PARAMS, args, attributes)?;
             return Ok(Some((TyKind::Tuple(elements).into(), attributes)));
         }
         // Compiler-private tagged-union storage (the self-hosted
@@ -4007,7 +4011,7 @@ impl Checker<'_> {
     /// at it ([`mojito_checked::checked::NodeFacts::type_operand`]).
     pub(super) fn type_value(&self, expr: &Expr) -> Result<TableType, TypeError> {
         let resolved = self.emit_expr_type(expr)?;
-        self.record_at(expr.source_span()).type_operand = Some(resolved.ty().clone());
+        self.record_at(expr.source_span()).type_operand = Some(resolved.handle());
         Ok(resolved)
     }
 
@@ -4039,7 +4043,8 @@ impl Checker<'_> {
                 reason: None,
             });
         }
-        let attributes = DeclaredAttributes::of_builtin("List", LIST_PARAMS, args, attributes)?;
+        let attributes =
+            DeclaredAttributes::of_builtin(&self.seam, "List", LIST_PARAMS, args, attributes)?;
         Ok((list_type(element[0].clone()), attributes))
     }
 
@@ -4111,7 +4116,7 @@ impl Checker<'_> {
         let attributes = types_attributes(args, &types);
         Ok((
             ty,
-            DeclaredAttributes::of_builtin("Set", SET_PARAMS, args, attributes)?,
+            DeclaredAttributes::of_builtin(&self.seam, "Set", SET_PARAMS, args, attributes)?,
         ))
     }
 
@@ -4149,7 +4154,7 @@ impl Checker<'_> {
         let attributes = types_attributes(args, &types);
         Ok((
             ty,
-            DeclaredAttributes::of_builtin("Dict", DICT_PARAMS, args, attributes)?,
+            DeclaredAttributes::of_builtin(&self.seam, "Dict", DICT_PARAMS, args, attributes)?,
         ))
     }
 
@@ -4434,7 +4439,7 @@ impl Checker<'_> {
                 })
                 .collect();
         bracket.attributes =
-            DeclaredAttributes::of_builtin(name, POINTER_PARAMS, args, attributes)?;
+            DeclaredAttributes::of_builtin(&self.seam, name, POINTER_PARAMS, args, attributes)?;
         Ok(bracket)
     }
 
@@ -4977,7 +4982,8 @@ impl Checker<'_> {
         for element in &elements {
             reject_stored_callable_type(self.ctx, self.asked(element), "the 'Tuple' element type")?;
         }
-        let attributes = DeclaredAttributes::of_builtin("Tuple", PACK_PARAMS, args, attributes)?;
+        let attributes =
+            DeclaredAttributes::of_builtin(&self.seam, "Tuple", PACK_PARAMS, args, attributes)?;
         Ok((mojito_types::types::tuple_type(elements), attributes))
     }
 
@@ -5185,7 +5191,8 @@ impl Checker<'_> {
         }
         Self::reject_mixed_spread("Variant", &alternatives)?;
         let attributes = types_attributes(args, &alternatives);
-        let attributes = DeclaredAttributes::of_builtin("Variant", PACK_PARAMS, args, attributes)?;
+        let attributes =
+            DeclaredAttributes::of_builtin(&self.seam, "Variant", PACK_PARAMS, args, attributes)?;
         Ok((TyKind::Variant(alternatives).into(), attributes))
     }
 
@@ -5201,6 +5208,7 @@ impl Checker<'_> {
             .map(|arg| self.type_param_argument(arg, "enum case payload"))
             .collect::<Result<Vec<_>, _>>()?;
         let attributes = DeclaredAttributes::of_builtin(
+            &self.seam,
             mojito_types::types::ENUM_STORAGE_TYPE_NAME,
             PACK_PARAMS,
             args,
@@ -5283,8 +5291,13 @@ impl Checker<'_> {
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<(Ty, DeclaredAttributes), TypeError> {
         let (dtype, width, attributes) = self.positional_simd_dims(args)?;
-        let attributes =
-            DeclaredAttributes::of_builtin(LangItem::Simd.linked(), SIMD_PARAMS, args, attributes)?;
+        let attributes = DeclaredAttributes::of_builtin(
+            &self.seam,
+            LangItem::Simd.linked(),
+            SIMD_PARAMS,
+            args,
+            attributes,
+        )?;
         Ok((simd_of(dtype, width)?, attributes))
     }
 

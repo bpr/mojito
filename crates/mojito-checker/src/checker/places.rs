@@ -412,8 +412,8 @@ impl Checker<'_> {
 
     /// Record the verdict of the binding introduced at `span` with type
     /// `ty`: linear, or `Deinitable` (no entry).
-    pub(super) fn record_binding_verdict(&self, span: SourceSpan, ty: &Ty) {
-        let verdict = self.destruction_verdict(self.asked(ty));
+    pub(super) fn record_binding_verdict(&self, span: SourceSpan, ty: AstType) {
+        let verdict = self.destruction_verdict(ty);
         let mut deletability = self.explicit_destroy_deletability.borrow_mut();
         match verdict {
             Some(linear) => deletability.bindings.insert(span, linear),

@@ -10,7 +10,10 @@ use mojito_types::ct::CtValue;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{Ty, TyArg, TyKind};
 
-use crate::types::import_type;
+use crate::kgen::types::StructType;
+use crate::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
+use crate::type_facts::tuple_elements;
+use crate::types::{import_type, isa};
 
 /// A virtual ("infinite") register — a fresh one per intermediate value (SSA-ish).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -57,22 +60,20 @@ pub enum IntrinsicSubscript {
 
 impl IntrinsicSubscript {
     /// The storage a subscript no accessor serves on a `ty` reads.
-    pub fn of(ty: &Ty) -> Option<Self> {
-        match ty.kind() {
-            TyKind::Tuple(_) | TyKind::RuntimePack(_) => Some(Self::TupleStorage),
-            TyKind::VariadicPack(_) => Some(Self::VariadicStorage),
-            TyKind::ComptimeList(_) => Some(Self::ComptimeList),
-            // `Slice.indices` has a public nominal Tuple type but crosses the
-            // VM intrinsic boundary as compiler-private `Value::Tuple`
-            // storage. A checker-selected public Tuple accessor carries a
-            // call contract and therefore never consults this fallback.
-            struct_ty
-                if struct_ty.as_non_simd_struct().is_some()
-                    && mojito_types::types::tuple_elements(ty).is_some() =>
-            {
-                Some(Self::TupleStorage)
-            }
-            _ => None,
+    pub fn of(ctx: &Context, ty: TypeHandle) -> Option<Self> {
+        // `Slice.indices` has a public nominal Tuple type but crosses the
+        // VM intrinsic boundary as compiler-private `Value::Tuple`
+        // storage. A checker-selected public Tuple accessor carries a
+        // call contract and therefore never consults this fallback.
+        let storage = isa::<StructType>(ctx, ty)
+            || isa::<RuntimePackType>(ctx, ty)
+            || tuple_elements(ctx, ty).is_some();
+        if storage {
+            Some(Self::TupleStorage)
+        } else if isa::<VariadicPackType>(ctx, ty) {
+            Some(Self::VariadicStorage)
+        } else {
+            isa::<ComptimeListType>(ctx, ty).then_some(Self::ComptimeList)
         }
     }
 }

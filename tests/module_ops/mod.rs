@@ -62,7 +62,7 @@ pub fn emitted_names(ctx: &mut Context, checked: &CheckedProgram) -> Vec<String>
     let Declared {
         declarations,
         invariant_errors,
-    } = declare_program(checked, None);
+    } = declare_program(ctx, checked, None);
     assert!(invariant_errors.is_empty(), "{invariant_errors:?}");
     emit_declared_program(ctx, checked, &declarations, &|_| None)
         .unwrap_or_else(|errors| panic!("not emitted: {errors:?}"))

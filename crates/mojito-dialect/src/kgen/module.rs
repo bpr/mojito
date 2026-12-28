@@ -300,7 +300,7 @@ pub struct FunctionTable(FrozenMap<String, Box<DeclaredFunction>>);
 impl FunctionTable {
     /// The op of the function `symbol`.
     pub fn op(&self, symbol: &str) -> Option<Ptr<Operation>> {
-        self.0.get(symbol).map(|function| function.op)
+        self.0.get(symbol).map(DeclaredFunction::op)
     }
 
     /// The function `symbol` names; `None` for one that carries no
@@ -324,6 +324,20 @@ impl FunctionTable {
     pub fn insert(&self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
         let symbol = Signature::of(ctx, op)?.symbol;
         self.0.insert(symbol, Box::new(DeclaredFunction::new(op)));
+        Ok(())
+    }
+
+    /// Answer the function op `op` by the symbol it carries, in place of the
+    /// op that declares the same function, of the same signature.
+    ///
+    /// # Errors
+    ///
+    /// An op whose symbol does not read.
+    pub fn define(&self, ctx: &Context, op: Ptr<Operation>) -> Result<()> {
+        let symbol = Signature::of(ctx, op)?.symbol;
+        self.0
+            .insert(symbol, Box::new(DeclaredFunction::new(op)))
+            .replace(op);
         Ok(())
     }
 
@@ -644,7 +658,9 @@ impl KgenModule {
         trait_name: &str,
         requirement: &str,
     ) -> Result<Option<TypeHandle>> {
-        self.bound_requirement(ctx, &[trait_name.to_string()], requirement)
+        Ok(self
+            .declaring_trait(ctx, &[trait_name.to_string()], requirement)?
+            .map(|(_, signature)| signature))
     }
 
     /// The signature of the requirement a method or subscript call of the
@@ -663,6 +679,23 @@ impl KgenModule {
         receiver: Option<TypeHandle>,
         refined_bound: Option<&[String]>,
     ) -> Result<Option<TypeHandle>> {
+        Ok(self
+            .called_requirement(ctx, target, receiver, refined_bound)?
+            .map(|(_, signature)| signature))
+    }
+
+    /// [`Self::call_requirement`], beside the trait declaring it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::witness_signature`].
+    pub fn called_requirement(
+        &self,
+        ctx: &Context,
+        target: &str,
+        receiver: Option<TypeHandle>,
+        refined_bound: Option<&[String]>,
+    ) -> Result<Option<(String, TypeHandle)>> {
         if !is_trait_dispatch_symbol(target) {
             return Ok(None);
         }
@@ -671,9 +704,9 @@ impl KgenModule {
             .and_then(|receiver| {
                 parameter_bounds(ctx, referent(ctx, receiver).unwrap_or(receiver))
             });
-        refined_bound.or(own.as_deref()).map_or(Ok(None), |bounds| {
-            self.bound_requirement(ctx, bounds, target)
-        })
+        refined_bound
+            .or(own.as_deref())
+            .map_or(Ok(None), |bounds| self.declaring_trait(ctx, bounds, target))
     }
 
     /// The trait declaring the requirement a call through `bounds` selects by
@@ -737,19 +770,6 @@ impl KgenModule {
             return input_err_noloc!("the linked package's function `{name}` has no op");
         }
         Ok(None)
-    }
-
-    /// The signature of the requirement a call through `bounds` selects by
-    /// its `dispatch` symbol ([`Self::declaring_trait`]).
-    fn bound_requirement(
-        &self,
-        ctx: &Context,
-        bounds: &[String],
-        dispatch: &str,
-    ) -> Result<Option<TypeHandle>> {
-        Ok(self
-            .declaring_trait(ctx, bounds, dispatch)?
-            .map(|(_, signature)| signature))
     }
 }
 
@@ -953,16 +973,25 @@ fn import_package(
 
 /// A function op, and what a call of it reads once something asks.
 struct DeclaredFunction {
-    op: Ptr<Operation>,
+    /// The op that defines it, once one does, else the one that declares it.
+    op: Mutex<Ptr<Operation>>,
     callee: OnceLock<Option<Callee>>,
 }
 
 impl DeclaredFunction {
     const fn new(op: Ptr<Operation>) -> Self {
         Self {
-            op,
+            op: Mutex::new(op),
             callee: OnceLock::new(),
         }
+    }
+
+    fn op(&self) -> Ptr<Operation> {
+        *self.op.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn replace(&self, op: Ptr<Operation>) {
+        *self.op.lock().unwrap_or_else(PoisonError::into_inner) = op;
     }
 
     /// The function as a call of it reads it ([`Callee::of`]).
@@ -970,7 +999,7 @@ impl DeclaredFunction {
         if let Some(callee) = self.callee.get() {
             return Ok(callee.as_ref());
         }
-        let read = Callee::of(ctx, self.op)?;
+        let read = Callee::of(ctx, self.op())?;
         Ok(self.callee.get_or_init(|| read).as_ref())
     }
 }

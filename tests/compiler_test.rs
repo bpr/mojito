@@ -1,6 +1,5 @@
 mod module_ops;
 
-use mojito::Ty;
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::header::body_size;
@@ -204,6 +203,9 @@ fn checked_boundary_carries_types_categories_and_edges() {
         )
         .expect("compile");
     let expressions = program.checked().expressions();
+    let (ctx, _) = program
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the program's module");
     assert!(
         expressions
             .iter()
@@ -220,8 +222,7 @@ fn checked_boundary_carries_types_categories_and_edges() {
         "runtime checked expressions must carry types: {expressions:#?}"
     );
     assert!(expressions.iter().any(|node| {
-        node.ty.as_ref().is_some_and(|ty| ty.to_string() == "Int")
-            && node.category == ValueCategory::Place
+        node.ty.is_some_and(|ty| ty.is_int(&ctx)) && node.category == ValueCategory::Place
     }));
     assert!(expressions.iter().any(|node| {
         node.op
@@ -250,12 +251,11 @@ fn checked_hir_retains_selected_trait_call_effects() {
             mojito::checked::CheckedOp::MethodCall { method, .. } if method == "run"
         )
     });
-    assert_eq!(
-        checked_call
-            .and_then(|expression| expression.effects.raises.as_ref())
-            .map(ToString::to_string),
-        Some("Error".to_string())
-    );
+    let raised = checked_call.and_then(|expression| expression.effects.raises);
+    let (ctx, _) = program
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the program's module");
+    assert!(raised.is_some_and(|ty| ty.is_error(&ctx)));
 }
 
 #[test]
@@ -1399,6 +1399,9 @@ fn trait_default_body_is_one_member_node() {
     let program = Compiler::default()
         .compile_unlinked(TRAIT_DEFAULT_MEMBER)
         .expect("compile");
+    let (ctx, _) = program
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the program's module");
     let checked = program.checked();
     let tables = checked.tables();
     let methods = tables
@@ -1427,9 +1430,8 @@ fn trait_default_body_is_one_member_node() {
         "`_Self` is its trait's binder, not the member's: {:?}",
         signature.parameters
     );
-    assert_eq!(
-        methods[1].signature.result,
-        Some(Ty::int()),
+    assert!(
+        (methods[1].signature.result).is_some_and(|result| result.is_int(&ctx)),
         "a requirement holds its checked signature, as upstream's trait declares its function type"
     );
     assert!(methods[1].default.is_none(), "`r` declares no default");
@@ -1444,11 +1446,7 @@ fn trait_default_body_is_one_member_node() {
                 } => checked.expression(operand),
                 _ => Some(node),
             })
-            .is_some_and(|node| {
-                node.ty
-                    .as_ref()
-                    .is_some_and(|ty| ty.kind().is_int_literal())
-            })
+            .is_some_and(|node| node.ty.as_ref().is_some_and(|ty| ty.is_int_literal(&ctx)))
     };
     let returns = tables
         .statements
@@ -1512,15 +1510,16 @@ fn generic_def_declares_no_clone() {
     else {
         panic!("the literal keeps its materialization: {:?}", node.op);
     };
-    assert_eq!(*target, Ty::int());
+    let (ctx, _) = program
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the program's module");
+    assert!(target.is_int(&ctx));
     let literal = program
         .checked()
         .expression(*operand)
         .expect("literal node");
-    assert_eq!(
-        literal.ty.as_ref().map(ToString::to_string).as_deref(),
-        Some("IntLiteral[7]")
-    );
+    let value = literal.ty.and_then(|ty| ty.int_literal_value(&ctx));
+    assert_eq!(value.map(|value| value.to_string()).as_deref(), Some("7"));
 }
 
 fn run_source(source: &str) -> String {

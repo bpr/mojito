@@ -8,6 +8,7 @@
 //! `emitForStmt`, so it is built from the loop's own steps
 //! ([`crate::iteration`]); a filter is an `hlcf.if` around them.
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::value::Value;
@@ -21,7 +22,6 @@ use mojito_dialect::hlcf::ops::{ContinueOp, IfOp, LoopOp, YieldOp, loop_label_na
 use mojito_dialect::place::Place;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Mutability, OwnerId};
-use mojito_types::types::Ty;
 
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
@@ -59,7 +59,7 @@ impl Emitter<'_> {
         )?;
         self.move_out_of(
             ctx,
-            (collection, self.imported(ctx, &construction.target)?),
+            (collection, construction.target.0),
             Some((&node.location(), Some(collection))),
         )
     }
@@ -79,7 +79,10 @@ impl Emitter<'_> {
             constructor,
             ..
         } = construction;
-        let Some((_, arguments)) = target.kind().as_non_simd_struct() else {
+        let Some(arguments) = target
+            .non_simd_struct(ctx)
+            .map(|target| target.args.clone())
+        else {
             return self.refuse("comprehension.unplanned");
         };
         if self
@@ -89,17 +92,17 @@ impl Emitter<'_> {
         {
             return self.refuse("call.omitted");
         }
-        let callee = self.callee_symbol(ctx, constructor, arguments)?;
+        let callee = self.applied_symbol(ctx, constructor, arguments)?;
         let dest = self.fresh(&node.location(), None);
         let empty = self.call_op(
             ctx,
             CallTarget::function(callee),
             Vec::new(),
-            (dest, self.imported(ctx, target)?),
+            (dest, target.0),
             (None, None),
         )?;
-        let slot = self.synthetic_slot(ctx, self.imported(ctx, target)?)?;
-        self.store_binding(ctx, slot, empty, self.imported(ctx, target)?)?;
+        let slot = self.synthetic_slot(ctx, target.0)?;
+        self.store_binding(ctx, slot, empty, target.0)?;
         Ok(slot)
     }
 
@@ -192,12 +195,12 @@ impl Emitter<'_> {
             let Some(ty) = self
                 .tables
                 .expression(self.tables.held(iterable.node))
-                .and_then(|iterable| iterable.ty.clone())
+                .and_then(|iterable| iterable.ty)
             else {
                 return self.refuse("expr.untyped");
             };
             let value = self.value(ctx, iterable)?;
-            let ty = self.imported(ctx, &ty)?;
+            let ty = ty.0;
             self.store_binding(ctx, source, value, ty)?;
             self.slot_tys.insert(source, ty);
         }
@@ -216,8 +219,8 @@ impl Emitter<'_> {
         self.in_region(ctx, (op, 0), |this, ctx| {
             let plan = &binding.plan;
             let raw = this.intern_slot(ctx, &format!("$compyield{var}${}", binding.owner.0))?;
-            let yielded = this.imported(ctx, &plan.yielded_ty)?;
-            let exhaustion = this.imported(ctx, &protocol.exhaustion)?;
+            let yielded = plan.yielded_ty.0;
+            let exhaustion = protocol.exhaustion.0;
             this.next_or_break(
                 ctx,
                 (iterator, raw, yielded),
@@ -277,17 +280,17 @@ impl Emitter<'_> {
             .map(|operand| self.value(ctx, operand))
             .collect::<Result<Vec<_>, _>>()?;
         let CollectionConstruction { target, insert, .. } = collection.construction;
-        let place = Place::root(collection.slot, Some(self.imported(ctx, target)?));
+        let place = Place::root(collection.slot, Some(target.0));
         let handle_ty = self.place_handle_ty(ctx, &place, Mutability::Mutable)?;
         let receiver =
             self.place_reference(ctx, &place, handle_ty, (&location, collection.slot))?;
-        let callee = self.callee_symbol(ctx, insert, &[])?;
+        let callee = self.applied_symbol(ctx, insert, Vec::new())?;
         let dest = self.fresh(&location, None);
         self.call_op(
             ctx,
             CallTarget::function(callee),
             std::iter::once(receiver).chain(element).collect(),
-            (dest, self.imported(ctx, &Ty::none())?),
+            (dest, AstType::none(ctx).0),
             (None, None),
         )?;
         Ok(())

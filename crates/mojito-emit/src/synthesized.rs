@@ -7,6 +7,7 @@
 //! None has checked statements, so the frame carries what each field takes
 //! ([`SynthesizedBody`]) and the body is built from that.
 
+use mojito_checked::ast_type::AstType;
 use std::collections::{HashMap, HashSet};
 
 use pliron::context::{Context, Ptr};
@@ -15,10 +16,11 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
+use mojito_checked::unit::MemberOwner;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::owned_convention;
-use mojito_dialect::declaration::{FunctionDeclaration, StructDeclaration};
+use mojito_dialect::declaration::FunctionDeclaration;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
@@ -28,8 +30,7 @@ use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_hir::hir::Cfg;
-use mojito_types::origin::RefTy;
-use mojito_types::types::{ParamDecl, Ty, TyKind};
+use mojito_types::types::ParamDecl;
 
 use crate::closure_analysis::CaptureSlots;
 use crate::closures::ClosureScope;
@@ -41,7 +42,7 @@ use crate::emitter::{BodySource, EmitError, EmitInput, Emitter, Frame, NamedResu
 /// ops take. A destructor initializes none: its `deinit self` ends each
 /// field at its exit.
 pub struct SynthesizedBody {
-    fields: Vec<(String, Ty, FieldStep)>,
+    fields: Vec<(String, AstType, FieldStep)>,
     location: SourceSpan,
 }
 
@@ -62,6 +63,19 @@ impl<'a> SynthesizedOwner<'a> {
             location: &structure.location,
         }
     }
+
+    /// The struct's own `Self`.
+    ///
+    /// # Errors
+    ///
+    /// Parameters no dialect holds.
+    fn self_type(&self, ctx: &Context) -> Result<AstType, String> {
+        let owner = MemberOwner::Struct {
+            module: None,
+            name: self.name,
+        };
+        owner.self_type(ctx, self.parameters)
+    }
 }
 
 /// The frame of the fieldwise `__init__` synthesized for `owner`: one of
@@ -70,43 +84,48 @@ impl<'a> SynthesizedOwner<'a> {
 /// `read` one is copied as the value itself, and a `ref` one, as a closure
 /// storage's reference capture takes its field, is stored as the reference.
 pub fn fieldwise_frame(
+    ctx: &Context,
     input: &EmitInput<'_>,
     owner: &SynthesizedOwner<'_>,
     parameters: &[FieldwiseParameter<'_>],
-) -> Frame {
+) -> Result<Frame, String> {
     let fields = parameters
         .iter()
         .enumerate()
         .map(|(slot, parameter)| {
             let slot = slot as VarId;
-            let step = match parameter.stored_reference() {
+            let step = match parameter.stored_reference(ctx) {
                 Some(reference) => FieldStep::Reference(slot, reference),
                 None if owned_convention(parameter.convention) => {
                     FieldStep::Argument(slot, UseMode::Move)
                 }
                 None => FieldStep::Argument(slot, UseMode::Copy),
             };
-            (parameter.field.to_string(), parameter.ty.clone(), step)
+            (parameter.field.to_string(), parameter.ty, step)
         })
         .collect();
     let names = parameters
         .iter()
         .map(|parameter| parameter.parameter.to_string())
         .collect();
-    let types = parameters.iter().map(FieldwiseParameter::slot_ty).collect();
+    let types = parameters
+        .iter()
+        .map(|parameter| parameter.slot_ty(ctx))
+        .collect();
     let symbol = format!("{}.__init__", owner.name);
-    synthesized_frame(input, owner, (symbol, true), (names, types), fields)
+    synthesized_frame(ctx, input, owner, (symbol, true), (names, types), fields)
 }
 
 /// The frame of the lifecycle `member` synthesized for `owner` over its
 /// `fields`: the source an initializer copies or moves each field of, or
 /// the destructor's `deinit self`.
 pub fn lifecycle_frame(
+    ctx: &Context,
     input: &EmitInput<'_>,
     owner: &SynthesizedOwner<'_>,
-    fields: &[(String, Ty)],
+    fields: &[(String, AstType)],
     member: SynthesizedMember,
-) -> Frame {
+) -> Result<Frame, String> {
     let step = match member {
         SynthesizedMember::Copy => Some(FieldStep::Copied),
         SynthesizedMember::Move => Some(FieldStep::Moved),
@@ -115,12 +134,13 @@ pub fn lifecycle_frame(
     let fields = step.map_or_else(Vec::new, |step| {
         fields
             .iter()
-            .map(|(name, ty)| (name.clone(), ty.clone(), step.clone()))
+            .map(|(name, ty)| (name.clone(), *ty, step.clone()))
             .collect()
     });
     let source = member.source_parameter().map_or("self", |(name, _)| name);
-    let self_type = StructDeclaration::self_type(owner.name, owner.parameters);
+    let self_type = owner.self_type(ctx)?;
     synthesized_frame(
+        ctx,
         input,
         owner,
         (member.symbol(owner.name), member.is_initializer()),
@@ -136,7 +156,7 @@ enum FieldStep {
     Argument(VarId, UseMode),
     /// To this reference to the referent of the caller's `ref` parameter in
     /// this slot.
-    Reference(VarId, RefTy),
+    Reference(VarId, AstType),
     /// By copying the field of the source in slot 0.
     Copied,
     /// By moving the field out of the source in slot 0.
@@ -158,9 +178,9 @@ impl Emitter<'_> {
         self.at(Some(body.location.clone()), |this| {
             let mut returned = None;
             if let Some(result) = result {
-                let result_ty = this.imported(ctx, &result.ty)?;
+                let result_ty = result.ty.0;
                 for (name, ty, step) in &body.fields {
-                    let ty = this.imported(ctx, ty)?;
+                    let ty = ty.0;
                     let mut field = Place::root(result.slot, Some(result_ty));
                     field.project(Proj::Field(name.clone()), ty);
                     let source = Place {
@@ -170,8 +190,7 @@ impl Emitter<'_> {
                     let value = match step {
                         FieldStep::Argument(slot, mode) => this.take_slot(ctx, *slot, ty, *mode)?,
                         FieldStep::Reference(slot, reference) => {
-                            let reference = Ty::new(TyKind::Ref(reference.clone()));
-                            let reference = this.imported(ctx, &reference)?;
+                            let reference = reference.0;
                             let mut place = Place::root(*slot, referent(ctx, reference));
                             place.through = Some(*slot);
                             this.lend_place(ctx, &place, reference)?
@@ -285,16 +304,18 @@ impl Emitter<'_> {
 /// follows them, as its result, passed in memory when the member is
 /// declared so.
 fn synthesized_frame(
+    ctx: &Context,
     input: &EmitInput<'_>,
     owner: &SynthesizedOwner<'_>,
     (symbol, initializer): (String, bool),
-    (mut names, mut types): (Vec<String>, Vec<Ty>),
-    fields: Vec<(String, Ty, FieldStep)>,
-) -> Frame {
-    let named_result = initializer.then(|| {
+    (mut names, mut types): (Vec<String>, Vec<AstType>),
+    fields: Vec<(String, AstType, FieldStep)>,
+) -> Result<Frame, String> {
+    let self_type = initializer.then(|| owner.self_type(ctx)).transpose()?;
+    let named_result = self_type.map(|ty| {
         let result = NamedResult {
             slot: names.len() as VarId,
-            ty: StructDeclaration::self_type(owner.name, owner.parameters),
+            ty,
             in_memory: input
                 .declarations
                 .function(&symbol)
@@ -303,13 +324,13 @@ fn synthesized_frame(
         };
         names.push("self".to_string());
         if result.in_memory {
-            types.push(result.ty.clone());
+            types.push(result.ty);
         }
         result
     });
-    Frame {
+    Ok(Frame {
         name: symbol,
-        cfg: Cfg::build_checked_fn(input.checked, &names, &[]),
+        cfg: Cfg::build_checked_fn(ctx, input.checked, &names, &[]),
         params: types,
         scope: ClosureScope::default(),
         error: None,
@@ -323,5 +344,5 @@ fn synthesized_frame(
             fields,
             location: owner.location.clone(),
         }),
-    }
+    })
 }

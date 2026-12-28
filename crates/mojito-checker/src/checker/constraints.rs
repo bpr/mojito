@@ -927,7 +927,7 @@ impl Checker<'_> {
         if let Ok(template) = &template
             && body.is_type_expression()
         {
-            self.record_at(body.source_span()).type_operand = Some(template.ty().clone());
+            self.record_at(body.source_span()).type_operand = Some(template.handle());
         }
         self.enclosing_type_params.truncate(saved);
         self.enclosing_param_decls.truncate(saved_decls);
@@ -3795,7 +3795,7 @@ impl Checker<'_> {
     fn callable_type_operand(&self, expr: &Expr, recording: Recording) -> Result<Ty, TypeError> {
         let ty = self.callable_type(expr)?;
         if recording == Recording::Record {
-            self.record_at(expr.source_span()).type_operand = Some(ty.clone());
+            self.record_at(expr.source_span()).type_operand = Some(self.type_handle(&ty)?);
         }
         Ok(ty)
     }
@@ -5440,8 +5440,13 @@ impl Checker<'_> {
                     )));
                 };
                 let (operand, attribute) = self.predicate_operand(argument)?;
-                let attributes =
-                    DeclaredAttributes::of_builtin(name, T_PARAMS, &args, vec![attribute])?;
+                let attributes = DeclaredAttributes::of_builtin(
+                    &self.seam,
+                    name,
+                    T_PARAMS,
+                    &args,
+                    vec![attribute],
+                )?;
                 self.record_declared_attributes(expr.source_span(), &attributes);
                 GenericConstraint::Trivial(kind, operand)
             }
@@ -5729,6 +5734,7 @@ impl Checker<'_> {
             "contains" => {
                 let (element, attribute) = self.predicate_operand(single("contains")?)?;
                 let attributes = DeclaredAttributes::of_builtin(
+                    &self.seam,
                     &format!("{}.contains", LangItem::TypeList.name()),
                     T_PARAMS,
                     param_args,

@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::ast_type::Seam;
 use mojito_checked::checked::{CheckedDef, CheckedProgram, CheckedSignature, CheckedStmtId};
 use mojito_dialect::declaration::{
     FunctionDeclaration, FunctionProvenance, InlineLevel, ResultConvention, StructConformance,
@@ -31,7 +32,7 @@ use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKin
 
 use super::{
     DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_argument_ty,
-    fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
+    error_or_record, fieldwise_declaration, runtime_variadic_index, synthesized_declaration,
 };
 use crate::binders::EnclosingBinders;
 use crate::closure_analysis::{
@@ -57,23 +58,31 @@ pub fn nested_binders(
 /// The default of each regular parameter of the nested declaration `node`,
 /// lifted as `symbol` over `binders` ([`nested_binders`]), `None` for one
 /// without.
+///
+/// # Errors
+///
+/// Those of [`ParameterDefault::of`], one per parameter.
 pub fn nested_defaults(
+    seam: &Seam<'_>,
     checked: &CheckedProgram,
     (symbol, node): (&str, &NestedNode),
     binders: &EnclosingBinders,
-) -> Vec<Option<ParameterDefault>> {
+) -> Vec<Result<Option<ParameterDefault>, String>> {
     let def = def_of(checked, node.node);
     regular_parameters(def)
         .enumerate()
         .map(|(position, (index, parameter))| {
-            ParameterDefault::of(DefaultSite {
+            let ty = argument_ty(seam, &def.signature, index, position);
+            let ty = ty.map(|ty| seam.handle(&ty?)).transpose()?;
+            let site = DefaultSite {
                 checked,
                 owner: symbol,
                 parameter: &parameter.name,
                 default: node.default(index),
                 binders,
-                ty: argument_ty(&def.signature, index, position).as_ref(),
-            })
+                ty,
+            };
+            ParameterDefault::of(seam, site)
         })
         .collect()
 }
@@ -82,28 +91,42 @@ pub fn nested_defaults(
 /// `statements`, over the `binders` in scope there: the function each of
 /// its compile-time expressions lifts, then each `def` and lambda.
 pub(super) fn declare_body(
-    checked: &CheckedProgram,
-    (name, statements): (&str, &[CheckedStmtId]),
+    seam: &Seam<'_>,
+    (checked, name, statements): (&CheckedProgram, &str, &[CheckedStmtId]),
     binders: &EnclosingBinders,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let children = analyze_root_children(checked, statements, None);
-    let registry = scope_registry(&children, &HashMap::new(), &mut Vec::new());
+    let ctx = seam.ctx();
+    let children = analyze_root_children(ctx, checked, statements, None);
+    let registry = scope_registry(ctx, &children, &HashMap::new(), &mut Vec::new());
     let scope = Scope {
         name,
         binders,
         registry: &registry,
     };
-    declare_thunks(checked, statements, scope, declarations, invariant_errors);
+    declare_thunks(
+        seam,
+        (checked, statements),
+        scope,
+        declarations,
+        invariant_errors,
+    );
     for child in &children {
-        declare_nested(checked, child, scope, declarations, invariant_errors);
+        declare_nested(
+            seam,
+            (checked, child),
+            scope,
+            declarations,
+            invariant_errors,
+        );
     }
 }
 
 /// Declare the function each compile-time expression of `statements`, at
 /// module scope, lifts, which is all a module body has declared.
 pub(super) fn declare_module_thunks(
+    seam: &Seam<'_>,
     checked: &CheckedProgram,
     statements: &[CheckedStmtId],
     declarations: &mut Declarations,
@@ -114,28 +137,43 @@ pub(super) fn declare_module_thunks(
         binders: &EnclosingBinders::default(),
         registry: &HashMap::new(),
     };
-    declare_thunks(checked, statements, scope, declarations, invariant_errors);
+    declare_thunks(
+        seam,
+        (checked, statements),
+        scope,
+        declarations,
+        invariant_errors,
+    );
 }
 
 /// Declare the function `thunk` lifted for one expression, and the lambdas
 /// the expression declares, which may call the nested `def`s `callables`.
 pub(super) fn declare_thunk(
-    checked: &CheckedProgram,
-    thunk: &LiftedThunk,
+    seam: &Seam<'_>,
+    (checked, thunk): (&CheckedProgram, &LiftedThunk),
     callables: &HashMap<OwnerId, NestedInfo>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    declarations.functions.push(thunk.declaration());
-    let children = analyze_root_children(checked, &[], Some(thunk.node));
-    let registry = scope_registry(&children, callables, &mut Vec::new());
+    declarations
+        .functions
+        .push(thunk.declaration(seam, invariant_errors));
+    let ctx = seam.ctx();
+    let children = analyze_root_children(ctx, checked, &[], Some(thunk.node));
+    let registry = scope_registry(ctx, &children, callables, &mut Vec::new());
     let scope = Scope {
         name: &thunk.name,
         binders: &thunk.binders,
         registry: &registry,
     };
     for child in &children {
-        declare_nested(checked, child, scope, declarations, invariant_errors);
+        declare_nested(
+            seam,
+            (checked, child),
+            scope,
+            declarations,
+            invariant_errors,
+        );
     }
 }
 
@@ -159,29 +197,39 @@ fn regular_parameters(
 }
 
 /// The type `signature` declares its parameter `index`, the regular one at
-/// `position`, at.
-fn argument_ty(signature: &CheckedSignature, index: usize, position: usize) -> Option<Ty> {
+/// `position`, at, as a declaration holds it; `None` where the check recorded
+/// none.
+fn argument_ty(
+    seam: &Seam<'_>,
+    signature: &CheckedSignature,
+    index: usize,
+    position: usize,
+) -> Option<Result<Ty, String>> {
     let reference = signature
         .effect
         .as_ref()
         .and_then(|effect| effect.ref_arguments.get(position).cloned().flatten());
-    Some(declared_argument_ty(
-        signature.param(index)?.clone(),
-        reference,
-    ))
+    let ty = seam.ty(*signature.param(index)?);
+    Some(ty.map(|ty| declared_argument_ty(ty, reference)))
 }
 
 /// Declare the function each compile-time expression of `statements`, the
 /// body of `scope`, lifts. One the check named is its first owner's.
 fn declare_thunks(
-    checked: &CheckedProgram,
-    statements: &[CheckedStmtId],
+    seam: &Seam<'_>,
+    (checked, statements): (&CheckedProgram, &[CheckedStmtId]),
     scope: Scope<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let thunks = ComptimeThunks::declared(checked.tables(), statements, scope.name, scope.binders)
-        .unwrap_or_default();
+    let thunks = ComptimeThunks::declared(
+        seam.ctx(),
+        checked.tables(),
+        statements,
+        scope.name,
+        scope.binders,
+    )
+    .unwrap_or_default();
     if thunks.is_empty() {
         return;
     }
@@ -192,7 +240,13 @@ fn declare_thunks(
             .iter()
             .any(|declared| declared.lowered_name == thunk.name)
         {
-            declare_thunk(checked, thunk, &callables, declarations, invariant_errors);
+            declare_thunk(
+                seam,
+                (checked, thunk),
+                &callables,
+                declarations,
+                invariant_errors,
+            );
         }
     }
 }
@@ -203,8 +257,8 @@ fn declare_thunks(
 /// storage's method, the storage's `__call__` ([`declare_call_witness`]),
 /// and what the body nests.
 fn declare_nested(
-    checked: &CheckedProgram,
-    node: &NestedNode,
+    seam: &Seam<'_>,
+    (checked, node): (&CheckedProgram, &NestedNode),
     scope: Scope<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -216,34 +270,66 @@ fn declare_nested(
     let binders = nested_binders(scope.binders, node, &def.signature);
     let from = Declared::at(declarations);
     if let Some(storage) = storage {
-        declare_storage(storage, &node.captures, declarations);
+        declare_storage(
+            seam,
+            storage,
+            &node.captures,
+            declarations,
+            invariant_errors,
+        );
     }
-    let defaults = nested_defaults(checked, (symbol, node), &binders);
+    let defaults: Vec<_> = nested_defaults(seam, checked, (symbol, node), &binders)
+        .into_iter()
+        .map(|default| {
+            default.unwrap_or_else(|error| {
+                invariant_errors.push(format!("a parameter default of '{symbol}': {error}"));
+                None
+            })
+        })
+        .collect();
     for default in defaults.iter().flatten() {
         if let ParameterDefault::Evaluated(thunk) = default {
             declare_thunk(
-                checked,
-                thunk,
+                seam,
+                (checked, thunk),
                 &HashMap::new(),
                 declarations,
                 invariant_errors,
             );
         }
     }
-    let declaration = nested_declaration((symbol, def), node, defaults, scope, invariant_errors);
+    let declaration = nested_declaration(
+        seam,
+        (symbol, def),
+        (node, defaults),
+        scope,
+        invariant_errors,
+    );
     declarations.functions.push(declaration);
     if let Some(storage) = storage {
         declare_call_witness(storage, declarations);
     }
-    let registry = scope_registry(&node.children, scope.registry, &mut Vec::new());
+    let registry = scope_registry(seam.ctx(), &node.children, scope.registry, &mut Vec::new());
     let inner = Scope {
         name: symbol,
         binders: &binders,
         registry: &registry,
     };
-    declare_thunks(checked, &def.body, inner, declarations, invariant_errors);
+    declare_thunks(
+        seam,
+        (checked, &def.body),
+        inner,
+        declarations,
+        invariant_errors,
+    );
     for child in &node.children {
-        declare_nested(checked, child, inner, declarations, invariant_errors);
+        declare_nested(
+            seam,
+            (checked, child),
+            inner,
+            declarations,
+            invariant_errors,
+        );
     }
     if let Some(storage) = storage.filter(|storage| storage.moves_binders()) {
         own_storage_binders(storage, from, declarations);
@@ -259,9 +345,9 @@ fn declare_nested(
 /// which names its enclosing place, as no binder of the declaration does:
 /// its `!lit.ref` is untracked, as mutable as the body writes it.
 fn nested_declaration(
+    seam: &Seam<'_>,
     (symbol, def): (&str, &CheckedDef),
-    node: &NestedNode,
-    defaults: Vec<Option<ParameterDefault>>,
+    (node, defaults): (&NestedNode, Vec<Option<ParameterDefault>>),
     scope: Scope<'_>,
     invariant_errors: &mut Vec<String>,
 ) -> FunctionDeclaration {
@@ -280,35 +366,48 @@ fn nested_declaration(
         .is_some_and(|info| info.storage.is_some());
     let captures: &[NestedCapture] = if method { &[] } else { &node.captures };
     let leading = captures.len();
-    let (capture_types, capture_writes) = capture_parameters(captures, scope.registry);
-    let capture_arguments =
-        capture_types
-            .into_iter()
-            .zip(capture_writes)
-            .map(|(referent, mutable)| {
-                Ty::lit_ref(RefTy {
-                    referent,
-                    origin: Origin::Untracked { mutable },
-                    mutability: Mutability::of(mutable),
-                    address_space: AddressSpaceSlot::GENERIC,
-                })
-            });
+    let (capture_types, capture_writes) = capture_parameters(seam.ctx(), captures, scope.registry);
+    let capture_arguments: Vec<Ty> = capture_types
+        .into_iter()
+        .zip(capture_writes)
+        .zip(captures)
+        .map(|((referent, mutable), capture)| {
+            Ty::lit_ref(RefTy {
+                referent: checked_or_record(
+                    seam,
+                    Some(referent),
+                    &format!("capture '{}' of nested function '{name}'", capture.name),
+                    invariant_errors,
+                ),
+                origin: Origin::Untracked { mutable },
+                mutability: Mutability::of(mutable),
+                address_space: AddressSpaceSlot::GENERIC,
+            })
+        })
+        .collect();
     let regular: Vec<_> = regular_parameters(def).collect();
     let argument_types: Vec<Ty> = regular
         .iter()
         .enumerate()
         .map(|(position, (index, parameter))| {
-            checked_or_record(
-                argument_ty(signature, *index, position).as_ref(),
+            let reference = signature
+                .effect
+                .as_ref()
+                .and_then(|effect| effect.ref_arguments.get(position).cloned().flatten());
+            let ty = checked_or_record(
+                seam,
+                signature.param(*index).copied(),
                 &format!("parameter '{}' of nested function '{name}'", parameter.name),
                 invariant_errors,
-            )
+            );
+            declared_argument_ty(ty, reference)
         })
         .collect();
     let mut collector = |kind: ParamKind| {
         let index = params.iter().position(|parameter| parameter.kind == kind)?;
         let ty = checked_or_record(
-            signature.param(index),
+            seam,
+            signature.param(index).copied(),
             &format!(
                 "parameter '{}' of nested function '{name}'",
                 params[index].name
@@ -321,6 +420,12 @@ fn nested_declaration(
     let kw_variadic = collector(ParamKind::KwVariadic);
     let variadic_index = variadic.as_ref().map(|(index, ..)| *index);
     let effect = signature.effect.clone().unwrap_or_default();
+    let description = format!("nested function '{name}'");
+    let error_ty = error_or_record(seam, &effect, &description, invariant_errors);
+    let ret_ty = signature.result.map_or_else(Ty::none, |result| {
+        let description = format!("return type of {description}");
+        checked_or_record(seam, Some(result), &description, invariant_errors)
+    });
     FunctionDeclaration {
         lowered_name: symbol.to_string(),
         param_names: captures
@@ -329,7 +434,10 @@ fn nested_declaration(
             .chain(regular.iter().map(|(_, parameter)| &parameter.name))
             .cloned()
             .collect(),
-        param_types: capture_arguments.chain(argument_types).collect(),
+        param_types: capture_arguments
+            .into_iter()
+            .chain(argument_types)
+            .collect(),
         defaults: std::iter::repeat_n(None, leading)
             .chain(
                 defaults
@@ -361,11 +469,11 @@ fn nested_declaration(
         param_conventions: std::iter::repeat_n(Some(ArgConvention::Ref), leading)
             .chain(regular.iter().map(|(_, parameter)| parameter.convention))
             .collect(),
-        ret_ty: signature.result.clone().unwrap_or_else(Ty::none),
+        ret_ty,
         returns_reference: effect.returns_reference,
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
-        error_ty: effect.error,
+        error_ty,
         ref_params: std::iter::repeat_n(true, leading)
             .chain(
                 regular
@@ -397,21 +505,24 @@ fn nested_declaration(
 /// `__deinit__`, `__moveinit__`, and (when every capture is copyable)
 /// `__copyinit__` follow, as upstream's `liftClosure` synthesizes them.
 fn declare_storage(
+    seam: &Seam<'_>,
     storage: &ClosureStorage,
     captures: &[NestedCapture],
     declarations: &mut Declarations,
+    invariant_errors: &mut Vec<String>,
 ) {
     let name = storage.declared.name.as_str();
     // The storage's initializers are declared before the storage itself,
     // whose register-passability none of them reads.
     let byref_result = declarations.initializer_byref_result(name, false);
     declarations.functions.push(fieldwise_declaration(
-        name,
-        &storage.param_decls,
+        seam,
+        (name, &storage.param_decls),
         &storage.initializer_parameters(captures),
         byref_result,
+        invariant_errors,
     ));
-    let mut structure = storage_declaration(storage);
+    let mut structure = storage_declaration(seam, storage, invariant_errors);
     for &member in storage.lifecycle_members() {
         declarations.functions.push(synthesized_declaration(
             name,
@@ -429,7 +540,11 @@ fn declare_storage(
 ///
 /// Its conformances are upstream's: `Copyable` and `ImplicitlyCopyable` by
 /// `allCopyable`, and the `IsTrivially*` markers by triviality.
-fn storage_declaration(storage: &ClosureStorage) -> StructDeclaration {
+fn storage_declaration(
+    seam: &Seam<'_>,
+    storage: &ClosureStorage,
+    invariant_errors: &mut Vec<String>,
+) -> StructDeclaration {
     let copyable = storage.declared.copyable;
     let trivial = storage.declared.trivially_register_passable();
     let register_passable = storage.declared.register_passable();
@@ -443,7 +558,15 @@ fn storage_declaration(storage: &ClosureStorage) -> StructDeclaration {
     StructDeclaration {
         name: storage.declared.name.clone(),
         module: String::new(),
-        fields: storage.fields.clone(),
+        fields: storage
+            .fields
+            .iter()
+            .map(|(field, ty)| {
+                let description = format!("field '{field}' of '{}'", storage.declared.name);
+                let ty = checked_or_record(seam, Some(*ty), &description, invariant_errors);
+                (field.clone(), ty)
+            })
+            .collect(),
         param_decls: storage.param_decls.clone(),
         explicit_destructors: HashMap::new(),
         provided_defaults: Vec::new(),

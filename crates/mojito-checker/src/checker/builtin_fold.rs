@@ -543,7 +543,8 @@ impl Checker<'_> {
             .map(|(index, param)| {
                 let ty = types.get(&param_site(index)?)?;
                 (param.kind == mojito_ast::ast::ParamKind::Regular)
-                    .then(|| (param.name.as_str(), ty.clone()))
+                    .then(|| Some((param.name.as_str(), self.held_type(*ty).ok()?)))
+                    .flatten()
             })
             .collect::<Option<Vec<_>>>()?;
         let receiver = if declaration.function.takes_self() {

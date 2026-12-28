@@ -81,7 +81,13 @@ impl Attribute for EffectFacts {
     type Value = Self;
 
     fn value(&self) -> Option<&Self> {
-        (*self != Self::default()).then_some(self)
+        let Self {
+            raises,
+            may_suspend,
+            diverges,
+            invalidations,
+        } = self;
+        (raises.is_some() || *may_suspend || *diverges || !invalidations.is_empty()).then_some(self)
     }
 
     fn from_value(value: Self) -> Self {
@@ -271,17 +277,20 @@ use masked_node;
 mod tests {
     use super::super::{CheckedCallTransfer, CheckedOp, CheckedTransferDest};
     use super::*;
+    use crate::ast_type::AstType;
+    use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
     use mojito_types::origin::OwnerId;
-    use mojito_types::types::Ty;
+    use pliron::context::Context;
+    use std::sync::Arc;
 
-    fn node() -> CheckedExpr {
+    fn node(ctx: &Context) -> CheckedExpr {
         CheckedExpr {
             id: super::super::CheckedNodeId::default(),
             op: CheckedOp::Bool(true),
             span: (3, 7),
             source: None,
             syntax_id: mojito_common::token::SyntaxId(0),
-            ty: Some(Ty::int()),
+            ty: Some(AstType::int(ctx)),
             place_ty: None,
             binding_ty: None,
             category: ValueCategory::Place,
@@ -292,21 +301,36 @@ mod tests {
         }
     }
 
-    fn encode(node: &CheckedExpr) -> Vec<u8> {
-        mojito_types::origin::encoding_packaged_owners(|| postcard::to_stdvec(node))
-            .expect("encodes")
+    /// `node`'s record and the section its types are entries of.
+    fn encode(ctx: &Context, node: &CheckedExpr) -> (Vec<u8>, Arc<Section>) {
+        let mut section = SectionWriter::new(None);
+        let bytes = encoding(ctx, &mut section, || {
+            mojito_types::origin::encoding_packaged_owners(|| postcard::to_stdvec(node))
+        })
+        .expect("encodes");
+        let entries = section.finish();
+        let range = 0..entries.len();
+        let section = Section::new(Arc::new(entries), range, None).expect("opens");
+        (bytes, Arc::new(section))
     }
 
-    fn decode(bytes: &[u8]) -> Result<CheckedExpr, postcard::Error> {
-        mojito_types::origin::encoding_packaged_owners(|| postcard::from_bytes(bytes))
+    fn decode(
+        ctx: &mut Context,
+        bytes: &[u8],
+        section: &Arc<Section>,
+    ) -> Result<CheckedExpr, postcard::Error> {
+        section.attach(ctx);
+        decoding(ctx, section, || {
+            mojito_types::origin::encoding_packaged_owners(|| postcard::from_bytes(bytes))
+        })
     }
 
-    fn assert_round_trips(node: &CheckedExpr) -> Vec<u8> {
-        let bytes = encode(node);
+    fn assert_round_trips(ctx: &mut Context, node: &CheckedExpr) -> Vec<u8> {
+        let (bytes, section) = encode(ctx, node);
         // Outside an occurrence encoding a node draws a fresh syntax id.
         let decoded = CheckedExpr {
             syntax_id: node.syntax_id,
-            ..decode(&bytes).expect("decodes")
+            ..decode(ctx, &bytes, &section).expect("decodes")
         };
         assert_eq!(format!("{decoded:?}"), format!("{node:?}"));
         bytes
@@ -314,20 +338,23 @@ mod tests {
 
     #[test]
     fn a_node_writes_only_the_attributes_it_has() {
-        let bytes = assert_round_trips(&node());
+        let ctx = &mut Context::new();
+        let node_with_type = node(ctx);
+        let bytes = assert_round_trips(ctx, &node_with_type);
         // Category `Place` (1) in bits 0-1, `ty` in bit 2.
         assert_eq!(bytes[0], 0b101, "a one-byte mask");
-        let mut bare = node();
+        let mut bare = node(ctx);
         bare.ty = None;
-        let ty = postcard::to_stdvec(&Ty::int()).expect("encodes");
-        assert_eq!(encode(&bare).len() + ty.len(), bytes.len());
+        // The first entry of the section is its only type.
+        assert_eq!(encode(ctx, &bare).0.len() + 1, bytes.len());
     }
 
     #[test]
     fn a_node_with_every_attribute_round_trips() {
+        let ctx = &mut Context::new();
         let node = CheckedExpr {
-            place_ty: Some(Ty::bool()),
-            binding_ty: Some(Ty::int()),
+            place_ty: Some(AstType::bool(ctx)),
+            binding_ty: Some(AstType::int(ctx)),
             category: ValueCategory::CompileTime,
             binding: Some(OwnerId(4)),
             effects: EffectFacts {
@@ -342,33 +369,35 @@ mod tests {
                 sources: Vec::new(),
                 mutable: true,
             }],
-            ..node()
+            ..node(ctx)
         };
-        let bytes = assert_round_trips(&node);
+        let bytes = assert_round_trips(ctx, &node);
         assert!(bytes[0] & 0x80 != 0, "a two-byte mask");
     }
 
     #[test]
     fn a_parameter_constant_round_trips() {
+        let ctx = &mut Context::new();
         let node = CheckedExpr {
             op: CheckedOp::ParamConstant {
                 value: mojito_types::param_expr::ParamContext::shared().boolean(true),
-                literal_target: Some(Ty::int()),
+                literal_target: Some(AstType::int(ctx)),
                 applications: vec![super::super::CheckedNodeId(2)],
                 lifted: Some(super::super::CheckedNodeId(3)),
             },
             category: ValueCategory::Value,
-            ..node()
+            ..node(ctx)
         };
-        assert_round_trips(&node);
+        assert_round_trips(ctx, &node);
     }
 
     #[test]
     fn a_truncated_node_does_not_decode() {
-        let bytes = encode(&node());
-        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        let ctx = &mut Context::new();
+        let (bytes, section) = encode(ctx, &node(ctx));
+        assert!(decode(ctx, &bytes[..bytes.len() - 1], &section).is_err());
         assert!(
-            decode(&[0xff, 0xff, 0x03]).is_err(),
+            decode(ctx, &[0xff, 0xff, 0x03], &section).is_err(),
             "unknown attribute bits"
         );
     }

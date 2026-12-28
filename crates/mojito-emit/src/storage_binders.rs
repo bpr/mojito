@@ -9,12 +9,13 @@
 //! to the ops it built there, as the policy ([`Replacement`]) of the dialects'
 //! replacer.
 
+use mojito_checked::ast_type::Seam;
 use std::collections::HashMap;
 
 use pliron::context::Context;
-use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
+use pliron::{input_err_noloc, input_error_noloc};
 
 use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::kgen::func::import_generator;
@@ -27,7 +28,7 @@ use mojito_dialect::kgen::parameter_replacer::{
 };
 use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintOwner, DeclExtra};
 use mojito_dialect::kgen::types::{GeneratorType, NoneType, ParamType, ParamTypeBody, TypeType};
-use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_type};
+use mojito_dialect::types::{PayloadTyArg, dyn_cast};
 use mojito_types::param_expr::{ParamBindings, ParamContext, ParamError, ParamExpr, ParamId};
 use mojito_types::types::{
     GenericConstraint, ParamDecl, Ty, TyArg, names_binder, own_parameter_bindings,
@@ -195,12 +196,14 @@ pub struct StorageReplacement {
 
 impl StorageReplacement {
     fn new(ctx: &Context, binders: &StorageBinders) -> Result<Self> {
+        let seam = Seam::new(ctx);
         let types = binders.bindings.types().iter();
         let values = binders.bindings.values().iter();
         Ok(Self {
             types: types
-                .map(|(id, ty)| Ok((scoped(id), import_type(ctx, ty)?)))
-                .collect::<Result<_>>()?,
+                .map(|(id, ty)| Ok((scoped(id), seam.handle(ty)?.0)))
+                .collect::<std::result::Result<_, String>>()
+                .map_err(|message| input_error_noloc!("{message}"))?,
             values: values
                 .map(|(id, value)| Ok((scoped(id), import_param(ctx, value)?.0)))
                 .collect::<Result<_>>()?,

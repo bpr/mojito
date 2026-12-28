@@ -92,9 +92,13 @@ impl Checker<'_> {
                 TypeError::Unsupported("a 'try' with more 'except' clauses than fit".into())
             })?;
             for site in &matched {
-                let raised = self.held_type(site.ty)?;
-                if !handling.routes.iter().any(|route| route.raised == raised) {
-                    handling.routes.push(CheckedRaiseRoute { raised, handler });
+                if !(handling.routes.iter())
+                    .any(|route| route.raised.is_equal_canon(self.ctx, site.ty))
+                {
+                    handling.routes.push(CheckedRaiseRoute {
+                        raised: site.ty,
+                        handler,
+                    });
                 }
             }
             let name = match &clause.head {
@@ -119,7 +123,7 @@ impl Checker<'_> {
             handling.handlers.push(HandlerFacts {
                 name,
                 binding,
-                error_ty,
+                error_ty: self.type_handle(&error_ty)?,
             });
         }
         if !several {
@@ -176,7 +180,7 @@ impl Checker<'_> {
             return Ok(());
         }
         let unified = self.unify_try_errors(sites)?;
-        self.record_at(stmt.source_span()).binding_ty = Some(self.held_type(unified)?);
+        self.record_at(stmt.source_span()).binding_ty = Some(unified);
         self.require_error_at(RaiseSiteKind::Reraise(stmt.source_span()), "'try'", unified)
     }
 

@@ -14,6 +14,8 @@
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
+use mojito_ast::lang_items::LangItem;
+use mojito_checked::ast_type::{AstType, Seam};
 use mojito_checked::checked::{
     CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedProgram, CheckedSignature,
     CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedTraitMethod,
@@ -26,14 +28,19 @@ use mojito_dialect::declaration::{
     ResultConvention, StructConformance, StructDeclaration, TraitDeclaration,
 };
 use mojito_dialect::declarations::{CollectorParams, Declarations, link_declarations};
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::package_declarations::PackageDeclarations;
 use mojito_dialect::slots::returns_out_self;
 use mojito_dialect::struct_reads::LIFECYCLE_MEMBERS;
-use mojito_types::origin::{Mutability, Origin, RefTy};
+use mojito_dialect::type_facts::replace_abstract_self;
+use mojito_dialect::types::PayloadTyArg;
+use mojito_types::origin::RefTy;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, GenericConstraint, ParamDecl, Ty, TyArg, TyKind, replace_abstract_self,
+    CollectorDecls, GenericConstraint, ParamDecl, Ty, TyArg, variadic_collector_type,
 };
+use pliron::context::Context;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -52,24 +59,32 @@ pub struct Declared {
 }
 
 /// Declare `checked` before any of its bodies is lowered, linking the
-/// declarations of the `package` it imports, if any.
+/// declarations of the `package` it imports, if any. `ctx` holds the types
+/// the check recorded.
 pub fn declare_program(
+    ctx: &Context,
     checked: &CheckedProgram,
     package: Option<&Arc<PackageDeclarations>>,
 ) -> Declared {
+    let seam = &Seam::new(ctx);
     let mut invariant_errors = Vec::new();
     let mut declarations = Declarations {
         traits: checked.conformances().traits.clone(),
         ..Declarations::default()
     };
     for root in checked.tables().roots() {
-        declarations
-            .structs
-            .extend(struct_declaration(checked, *root, &mut invariant_errors));
+        declarations.structs.extend(struct_declaration(
+            seam,
+            checked,
+            *root,
+            &mut invariant_errors,
+        ));
     }
-    declarations
-        .structs
-        .extend(inflated_function_declarations(checked));
+    declarations.structs.extend(inflated_function_declarations(
+        seam,
+        checked,
+        &mut invariant_errors,
+    ));
     declarations.decide_register_passability();
     declarations.collectors = CollectorParams::of(|name| {
         declarations
@@ -85,21 +100,34 @@ pub fn declare_program(
             .unwrap_or(units.len()),
     );
     for unit in units {
-        declare_unit(*unit, checked, &mut declarations, &mut invariant_errors);
+        declare_unit(
+            seam,
+            *unit,
+            checked,
+            &mut declarations,
+            &mut invariant_errors,
+        );
     }
     declare_module_thunks(
+        seam,
         checked,
         &checked.module_initializer(),
         &mut declarations,
         &mut invariant_errors,
     );
     for unit in constants {
-        declare_unit(*unit, checked, &mut declarations, &mut invariant_errors);
+        declare_unit(
+            seam,
+            *unit,
+            checked,
+            &mut declarations,
+            &mut invariant_errors,
+        );
     }
     if let Some(package) = package {
         link_declarations(&mut declarations, package);
     }
-    adopt_member_defaults(checked, &mut declarations, &mut invariant_errors);
+    adopt_member_defaults(seam, checked, &mut declarations, &mut invariant_errors);
     record_lifecycle_members(&mut declarations);
     Declared {
         declarations,
@@ -115,6 +143,7 @@ pub fn declare_program(
 /// are written onto its trait's declaration instead, and a module
 /// constant declares only what its value lifts.
 pub fn declare_unit(
+    seam: &Seam<'_>,
     unit: LoweringUnit<'_>,
     checked: &CheckedProgram,
     declarations: &mut Declarations,
@@ -123,22 +152,35 @@ pub fn declare_unit(
     match UnitFrame::of(unit, checked) {
         None => {}
         Some(UnitFrame::Constant(root)) => {
-            declare_module_thunks(checked, &[root], declarations, invariant_errors);
+            declare_module_thunks(seam, checked, &[root], declarations, invariant_errors);
         }
         Some(UnitFrame::Function(def)) => {
-            declare_function(def, checked, declarations, invariant_errors);
+            declare_function(seam, def, checked, declarations, invariant_errors);
         }
         Some(UnitFrame::Member(owner, member)) => {
-            declare_member(checked, owner, &member, declarations, invariant_errors);
+            declare_member(
+                seam,
+                (checked, owner),
+                &member,
+                declarations,
+                invariant_errors,
+            );
         }
         Some(UnitFrame::Wrapper(owner, member)) => {
-            declare_member(checked, owner, &member, declarations, invariant_errors);
+            declare_member(
+                seam,
+                (checked, owner),
+                &member,
+                declarations,
+                invariant_errors,
+            );
         }
         Some(UnitFrame::Requirement {
             trait_name,
             index,
             method,
         }) => declare_requirement_defaults(
+            seam,
             (checked, trait_name, index),
             method,
             declarations,
@@ -148,10 +190,11 @@ pub fn declare_unit(
             let byref_result =
                 declarations.initializer_byref_result(&structure.declaration.name, false);
             declarations.functions.push(fieldwise_declaration(
-                &structure.declaration.name,
-                &structure.parameters,
+                seam,
+                (&structure.declaration.name, &structure.parameters),
                 &structure.fieldwise_parameters(),
                 byref_result,
+                invariant_errors,
             ));
         }
         Some(UnitFrame::Lifecycle(structure, member)) => {
@@ -355,11 +398,11 @@ pub struct SynthesizedStruct<'a> {
 
 impl<'a> SynthesizedStruct<'a> {
     /// Each field the check typed, with its type.
-    pub fn fields(&self) -> Vec<(String, Ty)> {
+    pub fn fields(&self) -> Vec<(String, AstType)> {
         self.declaration
             .fields
             .iter()
-            .filter_map(|field| Some((field.name.clone(), field.ty.clone()?)))
+            .filter_map(|field| Some((field.name.clone(), field.ty?)))
             .collect()
     }
 
@@ -373,7 +416,7 @@ impl<'a> SynthesizedStruct<'a> {
                 Some(FieldwiseParameter {
                     field: field.name.as_str(),
                     parameter: field.name.as_str(),
-                    ty: field.ty.clone()?,
+                    ty: field.ty?,
                     convention: field.fieldwise_convention,
                 })
             })
@@ -433,7 +476,7 @@ impl SynthesizedMember {
 pub struct FieldwiseParameter<'a> {
     pub field: &'a str,
     pub parameter: &'a str,
-    pub ty: Ty,
+    pub ty: AstType,
     pub convention: Option<ArgConvention>,
 }
 
@@ -441,33 +484,26 @@ impl FieldwiseParameter<'_> {
     /// The referent a `ref` parameter binds, as a closure storage's
     /// by-reference capture takes its `!lit.ref` field; `None` for any
     /// other parameter.
-    pub fn referent(&self) -> Option<Ty> {
-        match self.ty.kind() {
-            TyKind::Ref(reference) if self.convention == Some(ArgConvention::Ref) => {
-                Some(reference.referent.clone())
-            }
-            _ => None,
-        }
+    pub fn referent(&self, ctx: &Context) -> Option<AstType> {
+        self.ty
+            .referent(ctx)
+            .filter(|_| self.convention == Some(ArgConvention::Ref))
     }
 
     /// The reference a `ref` parameter stores into its field, one to its
     /// referent, immutable where the field's is, so that an immutable
     /// argument can lend it; `None` for any other parameter.
-    pub fn stored_reference(&self) -> Option<RefTy> {
-        let mutable = !matches!(self.ty.kind(), TyKind::Ref(reference)
-            if reference.mutability == Mutability::Immutable);
-        self.referent().map(|referent| RefTy {
-            referent,
-            origin: Origin::Untracked { mutable },
-            mutability: Mutability::of(mutable),
-            address_space: AddressSpaceSlot::GENERIC,
-        })
+    pub fn stored_reference(&self, ctx: &Context) -> Option<AstType> {
+        let referent = self.referent(ctx)?;
+        let held = self.ty.dyn_cast::<RefType>(ctx)?.origin.mutability(ctx)?;
+        let mutability = OriginMutSlot::Known(held != OriginMutSlot::Known(false));
+        Some(AstType(RefType::untracked(ctx, referent.0, mutability)))
     }
 
     /// The type of its slot in the body: a `ref` parameter's referent,
     /// any other's field type.
-    pub fn slot_ty(&self) -> Ty {
-        self.referent().unwrap_or_else(|| self.ty.clone())
+    pub fn slot_ty(&self, ctx: &Context) -> AstType {
+        self.referent(ctx).unwrap_or(self.ty)
     }
 }
 
@@ -483,7 +519,7 @@ pub struct DefaultSite<'a> {
     pub parameter: &'a str,
     pub default: Option<CheckedNodeId>,
     pub binders: &'a EnclosingBinders,
-    pub ty: Option<&'a Ty>,
+    pub ty: Option<AstType>,
 }
 
 /// A parameter default as its frame's declaration holds it.
@@ -497,16 +533,26 @@ pub enum ParameterDefault {
 impl ParameterDefault {
     /// The default at `site`, `None` when the parameter has none or the
     /// check typed it at none.
-    pub fn of(site: DefaultSite<'_>) -> Option<Self> {
-        let node = site.default?;
-        if let Some(constant) = default_constant(site.checked, node) {
-            return Some(Self::Constant(constant));
+    ///
+    /// # Errors
+    ///
+    /// Fails for a recorded conversion a declaration cannot hold.
+    pub fn of(seam: &Seam<'_>, site: DefaultSite<'_>) -> Result<Option<Self>, String> {
+        let Some(node) = site.default else {
+            return Ok(None);
+        };
+        if let Some(constant) = default_constant(seam, site.checked, node)? {
+            return Ok(Some(Self::Constant(constant)));
         }
-        Some(Self::Evaluated(LiftedThunk {
-            name: mojito_symbol::symbol::lifted_default_name(site.owner, site.parameter),
-            node,
-            binders: site.binders.read_by(site.checked.tables(), node),
-            ty: site.ty?.clone(),
+        Ok(site.ty.map(|ty| {
+            Self::Evaluated(LiftedThunk {
+                name: mojito_symbol::symbol::lifted_default_name(site.owner, site.parameter),
+                node,
+                binders: site
+                    .binders
+                    .read_by(seam.ctx(), site.checked.tables(), node),
+                ty,
+            })
         }))
     }
 
@@ -536,13 +582,17 @@ pub struct LiftedThunk {
     pub name: String,
     pub node: CheckedNodeId,
     pub binders: EnclosingBinders,
-    pub ty: Ty,
+    pub ty: AstType,
 }
 
 impl LiftedThunk {
     /// Its declaration, whose compile-time parameters are the binders it
     /// reads.
-    pub fn declaration(&self) -> FunctionDeclaration {
+    pub fn declaration(
+        &self,
+        seam: &Seam<'_>,
+        invariant_errors: &mut Vec<String>,
+    ) -> FunctionDeclaration {
         FunctionDeclaration {
             lowered_name: self.name.clone(),
             param_names: Vec::new(),
@@ -560,7 +610,12 @@ impl LiftedThunk {
             has_receiver: false,
             receiver_convention: None,
             param_conventions: Vec::new(),
-            ret_ty: self.ty.clone(),
+            ret_ty: checked_or_record(
+                seam,
+                Some(self.ty),
+                &format!("the result of '{}'", self.name),
+                invariant_errors,
+            ),
             returns_reference: false,
             result_convention: ResultConvention::Direct,
             raises: false,
@@ -613,10 +668,11 @@ pub fn requirement_binders(trait_name: &str, method: &CheckedTraitMethod) -> Enc
 /// field, and an `out self` result, passed in memory when `byref_result`.
 /// A `ref` parameter is declared at its field's `!lit.ref` type.
 pub fn fieldwise_declaration(
-    name: &str,
-    parameters: &[ParamDecl],
+    seam: &Seam<'_>,
+    (name, parameters): (&str, &[ParamDecl]),
     fields: &[FieldwiseParameter<'_>],
     byref_result: bool,
+    invariant_errors: &mut Vec<String>,
 ) -> FunctionDeclaration {
     let arity = fields.len();
     FunctionDeclaration {
@@ -625,7 +681,17 @@ pub fn fieldwise_declaration(
             .iter()
             .map(|field| field.parameter.to_string())
             .collect(),
-        param_types: fields.iter().map(|field| field.ty.clone()).collect(),
+        param_types: fields
+            .iter()
+            .map(|field| {
+                checked_or_record(
+                    seam,
+                    Some(field.ty),
+                    &format!("field '{}' of struct '{name}'", field.field),
+                    invariant_errors,
+                )
+            })
+            .collect(),
         defaults: vec![None; arity],
         required: vec![true; arity],
         variadic: None,
@@ -646,7 +712,7 @@ pub fn fieldwise_declaration(
         error_ty: None,
         ref_params: fields
             .iter()
-            .map(|field| field.referent().is_some())
+            .map(|field| field.referent(seam.ctx()).is_some())
             .collect(),
         receiver_ty: None,
         receiver_ref: None,
@@ -733,21 +799,32 @@ pub fn declared_argument_ty(ty: Ty, reference: Option<RefTy>) -> Ty {
 /// collector's [`mojito_types::types::variadic_collector_type`] over the
 /// element, a keyword one's owning `StringDict` of it. Every other
 /// parameter's slot has its declared type.
+///
+/// # Errors
+///
+/// Fails for an element the collector's declaration cannot be applied to.
 pub fn body_parameter_ty<P: DeclaredParam>(
+    ctx: &Context,
     parameter: &P,
-    ty: Ty,
-    collectors: mojito_types::types::CollectorDecls<'_>,
-) -> Ty {
+    ty: AstType,
+    collectors: CollectorDecls<'_>,
+) -> Result<AstType, String> {
     match parameter.kind() {
         ParamKind::Variadic => {
-            mojito_types::types::variadic_collector_type(collectors, ty, parameter.convention())
+            let seam = Seam::new(ctx);
+            let convention = parameter.convention();
+            seam.handle(&variadic_collector_type(
+                collectors,
+                seam.ty(ty)?,
+                convention,
+            ))
         }
-        ParamKind::KwVariadic => TyKind::Struct(
-            SymbolRef::from(mojito_ast::lang_items::LangItem::StringDict),
-            vec![TyArg::Ty(ty)],
-        )
-        .into(),
-        ParamKind::Regular => ty,
+        ParamKind::KwVariadic => Ok(AstType(application(
+            ctx,
+            LangItem::StringDict.linked(),
+            vec![PayloadTyArg::Ty(ty.0)],
+        ))),
+        ParamKind::Regular => Ok(ty),
     }
 }
 
@@ -770,33 +847,80 @@ pub fn runtime_variadic_index<P: DeclaredParam>(
     )
 }
 
-/// `ty`, a declaration's checked type for `description`; when the check
-/// recorded none, an invariant error and no type.
-fn checked_or_record(ty: Option<&Ty>, description: &str, invariant_errors: &mut Vec<String>) -> Ty {
-    ty.cloned().unwrap_or_else(|| {
-        invariant_errors.push(format!("missing checked type for {description}"));
+/// `ty`, a declaration's checked type for `description`, as the declaration
+/// holds it; when the check recorded none, or one no declaration holds, an
+/// invariant error and no type.
+fn checked_or_record(
+    seam: &Seam<'_>,
+    ty: Option<AstType>,
+    description: &str,
+    invariant_errors: &mut Vec<String>,
+) -> Ty {
+    let held = match ty {
+        Some(ty) => seam
+            .ty(ty)
+            .map_err(|error| format!("checked type for {description}: {error}")),
+        None => Err(format!("missing checked type for {description}")),
+    };
+    held.unwrap_or_else(|error| {
+        invariant_errors.push(error);
         Ty::none()
     })
+}
+
+/// The error type `effect` names for the declaration `description`, as the
+/// declaration holds it.
+fn error_or_record(
+    seam: &Seam<'_>,
+    effect: &DeclarationEffect,
+    description: &str,
+    invariant_errors: &mut Vec<String>,
+) -> Option<Ty> {
+    let error = effect.error?;
+    let description = format!("the error of {description}");
+    Some(checked_or_record(
+        seam,
+        Some(error),
+        &description,
+        invariant_errors,
+    ))
 }
 
 /// The declaration attribute of the default at `site`, declaring the
 /// function an evaluated one is lifted to.
 fn declare_default(
+    seam: &Seam<'_>,
     site: DefaultSite<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) -> Option<CheckedConst> {
-    let default = ParameterDefault::of(site)?;
+    let default = default_or_record(seam, site, invariant_errors)?;
     if let ParameterDefault::Evaluated(thunk) = &default {
         declare_thunk(
-            site.checked,
-            thunk,
+            seam,
+            (site.checked, thunk),
             &HashMap::new(),
             declarations,
             invariant_errors,
         );
     }
     Some(default.constant())
+}
+
+/// The default at `site`; when its recorded conversion is one no
+/// declaration holds, an invariant error and no default.
+fn default_or_record(
+    seam: &Seam<'_>,
+    site: DefaultSite<'_>,
+    invariant_errors: &mut Vec<String>,
+) -> Option<ParameterDefault> {
+    ParameterDefault::of(seam, site).unwrap_or_else(|error| {
+        invariant_errors.push(format!(
+            "default of parameter '{}' of '{}': {error}",
+            site.parameter, site.owner
+        ));
+        None
+    })
 }
 
 /// The checked effect `signature` holds for the declaration `description`;
@@ -815,6 +939,7 @@ fn effect_or_record(
 /// Declare the module `def` `def`, its parameter defaults, and what its
 /// body nests.
 fn declare_function(
+    seam: &Seam<'_>,
     def: &CheckedDef,
     checked: &CheckedProgram,
     declarations: &mut Declarations,
@@ -847,23 +972,31 @@ fn declare_function(
         })
         .collect();
     let ret_ty = checked_or_record(
-        signature.result.as_ref(),
+        seam,
+        signature.result,
         &format!("return type of function '{name}'"),
         invariant_errors,
     );
     let effect = effect_or_record(signature, &format!("function '{name}'"), invariant_errors);
+    let error_ty = error_or_record(
+        seam,
+        &effect,
+        &format!("function '{name}'"),
+        invariant_errors,
+    );
     let ref_argument = |index: usize| effect.ref_arguments.get(index).cloned().flatten();
     let defaults = regular
         .iter()
         .map(|p| {
             declare_default(
+                seam,
                 DefaultSite {
                     checked,
                     owner: lowered_name,
                     parameter: &p.name,
                     default: p.default,
                     binders: &binders,
-                    ty: signature.default_param(position(p)),
+                    ty: signature.default_param(position(p)).copied(),
                 },
                 declarations,
                 invariant_errors,
@@ -876,7 +1009,8 @@ fn declare_function(
         .map(|(index, p)| {
             declared_argument_ty(
                 checked_or_record(
-                    signature.param(position(p)),
+                    seam,
+                    signature.param(position(p)).copied(),
                     &format!("parameter '{}' of function '{name}'", p.name),
                     invariant_errors,
                 ),
@@ -886,7 +1020,8 @@ fn declare_function(
         .collect();
     let mut collector = |index: usize, kind: &str| {
         checked_or_record(
-            signature.param(index),
+            seam,
+            signature.param(index).copied(),
             &format!("{kind} parameter of function '{name}'"),
             invariant_errors,
         )
@@ -914,7 +1049,7 @@ fn declare_function(
         returns_reference: effect.returns_reference,
         result_convention: ResultConvention::Direct,
         raises: effect.raises,
-        error_ty: effect.error,
+        error_ty,
         ref_params: regular
             .iter()
             .map(|p| ArgConvention::is_reference(p.convention))
@@ -928,8 +1063,8 @@ fn declare_function(
         provenance: FunctionProvenance::Source,
     });
     declare_body(
-        checked,
-        (lowered_name, body),
+        seam,
+        (checked, lowered_name, body),
         &binders,
         declarations,
         invariant_errors,
@@ -939,8 +1074,8 @@ fn declare_function(
 /// Declare the member `m` of the struct or trait `owner`, its parameter
 /// defaults, and what its body nests.
 fn declare_member<P: DeclaredParam>(
-    checked: &CheckedProgram,
-    owner: MemberOwner<'_>,
+    seam: &Seam<'_>,
+    (checked, owner): (&CheckedProgram, MemberOwner<'_>),
     m: &StructMember<'_, P>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -971,12 +1106,19 @@ fn declare_member<P: DeclaredParam>(
         .collect();
     let signature = m.signature;
     let ret_ty = checked_or_record(
-        signature.result.as_ref(),
+        seam,
+        signature.result,
         &format!("return type of method '{source_mangled}'"),
         invariant_errors,
     );
     let effect = effect_or_record(
         signature,
+        &format!("method '{source_mangled}'"),
+        invariant_errors,
+    );
+    let error_ty = error_or_record(
+        seam,
+        &effect,
         &format!("method '{source_mangled}'"),
         invariant_errors,
     );
@@ -1004,13 +1146,14 @@ fn declare_member<P: DeclaredParam>(
         .map(|param| {
             let position = position(param);
             declare_default(
+                seam,
                 DefaultSite {
                     checked,
                     owner: m.lowered,
                     parameter: param.name(),
                     default: m.defaults.get(position).copied().flatten(),
                     binders: &binders,
-                    ty: signature.default_param(position),
+                    ty: signature.default_param(position).copied(),
                 },
                 declarations,
                 invariant_errors,
@@ -1023,11 +1166,23 @@ fn declare_member<P: DeclaredParam>(
     // ([`Declarations::initializer_byref_result`]) or returned as the value.
     let out_self = m.out_self();
     let byref_result = out_self && declarations.initializer_byref_result(name, effect.raises);
+    let self_type = owner
+        .self_type(seam.ctx(), &owner_binders)
+        .and_then(|self_type| seam.ty(self_type))
+        .unwrap_or_else(|error| {
+            invariant_errors.push(format!("`Self` of method '{source_mangled}': {error}"));
+            Ty::none()
+        });
+    let receiver = signature.receiver.map(|receiver| {
+        checked_or_record(
+            seam,
+            Some(receiver),
+            &format!("receiver of method '{source_mangled}'"),
+            invariant_errors,
+        )
+    });
     let ret_ty = if out_self {
-        signature
-            .receiver
-            .clone()
-            .unwrap_or_else(|| owner.self_type(&owner_binders))
+        receiver.clone().unwrap_or_else(|| self_type.clone())
     } else {
         ret_ty
     };
@@ -1038,7 +1193,8 @@ fn declare_member<P: DeclaredParam>(
         .map(|(index, param)| {
             declared_argument_ty(
                 checked_or_record(
-                    signature.param(position(param)),
+                    seam,
+                    signature.param(position(param)).copied(),
                     &format!("parameter '{}' of method '{source_mangled}'", param.name()),
                     invariant_errors,
                 ),
@@ -1048,7 +1204,8 @@ fn declare_member<P: DeclaredParam>(
         .collect();
     let mut collector = |index: usize, kind: &str| {
         checked_or_record(
-            signature.param(index),
+            seam,
+            signature.param(index).copied(),
             &format!("{kind} parameter of method '{source_mangled}'"),
             invariant_errors,
         )
@@ -1079,15 +1236,12 @@ fn declare_member<P: DeclaredParam>(
         returns_reference: effect.returns_reference,
         result_convention: ResultConvention::slot_if(byref_result),
         raises: effect.raises,
-        error_ty: effect.error.clone(),
+        error_ty,
         ref_params: regular
             .iter()
             .map(|param| ArgConvention::is_reference(param.convention()))
             .collect(),
-        receiver_ty: signature
-            .receiver
-            .clone()
-            .filter(|receiver| has_receiver && *receiver != owner.self_type(&owner_binders)),
+        receiver_ty: receiver.filter(|receiver| has_receiver && *receiver != self_type),
         receiver_ref: has_receiver.then(|| ref_argument(0)).flatten(),
         availability: effect.availability.clone(),
         enclosing: None,
@@ -1096,8 +1250,8 @@ fn declare_member<P: DeclaredParam>(
         provenance: FunctionProvenance::Source,
     });
     declare_body(
-        checked,
-        (m.lowered, m.statements),
+        seam,
+        (checked, m.lowered, m.statements),
         &binders,
         declarations,
         invariant_errors,
@@ -1113,6 +1267,7 @@ fn declare_member<P: DeclaredParam>(
 /// reads ([`requirement_binders`]), which a call through the bound leaving
 /// the slot out applies.
 fn declare_requirement_defaults(
+    seam: &Seam<'_>,
     (checked, name, index): (&CheckedProgram, &str, usize),
     m: &CheckedTraitMethod,
     declarations: &mut Declarations,
@@ -1128,22 +1283,24 @@ fn declare_requirement_defaults(
                 && !matches!(param.convention, Some(ArgConvention::Out))
         })
         .collect();
-    let self_type = TraitDeclaration::self_type(name);
+    let ctx = seam.ctx();
+    let self_type = seam.asked(&TraitDeclaration::self_type(name));
     let defaults: Vec<Option<CheckedConst>> = regular
         .iter()
         .map(|(position, param)| {
             let ty = m
                 .signature
                 .default_param(*position)
-                .and_then(|ty| replace_abstract_self(ty, &self_type));
+                .map(|ty| AstType(replace_abstract_self(ctx, ty.0, self_type.0)));
             declare_default(
+                seam,
                 DefaultSite {
                     checked,
                     owner: &m.symbol,
                     parameter: &param.name,
                     default: param.default,
                     binders: &binders,
-                    ty: ty.as_ref(),
+                    ty,
                 },
                 declarations,
                 invariant_errors,
@@ -1181,6 +1338,7 @@ fn declare_requirement_defaults(
 /// The declaration of the struct the statement node `root` declares, if
 /// it declares one.
 fn struct_declaration(
+    seam: &Seam<'_>,
     checked: &CheckedProgram,
     root: CheckedStmtId,
     invariant_errors: &mut Vec<String>,
@@ -1209,7 +1367,8 @@ fn struct_declaration(
                 (
                     field.name.clone(),
                     checked_or_record(
-                        field.ty.as_ref(),
+                        seam,
+                        field.ty,
                         &format!("field '{}' of struct '{name}'", field.name),
                         invariant_errors,
                     ),
@@ -1243,8 +1402,14 @@ fn struct_declaration(
         associated_types: conformances
             .associated
             .get(name)
-            .cloned()
-            .unwrap_or_default(),
+            .into_iter()
+            .flatten()
+            .map(|(member, ty)| {
+                let description = format!("`{member}` of struct '{name}'");
+                let ty = checked_or_record(seam, Some(*ty), &description, invariant_errors);
+                (member.clone(), ty)
+            })
+            .collect(),
         parameterized_associated_types: conformances
             .parameterized_associated
             .get(name)
@@ -1276,8 +1441,12 @@ fn struct_declaration(
 /// lifecycles. Every signature recorded under one name is equal up to its
 /// own binders (`mojito_symbol::symbol::inflated_function_name`), so any
 /// one of them declares it.
-fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<StructDeclaration> {
-    let signatures: BTreeMap<String, Ty> = checked
+fn inflated_function_declarations(
+    seam: &Seam<'_>,
+    checked: &CheckedProgram,
+    invariant_errors: &mut Vec<String>,
+) -> Vec<StructDeclaration> {
+    let signatures: BTreeMap<String, AstType> = checked
         .expressions()
         .iter()
         .filter_map(|expression| match &expression.op {
@@ -1285,8 +1454,8 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<StructDeclara
                 op: ImplicitOp::Inflate { ty, signature },
                 ..
             } => {
-                let (name, _) = ty.kind().as_non_simd_struct()?;
-                Some((name.to_string(), signature.clone()))
+                let inflated = ty.non_simd_struct(seam.ctx())?;
+                Some((inflated.symbol.clone(), *signature))
             }
             _ => None,
         })
@@ -1301,7 +1470,12 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<StructDeclara
             param_decls: vec![ParamDecl::Value {
                 id: mojito_types::param_expr::ParamId::new(&name, 0),
                 name: mojito_symbol::symbol::INFLATED_CALLEE.to_string(),
-                ty: signature,
+                ty: checked_or_record(
+                    seam,
+                    Some(signature),
+                    &format!("the signature of '{name}'"),
+                    invariant_errors,
+                ),
                 default: None,
                 callable_default: None,
                 infer_only: false,
@@ -1351,12 +1525,13 @@ fn inflated_function_declarations(checked: &CheckedProgram) -> Vec<StructDeclara
 /// the wrapper's instantiation of the member, which its forwarding call
 /// records, so the default's function binds its binders from the wrapper's.
 fn adopt_member_defaults(
+    seam: &Seam<'_>,
     checked: &CheckedProgram,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
     for (index, wrapper) in checked.default_wrappers().iter().enumerate() {
-        match member_defaults(checked, declarations, wrapper, index) {
+        match member_defaults(seam, checked, declarations, wrapper, index) {
             Ok((defaults, required)) => {
                 if let Some(declaration) = declarations
                     .functions
@@ -1380,6 +1555,7 @@ fn adopt_member_defaults(
 /// instantiation is its forwarding call node's callee application, the
 /// call wrapper `index`'s first checked statement makes.
 fn member_defaults(
+    seam: &Seam<'_>,
     checked: &CheckedProgram,
     declarations: &Declarations,
     wrapper: &mojito_checked::checked::CheckedDefaultWrapper,
@@ -1417,6 +1593,7 @@ fn member_defaults(
         .callee()
         .and_then(|callee| callee.instantiated_args.as_deref())
         .unwrap_or_default();
+    let instantiation = seam.arguments(instantiation)?;
     // The trait's `_Self` is the wrapper's struct, whose `Self` its
     // receiver is.
     let trait_self = mojito_symbol::symbol::split_method_symbol(&wrapper.member)
@@ -1451,8 +1628,7 @@ fn member_defaults(
                             .param_decls
                             .iter()
                             .position(|own| own.id() == binder.id())
-                            .and_then(|position| instantiation.get(position))
-                            .cloned()
+                            .and_then(|position| instantiation.get(position).cloned())
                             .ok_or_else(|| {
                                 format!(
                                     "the call binds no argument for `{}` of `{function}`",
@@ -1500,30 +1676,44 @@ fn record_lifecycle_members(declarations: &mut Declarations) {
 /// constructor, e.g. a `None` default for `Optional[T]`). Any other
 /// default is `None` here; it is lifted to a function
 /// ([`ParameterDefault::Evaluated`]).
-fn default_constant(checked: &CheckedProgram, default: CheckedNodeId) -> Option<CheckedConst> {
+fn default_constant(
+    seam: &Seam<'_>,
+    checked: &CheckedProgram,
+    default: CheckedNodeId,
+) -> Result<Option<CheckedConst>, String> {
+    let Some(expression) = checked.expression(default) else {
+        return Ok(None);
+    };
     // An index normalization of the default is a construction through its
     // `__mlir_index__`, as a converting constructor's is.
-    match &checked.expression(default)?.op {
+    Ok(match &expression.op {
         CheckedOp::Implicit {
             op: ImplicitOp::IndexOf { method },
             operand,
-        } => Some(CheckedConst::Construct {
+        } => literal_node(checked.tables(), *operand).map(|arg| CheckedConst::Construct {
             target: SymbolRef::new(method.as_str()),
-            arg: Box::new(literal_node(checked.tables(), *operand)?),
+            arg: Box::new(arg),
             parameter: None,
             instantiated_args: Vec::new(),
         }),
         CheckedOp::Implicit {
             op: ImplicitOp::Construct(conversion),
             operand,
-        } => Some(CheckedConst::Construct {
-            target: conversion.constructor.clone(),
-            arg: Box::new(literal_node(checked.tables(), *operand)?),
-            parameter: conversion.source_literal.clone(),
-            instantiated_args: conversion.instantiated_args.clone(),
-        }),
+        } => literal_node(checked.tables(), *operand)
+            .map(|arg| {
+                Ok::<_, String>(CheckedConst::Construct {
+                    target: conversion.constructor.clone(),
+                    arg: Box::new(arg),
+                    parameter: conversion
+                        .source_literal
+                        .map(|literal| seam.ty(literal))
+                        .transpose()?,
+                    instantiated_args: seam.arguments(&conversion.instantiated_args)?,
+                })
+            })
+            .transpose()?,
         _ => literal_node(checked.tables(), default),
-    }
+    })
 }
 
 /// [`CheckedConst::from_expr`] over the node `id` of `tables`, through the uses
@@ -1574,23 +1764,37 @@ mod tests {
 
     #[test]
     fn body_parameter_ty_binds_each_collector_as_one_aggregate() {
-        let collectors = mojito_types::types::CollectorDecls::default();
-        let body_ty = |kind| body_parameter_ty(&Param(kind), Ty::int(), collectors);
+        let ctx = &mojito_dialect::registered_context();
+        let int = AstType::int(ctx);
+        let body_ty = |kind| {
+            body_parameter_ty(ctx, &Param(kind), int, CollectorDecls::default())
+                .expect("the parameter has a type")
+        };
+        let applied = |ty: AstType| {
+            let applied = ty.non_pointer_struct(ctx).expect("an aggregate's struct");
+            (applied.symbol.as_str().to_string(), applied.args.clone())
+        };
+        let list = Seam::new(ctx)
+            .handle(&variadic_collector_type(
+                CollectorDecls::default(),
+                Ty::int(),
+                None,
+            ))
+            .expect("the dialects hold the list");
+        assert!(body_ty(ParamKind::Variadic).is_equal_canon(ctx, list));
         assert_eq!(
-            body_ty(ParamKind::Variadic),
-            mojito_types::types::variadic_collector_type(collectors, Ty::int(), None)
+            applied(body_ty(ParamKind::Variadic)).0,
+            mojito_ast::lang_items::LangItem::VariadicList.linked()
         );
-        assert!(matches!(
-            body_ty(ParamKind::Variadic).kind(),
-            TyKind::Struct(name, _)
-                if name.as_str() == mojito_ast::lang_items::LangItem::VariadicList.linked()
-        ));
-        let string_dict: Ty = TyKind::Struct(
-            SymbolRef::from(mojito_ast::lang_items::LangItem::StringDict),
-            vec![TyArg::Ty(Ty::int())],
-        )
-        .into();
-        assert_eq!(body_ty(ParamKind::KwVariadic), string_dict);
-        assert_eq!(body_ty(ParamKind::Regular), Ty::int());
+        assert_eq!(
+            applied(body_ty(ParamKind::KwVariadic)),
+            (
+                mojito_ast::lang_items::LangItem::StringDict
+                    .linked()
+                    .to_string(),
+                vec![PayloadTyArg::Ty(int.0)]
+            )
+        );
+        assert!(body_ty(ParamKind::Regular).is_int(ctx));
     }
 }

@@ -882,7 +882,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map(|instantiation| &instantiation.arguments)
             })?;
-            symbol.arguments.extend(bound);
+            symbol.arguments.extend(self.held_arguments(&bound).ok()?);
             return Some(symbol);
         }
         match &expr.kind {
@@ -3228,8 +3228,12 @@ impl Checker<'_> {
             return None;
         }
         let function = self.listed_callee(&contract.target)?;
-        let constructed = function.constructs().then(|| contract.result_ty.clone());
-        let instance = constructed.as_ref().or(instance);
+        let result_ty = self.held_type(contract.result_ty).ok()?;
+        let instance = if function.constructs() {
+            Some(&result_ty)
+        } else {
+            instance
+        };
         if function.takes_self() != receiver.is_some()
             || (function.on_instance && instance.is_none())
         {
@@ -3239,11 +3243,11 @@ impl Checker<'_> {
         // `mut=` binder at the value the call solved it to, as upstream's
         // binds the whole list.
         let declared = &contract.param_decls;
-        let (decls, own): (Vec<ParamDecl>, Vec<TyArg>) =
-            ParamDecl::aligned_pairs(declared, &contract.instantiated_args)
-                .filter(|(decl, _)| !decl.is_origin())
-                .map(|(decl, argument)| (decl.clone(), argument.clone()))
-                .unzip();
+        let bound = self.held_arguments(&contract.instantiated_args).ok()?;
+        let (decls, own): (Vec<ParamDecl>, Vec<TyArg>) = ParamDecl::aligned_pairs(declared, &bound)
+            .filter(|(decl, _)| !decl.is_origin())
+            .map(|(decl, argument)| (decl.clone(), argument.clone()))
+            .unzip();
         if decls.len() != ParamDecl::instance_binders(declared).count() {
             return None;
         }
@@ -3282,7 +3286,7 @@ impl Checker<'_> {
             .split_at_checked(function.defaults.len())?;
         let mut applied_params = Vec::with_capacity(slotted.len());
         for (argument, default) in slotted.iter().zip(&function.defaults) {
-            let ty = &argument.parameter_ty;
+            let ty = &self.held_type(argument.parameter_ty).ok()?;
             let value = match supplied(argument.source) {
                 Some(expression) => {
                     let compiled = self.compiled_call_argument(expression)?;
@@ -3311,13 +3315,8 @@ impl Checker<'_> {
             .enumerate()
             .map(|(position, argument)| match argument.source {
                 CheckedCallArgumentSource::Positional(index) => {
-                    let ty = match self
-                        .asked(&argument.parameter_ty)
-                        .runtime_pack_elements(self.ctx)
-                    {
-                        Some(elements) => self.held_type(*elements.get(position)?).ok()?,
-                        None => argument.parameter_ty.clone(),
-                    };
+                    let ty = self.collected_type(argument.parameter_ty, position)?;
+                    let ty = self.held_type(ty).ok()?;
                     self.applied_value(self.compiled_call_argument(args.get(index)?)?, &ty)
                 }
                 _ => None,
@@ -3333,10 +3332,10 @@ impl Checker<'_> {
         // `Span` of its receiver) names that memory's instead, as the pin's
         // application of a `store_to_mem` argument does.
         let result = mojito_types::types::map_origins(
-            &contract.reference_result.as_ref().map_or_else(
-                || contract.result_ty.clone(),
-                |reference| reference.referent.clone(),
-            ),
+            contract
+                .reference_result
+                .as_ref()
+                .map_or(&result_ty, |reference| &reference.referent),
             &|origin| {
                 if names_place(origin) {
                     mojito_types::origin::Origin::Static
@@ -6521,7 +6520,7 @@ impl Checker<'_> {
         forwarded: &ForwardedPack,
     ) -> Result<AstType, TypeError> {
         self.check_capture_access(&forwarded.binding, false)?;
-        self.record_at(argument.source_span()).ty = Some(self.held_type(forwarded.pack)?);
+        self.record_at(argument.source_span()).ty = Some(forwarded.pack);
         if let ExprKind::Spread(spread) = &argument.kind {
             let source = match &spread.kind {
                 ExprKind::Transfer(inner) => inner,

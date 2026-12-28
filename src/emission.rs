@@ -49,7 +49,7 @@ pub fn emit_package_unit(ctx: &mut Context, package: &Package, row: usize) -> Em
         program,
         declarations,
         reached,
-    } = match package.unit(row) {
+    } = match package.unit(ctx, row) {
         Ok(unit) => unit,
         Err(error) => {
             return EmittedUnit {

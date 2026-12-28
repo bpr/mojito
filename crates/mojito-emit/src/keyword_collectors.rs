@@ -14,6 +14,7 @@
 //! A collector whose element type the call does not close
 //! (`call.variadic.unbound`) is refused.
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
@@ -28,7 +29,6 @@ use mojito_dialect::mojito::call::{CallAttr, import_spread};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 use mojito_types::origin::Mutability;
-use mojito_types::types::Ty;
 
 use crate::call_defaults::{DefaultBindings, constructed_arguments};
 use crate::call_shape::CallShape;
@@ -57,11 +57,11 @@ impl Emitter<'_> {
             let init = LangMethod::StringDictInit.symbol();
             let arguments = constructed_arguments(ctx, init, ty, this.declarations)
                 .map_err(|error| this.failed(&error))?;
-            let none = this.imported(ctx, &Ty::none())?;
+            let none = AstType::none(ctx).0;
             let built = this.library_call(ctx, (init, arguments), Vec::new(), (ty, location))?;
             let slot = this.filled_result_slot(ctx, built, (ty, true))?;
             for (keyword, value) in keywords {
-                let key_ty = this.imported(ctx, &Ty::string_literal_of(keyword))?;
+                let key_ty = AstType::string_literal_of(ctx, keyword).0;
                 // The key's binder is its literal type's text.
                 let arguments =
                     declared_struct(ctx, key_ty).map_or_default(|literal| literal.args.clone());

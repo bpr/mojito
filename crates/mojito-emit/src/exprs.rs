@@ -32,6 +32,8 @@
 //! [`crate::variant_ops`]', and walruses [`crate::walruses`]'. Any other
 //! implicit operation, and every other expression, is refused by its op.
 
+use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -52,11 +54,10 @@ use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp, import_assertion};
 use mojito_dialect::kgen::constant::{
     IsRunInComptimeInterpreterOp, ParamConstantOp, import_constant,
 };
-use mojito_dialect::kgen::decl::import_declaration;
 use mojito_dialect::kgen::param::domain::{is_numeric_literal, storage};
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
-use mojito_dialect::lit::types::RefType;
+use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::VariadicPackType;
@@ -68,7 +69,7 @@ use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
 use mojito_dialect::place::{Place, PlaceLoan, UseMode};
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage, simd_storage};
-use mojito_dialect::types::{import_type, isa};
+use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
@@ -77,7 +78,7 @@ use mojito_types::origin::Mutability;
 use mojito_types::param_expr::{ParamExpr, ParamKind};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    SimdDtype, Ty, TyKind, dtype_of_value, dtype_value, is_nominal_string, simd_length_of_image,
+    SimdDtype, dtype_of_value, dtype_value, is_nominal_string, simd_length_of_image,
 };
 
 use crate::emitter::{EmitError, Emitter};
@@ -114,11 +115,11 @@ pub fn op_label(op: &CheckedOp) -> String {
 /// The function a member or a bracket, node `node`, reads as a value: one
 /// typed as a run-time function, with no call the check selected, naming the
 /// callable the check resolved it to.
-pub fn callable_value(node: &CheckedExpr) -> Option<&str> {
+pub fn callable_value<'n>(ctx: &Context, node: &'n CheckedExpr) -> Option<&'n str> {
     if !matches!(
         node.op,
         CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-    ) || !node.ty.as_ref().is_some_and(Ty::is_runtime_function)
+    ) || !node.ty.is_some_and(|ty| ty.is_runtime_function(ctx))
         || node.op.selected_call().is_some()
     {
         return None;
@@ -170,7 +171,7 @@ impl<'a> Emitter<'a> {
                 })
             }),
         }?;
-        if let Some(ty) = self.value_or_node_ty(ctx, value, node.id)? {
+        if let Some(ty) = self.value_or_node_ty(value, node.id) {
             self.value_tys.insert(value, ty);
         }
         Ok(value)
@@ -203,7 +204,7 @@ impl<'a> Emitter<'a> {
         }
         let forwards_handle = expression.place.as_ref().is_some_and(|place| {
             place.projections.is_empty()
-                && matches!(place.ty.kind(), TyKind::Ref(_))
+                && place.ty.isa::<RefType>(ctx)
                 && self
                     .owner_slots
                     .get(&place.owner)
@@ -521,7 +522,7 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         constant: &Const,
     ) -> Result<Value, EmitError> {
-        let ty = self.node_ty(ctx, node.id)?;
+        let ty = self.node_ty(node.id);
         let typed = constant
             .value_ty(ctx, ty)
             .map_err(|error| self.failed(&error))?;
@@ -565,7 +566,7 @@ impl<'a> Emitter<'a> {
         let location = node.location();
         self.param_constant_at(
             ctx,
-            (&location, self.imported_option(ctx, node.ty.as_ref())?),
+            (&location, node.ty.map(TypeHandle::from)),
             value,
             literal_target,
         )
@@ -679,17 +680,13 @@ impl<'a> Emitter<'a> {
         else {
             return Ok(None);
         };
-        let Some(declaration) = self.declarations.function(member) else {
+        let Some(callee) = self.callee(ctx, member)? else {
             return self.refuse("expr.undeclared_constructor");
         };
-        let signature = import_declaration(ctx, declaration)
-            .map_err(|error| self.failed(&error))?
-            .0
-            .func_type_generator;
         Ok(Some(FuncSymbolAttr {
             symbol: member.to_string(),
             arguments: Vec::new(),
-            signature,
+            signature: callee.signature,
         }))
     }
 
@@ -745,34 +742,35 @@ impl<'a> Emitter<'a> {
                 else {
                     return self.refuse("dtype.unsupported");
                 };
-                self.param_constant_at(ctx, (&location, Some(self.imported(ctx, &ty)?)), expr, None)
+                let ty = self.handle_of(ctx, &ty)?;
+                self.param_constant_at(ctx, (&location, Some(ty)), expr, None)
             }
             ParamKind::Constant(value) if let Some(dtype) = dtype_of_value(value) => self
                 .constant_at(
                     ctx,
                     &location,
-                    (Some(self.imported(ctx, &Ty::dtype())?), None),
+                    (Some(AstType::dtype(ctx).0), None),
                     &Const::Value(dtype_value(dtype)),
                 ),
             ParamKind::ListGet { .. } | ParamKind::Apply { .. }
                 if let Some(ty) = expr.meta().as_value() =>
             {
-                let ty = ty.clone();
+                let ty = self.handle_of(ctx, ty)?;
                 self.constant_at(
                     ctx,
                     &location,
-                    (Some(self.imported(ctx, &ty)?), None),
+                    (Some(ty), None),
                     &Const::Param(expr.clone()),
                 )
             }
             _ if simd_length_of_image(expr).is_some()
                 && let Some(ty) = expr.meta().as_value() =>
             {
-                let ty = ty.clone();
+                let ty = self.handle_of(ctx, ty)?;
                 self.constant_at(
                     ctx,
                     &location,
-                    (Some(self.imported(ctx, &ty)?), None),
+                    (Some(ty), None),
                     &Const::Param(expr.clone()),
                 )
             }
@@ -855,7 +853,9 @@ impl<'a> Emitter<'a> {
             ImplicitOp::Copy if self.reads_place(operand) => {
                 self.operand(ctx, operand, Uses { copy: true, ..uses })
             }
-            ImplicitOp::Copy if self.is_constant_value(operand) => self.operand(ctx, operand, uses),
+            ImplicitOp::Copy if self.is_constant_value(ctx, operand) => {
+                self.operand(ctx, operand, uses)
+            }
             ImplicitOp::Copy if self.tables.materialized_temporary(operand.node).is_some() => {
                 self.operand(ctx, operand, uses)
             }
@@ -863,23 +863,17 @@ impl<'a> Emitter<'a> {
             ImplicitOp::MaterializeTemporary(_) => self.operand(ctx, operand, uses),
             ImplicitOp::Materialize { target } => {
                 let value = self.value(ctx, operand)?;
-                self.materialize(ctx, value, self.imported(ctx, target)?, &node.location())
+                self.materialize(ctx, value, target.0, &node.location())
             }
             ImplicitOp::Truthy(None) => self.truth(ctx, operand),
             ImplicitOp::Construct(conversion) => {
                 self.conversion(ctx, (node.id, conversion), operand, uses)
             }
             ImplicitOp::Truthy(Some(truthiness)) => self.bool_call(ctx, node, truthiness, operand),
-            ImplicitOp::Rebind { operand: ty, dest } => self.rebound_operand(
-                ctx,
-                node,
-                operand,
-                (self.imported(ctx, ty)?, self.imported(ctx, dest)?),
-                uses,
-            ),
-            ImplicitOp::Inflate { ty, .. } => {
-                Ok(self.inflated_value(ctx, self.imported(ctx, ty)?, &node.location()))
+            ImplicitOp::Rebind { operand: ty, dest } => {
+                self.rebound_operand(ctx, node, operand, (ty.0, dest.0), uses)
             }
+            ImplicitOp::Inflate { ty, .. } => Ok(self.inflated_value(ctx, ty.0, &node.location())),
             _ => self.refuse(&format!("expr.{}", op_label(&node.op))),
         }
     }
@@ -918,7 +912,7 @@ impl<'a> Emitter<'a> {
             .tables
             .expression(self.handled(operand).node)
             .filter(|read| matches!(read.op, CheckedOp::Member { .. }))
-            .filter(|_| self.names_place(operand) && self.field_chain(operand));
+            .filter(|_| self.names_place(ctx, operand) && self.field_chain(operand));
         let Some(read) = field else {
             let value = self.value(ctx, operand)?;
             return Ok(self.rebound_value(ctx, value, (source, dest), &node.location()));
@@ -987,28 +981,22 @@ impl<'a> Emitter<'a> {
             CheckedOp::None => self.constant(ctx, node, &Const::None),
             CheckedOp::EmptySubscript => self.constant(ctx, node, &Const::Int(0)),
             CheckedOp::IsRunInComptimeInterpreter => {
-                let ty = import_type(ctx, &Ty::bool()).map_err(|error| self.failed(&error))?;
+                let ty = AstType::bool(ctx).0;
                 let op = IsRunInComptimeInterpreterOp::new(ctx, ty).get_operation();
                 let value = self.defined_value(ctx, op, node, None);
-                self.value_tys
-                    .insert(value, self.imported(ctx, &Ty::bool())?);
+                self.value_tys.insert(value, AstType::bool(ctx).0);
                 Ok(value)
             }
             CheckedOp::ParamConstant {
                 value,
                 literal_target,
                 ..
-            } => self.param_constant(
-                ctx,
-                node,
-                value,
-                self.imported_option(ctx, literal_target.as_ref())?,
-            ),
+            } => self.param_constant(ctx, node, value, literal_target.map(TypeHandle::from)),
             CheckedOp::Identifier(name, _) => self.name_read(ctx, node, name, uses),
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
             | CheckedOp::MultiIndex { object, .. }
-                if callable_value(node).is_some()
+                if callable_value(ctx, node).is_some()
                     && let Some(info) = self.nested_bracket(node, *object) =>
             {
                 let arguments = node
@@ -1016,10 +1004,10 @@ impl<'a> Emitter<'a> {
                     .callee()
                     .and_then(|callee| callee.instantiated_args.clone())
                     .unwrap_or_default();
-                self.closure_value(ctx, node, &info, (arguments, node.ty.clone()))
+                self.closure_value(ctx, node, &info, (arguments, node.ty))
             }
             CheckedOp::Member { .. } | CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                if let Some(function) = callable_value(node) =>
+                if let Some(function) = callable_value(ctx, node) =>
             {
                 self.callable_constant(ctx, expression, node, function)
             }
@@ -1039,10 +1027,8 @@ impl<'a> Emitter<'a> {
             CheckedOp::Variant { op, .. } => self.variant_op(ctx, (expression, node), op, uses),
             CheckedOp::Named { .. } => self.walrus_read(ctx, (expression, node), uses),
             CheckedOp::FieldRef { .. } => {
-                let Some(reference) = node.ty.as_ref().and_then(|ty| match ty.kind() {
-                    TyKind::Ref(reference) => Some(reference.clone()),
-                    _ => None,
-                }) else {
+                let seam = Seam::new(ctx);
+                let Some(reference) = node.ty.and_then(|ty| seam.held_reference(ty)) else {
                     return self.refuse("expr.FieldRef");
                 };
                 self.reference_handle(ctx, expression, &reference)
@@ -1077,8 +1063,7 @@ impl<'a> Emitter<'a> {
                             .tables
                             .expression(container.node)
                             .and_then(|container| container.ty.as_ref())
-                            .and_then(mojito_types::types::nominal_parts)
-                            .is_some() =>
+                            .is_some_and(|ty| ty.isa::<StructType>(ctx)) =>
                 {
                     self.contains_call(ctx, (expression, node), container, *op == InfixOp::NotIn)
                 }
@@ -1145,11 +1130,11 @@ impl<'a> Emitter<'a> {
     /// constant, a literal's materialization, a callable constant, or a
     /// parameter read through a value, a fresh value a copy of which is the
     /// value itself.
-    fn is_constant_value(&self, expression: &HirExpr) -> bool {
+    fn is_constant_value(&self, ctx: &Context, expression: &HirExpr) -> bool {
         self.tables
             .expression(self.held(expression).node)
             .is_some_and(|node| {
-                callable_value(node).is_some()
+                callable_value(ctx, node).is_some()
                     || matches!(
                         node.op,
                         CheckedOp::ParamConstant { .. }
@@ -1275,14 +1260,14 @@ impl<'a> Emitter<'a> {
         let location = node.location();
         if field == MLIR_VALUE_FIELD
             && let Some(object) = expression.children.first()
-            && self.pointer_valued(object)
+            && self.pointer_valued(ctx, object)
         {
             let value = self.value(ctx, object)?;
-            let Some(ty) = node.ty.clone() else {
+            let Some(ty) = node.ty else {
                 return self.refuse("expr.untyped");
             };
             let result = self.fresh(&location, None);
-            let handle = import_type(ctx, &ty).map_err(|error| self.failed(&error))?;
+            let handle = ty.0;
             let op = pointer_conversion(ctx, value, handle);
             self.define(ctx, op, &[result]);
             return Ok(op.deref(ctx).get_result(0));
@@ -1293,7 +1278,7 @@ impl<'a> Emitter<'a> {
             && let Some(object) = expression.children.first()
         {
             let base = self.value(ctx, self.handled(object))?;
-            let Some(ty) = self.node_ty(ctx, node.id)? else {
+            let Some(ty) = self.node_ty(node.id) else {
                 return self.refuse("expr.untyped");
             };
             let result = self.fresh(&location, None);
@@ -1309,11 +1294,11 @@ impl<'a> Emitter<'a> {
         let projected =
             self.reaches_reference_result(expression) || self.rooted_at_temporary(expression);
         let place = self.lvalue(ctx, expression)?;
-        let Some(ty) = self.or_imported(ctx, place.ty, node.ty.as_ref())? else {
+        let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         if projected && uses.copy {
-            let ty = self.node_ty(ctx, node.id)?.unwrap_or(ty);
+            let ty = self.node_ty(node.id).unwrap_or(ty);
             let value = self.load_place(ctx, &place, ty, (&location, place.root))?;
             self.value_tys.insert(value, ty);
             return self.copy_read(ctx, value, ty, (&location, None));
@@ -1338,7 +1323,17 @@ impl<'a> Emitter<'a> {
             .callee()
             .and_then(|callee| callee.instantiated_args.clone())
             .unwrap_or_default();
-        let receiver = self.static_value_receiver(expression);
+        let seam = Seam::new(ctx);
+        let failed = |message| EmitError::Failed {
+            body: self.name.to_string(),
+            message,
+        };
+        let arguments = seam.arguments(&arguments).map_err(failed)?;
+        let receiver = self
+            .static_value_receiver(ctx, expression)
+            .map(|receiver| seam.ty(receiver))
+            .transpose()
+            .map_err(failed)?;
         let constant = if arguments.is_empty() && receiver.is_none() {
             Const::Function(function)
         } else {
@@ -1354,7 +1349,7 @@ impl<'a> Emitter<'a> {
     /// The struct instance a static member read as a value through
     /// `expression`, a member or a bracket over one, is a member of
     /// ([`CheckedExpr::static_value_receiver`] of the member's object).
-    fn static_value_receiver(&self, expression: &HirExpr) -> Option<Ty> {
+    fn static_value_receiver(&self, ctx: &Context, expression: &HirExpr) -> Option<AstType> {
         let node = self.tables.expression(expression.node)?;
         let member = match node.op {
             CheckedOp::Member { .. } => expression,
@@ -1370,7 +1365,9 @@ impl<'a> Emitter<'a> {
             return None;
         }
         let object = self.handled(member.children.first()?);
-        self.tables.expression(object.node)?.static_value_receiver()
+        self.tables
+            .expression(object.node)?
+            .static_value_receiver(ctx)
     }
 
     /// A read of name node `node`, written `name`: a function's name is the
@@ -1403,7 +1400,7 @@ impl<'a> Emitter<'a> {
             return self.alias_read(ctx, node, (slot, loan), uses);
         }
         let slot_ty = self.slot_tys.get(&slot).copied();
-        let (Some(ty), Some(slot_ty)) = (self.node_ty(ctx, node.id)?, slot_ty) else {
+        let (Some(ty), Some(slot_ty)) = (self.node_ty(node.id), slot_ty) else {
             return self.refuse("expr.untyped");
         };
         if self.runtime_aliases.contains(&slot) {
@@ -1433,7 +1430,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         let location = node.location();
         let read_ty = self
-            .node_ty(ctx, node.id)?
+            .node_ty(node.id)
             .unwrap_or_else(|| referent(ctx, slot_ty).unwrap_or(slot_ty));
         let value = self.referent(ctx, slot, (slot_ty, read_ty), &location)?;
         if !uses.copy {
@@ -1464,7 +1461,7 @@ impl<'a> Emitter<'a> {
         if !uses.copy {
             return Ok(value);
         }
-        let copy_ty = self.node_ty(ctx, node.id)?.unwrap_or(ty);
+        let copy_ty = self.node_ty(node.id).unwrap_or(ty);
         self.copy_read(ctx, value, copy_ty, (&location, Some(slot)))
     }
 
@@ -1542,7 +1539,7 @@ impl<'a> Emitter<'a> {
                         .tables
                         .expression(self.tables.held(*object))
                         .and_then(|object| object.ty.as_ref())
-                        .is_some_and(|ty| matches!(ty.kind(), TyKind::Tuple(_))) =>
+                        .is_some_and(|ty| ty.isa::<LiteralStructType>(ctx)) =>
             {
                 let place = self.lvalue(ctx, operand)?;
                 return self.move_place(ctx, &place, node);
@@ -1568,7 +1565,7 @@ impl<'a> Emitter<'a> {
             return self.move_place(ctx, &place, node);
         }
         let slot_ty = self.slot_tys.get(&slot).copied();
-        let Some(ty) = self.node_ty(ctx, node.id)?.or(slot_ty) else {
+        let Some(ty) = self.node_ty(node.id).or(slot_ty) else {
             return self.refuse("expr.untyped");
         };
         let mode = if uses.owned {

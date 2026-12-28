@@ -1124,7 +1124,7 @@ impl Checker<'_> {
             return;
         };
         self.record_address_op(span.clone(), AddressOp::DestroyOwnedValue { element });
-        self.record_at(span).ty = Some(Ty::none());
+        self.record_at(span).ty = Some(AstType::none(self.ctx));
     }
 
     /// Check `place = value` when `place` is upstream's
@@ -1154,14 +1154,8 @@ impl Checker<'_> {
             return Ok(None);
         }
         let (_, element) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
-        let held = self.held_type(element)?;
-        self.record_address_op(
-            place.source_span(),
-            AddressOp::UninitLvalue {
-                element: held.clone(),
-            },
-        );
-        self.record_at(place.source_span()).ty = Some(held);
+        self.record_address_op(place.source_span(), AddressOp::UninitLvalue { element });
+        self.record_at(place.source_span()).ty = Some(element);
         let value_ty = self.infer_in_context(value, element, true)?;
         if !self.record_implicit_conversion(value, value_ty, element)? {
             return Err(TypeError::TypeMismatch {
@@ -1382,12 +1376,7 @@ impl Checker<'_> {
     ) -> Result<AstType, TypeError> {
         if !litref {
             let (_, element) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
-            self.record_address_op(
-                call.source_span(),
-                AddressOp::OwnedValue {
-                    element: self.held_type(element)?,
-                },
-            );
+            self.record_address_op(call.source_span(), AddressOp::OwnedValue { element });
             return Ok(element);
         }
         let operand = single_address_operand(name, param_args, args, kwargs)?;

@@ -12,6 +12,8 @@
 //! leaves out, and [`passes_positionally`] says where the filled operand
 //! goes. The emitter builds the default's ops by these rules.
 
+use mojito_checked::ast_type::AstType;
+use mojito_types::ct::CtValue;
 use pliron::context::Context;
 use pliron::input_err_noloc;
 use pliron::result::Result as BuildResult;
@@ -20,12 +22,12 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::call::ArgSlot;
 use mojito_dialect::call_bindings::by_address_parameter;
-use mojito_dialect::declaration::{FunctionDeclaration, TraitRequirement};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, holds_place};
 use mojito_dialect::kgen::func::import_generator;
+use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::kgen::param::domain::{closed_type, declared_struct};
+use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::{float_literal, int_literal};
@@ -40,7 +42,7 @@ use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::type_facts::{names_abstract_self, replace_abstract_self};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast, import_ty_args};
 use mojito_dialect::value::Const;
-use mojito_types::types::{ParamDecl, Ty};
+use mojito_types::types::ParamDecl;
 
 use crate::call_shape::{CallShape, ShapedCallee};
 
@@ -224,7 +226,7 @@ pub fn passes_positionally(shape: &CallShape, positional: usize, slot: usize) ->
 /// A declaration around the callee whose parameters have no dialect form.
 pub fn bindings_of(
     ctx: &Context,
-    (name, callee, shape): (&str, ShapedCallee<'_>, &CallShape),
+    (name, callee, shape): (&str, &ShapedCallee<'_>, &CallShape),
     receiver: Option<TypeHandle>,
     instantiated: &[PayloadTyArg],
     caller: &str,
@@ -235,17 +237,18 @@ pub fn bindings_of(
         passed_bindings(ctx, &DeclaredParams::new(ctx, params), instantiated)
     });
     Ok(match callee {
-        ShapedCallee::Declared(declaration) => {
-            let around = around_bindings(ctx, (name, declaration), receiver, caller, declarations)?;
+        ShapedCallee::Declared(callee) => {
+            let around = around_bindings(ctx, (name, callee), receiver, caller, declarations)?;
             DefaultBindings {
                 bound: [own, around].concat(),
                 self_type: None,
             }
         }
-        ShapedCallee::Required(requirement) => {
-            let of_trait = match receiver {
-                Some(receiver) => {
-                    requirement_self_bindings(ctx, requirement, receiver, declarations)?
+        ShapedCallee::Required { trait_name, .. } => {
+            let declaring = declarations.trait_declaration(trait_name);
+            let of_trait = match receiver.zip(declaring) {
+                Some((receiver, declaring)) => {
+                    trait_self_bindings(ctx, &declaring.param_decls, receiver)?
                 }
                 None => Vec::new(),
             };
@@ -261,8 +264,8 @@ pub fn bindings_of(
 /// `function`.
 ///
 /// `function` is the one whose defaults the value's type holds
-/// ([`mojito_types::types::FuncTy::defaults`]), and `declaration`, of `shape`,
-/// declares it. Its own binders are bound, and those in scope around it.
+/// ([`mojito_types::types::FuncTy::defaults`]), and `callee`, of `shape`, is
+/// its declaration. Its own binders are bound, and those in scope around it.
 ///
 /// They are the `arguments` the type names: the last ones the function's
 /// own, and those before them its struct's or its enclosing function's.
@@ -273,20 +276,21 @@ pub fn bindings_of(
 pub fn value_bindings(
     ctx: &Context,
     (function, arguments): (&str, &[PayloadTyArg]),
-    (declaration, shape): (&FunctionDeclaration, &CallShape),
+    (callee, shape): (&Callee, &CallShape),
     caller: &str,
     declarations: &Declarations,
 ) -> BuildResult<DefaultBindings> {
+    let own = shape.params.as_ref();
     let around = arguments
         .len()
-        .saturating_sub(declaration.param_decls.len());
+        .saturating_sub(own.map_or(0, |own| own.decls.len()));
     let (around, own) = arguments.split_at(around);
     let receiver = mojito_symbol::symbol::split_method_symbol(function)
         .filter(|(owner, _)| declarations.structure(owner).is_some())
         .map(|(owner, _)| StructType::get(ctx, owner.to_string(), around.to_vec()).into());
     bindings_of(
         ctx,
-        (function, ShapedCallee::Declared(declaration), shape),
+        (function, &ShapedCallee::Declared(callee), shape),
         receiver,
         own,
         caller,
@@ -331,14 +335,18 @@ pub fn passed_bindings(
 /// A number whose text is no literal.
 pub fn literal_type(ctx: &Context, literal: ArgDefaultKey) -> BuildResult<TypeHandle> {
     let ty = match literal.get(ctx) {
-        ArgDefaultPayload::Int(digits) => Ty::int_literal_of(&int_literal(digits)?),
-        ArgDefaultPayload::Float(text) => Ty::float_literal_of(&float_literal(text)?),
-        ArgDefaultPayload::Bool(_) => Ty::bool(),
-        ArgDefaultPayload::String(text) => Ty::string_literal_of(text),
-        ArgDefaultPayload::None => Ty::none(),
-        ArgDefaultPayload::Construct { .. } | ArgDefaultPayload::Evaluate { .. } => Ty::error(),
+        ArgDefaultPayload::Int(digits) => {
+            AstType::of_literal_value(ctx, &CtValue::IntLiteral(int_literal(digits)?))
+        }
+        ArgDefaultPayload::Float(text) => {
+            AstType::of_literal_value(ctx, &CtValue::FloatLiteral(float_literal(text)?))
+        }
+        ArgDefaultPayload::Bool(_) => Some(AstType::bool(ctx)),
+        ArgDefaultPayload::String(text) => Some(AstType::string_literal_of(ctx, text)),
+        ArgDefaultPayload::None => Some(AstType::none(ctx)),
+        ArgDefaultPayload::Construct { .. } | ArgDefaultPayload::Evaluate { .. } => None,
     };
-    Ok(closed_type(ctx, &ty))
+    Ok(ty.unwrap_or_else(|| AstType::error(ctx)).0)
 }
 
 /// The constant a literal default writes.
@@ -537,19 +545,19 @@ fn default_application(
 }
 
 /// The arguments a call on a receiver of type `receiver` binds the binders in
-/// scope around `declaration`, the function `name`, to ([`bindings_of`]).
+/// scope around `callee`, the function `name`, to ([`bindings_of`]).
 fn around_bindings(
     ctx: &Context,
-    (name, declaration): (&str, &FunctionDeclaration),
+    (name, callee): (&str, &Callee),
     receiver: Option<TypeHandle>,
     caller: &str,
     declarations: &Declarations,
 ) -> BuildResult<Vec<BoundParam>> {
     let mut bound = Vec::new();
-    if let Some(enclosing) = declaration.enclosing.as_deref()
+    if let Some(enclosing) = callee.enclosing.as_deref()
         && declared_within(caller, enclosing, declarations)
     {
-        for binder in scope_binders(name, declaration, declarations) {
+        for binder in scope_binders(name, enclosing, declarations) {
             let argument = import_ty_args(ctx, &[binder.own_argument()])?;
             let (owner, slot) = declared_id(binder);
             bound.extend(argument.into_iter().map(|argument| BoundParam {
@@ -585,28 +593,6 @@ fn around_bindings(
     Ok(bound)
 }
 
-/// The binding of the `_Self` of the trait declaring `requirement` to
-/// `receiver`, its receiver's value type.
-fn requirement_self_bindings(
-    ctx: &Context,
-    requirement: &TraitRequirement,
-    receiver: TypeHandle,
-    declarations: &Declarations,
-) -> BuildResult<Vec<BoundParam>> {
-    declarations
-        .trait_declarations()
-        .find(|declaration| {
-            declaration
-                .requirements
-                .iter()
-                .any(|own| std::ptr::eq(own, requirement))
-        })
-        .map_or_else(
-            || Ok(Vec::new()),
-            |declaration| trait_self_bindings(ctx, &declaration.param_decls, receiver),
-        )
-}
-
 /// The binding of `decls`, a trait's `_Self`, to the receiver type `ty`.
 fn trait_self_bindings(
     ctx: &Context,
@@ -627,30 +613,29 @@ fn declared_id(decl: &ParamDecl) -> (&str, u64) {
     (&id.owner, id.slot as u64)
 }
 
-/// The binders in scope around `callee`, the function `name`, beside its
-/// own: its struct's, for a method, and for a nested function each
-/// enclosing function's and its struct's, innermost first.
+/// The binders in scope around the function `name`, nested in `enclosing`,
+/// beside its own: its struct's, for a method, then each enclosing
+/// function's and its struct's, innermost first.
 fn scope_binders<'d>(
-    name: &'d str,
-    callee: &'d FunctionDeclaration,
+    name: &str,
+    enclosing: &str,
     declarations: &'d Declarations,
 ) -> Vec<&'d ParamDecl> {
-    let mut binders = Vec::new();
-    let mut scope = Some((name, callee));
-    while let Some((name, declaration)) = scope {
-        if !std::ptr::eq(declaration, callee) {
-            binders.extend(declaration.argument_binders());
-        }
-        if let Some(owner) = mojito_symbol::symbol::split_method_symbol(name)
+    let owned = |name: &str| {
+        mojito_symbol::symbol::split_method_symbol(name)
             .and_then(|(owner, _)| declarations.structure(owner))
-        {
-            binders.extend(owner.argument_binders());
-        }
-        scope = declaration.enclosing.as_deref().and_then(|enclosing| {
-            declarations
-                .function(enclosing)
-                .map(|declaration| (enclosing, declaration))
-        });
+            .into_iter()
+            .flat_map(mojito_dialect::declaration::StructDeclaration::argument_binders)
+    };
+    let mut binders: Vec<&ParamDecl> = owned(name).collect();
+    let mut scope = declarations.function(enclosing);
+    while let Some(declaration) = scope {
+        binders.extend(declaration.argument_binders());
+        binders.extend(owned(&declaration.lowered_name));
+        scope = declaration
+            .enclosing
+            .as_deref()
+            .and_then(|enclosing| declarations.function(enclosing));
     }
     binders
 }

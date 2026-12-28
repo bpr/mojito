@@ -15,6 +15,7 @@
 //! the body's and the exits', and every slot declared after the others, once
 //! the body is built ([`Emitter::reserve_filled`], [`Emitter::filled_slot`]).
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
@@ -28,7 +29,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::constant::{Constant, ParamConstantOp, import_constant};
 use mojito_dialect::kgen::param::ParamAttr;
-use mojito_dialect::kgen::param::domain::closed_type;
 use mojito_dialect::kgen::pog::{ArgDefaultKey, ArgDefaultPayload, OptionalType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
@@ -36,10 +36,9 @@ use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::place::{Place, UseMode};
 use mojito_dialect::type_facts::{literal_materializes_to, simd_storage};
-use mojito_dialect::types::import_ty_args;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 use mojito_types::origin::Mutability;
-use mojito_types::types::{Ty, TyArg};
 
 use crate::call_defaults::{
     Declared, DefaultBindings, Omitted, OmittedDefault, bindings_of, constructed_arguments,
@@ -145,7 +144,7 @@ impl FilledCall {
 
 impl Emitter<'_> {
     /// What a call of `callee` binds its arguments by.
-    pub fn shape(&self, ctx: &Context, callee: ShapedCallee<'_>) -> Result<CallShape, EmitError> {
+    pub fn shape(&self, ctx: &Context, callee: &ShapedCallee<'_>) -> Result<CallShape, EmitError> {
         callee.shape(ctx).map_err(|error| self.failed(&error))
     }
 
@@ -339,22 +338,19 @@ impl Emitter<'_> {
     pub fn callee_bindings(
         &self,
         ctx: &Context,
-        (name, callee, shape): (&str, ShapedCallee<'_>, &CallShape),
+        (name, callee, shape): (&str, &ShapedCallee<'_>, &CallShape),
         receiver: Option<TypeHandle>,
-        instantiated: &[TyArg],
+        instantiated: &[PayloadTyArg],
     ) -> Result<DefaultBindings, EmitError> {
-        import_ty_args(ctx, instantiated)
-            .and_then(|instantiated| {
-                bindings_of(
-                    ctx,
-                    (name, callee, shape),
-                    receiver,
-                    &instantiated,
-                    self.name,
-                    self.declarations,
-                )
-            })
-            .map_err(|error| self.failed(&error))
+        bindings_of(
+            ctx,
+            (name, callee, shape),
+            receiver,
+            instantiated,
+            self.name,
+            self.declarations,
+        )
+        .map_err(|error| self.failed(&error))
     }
 
     /// The operands of `defaults`, built at the call at `location`, right
@@ -618,7 +614,7 @@ impl Emitter<'_> {
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle_ty = self
             .handle_ty(ctx, &place, false, Some(&mutability))?
-            .unwrap_or_else(|| closed_type(ctx, &Ty::error()));
+            .unwrap_or_else(|| AstType::error(ctx).0);
         let op = RefMakeOp::new(ctx, root, attr, handle_ty).get_operation();
         self.define_filled(ctx, op, &[result]);
         let address = op.deref(ctx).get_result(0);

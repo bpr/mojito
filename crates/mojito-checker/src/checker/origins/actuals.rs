@@ -203,9 +203,11 @@ impl Checker<'_> {
         let mut reference = self
             .fact(&expr.source_span(), |facts| facts.reference_result.as_ref())
             .or_else(|| {
-                self.fact(&object.source_span(), |facts| facts.ty.as_ref())
-                    .or_else(|| self.held_type(self.infer(object).ok()?).ok())?
-                    .pointer_lit_ref()
+                let held = self
+                    .fact(&object.source_span(), |facts| facts.ty.as_ref())
+                    .or_else(|| self.infer(object).ok())?
+                    .pointer_lit_ref(self.ctx)?;
+                self.seam.reference_record(&held).ok()
             })?;
         reference.origin = self.origin_in_body(reference.origin);
         Some(reference)
@@ -486,7 +488,7 @@ impl Checker<'_> {
         &self,
         span: SourceSpan,
         value: mojito_types::param_expr::ParamExpr,
-        literal_target: Option<Ty>,
+        literal_target: Option<AstType>,
     ) {
         let mut record = self.record_at(span);
         record.materialized_temporary = None;
@@ -816,9 +818,10 @@ impl Checker<'_> {
         }
         // The place a `!lit.ref` refers to stays within the `!lit.ref`'s
         // own origin.
-        if self.address_op(&expr.source_span())
-            == Some(mojito_checked::checked::AddressOp::LitRefAsMvalue)
-        {
+        if matches!(
+            self.address_op(&expr.source_span()),
+            Some(mojito_checked::checked::AddressOp::LitRefAsMvalue)
+        ) {
             return self
                 .infer_reference_value(expr)
                 .map(|reference| reference.origin)

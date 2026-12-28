@@ -19,6 +19,8 @@
 //! parameter its contract binds it to, as a call's are. A compile-time index
 //! the check recorded no argument for is refused by label.
 
+use mojito_checked::ast_type::Seam;
+use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::operation::Operation;
@@ -31,7 +33,7 @@ use mojito_checked::checked::{
     CheckedParamArg, CheckedSubscriptArg,
 };
 use mojito_common::token::SourceSpan;
-use mojito_dialect::declaration::TraitRequirement;
+use mojito_dialect::call_contract::CalleeSignature;
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{PayloadParamArg, import_param_args};
 use mojito_dialect::type_facts::literal_materializes_to;
@@ -41,7 +43,7 @@ use mojito_types::param_expr::ParamExpr;
 use mojito_types::types::{ParamDecl, TyArg, is_symbolic};
 
 use crate::call_defaults::DefaultBindings;
-use crate::call_shape::{CallShape, bound_requirement, resolve_callee, subscript_keyword_names};
+use crate::call_shape::{CallShape, resolve_callee, subscript_keyword_names};
 use crate::calls::{
     CallInvalidation, CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child,
     raise_conversion,
@@ -93,7 +95,7 @@ pub enum AccessorEdge {
 
 /// The compile-time arguments the check solved for accessor `contract`
 /// of subscript `node`, none when the accessor declares no parameters.
-pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) -> Vec<TyArg> {
+pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) -> Vec<PayloadTyArg> {
     if contract.param_decls.is_empty() {
         Vec::new()
     } else {
@@ -212,7 +214,7 @@ impl Emitter<'_> {
             .collect();
         let compile_time = matches!(node.op, CheckedOp::Index { .. })
             && written.len() == 1
-            && self.takes_no_index(ctx, &callee, receiver, contract);
+            && self.takes_no_index(ctx, &callee, receiver, contract)?;
         let param_args = self.subscript_param_args(ctx, node, contract, (&indexes, &operands))?;
         let unpassed = if compile_time {
             if !filled.defaults.is_empty() {
@@ -233,7 +235,7 @@ impl Emitter<'_> {
             AccessorEdge::AtCall => self.raise_edge(
                 ctx,
                 (
-                    self.imported_option(ctx, contract.raises.as_ref())?,
+                    contract.raises.map(TypeHandle::from),
                     raise_conversion(node),
                 ),
                 &location,
@@ -368,21 +370,23 @@ impl Emitter<'_> {
         receiver: &HirExpr,
         contract: &CheckedCallContract,
         sources: &[CheckedCallArgumentSource],
-        arguments: &[TyArg],
+        arguments: &[PayloadTyArg],
     ) -> Result<(FilledCall, Option<(CallShape, DefaultBindings)>), EmitError> {
         let keywords = sources
             .iter()
             .filter(|source| matches!(source, CheckedCallArgumentSource::Keyword(_)))
             .count();
         let (MethodCallee::Direct(name) | MethodCallee::Bound(name)) = target;
-        let receiver_ty = self.node_ty(ctx, self.handled(receiver).node)?;
+        let receiver_ty = self.node_ty(self.handled(receiver).node);
         let Some((resolved, callee)) = resolve_callee(
             ctx,
             name,
             receiver_ty,
             contract.refined_bound.as_deref(),
-            self.declarations,
-        ) else {
+            (self.types.module(), self.declarations),
+        )
+        .map_err(|error| self.failed(&error))?
+        else {
             return if keywords == 0 {
                 let as_written = (0..sources.len()).collect();
                 Ok((FilledCall::as_written(as_written), None))
@@ -390,7 +394,7 @@ impl Emitter<'_> {
                 self.refuse("call.keywords")
             };
         };
-        let shape = self.shape(ctx, callee)?;
+        let shape = self.shape(ctx, &callee)?;
         if shape.kw_variadic().is_some() {
             return self.refuse("call.variadic.keywords");
         }
@@ -408,7 +412,7 @@ impl Emitter<'_> {
             }
         }
         let bindings =
-            || self.callee_bindings(ctx, (&resolved, callee, &shape), receiver_ty, arguments);
+            || self.callee_bindings(ctx, (&resolved, &callee, &shape), receiver_ty, arguments);
         let filled = self.place_filled(ctx, &shape, bindings, (positional, named))?;
         let bindings = filled.collected.as_ref().map(|_| bindings()).transpose()?;
         Ok((filled, bindings.map(|bindings| (shape, bindings))))
@@ -459,7 +463,7 @@ impl Emitter<'_> {
             written.push(self.bound_operand(ctx, &mut setup, operand, bound)?);
         }
         self.close_setup(ctx, node, setup);
-        let Some(ty) = self.or_imported(ctx, result, node.ty.as_ref())? else {
+        let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let call = AccessorCall {
@@ -503,7 +507,7 @@ impl Emitter<'_> {
         let target = self.method_target(node)?;
         let lends_immutably = self.method_lends(&target, contract, (0, false))?;
         let receiver_value = self.receiver(ctx, contract, receiver, lends_immutably)?;
-        let Some(ty) = self.or_imported(ctx, result, node.ty.as_ref())? else {
+        let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let location = node.location();
@@ -519,7 +523,10 @@ impl Emitter<'_> {
         let raised = contract.raises.as_ref().or(node.effects.raises.as_ref());
         let edge = self.raise_edge(
             ctx,
-            (self.imported_option(ctx, raised)?, raise_conversion(node)),
+            (
+                raised.copied().map(TypeHandle::from),
+                raise_conversion(node),
+            ),
             &location,
         )?;
         let target = self.method_call_target(
@@ -554,20 +561,18 @@ impl Emitter<'_> {
         target: &MethodCallee,
         receiver: Value,
         contract: &CheckedCallContract,
-    ) -> bool {
+    ) -> Result<bool, EmitError> {
         let (MethodCallee::Direct(symbol) | MethodCallee::Bound(symbol)) = target;
-        let layout = match self.declarations.function(symbol) {
-            Some(declaration) => Some(declaration.call_layout()),
-            None => bound_requirement(
-                ctx,
-                symbol,
-                self.value_tys.get(&receiver).copied(),
-                contract.refined_bound.as_deref(),
-                self.declarations,
-            )
-            .map(TraitRequirement::call_layout),
+        let module = self.types.module();
+        let receiver = self.value_tys.get(&receiver).copied();
+        let operands = match self.callee(ctx, symbol)? {
+            Some(callee) => Some(callee.operands.clone()),
+            None => module
+                .call_requirement(ctx, symbol, receiver, contract.refined_bound.as_deref())
+                .map_err(|error| self.failed(&error))?
+                .and_then(|requirement| CalleeSignature::of_requirement(ctx, requirement)),
         };
-        layout.is_some_and(|layout| layout.is_empty())
+        Ok(operands.is_some_and(|operands| operands.layout.is_empty()))
     }
 
     /// The compile-time arguments subscript `node`'s call, bound by
@@ -617,13 +622,13 @@ impl Emitter<'_> {
             ) = (declaration, operands.first())
                 && !is_symbolic(ty)
                 && let Some(found) = self.value_tys.get(operand)
-                && literal_materializes_to(ctx, *found, self.imported(ctx, ty)?)
+                && literal_materializes_to(ctx, *found, self.handle_of(ctx, ty)?)
             {
                 return self.refuse("access.index_conversion");
             }
             if let [argument] = arguments.as_mut_slice() {
                 let own = (position, contract.param_decls.len());
-                argument.expr = self.compile_time_index(node, indexes, own)?;
+                argument.expr = self.compile_time_index(ctx, node, indexes, own)?;
             }
         }
         import_param_args(ctx, &arguments)
@@ -637,6 +642,7 @@ impl Emitter<'_> {
     /// is refused (`access.index_binder`).
     fn compile_time_index(
         &self,
+        ctx: &Context,
         node: &CheckedExpr,
         indexes: &[CheckedNodeId],
         own: (usize, usize),
@@ -645,7 +651,12 @@ impl Emitter<'_> {
             .first()
             .and_then(|index| self.tables.expression(*index))
             .is_none_or(|index| matches!(index.op, CheckedOp::Int(_)));
-        match index_parameter(&instantiated_args(node), own, literal_index) {
+        let instantiated = Seam::new(ctx).arguments(&instantiated_args(node));
+        let instantiated = instantiated.map_err(|message| EmitError::Failed {
+            body: self.name.to_string(),
+            message,
+        })?;
+        match index_parameter(&instantiated, own, literal_index) {
             IndexParameter::Solved(expr) => Ok(expr),
             IndexParameter::Rebuilt => self.refuse("access.index_binder"),
         }

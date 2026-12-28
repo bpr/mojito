@@ -20,6 +20,8 @@
 //! storage, and `closure.unregistered` for a declaration no scope
 //! registers.
 
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::types::PayloadTyArg;
 use std::collections::HashMap;
 
 use pliron::context::Context;
@@ -37,7 +39,6 @@ use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::OwnerId;
-use mojito_types::types::{Ty, TyArg};
 
 use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};
@@ -75,12 +76,14 @@ impl ClosureScope {
     /// A closure whose storage the check recorded no uses for
     /// ([`scope_registry`]).
     pub fn of_unit(
+        ctx: &Context,
         checked: &CheckedProgram,
         statements: &[CheckedStmtId],
         binders: EnclosingBinders,
     ) -> Result<Self, String> {
         Self::declared(
-            analyze_root_children(checked, statements, None),
+            ctx,
+            analyze_root_children(ctx, checked, statements, None),
             binders,
             &HashMap::new(),
         )
@@ -94,13 +97,15 @@ impl ClosureScope {
     ///
     /// As [`Self::of_unit`].
     pub fn of_expression(
+        ctx: &Context,
         checked: &CheckedProgram,
         (prologue, node): (&[CheckedStmtId], CheckedNodeId),
         binders: EnclosingBinders,
         callables: &HashMap<OwnerId, NestedInfo>,
     ) -> Result<Self, String> {
         Self::declared(
-            analyze_root_children(checked, prologue, Some(node)),
+            ctx,
+            analyze_root_children(ctx, checked, prologue, Some(node)),
             binders,
             callables,
         )
@@ -109,12 +114,13 @@ impl ClosureScope {
     /// The scope of a body declaring `children`, binding `binders`, in a
     /// scope registering `inherited`.
     fn declared(
+        ctx: &Context,
         children: Vec<NestedNode>,
         binders: EnclosingBinders,
         inherited: &HashMap<OwnerId, NestedInfo>,
     ) -> Result<Self, String> {
         let mut errors = Vec::new();
-        let registry = scope_registry(&children, inherited, &mut errors);
+        let registry = scope_registry(ctx, &children, inherited, &mut errors);
         if let Some(error) = errors.into_iter().next() {
             return Err(error);
         }
@@ -200,21 +206,20 @@ impl Emitter<'_> {
         let (value, ty) = match &info.storage {
             Some(storage) => (
                 self.closure_storage(ctx, &info, storage, &at)?,
-                storage.instance_ty.clone(),
+                storage.instance_ty,
             ),
             None if info.slotted => {
-                let Some(ty) = info.callable_ty.clone() else {
+                let Some(ty) = info.callable_ty else {
                     return self.refuse("expr.untyped");
                 };
-                let value =
-                    self.made_closure(ctx, &info, (Vec::new(), self.imported(ctx, &ty)?), &at)?;
+                let value = self.made_closure(ctx, &info, (Vec::new(), ty.0), &at)?;
                 (value, ty)
             }
             None => return Ok(()),
         };
         let slot = self.declare_binding_slot(ctx, info.binding, &name)?;
-        self.slot_tys.insert(slot, self.imported(ctx, &ty)?);
-        self.store_binding(ctx, slot, value, self.imported(ctx, &ty)?)
+        self.slot_tys.insert(slot, ty.0);
+        self.store_binding(ctx, slot, value, ty.0)
     }
 
     /// The closure a bracket `node` over the name `object` reads as a value
@@ -296,7 +301,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
         info: &NestedInfo,
-        (arguments, ty): (Vec<TyArg>, Option<Ty>),
+        (arguments, ty): (Vec<PayloadTyArg>, Option<AstType>),
     ) -> Result<Value, EmitError> {
         let held = self
             .owner_slots
@@ -304,15 +309,15 @@ impl Emitter<'_> {
             .copied()
             .filter(|_| arguments.is_empty() || info.storage.is_some());
         let Some(ty) = ty
-            .or_else(|| match held {
-                Some(_) => info.callable_ty.clone(),
-                None => info.contract.clone(),
+            .or(match held {
+                Some(_) => info.callable_ty,
+                None => info.contract,
             })
-            .or_else(|| node.ty.clone())
+            .or(node.ty)
         else {
             return self.refuse("expr.untyped");
         };
-        let ty = self.imported(ctx, &ty)?;
+        let ty = ty.0;
         let location = node.location();
         match held {
             Some(slot) if self.runtime_aliases.contains(&slot) => {
@@ -359,10 +364,10 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         info: &NestedInfo,
-        (arguments, ty): (Vec<TyArg>, TypeHandle),
+        (arguments, ty): (Vec<PayloadTyArg>, TypeHandle),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let callee = self.callee_symbol(ctx, &info.mangled, &arguments)?;
+        let callee = self.applied_symbol(ctx, &info.mangled, arguments)?;
         let op = ClosureMakeOp::new(ctx, callee, Vec::new(), ty).get_operation();
         let result = self.fresh(location, None);
         self.define(ctx, op, &[result]);
@@ -399,7 +404,7 @@ impl Emitter<'_> {
                 parameter: &parameter.name,
                 default: node.default(index),
                 binders: &binders,
-                ty: def.signature.param(index),
+                ty: def.signature.param(index).copied(),
             });
         if info.storage.is_none() && !info.captures.is_empty() {
             let mut functions = emit_defaults(ctx, &input, sites);
@@ -414,7 +419,7 @@ impl Emitter<'_> {
             .as_ref()
             .zip(statement)
             .map(|(storage, statement)| {
-                let (_, writes) = capture_parameters(&info.captures, &self.scope.registry);
+                let (_, writes) = capture_parameters(ctx, &info.captures, &self.scope.registry);
                 StorageReceiver {
                     storage,
                     captures: &info.captures,
@@ -429,7 +434,7 @@ impl Emitter<'_> {
         if let Some(storage) = &storage {
             functions.extend(storage.emit_call_witness(ctx, &input, def));
         }
-        match ClosureScope::declared(node.children, binders, &self.scope.registry) {
+        match ClosureScope::declared(ctx, node.children, binders, &self.scope.registry) {
             Ok(scope) => functions.extend(emit_closure_body(
                 ctx,
                 &input,

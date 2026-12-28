@@ -2,7 +2,7 @@
 //! region ops, their regions' blocks, and terminators — for each control-flow
 //! construct, since Phase 1 is about structure, not instruction contents.
 
-use mojito::Ty;
+use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::hir::{Cfg, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito::{check_program, parse};
@@ -12,7 +12,7 @@ fn checked_cfg(src: &str) -> Cfg {
     let program = parse(src).expect("parse error");
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("type error");
-    Cfg::build_checked_fn(&checked, &[], checked.tables().roots())
+    Cfg::build_checked_fn(&ctx, &checked, &[], checked.tables().roots())
 }
 
 /// Lower one named function body through the checked HIR handoff.
@@ -21,18 +21,23 @@ fn checked_function_cfg(src: &str, function: &str) -> Cfg {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
-    Cfg::build_checked_fn(&checked, &params, &body)
+    Cfg::build_checked_fn(&ctx, &checked, &params, &body)
 }
 
 /// [`checked_function_cfg`] with the bundled library linked and elaborated,
 /// for a snippet naming its declarations (`print`, `Bool`, `range`).
 fn linked_function_cfg(src: &str, function: &str) -> Cfg {
+    linked_function_cfg_in(&registered_context(), src, function)
+}
+
+/// [`linked_function_cfg`] checked in `ctx`, which holds the types the graph
+/// names.
+fn linked_function_cfg_in(ctx: &Context, src: &str, function: &str) -> Cfg {
     let linked = mojito::link_source(src, std::path::Path::new("hir_test.mojo")).expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("type error");
+    let checked = check_program(ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
-    Cfg::build_checked_fn(&checked, &params, &body)
+    Cfg::build_checked_fn(ctx, &checked, &params, &body)
 }
 
 /// The parameter names and body statement nodes of the checked function
@@ -507,7 +512,7 @@ fn checked_hir_retains_semantic_identity_and_type() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &body).expect("check");
     let main_body = root_def_body(&checked, 2);
-    let cfg = Cfg::build_checked_fn(&checked, &[], &main_body);
+    let cfg = Cfg::build_checked_fn(&ctx, &checked, &[], &main_body);
     let expression = cfg
         .g
         .node_weights()
@@ -555,7 +560,7 @@ fn checked_hir_places_use_owner_identity_and_typed_projections() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("check");
     let body = root_def_body(&checked, 1);
-    let cfg = Cfg::build_checked_fn(&checked, &["cell".to_string()], &body);
+    let cfg = Cfg::build_checked_fn(&ctx, &checked, &["cell".to_string()], &body);
     let expression = cfg
         .g
         .node_weights()
@@ -565,9 +570,10 @@ fn checked_hir_places_use_owner_identity_and_typed_projections() {
         })
         .expect("return expression");
     let place = expression.place.as_ref().expect("checked place");
-    assert!(matches!(place.root_ty.kind(), mojito::TyKind::Struct(name, _) if name == "Cell"));
+    let root = place.root_ty.non_pointer_struct(&ctx);
+    assert!(root.is_some_and(|applied| applied.symbol.as_str() == "Cell"));
     assert_eq!(place.projections.len(), 1);
-    assert_eq!(place.ty, Ty::int());
+    assert!(place.ty.is_int(&ctx));
 }
 
 #[test]
@@ -581,7 +587,7 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "main");
-    let cfg = Cfg::build_checked_fn(&checked, &[], &body);
+    let cfg = Cfg::build_checked_fn(&ctx, &checked, &[], &body);
     let expression = cfg
         .g
         .node_weights()
@@ -616,7 +622,7 @@ fn comprehension_targets_are_declared_apart_from_parameters() {
     let checked = check_program(&ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "f");
     let params = ["a".to_string(), "l".to_string()];
-    let cfg = Cfg::build_checked_fn(&checked, &params, &body);
+    let cfg = Cfg::build_checked_fn(&ctx, &checked, &params, &body);
     let mut read = cfg
         .slots
         .iter()
@@ -642,7 +648,7 @@ fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("check");
     let body = root_def_body(&checked, 0);
-    let cfg = Cfg::build_checked_fn(&checked, &[], &body);
+    let cfg = Cfg::build_checked_fn(&ctx, &checked, &[], &body);
 
     let declarations: Vec<_> = cfg
         .g
@@ -716,7 +722,8 @@ fn checked_hir_next_retains_a_shadowed_loop_binder_identity() {
 #[test]
 fn checked_hir_raising_iterator_has_explicit_exhaustion_result() {
     let source = "@fieldwise_init\nstruct StopIteration:\n    var marker: Int\n\n@fieldwise_init\nstruct I:\n    var current: Int\n    var end: Int\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.current >= self.end:\n            raise StopIteration(0)\n        var result = self.current\n        self.current += 1\n        return result\n\n@fieldwise_init\nstruct C:\n    var end: Int\n    def __iter__(self) -> I:\n        return I(0, self.end)\n\ndef main():\n    for value in C(2):\n        print(value)\n";
-    let cfg = linked_function_cfg(source, "main");
+    let ctx = registered_context();
+    let cfg = linked_function_cfg_in(&ctx, source, "main");
     let operations: Vec<_> = cfg
         .g
         .node_weights()
@@ -729,18 +736,16 @@ fn checked_hir_raising_iterator_has_explicit_exhaustion_result() {
             // The program's own `StopIteration` is module-qualified beside
             // the library's.
             mojito::hir::HirInstr::CallNext { error, call, .. }
-                if matches!(
-                    error.kind(),
-                    mojito::TyKind::Struct(name, arguments)
-                        if name.ends_with("$StopIteration") && arguments.is_empty()
-                ) =>
+                if error.non_pointer_struct(&ctx).is_some_and(|applied| {
+                    applied.symbol.as_str().ends_with("$StopIteration") && applied.args.is_empty()
+                }) =>
             {
                 Some(call)
             }
             _ => None,
         })
         .expect("typed CallNext");
-    assert_eq!(&call.result_ty, &Ty::int());
+    assert!(call.result_ty.is_int(&ctx));
     assert!(call.reference_result.is_none());
 }
 
@@ -816,9 +821,12 @@ def outer[n: Int]():
         .compile_unlinked(source)
         .expect("compile");
     let checked = compiled.checked();
+    let (ctx, _) = compiled
+        .module_at(mojito::compiler::ModuleStage::Lifetimes)
+        .expect("the program's module");
     let cfg = |function| {
         let (params, body) = function_body(checked, function);
-        Cfg::build_checked_fn(checked, &params, &body)
+        Cfg::build_checked_fn(&ctx, checked, &params, &body)
     };
     let f = cfg("f");
     assert!(lifted_applications_reached(&f.checked, &f.body, WalkResult::Advance) > 0);

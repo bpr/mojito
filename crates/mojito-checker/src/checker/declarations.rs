@@ -2063,12 +2063,16 @@ impl Checker<'_> {
                 facts.overload_target.as_ref()
             })
             .unwrap_or_else(|| name.to_string());
-        Ok(Some((actual, self.specialization_ref(expression, symbol))))
+        Ok(Some((actual, self.specialization_ref(expression, symbol)?)))
     }
 
     /// The function `symbol` at the arguments the bracket `expression`
     /// bound, its recorded `GenericInstantiation`; none when it bound none.
-    fn specialization_ref(&self, expression: &Expr, symbol: String) -> FuncSymbolRef {
+    fn specialization_ref(
+        &self,
+        expression: &Expr,
+        symbol: String,
+    ) -> Result<FuncSymbolRef, TypeError> {
         let arguments = self
             .fact(&expression.source_span(), |facts| {
                 facts
@@ -2077,10 +2081,10 @@ impl Checker<'_> {
                     .map(|instantiation| &instantiation.arguments)
             })
             .unwrap_or_default();
-        FuncSymbolRef {
+        Ok(FuncSymbolRef {
             symbol: SymbolRef::new(symbol),
-            arguments,
-        }
+            arguments: self.held_arguments(&arguments)?,
+        })
     }
 
     /// The generic signature of the module function lowered as `symbol`,
@@ -2310,7 +2314,7 @@ impl Checker<'_> {
                     .declaration_types
                     .borrow()
                     .get(&site)
-                    .cloned()
+                    .copied()
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
                             "method parameter {} for '{}.{}' has no checked type",
@@ -2321,13 +2325,14 @@ impl Checker<'_> {
                 // never linear: upstream destroys its elements
                 // implicitly even for a non-`Deinitable` `T`.
                 let verdict = (m.params[param].kind != mojito_ast::ast::ParamKind::Variadic)
-                    .then(|| self.destruction_verdict(self.asked(&ty)))
+                    .then(|| self.destruction_verdict(ty))
                     .flatten();
                 self.record_declaration_verdict(site, verdict);
             }
             let default_solves = self.check_method_inner(self_ty, m, owner, effect_key)?;
             for (param, solved) in default_solves.iter().enumerate() {
                 if let Some(solved) = solved {
+                    let solved = self.type_handle(solved)?;
                     self.declaration_types.borrow_mut().insert(
                         mojito_checked::checked::AnnotationSite::MethodParamDefault {
                             module: module.cloned(),
@@ -2335,7 +2340,7 @@ impl Checker<'_> {
                             method: method_index,
                             param,
                         },
-                        solved.clone(),
+                        solved,
                     );
                 }
             }
@@ -3015,9 +3020,9 @@ impl Checker<'_> {
         else {
             return Ok(None);
         };
-        Ok(self
-            .fact(&span, |facts| facts.overload_target.as_ref())
-            .map(|symbol| (actual, self.specialization_ref(expression, symbol))))
+        self.fact(&span, |facts| facts.overload_target.as_ref())
+            .map(|symbol| Ok((actual, self.specialization_ref(expression, symbol)?)))
+            .transpose()
     }
 
     /// Declare method `m`'s receiver, if it has one: a refined
@@ -3206,7 +3211,7 @@ impl Checker<'_> {
                 reference_result: None,
                 raises: binding.raises.then(|| self.raised_type(binding.error)),
             },
-        )?;
+        );
         self.record_at(span.clone()).selected_call = Some(Box::new(contract));
         Ok(())
     }
@@ -3361,10 +3366,14 @@ impl Checker<'_> {
     ) -> Option<Result<AstType, TypeError>> {
         let decls = &self.structs.get(name)?.decls();
         Self::inferred_construction_pack(name, decls, param_args)?;
+        let arguments = match self.argument_handles(tyargs) {
+            Ok(arguments) => arguments,
+            Err(error) => return Some(Err(error)),
+        };
         self.record_at(span.clone()).generic_instantiation =
             Some(mojito_checked::checked::GenericInstantiation {
                 callee: name.to_string(),
-                arguments: tyargs.to_vec(),
+                arguments,
             });
         let [list] = tyargs else {
             return None;
@@ -3452,20 +3461,20 @@ impl Checker<'_> {
         bracket: (&[ParamDecl], &[mojito_ast::ast::ParamArg]),
         own: &[ParamDecl],
         (arguments, own_declared): (&[TyArg], &[TyArg]),
-    ) {
+    ) -> Result<(), TypeError> {
         let struct_params = self
             .structs
             .get(name)
             .map_or_default(|info| info.params.decls());
         if struct_params.is_empty() && own.is_empty() {
-            return;
+            return Ok(());
         }
         let (decls, param_args) = bracket;
         self.record_folded_bracket_attributes(
             span,
             &crate::checker::call_inference::folded_parameter_attributes(
-                decls, param_args, arguments,
-            ),
+                &self.seam, decls, param_args, arguments,
+            )?,
         );
         let struct_view = ParamDecl::argument_binders(struct_params).count();
         let arguments = match arguments.split_at_checked(struct_view) {
@@ -3482,8 +3491,9 @@ impl Checker<'_> {
         self.record_at(span.clone()).generic_instantiation =
             Some(mojito_checked::checked::GenericInstantiation {
                 callee: name.to_string(),
-                arguments,
+                arguments: self.argument_handles(&arguments)?,
             });
+        Ok(())
     }
 
     /// The initializer's own list an explicit `T.__init__[ks](…)` spelled
@@ -3818,7 +3828,7 @@ impl Checker<'_> {
         let constructed = self.with_argument_memo(|| {
             self.infer_construction_ranked(span, name, constructed, param_args, args, kwargs)
         })?;
-        self.bind_constructed_origins(span, name, &self.held_type(constructed)?);
+        self.bind_constructed_origins(span, name, &self.held_type(constructed)?)?;
         Ok(constructed)
     }
 
@@ -3854,13 +3864,18 @@ impl Checker<'_> {
     /// recorded ([`Self::record_construction_instantiation`]) to the
     /// `constructed` instance's arguments, origins and their `mut=` binders
     /// included ([`Self::constructed_prefix`]).
-    fn bind_constructed_origins(&self, span: &SourceSpan, name: &str, constructed: &Ty) {
+    fn bind_constructed_origins(
+        &self,
+        span: &SourceSpan,
+        name: &str,
+        constructed: &Ty,
+    ) -> Result<(), TypeError> {
         let Some(info) = self.structs.get(name) else {
-            return;
+            return Ok(());
         };
         let origins = Self::constructed_origins(info, name, constructed);
         if origins.is_empty() {
-            return;
+            return Ok(());
         }
         let decls = info.params.decls();
         let Some(recorded) = self
@@ -3869,21 +3884,23 @@ impl Checker<'_> {
                 instantiation.callee == name && instantiation.arguments.len() >= decls.len()
             })
         else {
-            return;
+            return Ok(());
         };
-        let view: Vec<TyArg> = ParamDecl::aligned_pairs(decls, &recorded.arguments)
+        let recorded = self.held_arguments(&recorded.arguments)?;
+        let view: Vec<TyArg> = ParamDecl::aligned_pairs(decls, &recorded)
             .filter(|(decl, _)| decl.is_argument_binder(decls))
             .map(|(_, argument)| argument.clone())
             .collect();
-        let bound = Self::constructed_prefix(
+        let bound = self.argument_handles(&Self::constructed_prefix(
             info,
             name,
             constructed,
             self.declared_call_arguments(decls, &view, &origins, None),
-        );
+        ))?;
         if let Some(instantiation) = self.record_at(span.clone()).generic_instantiation.as_mut() {
             instantiation.arguments.splice(..decls.len(), bound);
         }
+        Ok(())
     }
 
     /// `derived`, a construction's arguments over a list the struct
@@ -4220,7 +4237,7 @@ impl Checker<'_> {
                                 .unwrap_or_default(),
                         )?,
                     ),
-                );
+                )?;
                 let return_type = self.held_type(selected.return_type)?;
                 self.record_selected_method_conversions("__init__", &selected, args, kwargs)?;
                 // Constructor calls use the same reference-parameter handles
@@ -4432,7 +4449,7 @@ impl Checker<'_> {
                             .collect::<Vec<_>>(),
                         &own.declared,
                     ),
-                );
+                )?;
                 let mut bound = Vec::with_capacity(args.len());
                 for (i, pty) in struct_bound.iter().enumerate() {
                     let expected = own.apply(self, pty)?;
@@ -5086,7 +5103,7 @@ impl Checker<'_> {
                             .collect::<Vec<_>>(),
                         &own_declared,
                     ),
-                );
+                )?;
                 // `expected` addresses the packed layout: the non-default
                 // slots in order, then the gathered arguments.
                 let expected_at = |packed: usize| {
@@ -5292,7 +5309,7 @@ impl Checker<'_> {
             (info.params.decls(), param_args),
             &[],
             (&tyargs, &[]),
-        );
+        )?;
         let origin_bindings =
             self.bind_fieldwise_origins(name, info, &solving_tys, &bracket.bound)?;
         // A field type names the struct's own value parameters; the resolved
@@ -6526,7 +6543,7 @@ impl Checker<'_> {
                     .collect::<Vec<_>>(),
                 &own.declared,
             ),
-        );
+        )?;
         // A copy keeps the source's origins.
         let source = self.held_type(arg_ty)?;
         let origins = super::StructInfo::instance_origins_or(
@@ -7798,10 +7815,12 @@ impl Checker<'_> {
         } = self.bound_bracket_origins(name, declared, &bound, (explicit, BracketUse::Call))?;
         let mut attributes = DeclaredAttributes::new(declared);
         for origin in &origins {
-            attributes.bind(origin.slot, origin.position, origin.attribute.clone());
+            let attribute = self.attribute_handle(origin.attribute.as_ref())?;
+            attributes.bind(origin.slot, origin.position, attribute);
         }
         for mutability in mutabilities {
-            attributes.bind(mutability.slot, mutability.position, Some(mutability.value));
+            let value = self.attribute_handle(Some(&mutability.value))?;
+            attributes.bind(mutability.slot, mutability.position, value);
         }
         // The argument view's binders solve; `slots` maps each to its
         // declared slot.
@@ -7957,15 +7976,16 @@ impl Checker<'_> {
                     let value = list?;
                     // The spread construction is compile-time only: the
                     // list it binds is its attribute.
+                    let attribute = match argument {
+                        mojito_ast::ast::ParamArg::Value(_) => Some(value.clone()),
+                        mojito_ast::ast::ParamArg::Named { .. } => {
+                            bracket_attribute(argument, &value)
+                        }
+                    };
                     attributes.bind(
                         slots[index],
                         *position,
-                        match argument {
-                            mojito_ast::ast::ParamArg::Value(_) => Some(value.clone()),
-                            mojito_ast::ast::ParamArg::Named { .. } => {
-                                bracket_attribute(argument, &value)
-                            }
-                        },
+                        self.attribute_handle(attribute.as_ref())?,
                     );
                     bind_pack(
                         decls,
@@ -8000,7 +8020,12 @@ impl Checker<'_> {
                         continue;
                     }
                     let resolved = self.resolve_param_arg(element, argument)?;
-                    attributes.bind(slots[index], position, resolved.bracket_attribute(argument));
+                    let attribute = resolved.bracket_attribute(argument);
+                    attributes.bind(
+                        slots[index],
+                        position,
+                        self.attribute_handle(attribute.as_ref())?,
+                    );
                     if matches!(resolved.value, TyArg::Origin(..)) {
                         return Err(TypeError::Unsupported(
                             "an origin argument cannot bind a type or value parameter".to_string(),
@@ -8045,10 +8070,11 @@ impl Checker<'_> {
                 let resolved = explicit
                     .resolved(slots[index], *position)
                     .map_or_else(|| self.resolve_param_arg(decl, argument), Ok)?;
+                let attribute = resolved.bracket_attribute(argument);
                 attributes.bind(
                     slots[index],
                     *position,
-                    resolved.bracket_attribute(argument),
+                    self.attribute_handle(attribute.as_ref())?,
                 );
                 resolved.value
             } else if let Some(solved) = trait_solutions.get(decl.id()) {
@@ -8137,9 +8163,8 @@ impl Checker<'_> {
             for (position, slot) in matched.into_iter().enumerate() {
                 if !unbound.kept.contains(&position) {
                     let solved = ParamDecl::argument_position(declared, slot)
-                        .and_then(|index| tyargs.get(index))
-                        .cloned();
-                    attributes.bind(slot, position, solved);
+                        .and_then(|index| tyargs.get(index));
+                    attributes.bind(slot, position, self.attribute_handle(solved)?);
                 }
             }
         }

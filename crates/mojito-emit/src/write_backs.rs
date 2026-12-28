@@ -55,12 +55,8 @@ impl Emitter<'_> {
         let accessors = (&plan.getter, &plan.setter);
         let lvalue = self.subscript_dlvalue(ctx, (target, node), accessors)?;
         self.begin_awaited_setup_read(ctx, node.id);
-        let element = self.load_subscript(
-            ctx,
-            (target, node),
-            &lvalue,
-            (&plan.getter, self.imported(ctx, &plan.element)?),
-        )?;
+        let element =
+            self.load_subscript(ctx, (target, node), &lvalue, (&plan.getter, plan.element.0))?;
         self.pending_write_backs.push(PendingWriteBack {
             target: target.clone(),
             node,

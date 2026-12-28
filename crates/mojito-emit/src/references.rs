@@ -37,10 +37,9 @@ use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::CALL_REF_SLOT;
-use mojito_dialect::types::dyn_cast;
+use mojito_dialect::types::{dyn_cast, isa};
 use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{OwnerId, RefTy};
-use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
@@ -98,12 +97,11 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        if node.ty.as_ref().is_some_and(|ty| *ty != reference.referent)
-            && matches!(reference.referent.kind(), TyKind::Ref(_))
-        {
+        let referent = self.handle_of(ctx, &reference.referent)?;
+        if node.ty.is_some_and(|ty| ty.0 != referent) && isa::<RefType>(ctx, referent) {
             return self.refuse("reference.nested");
         }
-        let handle_ty = self.imported(ctx, &Ty::new(TyKind::Ref(reference.clone())))?;
+        let handle_ty = self.imported_reference(ctx, reference)?;
         if let CheckedOp::FieldRef { step, .. } = &node.op {
             let place = self.reflected_place(ctx, (call, node), step)?;
             let origin = place.root;
@@ -157,7 +155,7 @@ impl<'a> Emitter<'a> {
                 Proj::FieldAt(import_param(ctx, index).map_err(|error| self.failed(&error))?)
             }
         };
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         place.project(step, ty);
@@ -169,12 +167,12 @@ impl<'a> Emitter<'a> {
     /// the check materialized, and its root, when it has one, is a place.
     pub fn chain_root_reads_place(&mut self, ctx: &Context, call: &HirExpr) -> bool {
         if self
-            .chain_objects(call)
+            .chain_objects(ctx, call)
             .any(|object| self.uses_materialized(object))
         {
             return false;
         }
-        let root = self.place_chain(call).last().copied();
+        let root = self.place_chain(ctx, call).last().copied();
         root.is_none_or(|root| self.place(ctx, root).is_ok())
     }
 
@@ -206,7 +204,7 @@ impl<'a> Emitter<'a> {
         };
         let awaited = !self.calls_function(node) && self.awaits_setup_read(node.id);
         let handle = self.reference_handle(ctx, call, reference)?;
-        let reference = self.imported(ctx, &Ty::new(TyKind::Ref(reference.clone())))?;
+        let reference = self.imported_reference(ctx, reference)?;
         self.held_reference_place(
             ctx,
             (call, node),
@@ -252,7 +250,7 @@ impl<'a> Emitter<'a> {
         let shared = object
             .and_then(|object| self.tables.expression(object))
             .and_then(|object| object.ty.as_ref())
-            .is_some_and(Ty::is_pointer);
+            .is_some_and(|ty| ty.is_pointer(ctx));
         let mut loans = Vec::new();
         for origin in origins {
             let named = self.loaned(ctx, |slots| slots.interior_origin(origin, None));
@@ -267,7 +265,7 @@ impl<'a> Emitter<'a> {
                 setup,
             });
         }
-        let receiver = self.place_chain(call).into_iter().find_map(|object| {
+        let receiver = self.place_chain(ctx, call).into_iter().find_map(|object| {
             (!self.rooted_at_held(object))
                 .then(|| self.place(ctx, object).ok())
                 .flatten()
@@ -339,7 +337,7 @@ impl<'a> Emitter<'a> {
             let Some((reference, _)) = self.read_reference(expression) else {
                 return self.refuse("expr.reference_result");
             };
-            let ty = self.imported(ctx, &reference.referent)?;
+            let ty = self.handle_of(ctx, &reference.referent)?;
             let handle = self.reference_handle(ctx, call, reference)?;
             let read = self.fresh(&location, None);
             let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
@@ -381,7 +379,7 @@ impl<'a> Emitter<'a> {
         let location = node.location();
         let written = self.used(expression, "expr")?.1 == Some(true);
         let place = self.reference_result_place(ctx, expression, (setup, written))?;
-        let Some(ty) = self.or_imported(ctx, place.ty, node.ty.as_ref())? else {
+        let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let read = self.load_place(ctx, &place, ty, (&location, place.root))?;
@@ -413,10 +411,9 @@ impl<'a> Emitter<'a> {
         };
         let handle = self.reference_handle(ctx, call, result)?;
         self.bind_reference(ctx, reference)?;
-        let binding_ty = Ty::new(TyKind::Ref(result.clone()));
-        self.slot_tys
-            .insert(reference, self.imported(ctx, &binding_ty)?);
-        self.store_handle(ctx, handle, reference, self.imported(ctx, &binding_ty)?)?;
+        let binding_ty = self.imported_reference(ctx, result)?;
+        self.slot_tys.insert(reference, binding_ty);
+        self.store_handle(ctx, handle, reference, binding_ty)?;
         let mut candidates = Vec::new();
         let arguments: Vec<&HirExpr> = match &node.op {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => Vec::new(),
@@ -520,28 +517,32 @@ impl<'a> Emitter<'a> {
 
     /// The objects the accessor chain `call` reads through, innermost last,
     /// each under its uses.
-    fn place_chain<'e>(&self, call: &'e HirExpr) -> Vec<&'e HirExpr> {
-        self.chain_objects(call)
+    fn place_chain<'e>(&self, ctx: &Context, call: &'e HirExpr) -> Vec<&'e HirExpr> {
+        self.chain_objects(ctx, call)
             .map(|object| self.handled(object))
             .collect()
     }
 
     /// The objects the accessor chain `call` reads through, innermost last,
     /// each with the uses over it.
-    fn chain_objects<'e>(&self, call: &'e HirExpr) -> impl Iterator<Item = &'e HirExpr> {
-        std::iter::successors(self.chain_object(call), |object| {
-            self.chain_object(self.handled(object))
+    fn chain_objects<'e>(
+        &self,
+        ctx: &Context,
+        call: &'e HirExpr,
+    ) -> impl Iterator<Item = &'e HirExpr> {
+        std::iter::successors(self.chain_object(ctx, call), |object| {
+            self.chain_object(ctx, self.handled(object))
         })
     }
 
     /// The object `call` reads through; `None` for a call that ends its
     /// chain, a free one or a static one, whose receiver is a type.
-    fn chain_object<'e>(&self, call: &'e HirExpr) -> Option<&'e HirExpr> {
+    fn chain_object<'e>(&self, ctx: &Context, call: &'e HirExpr) -> Option<&'e HirExpr> {
         let node = self.tables.expression(call.node)?;
         if node.op.is_method_call() {
             return self
                 .method_receiver(call, node)
-                .filter(|receiver| self.type_receiver(receiver).is_none());
+                .filter(|receiver| self.type_receiver(ctx, receiver).is_none());
         }
         let object = match &node.op {
             CheckedOp::Member { object, .. }

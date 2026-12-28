@@ -23,6 +23,7 @@
 //! each after the first in the then arm of an `hlcf.if` on the one before, its
 //! middle operands evaluated once and held for the next link (`ChainMiddle`).
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -60,7 +61,6 @@ use mojito_hir::hir::HirExpr;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{Ty, TyKind};
 
 use crate::calls::{AwaitedStart, CallInvalidation, CallSetup, CallTail, child};
 use crate::conversions::fresh_temporary;
@@ -85,16 +85,16 @@ impl<'a> Emitter<'a> {
         }
         if op == PrefixOp::Not && self.truthiness_of(operand).is_some() {
             let truth = self.value(ctx, operand)?;
-            return self.unary(ctx, node, (op, truth), self.imported(ctx, &Ty::bool())?);
+            return self.unary(ctx, node, (op, truth), AstType::bool(ctx).0);
         }
         let value = self.operator_operand(ctx, operand)?;
         if op == PrefixOp::Pos {
             return Ok(value);
         }
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
-        self.unary(ctx, node, (op, value), self.imported(ctx, &ty)?)
+        self.unary(ctx, node, (op, value), ty.0)
     }
 
     /// Infix operator `op`, node `node`, over `(left, right)`, a built-in one:
@@ -133,10 +133,10 @@ impl<'a> Emitter<'a> {
                 .tables
                 .expression(self.tables.held(right.node))
                 .map_or_else(|| node.location(), CheckedExpr::location);
-            let int = self.imported(ctx, &Ty::int())?;
+            let int = AstType::int(ctx).0;
             rhs = self.materialize_at(ctx, rhs, int, &location)?;
         }
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         let result = self.fresh(&node.location(), None);
@@ -169,15 +169,16 @@ impl<'a> Emitter<'a> {
         let Some(tested) = self.tables.expression(self.tables.held(operand.node)) else {
             return self.refuse("expr.unchecked");
         };
-        if self
-            .imported_option(ctx, tested.ty.as_ref())?
+        if tested
+            .ty
+            .map(TypeHandle::from)
             .is_some_and(|ty| !casts_to_scalar(ctx, ty))
         {
             return self.refuse("truthy.non_scalar");
         }
         let location = tested.location();
         let value = self.read_value(ctx, operand)?;
-        self.scalar_truth(ctx, value, &location)
+        Ok(self.scalar_truth(ctx, value, &location))
     }
 
     /// The conditional expression `then if cond else orelse`, node `node`:
@@ -193,7 +194,7 @@ impl<'a> Emitter<'a> {
         (cond, comptime): (&HirExpr, Option<&ParamExpr>),
         (then, orelse): (&HirExpr, &HirExpr),
     ) -> Result<Value, EmitError> {
-        let Some(ty) = self.imported_option(ctx, node.ty.as_ref())? else {
+        let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         let test = self.arm_test(ctx, cond, comptime)?;
@@ -231,7 +232,7 @@ impl<'a> Emitter<'a> {
         reference: &RefTy,
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let ty = self.imported(ctx, &Ty::new(TyKind::Ref(reference.clone())))?;
+        let ty = self.imported_reference(ctx, reference)?;
         let test = self.arm_test(ctx, cond, comptime)?;
         let op = test.op(ctx, vec![ty]);
         for (index, arm) in arms.into_iter().enumerate() {
@@ -266,11 +267,11 @@ impl<'a> Emitter<'a> {
         (cond, comptime): (&HirExpr, Option<&ParamExpr>),
         (then, orelse): (&HirExpr, &HirExpr),
     ) -> Result<VarId, EmitError> {
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
         let test = self.arm_test(ctx, cond, comptime)?;
-        self.slot_arms(ctx, (test, self.imported(ctx, &ty)?), (then, orelse))
+        self.slot_arms(ctx, (test, ty.0), (then, orelse))
     }
 
     /// The result slot of `a and b` or `a or b`, node `node`, whose result is
@@ -286,7 +287,7 @@ impl<'a> Emitter<'a> {
         op: InfixOp,
         (left, right): (&HirExpr, &HirExpr),
     ) -> Result<VarId, EmitError> {
-        let Some(ty) = node.ty.clone() else {
+        let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
         let tested = self.tested_operand(left);
@@ -300,7 +301,7 @@ impl<'a> Emitter<'a> {
             (HeldOperand::Slot(self.hold(ctx, value, ty)?), ty)
         };
         let cond = self.test_held_operand(ctx, &tested, (&held, held_ty), &locations)?;
-        let slot = self.synthetic_slot(ctx, self.imported(ctx, &ty)?)?;
+        let slot = self.synthetic_slot(ctx, ty.0)?;
         let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
         self.in_region(ctx, (built, evaluates_right), |this, ctx| {
@@ -434,8 +435,8 @@ impl<'a> Emitter<'a> {
 
     /// Whether `expression`, whose value nothing takes, is a named place
     /// ([`Self::field_chain`]), which evaluates to nothing.
-    pub fn unread_place(&self, expression: &HirExpr) -> bool {
-        self.names_place(expression) && self.field_chain(expression)
+    pub fn unread_place(&self, ctx: &Context, expression: &HirExpr) -> bool {
+        self.names_place(ctx, expression) && self.field_chain(expression)
     }
 
     /// `a and b` or `a or b`, node `node`, as upstream's `emitAndOr` builds
@@ -457,14 +458,13 @@ impl<'a> Emitter<'a> {
         let Some(checked_ty) = node.ty.as_ref() else {
             return self.refuse("expr.untyped");
         };
-        let ty = self.imported(ctx, checked_ty)?;
+        let ty = checked_ty.0;
         if node.op.result() != Some(ResultConvention::Direct) {
             let slot = self.short_circuit_into_slot(ctx, node, op, (left, right))?;
             return self.forward_slot(ctx, slot, ty, (&node.location(), None));
         }
         let tested = self.tested_operand(left);
-        if (tested.truthiness.is_some() || tested.conversion.is_some())
-            && !checked_ty.kind().is_bool()
+        if (tested.truthiness.is_some() || tested.conversion.is_some()) && !checked_ty.is_bool(ctx)
         {
             return self.value_short_circuit(ctx, (node, ty), op, (left, &tested), right);
         }
@@ -516,11 +516,11 @@ impl<'a> Emitter<'a> {
             }
             LeftOperand::Scalar(value) => match self.constant_truth(tested.source) {
                 Some(truth) => {
-                    let bool_ty = self.imported(ctx, &Ty::bool())?;
+                    let bool_ty = AstType::bool(ctx).0;
                     let constant = Const::Bool(truth);
                     self.constant_at(ctx, &locations.left, (Some(bool_ty), None), &constant)?
                 }
-                None => self.scalar_truth(ctx, *value, &locations.left)?,
+                None => self.scalar_truth(ctx, *value, &locations.left),
             },
         };
         let built = IfOp::new(ctx, cond, vec![ty], 0).get_operation();
@@ -582,13 +582,13 @@ impl<'a> Emitter<'a> {
             } => Some(source),
             _ => None,
         };
-        let (Some(ty), Some(copied)) = (node.ty.clone(), copied) else {
+        let (Some(ty), Some(copied)) = (node.ty, copied) else {
             return Ok(None);
         };
         if self.place(ctx, copied).is_err() && self.read_reference(copied).is_none() {
             return Ok(None);
         }
-        Ok(Some((self.lvalue(ctx, copied)?, self.imported(ctx, &ty)?)))
+        Ok(Some((self.lvalue(ctx, copied)?, ty.0)))
     }
 
     /// The truth of `source` when it is a numeric constant.
@@ -627,7 +627,7 @@ impl<'a> Emitter<'a> {
         } else {
             self.value(ctx, source)?
         };
-        let ty = self.value_or_node_ty(ctx, value, tested.source.node)?;
+        let ty = self.value_or_node_ty(value, tested.source.node);
         Ok((value, ty))
     }
 
@@ -660,7 +660,7 @@ impl<'a> Emitter<'a> {
                 self.bool_call_on(ctx, truthiness, (callee, read), &locations.source)
             }
             _ if !casts_to_scalar(ctx, ty) => self.refuse("truthy.non_scalar"),
-            _ => self.scalar_truth(ctx, read, &locations.source),
+            _ => Ok(self.scalar_truth(ctx, read, &locations.source)),
         }
     }
 
@@ -695,7 +695,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         match tested.conversion {
             Some(TestedConversion::Literal(target)) => {
-                self.materialize(ctx, value, self.imported(ctx, target)?, location)
+                self.materialize(ctx, value, target.0, location)
             }
             Some(TestedConversion::Construct(conversion)) => {
                 self.convert_value(ctx, conversion, value, location)
@@ -783,11 +783,7 @@ impl<'a> Emitter<'a> {
         let value = if transfers {
             value
         } else {
-            self.move_out_of_temporary(
-                ctx,
-                (value, self.imported_option(ctx, node.ty.as_ref())?),
-                &location,
-            )?
+            self.move_out_of_temporary(ctx, (value, node.ty.map(TypeHandle::from)), &location)?
         };
         self.store_into_slot(ctx, value, slot, (arm, &location))
     }
@@ -1004,19 +1000,14 @@ impl<'a> Emitter<'a> {
     }
 
     /// The `Bool` of scalar `value` at `location`, its `mojito.scalar_truth`.
-    fn scalar_truth(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
+    fn scalar_truth(&mut self, ctx: &mut Context, value: Value, location: &SourceSpan) -> Value {
         let result = self.fresh(location, None);
-        let bool_ty = self.imported(ctx, &Ty::bool())?;
+        let bool_ty = AstType::bool(ctx).0;
         let op = ScalarTruthOp::new(ctx, value, bool_ty).get_operation();
         self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, bool_ty);
-        Ok(value)
+        value
     }
 
     /// Left operand `left` of `a and b` or `a or b`: the truthiness test it
@@ -1043,7 +1034,7 @@ impl<'a> Emitter<'a> {
             }) => handled
                 .children
                 .first()
-                .map(|literal| (TestedConversion::Literal(target), literal)),
+                .map(|literal| (TestedConversion::Literal(*target), literal)),
             _ => None,
         };
         let (conversion, source) = match literal.or_else(|| {
@@ -1129,7 +1120,7 @@ impl<'a> Emitter<'a> {
         let argument_ty = contract
             .arguments
             .first()
-            .map(|argument| argument.parameter_ty.clone());
+            .map(|argument| argument.parameter_ty);
         let (left_parameter_ty, right_parameter_ty) = if reflected {
             (argument_ty, None)
         } else {
@@ -1193,7 +1184,7 @@ impl<'a> Emitter<'a> {
         let left = self.value_adjustments(
             ctx,
             &link.left_adjustments,
-            self.imported_option(ctx, left_parameter_ty.as_ref())?,
+            left_parameter_ty.map(TypeHandle::from),
             (left, &location),
         )?;
         let left = match sides.left_by_address.as_ref().filter(|_| !left_lent) {
@@ -1206,7 +1197,7 @@ impl<'a> Emitter<'a> {
             self.value_adjustments(
                 ctx,
                 &link.right_adjustments,
-                self.imported_option(ctx, right_parameter_ty.as_ref())?,
+                right_parameter_ty.map(TypeHandle::from),
                 (right, &location),
             )?
         };
@@ -1251,7 +1242,7 @@ impl<'a> Emitter<'a> {
         } else {
             (left, right_value)
         };
-        let result_ty = self.imported(ctx, &contract.result_ty)?;
+        let result_ty = contract.result_ty.0;
         let target = self.method_call_target(
             ctx,
             (contract, &link.instantiated_args),
@@ -1345,7 +1336,7 @@ impl<'a> Emitter<'a> {
             match start {
                 AwaitedStart::Head => setup.defer_after(self, ctx, None),
                 AwaitedStart::After(after) => setup.defer_after(self, ctx, Some(after)),
-                AwaitedStart::Unbuilt if self.call_setup_read(operand) => {
+                AwaitedStart::Unbuilt if self.call_setup_read(ctx, operand) => {
                     setup.defer_after(self, ctx, tail);
                 }
                 AwaitedStart::Unbuilt => setup.defer(self, ctx, before, false),
@@ -1370,7 +1361,7 @@ impl<'a> Emitter<'a> {
         self.store_walrus_root(ctx, operand)?;
         let before = self.block().deref(ctx).iter(ctx).count();
         let value = self.call_operand(ctx, setup, operand, binding)?;
-        if address.is_none() && (self.setup_read(operand) || self.call_setup_read(operand)) {
+        if address.is_none() && (self.setup_read(operand) || self.call_setup_read(ctx, operand)) {
             setup.defer(self, ctx, before, true);
         }
         Ok(value)
@@ -1405,7 +1396,7 @@ impl<'a> Emitter<'a> {
             return Ok((value, None));
         }
         let held = self.tables.held(operand.node);
-        let Some(ty) = self.value_or_node_ty(ctx, value, held)? else {
+        let Some(ty) = self.value_or_node_ty(value, held) else {
             return self.refuse("expr.untyped");
         };
         let reference = self.materialize_in_slot(ctx, operand, value, ty)?;
@@ -1480,7 +1471,7 @@ impl<'a> Emitter<'a> {
                 ChainMiddle::Read(value, read_place)
             });
         }
-        let ty = self.value_or_node_ty(ctx, value, node.id)?;
+        let ty = self.value_or_node_ty(value, node.id);
         let Some(ty) = ty.filter(|ty| owns_droppable_storage(ctx, *ty)) else {
             return Ok(ChainMiddle::Read(value, read_place));
         };
@@ -1653,7 +1644,7 @@ enum TruthTest<'e> {
 /// How a tested left operand converts to its `and`/`or`'s result type.
 enum TestedConversion<'e> {
     /// A literal's materialization at its target.
-    Literal(&'e Ty),
+    Literal(AstType),
     /// An `@implicit` conversion.
     Construct(&'e ImplicitConstruct),
 }

@@ -248,19 +248,22 @@ pub fn lends_argument(contract: &CheckedCallContract) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojito_checked::ast_type::AstType;
     use mojito_checked::checked::{CheckedCallArgument, CheckedCallBoundary};
-    use mojito_types::types::Ty;
+    use mojito_dialect::pliron::context::Context;
+    use mojito_dialect::registered_context;
 
     /// A comparison dunder's contract, its receiver and its one argument
     /// bound by `receiver` and `argument`.
     fn contract(
+        ctx: &Context,
         receiver: Option<ArgConvention>,
         argument: Option<ArgConvention>,
     ) -> CheckedCallContract {
         CheckedCallContract {
             target: "S.__lt__".to_string(),
             raises: None,
-            result_ty: Ty::bool(),
+            result_ty: AstType::bool(ctx),
             result_adapter: None,
             receiver_requires_place: matches!(
                 receiver,
@@ -270,7 +273,7 @@ mod tests {
             receiver_convention: receiver,
             arguments: vec![CheckedCallArgument {
                 source: CheckedCallArgumentSource::Positional(0),
-                parameter_ty: Ty::int(),
+                parameter_ty: AstType::int(ctx),
                 requires_place: matches!(argument, Some(ArgConvention::Mut | ArgConvention::Ref)),
                 convention: argument,
                 by_address: false,
@@ -300,7 +303,8 @@ mod tests {
 
     #[test]
     fn chain_link_mut_argument_lends_its_right_operand() {
-        let contract = contract(None, Some(ArgConvention::Mut));
+        let ctx = registered_context();
+        let contract = contract(&ctx, None, Some(ArgConvention::Mut));
         let sides = chain_link_sides(&link(contract.clone(), false), &contract);
         assert!(sides.right_lends && !sides.left_lends);
         assert_eq!(sides.right_by_address, Some(Mutability::Mutable));
@@ -309,17 +313,19 @@ mod tests {
 
     #[test]
     fn reflected_chain_link_swaps_its_lent_operands() {
-        let receiver = contract(Some(ArgConvention::Mut), None);
+        let ctx = registered_context();
+        let receiver = contract(&ctx, Some(ArgConvention::Mut), None);
         let sides = chain_link_sides(&link(receiver.clone(), true), &receiver);
         assert!(sides.right_lends && !sides.left_lends);
-        let argument = contract(None, Some(ArgConvention::Mut));
+        let argument = contract(&ctx, None, Some(ArgConvention::Mut));
         let sides = chain_link_sides(&link(argument.clone(), true), &argument);
         assert!(sides.left_lends && !sides.right_lends);
     }
 
     #[test]
     fn chain_link_receiver_is_by_address_only_when_memory_only() {
-        let contract = contract(None, None);
+        let ctx = registered_context();
+        let contract = contract(&ctx, None, None);
         let by_value = link(contract.clone(), false);
         assert_eq!(chain_link_sides(&by_value, &contract).left_by_address, None);
         let memory_only = CheckedCompareLink {
@@ -334,8 +340,9 @@ mod tests {
 
     #[test]
     fn chain_middle_taken_by_either_link_is_owned() {
-        let read = link(contract(None, None), false);
-        let owned = link(contract(Some(ArgConvention::Var), None), false);
+        let ctx = registered_context();
+        let read = link(contract(&ctx, None, None), false);
+        let owned = link(contract(&ctx, Some(ArgConvention::Var), None), false);
         assert_eq!(
             chain_operand_binding(&[read.clone(), owned], 0, false),
             Some(OperandBinding::Owned)

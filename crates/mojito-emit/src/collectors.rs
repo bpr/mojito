@@ -45,6 +45,7 @@
 //! A collector whose type the call does not close
 //! (`call.variadic.unbound`) is refused.
 
+use mojito_checked::ast_type::AstType;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
@@ -61,7 +62,7 @@ use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
-use mojito_dialect::kgen::param::domain::{closed_type, is_function};
+use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -81,7 +82,6 @@ use mojito_dialect::variadic_list::{
     array_lit_ref_type, element_lit_ref_type, element_origin, list_array_type,
     list_constructor_args, variadic_list_type, variadic_pack_type,
 };
-use mojito_types::types::Ty;
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::CallShape;
@@ -210,7 +210,7 @@ impl Emitter<'_> {
                     ops.extend(this.block().deref(ctx).get_tail());
                     continue;
                 };
-                let referent = place.ty.unwrap_or_else(|| closed_type(ctx, &Ty::none()));
+                let referent = place.ty.unwrap_or_else(|| AstType::none(ctx).0);
                 let ty = element_lit_ref_type(ctx, referent, false);
                 let result = this.reserve_filled(span);
                 let (root, attr, steps) = this.place_operand(ctx, &place)?;

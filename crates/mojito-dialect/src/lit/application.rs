@@ -21,6 +21,7 @@ use mojito_types::types::{
     ADDRESS_SPACE_VALUE_FIELD, address_space_value, dtype_value, simd_length_ty, simd_length_value,
 };
 
+use super::origin::{OriginKey, OriginPayload};
 use super::types::{OriginMutSlot, OriginType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
@@ -63,6 +64,37 @@ pub fn scalar(ctx: &Context, dtype: Dtype) -> TypeHandle {
         PayloadTyArg::Val(closed(ctx, &slot).expect("a known slot of a vector is a constant"))
     });
     StructType::get(ctx, LangItem::Simd.linked().to_string(), slots.to_vec()).into()
+}
+
+/// The `Pointer` to `element` at the untracked, mutable origin, in
+/// `address_space`.
+///
+/// # Panics
+///
+/// When a known address space is no constant, which each is.
+pub fn untracked_pointer(
+    ctx: &Context,
+    element: TypeHandle,
+    address_space: &PayloadAddressSpace,
+) -> TypeHandle {
+    let slot = OriginMutSlot::Known(true);
+    let origin = OriginPayload::Untracked(OriginType::get(ctx, slot).into());
+    let space = match address_space {
+        PayloadAddressSpace::Known(known) => {
+            closed(ctx, &address_space_value(*known)).expect("a known address space is a constant")
+        }
+        PayloadAddressSpace::Expr(space) => *space,
+    };
+    let args = vec![
+        PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, true)),
+        PayloadTyArg::Ty(element),
+        PayloadTyArg::Origin {
+            origin: OriginKey::new(ctx, origin),
+            kind: PayloadOriginKind::Origin,
+        },
+        PayloadTyArg::Val(space),
+    ];
+    application(ctx, LangItem::Pointer.linked(), args)
 }
 
 /// The slot holding the `DType` value `dtype`, known once it is constant.

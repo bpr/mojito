@@ -28,8 +28,9 @@ use crate::checked::{
 };
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_types::param_expr::ParamExpr;
-use mojito_types::types::TyArg;
+use pliron::context::Context;
 use std::cell::RefCell;
 
 /// The checked tables of `emitted`'s roots and of `wrappers`' bodies, the
@@ -41,6 +42,7 @@ use std::cell::RefCell;
 /// emitted no node or op for, or a wrapper whose body it never entered,
 /// leaves the tables [`Unsealed`].
 pub fn seal(
+    ctx: &Context,
     emitted: &EmittedNodes,
     wrappers: &mut [CheckedDefaultWrapper],
     sites: &DeclarationSites,
@@ -63,6 +65,7 @@ pub fn seal(
         );
     }
     let mut seal = Seal {
+        ctx,
         emitted,
         signatures,
         nodes: Vec::new(),
@@ -97,6 +100,7 @@ pub fn seal(
 /// The tables being sealed. A [`NodeMap`] from emitted slots to the sealed
 /// ids it assigns.
 struct Seal<'a> {
+    ctx: &'a Context,
     emitted: &'a EmittedNodes,
     signatures: Signatures<'a>,
     nodes: Vec<crate::checked::CheckedExpr>,
@@ -151,7 +155,7 @@ impl NodeMap for Seal<'_> {
             apply_spelled(&mut self.nodes[core.0 as usize], facts);
             // The construction's own implicit operations (its conversion)
             // leave the value the sugar's binding is initialized with.
-            let binding_ty = self.nodes[core.0 as usize].binding_ty.clone();
+            let binding_ty = self.nodes[core.0 as usize].binding_ty;
             let mut wrapper = id;
             while wrapper != core {
                 let node = &mut self.nodes[wrapper.0 as usize];
@@ -169,6 +173,7 @@ impl NodeMap for Seal<'_> {
         let op = self.shape_expression(node, op, facts).map_operands(self);
         let id = CheckedNodeId(self.nodes.len() as u32);
         self.nodes.push(expression_node(
+            self.ctx,
             id,
             op,
             (node.at.span, node.at.source.clone(), syntax),
@@ -231,6 +236,7 @@ impl<'a> Seal<'a> {
         let object = self.expression(member.object);
         let id = CheckedNodeId(self.nodes.len() as u32);
         self.nodes.push(expression_node(
+            self.ctx,
             id,
             CheckedOp::Member {
                 object,
@@ -272,7 +278,7 @@ impl<'a> Seal<'a> {
                         field: method.clone(),
                         at: node.at.clone(),
                         facts: NodeFacts {
-                            ty: Some(callable.clone()),
+                            ty: Some(*callable),
                             ..NodeFacts::EMPTY
                         },
                     }),
@@ -359,7 +365,7 @@ impl<'a> Seal<'a> {
     /// borrows or passes the rvalue `kgen.param.constant` produces: the
     /// lifted function returns the value under them.
     fn wrap(&mut self, id: CheckedNodeId, facts: &NodeFacts) -> CheckedNodeId {
-        let mut ops = implicit_ops(facts);
+        let mut ops = implicit_ops(self.ctx, facts);
         let uses = facts.lifted_application.as_deref().map(|application| {
             let kept = ops
                 .iter()
@@ -382,7 +388,7 @@ impl<'a> Seal<'a> {
     fn implicit(&mut self, id: CheckedNodeId, ops: Vec<ImplicitOp>) -> CheckedNodeId {
         ops.into_iter().fold(id, |operand, op| {
             let wrapper = CheckedNodeId(self.nodes.len() as u32);
-            let node = implicit_node(wrapper, op, &self.nodes[operand.0 as usize]);
+            let node = implicit_node(self.ctx, wrapper, op, &self.nodes[operand.0 as usize]);
             self.nodes.push(node);
             wrapper
         })
@@ -528,7 +534,7 @@ impl<'a> Seal<'a> {
                     name: name.clone(),
                     mode: *mode,
                     binding: leaf.and_then(|leaf| leaf.binding),
-                    binding_ty: leaf.and_then(|leaf| leaf.binding_ty.clone()),
+                    binding_ty: leaf.and_then(|leaf| leaf.binding_ty),
                 }
             }
             CheckedTargetKind::Tuple(items) => CheckedTargetKind::Tuple(
@@ -706,7 +712,7 @@ impl<'a> Seal<'a> {
                 links: facts.compare_links.clone().unwrap_or_default(),
             },
             CheckedOp::TypeValue { .. } => CheckedOp::TypeValue {
-                ty: facts.type_operand.clone(),
+                ty: facts.type_operand,
                 applications: self.outermost(node.applications.first()),
             },
             CheckedOp::Comprehension {
@@ -774,7 +780,7 @@ impl<'a> Seal<'a> {
     fn parameter_argument(
         &self,
         argument: &CheckedParamArg,
-        attribute: Option<TyArg>,
+        attribute: Option<PayloadTyArg>,
         candidates: Option<&Vec<CheckedNodeId>>,
     ) -> CheckedParamArg {
         match argument {
@@ -1017,7 +1023,7 @@ impl<'a> Seal<'a> {
                                     |decided| decided.name.clone(),
                                 ),
                                 binding: decided.and_then(|decided| decided.binding),
-                                error_ty: decided.map(|decided| decided.error_ty.clone()),
+                                error_ty: decided.map(|decided| decided.error_ty),
                                 body: self.spliced(&handler.body),
                             }
                         })
@@ -1030,7 +1036,7 @@ impl<'a> Seal<'a> {
             }
             CheckedStmtOp::Raise { value, .. } => CheckedStmtOp::Raise {
                 value: *value,
-                raised: facts.raised_error.clone(),
+                raised: facts.raised_error,
             },
             CheckedStmtOp::Scope(body) => CheckedStmtOp::Scope(self.spliced(body)),
             op => op.clone(),
@@ -1273,6 +1279,7 @@ impl<'a> Seal<'a> {
         self.unsealed.get_mut().miss(at);
         let id = CheckedNodeId(self.nodes.len() as u32);
         self.nodes.push(expression_node(
+            self.ctx,
             id,
             CheckedOp::None,
             (Span::default(), None, SyntaxId(0)),
@@ -1304,6 +1311,7 @@ fn held(facts: Option<&NodeFacts>) -> &NodeFacts {
 #[cfg(test)]
 mod tests {
     use super::seal;
+    use crate::ast_type::AstType;
     use crate::checked::{
         BracketBinding, BracketBound, CheckedCommand, CheckedDefaultWrapper, CheckedMatchCase,
         CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
@@ -1316,7 +1324,9 @@ mod tests {
     use mojito_ast::ast::{Expr, ExprKind, ParamArg, Stmt, StmtKind};
     use mojito_common::token::{SourceSpan, Span, SyntaxId};
     use mojito_dialect::declaration::ResultConvention;
-    use mojito_types::types::{Ty, TyArg};
+    use mojito_dialect::types::PayloadTyArg;
+    use mojito_types::ct::CtValue;
+    use pliron::context::Context;
     use std::collections::HashMap;
 
     /// Syntax whose every node has an occurrence of its own.
@@ -1384,6 +1394,7 @@ mod tests {
     /// `statements`, each of `facts` on the node its occurrence's index
     /// names.
     fn sealed(
+        ctx: &Context,
         emitted: &EmittedNodes,
         statements: &[Stmt],
         facts: &HashMap<SourceSpan, NodeFacts>,
@@ -1407,6 +1418,7 @@ mod tests {
             )
             .collect();
         seal(
+            ctx,
             &emitted,
             &mut [],
             &DeclarationSites::default(),
@@ -1423,6 +1435,7 @@ mod tests {
 
     #[test]
     fn a_call_seals_its_bracket_arguments_in_declaration_order() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let (a, b, y) = (
             syntax.expr(ExprKind::Identifier("a".to_string())),
@@ -1462,7 +1475,7 @@ mod tests {
                     slots: vec![
                         vec![BracketBound {
                             position: 1,
-                            attribute: Some(TyArg::Ty(Ty::int())),
+                            attribute: Some(PayloadTyArg::Ty(AstType::int(ctx).0)),
                         }],
                         vec![BracketBound {
                             position: 0,
@@ -1474,7 +1487,7 @@ mod tests {
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         assert_eq!(
             sealed.expressions.len(),
             3,
@@ -1514,6 +1527,7 @@ mod tests {
 
     #[test]
     fn a_with_statement_splices_its_desugar_and_a_nested_one() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let (first, second, third) = (
             syntax.stmt(StmtKind::Pass),
@@ -1554,7 +1568,8 @@ mod tests {
                 binder: None,
             },
         );
-        let sealed = sealed(&emitted.0, &[scope], &HashMap::new()).expect("every node was emitted");
+        let sealed =
+            sealed(ctx, &emitted.0, &[scope], &HashMap::new()).expect("every node was emitted");
         assert_eq!(
             sealed.statements.len(),
             4,
@@ -1575,6 +1590,7 @@ mod tests {
 
     #[test]
     fn a_spelled_sugar_seals_as_its_construction_with_the_sugars_conversion() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let construction = syntax.expr(ExprKind::Identifier("x".to_string()));
         let sugar = syntax.expr(ExprKind::Int(5u64.into()));
@@ -1592,19 +1608,19 @@ mod tests {
                 sugar.source_span(),
                 NodeFacts {
                     spelled_construction: Some(construction_slot),
-                    implicit_conversion: Some(Box::new(ImplicitConstruct::named("convert"))),
+                    implicit_conversion: Some(Box::new(ImplicitConstruct::named(ctx, "convert"))),
                     ..NodeFacts::default()
                 },
             ),
             (
                 construction.source_span(),
                 NodeFacts {
-                    ty: Some(Ty::int()),
+                    ty: Some(AstType::int(ctx)),
                     ..NodeFacts::default()
                 },
             ),
         ]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         assert_eq!(sealed.expressions.len(), 2);
         assert!(matches!(&sealed.expressions[0].op, CheckedOp::Identifier(name, _) if name == "x"));
         assert_eq!(sealed.expressions[0].span, construction.span);
@@ -1623,6 +1639,7 @@ mod tests {
 
     #[test]
     fn a_callable_fields_method_call_seals_as_the_invocation_of_its_read() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let holder = syntax.expr(ExprKind::Identifier("holder".into()));
         let argument = syntax.expr(ExprKind::Int(1u64.into()));
@@ -1656,16 +1673,16 @@ mod tests {
         let facts = HashMap::from([(
             call.source_span(),
             NodeFacts {
-                ty: Some(Ty::int()),
-                field_invocation: Some(Ty::bool()),
+                ty: Some(AstType::int(ctx)),
+                field_invocation: Some(AstType::bool(ctx)),
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let ops: Vec<_> = sealed
             .expressions
             .iter()
-            .map(|node| (&node.op, node.ty.clone()))
+            .map(|node| (&node.op, node.ty))
             .collect();
         assert!(
             matches!(
@@ -1689,7 +1706,7 @@ mod tests {
                         },
                         _,
                     ),
-                ] if field == "callback" && *callable == Ty::bool() && args == &[CheckedNodeId(2)]
+                ] if field == "callback" && callable.is_equal_canon(ctx, AstType::bool(ctx)) && args == &[CheckedNodeId(2)]
             ),
             "{ops:#?}"
         );
@@ -1697,6 +1714,7 @@ mod tests {
 
     #[test]
     fn a_type_receiver_instance_call_seals_as_the_call_on_its_first_argument() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let receiver_type = syntax.expr(ExprKind::Identifier("Point".into()));
         let point = syntax.expr(ExprKind::Identifier("p".into()));
@@ -1730,12 +1748,12 @@ mod tests {
         let facts = HashMap::from([(
             call.source_span(),
             NodeFacts {
-                ty: Some(Ty::int()),
+                ty: Some(AstType::int(ctx)),
                 receiver_from_first_argument: true,
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let ops: Vec<_> = sealed.expressions.iter().map(|node| &node.op).collect();
         assert!(
             matches!(
@@ -1755,6 +1773,7 @@ mod tests {
 
     #[test]
     fn an_operands_implicit_operations_wrap_it_innermost_first() {
+        let ctx = &Context::new();
         let temporary = crate::checked::MaterializedTemporary {
             owner: mojito_types::origin::OwnerId(7),
             mutable: false,
@@ -1768,18 +1787,20 @@ mod tests {
         let facts = HashMap::from([(
             literal.source_span(),
             NodeFacts {
-                ty: Some(Ty::int_literal_of(&5u64.into())),
-                implicit_operation: Some(Box::new(ImplicitOp::Materialize { target: Ty::int() })),
+                ty: AstType::of_literal_value(ctx, &CtValue::IntLiteral(5u64.into())),
+                implicit_operation: Some(Box::new(ImplicitOp::Materialize {
+                    target: AstType::int(ctx),
+                })),
                 materialized_temporary: Some(temporary),
                 truthiness_condition: true,
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let ops: Vec<_> = sealed
             .expressions
             .iter()
-            .map(|node| (&node.op, node.ty.clone(), node.span))
+            .map(|node| (&node.op, node.ty, node.span))
             .collect();
         assert!(matches!(
             ops.as_slice(),
@@ -1820,10 +1841,10 @@ mod tests {
                     Some(truth),
                     span,
                 ),
-            ] if *materialized == Ty::int()
+            ] if materialized.is_equal_canon(ctx, AstType::int(ctx))
                 && *held == temporary
-                && *slot == Ty::int()
-                && *truth == Ty::bool()
+                && slot.is_equal_canon(ctx, AstType::int(ctx))
+                && truth.is_equal_canon(ctx, AstType::bool(ctx))
                 && *span == literal.span
         ));
         assert!(matches!(
@@ -1834,6 +1855,7 @@ mod tests {
 
     #[test]
     fn a_materialization_of_a_value_not_of_literal_type_is_no_operation_and_holds_nothing() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let name = syntax.expr(ExprKind::Identifier("n".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
@@ -1847,8 +1869,10 @@ mod tests {
         let facts = HashMap::from([(
             name.source_span(),
             NodeFacts {
-                ty: Some(Ty::int()),
-                implicit_operation: Some(Box::new(ImplicitOp::Materialize { target: Ty::int() })),
+                ty: Some(AstType::int(ctx)),
+                implicit_operation: Some(Box::new(ImplicitOp::Materialize {
+                    target: AstType::int(ctx),
+                })),
                 materialized_temporary: Some(crate::checked::MaterializedTemporary {
                     owner: mojito_types::origin::OwnerId(7),
                     mutable: true,
@@ -1856,7 +1880,7 @@ mod tests {
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         assert_eq!(sealed.expressions.len(), 1);
         assert!(matches!(
             sealed.expressions[0].op,
@@ -1866,11 +1890,13 @@ mod tests {
 
     #[test]
     fn a_root_with_no_emitted_node_is_unsealed() {
+        let ctx = &Context::new();
         let emitted = EmittedNodes {
             roots: vec![EmittedNodes::MISSING],
             ..EmittedNodes::default()
         };
         let Err(unsealed) = seal(
+            ctx,
             &emitted,
             &mut [],
             &DeclarationSites::default(),
@@ -1883,6 +1909,7 @@ mod tests {
 
     #[test]
     fn a_wrapper_whose_body_the_check_never_entered_is_unsealed() {
+        let ctx = &Context::new();
         let mut wrapper = CheckedDefaultWrapper {
             module: None,
             declaration: "S".to_string(),
@@ -1901,6 +1928,7 @@ mod tests {
         let slot = emitted.stmt(&statement, CheckedStmtOp::Pass);
         let sealed = |emitted: &EmittedNodes, wrapper: &mut CheckedDefaultWrapper| {
             seal(
+                ctx,
                 emitted,
                 std::slice::from_mut(wrapper),
                 &DeclarationSites::default(),
@@ -1918,6 +1946,7 @@ mod tests {
 
     #[test]
     fn a_spelled_construction_on_an_unsubstituted_op_is_unsealed() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let construction = syntax.expr(ExprKind::Identifier("x".to_string()));
         let sugar = syntax.expr(ExprKind::Identifier("s".to_string()));
@@ -1937,7 +1966,7 @@ mod tests {
                 ..NodeFacts::default()
             },
         )]);
-        let Err(unsealed) = sealed(&emitted.0, &[statement], &facts) else {
+        let Err(unsealed) = sealed(ctx, &emitted.0, &[statement], &facts) else {
             unreachable!("an emitted slot cannot reach the sealed tables as a record")
         };
         assert_eq!(unsealed.count, 1);
@@ -1946,6 +1975,7 @@ mod tests {
 
     #[test]
     fn a_match_plan_seals_the_nodes_it_names() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let unused = syntax.expr(ExprKind::Identifier("unused".to_string()));
         let test = syntax.expr(ExprKind::Bool(true));
@@ -2013,7 +2043,7 @@ mod tests {
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let Some(CheckedStmtOp::Match {
             anchor: Some(sealed_anchor),
             cases,
@@ -2045,6 +2075,7 @@ mod tests {
 
     #[test]
     fn a_borrow_copy_and_uncopied_load_wrap_their_place_and_keep_it() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
@@ -2058,15 +2089,15 @@ mod tests {
         let facts = HashMap::from([(
             name.source_span(),
             NodeFacts {
-                ty: Some(Ty::int()),
-                place_ty: Some(Ty::int()),
+                ty: Some(AstType::int(ctx)),
+                place_ty: Some(AstType::int(ctx)),
                 compile_time_load: true,
                 copy_place_value_use: true,
                 reference_value_use: Some(true),
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let ops: Vec<_> = sealed.expressions.iter().map(|node| &node.op).collect();
         assert!(matches!(
             ops.as_slice(),
@@ -2086,17 +2117,17 @@ mod tests {
                 },
             ]
         ));
-        assert!(
-            sealed.expressions[1..]
-                .iter()
-                .all(|node| node.place_ty == Some(Ty::int())
-                    && node.category == sealed.expressions[0].category)
-        );
+        assert!(sealed.expressions[1..].iter().all(|node| {
+            node.place_ty
+                .is_some_and(|place| place.is_equal_canon(ctx, AstType::int(ctx)))
+                && node.category == sealed.expressions[0].category
+        }));
         assert_eq!(sealed.held(CheckedNodeId(3)), CheckedNodeId(0));
     }
 
     #[test]
     fn an_arguments_passing_wraps_it_outside_its_conversion() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
@@ -2110,8 +2141,8 @@ mod tests {
         let facts = HashMap::from([(
             name.source_span(),
             NodeFacts {
-                ty: Some(Ty::int()),
-                place_ty: Some(Ty::int()),
+                ty: Some(AstType::int(ctx)),
+                place_ty: Some(AstType::int(ctx)),
                 call_place_use: true,
                 borrowed_read_call_place: true,
                 register_passable_read: true,
@@ -2119,7 +2150,7 @@ mod tests {
                 ..NodeFacts::default()
             },
         )]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let ops: Vec<_> = sealed.expressions.iter().map(|node| &node.op).collect();
         assert!(matches!(
             ops.as_slice(),
@@ -2147,6 +2178,7 @@ mod tests {
 
     #[test]
     fn a_results_convention_is_its_ops_and_a_conditionals_its_merge() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let call = syntax.expr(ExprKind::Identifier("f".to_string()));
         let then_branch = syntax.expr(ExprKind::Identifier("a".to_string()));
@@ -2205,7 +2237,7 @@ mod tests {
                 },
             ),
         ]);
-        let sealed = sealed(&emitted.0, &[statement], &facts).expect("every node was emitted");
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         let results: Vec<_> = sealed
             .expressions
             .iter()
@@ -2220,6 +2252,7 @@ mod tests {
 
     #[test]
     fn a_transfer_carries_its_verdict_and_a_lent_one_none() {
+        let ctx = &Context::new();
         let mut syntax = Syntax::default();
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let transfer = syntax.expr(ExprKind::Transfer(Box::new(name.clone())));
@@ -2241,7 +2274,7 @@ mod tests {
             );
             emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
             let facts = HashMap::from([(transfer.source_span(), facts)]);
-            let sealed = sealed(&emitted.0, std::slice::from_ref(&statement), &facts)
+            let sealed = sealed(ctx, &emitted.0, std::slice::from_ref(&statement), &facts)
                 .expect("every node was emitted");
             match sealed.expressions[1].op {
                 CheckedOp::Transfer { verdict, .. } => verdict,

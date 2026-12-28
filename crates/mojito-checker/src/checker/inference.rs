@@ -101,9 +101,9 @@ impl Checker<'_> {
                             })?;
                         self.record_at(iter.source_span()).iteration_protocol =
                             Some(Box::new(protocol));
-                        let binding_ty = binding_plan.binding_ty.clone();
-                        let deinitable = self.is_deinitable(self.asked(&binding_ty));
-                        self.record_binding_verdict(iter.source_span(), &binding_ty);
+                        let binding_ty = binding_plan.binding_ty;
+                        let deinitable = self.is_deinitable(binding_ty);
+                        self.record_binding_verdict(iter.source_span(), binding_ty);
                         // A generator binder scopes everything to its right, but
                         // not its own iterable. Giving every generator a lexical
                         // scope also permits a later generator to shadow the same
@@ -119,11 +119,11 @@ impl Checker<'_> {
                         bindings.push(mojito_checked::checked::CheckedComprehensionBinding {
                             name: var.to_string(),
                             owner,
-                            ty: self.held_type(self.lookup(var).ok_or_else(|| {
+                            ty: self.lookup(var).ok_or_else(|| {
                                 TypeError::InvariantViolation(format!(
                                     "comprehension binder '{var}' has no checked type"
                                 ))
-                            })?)?,
+                            })?,
                             plan: binding_plan,
                             deinitable,
                         });
@@ -144,10 +144,10 @@ impl Checker<'_> {
                                     mojito_checked::checked::IterationBindingAction::MoveValue
                                 )
                         }) {
-                            let obligation = self.residual_obligation_suffix(&linear.ty);
+                            let obligation = self.residual_obligation_suffix(linear.ty);
                             return Err(TypeError::Unsupported(format!(
                                 "a comprehension filter would abandon skipped non-Deinitable '{}' elements without explicit destruction{obligation}",
-                                linear.ty
+                                linear.ty.display(self.printer())
                             )));
                         }
                     }
@@ -176,7 +176,7 @@ impl Checker<'_> {
                 expression.source_span(),
                 self.type_handle(&result_ty)?,
             )?;
-            self.record_at(expression.source_span()).ty = Some(result_ty);
+            self.record_at(expression.source_span()).ty = Some(self.type_handle(&result_ty)?);
             self.record_at(expression.source_span())
                 .comprehension_bindings = Some(bindings.clone());
             self.comprehension_iterables
@@ -204,10 +204,10 @@ impl Checker<'_> {
         {
             // A propagating error aborts the comprehension mid-iteration,
             // abandoning residual elements exactly like a loop's raise.
-            let obligation = self.residual_obligation_suffix(&linear.ty);
+            let obligation = self.residual_obligation_suffix(linear.ty);
             return Err(TypeError::Unsupported(format!(
                 "a raising call in a comprehension would abandon non-Deinitable '{}' elements without explicit destruction{obligation}",
-                linear.ty
+                linear.ty.display(self.printer())
             )));
         }
         result
@@ -235,7 +235,7 @@ impl Checker<'_> {
                 declaration: def.span,
                 syntax: def.syntax_id,
             })
-            .cloned()
+            .copied()
             .ok_or_else(|| {
                 TypeError::InvariantViolation(
                     "lambda definition lost its finalized function type".to_string(),
@@ -246,7 +246,10 @@ impl Checker<'_> {
             self.record_at(span.clone()).binding = Some(owner);
         }
         let ty = match self.nested_callable_symbol(expression) {
-            Some(function) => self.with_declared_defaults(&function, &[], ty),
+            Some(function) => {
+                let ty = self.held_type(ty)?;
+                self.type_handle(&self.with_declared_defaults(&function, &[], ty))?
+            }
             None => ty,
         };
         self.record_at(span).ty = Some(ty);
@@ -282,7 +285,8 @@ impl Checker<'_> {
                         copyable: self.is_copyable(ty),
                     });
                 }
-                return self.record_walrus(expression, ty);
+                self.record_walrus(expression, ty);
+                return Ok(());
             };
             self.register_named_bindings(value)?;
             let base = self
@@ -326,7 +330,7 @@ impl Checker<'_> {
                     context: format!("walrus assignment to '{name}'"),
                 });
             }
-            self.record_walrus(expression, destination)?;
+            self.record_walrus(expression, destination);
             return Ok(());
         }
         match &expression.kind {
@@ -533,8 +537,7 @@ impl Checker<'_> {
                 self.record_literal_materializations(expr, literal_ty, found)?;
             }
             self.record_folded_builtin_call(expr);
-            let ty = self.held_type(found)?;
-            self.record_at(expr.source_span()).ty = Some(ty.clone());
+            self.record_at(expr.source_span()).ty = Some(found);
             self.record_linear_temporary(expr, found);
             self.materialize_parameter_read(expr, found);
             if let Some(reference) = self
@@ -549,19 +552,13 @@ impl Checker<'_> {
                     .insert(expr.source_span());
             }
             let place_ty = match &expr.kind {
-                ExprKind::Identifier(_) | ExprKind::Member { .. } => self
-                    .place_storage_ty(expr)
-                    .map(|ty| self.held_type(ty))
-                    .transpose()?,
+                ExprKind::Identifier(_) | ExprKind::Member { .. } => self.place_storage_ty(expr),
                 _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
-                    Some(ty)
+                    Some(found)
                 }
                 ExprKind::Index { index, .. } if index.is_slice_literal() => None,
                 ExprKind::Index { object, index } => {
-                    Some(match self.index_storage_ty(object, index) {
-                        Some(stored) => self.held_type(stored)?,
-                        None => ty,
-                    })
+                    Some(self.index_storage_ty(object, index).unwrap_or(found))
                 }
                 _ => None,
             };
@@ -577,7 +574,7 @@ impl Checker<'_> {
     /// unrecorded: the discard lowers to nothing.
     pub(super) fn record_discarded_metatype(&self, expr: &Expr, found: AstType) {
         if found.metatype_instance(self.ctx).is_some() {
-            self.record_at(expr.source_span()).ty = self.held_type(found).ok();
+            self.record_at(expr.source_span()).ty = Some(found);
         }
     }
 
@@ -743,8 +740,8 @@ impl Checker<'_> {
                     TypeError::InvariantViolation(
                         "lambda reached inference before scoped checking".to_string(),
                     )
-                })
-                .and_then(|ty| self.type_handle(&ty)),
+                }),
+
             // The elaborator expands a spread per specialization. A spread
             // of a pack that is still a parameter, among other arguments or
             // into a callee with no symbolic rule, is no verdict on the body.
@@ -1001,8 +998,8 @@ impl Checker<'_> {
                     TypeError::InvariantViolation(
                         "comprehension reached inference before scoped checking".to_string(),
                     )
-                })
-                .and_then(|ty| self.type_handle(&ty)),
+                }),
+
             ExprKind::Identifier(name) => {
                 self.check_capture_access(name, false)?;
                 self.reject_display_crossing(expr)?;
@@ -1282,7 +1279,7 @@ impl Checker<'_> {
                     self.record_variant_op(
                         expr.source_span(),
                         mojito_checked::checked::VariantOp::Project {
-                            alternatives: self.held_types(alternatives)?,
+                            alternatives,
                             index,
                             interior: None,
                         },
@@ -1366,7 +1363,7 @@ impl Checker<'_> {
             // `register_named_bindings` checked.
             ExprKind::Named { value, .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
-                .map_or_else(|| self.infer(value), |ty| self.type_handle(&ty)),
+                .map_or_else(|| self.infer(value), Ok),
             // Ternary `a if cond else b`: `cond` must be `Bool`; under a
             // contextual type each arm converts to it when every arm does,
             // else the branches must have a common type (the result type).
@@ -1484,10 +1481,7 @@ impl Checker<'_> {
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
-        let alternatives = match self.held_types(object_ty.variant_alternatives(self.ctx)?) {
-            Ok(alternatives) => alternatives,
-            Err(error) => return Some(Err(error)),
-        };
+        let alternatives = object_ty.variant_alternatives(self.ctx)?;
         // An `enum`'s storage reads the index of its active case.
         if field == "get_discriminant" && self.enum_storage_allowed() {
             return Some(
@@ -1518,6 +1512,7 @@ impl Checker<'_> {
             }
             let record = |alternative: AstType| {
                 let attributes = DeclaredAttributes::of_builtin(
+                    &self.seam,
                     &format!("{}.{field}", LangItem::Variant.name()),
                     T_PARAMS,
                     param_args,
@@ -1540,7 +1535,7 @@ impl Checker<'_> {
                     self.record_variant_op(
                         span,
                         mojito_checked::checked::VariantOp::Is {
-                            alternatives: alternatives.clone(),
+                            alternatives,
                             index,
                         },
                     );
@@ -1562,7 +1557,7 @@ impl Checker<'_> {
                     self.record_variant_op(
                         span.clone(),
                         mojito_checked::checked::VariantOp::Get {
-                            alternatives: alternatives.clone(),
+                            alternatives,
                             index,
                         },
                     );
@@ -1590,7 +1585,7 @@ impl Checker<'_> {
                     self.record_variant_op(
                         span.clone(),
                         mojito_checked::checked::VariantOp::Take {
-                            alternatives: alternatives.clone(),
+                            alternatives,
                             index,
                         },
                     );
@@ -1918,13 +1913,11 @@ impl Checker<'_> {
 
     /// Record that walrus `expression` has type `ty`, and whether it yields
     /// the value it stores rather than its destination.
-    fn record_walrus(&self, expression: &Expr, ty: AstType) -> Result<(), TypeError> {
+    fn record_walrus(&self, expression: &Expr, ty: AstType) {
         let yields_value = self.register_passability(ty) == RegisterPassability::Proven;
-        let ty = self.held_type(ty)?;
         let mut facts = self.record_at(expression.source_span());
         facts.ty = Some(ty);
         facts.register_passable_result = yields_value;
-        Ok(())
     }
 
     /// A display or comprehension element's type, as
@@ -2049,7 +2042,7 @@ impl Checker<'_> {
             )));
         };
         let constructor = self.empty_constructor(target)?;
-        self.set_collection_construction(span, &self.held_type(target)?, insert, constructor);
+        self.set_collection_construction(span, target, insert, constructor);
         Ok(())
     }
 
@@ -2173,7 +2166,7 @@ impl Checker<'_> {
     fn set_collection_construction(
         &self,
         span: SourceSpan,
-        target: &Ty,
+        target: AstType,
         insert: String,
         constructor: String,
     ) {
@@ -2181,7 +2174,7 @@ impl Checker<'_> {
             span,
             mojito_checked::checked::CheckedConstruction::Collection(Box::new(
                 mojito_checked::checked::CollectionConstruction {
-                    target: target.clone(),
+                    target,
                     insert,
                     constructor,
                 },
@@ -2329,7 +2322,7 @@ impl Checker<'_> {
         self.record_variant_op(
             expr.source_span(),
             mojito_checked::checked::VariantOp::Project {
-                alternatives: self.held_types(alternatives)?,
+                alternatives,
                 index,
                 interior: None,
             },
@@ -2392,7 +2385,7 @@ impl Checker<'_> {
         self.record_variant_op(
             span,
             mojito_checked::checked::VariantOp::Make {
-                alternatives: self.held_types(alternatives)?,
+                alternatives,
                 index: VariantIndex::Known(index),
             },
         );
@@ -2443,9 +2436,9 @@ impl Checker<'_> {
             self.record_variant_op(
                 span,
                 mojito_checked::checked::VariantOp::MakeInitWith {
-                    alternatives: self.held_types(alternatives)?,
+                    alternatives,
                     index,
-                    payload: self.held_type(payload)?,
+                    payload,
                 },
             );
             return Ok(variant);
@@ -2485,7 +2478,7 @@ impl Checker<'_> {
             self.record_variant_op(
                 span,
                 mojito_checked::checked::VariantOp::Make {
-                    alternatives: self.held_types(alternatives)?,
+                    alternatives,
                     index,
                 },
             );
@@ -2553,7 +2546,7 @@ impl Checker<'_> {
         self.record_variant_op(
             span,
             mojito_checked::checked::VariantOp::Make {
-                alternatives: self.held_types(alternatives.clone())?,
+                alternatives: alternatives.clone(),
                 index: VariantIndex::Known(index),
             },
         );

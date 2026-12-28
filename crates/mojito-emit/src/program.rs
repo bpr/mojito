@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
@@ -50,7 +51,7 @@ pub fn emit_program(
     let refused = |ctx: &Context, error: pliron::result::Error| vec![error.disp(ctx).to_string()];
     let mut module =
         GeneratorModule::declaring(ctx, declarations).map_err(|error| refused(ctx, error))?;
-    let types = TypeDeclInfo::of(ctx, module.module()).map_err(|error| refused(ctx, error))?;
+    let types = TypeDeclInfo::new(Rc::clone(module.symbols()));
     let input = &EmitInput {
         checked,
         declarations,
@@ -97,9 +98,7 @@ pub fn emit_program(
     if !errors.is_empty() {
         return Err(errors);
     }
-    module
-        .declare_bodiless(ctx, declarations)
-        .map_err(|error| refused(ctx, error))?;
+    module.place_bodiless(ctx, declarations);
     Ok(EmittedProgram {
         module: module.module(),
         functions,

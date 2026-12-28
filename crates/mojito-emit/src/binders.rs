@@ -10,13 +10,20 @@
 
 use std::collections::HashSet;
 
+use pliron::context::Context;
+
+use mojito_checked::ast_type::{AstType, Seam};
 use mojito_checked::checked::{
     CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, WalkResult, Walked,
 };
-use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::closure_uses::{LoopIndex, value_names};
+use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 use mojito_types::param_expr::{ParamContext, ParamExpr};
-use mojito_types::types::{ParamDecl, Ty, TyArg, TyKind};
+use mojito_types::types::{ParamDecl, Ty};
 
 /// The binders in scope at a declaration: the enclosing struct's and
 /// functions', then its own.
@@ -133,11 +140,11 @@ impl EnclosingBinders {
     /// attribute is a parameter expression over the binders it reads, so a
     /// call binding only those applies it.
     #[must_use]
-    pub fn read_by(&self, tables: &CheckedTables, node: CheckedNodeId) -> Self {
+    pub fn read_by(&self, ctx: &Context, tables: &CheckedTables, node: CheckedNodeId) -> Self {
         let read: Vec<&ParamDecl> = self
             .declarations
             .iter()
-            .filter(|decl| Self::of([*decl]).named_by(tables, node))
+            .filter(|decl| Self::of([*decl]).named_by(ctx, tables, node))
             .collect();
         if read.is_empty() {
             return Self::default();
@@ -243,8 +250,8 @@ impl EnclosingBinders {
     /// of them, a spelled
     /// construction of an instance over one, or a lambda whose checked
     /// function type mentions one.
-    fn named_by(&self, tables: &CheckedTables, node: CheckedNodeId) -> bool {
-        fn attribute(argument: &CheckedParamArg) -> Option<&TyArg> {
+    fn named_by(&self, ctx: &Context, tables: &CheckedTables, node: CheckedNodeId) -> bool {
+        fn attribute(argument: &CheckedParamArg) -> Option<&PayloadTyArg> {
             match argument {
                 CheckedParamArg::Attribute { value, .. } => value.as_ref(),
                 CheckedParamArg::Named { value, .. } => attribute(value),
@@ -254,11 +261,7 @@ impl EnclosingBinders {
         let attributes_mention = |arguments: &mut dyn Iterator<Item = &CheckedParamArg>| {
             arguments
                 .filter_map(attribute)
-                .any(|argument| match argument {
-                    TyArg::Ty(ty) => self.mentioned_in(ty),
-                    TyArg::Val(_) => self.mentioned_in_argument(argument),
-                    TyArg::Origin(..) => false,
-                })
+                .any(|argument| self.mentioned_in_argument(ctx, argument))
         };
         let mut names: Vec<String> = Vec::new();
         let mut resolved = false;
@@ -271,7 +274,7 @@ impl EnclosingBinders {
             }
             resolved |= match &expression.op {
                 CheckedOp::TypeValue { ty, .. } => {
-                    ty.as_ref().is_some_and(|ty| self.mentioned_in(ty))
+                    ty.as_ref().is_some_and(|ty| self.mentioned_in(ctx, *ty))
                 }
                 // A lifted expression's constant names what its expression
                 // names, which the walk visits.
@@ -281,30 +284,31 @@ impl EnclosingBinders {
                     lifted: None,
                     ..
                 } => {
-                    let mut types: Vec<Ty> = [&expression.ty, literal_target]
+                    let mut types: Vec<AstType> = [expression.ty, *literal_target]
                         .into_iter()
                         .flatten()
-                        .cloned()
                         .collect();
+                    let seam = Seam::new(ctx);
                     value.visit(&mut |node| {
-                        types.extend(node.embedded_types().into_iter().cloned());
+                        let embedded = node.embedded_types().into_iter();
+                        types.extend(embedded.filter_map(|ty| seam.handle(ty).ok()));
                     });
-                    self.mentioned_in_argument(&TyArg::expr(value.clone()))
-                        || types.iter().any(|ty| self.mentioned_in(ty))
+                    self.mentioned_in_expression(value)
+                        || types.iter().any(|ty| self.mentioned_in(ctx, *ty))
                 }
                 CheckedOp::Lambda { .. } => expression
                     .ty
                     .as_ref()
-                    .is_some_and(|ty| self.mentioned_in(ty)),
+                    .is_some_and(|ty| self.mentioned_in(ctx, *ty)),
                 // A construction the check spelled for an instance no bracket
                 // names (`SIMD(0)` for `Scalar[dtype](0)`) constructs its type.
                 CheckedOp::Call {
                     name, param_args, ..
                 } if param_args.is_empty()
                     && expression.ty.as_ref().is_some_and(|ty| {
-                        mojito_types::types::nominal_parts(ty)
-                            .is_some_and(|(constructed, _)| constructed == name)
-                            && self.mentioned_in(ty)
+                        ty.dyn_cast::<StructType>(ctx)
+                            .is_some_and(|constructed| constructed.symbol == *name)
+                            && self.mentioned_in(ctx, *ty)
                     }) =>
                 {
                     true
@@ -316,13 +320,13 @@ impl EnclosingBinders {
                 CheckedOp::Mlir { op, .. } => op
                     .attributes()
                     .into_iter()
-                    .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone()))),
+                    .any(|value| self.mentioned_in_expression(value)),
                 CheckedOp::Variant { op, .. } => {
                     let (types, values) = op.attributes();
-                    types.into_iter().any(|ty| self.mentioned_in(ty))
+                    types.into_iter().any(|ty| self.mentioned_in(ctx, *ty))
                         || values
                             .into_iter()
-                            .any(|value| self.mentioned_in_argument(&TyArg::expr(value.clone())))
+                            .any(|value| self.mentioned_in_expression(value))
                 }
                 _ => false,
             };
@@ -340,26 +344,38 @@ impl EnclosingBinders {
     }
 
     /// Whether resolved type `ty` mentions one of these binders.
-    fn mentioned_in(&self, ty: &Ty) -> bool {
-        let mut referenced = HashSet::new();
-        mojito_types::types::referenced_parameters(ty, &mut referenced);
-        mojito_types::types::mentions(
-            ty,
-            &|ty| matches!(ty.kind(), TyKind::Param { binder, .. } if self.types.contains(binder)),
-        ) || self.names_any(&referenced)
+    fn mentioned_in(&self, ctx: &Context, ty: AstType) -> bool {
+        ty.mentions(ctx, &|ty| {
+            ty.type_binder(ctx)
+                .and_then(|binder| binder.reference().ok())
+                .is_some_and(|binder| self.types.contains(&binder))
+        }) || self.names_any(&value_names(ctx, &[ty]))
     }
 
-    /// Whether resolved value argument `argument` reads one of these
-    /// binders.
-    fn mentioned_in_argument(&self, argument: &TyArg) -> bool {
-        if let Some(ty) = argument.as_type_value() {
-            return self.mentioned_in(ty);
+    /// Whether resolved bracket argument `argument` mentions one of these
+    /// binders. An origin has no value.
+    fn mentioned_in_argument(&self, ctx: &Context, argument: &PayloadTyArg) -> bool {
+        match argument {
+            PayloadTyArg::Ty(ty) => self.mentioned_in(ctx, AstType(*ty)),
+            PayloadTyArg::Val(key) => match &key.get(ctx).node {
+                PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+                    self.mentioned_in(ctx, AstType(*ty))
+                }
+                PayloadNode::Constant(_) => false,
+                _ => Seam::new(ctx)
+                    .param(*key)
+                    .is_ok_and(|expr| self.mentioned_in_expression(&expr)),
+            },
+            PayloadTyArg::Origin { .. } => false,
         }
-        argument.as_residual().is_some_and(|expr| {
-            let mut referenced = HashSet::new();
-            expr.referenced_parameters(&mut referenced);
-            self.names_any(&referenced)
-        })
+    }
+
+    /// Whether the value `expr` reads one of these binders; a closed one
+    /// reads none.
+    fn mentioned_in_expression(&self, expr: &ParamExpr) -> bool {
+        let mut referenced = HashSet::new();
+        expr.referenced_parameters(&mut referenced);
+        self.names_any(&referenced)
     }
 
     /// Whether any of `names` spells one of these binders.

@@ -91,17 +91,13 @@ impl Checker<'_> {
     pub(super) fn check_place(&self, place: &Expr) -> Result<AstType, TypeError> {
         let result = self.check_place_impl(place);
         if let Ok(ty) = &result {
-            let held = self.held_type(*ty)?;
-            self.record_at(place.source_span()).ty = Some(held.clone());
+            self.record_at(place.source_span()).ty = Some(*ty);
             if let ExprKind::Identifier(name) = &place.kind
                 && let Some(owner) = self.lookup_owner(name)
             {
                 self.record_at(place.source_span()).binding = Some(owner);
             }
-            let storage_ty = match self.place_storage_ty(place) {
-                Some(storage_ty) => self.held_type(storage_ty)?,
-                None => held,
-            };
+            let storage_ty = self.place_storage_ty(place).unwrap_or(*ty);
             self.record_at(place.source_span()).place_ty = Some(storage_ty);
         }
         result
@@ -282,7 +278,6 @@ impl Checker<'_> {
                 {
                     let (index, alternative) =
                         self.variant_alternative(obj_ty, std::slice::from_ref(&arg))?;
-                    let alternatives = self.held_types(alternatives)?;
                     self.record_variant_op(
                         place.source_span(),
                         mojito_checked::checked::VariantOp::Project {
@@ -621,7 +616,7 @@ impl Checker<'_> {
         if !self.storage_conversion_borrows_source(found, Some(element)) {
             self.check_consuming(value, found, "index assignment")?;
         }
-        let converted = self.synthetic_store_value(target, &self.held_type(element)?);
+        let converted = self.synthetic_store_value(target, element);
         let mut setter = self.store_through_subscript(target, &value_name, &converted)?;
         let site = target.source_span();
         self.release_synthetic_store_value(&site, &converted, &mut setter);
@@ -709,11 +704,11 @@ impl Checker<'_> {
         // it again without one would materialize it as an `Array`.
         let element = match self.fact(&value.source_span(), |facts| facts.ty.as_ref()) {
             Some(ty) => ty,
-            None => self.held_type(self.infer(value)?)?,
+            None => self.infer(value)?,
         };
         self.bind_selected_slice_literals(&target.source_span(), target)?;
         self.record_at(target.source_span()).setter_value_keyword = Some(value_name.to_string());
-        self.record_at(target.source_span()).ty = Some(element.clone());
+        self.record_at(target.source_span()).ty = Some(element);
         self.record_at(target.source_span()).place_ty = Some(element);
         Ok(contract)
     }
@@ -721,10 +716,10 @@ impl Checker<'_> {
     /// A value of type `ty` standing for a store's computed value (an
     /// augmented operator's result, or a right-hand side converted to the
     /// element type): no expression, so the setter is selected over `ty`.
-    pub(super) fn synthetic_store_value(&self, target: &Expr, ty: &Ty) -> Expr {
+    pub(super) fn synthetic_store_value(&self, target: &Expr, ty: AstType) -> Expr {
         let mut value = Expr::new(ExprKind::None, mojito_common::token::DUMMY_SPAN);
         value.source.clone_from(&target.source);
-        self.record_at(value.source_span()).ty = Some(ty.clone());
+        self.record_at(value.source_span()).ty = Some(ty);
         value
     }
 
@@ -737,7 +732,6 @@ impl Checker<'_> {
             return None;
         }
         self.fact(&value.source_span(), |facts| facts.ty.as_ref())
-            .and_then(|ty| self.seam.handle(&ty).ok())
     }
 
     /// Forget the facts the setter call recorded on the synthetic `value`
@@ -840,8 +834,7 @@ impl Checker<'_> {
             })?;
         self.restore_value_adjustments(&shared);
         self.remove_call_boundary_invalidations(&site, &getter.boundary);
-        let held = self.held_type(element)?;
-        let value = self.synthetic_store_value(place, &held);
+        let value = self.synthetic_store_value(place, element);
         let mut setter = self.store_through_subscript(place, value_name, &value)?;
         self.release_synthetic_store_value(&site, &value, &mut setter);
         self.restore_value_adjustments(&shared);
@@ -852,7 +845,7 @@ impl Checker<'_> {
                 getter,
                 setter,
                 value_keyword: value_name.to_string(),
-                element: held,
+                element,
             },
         ));
         Ok(element)
@@ -911,9 +904,8 @@ impl Checker<'_> {
             });
         }
         self.check_consuming(value, found, "index assignment")?;
-        let held = self.held_type(element)?;
-        self.record_at(site.clone()).ty = Some(held.clone());
-        self.record_at(site.clone()).place_ty = Some(held.clone());
+        self.record_at(site.clone()).ty = Some(element);
+        self.record_at(site.clone()).place_ty = Some(element);
         // The occurrence is the accessor pair, whose getter's contract
         // carries the reference it writes through: no value is read.
         let mut record = self.record_at(site);
@@ -921,8 +913,8 @@ impl Checker<'_> {
         record.subscript_store = Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
             getter,
             setter: None,
-            operand_ty: held.clone(),
-            result_ty: held,
+            operand_ty: element,
+            result_ty: element,
         }));
         Ok(element)
     }
@@ -1435,7 +1427,7 @@ impl Checker<'_> {
             && s == "Self"
         {
             if let Some(self_ty) = self.self_type() {
-                self.record_at(object.source_span()).ty = Some(self_ty.clone());
+                self.record_at(object.source_span()).ty = Some(self.type_handle(self_ty)?);
             }
             return match self
                 .self_decls
@@ -2162,9 +2154,8 @@ impl Checker<'_> {
                         .arguments
                         .iter()
                         .find(|argument| argument.source == source)
-                        .map(|argument| self.type_handle(&argument.parameter_ty))
+                        .map(|argument| argument.parameter_ty)
                 })
-                .transpose()?
                 .unwrap_or(default);
             let target = self
                 .slice_literal_binding(literal, parameter)?
@@ -2220,7 +2211,7 @@ impl Checker<'_> {
         } else {
             LangItem::Slice
         };
-        self.type_handle(&self.instance_of(item.linked(), &[])?)
+        held(self.seam.applied(item.linked(), &[]))
     }
 
     /// Whether exactly one of `target`'s `__slice_literal__` constructors

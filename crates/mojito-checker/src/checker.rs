@@ -121,7 +121,7 @@ pub fn check_program_in(
     let handoff = check_program_carrying(ctx, stmts, installed, context)?;
     let _arena = timing::span("arena");
     timing::count("arena_builds", 1);
-    handoff.into_program()
+    handoff.into_program(ctx)
 }
 
 /// The per-compilation state one check runs in.
@@ -954,7 +954,7 @@ pub struct Checker<'c> {
     /// [`MethodSig::view_return_interior`]). Checker-only: the emitted loans
     /// stay whole-place.
     view_result_interiors: RefCell<FactMap<SourceSpan, Vec<String>>>,
-    declaration_types: RefCell<FactMap<mojito_checked::checked::AnnotationSite, Ty>>,
+    declaration_types: RefCell<FactMap<mojito_checked::checked::AnnotationSite, AstType>>,
     generic_parameters:
         RefCell<FactMap<mojito_checked::checked::GenericSite, Vec<mojito_types::types::ParamDecl>>>,
     /// Checked raising contract and reference-return fact per callable
@@ -1163,6 +1163,13 @@ impl<'c> Checker<'c> {
             .iter()
             .map(|argument| held(self.seam.argument(argument)))
             .collect()
+    }
+
+    /// The attribute a bracket argument bound to, as the dialects hold it.
+    fn attribute_handle(&self, bound: Option<&TyArg>) -> Result<Option<PayloadTyArg>, TypeError> {
+        bound
+            .map(|bound| held(self.seam.argument(bound)))
+            .transpose()
     }
 
     /// [`Self::argument_handles`] of a list there may be none of.
@@ -1534,7 +1541,7 @@ impl<'c> Checker<'c> {
         operation: impl Into<String>,
         error: AstType,
     ) -> Result<(), TypeError> {
-        self.record_call_effect(span.clone(), self.held_type(error)?);
+        self.record_call_effect(span.clone(), error);
         self.require_error_at(RaiseSiteKind::Call(span), operation, error)
     }
 
@@ -1737,16 +1744,17 @@ impl<'c> Checker<'c> {
             return Ok(None);
         };
         Ok(Some(mojito_checked::checked::ConversionMaterialization {
-            instantiated_args: self.conversion_instantiation(&selected, None)?,
+            instantiated_args: self
+                .argument_handles(&self.conversion_instantiation(&selected, None)?)?,
             constructor: selected.target,
-            ty: self.held_type(to)?,
+            ty: to,
             reads: !selected.consumes_source,
             by_address: !selected.consumes_source
                 && (selected.declared_by_address.is_none() || self.memory_only(from)),
         }))
     }
 
-    fn record_call_effect(&self, span: SourceSpan, error: Ty) {
+    fn record_call_effect(&self, span: SourceSpan, error: AstType) {
         self.record_at(span).effects = Some(mojito_checked::checked::EffectFacts {
             raises: Some(error),
             may_suspend: false,
@@ -1816,7 +1824,7 @@ impl<'c> Checker<'c> {
         span: SourceSpan,
         callable: AstType,
         param_args: &[mojito_ast::ast::ParamArg],
-        attributes: &[Option<TyArg>],
+        attributes: &[Option<PayloadTyArg>],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<(), TypeError> {
@@ -1828,7 +1836,7 @@ impl<'c> Checker<'c> {
         let checked_argument_type = |expression: &Expr| {
             let checked = { self.fact(&expression.source_span(), |facts| facts.ty.as_ref()) };
             match checked {
-                Some(ty) => self.type_handle(&ty),
+                Some(ty) => Ok(ty),
                 None => self.infer(expression),
             }
         };
@@ -1857,7 +1865,7 @@ impl<'c> Checker<'c> {
     fn type_runtime_param_args(
         &self,
         param_args: &[mojito_ast::ast::ParamArg],
-        attributes: &[Option<TyArg>],
+        attributes: &[Option<PayloadTyArg>],
     ) -> Result<(), TypeError> {
         // A bracket argument is a compile-time position.
         let _position = self.comptime_position();
@@ -1872,7 +1880,7 @@ impl<'c> Checker<'c> {
     /// The bracket attributes the call at `span` recorded
     /// ([`mojito_checked::checked::NodeFacts::parameter_attributes`]),
     /// empty when every argument is a run-time value.
-    fn recorded_bracket_attributes(&self, span: &SourceSpan) -> Vec<Option<TyArg>> {
+    fn recorded_bracket_attributes(&self, span: &SourceSpan) -> Vec<Option<PayloadTyArg>> {
         self.fact(span, |facts| facts.parameter_attributes.as_ref())
             .map_or_default(|binding| binding.source_order())
     }
@@ -2162,10 +2170,10 @@ impl<'c> Checker<'c> {
         let refined_from = from_arm.0 != from.0;
         if self.unrefined_value_coerces(from_arm, to_arm) {
             if refined_from {
-                self.record_rebind(expression, from, to)?;
+                self.record_rebind(expression, from, to);
             } else {
                 self.record_literal_materializations(expression, from, to_arm)?;
-                self.record_conversion_rebind(expression, to_arm, to)?;
+                self.record_conversion_rebind(expression, to_arm, to);
             }
             return Ok(Some(true));
         }
@@ -2174,7 +2182,7 @@ impl<'c> Checker<'c> {
         }
         let converted = convert(expression, from, to_arm)?;
         if converted {
-            self.record_conversion_rebind(expression, to_arm, to)?;
+            self.record_conversion_rebind(expression, to_arm, to);
         }
         Ok(Some(converted))
     }
@@ -2521,8 +2529,8 @@ impl<'c> Checker<'c> {
                     && selected
                         .declared_by_address
                         .unwrap_or_else(|| self.memory_only(target)),
-                ty: self.held_type(target)?,
-                instantiated_args,
+                ty: target,
+                instantiated_args: self.argument_handles(&instantiated_args)?,
                 reads: !selected.consumes_source,
             }),
             ..selected
@@ -3084,9 +3092,9 @@ impl<'c> Checker<'c> {
         let span = expression.source_span();
         let mut conversion = mojito_checked::checked::ImplicitConstruct {
             constructor: SymbolRef::new(target.as_str()),
-            ty: self.held_type(to)?,
-            instantiated_args: instantiation,
-            raises: error.map(|error| self.held_type(error)).transpose()?,
+            ty: to,
+            instantiated_args: self.argument_handles(&instantiation)?,
+            raises: error,
             source_literal: None,
             materialization: None,
             source: mojito_checked::checked::ConversionSource::Owned,
@@ -3104,7 +3112,7 @@ impl<'c> Checker<'c> {
                     context: format!("numeric literal materialization of '{value}'"),
                 });
             }
-            conversion.source_literal = Some(self.held_type(parameter)?);
+            conversion.source_literal = Some(parameter);
         }
         // A materialized source is the conversion's own temporary.
         if materialization.is_some() {
@@ -3158,8 +3166,8 @@ impl<'c> Checker<'c> {
             record.clear_operation_record();
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Inflate {
-                    ty,
-                    signature,
+                    ty: self.type_handle(&ty)?,
+                    signature: self.type_handle(&signature)?,
                 }));
             return Ok(true);
         }
@@ -3225,7 +3233,6 @@ impl<'c> Checker<'c> {
             };
         }
         if from.is_numeric_literal(self.ctx) && to.is_sized_vector(self.ctx) {
-            let target = self.held_type(to)?;
             if let Some(value) = self.exact_literal_value(expression)
                 && !self.literal_value_fits_target(&value, to)
             {
@@ -3239,7 +3246,7 @@ impl<'c> Checker<'c> {
             // stays the literal, converted where it is used.
             let mut record = self.record_at(expression.source_span());
             if let Some((_, literal_target)) = record.param_constant_mut() {
-                *literal_target = Some(target);
+                *literal_target = Some(to);
                 return Ok(());
             }
             // Upstream's `@implicit SIMD.__init__(FloatLiteral)` is no
@@ -3247,7 +3254,10 @@ impl<'c> Checker<'c> {
             // asserts a float dtype. A value-less literal (`1 / 2`) is
             // still the `Float64` it materializes as (R1849), and a scalar-typed
             // expression that folds to a literal is no conversion.
-            let literal_typed = record.ty.as_ref().is_some_and(Ty::is_float_literal);
+            let literal_typed = record
+                .ty
+                .as_ref()
+                .is_some_and(|ty| ty.is_float_literal(self.ctx));
             drop(record);
             if literal_typed
                 && from.is_float_literal(self.ctx)
@@ -3270,7 +3280,7 @@ impl<'c> Checker<'c> {
             }
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Materialize {
-                    target,
+                    target: to,
                 }));
             if let Some(temporary) = &mut record.materialized_temporary {
                 temporary.mutable = true;
@@ -3346,7 +3356,6 @@ impl<'c> Checker<'c> {
     /// Sugar the checker spells as a construction (`Self()`) passes as
     /// that construction, which the seal wraps in the sugar's passing.
     fn record_result_conventions(&self) {
-        let memory_only = |ty: &Ty| self.memory_only(self.asked(ty));
         // An initializer's declared result is its `out self`, the struct at
         // its own parameters, so a conditional `RegisterPassable`
         // conformance is not proven there.
@@ -3355,6 +3364,7 @@ impl<'c> Checker<'c> {
                 .split_once(".__init__")
                 .filter(|(_, rest)| rest.is_empty() || rest.starts_with('$'))
                 .and_then(|(name, _)| self.self_instance_ty(name))
+                .map(|instance| self.asked(&instance))
         };
         let judged: Vec<(SourceSpan, bool, bool, bool, bool)> = {
             let records = self.emitter.borrow();
@@ -3362,45 +3372,41 @@ impl<'c> Checker<'c> {
                 .iter()
                 .filter_map(|(span, facts)| {
                     let conversion = facts.implicit_conversion.as_deref().map(|conversion| {
-                        constructed(conversion.constructor.as_str())
-                            .unwrap_or_else(|| conversion.ty.clone())
+                        constructed(conversion.constructor.as_str()).unwrap_or(conversion.ty)
                     });
                     // A converted temporary is passed as the conversion's
                     // result.
-                    let passed = match (facts.read_temporary_argument, &conversion) {
+                    let passed = match (facts.read_temporary_argument, conversion) {
                         (true, Some(converted)) => Some(converted),
-                        _ => facts.ty.as_ref(),
+                        _ => facts.ty,
                     };
                     let by_value = (facts.borrowed_read_call_place
                         || facts.read_temporary_argument
                         || facts.read_place_receiver
                         || facts.truthiness_condition)
                         && !facts.pack_borrowed_temporary
-                        && passed.is_some_and(|ty| !memory_only(ty));
+                        && passed.is_some_and(|ty| !self.memory_only(ty));
                     let result = facts
                         .declared_result
-                        .clone()
                         .or_else(|| facts.overload_target.as_deref().and_then(constructed))
-                        .or_else(|| facts.ty.clone());
+                        .or(facts.ty);
                     let raises = facts
                         .effects
                         .as_ref()
                         .is_some_and(|effects| effects.raises.is_some());
                     let indirect = result.is_some_and(|ty| {
-                        memory_only(&ty)
-                            || (raises
-                                && !self.asked(&ty).is_none_type(self.ctx)
-                                && !self.is_never(self.asked(&ty)))
+                        self.memory_only(ty)
+                            || (raises && !ty.is_none_type(self.ctx) && !self.is_never(ty))
                     });
-                    let converted = conversion.as_ref().is_some_and(|ty| {
-                        memory_only(ty)
+                    let converted = conversion.is_some_and(|ty| {
+                        self.memory_only(ty)
                             || facts
                                 .implicit_conversion
                                 .as_ref()
                                 .is_some_and(|conversion| conversion.raises.is_some())
                     });
-                    let consumed_by_value = facts.consumed_receiver
-                        && facts.ty.as_ref().is_some_and(|ty| !memory_only(ty));
+                    let consumed_by_value =
+                        facts.consumed_receiver && facts.ty.is_some_and(|ty| !self.memory_only(ty));
                     (indirect || converted || by_value || consumed_by_value).then(|| {
                         (
                             span.clone(),
@@ -3543,7 +3549,7 @@ impl<'c> Checker<'c> {
         };
         let span = expr.source_span();
         self.record_param_read(span.clone(), self.param_context.boolean(value), None);
-        self.record_at(span).ty = Some(Ty::bool());
+        self.record_at(span).ty = Some(AstType::bool(self.ctx));
         true
     }
 
@@ -4227,7 +4233,7 @@ fn table_params(ctx: &Context, decls: Vec<ParamDecl>) -> Result<TableParams, Typ
 /// resolved it as a type, the call's attribute, so it is not one of them.
 fn runtime_param_arg_expressions<'a>(
     param_args: &'a [mojito_ast::ast::ParamArg],
-    attributes: &[Option<TyArg>],
+    attributes: &[Option<PayloadTyArg>],
 ) -> Vec<&'a Expr> {
     param_args
         .iter()
@@ -4310,12 +4316,7 @@ fn run_explicit_destroy(
         crate::explicit_destroy::SpanFacts {
             diverging: emitter
                 .iter()
-                .filter(|(_, facts)| {
-                    facts
-                        .ty
-                        .as_ref()
-                        .is_some_and(|ty| checker.is_never(checker.asked(ty)))
-                })
+                .filter(|(_, facts)| facts.ty.as_ref().is_some_and(|ty| checker.is_never(*ty)))
                 .map(|(span, _)| span.clone())
                 .collect(),
             lent: emitter

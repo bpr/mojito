@@ -144,6 +144,7 @@ impl Checker<'_> {
                 }
                 let ty = self.type_param_argument(&param_args[0], "_unqualified_type_name")?;
                 let attributes = DeclaredAttributes::of_builtin(
+                    &self.seam,
                     "_unqualified_type_name",
                     T_PARAMS,
                     param_args,
@@ -499,13 +500,14 @@ impl Checker<'_> {
         if facts.index_normalization.is_none() {
             let conversion = facts.implicit_conversion.get_or_insert_with(|| {
                 Box::new(mojito_checked::checked::ImplicitConstruct::named(
+                    self.ctx,
                     &selected.target,
                 ))
             });
             if conversion.constructor.as_str() == selected.target
                 && conversion.instantiated_args.is_empty()
             {
-                conversion.instantiated_args = instantiation;
+                conversion.instantiated_args = self.argument_handles(&instantiation)?;
             }
         }
         Ok(target)
@@ -588,7 +590,7 @@ impl Checker<'_> {
         self.record_construction(
             span,
             mojito_checked::checked::CheckedConstruction::Initializer(Box::new(
-                mojito_checked::checked::CheckedInitializer::copy(self.held_type(ty)?),
+                mojito_checked::checked::CheckedInitializer::copy(ty),
             )),
         );
         Ok(ty)
@@ -996,7 +998,7 @@ impl Checker<'_> {
                 .get_or_insert_with(|| function.symbol.to_string());
             return Ok(called);
         }
-        self.record_permitted_call_capture(name)?;
+        self.record_permitted_call_capture(name);
         if let Some(owner) = self.lookup_owner(name) {
             self.record_at(span.clone()).binding = Some(owner);
         }
@@ -1206,8 +1208,10 @@ impl Checker<'_> {
                 self.held_type(contract)?,
                 param_args,
             )?;
-            self.record_at(span.clone()).instantiated_callable_contract =
-                Some((contract, arguments));
+            self.record_at(span.clone()).instantiated_callable_contract = Some((
+                self.type_handle(&contract)?,
+                self.argument_handles(&arguments)?,
+            ));
         }
         self.reject_trait_callable_call(ty)?;
         self.record_callable_defaults(&span, ty)?;
@@ -1277,7 +1281,7 @@ impl Checker<'_> {
         }
         self.record_view_result_borrow(&span, ret);
         if let Some(generic) = callee.as_generic_func() {
-            self.record_at(span.clone()).declared_result = Some(generic.ret.clone());
+            self.record_at(span.clone()).declared_result = Some(self.type_handle(&generic.ret)?);
         }
         self.record_free_call_result_origins(
             &span,
@@ -1302,7 +1306,7 @@ impl Checker<'_> {
                     contract
                 });
         if let Some(function) = folded.filter(|_| self.binding_scope(name) == Some(0)) {
-            let arguments = self.folded_call_arguments(&span, &callee, &function);
+            let arguments = self.folded_call_arguments(&span, &callee, &function)?;
             // The call applies the function the constant folds to, over
             // its whole declared list.
             if let Some(contract) = bound_call.as_mut() {
@@ -1352,7 +1356,8 @@ impl Checker<'_> {
         span: &SourceSpan,
         value: &Ty,
         function: &mojito_types::ct::FuncSymbolRef,
-    ) -> Vec<TyArg> {
+    ) -> Result<Vec<PayloadTyArg>, TypeError> {
+        let bound = self.argument_handles(&function.arguments)?;
         let open = value.as_generic_func().map(|generic| generic.decls);
         let declared = self
             .function_symbol_signature(&function.symbol)
@@ -1366,14 +1371,14 @@ impl Checker<'_> {
                 .map(|instantiation| &instantiation.arguments)
         });
         let (Some(open), Some(declared), Some(inferred)) = (open, declared, inferred) else {
-            return function.arguments.clone();
+            return Ok(bound);
         };
-        if function.arguments.len() != declared.len() {
-            return function.arguments.clone();
+        if bound.len() != declared.len() {
+            return Ok(bound);
         }
-        declared
+        Ok(declared
             .iter()
-            .zip(&function.arguments)
+            .zip(&bound)
             .map(|(decl, bound)| {
                 open.iter()
                     .position(|candidate| candidate.id() == decl.id())
@@ -1381,7 +1386,7 @@ impl Checker<'_> {
                     .unwrap_or(bound)
                     .clone()
             })
-            .collect()
+            .collect())
     }
 
     /// The declared parameter types of the function the module constant
@@ -2073,23 +2078,8 @@ impl Checker<'_> {
                 kwargs,
             )?;
         }
-        for (i, slot) in slots.iter().enumerate() {
-            if let Some(Some(ArgConvention::Var | ArgConvention::Deinit)) = conventions.get(i) {
-                let arg = match slot {
-                    ArgSlot::Positional(p) => &args[*p],
-                    ArgSlot::Keyword(k) => &kwargs[*k].value,
-                    ArgSlot::Default => continue,
-                };
-                let expected = self.type_handle(&resolve(&params[i])?)?;
-                let ty = self.infer_with_expected(arg, expected, true)?;
-                self.check_consuming_as(
-                    arg,
-                    ty,
-                    &format!("argument '{}' to '{}'", names[i], name),
-                    super::traits::ConsumeKind::Forward,
-                )?;
-            }
-        }
+        let expected = |slot: usize| self.type_handle(&resolve(&params[slot])?);
+        self.check_consumed_slots((name, names), &slots, conventions, expected, args, kwargs)?;
         let collector = (name, *variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
         let open = |id| binds_from_arguments(binders, &explicit, id);
@@ -2152,7 +2142,9 @@ impl Checker<'_> {
         )?;
         let result = self.free_call_result(span, return_ref, referent)?;
         self.call_bindings.borrow_mut().insert(span.clone(), subst);
-        attributes.merge(folded_parameter_attributes(binders, param_args, &tyargs));
+        attributes.merge(folded_parameter_attributes(
+            &self.seam, binders, param_args, &tyargs,
+        )?);
         // An overload candidate's write here is undone with its probe; the
         // selected candidate's re-run is the only one kept.
         let solved = (binders, declared);
@@ -2180,6 +2172,36 @@ impl Checker<'_> {
             attributes,
             generic,
         ))
+    }
+
+    /// Check that each argument an owning parameter takes is consumed there,
+    /// at the type `expected` gives its slot.
+    fn check_consumed_slots(
+        &self,
+        (name, names): (&str, &[String]),
+        slots: &[ArgSlot],
+        conventions: &[Option<ArgConvention>],
+        expected: impl Fn(usize) -> Result<AstType, TypeError>,
+        args: &[Expr],
+        kwargs: &[mojito_ast::ast::KwArg],
+    ) -> Result<(), TypeError> {
+        for (i, slot) in slots.iter().enumerate() {
+            if let Some(Some(ArgConvention::Var | ArgConvention::Deinit)) = conventions.get(i) {
+                let arg = match slot {
+                    ArgSlot::Positional(p) => &args[*p],
+                    ArgSlot::Keyword(k) => &kwargs[*k].value,
+                    ArgSlot::Default => continue,
+                };
+                let ty = self.infer_with_expected(arg, expected(i)?, true)?;
+                self.check_consuming_as(
+                    arg,
+                    ty,
+                    &format!("argument '{}' to '{}'", names[i], name),
+                    super::traits::ConsumeKind::Forward,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// `ret` with each associated-application origin argument its callee's
@@ -2361,7 +2383,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).generic_instantiation =
                 Some(mojito_checked::checked::GenericInstantiation {
                     callee: name.to_string(),
-                    arguments: declared,
+                    arguments: self.argument_handles(&declared)?,
                 });
         }
         Ok(())
@@ -2738,7 +2760,12 @@ impl Checker<'_> {
                 actuals,
             )
             .map_err(|failure| self.collector_element_failure(name, decls, failure))?;
-        bind_unbound_origin_attributes(&mut bound.attributes, (decls, bracket.0), origins.as_ref());
+        bind_unbound_origin_attributes(
+            &self.seam,
+            &mut bound.attributes,
+            (decls, bracket.0),
+            origins.as_ref(),
+        )?;
         Ok(SolvedCall { bound, origins })
     }
 
@@ -3498,10 +3525,11 @@ impl Checker<'_> {
 /// an argument as a parameter attribute alone, so it has no run-time form
 /// at the call site.
 pub(super) fn folded_parameter_attributes(
+    seam: &Seam<'_>,
     decls: &[ParamDecl],
     param_args: &[mojito_ast::ast::ParamArg],
     arguments: &[TyArg],
-) -> DeclaredAttributes {
+) -> Result<DeclaredAttributes, TypeError> {
     let mut folded = DeclaredAttributes::new(decls);
     for (position, (argument, index)) in param_args
         .iter()
@@ -3530,10 +3558,10 @@ pub(super) fn folded_parameter_attributes(
             }
         };
         if is_value && value.is_parameter_attribute() {
-            folded.bind(index, position, Some(value.clone()));
+            folded.bind(index, position, Some(held(seam.argument(value))?));
         }
     }
-    folded
+    Ok(folded)
 }
 
 /// What a call's one solve bound: its declared list's type and value
@@ -3824,10 +3852,11 @@ fn with_callee(call: InferredCall, callee: AstType) -> InferredCall {
 /// parameter. One no argument's place binds the call already rejected
 /// ([`reject_uninferred_origins`]).
 fn bind_unbound_origin_attributes(
+    seam: &Seam<'_>,
     attributes: &mut DeclaredAttributes,
     (decls, param_args): (&[ParamDecl], &[mojito_ast::ast::ParamArg]),
     origins: Option<&super::origins::ConstructorOriginBindings>,
-) {
+) -> Result<(), TypeError> {
     let listed = match param_args.last() {
         Some(last)
             if mojito_ast::call::unbound_marker(last) == Some(mojito_ast::call::Unbound::Rest) =>
@@ -3839,7 +3868,7 @@ fn bind_unbound_origin_attributes(
     let Ok(slots) =
         mojito_ast::call::match_parameter_slots(decls, &mojito_ast::call::bracket_keywords(listed))
     else {
-        return;
+        return Ok(());
     };
     for (position, (argument, slot)) in listed.iter().zip(slots).enumerate() {
         let argument = match argument {
@@ -3853,9 +3882,11 @@ fn bind_unbound_origin_attributes(
             continue;
         };
         if let Some(bound) = origins.and_then(|origins| origins.tail(*origin)) {
-            attributes.bind(slot, position, Some(TyArg::origin_for(decl, bound)));
+            let bound = held(seam.argument(&TyArg::origin_for(decl, bound)))?;
+            attributes.bind(slot, position, Some(bound));
         }
     }
+    Ok(())
 }
 
 /// Reject an argument that converts to its parameter (`patterns`, named

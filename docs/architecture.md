@@ -275,8 +275,19 @@ have none, and nothing below the check asks for one.
 
 A resolved call holds its types as handles: the selected method, the parameter
 types an argument is bound at, the result, and the error
-(`checker::{MethodCallResolution, SelectedMethodCall, BoundCall}`). Each is made
-a `Ty` again only to record the call's fact.
+(`checker::{MethodCallResolution, SelectedMethodCall, BoundCall}`), and the
+call's fact records them as they are.
+
+A checked fact holds handles too: a node's type, a call's contract, a bracket
+argument (a `PayloadTyArg`), a closure's storage, and a declaration's signature,
+in `NodeFacts`, `CheckedTables`, and `DeclarationSites`. What the check hands on
+is therefore read in the context it ran in, and nowhere else. The last step of the
+check, which rewrites each type naming a closure, does so on handles
+(`checked/rewrite_types.rs`), and a package unit writes its types in the
+dialects' own section and reads them into its importer's context
+(`Package::unit`). Four things a fact holds are still Rust values: a parameter
+declaration, an origin with the `RefTy` that holds one, a parameter expression,
+and a compile-time value.
 
 Inferring an expression gives a handle, as upstream's emitted value has an
 `ASTType`, and takes the type its context expects as one
@@ -3158,7 +3169,7 @@ slot when either takes a temporary by address (`Emitter::temporary_operand`,
 both. An index either accessor takes by `mut` or `ref` is held by its place,
 and the setter reads that place again, or takes its own reference to it, when
 the getter may have written it or the setter takes the place
-(`Emitter::passes_as_is`). A destructured tuple place is addressed per element
+(`passes_as_is`). A destructured tuple place is addressed per element
 extraction (`Emitter::destructured_source`, `mojito-emit/src/stmts.rs`), one a
 reference reaches (`h.l[0]`, `p[]`) or a field of a temporary (`H().p`) through
 the place that reference or temporary designates. So every by-address operand
@@ -5942,9 +5953,13 @@ Its types are the ops' own handles, a parametric step's index
 (`Proj::Variant`, `Proj::FieldAt`) is the attribute the step's op holds, and an
 `InteriorOrigin`'s path is made of `lit::origin::PayloadSeg`s, so a pass reads
 a place out of its op (`export::chain_place`) with nothing exported. The
-emitter types its slots, its values, and its places with handles too: it
-imports a checked type where it reads the checked fact (`Emitter::imported`),
-and exports nothing.
+emitter types its slots, its values, and its places with the handles the checked
+facts hold (`Emitter::node_ty`): it imports a type only where a fact still holds
+the `RefTy` of a reference (`Emitter::imported_reference`), and exports nothing.
+A callee's signature is its op's. Every function of the program has one before
+any body is emitted, as upstream's `DeclResolver` resolves a declaration's
+signature before its body, so a call of a function defined further down reads the
+same handle as a call of one defined above.
 
 A place is something that can be read, written, moved from, or borrowed:
 
@@ -7928,7 +7943,7 @@ mojito.destroy (slot) [mojito_destructor: "S.__deinit__"]
 after each variable's last use. Its destructor naming
 (`check_lifetimes/destructor_calls.rs`) sets each `mojito.destroy`'s destructor
 to the `__deinit__` the dropped value's struct records in its member table
-(`Declarations::destructor`), as upstream's destructor insertion leaves a call
+(`TypeDeclInfo::struct_member`), as upstream's destructor insertion leaves a call
 naming the `__del__` at each death, so a symbol walk, the elaborator, and
 `eliminate-dead-symbols` follow the destructor as they follow a call's callee,
 and neither backend looks it up from the type. Every struct whose destruction
@@ -8074,7 +8089,7 @@ Copies and moves name their constructor the same way, from the emitter on:
 `lit.ref_load`, each `mojito.value_copy`, each owned `mojito.closure_make`
 capture, each `kgen.variant_create` payload store, and each
 `mojito.call_method` result adapter's `constructor` to the `__copyinit__` or
-`__moveinit__` the value's struct records (`Declarations::struct_member`), as
+`__moveinit__` the value's struct records (`Emitter::struct_member`), as
 upstream's copy/move insertion leaves a call naming the constructor at each
 site. A call naming a struct over one `copy=` keyword (`S(copy=x)` over a
 synthesized copy, which the check resolves to no written constructor) becomes

@@ -100,18 +100,7 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
             PayloadAddressSpace::import(ctx, address_space)?,
         )
         .into(),
-        TyKind::Ref(RefTy {
-            referent,
-            origin,
-            mutability,
-            address_space,
-        }) => lit::RefType::get(
-            ctx,
-            import_type(ctx, referent)?,
-            TypedOrigin::import(ctx, origin, mutability)?,
-            PayloadAddressSpace::import(ctx, address_space)?,
-        )
-        .into(),
+        TyKind::Ref(reference) => import_reference(ctx, reference)?,
         TyKind::LitRefPack {
             elements,
             origin,
@@ -194,6 +183,17 @@ pub fn import_type(ctx: &Context, ty: &Ty) -> Result<TypeHandle> {
             import_generator(ctx, &generator.params, import_type(ctx, &generator.body)?)?
         }
     })
+}
+
+/// The `!lit.ref` standing for `reference` in `ctx`.
+pub fn import_reference(ctx: &Context, reference: &RefTy) -> Result<TypeHandle> {
+    Ok(lit::RefType::get(
+        ctx,
+        import_type(ctx, &reference.referent)?,
+        TypedOrigin::import(ctx, &reference.origin, &reference.mutability)?,
+        PayloadAddressSpace::import(ctx, &reference.address_space)?,
+    )
+    .into())
 }
 
 /// `handle` as a `T`, when it is one: upstream's `dyn_cast<T>`.

@@ -1,5 +1,6 @@
 //! Checked semantic handoff between the frontend and lowering.
 
+use crate::ast_type::AstType;
 use mojito_ast::ast::{
     ArgConvention, BindingMode, CollectionKind, ImportNames, InfixOp, MethodProvenance, ParamKind,
     PrefixOp,
@@ -7,15 +8,22 @@ use mojito_ast::ast::{
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
+use mojito_dialect::kgen::types::NeverType;
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::CheckedResultAdapter;
 use mojito_types::origin::{OriginParamId, OwnerId};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{SimdDtype, Ty};
+use mojito_types::types::SimdDtype;
+use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 mod encoding;
 mod rewrite_types;
+
+pub(crate) use rewrite_types::Rewrite;
 
 /// Stable identity within one checked program. Unlike a source span this remains
 /// unique for synthesized nodes and for multiple semantic nodes at one location.
@@ -53,9 +61,9 @@ pub enum ValueCategory {
 /// Suspension is deliberately independent from raising: future coroutines,
 /// generators, and delimited continuations can introduce resume edges without
 /// being encoded as exceptions or calls.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct EffectFacts {
-    pub raises: Option<Ty>,
+    pub raises: Option<AstType>,
     pub may_suspend: bool,
     pub diverges: bool,
     /// The interior-reference generations evaluating the node makes stale,
@@ -72,10 +80,10 @@ pub struct EffectFacts {
 /// Keeping the source slot and effective convention together lets the HIR and
 /// the emitter retain caller storage without rebuilding keyword/default
 /// binding or origin-dependent `ref` mutability.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallArgument {
     pub source: CheckedCallArgumentSource,
-    pub parameter_ty: Ty,
+    pub parameter_ty: AstType,
     /// The declared ABI requires a caller place even when origin solving turns
     /// an immutable `ref` into an effective read for conflict analysis.
     pub requires_place: bool,
@@ -140,13 +148,13 @@ pub struct CheckedCallParameterArgument {
 ///
 /// These are deliberately call-local: augmented subscripts may send the same
 /// source value through different getter and setter parameter contracts.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedCallValueAdjustment {
     /// The implicit constructor `target`, applied at the conversion's own
     /// compile-time arguments (a literal source's `IntLiteral[v]`).
     ImplicitConversion {
         target: String,
-        instantiated_args: Vec<mojito_types::types::TyArg>,
+        instantiated_args: Vec<PayloadTyArg>,
         /// Whether the constructor reads its source by address: it reads
         /// it ([`ConversionSource::Read`]), and the source's type is not
         /// proven register-passable, as
@@ -158,7 +166,7 @@ pub enum CheckedCallValueAdjustment {
         target: String,
     },
     MaterializeLiteral {
-        target: Ty,
+        target: AstType,
     },
     /// The materialization of a `@__nonmaterializable` source to its
     /// target, which the `ImplicitConversion` after it converts.
@@ -172,7 +180,7 @@ pub enum CheckedCallValueAdjustment {
 /// `adjustments`, retain the original caller place when the corresponding
 /// [`CheckedCallArgument`] requires it, and emit the invalidations immediately
 /// at this call rather than at source evaluation.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallArgumentBoundary {
     pub source: CheckedCallArgumentSource,
     pub value_source: SourceSpan,
@@ -185,7 +193,7 @@ pub struct CheckedCallArgumentBoundary {
 /// Keeping this on the contract makes two calls over shared syntax independent:
 /// the source operands are still evaluated once, but conversions and mutation
 /// effects occur according to each callee's own signature.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallBoundary {
     pub arguments: Vec<CheckedCallArgumentBoundary>,
     /// Receiver/call-site generation changes, emitted at the call boundary.
@@ -197,14 +205,14 @@ pub struct CheckedCallBoundary {
 /// Nominal subscripts use this exact record rather than a reduced parallel
 /// resolver. Future syntactic call forms can share it without teaching the
 /// emitter overload resolution, origin solving, or effect inference.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallContract {
     pub target: String,
-    pub raises: Option<Ty>,
+    pub raises: Option<AstType>,
     /// Executable result type of the selected call. Reference-returning calls
     /// carry the full instantiated `ref` type here; surface expression typing
     /// still exposes the referent as a place-like value.
-    pub result_ty: Ty,
+    pub result_ty: AstType,
     /// Explicit adaptation needed after retargeting an abstract call to its
     /// concrete implementation. Concrete calls never carry an adapter.
     pub result_adapter: Option<CheckedResultAdapter>,
@@ -229,7 +237,7 @@ pub struct CheckedCallContract {
     /// the caller's binder scope, as a call's `instantiated_args`: the
     /// application the call carries. Empty when the callee declares none.
     #[serde(default)]
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub instantiated_args: Vec<PayloadTyArg>,
     pub boundary: CheckedCallBoundary,
     /// The bound a call through an archetype receiver was selected by when
     /// it differs from what the receiver's type spells: a type parameter
@@ -254,7 +262,7 @@ pub struct CheckedCallContract {
 /// therefore has no setter. In either case the receiver and indices are
 /// evaluated only once. The in-place dunder an augmented store calls on the
 /// element is the statement's own ([`CheckedStmtOp::AugAssign`]).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedSubscriptStore {
     pub getter: CheckedCallContract,
     /// Absent exactly when `getter.reference_result` is mutable and lowering
@@ -263,14 +271,14 @@ pub struct CheckedSubscriptStore {
     /// parameter's convention: taken when owned, read in place when `read`.
     pub setter: Option<CheckedCallContract>,
     /// Ordinary value type read from the getter (the referent for `ref` results).
-    pub operand_ty: Ty,
-    pub result_ty: Ty,
+    pub operand_ty: AstType,
+    pub result_ty: AstType,
 }
 
 /// The accessors a nominal subscript used as a place applies, its op's own
 /// attribute ([`CheckedOp::subscript_lvalue`]), as upstream's
 /// `SubscriptDLValue` is loaded and stored through them.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedSubscriptLValue {
     /// The place a store writes ([`CheckedSubscriptStore`]).
     Store(CheckedSubscriptStore),
@@ -303,7 +311,7 @@ impl CheckedSubscriptLValue {
 /// Lowering calls the getter into a temporary, applies the operation to the
 /// temporary, then passes it to the setter. The receiver and indices are
 /// evaluated once.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedSubscriptWriteBack {
     /// The selected `__getitem__`, also the node's callee contract
     /// ([`CheckedCallee::contract`]).
@@ -314,7 +322,7 @@ pub struct CheckedSubscriptWriteBack {
     /// The keyword the setter takes its value under.
     pub value_keyword: String,
     /// The getter's result type, the temporary's.
-    pub element: Ty,
+    pub element: AstType,
 }
 
 /// Ownership mode selected for a checked iteration expression.
@@ -357,12 +365,12 @@ pub enum IterationBindingAction {
 /// `yielded_ty` is the exact result type of `__next__`; `binding_ty` is the
 /// user-visible storage type. `mutable` is the loop variable's declared
 /// mutability.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedIterationBinding {
     pub mode: mojito_ast::ast::BindingMode,
     pub action: IterationBindingAction,
-    pub yielded_ty: Ty,
-    pub binding_ty: Ty,
+    pub yielded_ty: AstType,
+    pub binding_ty: AstType,
     pub mutable: bool,
 }
 
@@ -384,12 +392,12 @@ impl CheckedIterationBinding {
 /// collapsing to the referent.  The parallel reference fact carries the
 /// executable origin/capability contract needed by lowering, while `raises`
 /// records the selected exhaustion effect.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedIteratorCall {
     pub target: SymbolRef,
-    pub result_ty: Ty,
+    pub result_ty: AstType,
     pub reference_result: Option<mojito_types::origin::RefTy>,
-    pub raises: Option<Ty>,
+    pub raises: Option<AstType>,
     pub result_adapter: Option<CheckedResultAdapter>,
     /// The bound a call through a trait bound selects its requirement
     /// through, when it differs from what the iterator type spells
@@ -405,7 +413,7 @@ pub struct CheckedIteratorCall {
     #[serde(default)]
     pub param_decls: Vec<mojito_types::types::ParamDecl>,
     #[serde(default)]
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub instantiated_args: Vec<PayloadTyArg>,
 }
 
 impl CheckedIteratorCall {
@@ -417,8 +425,8 @@ impl CheckedIteratorCall {
     pub fn contract(&self) -> CheckedCallContract {
         CheckedCallContract {
             target: self.target.as_str().to_string(),
-            raises: self.raises.clone(),
-            result_ty: self.result_ty.clone(),
+            raises: self.raises,
+            result_ty: self.result_ty,
             result_adapter: self.result_adapter,
             receiver_requires_place: false,
             receiver_elided: false,
@@ -446,7 +454,7 @@ impl CheckedIteratorCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenericInstantiation {
     pub callee: String,
-    pub arguments: Vec<mojito_types::types::TyArg>,
+    pub arguments: Vec<PayloadTyArg>,
 }
 
 /// Fully resolved iterator protocol retained across the checked boundary.
@@ -456,7 +464,7 @@ pub struct GenericInstantiation {
 /// each time round. Both carry exact symbols, so no later phase repeats
 /// overload selection. `exhaustion` is the checked typed error `__next__`
 /// raises when the iterator is spent.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct IterationProtocol {
     pub mode: IterationMode,
     /// Target convention and result-category adaptation, filled once the
@@ -489,7 +497,7 @@ pub struct IterationProtocol {
     /// The error type the `prepare` `__iter__` raises, when it raises: the
     /// emitter calls that `__iter__` as an ordinary raising method call, as
     /// upstream's `emitForStmt` does, rather than inside the normalization.
-    pub prepare_raises: Option<Ty>,
+    pub prepare_raises: Option<AstType>,
     /// How `prepare` receives a borrowed source by address: a `ref self`
     /// `__iter__` as a mutable reference, a `read self` one of a
     /// memory-only source as an immutable one, as upstream's `lit.call`
@@ -512,14 +520,14 @@ pub struct IterationProtocol {
     #[serde(default)]
     pub prepare_param_decls: Vec<mojito_types::types::ParamDecl>,
     #[serde(default)]
-    pub prepare_instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub prepare_instantiated_args: Vec<PayloadTyArg>,
     /// The type of the iterator `prepare` produces: its `__iter__`
     /// result, resolved at the loop site (`_ListIter[Int,
     /// origin_of(xs)]`, or `C.IteratorType[origin_of(self)]` over a generic
     /// `C: Iterable`).
-    pub iterator_ty: Ty,
+    pub iterator_ty: AstType,
     pub next: Box<CheckedIteratorCall>,
-    pub exhaustion: Ty,
+    pub exhaustion: AstType,
 }
 
 impl IterationProtocol {
@@ -531,8 +539,8 @@ impl IterationProtocol {
     pub fn prepare_contract(&self) -> CheckedCallContract {
         CheckedCallContract {
             target: self.prepare.clone(),
-            raises: self.prepare_raises.clone(),
-            result_ty: self.iterator_ty.clone(),
+            raises: self.prepare_raises,
+            result_ty: self.iterator_ty,
             result_adapter: None,
             receiver_requires_place: false,
             receiver_elided: false,
@@ -598,7 +606,7 @@ impl ComptimeIteration {
                 .meta()
                 .as_value()
                 .cloned()
-                .unwrap_or_else(Ty::int),
+                .unwrap_or_else(mojito_types::types::Ty::int),
             default: None,
             callable_default: None,
             infer_only: false,
@@ -672,11 +680,11 @@ impl std::fmt::Display for ComptimeSequence {
 /// (`receiver_by_value`), as each argument's convention in `call` says of
 /// it: a middle operand is held for both of its links, so its own node
 /// records no read of it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCompareLink {
     pub target: Option<String>,
     pub call: Option<Box<CheckedCallContract>>,
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub instantiated_args: Vec<PayloadTyArg>,
     pub reflected: bool,
     pub receiver_by_value: bool,
     pub left_adjustments: Vec<CheckedCallValueAdjustment>,
@@ -691,10 +699,10 @@ pub struct CheckedCompareLink {
 /// node of its own: the selected method's contract, the compile-time
 /// arguments a generic `__bool__`'s call solved, and the conversion its
 /// raised error takes to the error type the context propagates.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedTruthinessCall {
     pub call: Box<CheckedCallContract>,
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub instantiated_args: Vec<PayloadTyArg>,
     pub raise_conversion: Option<Box<ConversionMaterialization>>,
 }
 
@@ -703,7 +711,7 @@ pub struct CheckedTruthinessCall {
 /// Upstream's emitter emits each as an op on the operand's value when it
 /// decides it; the seal makes each one a node of its own
 /// ([`CheckedOp::Implicit`]) naming the operand's node, innermost first.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum ImplicitOp {
     /// A reference to the operand's place, lent with `mutable`'s
     /// capability, where its context takes a reference rather than a value
@@ -734,7 +742,7 @@ pub enum ImplicitOp {
     /// (`getInflatedClosureTarget`). The value has no field: the emitter
     /// lowers it as an empty struct of `ty`, and declares the struct from
     /// `signature`, the callee's function type.
-    Inflate { ty: Ty, signature: Ty },
+    Inflate { ty: AstType, signature: AstType },
     /// An `Indexer` normalized through the exact checked
     /// `__mlir_index__() -> Int` method `method` before a concrete indexing
     /// operation, as upstream's `emitIndex` calls `__index__`: the operand
@@ -743,7 +751,7 @@ pub enum ImplicitOp {
     /// An exact, compile-time-only numeric literal materialized into its
     /// runtime scalar type `target`. Literal arithmetic is unbounded; the
     /// scalar has fixed-width semantics.
-    Materialize { target: Ty },
+    Materialize { target: AstType },
     /// A temporary (non-place) value a borrow needs a place of, held in the
     /// hidden slot of the anonymous owner `owner` for as long as its
     /// borrower lives, as upstream's temporary lifetime extension holds an
@@ -755,7 +763,7 @@ pub enum ImplicitOp {
     /// reads the operand as a value at `dest` through a value rebind, or
     /// retypes its place to `dest`, and the elaborator asserts the two types
     /// equal per instance.
-    Rebind { operand: Ty, dest: Ty },
+    Rebind { operand: AstType, dest: AstType },
     /// A truthiness test (`if`/`while`/ternary/comprehension filter/case
     /// guard condition, `not`'s operand, an `and`/`or` left operand) of a
     /// value that is not a `Bool`, through `x.__bool__()`, the call it
@@ -813,13 +821,13 @@ pub enum ImplicitOp {
 impl ImplicitOp {
     /// The type of the value the operation leaves: `None` when it is its
     /// operand's.
-    pub fn result_ty(&self) -> Option<Ty> {
+    pub fn result_ty(&self, ctx: &Context) -> Option<AstType> {
         match self {
-            Self::Construct(conversion) => Some(conversion.ty.clone()),
-            Self::Inflate { ty, .. } | Self::Materialize { target: ty } => Some(ty.clone()),
-            Self::IndexOf { .. } => Some(Ty::int()),
-            Self::Rebind { dest, .. } => Some(dest.clone()),
-            Self::Truthy(_) => Some(Ty::bool()),
+            Self::Construct(conversion) => Some(conversion.ty),
+            Self::Inflate { ty, .. } | Self::Materialize { target: ty } => Some(*ty),
+            Self::IndexOf { .. } => Some(AstType::int(ctx)),
+            Self::Rebind { dest, .. } => Some(*dest),
+            Self::Truthy(_) => Some(AstType::bool(ctx)),
             Self::Borrow { .. }
             | Self::Copy
             | Self::LoadNoCopy
@@ -897,13 +905,13 @@ pub struct MaterializedTemporary {
 /// materialized at the constructor's parameter `source_literal`
 /// (`#pop.int_literal_convert`), and a `@__nonmaterializable` source at
 /// its `materialization` target.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ImplicitConstruct {
     pub constructor: SymbolRef,
-    pub ty: Ty,
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
-    pub raises: Option<Ty>,
-    pub source_literal: Option<Ty>,
+    pub ty: AstType,
+    pub instantiated_args: Vec<PayloadTyArg>,
+    pub raises: Option<AstType>,
+    pub source_literal: Option<AstType>,
     pub materialization: Option<ConversionMaterialization>,
     pub source: ConversionSource,
     /// Whether the constructor returns the converted value through memory,
@@ -917,11 +925,11 @@ impl ImplicitConstruct {
     /// named by the constructor's symbol, taking its source as an owned
     /// value: a run-time materialization's conversion
     /// (`Checker::materialize_at`), which records no type of its own.
-    pub fn named(constructor: &str) -> Self {
+    pub fn named(ctx: &Context, constructor: &str) -> Self {
         let constructed = constructor.split(".__init__").next().unwrap_or(constructor);
         Self {
             constructor: SymbolRef::new(constructor),
-            ty: mojito_types::types::TyKind::Struct(SymbolRef::new(constructed), Vec::new()).into(),
+            ty: AstType(application(ctx, constructed, Vec::new())),
             instantiated_args: Vec::new(),
             raises: None,
             source_literal: None,
@@ -966,7 +974,7 @@ pub enum ReflectedFieldStep {
 /// The seal installs it as the node's op in place of the op its syntax
 /// gave it, over the syntax op's operands, as upstream's emitter emits the
 /// op it resolved the occurrence to.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum DecidedOp {
     /// A builtin MLIR op ([`CheckedOp::Mlir`]) over the call's arguments,
     /// or over a member read's object.
@@ -990,7 +998,7 @@ pub enum DecidedOp {
         /// The type a literal value (`comptime K = 3`) converts to where it
         /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
         /// conversion applies at the use, and the alias stays the literal.
-        literal_target: Option<Ty>,
+        literal_target: Option<AstType>,
     },
 }
 
@@ -1036,7 +1044,7 @@ impl DecidedOp {
                 literal_target,
             } => CheckedOp::ParamConstant {
                 value: value.clone(),
-                literal_target: literal_target.clone(),
+                literal_target: *literal_target,
                 applications: operands,
                 lifted: None,
             },
@@ -1084,7 +1092,7 @@ impl DecidedOp {
 /// `__get_litref_as_mvalue`, and the `__get_address_as_*` builtins as
 /// builtin nodes. An address builtin's operand is the place, `!lit.ref`,
 /// or `!kgen.pointer` it is spelled over.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum AddressOp {
     /// `__get_mvalue_as_litref(place)`: the `!lit.ref` of the place, under the
     /// origin the check inferred for it, `mutable` when the place's owner is.
@@ -1099,15 +1107,15 @@ pub enum AddressOp {
     /// `__get_address_as_owned_value(k)`: move the pointee out of the
     /// `!kgen.pointer` `k`, leaving it uninitialized, and transfer it as a
     /// `var` holding it would be.
-    OwnedValue { element: Ty },
+    OwnedValue { element: AstType },
     /// `_ = __get_address_as_owned_value(k)`: the owned value a discard
     /// ends is destroyed where it lies, with no move out of the address,
     /// leaving the pointee uninitialized.
-    DestroyOwnedValue { element: Ty },
+    DestroyOwnedValue { element: AstType },
     /// `__get_address_as_uninit_lvalue(k)`, the place of an assignment:
     /// the assigned value initializes the pointee of the `!kgen.pointer`
     /// `k`, destroying nothing first.
-    UninitLvalue { element: Ty },
+    UninitLvalue { element: AstType },
 }
 
 /// A variant storage op, as upstream's `!kgen.variant` storage is worked
@@ -1117,13 +1125,13 @@ pub enum AddressOp {
 /// `Variant` holds, or the `__EnumStorage[*Ts]` an `enum` or `union`
 /// holds. `alternatives` are the storage's alternatives; an index selects
 /// one, or is a parameter expression each instance closes.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum VariantOp {
     /// `__VariantStorage[*Ts](value^)` or `__EnumStorage[*Ts](payload,
     /// index=i)`: storage holding the moved payload as alternative
     /// `index`. Its operand is the payload.
     Make {
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
     },
     /// `__VariantStorage[*Ts](init_with=factory)`: placement construction.
@@ -1131,29 +1139,29 @@ pub enum VariantOp {
     /// payload of alternative `index` (no `Movable` requirement). Its
     /// operand is the factory.
     MakeInitWith {
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
-        payload: Ty,
+        payload: AstType,
     },
     /// `storage.get_discriminant()`: the index of the active alternative.
-    Tag { alternatives: Vec<Ty> },
+    Tag { alternatives: Vec<AstType> },
     /// `storage.isa[T]()`: whether alternative `index` is active.
     Is {
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
     },
     /// `storage[T]`, or an enum storage's `storage[id]`: the place of
     /// alternative `index`'s payload inside the storage, the storage's
     /// `value` interior region where the check recorded one.
     Project {
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
         interior: Option<mojito_types::origin::OriginPlace>,
     },
     /// `storage.unsafe_get[T]()`: the payload of alternative `index`, read
     /// where it lies; as a place, the payload's place.
     Get {
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
     },
     /// `storage^.unwrap[T]()`: consume the storage and move out alternative
@@ -1161,7 +1169,7 @@ pub enum VariantOp {
     /// `_VariantStorage.unwrap` takes the pointee. `Variant.unwrap` tests
     /// the tag first.
     Take {
-        alternatives: Vec<Ty>,
+        alternatives: Vec<AstType>,
         index: mojito_types::types::VariantIndex,
     },
 }
@@ -1203,7 +1211,7 @@ impl VariantOp {
     /// construction's storage type arguments (`__VariantStorage[*Ts]`), and
     /// each alternative an operation selects (`isa[T]`, `storage[T]`), a
     /// symbolic one as the parameter expression each instance closes.
-    pub fn attributes(&self) -> (Vec<&Ty>, Vec<&mojito_types::param_expr::ParamExpr>) {
+    pub fn attributes(&self) -> (Vec<&AstType>, Vec<&mojito_types::param_expr::ParamExpr>) {
         let alternatives = self.alternatives();
         let selected: Vec<&mojito_types::types::VariantIndex> = match self {
             Self::Make { alternatives, .. } | Self::MakeInitWith { alternatives, .. } => {
@@ -1229,7 +1237,7 @@ impl VariantOp {
     }
 
     /// The alternatives of the storage the op works on.
-    pub fn alternatives(&self) -> &[Ty] {
+    pub fn alternatives(&self) -> &[AstType] {
         match self {
             Self::Make { alternatives, .. }
             | Self::MakeInitWith { alternatives, .. }
@@ -1444,11 +1452,11 @@ impl MlirOpKind {
 /// the struct and own arguments that constructor takes. `reads` is set
 /// when the converting constructor reads the materialized value rather
 /// than consuming it, so a memory-only one is passed from its storage.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConversionMaterialization {
     pub constructor: String,
-    pub ty: Ty,
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub ty: AstType,
+    pub instantiated_args: Vec<PayloadTyArg>,
     pub reads: bool,
     /// Whether the constructor that reads the value takes it by address:
     /// it `reads` it, and the value's type is not proven register-passable
@@ -1483,7 +1491,7 @@ pub enum TransferVerdict {
 /// as upstream emits a display as its constructor's call
 /// (`List(a, b, __list_literal__=None)`) and `T()` over a type parameter as
 /// the call of the initializer `T`'s witness provides.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedConstruction {
     /// A comprehension resolved to a nominal constructor and insertion
     /// protocol. The emitter lowers it as ordinary construction plus exact
@@ -1507,9 +1515,9 @@ pub enum CheckedConstruction {
 /// the one among its bounds, or the traits they refine, declaring a
 /// nullary `__init__` for `T()`, `Defaultable` where only a conformance
 /// proves it, and `Copyable` for `T(copy=x)`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedInitializer {
-    pub ty: Ty,
+    pub ty: AstType,
     pub trait_name: String,
     pub requirement: SymbolRef,
 }
@@ -1517,7 +1525,7 @@ pub struct CheckedInitializer {
 impl CheckedInitializer {
     /// `T(copy=x)`'s witness at `ty`: `Copyable`'s `__init__(out self, *,
     /// copy: Self)` ([`mojito_dialect::declaration::TraitDeclaration::copy_initializer`]).
-    pub fn copy(ty: Ty) -> Self {
+    pub fn copy(ty: AstType) -> Self {
         Self {
             ty,
             trait_name: "Copyable".to_string(),
@@ -1531,9 +1539,9 @@ impl CheckedInitializer {
 }
 
 /// A comprehension's construction ([`CheckedConstruction::Collection`]).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CollectionConstruction {
-    pub target: Ty,
+    pub target: AstType,
     /// The insertion method (`append`, `add`, or `__setitem__`), called
     /// once per element on the empty collection `constructor` builds, as
     /// upstream's `emitComprehension` does.
@@ -1546,9 +1554,9 @@ pub struct CollectionConstruction {
 /// One element of a tuple being destructured: how it is read from the
 /// tuple, and, when the target nests a tuple at that position, the plan
 /// for its own elements.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedTupleUnpackElement {
-    pub ty: Ty,
+    pub ty: AstType,
     pub accessor: Option<String>,
     /// The accessor's own compile-time parameters, which the element's
     /// index binds (`Tuple.__getitem_param__[index: Int]`).
@@ -1557,7 +1565,7 @@ pub struct CheckedTupleUnpackElement {
     /// `param_decls`, as [`CheckedCallContract::instantiated_args`]: the
     /// element's index in the accessor's argument binder.
     #[serde(default)]
-    pub instantiated_args: Vec<mojito_types::types::TyArg>,
+    pub instantiated_args: Vec<PayloadTyArg>,
     /// The owner of the hidden slot an unpacked temporary lives in while
     /// its elements are read through references into it.
     pub temporary: Option<mojito_types::origin::OwnerId>,
@@ -1582,10 +1590,10 @@ pub struct CheckedTupleUnpackElement {
 /// A destructuring statement's declared leaf: the binding it introduces and
 /// that binding's storage type, as an upstream op holds its results'
 /// attributes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DeclaredLeaf {
     pub binding: Option<mojito_types::origin::OwnerId>,
-    pub binding_ty: Option<Ty>,
+    pub binding_ty: Option<AstType>,
 }
 
 /// One expression in the typed semantic arena.
@@ -1605,13 +1613,13 @@ pub struct CheckedExpr {
     pub span: Span,
     pub source: Option<String>,
     pub syntax_id: SyntaxId,
-    pub ty: Option<Ty>,
+    pub ty: Option<AstType>,
     /// Type physically stored at this place. For a reference-valued field this
     /// is `TyKind::Ref`, while `ty` is the referent produced by an ordinary read.
-    pub place_ty: Option<Ty>,
+    pub place_ty: Option<AstType>,
     /// Resolved destination type when this expression initializes an annotated
     /// or inferred binding. Lowering must not re-resolve its source annotation.
-    pub binding_ty: Option<Ty>,
+    pub binding_ty: Option<AstType>,
     pub category: ValueCategory,
     pub binding: Option<mojito_types::origin::OwnerId>,
     pub effects: EffectFacts,
@@ -1637,11 +1645,10 @@ impl CheckedExpr {
     /// value-parameterized struct the receiver may spell that struct's
     /// binders (`W[Self.k]`), which the elaborator substitutes as it does
     /// any binder of the body.
-    pub fn static_receiver(&self) -> Option<Ty> {
-        self.ty.clone().filter(|ty| {
-            ty.kind()
-                .as_non_simd_struct()
-                .is_some_and(|(_, arguments)| !arguments.is_empty())
+    pub fn static_receiver(&self, ctx: &Context) -> Option<AstType> {
+        self.ty.filter(|ty| {
+            ty.non_simd_struct(ctx)
+                .is_some_and(|instance| !instance.args.is_empty())
         })
     }
 
@@ -1649,9 +1656,9 @@ impl CheckedExpr {
     /// this node is the read's object (`P[Int].st`, `Int.__add__`'s
     /// `SIMD[DType.int, 1]`): its [`Self::static_receiver`], or its type
     /// when that is a `SIMD`.
-    pub fn static_value_receiver(&self) -> Option<Ty> {
-        self.static_receiver()
-            .or_else(|| self.ty.clone().filter(|ty| ty.kind().is_simd()))
+    pub fn static_value_receiver(&self, ctx: &Context) -> Option<AstType> {
+        self.static_receiver(ctx)
+            .or_else(|| self.ty.filter(|ty| ty.is_simd(ctx)))
     }
 }
 
@@ -1668,7 +1675,7 @@ impl CheckedExpr {
 /// check recorded at the op ([`CheckedOp::callee`]). Every field is what
 /// the check decided; an absent one is a decision the check did not make
 /// for this callee.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallee {
     /// The callable the check resolved the op to.
     pub target: Option<String>,
@@ -1680,7 +1687,7 @@ pub struct CheckedCallee {
     /// arguments' types (`size(Counter[4](1))` binds `n = 4`) included: the
     /// emitter carries them as compile-time data, so the elaborator binds a
     /// parameter no run-time parameter or result spells.
-    pub instantiated_args: Option<Vec<mojito_types::types::TyArg>>,
+    pub instantiated_args: Option<Vec<PayloadTyArg>>,
     /// The declared parameters of a parameterized method applied in place
     /// (`receiver.method[parameters](arguments)`, an `Invoke` of a
     /// `Member`): lowering emits an ordinary method call rather than a
@@ -1690,7 +1697,7 @@ pub struct CheckedCallee {
     /// explicit compile-time arguments, with the complete arguments in
     /// declaration order, defaults included: the substitution witness an
     /// indirect call's op keeps.
-    pub callable_contract: Option<(Ty, Vec<mojito_types::types::TyArg>)>,
+    pub callable_contract: Option<(AstType, Vec<PayloadTyArg>)>,
     /// The function whose declared defaults fill the arguments a call through a
     /// function value leaves out, as the value's type names it
     /// ([`FuncTy::defaults`](mojito_types::types::FuncTy::defaults)).
@@ -1754,8 +1761,39 @@ pub struct CheckedCallee {
 
 impl CheckedCallee {
     /// Whether the check selected nothing for this callee.
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+    pub const fn is_empty(&self) -> bool {
+        let Self {
+            target,
+            contract,
+            instantiated_args,
+            param_decls,
+            callable_contract,
+            callable_defaults,
+            conventions,
+            capture_accesses,
+            raise_conversion,
+            borrowed_arguments,
+            view_result,
+            receiver_value_result,
+            display,
+            interior_reference,
+            construction,
+        } = self;
+        target.is_none()
+            && contract.is_none()
+            && instantiated_args.is_none()
+            && param_decls.is_none()
+            && callable_contract.is_none()
+            && callable_defaults.is_none()
+            && conventions.is_none()
+            && capture_accesses.is_none()
+            && raise_conversion.is_none()
+            && borrowed_arguments.is_none()
+            && view_result.is_none()
+            && !*receiver_value_result
+            && !*display
+            && interior_reference.is_none()
+            && construction.is_none()
     }
 
     /// The function the callee names: its contract's target, else the
@@ -1805,7 +1843,7 @@ pub enum CheckedOp {
     /// check lifted out of it, chosen from the emitted candidates
     /// ([`crate::emitted::EmittedExpr::applications`]).
     TypeValue {
-        ty: Option<Ty>,
+        ty: Option<AstType>,
         applications: Vec<CheckedNodeId>,
     },
     /// A compile-time value read as a run-time value, as upstream's
@@ -1828,7 +1866,7 @@ pub enum CheckedOp {
     /// `None` for a read of a compile-time value.
     ParamConstant {
         value: mojito_types::param_expr::ParamExpr,
-        literal_target: Option<Ty>,
+        literal_target: Option<AstType>,
         applications: Vec<CheckedNodeId>,
         lifted: Option<CheckedNodeId>,
     },
@@ -2521,7 +2559,7 @@ impl CheckedOp {
             | Self::IsRunInComptimeInterpreter
             | Self::Identifier(..) => self.clone(),
             Self::TypeValue { ty, applications } => Self::TypeValue {
-                ty: ty.clone(),
+                ty: *ty,
                 applications: values(map, applications),
             },
             Self::ParamConstant {
@@ -2531,7 +2569,7 @@ impl CheckedOp {
                 lifted,
             } => Self::ParamConstant {
                 value: value.clone(),
-                literal_target: literal_target.clone(),
+                literal_target: *literal_target,
                 applications: values(map, applications),
                 lifted: lifted.map(|lifted| map.expression(lifted)),
             },
@@ -2789,7 +2827,7 @@ pub enum CheckedParamArg {
     /// With the nodes of the applications the check lifted out of it, or
     /// of the lambda it is, whose hidden `def` its scope declares.
     Attribute {
-        value: Option<mojito_types::types::TyArg>,
+        value: Option<PayloadTyArg>,
         applications: Vec<CheckedNodeId>,
     },
     Value(CheckedNodeId),
@@ -2880,7 +2918,7 @@ pub struct BracketBinding {
 impl BracketBinding {
     /// The attributes laid out by the bracket arguments' source positions,
     /// `None` for a run-time value and for a position bound to nothing.
-    pub fn source_order(&self) -> Vec<Option<mojito_types::types::TyArg>> {
+    pub fn source_order(&self) -> Vec<Option<PayloadTyArg>> {
         let len = self
             .slots
             .iter()
@@ -2905,12 +2943,7 @@ impl BracketBinding {
 
     /// Set the attribute of the argument at source `position`, bound in
     /// declared slot `index` when no slot holds it yet.
-    pub fn set(
-        &mut self,
-        index: usize,
-        position: usize,
-        attribute: Option<mojito_types::types::TyArg>,
-    ) {
+    pub fn set(&mut self, index: usize, position: usize, attribute: Option<PayloadTyArg>) {
         if let Some(bound) = self
             .slots
             .iter_mut()
@@ -2950,7 +2983,7 @@ impl BracketBinding {
 #[derive(Debug, Clone)]
 pub struct BracketBound {
     pub position: usize,
-    pub attribute: Option<mojito_types::types::TyArg>,
+    pub attribute: Option<PayloadTyArg>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3069,7 +3102,7 @@ pub struct CheckedStmt {
     /// name writes.
     pub binding: Option<mojito_types::origin::OwnerId>,
     /// The checked type of a binding the statement introduces.
-    pub binding_ty: Option<Ty>,
+    pub binding_ty: Option<AstType>,
 }
 
 impl CheckedStmt {
@@ -3265,7 +3298,7 @@ pub enum CheckedStmtOp {
     /// routes the raise by ([`CheckedRaiseRoute`]).
     Raise {
         value: CheckedNodeId,
-        raised: Option<Ty>,
+        raised: Option<AstType>,
     },
     Import {
         path: Vec<String>,
@@ -3760,7 +3793,7 @@ impl CheckedStmtOp {
             Self::Return(value) => Self::Return(value.map(|value| map.expression(value))),
             Self::Raise { value, raised } => Self::Raise {
                 value: map.expression(*value),
-                raised: raised.clone(),
+                raised: *raised,
             },
             Self::Expr(value) => Self::Expr(map.expression(*value)),
             Self::With { items, body } => Self::With {
@@ -3889,18 +3922,18 @@ pub struct CheckedSignature {
     pub parameters: Vec<mojito_types::types::ParamDecl>,
     /// Each declared parameter's checked type, in declaration order (the
     /// receiver excluded), aligned with the declaration's parameters.
-    pub params: Vec<Option<Ty>>,
+    pub params: Vec<Option<AstType>>,
     /// Aligned with `params`: the type each default solves the binders its
     /// parameter's type names to, where it solves any
     /// ([`AnnotationSite::FunctionParamDefault`]).
-    pub defaults: Vec<Option<Ty>>,
-    pub result: Option<Ty>,
+    pub defaults: Vec<Option<AstType>>,
+    pub result: Option<AstType>,
     pub effect: Option<DeclarationEffect>,
     /// A method's receiver type where argument 0 declares one other than
     /// `Self`: a custom receiver's (`@__allow_legacy_custom_self_type`) or
     /// a refined `out self`'s (`out self: Scalar[target_dtype]`); `None`
     /// for `Self` and for a free function.
-    pub receiver: Option<Ty>,
+    pub receiver: Option<AstType>,
 }
 
 impl CheckedSignature {
@@ -3912,14 +3945,14 @@ impl CheckedSignature {
     }
 
     /// The checked type of the declared parameter at `index`.
-    pub fn param(&self, index: usize) -> Option<&Ty> {
+    pub fn param(&self, index: usize) -> Option<&AstType> {
         self.params.get(index)?.as_ref()
     }
 
     /// The type the default of the declared parameter at `index` is
     /// evaluated at: the type it solves the parameter's binders to, else
     /// the parameter's own.
-    pub fn default_param(&self, index: usize) -> Option<&Ty> {
+    pub fn default_param(&self, index: usize) -> Option<&AstType> {
         self.defaults
             .get(index)
             .and_then(Option::as_ref)
@@ -3978,7 +4011,7 @@ pub struct CheckedStruct {
 pub struct CheckedField {
     pub name: String,
     /// Absent where the check recorded none.
-    pub ty: Option<Ty>,
+    pub ty: Option<AstType>,
     /// The convention of the field's parameter in the struct's synthesized
     /// fieldwise `__init__` ([`ConformanceFacts::fieldwise_conventions`]);
     /// absent for a read, and for a struct with no such constructor.
@@ -4128,7 +4161,7 @@ pub struct CheckedTraitComptime {
 pub struct CheckedExcept {
     pub name: Option<String>,
     pub binding: Option<mojito_types::origin::OwnerId>,
-    pub error_ty: Option<Ty>,
+    pub error_ty: Option<AstType>,
     pub body: Vec<CheckedStmtId>,
 }
 
@@ -4137,9 +4170,9 @@ pub struct CheckedExcept {
 /// A `try` with several `except` clauses routes each raise to the first
 /// handler whose type it converts to, as upstream's
 /// `finalizeErrorSlotsForHandler` stamps each raise site with its index.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedRaiseRoute {
-    pub raised: Ty,
+    pub raised: AstType,
     pub handler: u32,
 }
 
@@ -4158,7 +4191,7 @@ pub struct TryHandling {
 pub struct HandlerFacts {
     pub name: Option<String>,
     pub binding: Option<mojito_types::origin::OwnerId>,
-    pub error_ty: Ty,
+    pub error_ty: AstType,
 }
 
 /// One `with` item: its context as a node.
@@ -4929,7 +4962,7 @@ impl CheckedTarget {
                 name: name.clone(),
                 mode: *mode,
                 binding: *binding,
-                binding_ty: binding_ty.clone(),
+                binding_ty: *binding_ty,
             },
             CheckedTargetKind::Place(place) => CheckedTargetKind::Place(map.expression(*place)),
             CheckedTargetKind::Tuple(items) => {
@@ -4968,7 +5001,7 @@ pub enum CheckedTargetKind {
         name: String,
         mode: BindingMode,
         binding: Option<mojito_types::origin::OwnerId>,
-        binding_ty: Option<Ty>,
+        binding_ty: Option<AstType>,
     },
     Place(CheckedNodeId),
     Tuple(Vec<CheckedTarget>),
@@ -4982,11 +5015,11 @@ pub enum CheckedSequenceTarget {
     Star(CheckedTarget),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedComprehensionBinding {
     pub name: String,
     pub owner: mojito_types::origin::OwnerId,
-    pub ty: Ty,
+    pub ty: AstType,
     pub plan: CheckedIterationBinding,
     /// Whether this binding's storage is droppable in the checked constraint
     /// environment at its introduction site. Conditional generic conformances
@@ -4997,7 +5030,7 @@ pub struct CheckedComprehensionBinding {
 /// The storage struct of a capture-list closure, as the check derived it
 /// from the closure's captures: one field per capture, in capture order,
 /// and the conformances upstream's `liftClosure` gives it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedClosureStorage {
     /// The struct's symbol, `<lifted>$__storage` as upstream's
     /// `ClosureEmitter` names `fn::__storage`, which the check's last step
@@ -5011,7 +5044,7 @@ pub struct CheckedClosureStorage {
     /// The closure trait the struct conforms to, as upstream's
     /// `emitClosure` declares the conformance: the closure's function
     /// type, its captures a `Capturing` environment.
-    pub contract: Ty,
+    pub contract: AstType,
     /// The closure's positional collector (`*args`), whose name and
     /// declared convention its function type does not spell, as the
     /// storage's `__call__` declares them. `None` without one.
@@ -5115,13 +5148,13 @@ pub enum StoragePassability {
 }
 
 /// One field of a [`CheckedClosureStorage`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedStorageField {
     /// The capture's name.
     pub name: String,
     /// The value it holds, or a reference field's referent: a captured
     /// sibling closure's own type when the field refers to it.
-    pub ty: Ty,
+    pub ty: AstType,
     /// A reference capture's field, `None` for an owned one (`var` or
     /// moved).
     pub reference: Option<StorageReference>,
@@ -5145,14 +5178,14 @@ pub struct StorageReference {
     pub origin: OriginParamId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCapture {
     pub name: String,
     pub binding: mojito_types::origin::OwnerId,
     /// Exact storage type at the captured binding. This is retained even when
     /// the capture is explicit but unused by the closure body, so forwarding
     /// through an intermediate lifted function remains fully typed.
-    pub ty: Ty,
+    pub ty: AstType,
     pub kind: mojito_ast::ast::CaptureKind,
     /// Canonical outer-owner effects retained by this environment entry. Owned
     /// copy/move captures contribute only loans already stored in their value;
@@ -5351,9 +5384,13 @@ impl CheckedTables {
     /// its own ends the block, as does a `with` whose body does and a
     /// `try` whose `finally` does, or whose normal path (its body, or the
     /// `else` after it) and every handler do; any other loop never does.
-    pub fn live_statements<'a>(&self, body: &'a [CheckedStmtId]) -> &'a [CheckedStmtId] {
+    pub fn live_statements<'a>(
+        &self,
+        ctx: &Context,
+        body: &'a [CheckedStmtId],
+    ) -> &'a [CheckedStmtId] {
         body.iter()
-            .position(|id| self.ends_block(*id))
+            .position(|id| self.ends_block(ctx, *id))
             .map_or(body, |last| &body[..=last])
     }
 
@@ -5385,14 +5422,14 @@ impl CheckedTables {
     /// Whether statement `id` is an expression statement whose checked
     /// value is `Never`: a call whose callee never returns, which ends its
     /// block as the pin's `!kgen.never` call does.
-    pub fn never_returns(&self, id: CheckedStmtId) -> bool {
+    pub fn never_returns(&self, ctx: &Context, id: CheckedStmtId) -> bool {
         self.statement(id)
             .and_then(|statement| match &statement.op {
                 CheckedStmtOp::Expr(node) => self.expression(*node),
                 _ => None,
             })
             .and_then(|node| node.ty.as_ref())
-            .is_some_and(|ty| *ty == mojito_types::types::TyKind::Never)
+            .is_some_and(|ty| ty.isa::<NeverType>(ctx))
     }
 
     /// The tables of one lowering unit: the statement `root` and every node
@@ -5537,7 +5574,7 @@ impl CheckedTables {
     }
 
     /// Whether statement `id` ends its block, per [`Self::live_statements`].
-    fn ends_block(&self, id: CheckedStmtId) -> bool {
+    fn ends_block(&self, ctx: &Context, id: CheckedStmtId) -> bool {
         self.statement(id)
             .is_some_and(|statement| match &statement.op {
                 CheckedStmtOp::Return(_)
@@ -5545,9 +5582,9 @@ impl CheckedTables {
                 | CheckedStmtOp::Continue
                 | CheckedStmtOp::Raise { .. } => true,
                 CheckedStmtOp::ComptimeAssert { fails, .. } => *fails,
-                CheckedStmtOp::Expr(_) => self.never_returns(id),
+                CheckedStmtOp::Expr(_) => self.never_returns(ctx, id),
                 CheckedStmtOp::Scope(body) | CheckedStmtOp::With { body, .. } => {
-                    self.body_ends_block(body)
+                    self.body_ends_block(ctx, body)
                 }
                 CheckedStmtOp::While {
                     cond: CheckedCondition::Expr(cond),
@@ -5556,7 +5593,7 @@ impl CheckedTables {
                 } => {
                     self.expression(*cond)
                         .is_some_and(|node| matches!(node.op, CheckedOp::Bool(true)))
-                        && !self.body_breaks_loop(body)
+                        && !self.body_breaks_loop(ctx, body)
                 }
                 CheckedStmtOp::Try {
                     body,
@@ -5567,18 +5604,20 @@ impl CheckedTables {
                 } => {
                     finalbody
                         .as_deref()
-                        .is_some_and(|finalbody| self.body_ends_block(finalbody))
-                        || ((self.body_ends_block(body)
+                        .is_some_and(|finalbody| self.body_ends_block(ctx, finalbody))
+                        || ((self.body_ends_block(ctx, body)
                             || orelse
                                 .as_deref()
-                                .is_some_and(|orelse| self.body_ends_block(orelse)))
+                                .is_some_and(|orelse| self.body_ends_block(ctx, orelse)))
                             && handlers
                                 .iter()
-                                .all(|handler| self.body_ends_block(&handler.body)))
+                                .all(|handler| self.body_ends_block(ctx, &handler.body)))
                 }
                 CheckedStmtOp::If { branches, orelse } => orelse.as_deref().is_some_and(|orelse| {
-                    self.body_ends_block(orelse)
-                        && branches.iter().all(|(_, body)| self.body_ends_block(body))
+                    self.body_ends_block(ctx, orelse)
+                        && branches
+                            .iter()
+                            .all(|(_, body)| self.body_ends_block(ctx, body))
                 }),
                 CheckedStmtOp::ComptimeIf {
                     branches,
@@ -5589,39 +5628,39 @@ impl CheckedTables {
                     branches
                         .iter()
                         .zip(taken)
-                        .all(|((_, body), taken)| !taken || self.body_ends_block(body))
+                        .all(|((_, body), taken)| !taken || self.body_ends_block(ctx, body))
                         && (!orelse_taken
                             || orelse
                                 .as_deref()
-                                .is_some_and(|orelse| self.body_ends_block(orelse)))
+                                .is_some_and(|orelse| self.body_ends_block(ctx, orelse)))
                 }
                 _ => false,
             })
     }
 
     /// Whether the live statements of `body` end it.
-    fn body_ends_block(&self, body: &[CheckedStmtId]) -> bool {
-        self.live_statements(body)
+    fn body_ends_block(&self, ctx: &Context, body: &[CheckedStmtId]) -> bool {
+        self.live_statements(ctx, body)
             .last()
-            .is_some_and(|last| self.ends_block(*last))
+            .is_some_and(|last| self.ends_block(ctx, *last))
     }
 
     /// Whether a live `break` in `body` leaves the loop `body` belongs to:
     /// one not nested in an inner run-time loop's body, which owns it.
-    fn body_breaks_loop(&self, body: &[CheckedStmtId]) -> bool {
-        self.live_statements(body).iter().any(|id| {
+    fn body_breaks_loop(&self, ctx: &Context, body: &[CheckedStmtId]) -> bool {
+        self.live_statements(ctx, body).iter().any(|id| {
             self.statement(*id)
                 .is_some_and(|statement| match &statement.op {
                     CheckedStmtOp::Break => true,
                     CheckedStmtOp::While { orelse, .. } | CheckedStmtOp::For { orelse, .. } => {
                         orelse
                             .as_deref()
-                            .is_some_and(|orelse| self.body_breaks_loop(orelse))
+                            .is_some_and(|orelse| self.body_breaks_loop(ctx, orelse))
                     }
                     op => op
                         .bodies()
                         .into_iter()
-                        .any(|body| self.body_breaks_loop(body)),
+                        .any(|body| self.body_breaks_loop(ctx, body)),
                 })
         })
     }
@@ -5635,10 +5674,10 @@ impl CheckedTables {
 /// elaborator owes their equality per instance after substitution.
 /// `by_value` holds for a trivially register-passable operand, which is
 /// rebound as the register it is rather than through its address.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RebindAssertion {
-    pub operand: Ty,
-    pub dest: Ty,
+    pub operand: AstType,
+    pub dest: AstType,
     pub by_value: bool,
 }
 
@@ -5803,7 +5842,7 @@ impl OccurrenceIndex {
 pub struct CheckedProgram {
     /// Every warning the check recorded, in source order.
     warnings: Vec<Warning>,
-    checked_types: HashMap<AnnotationSite, Ty>,
+    checked_types: HashMap<AnnotationSite, AstType>,
     generic_parameters: HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
     tables: Arc<CheckedTables>,
     explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
@@ -5839,7 +5878,7 @@ pub struct ConformanceFacts {
     /// Each struct's unparameterized associated types (`Element` of `List`),
     /// sorted by member, each over the struct's own binders. The elaborator
     /// solves `C.Element` from them once `C` is bound to an instance.
-    pub associated: HashMap<String, Vec<(String, mojito_types::types::Ty)>>,
+    pub associated: HashMap<String, Vec<(String, AstType)>>,
     /// Each struct's parameterized associated types (`IteratorType[o]` of
     /// `List`), sorted by member; see
     /// [`mojito_dialect::declaration::StructDeclaration::parameterized_associated_types`].
@@ -6002,10 +6041,10 @@ pub enum CheckedTransferDest {
 
 /// the declaration returns a reference. Recorded per callable so lowering
 /// never re-reads source `raises`/return annotations.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeclarationEffect {
     pub raises: bool,
-    pub error: Option<Ty>,
+    pub error: Option<AstType>,
     pub returns_reference: bool,
     /// A struct member's trailing `where` clauses, one entry per clause,
     /// over the owner's and the member's binders. A clause that does not
@@ -6044,16 +6083,17 @@ impl CheckedProgram {
 
     /// The module the check sealed: its checked `tables`, already
     /// declared, beside the declaration `sites` they were sealed with, the
-    /// `occurrences` lookups, and the `declarations` tables. Nothing is
-    /// inferred or composed again.
+    /// `occurrences` lookups, and the `declarations` tables. Its types are
+    /// nodes of `ctx`. Nothing is inferred or composed again.
     pub fn new(
+        ctx: &Context,
         tables: CheckedTables,
         sites: DeclarationSites,
         occurrences: OccurrenceIndex,
         declarations: DeclarationTables,
     ) -> Self {
         let mut program = Self::assembled(tables, sites, occurrences, declarations);
-        program.collect_closure_uses();
+        program.collect_closure_uses(ctx);
         program
     }
 
@@ -6115,12 +6155,12 @@ impl CheckedProgram {
         &self.constants
     }
 
-    pub fn checked_type_at(&self, site: &AnnotationSite) -> Option<&Ty> {
+    pub fn checked_type_at(&self, site: &AnnotationSite) -> Option<&AstType> {
         self.checked_types.get(site)
     }
 
     /// The function type of the `def` whose statement node is `statement`.
-    pub fn function_type(&self, statement: &CheckedStmt) -> Option<&Ty> {
+    pub fn function_type(&self, statement: &CheckedStmt) -> Option<&AstType> {
         self.checked_type_at(&AnnotationSite::FunctionType {
             module: statement.module.clone(),
             declaration: statement.span,
@@ -6200,7 +6240,7 @@ impl CheckedProgram {
         location.source.as_deref()
     }
 
-    pub(crate) const fn checked_types(&self) -> &HashMap<AnnotationSite, Ty> {
+    pub(crate) const fn checked_types(&self) -> &HashMap<AnnotationSite, AstType> {
         &self.checked_types
     }
 
@@ -6263,7 +6303,7 @@ impl CheckedProgram {
 /// package unit's rows ([`CheckedProgram::installed`]).
 #[derive(Debug, Default)]
 pub struct DeclarationSites {
-    pub checked_types: HashMap<AnnotationSite, Ty>,
+    pub checked_types: HashMap<AnnotationSite, AstType>,
     pub generic_parameters: HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
     pub declaration_effects: HashMap<AnnotationSite, DeclarationEffect>,
     /// The symbol each overloaded module `def` lowers to, as the check
@@ -6307,7 +6347,7 @@ pub trait NodeMap {
 /// overloaded declaration.
 #[derive(Clone, Copy)]
 pub(crate) struct Signatures<'a> {
-    pub(crate) checked_types: &'a HashMap<AnnotationSite, Ty>,
+    pub(crate) checked_types: &'a HashMap<AnnotationSite, AstType>,
     pub(crate) generic_parameters: &'a HashMap<GenericSite, Vec<mojito_types::types::ParamDecl>>,
     pub(crate) declaration_effects: &'a HashMap<AnnotationSite, DeclarationEffect>,
     pub(crate) fieldwise_conventions: &'a HashMap<String, Vec<Option<ArgConvention>>>,
@@ -6348,7 +6388,7 @@ impl Signatures<'_> {
                             syntax,
                             param,
                         })
-                        .cloned()
+                        .copied()
                 })
                 .collect(),
             defaults: (0..arity)
@@ -6360,10 +6400,10 @@ impl Signatures<'_> {
                             syntax,
                             param,
                         })
-                        .cloned()
+                        .copied()
                 })
                 .collect(),
-            result: self.checked_types.get(&result).cloned(),
+            result: self.checked_types.get(&result).copied(),
             effect: self.declaration_effects.get(&result).cloned(),
             receiver: None,
         }
@@ -6402,7 +6442,7 @@ impl Signatures<'_> {
                             method,
                             param,
                         })
-                        .cloned()
+                        .copied()
                 })
                 .collect(),
             defaults: (0..arity)
@@ -6414,10 +6454,10 @@ impl Signatures<'_> {
                             method,
                             param,
                         })
-                        .cloned()
+                        .copied()
                 })
                 .collect(),
-            result: self.checked_types.get(&result).cloned(),
+            result: self.checked_types.get(&result).copied(),
             effect: self.declaration_effects.get(&result).cloned(),
             receiver: self
                 .checked_types
@@ -6426,7 +6466,7 @@ impl Signatures<'_> {
                     declaration: declaration.to_string(),
                     method,
                 })
-                .cloned(),
+                .copied(),
         }
     }
 
@@ -6499,7 +6539,7 @@ impl Signatures<'_> {
                         declaration: structure.to_string(),
                         field,
                     })
-                    .cloned(),
+                    .copied(),
             })
             .collect()
     }
@@ -6510,6 +6550,7 @@ impl Signatures<'_> {
 /// it. A bracket is classified by `bracket_base`, the name its written
 /// base spells ([`Expr::bracket_application`]).
 pub(crate) fn expression_node(
+    ctx: &Context,
     id: CheckedNodeId,
     op: CheckedOp,
     at: (Span, Option<String>, SyntaxId),
@@ -6517,7 +6558,7 @@ pub(crate) fn expression_node(
     bracket_base: Option<&str>,
 ) -> CheckedExpr {
     let (span, source, syntax_id) = at;
-    let result = result_convention(facts, &op);
+    let result = result_convention(ctx, facts, &op);
     let op = match op {
         CheckedOp::Named { target, value, .. } => CheckedOp::Named {
             target,
@@ -6533,14 +6574,14 @@ pub(crate) fn expression_node(
         .with_projected_interior(facts.interior_reference.as_ref());
     CheckedExpr {
         id,
-        category: value_category(facts, &op, bracket_base),
+        category: value_category(ctx, facts, &op, bracket_base),
         op,
         span,
         source,
         syntax_id,
-        ty: facts.ty.clone(),
-        place_ty: facts.place_ty.clone(),
-        binding_ty: facts.binding_ty.clone(),
+        ty: facts.ty,
+        place_ty: facts.place_ty,
+        binding_ty: facts.binding_ty,
         binding: facts.binding,
         effects: EffectFacts {
             invalidations: facts.interior_invalidations.clone().unwrap_or_default(),
@@ -6564,7 +6605,7 @@ pub(crate) fn expression_node(
 /// operand as an argument. A literal's materialization applies
 /// only to a node of literal type that nothing else converts or borrows,
 /// and a literal not materialized at its own node holds no temporary.
-pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
+pub(crate) fn implicit_ops(ctx: &Context, facts: &NodeFacts) -> Vec<ImplicitOp> {
     let conversion = facts.implicit_conversion.clone().map(ImplicitOp::Construct);
     let index = facts.index_normalization.as_ref();
     let literal = matches!(
@@ -6576,7 +6617,10 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
         .as_deref()
         .filter(|operation| match operation {
             ImplicitOp::Materialize { .. } => {
-                facts.ty.as_ref().is_some_and(Ty::is_numeric_literal)
+                facts
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| ty.is_numeric_literal(ctx))
                     && facts.implicit_conversion.is_none()
                     && facts.index_normalization.is_none()
                     && facts.reference_value_use.is_none()
@@ -6595,10 +6639,10 @@ pub(crate) fn implicit_ops(facts: &NodeFacts) -> Vec<ImplicitOp> {
     let rebind = facts
         .rebind_assertion
         .as_ref()
-        .filter(|assertion| assertion.operand != assertion.dest)
+        .filter(|assertion| !assertion.operand.is_equal_canon(ctx, assertion.dest))
         .map(|assertion| ImplicitOp::Rebind {
-            operand: assertion.operand.clone(),
-            dest: assertion.dest.clone(),
+            operand: assertion.operand,
+            dest: assertion.dest,
         });
     let truthy = facts
         .truthiness_condition
@@ -6667,11 +6711,11 @@ fn argument_ops(facts: &NodeFacts) -> impl Iterator<Item = ImplicitOp> {
 /// merged value in registers when the check proved it register-passable,
 /// and any other's through a slot when the check found its selected
 /// callee returns it through memory.
-fn result_convention(facts: &NodeFacts, op: &CheckedOp) -> ResultConvention {
+fn result_convention(ctx: &Context, facts: &NodeFacts, op: &CheckedOp) -> ResultConvention {
     let merged = match op {
         CheckedOp::IfExpr { .. } => true,
         CheckedOp::Infix(InfixOp::And | InfixOp::Or, ..) => {
-            !facts.ty.as_ref().is_some_and(|ty| ty.is_bool())
+            !facts.ty.as_ref().is_some_and(|ty| ty.is_bool(ctx))
         }
         _ => false,
     };
@@ -6694,22 +6738,21 @@ fn result_convention(facts: &NodeFacts, op: &CheckedOp) -> ResultConvention {
 /// operand's category and place ([`ImplicitOp::is_use`]). The binding a
 /// value initializes is the one its operations' value initializes.
 pub(crate) fn implicit_node(
+    ctx: &Context,
     id: CheckedNodeId,
     op: ImplicitOp,
     operand: &CheckedExpr,
 ) -> CheckedExpr {
-    let ty = op.result_ty().or_else(|| operand.ty.clone());
+    let ty = op.result_ty(ctx).or(operand.ty);
     let category = match (&op, operand.category) {
         (ImplicitOp::Rebind { .. }, ValueCategory::Place) => ValueCategory::Place,
         (op, category) if op.is_use() => category,
         _ => ValueCategory::Value,
     };
     let place_ty = if op.is_use() {
-        operand.place_ty.clone()
+        operand.place_ty
     } else {
-        (category == ValueCategory::Place)
-            .then(|| ty.clone())
-            .flatten()
+        (category == ValueCategory::Place).then_some(ty).flatten()
     };
     CheckedExpr {
         id,
@@ -6723,7 +6766,7 @@ pub(crate) fn implicit_node(
         category,
         place_ty,
         ty,
-        binding_ty: operand.binding_ty.clone(),
+        binding_ty: operand.binding_ty,
         binding: None,
         effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
@@ -6753,8 +6796,8 @@ pub(crate) fn lifted_node(
         syntax_id: operand.syntax_id,
         category: ValueCategory::Value,
         place_ty: None,
-        ty: operand.ty.clone(),
-        binding_ty: operand.binding_ty.clone(),
+        ty: operand.ty,
+        binding_ty: operand.binding_ty,
         binding: None,
         effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
@@ -6778,7 +6821,7 @@ pub(crate) fn statement_node(
         module,
         syntax_id,
         binding: facts.statement_binding,
-        binding_ty: facts.binding_ty.clone(),
+        binding_ty: facts.binding_ty,
     }
 }
 
@@ -6840,16 +6883,13 @@ pub(crate) fn parameter_layout(
 }
 
 /// One declared parameter's layout ([`parameter_layout`]).
-pub(crate) type ParameterLayout = (
-    Option<String>,
-    Vec<(usize, Option<mojito_types::types::TyArg>)>,
-);
+pub(crate) type ParameterLayout = (Option<String>, Vec<(usize, Option<PayloadTyArg>)>);
 
 /// The attribute a subscript whose `facts` these are binds as its key when
 /// it is a type-keyed accessor call (`v[Int]`, upstream's
 /// `v.__getitem_param__[Int]()`, whose one bracket argument the check
 /// recorded at the subscript).
-pub(crate) fn subscript_attribute(facts: &NodeFacts) -> Option<mojito_types::types::TyArg> {
+pub(crate) fn subscript_attribute(facts: &NodeFacts) -> Option<PayloadTyArg> {
     facts
         .selected_call
         .as_deref()
@@ -6998,13 +7038,19 @@ impl NodeMap for Extraction<'_> {
 /// upstream's `SubscriptNode` is: a type's application denotes the type,
 /// recorded (when at all) as the base's own instance, a static receiver's
 /// type; `bracket_base` is the name its written base spells.
-fn value_category(facts: &NodeFacts, op: &CheckedOp, bracket_base: Option<&str>) -> ValueCategory {
+fn value_category(
+    ctx: &Context,
+    facts: &NodeFacts,
+    op: &CheckedOp,
+    bracket_base: Option<&str>,
+) -> ValueCategory {
     let bracket = matches!(op, CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. });
     let type_application = facts.binding.is_none()
         && facts.place_ty.is_none()
         && bracket_base.is_some_and(|name| {
             facts.ty.as_ref().is_none_or(|ty| {
-                mojito_types::types::nominal_parts(ty).is_some_and(|(own, _)| own == name)
+                ty.dyn_cast::<StructType>(ctx)
+                    .is_some_and(|own| own.symbol == name)
             })
         });
     match op {
@@ -7133,11 +7179,11 @@ node_facts! {
         generic_instantiation: GenericInstantiation,
         /// The compile-time arguments of a call of a struct method that
         /// declares its own (`v.isa[Int]()`), in declaration order.
-        method_instantiation: Vec<mojito_types::types::TyArg>,
+        method_instantiation: Vec<PayloadTyArg>,
         /// The compile-time arguments a call through a trait bound applies
         /// to its requirement's declared parameters, as upstream's call
         /// binds every parameter of the requirement function it applies.
-        bound_instantiation: Vec<mojito_types::types::TyArg>,
+        bound_instantiation: Vec<PayloadTyArg>,
         /// Caller-substituted loan transfers of a call.
         call_transfers: Vec<CheckedCallTransfer>,
         /// The `@implicit` constructor conversion of the occurrence's
@@ -7149,7 +7195,7 @@ node_facts! {
         /// The conversion a raising call's error takes to the error type
         /// its context propagates.
         raise_conversion: Box<ConversionMaterialization>,
-        ty: Ty,
+        ty: AstType,
         binding: mojito_types::origin::OwnerId,
         /// The binding a declaring statement introduces.
         statement_binding: mojito_types::origin::OwnerId,
@@ -7162,8 +7208,8 @@ node_facts! {
         /// The storage struct a capture-list closure's captures make it.
         closure_storage: Box<CheckedClosureStorage>,
         comprehension_bindings: Vec<CheckedComprehensionBinding>,
-        place_ty: Ty,
-        binding_ty: Ty,
+        place_ty: AstType,
+        binding_ty: AstType,
         effects: EffectFacts,
         selected_call: Box<CheckedCallContract>,
         /// See [`CheckedCallee::conventions`].
@@ -7171,7 +7217,7 @@ node_facts! {
         /// See [`CheckedCallee::capture_accesses`].
         call_capture_accesses: Vec<mojito_types::origin::CaptureOrigin>,
         /// See [`CheckedCallee::callable_contract`].
-        instantiated_callable_contract: (Ty, Vec<mojito_types::types::TyArg>),
+        instantiated_callable_contract: (AstType, Vec<PayloadTyArg>),
         /// See [`CheckedCallee::callable_defaults`].
         callable_defaults: Box<mojito_types::ct::FuncSymbolRef>,
         /// See [`CheckedSubscriptLValue::Set`].
@@ -7248,7 +7294,7 @@ node_facts! {
         /// See [`TryHandling`].
         try_handling: TryHandling,
         /// See [`CheckedStmtOp::Raise`]'s `raised`.
-        raised_error: Ty,
+        raised_error: AstType,
         /// See [`CheckedCallee::interior_reference`]; a variant
         /// projection's is its op's ([`VariantOp::Project`]).
         interior_reference: mojito_types::origin::OriginPlace,
@@ -7281,7 +7327,7 @@ node_facts! {
         /// none for a run-time value, which is a node of its own.
         parameter_attributes: BracketBinding,
         /// The type a type in value position resolved to.
-        type_operand: Ty,
+        type_operand: AstType,
         /// The dunder each link of a chained comparison selected, in link
         /// order.
         compare_links: Vec<CheckedCompareLink>,
@@ -7289,11 +7335,11 @@ node_facts! {
         /// (`holder.callback(1)`) invokes rather than a declared method:
         /// the seal installs the invocation of the field's read in place
         /// of the method call.
-        field_invocation: Ty,
+        field_invocation: AstType,
         /// The selected callee's declared result type, its parameters
         /// abstract, which decides its result convention
         /// ([`ResultConvention`]).
-        declared_result: Ty,
+        declared_result: AstType,
         /// How a `^` takes its source ([`CheckedOp::Transfer`]).
         transfer_verdict: TransferVerdict,
         /// The `__bool__` call a truthiness test of this operand makes
@@ -7381,7 +7427,9 @@ impl NodeFacts {
 
     /// The compile-time value the occurrence reads as a run-time value,
     /// and its literal target ([`DecidedOp::ParamConstant`]).
-    pub fn param_constant(&self) -> Option<(&mojito_types::param_expr::ParamExpr, Option<&Ty>)> {
+    pub fn param_constant(
+        &self,
+    ) -> Option<(&mojito_types::param_expr::ParamExpr, Option<&AstType>)> {
         match self.operation.as_deref() {
             Some(DecidedOp::ParamConstant {
                 value,
@@ -7394,7 +7442,10 @@ impl NodeFacts {
     /// [`Self::param_constant`], to rewrite in place.
     pub fn param_constant_mut(
         &mut self,
-    ) -> Option<(&mut mojito_types::param_expr::ParamExpr, &mut Option<Ty>)> {
+    ) -> Option<(
+        &mut mojito_types::param_expr::ParamExpr,
+        &mut Option<AstType>,
+    )> {
         match self.operation.as_deref_mut() {
             Some(DecidedOp::ParamConstant {
                 value,
@@ -7420,7 +7471,7 @@ impl NodeFacts {
     }
 
     /// The target the check materializes the occurrence's literal to.
-    pub fn literal_materialization(&self) -> Option<&Ty> {
+    pub fn literal_materialization(&self) -> Option<&AstType> {
         match self.implicit_operation.as_deref() {
             Some(ImplicitOp::Materialize { target, .. }) => Some(target),
             _ => None,
