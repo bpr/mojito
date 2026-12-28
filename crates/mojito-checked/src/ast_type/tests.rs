@@ -2,8 +2,10 @@
 //! its case says where the handle's answer is upstream's and `Ty`'s is not.
 
 use super::*;
+use mojito_ast::ast::ArgConvention;
 use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
+use mojito_dialect::lit::application::declared_application;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
 use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
@@ -954,6 +956,55 @@ fn a_type_the_language_names_is_the_node_of_its_ty() {
             AstType::list_of(&ctx, AstType::int(&ctx)),
             types::list_type(Ty::int()),
         ),
+        (AstType::simd_length(&ctx), types::simd_length_ty()),
+        (
+            AstType::set_of(&ctx, AstType::int(&ctx), None),
+            types::set_type(Ty::int()),
+        ),
+        (
+            AstType::set_of(&ctx, AstType::int(&ctx), Some(AstType::bool(&ctx))),
+            types::set_type_with(Ty::int(), Ty::bool()),
+        ),
+        (
+            AstType::dict_of(&ctx, AstType::int(&ctx), AstType::bool(&ctx), None),
+            types::dict_type(Ty::int(), Ty::bool()),
+        ),
+        (
+            AstType::dict_of(
+                &ctx,
+                AstType::int(&ctx),
+                AstType::bool(&ctx),
+                Some(AstType::error(&ctx)),
+            ),
+            types::dict_type_with(Ty::int(), Ty::bool(), Ty::error()),
+        ),
+        (
+            AstType::tuple_of(&ctx, vec![AstType::int(&ctx), AstType::bool(&ctx)]),
+            types::tuple_type(vec![Ty::int(), Ty::bool()]),
+        ),
+        (AstType::infer(&ctx), TyKind::Infer.into()),
+        (
+            AstType::variant_of(&ctx, vec![AstType::int(&ctx), AstType::bool(&ctx)]),
+            TyKind::Variant(vec![Ty::int(), Ty::bool()]).into(),
+        ),
+        (
+            AstType::runtime_pack(&ctx, vec![AstType::int(&ctx)]),
+            TyKind::RuntimePack(vec![Ty::int()]).into(),
+        ),
+        (AstType::self_type(&ctx), TyKind::SelfType.into()),
+        (
+            AstType::associated(&ctx, AstType::self_type(&ctx), "Element", Vec::new()),
+            TyKind::Assoc {
+                base: TyKind::SelfType.into(),
+                name: "Element".to_string(),
+                args: Vec::new(),
+            }
+            .into(),
+        ),
+        (
+            AstType::trait_type(&ctx, vec!["Copyable".to_string()]),
+            TyKind::Trait(vec!["Copyable".to_string()]).into(),
+        ),
     ];
     let literals = [integer, float].map(|value| {
         (
@@ -965,6 +1016,137 @@ fn a_type_the_language_names_is_the_node_of_its_ty() {
         assert_eq!(built.0, handle(&ctx, &ty).0, "{ty}");
     }
     assert!(AstType::of_literal_value(&ctx, &CtValue::Bool(true)).is_none());
+}
+
+/// Each name `__mlir_type` spells alone denotes the node of the type
+/// `mojito_types` reads it as, and a name neither reads denotes none.
+#[test]
+fn an_mlir_name_denotes_the_node_of_its_ty() {
+    let ctx = registered_context();
+    let named = [
+        "index",
+        "i1",
+        "ui8",
+        "!kgen.dtype",
+        "!kgen.type",
+        "!kgen.string",
+        "!pop.int_literal",
+        "!pop.float_literal",
+        "!kgen.deferred",
+        "!kgen.target",
+        "!kgen.none",
+        "!lit.origin.set",
+        "!kgen.scalar<bool>",
+        "!kgen.simd<4, f32>",
+        "!kgen.simd<2, address>",
+        "!pop.array<3, !kgen.scalar<index>>",
+    ];
+    for name in named {
+        let ty = types::mlir_type_named(name).expect(name);
+        let denoted = AstType::mlir_named(&ctx, name).expect(name);
+        assert_eq!(denoted.0, handle(&ctx, &ty).0, "{name}");
+    }
+    for name in [
+        "i7",
+        "!kgen.simd<0, f32>",
+        "!kgen.simd<f32>",
+        "!pop.array<3>",
+    ] {
+        assert!(types::mlir_type_named(name).is_none(), "{name}");
+        assert!(AstType::mlir_named(&ctx, name).is_none(), "{name}");
+    }
+}
+
+/// A `Pointer` and a vector built from their parts are in the canonical form
+/// their applications fold to.
+#[test]
+fn a_type_built_from_its_slots_is_its_application() {
+    let ctx = registered_context();
+    let seam = Seam::new(&ctx);
+    let built = seam
+        .pointer_to(
+            AstType::int(&ctx),
+            (&Origin::Static, &Mutability::Immutable),
+            &AddressSpaceSlot::GENERIC,
+        )
+        .expect("a `Pointer`");
+    assert_eq!(built.0, handle(&ctx, &pointer(Origin::Static)).0);
+
+    let dtype = SimdDtypeSlot::Known(PayloadDtype(Dtype::Float32));
+    let built = AstType::vector(&ctx, &dtype, &SimdWidthSlot::Known(4)).expect("a vector");
+    let ty = vector(SimdDtype::Known(Dtype::Float32), 4);
+    assert_eq!(built.0, handle(&ctx, &ty).0);
+    let address = AstType::vector(&ctx, &SimdDtypeSlot::Address, &SimdWidthSlot::Known(4));
+    assert!(address.is_none());
+}
+
+/// A function type built from its types and what it spells beside them is the
+/// node its `Ty` imports as.
+#[test]
+fn a_spelled_function_type_is_the_node_of_its_ty() {
+    let ctx = registered_context();
+    let seam = Seam::new(&ctx);
+    let regular = func(vec![Ty::int(), Ty::bool()], Some(Ty::error()));
+    let collected = FuncTy {
+        variadic: Some(Ty::bool()),
+        variadic_convention: Some(ArgConvention::Var),
+        kw_variadic: Some(Ty::int()),
+        conventions: vec![Some(ArgConvention::Mut)],
+        ..func(vec![Ty::int()], None)
+    };
+    for func in [regular, collected] {
+        let types = |ty: &Option<Ty>| ty.as_ref().map(|ty| handle(&ctx, ty));
+        let spelled = SignatureTypes {
+            arguments: func.params.iter().map(|ty| handle(&ctx, ty)).collect(),
+            collector: types(&func.variadic),
+            keywords: types(&func.kw_variadic),
+            error: types(&func.error),
+            result: Some(handle(&ctx, &func.ret)),
+        };
+        let origins = seam
+            .signature_origins(
+                &func.environment,
+                &func.ref_params,
+                func.ref_return.as_deref(),
+            )
+            .expect("the origins import");
+        let contract = SpelledContract {
+            arguments: (func.names.iter().cloned())
+                .zip(func.conventions.iter().copied())
+                .collect(),
+            collector: func.variadic_convention,
+            origins,
+        };
+        let built = AstType::function(&ctx, &spelled, contract);
+        let ty: Ty = TyKind::Func(Box::new(func)).into();
+        assert_eq!(built.0, handle(&ctx, &ty).0, "{ty}");
+    }
+}
+
+/// A pack bound as one list is spelled element by element for the structs
+/// `canonical_pack_arguments` spells it so for, and for no other.
+#[test]
+fn a_declared_application_spells_its_pack_as_its_ty_does() {
+    let ctx = registered_context();
+    let seam = Seam::new(&ctx);
+    let list = TyArg::type_list(vec![Ty::int(), Ty::bool()]);
+    let visible = TyArg::Val(
+        ParamContext::shared()
+            .constant(ParamDecl::type_list_value())
+            .expect("a visible pack is a constant"),
+    );
+    for name in [LangItem::Tuple.linked(), "Holder"] {
+        let arguments = vec![list.clone(), visible.clone()];
+        let held = (arguments.iter())
+            .map(|argument| seam.argument(argument).expect("an argument imports"))
+            .collect();
+        let ty = applied(name, types::canonical_pack_arguments(name, arguments));
+        assert_eq!(
+            declared_application(&ctx, name, held),
+            handle(&ctx, &ty).0,
+            "{ty}"
+        );
+    }
 }
 
 /// A row's pair shows as its `Ty` does, reads back whole into another

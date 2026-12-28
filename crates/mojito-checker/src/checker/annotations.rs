@@ -2,8 +2,12 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot};
+use mojito_dialect::lit::application::{dtype_slot, width_slot};
+use mojito_dialect::types::PayloadDtype;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::types::TyKind;
+use pliron::printable::Printable;
 
 impl Checker<'_> {
     /// The declaration that owns method `m`'s own binders, the
@@ -160,70 +164,166 @@ impl Checker<'_> {
             .find_map(|scope| scope.get(name))
             .or_else(|| self.installed_comptime_dtype(name))
     }
-}
 
-/// The (canonicalized) `Ty` for a SIMD of `dtype`/`width`, slots that may
-/// still be symbolic: a **width-1 `float64`** is `Ty::float64()` (Mojo unifies
-/// `Float64` with `SIMD[DType.float64, 1]`).
-pub(super) fn simd_of(dtype: SimdDtype, width: SimdWidth) -> Result<Ty, TypeError> {
-    mojito_types::types::simd_ty_from_slots(dtype, width).map_err(param_error)
-}
+    /// `SIMD[dtype, width]`, of slots that may still be symbolic.
+    pub(super) fn simd_of(
+        &self,
+        dtype: &SimdDtype,
+        width: &SimdWidth,
+    ) -> Result<AstType, TypeError> {
+        let dtype = match dtype {
+            SimdDtype::Known(dtype) => SimdDtypeSlot::Known(PayloadDtype(*dtype)),
+            SimdDtype::Expr(expr) => {
+                dtype_slot(self.ctx, held(self.seam.key(expr))?).map_err(param_error)?
+            }
+        };
+        let width = match width {
+            SimdWidth::Known(lanes) => SimdWidthSlot::Known(*lanes),
+            SimdWidth::Expr(length) => {
+                width_slot(self.ctx, held(self.seam.key(length))?).map_err(param_error)?
+            }
+        };
+        held(
+            AstType::vector(self.ctx, &dtype, &width)
+                .ok_or_else(|| format!("no `{}` holds the lane", LangItem::Simd.name())),
+        )
+    }
 
-/// The scalar `Ty` a value-parameter type name denotes, or `None` if the name is
-/// not a scalar type (so it is a trait, i.e. a type parameter). Used to classify
-/// `[name: X]` as a value vs. type parameter.
-pub(super) fn scalar_type_name(name: &str) -> Option<Ty> {
-    ScalarKind::named(name).and_then(ScalarKind::ty)
-}
+    /// The type-parameter scope of a parameter list, for resolving a bare `T`
+    /// annotation. Each holds its callable bound's signature, by which `f(...)`
+    /// inside `[F: def(...) -> ...]` is typed.
+    ///
+    /// A type pack's list binder is keyed by its spread spelling, `*Ts`.
+    pub(super) fn type_scope(
+        &self,
+        decls: &[ParamDecl],
+    ) -> Result<HashMap<String, AstType>, TypeError> {
+        decls
+            .iter()
+            .filter_map(|decl| {
+                self.type_parameter(decl)
+                    .transpose()
+                    .map(|ty| Ok((decl.binder().name.to_string(), ty?)))
+            })
+            .collect()
+    }
 
-/// The type-parameter scope of a parameter list, for resolving a bare `T`
-/// annotation. Retaining the complete checked `TyKind::Param` is important for
-/// callable bounds: a name-only/bounds-only scope would discard the signature
-/// needed to type `f(...)` inside `[F: def(...) -> ...]`.
-///
-/// A type pack's list binder is keyed by its spread spelling, `*Ts`.
-pub(super) fn type_scope(decls: &[ParamDecl]) -> HashMap<String, Ty> {
-    decls
-        .iter()
-        .filter_map(|decl| type_parameter(decl).map(|ty| (decl.binder().name.to_string(), ty)))
-        .collect()
-}
-
-/// The `TyKind::Param` a type binder's uses carry, `None` for a value binder.
-pub(super) fn type_parameter(decl: &ParamDecl) -> Option<Ty> {
-    match decl {
-        ParamDecl::Type {
+    /// The type a use of the type binder `decl` has. `None` for a value
+    /// binder.
+    pub(super) fn type_parameter(&self, decl: &ParamDecl) -> Result<Option<AstType>, TypeError> {
+        let ParamDecl::Type {
             bounds,
             callable_bound,
             trait_param,
             ..
-        } => Some(
-            TyKind::Param {
-                binder: decl.binder(),
-                bounds: bounds.clone(),
-                callable_bound: callable_bound.clone(),
-                trait_param: trait_param.clone().map(Box::new),
-            }
-            .into(),
-        ),
-        ParamDecl::Value { .. } | ParamDecl::Origin { .. } => None,
+        } = decl
+        else {
+            return Ok(None);
+        };
+        let body = ParamTypeBody::Binder {
+            binder: PayloadBinder::from_ref(&decl.binder()),
+            bounds: bounds.clone(),
+            callable_bound: self
+                .optional_handle(callable_bound.as_ref())?
+                .map(TypeHandle::from),
+            trait_param: trait_param.as_ref().map(PayloadBinder::from_ref),
+        };
+        Ok(Some(AstType::param(self.ctx, body)))
+    }
+
+    /// `ty`, a parameter's whole type, with a `Some[Trait]` it spells bound
+    /// by an infer-only type binder of the declaration `owner` declaring
+    /// `decls`, pushed onto them: upstream's automatic parameterization of
+    /// `__SomeImpl[Trait, ...]`'s `T`, so `def f(x: Some[Intable])` is `def
+    /// f[T: Intable, //](x: T)`. Its slot is its position in `decls`, after
+    /// every declared binder and the earlier arguments' own, so each pass over
+    /// one signature mints the same binders. Any other type is kept, and one
+    /// spelling `Some` below its whole type (`List[Some[Writable]]`) is
+    /// refused.
+    pub(super) fn declare_existential(
+        &self,
+        ty: AstType,
+        owner: &str,
+        decls: &mut Vec<ParamDecl>,
+    ) -> Result<AstType, TypeError> {
+        let ctx = self.ctx;
+        let unattached = |ty: AstType| {
+            let held = ty.dyn_cast::<ParamType>(ctx)?;
+            let ParamTypeBody::Binder { binder, .. } = &held.0 else {
+                return None;
+            };
+            binder
+                .owner
+                .starts_with(EXISTENTIAL_BINDER_PREFIX)
+                .then(|| held.0.clone())
+        };
+        let Some(ParamTypeBody::Binder {
+            binder,
+            bounds,
+            callable_bound,
+            trait_param,
+        }) = unattached(ty)
+        else {
+            let nested =
+                !ty.is_type_parameter(ctx) && ty.mentions(ctx, &|ty| unattached(ty).is_some());
+            return if nested {
+                Err(TypeError::Unsupported(format!(
+                    "'Some[...]' is supported only as a parameter's whole type, not inside '{}'",
+                    self.spelled_type(ty)
+                )))
+            } else {
+                Ok(ty)
+            };
+        };
+        let declared = ParamDecl::Type {
+            id: ParamId::new(&binder_owner(owner), decls.len()),
+            name: binder.name,
+            bounds,
+            trait_param: trait_param
+                .map(|binder| binder.reference())
+                .transpose()
+                .map_err(|error| TypeError::InvariantViolation(error.disp(ctx).to_string()))?,
+            callable_bound: callable_bound
+                .map(|bound| self.held_type(bound))
+                .transpose()?,
+            default: None,
+            infer_only: true,
+            keyword_only: false,
+            variadic: false,
+            constraints: Vec::new(),
+        };
+        let bound = self.type_parameter(&declared)?.unwrap_or(ty);
+        decls.push(declared);
+        Ok(bound)
     }
 }
 
-/// A struct's own parameters, as the `TyArg`s they contribute to the struct's
-/// `Self` type while its body is checked: a type parameter as `TyKind::Param`, a
-/// value parameter as a reference to its declaration.
+/// The scalar type a value-parameter type name denotes, or `None` if the name is
+/// not a scalar type (so it is a trait, i.e. a type parameter). Used to classify
+/// `[name: X]` as a value vs. type parameter.
+pub(super) fn scalar_type_name(ctx: &Context, name: &str) -> Option<AstType> {
+    match ScalarKind::named(name)? {
+        ScalarKind::Int => Some(AstType::int(ctx)),
+        ScalarKind::UInt => Some(AstType::uint(ctx)),
+        ScalarKind::Float64 => Some(AstType::scalar(ctx, Dtype::Float64)),
+        ScalarKind::Bool => Some(AstType::bool(ctx)),
+        ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral => None,
+    }
+}
+
+/// A struct's own parameters, as the arguments they contribute to the struct's
+/// `Self` type while its body is checked: each a reference to its declaration.
 pub(super) fn params_as_args(decls: &[ParamDecl]) -> Vec<TyArg> {
     ParamDecl::self_arguments(decls)
 }
 
-/// The reference to the value binder `decl` typed `ty`, at the meta-type its
-/// binder declares: a pack (`*values: Int`) or a raw list is a parameter list.
-pub(super) fn value_parameter_expr(decl: &ParamDecl, ty: &Ty) -> ParamExpr {
+/// The reference to the value binder `decl`, at the meta-type it declares: a
+/// pack (`*values: Int`) or a raw list is a parameter list.
+pub(super) fn value_parameter_expr(decl: &ParamDecl) -> ParamExpr {
     ParamContext::shared().decl_ref(
         decl.id().clone(),
         decl.name().trim_start_matches('*'),
-        decl.with_value_type(ty.clone()).binder_meta(),
+        decl.binder_meta(),
     )
 }
 
@@ -252,10 +352,11 @@ pub(super) fn builtin_body_binder(symbol: &str, slot: usize, name: &str) -> Para
 /// `is_origin` tells whether a parameter (by its slot) is an origin binder
 /// ([`Checker::origin_binder_at`]), which opens no type.
 pub(super) fn member_type_scope(
+    ctx: &Context,
     owner: &str,
     params: &[mojito_ast::ast::TypeParam],
     is_origin: impl Fn(usize) -> bool,
-) -> HashMap<String, Ty> {
+) -> HashMap<String, AstType> {
     params
         .iter()
         .enumerate()
@@ -269,13 +370,11 @@ pub(super) fn member_type_scope(
         .map(|(slot, p)| {
             (
                 p.name.clone(),
-                TyKind::Param {
-                    binder: member_binder(owner, slot, &p.name),
-                    bounds: p.bound_names().map(str::to_string).collect(),
-                    callable_bound: None,
-                    trait_param: None,
-                }
-                .into(),
+                AstType(super::constraints::type_parameter_handle(
+                    ctx,
+                    &member_binder(owner, slot, &p.name),
+                    p.bound_names().map(str::to_string).collect(),
+                )),
             )
         })
         .collect()
@@ -291,7 +390,7 @@ pub(super) fn synthetic_binder(name: &str) -> ParamRef {
 }
 
 /// The binder `Some[spelling]` resolves to before a declaration owns it
-/// ([`declare_existential`]): upstream's `__SomeImpl[Trait, ...]`, whose
+/// ([`super::Checker::declare_existential`]): upstream's `__SomeImpl[Trait, ...]`, whose
 /// `T` automatic parameterization has not yet made a parameter.
 pub(super) fn existential_binder(spelling: &str) -> ParamRef {
     ParamRef {
@@ -314,75 +413,9 @@ pub(super) fn trait_param_existential_binder(trait_param: &ParamRef) -> ParamRef
     }
 }
 
-/// `ty`, a parameter's whole type, with a `Some[Trait]` it spells bound
-/// by an infer-only type binder of the declaration `owner` declaring
-/// `decls`, pushed onto them: upstream's automatic parameterization of
-/// `__SomeImpl[Trait, ...]`'s `T`, so `def f(x: Some[Intable])` is `def
-/// f[T: Intable, //](x: T)`. Its slot is its position in `decls`, after
-/// every declared binder and the earlier arguments' own, so each pass over
-/// one signature mints the same binders. Any other type is kept, and one
-/// spelling `Some` below its whole type (`List[Some[Writable]]`) is
-/// refused.
-pub(super) fn declare_existential(
-    ty: Ty,
-    owner: &str,
-    decls: &mut Vec<ParamDecl>,
-) -> Result<Ty, TypeError> {
-    let unattached = |binder: &ParamRef| binder.id.owner.starts_with(EXISTENTIAL_BINDER_PREFIX);
-    let TyKind::Param {
-        binder,
-        bounds,
-        callable_bound,
-        trait_param,
-    } = ty.kind()
-    else {
-        let nested = mojito_types::types::mentions_open(
-            &ty,
-            &|ty| matches!(ty.kind(), TyKind::Param { binder, .. } if unattached(binder)),
-        );
-        return if nested {
-            Err(TypeError::Unsupported(format!(
-                "'Some[...]' is supported only as a parameter's whole type, not inside '{ty}'"
-            )))
-        } else {
-            Ok(ty)
-        };
-    };
-    if !unattached(binder) {
-        return Ok(ty);
-    }
-    let declared = ParamRef {
-        id: ParamId::new(&binder_owner(owner), decls.len()),
-        name: binder.name.clone(),
-    };
-    decls.push(ParamDecl::Type {
-        id: declared.id.clone(),
-        name: binder.name.to_string(),
-        bounds: bounds.clone(),
-        trait_param: trait_param.as_deref().cloned(),
-        callable_bound: callable_bound.clone(),
-        default: None,
-        infer_only: true,
-        keyword_only: false,
-        variadic: false,
-        constraints: Vec::new(),
-    });
-    Ok(TyKind::Param {
-        binder: declared,
-        bounds: bounds.clone(),
-        callable_bound: callable_bound.clone(),
-        trait_param: trait_param.clone(),
-    }
-    .into())
-}
-
-/// The reference to the value binder `id` spelled `name`, typed `ty`.
-pub(super) fn value_binder_expr(id: ParamId, name: &str, ty: &Ty) -> ParamExpr {
-    ParamContext::shared().decl_ref(
-        id,
-        name.trim_start_matches('*'),
-        mojito_types::param_expr::MetaTy::value(ty.clone()),
-    )
+/// The reference to the value binder `id` spelled `name`, of the type `meta`.
+pub(super) fn value_binder_expr(id: ParamId, name: &str, meta: MetaTy) -> ParamExpr {
+    ParamContext::shared().decl_ref(id, name.trim_start_matches('*'), meta)
 }
 
 /// The declaration that owns a name's parameter binders: the template, so a
@@ -455,7 +488,7 @@ pub(super) fn value_scope(decls: &[ParamDecl]) -> HashMap<String, ParamExpr> {
         .filter_map(|decl| match decl {
             ParamDecl::Value { name, ty, .. } if decl.pack_list_ref().is_some() => Some((
                 name.trim_start_matches('*').to_string(),
-                value_parameter_expr(decl, ty),
+                value_parameter_expr(decl),
             )),
             ParamDecl::Value {
                 name,
@@ -464,17 +497,17 @@ pub(super) fn value_scope(decls: &[ParamDecl]) -> HashMap<String, ParamExpr> {
                 ..
             } if !decl.binds_callables() => Some((
                 name.trim_start_matches('*').to_string(),
-                value_parameter_expr(decl, ty),
+                value_parameter_expr(decl),
             )),
             ParamDecl::Value {
                 name,
                 ty,
                 variadic: false,
                 ..
-            } if decl.binds_callables() => Some((name.clone(), value_parameter_expr(decl, ty))),
+            } if decl.binds_callables() => Some((name.clone(), value_parameter_expr(decl))),
             ParamDecl::Origin { name, .. } => decl
                 .origin_value_ty()
-                .map(|ty| (name.clone(), value_parameter_expr(decl, &ty))),
+                .map(|_| (name.clone(), value_parameter_expr(decl))),
             _ => None,
         })
         .collect()

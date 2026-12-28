@@ -257,8 +257,7 @@ does over an origin rule of the dialect (`lit::origin`).
 Every type in a row of the checker's declaration tables is a
 `TableType`: the type's `AstType` in the compile's context, made when the row
 is, with the `Ty` that the rules still over a `Ty` read. A row keeps both until
-stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. An
-annotation resolves to a `TableType` as well, which the row it declares keeps. A
+stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. A
 declaration's parameter list is a `TableParams`, the same pair: its handle is
 the generator that declares the list over nothing, as a struct's op holds its
 own, with the `ParamDecl`s beside it.
@@ -289,13 +288,21 @@ dialects' own section and reads them into its importer's context
 declaration, an origin with the `RefTy` that holds one, a parameter expression,
 and a compile-time value.
 
+A type expression is built of handles too, as upstream's `emitExprType` gives an
+`ASTType` (`checker/{type_resolution, annotations}.rs`). An annotation, a
+struct's application, an associated type, a dependent type's resolution, and an
+MLIR type each resolve to an `AstType`, built with the dialects' constructors and
+in the canonical form the elaborator reads (`lit::application`). A row that
+declares one pairs it with its `Ty` (`Checker::table_row`). An application's
+arguments are bound as `TyArg`s and imported where they enter it.
+
 Inferring an expression gives a handle, as upstream's emitted value has an
 `ASTType`, and takes the type its context expects as one
 (`Checker::{infer, infer_with_expected}`). So does the rule of each expression
 kind below `infer_impl`, and the type a scope answers for a name
 (`Checker::lookup`). Conversions, raise sites, and the argument memo hold those
-handles. A rule makes a `Ty` again to record a fact, to build a type
-expression's type, and to ask an origin's or a parameter list's rule.
+handles. A rule makes a `Ty` again to ask an origin's or a parameter list's
+rule.
 
 What a type conforms to is decided over handles too
 (`checker/traits.rs`): by its declaration's row, by a parameter's bounds and
@@ -1765,7 +1772,7 @@ bare struct name share); a method call's bracket binds its method's whole
 declared list (`MethodSig::declared`) the same way in
 `instantiate_method_generics`, which substitutes the bound origins into the
 method's parameters and result through `bind_struct_origins`, the one origin
-substitution (`substitute_struct_origins` over `OriginBindings`), which binds a
+substitution (`replace_struct_origins` over `OriginBindings`), which binds a
 pointer's origin and `mut` arguments as any struct's (a parametric
 `Origin[mut=m]` binder's `m` at the mutability the bound origin decides, an
 `ImmOrigin(o)` argument's `False`) and binds the origin binders its bracket

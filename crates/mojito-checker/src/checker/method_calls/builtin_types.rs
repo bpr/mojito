@@ -31,12 +31,8 @@ impl Checker<'_> {
         args: &[AstType],
     ) -> Option<Result<AstType, TypeError>> {
         let (info, sig, targs) = self.struct_dunder_signature_for(recv, name, args)?;
-        let at_receiver =
-            |ty: &TableType| self.type_handle(&self.substitute_at(ty.ty(), info, &targs));
-        let params: Vec<AstType> = match sig.params.iter().map(at_receiver).collect() {
-            Ok(params) => params,
-            Err(error) => return Some(Err(error)),
-        };
+        let at_receiver = |ty: &TableType| self.substitute_at(ty.handle(), info, &targs);
+        let params: Vec<AstType> = sig.params.iter().map(at_receiver).collect();
         if params.len() != args.len() {
             return Some(Err(TypeError::ArityMismatch {
                 name: name.to_string(),
@@ -53,7 +49,7 @@ impl Checker<'_> {
                 }));
             }
         }
-        Some(at_receiver(&sig.ret))
+        Some(Ok(at_receiver(&sig.ret)))
     }
 
     /// The dunder overload implicit dispatch selects for `args`: among the
@@ -79,10 +75,7 @@ impl Checker<'_> {
         };
         let accepts = |sig: &MethodSig| {
             sig.params.iter().zip(args).all(|(param, arg)| {
-                self.value_coerces(
-                    *arg,
-                    self.asked(&self.substitute_at(param.ty(), info, &targs)),
-                )
+                self.value_coerces(*arg, self.substitute_at(param.handle(), info, &targs))
             })
         };
         let sig = same_arity()

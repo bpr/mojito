@@ -112,8 +112,7 @@ impl Checker<'_> {
         let mode = protocol.mode;
         self.attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
         self.resolve_iterator_origin(source, &mut protocol)?;
-        let iterator_ty = self.held_type(protocol.iterator_ty)?;
-        protocol.iterator_ty = self.type_handle(&self.settle_member_mutabilities(&iterator_ty))?;
+        protocol.iterator_ty = self.settle_member_mutabilities(protocol.iterator_ty);
         if let Some(resolved) =
             self.resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)?
         {
@@ -632,12 +631,7 @@ impl Checker<'_> {
             |receiver| self.rebase_self_struct_result(it_ty.clone(), receiver),
         );
         let prepare_symbol = if candidates.len() > 1 {
-            method_lowered_name(
-                cname,
-                "__iter__",
-                iter_sig,
-                self.self_instance_ty(cname).as_ref(),
-            )
+            self.method_symbol(cname, "__iter__", iter_sig)
         } else {
             format!("{cname}.__iter__")
         };
@@ -700,12 +694,7 @@ impl Checker<'_> {
             .get("__next__")
             .is_some_and(|methods| methods.len() > 1)
         {
-            method_lowered_name(
-                iname,
-                "__next__",
-                next_sig,
-                self.self_instance_ty(iname).as_ref(),
-            )
+            self.method_symbol(iname, "__next__", next_sig)
         } else {
             format!("{iname}.__next__")
         };
@@ -831,26 +820,21 @@ impl Checker<'_> {
         }
         let receiver_subst =
             SolvedTypes::of_instance(&self.seam, info.params.decls(), receiver_arguments).ok()?;
-        let params = signature
-            .params
-            .iter()
-            .map(|ty| receiver_subst.rebound(&self.seam, ty.ty()))
-            .collect::<Vec<_>>();
-        let receiver_variadic = signature
-            .variadic
-            .as_ref()
-            .map(|ty| receiver_subst.rebound(&self.seam, ty.ty()));
-        let receiver_kw_variadic = signature
-            .kw_variadic
-            .as_ref()
-            .map(|ty| receiver_subst.rebound(&self.seam, ty.ty()));
+        let at_receiver = |ty: &TableType| receiver_subst.rebound_type(self.ctx, ty.handle());
+        let params = signature.params.iter().map(at_receiver).collect::<Vec<_>>();
+        let receiver_variadic = signature.variadic.as_ref().map(at_receiver);
+        let receiver_kw_variadic = signature.kw_variadic.as_ref().map(at_receiver);
+        let receiver = receiver
+            .map(|(ty, expression)| self.type_handle(ty).map(|ty| (ty, expression)))
+            .transpose()
+            .ok()?;
         let instantiated = self
             .instantiate_method_generics(
                 &format!("{owner} iterator protocol"),
                 signature,
                 &params,
-                receiver_variadic.as_ref(),
-                receiver_kw_variadic.as_ref(),
+                receiver_variadic,
+                receiver_kw_variadic,
                 &[],
                 &[],
                 &[],
@@ -885,16 +869,15 @@ impl Checker<'_> {
         // value environment, exactly as an ordinary call's result does.
         let values = DependentValues::own(&info.decls(), &info.view_arguments(receiver_arguments));
         let instantiate = |ty: &Ty| {
-            let substituted = method_subst.rebound(
-                &self.seam,
-                &instantiated.bound_result(
-                    self,
-                    &self.substitute_at_instance(ty, info, receiver_arguments),
-                ),
-            );
-            self.resolve_dependent_ty(&substituted, &values)
-                .and_then(|closed| self.resolve_call_dependent_ty(&closed, call_values))
-                .unwrap_or(substituted)
+            rewritten(&self.seam, ty, |ty| {
+                let declared = self.substitute_at_instance(ty, info, receiver_arguments);
+                let substituted =
+                    method_subst.rebound_type(self.ctx, instantiated.bound_result(self, declared));
+                Ok(self
+                    .resolve_dependent_ty(substituted, &values)
+                    .and_then(|closed| self.resolve_call_dependent_ty(closed, call_values))
+                    .unwrap_or(substituted))
+            })
         };
         let referent = instantiate(signature.ret.ty());
         let mut semantic_arguments = receiver_arguments.to_vec();
@@ -1000,12 +983,11 @@ impl Checker<'_> {
         let place = source.clone();
         let bound = crate::checker::origins::bind_self_origin_arguments(
             &self.seam,
-            &self.held_type(protocol.iterator_ty)?,
+            protocol.iterator_ty,
             &place,
             &place,
         );
-        let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = self
-            .asked(&bound)
+        let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = bound
             .dyn_cast::<ParamType>(self.ctx)
             .map(|held| held.clone())
         else {
@@ -1059,7 +1041,12 @@ impl Checker<'_> {
         iter: &MethodSig,
         receiver: Option<&Expr>,
     ) -> (Ty, Vec<TyArg>) {
-        let declared = || self.resolve_assoc_ty(&self.substitute_self(iter.ret.ty(), ty));
+        let subject = self.asked(ty);
+        let declared = || {
+            rewritten(&self.seam, iter.ret.ty(), |ret| {
+                Ok(self.resolve_assoc_ty(self.substitute_self(ret, subject)))
+            })
+        };
         let Some(receiver) = receiver.filter(|_| !iter.declared.decls().is_empty()) else {
             return (declared(), Vec::new());
         };
@@ -1072,23 +1059,23 @@ impl Checker<'_> {
             &[],
             &[],
             &[],
-            Some((ty, receiver)),
+            Some((subject, receiver)),
         ) else {
             return (declared(), Vec::new());
         };
-        let result =
-            instantiated.bound_result(self, &self.substitute_self_members(iter.ret.ty(), ty));
-        let result = self.close_method_values(
-            &instantiated.subst.rebound(&self.seam, &result),
-            &instantiated.values,
-        );
+        let result = rewritten(&self.seam, iter.ret.ty(), |ret| {
+            let result =
+                instantiated.bound_result(self, self.substitute_self_members(ret, subject));
+            let result = instantiated.subst.rebound_type(self.ctx, result);
+            Ok(self.resolve_assoc_ty(self.close_method_values(result, &instantiated.values)))
+        });
         let arguments = super::generics::method_declared_arguments(
             iter,
             &instantiated.arguments,
             &instantiated.declared,
         )
         .unwrap_or(instantiated.arguments);
-        (self.resolve_assoc_ty(&result), arguments)
+        (result, arguments)
     }
 
     /// The `__iter__` requirement a loop over a generic iterable calls, with

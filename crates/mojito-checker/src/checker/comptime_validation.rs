@@ -951,7 +951,7 @@ impl Checker<'_> {
         function.enclosing = enclosing
             .iter()
             .map(|decl| match decl {
-                ParamDecl::Value { ty, .. } => super::annotations::value_parameter_expr(decl, ty),
+                ParamDecl::Value { .. } => super::annotations::value_parameter_expr(decl),
                 _ => self.param_context.decl_ref(
                     decl.id().clone(),
                     decl.spelling(),
@@ -1831,7 +1831,6 @@ impl Checker<'_> {
                     && args.len() == 2
                     && let Some(operand) = self
                         .comptime_type_operand(&args[0])?
-                        .map(|operand| self.asked(&operand))
                         .filter(|operand| operand.type_binder(self.ctx).is_none()) =>
             {
                 let Some(trait_names) = self.conformance_traits(&args[1]) else {
@@ -2116,10 +2115,9 @@ impl Checker<'_> {
                 let Some(operand) = self.comptime_type_operand(&args[0])? else {
                     return Ok(());
                 };
-                let shape = self.asked(&operand);
-                let subject = if shape.type_binder(self.ctx).is_some() {
-                    self.param_context.type_shape(operand)
-                } else if let Some(expression) = shape.expression(self.ctx) {
+                let subject = if operand.type_binder(self.ctx).is_some() {
+                    self.shape(operand)?
+                } else if let Some(expression) = operand.expression(self.ctx) {
                     held(self.seam.param(expression))?
                 } else {
                     return Ok(());
@@ -2645,10 +2643,9 @@ impl Checker<'_> {
     pub(super) fn implicit_parameter_application(
         &self,
         source: AstType,
-        ty: &Ty,
-        argument: impl FnOnce(&Ty) -> Option<ParamExpr>,
+        slot: AstType,
+        argument: impl FnOnce(AstType) -> Option<ParamExpr>,
     ) -> Result<Option<ParamExpr>, TypeError> {
-        let slot = self.type_handle(ty)?;
         let applied = slot.non_pointer_struct(self.ctx);
         let owner = match &applied {
             Some(applied) => applied.symbol.as_str(),
@@ -2688,14 +2685,13 @@ impl Checker<'_> {
                     .map(|subst| (subst, DependentValues::own(&decls, &own_arguments)))
             })
             .transpose()?;
-        let resolve = |declared: &Ty| match &own {
+        let resolve = |declared: AstType| match &own {
             Some((subst, values)) => self
-                .resolve_dependent_ty(&subst.rebound(&self.seam, declared), values)
+                .resolve_dependent_ty(subst.rebound_type(self.ctx, declared), values)
                 .ok(),
-            None => Some(declared.clone()),
+            None => Some(declared),
         };
-        let parameter = self.held_type(conversion.parameter)?;
-        let Some(argument) = resolve(&parameter).as_ref().and_then(argument) else {
+        let Some(argument) = resolve(conversion.parameter).and_then(argument) else {
             return Ok(None);
         };
         // A `ref` source is passed as the compile-time memory holding it.
@@ -2716,16 +2712,16 @@ impl Checker<'_> {
                 Some(info) => {
                     let origin = mojito_types::origin::Origin::Static;
                     let immutable = mojito_types::origin::Mutability::Immutable;
-                    self.held_type(self.instance_with_origin(
+                    self.instance_with_origin(
                         info.params.decls(),
                         conversion.constructed,
                         (id, &origin),
                         |decl| self.origin_mutability_slot(decl, &origin, Some(&immutable)),
-                    )?)?
+                    )?
                 }
-                None => ty.clone(),
+                None => slot,
             },
-            None => ty.clone(),
+            None => slot,
         };
         let mut arguments = match &own {
             Some(_) => {
@@ -2740,7 +2736,7 @@ impl Checker<'_> {
         arguments.push(argument);
         Ok(self.selected_call(Selected {
             function,
-            instance: Some(instance),
+            instance: Some(self.held_type(instance)?),
             arguments,
             result: None,
             raises: false,
@@ -2761,13 +2757,13 @@ impl Checker<'_> {
     pub(super) fn display_application(
         &self,
         display: &Expr,
-        target: Option<&Ty>,
+        target: Option<AstType>,
     ) -> Option<Result<ParamExpr, TypeError>> {
         let (ExprKind::ListLit(elements) | ExprKind::TupleLit(elements)) = &display.kind else {
             return None;
         };
         let list = matches!(display.kind, ExprKind::ListLit(_));
-        let element = |index: usize, ty: &Ty| {
+        let element = |index: usize, ty: AstType| {
             let element = &elements[index];
             self.display_application(element, Some(ty)).map_or_else(
                 || Ok(self.applied_argument(element, ty)),
@@ -2790,8 +2786,8 @@ impl Checker<'_> {
                 "a display whose type does not infer".to_string(),
             )));
         };
-        let applied = self.literal_application(list, elements.len(), &natural, element);
-        Some(self.converted_display(applied, &natural, target))
+        let applied = self.literal_application(list, elements.len(), natural, element);
+        Some(self.converted_display(applied, natural, target))
     }
 
     /// A closed raw tuple or list value (a closed tuple constant's folded
@@ -2802,23 +2798,23 @@ impl Checker<'_> {
     pub(super) fn aggregate_application(
         &self,
         value: &CtValue,
-        target: &Ty,
+        target: AstType,
     ) -> Option<Result<ParamExpr, TypeError>> {
         let (list, elements) = match value {
             CtValue::Tuple(elements) => (false, elements),
             CtValue::List(elements) => (true, elements),
             _ => return None,
         };
-        let natural = self.aggregate_type(value)?;
-        let element = |index: usize, ty: &Ty| {
+        let natural = self.asked(&self.aggregate_type(value)?);
+        let element = |index: usize, ty: AstType| {
             let element = &elements[index];
             self.aggregate_application(element, ty).map_or_else(
                 || Ok(self.applied_closed(element.clone(), ty)),
                 |applied| applied.map(Some),
             )
         };
-        let applied = self.literal_application(list, elements.len(), &natural, element);
-        Some(self.converted_display(applied, &natural, Some(target)))
+        let applied = self.literal_application(list, elements.len(), natural, element);
+        Some(self.converted_display(applied, natural, Some(target)))
     }
 
     /// The compile-time value `expr`, compiled to `compiled`, converted to
@@ -2832,15 +2828,15 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         compiled: &ParamExpr,
-        ty: &Ty,
+        ty: AstType,
     ) -> Option<ParamExpr> {
         if let Some(applied) = self.display_application(expr, Some(ty)) {
             return applied.ok();
         }
-        let found = compiled.meta().as_value()?;
+        let found = self.value_type(compiled)?;
         // A compile-time string is the `String` it materializes to.
-        if self.converts_by_origins(self.asked(found), self.asked(ty))
-            || self.asked(ty).is_nominal_string(self.ctx)
+        if self.converts_by_origins(found, ty)
+            || ty.is_nominal_string(self.ctx)
                 && matches!(compiled.as_constant(), Some(CtValue::Str(_)))
         {
             return None;
@@ -2850,7 +2846,7 @@ impl Checker<'_> {
         }
         let source = {
             let _position = self.comptime_position();
-            self.infer(expr).or_else(|_| self.type_handle(found)).ok()?
+            self.infer(expr).unwrap_or(found)
         };
         self.implicit_parameter_application(source, ty, |slot| self.applied_argument(expr, slot))
             .ok()
@@ -2864,11 +2860,10 @@ impl Checker<'_> {
     /// for any other pair of types.
     pub(super) fn simd_length_lanes(
         &self,
-        found: &Ty,
-        ty: &Ty,
+        found: AstType,
+        ty: AstType,
         value: &ParamExpr,
     ) -> Option<Result<ParamExpr, TypeError>> {
-        let (found, ty) = (self.asked(found), self.asked(ty));
         (found.is_simd_length(self.ctx) && ty.is_int(self.ctx)).then(|| {
             mojito_types::types::simd_length_image(&self.param_context, value).map_err(param_error)
         })
@@ -3061,7 +3056,7 @@ impl Checker<'_> {
             ExprKind::Index { object, index } => {
                 let getter = self
                     .run_time_type(object)
-                    .and_then(|ty| self.subscript_getter(self.asked(&ty)))?;
+                    .and_then(|ty| self.subscript_getter(ty))?;
                 let method = match getter {
                     super::indexing::SubscriptGetter::Param => "__getitem_param__",
                     super::indexing::SubscriptGetter::Call => "__getitem__",
@@ -3154,7 +3149,7 @@ impl Checker<'_> {
                         }) =>
             {
                 let materialized = mojito_types::types::default_literal(&literal);
-                let converted = self.applied_value(receiver, &materialized)?;
+                let converted = self.applied_value(receiver, self.asked(&materialized))?;
                 (Some(materialized), Some(converted))
             }
             pair => pair,
@@ -3253,17 +3248,20 @@ impl Checker<'_> {
         }
         // A parameter typed by its struct's parameters (`v: Self.T`) is
         // typed at the instance, and by its own at the call's arguments.
-        let at_owner = |ty: &Ty| match instance.and_then(mojito_types::types::nominal_parts) {
-            Some((name, instance_args)) => self.structs.get(template_name(name)).map_or_else(
-                || ty.clone(),
-                |info| self.substitute_at(ty, info, &instance_args),
-            ),
-            None => ty.clone(),
+        let owner = instance
+            .and_then(mojito_types::types::nominal_parts)
+            .and_then(|(name, arguments)| {
+                Some((self.structs.get(template_name(name))?, arguments))
+            });
+        let at_owner = |ty: AstType| {
+            owner.as_ref().map_or(ty, |(info, instance_args)| {
+                self.substitute_at(ty, info, instance_args)
+            })
         };
         let subst = SolvedTypes::of_instance(&self.seam, &decls, &own).ok()?;
         let values = DependentValues::own(&decls, &own);
-        let resolve = |ty: &Ty| {
-            self.resolve_dependent_ty(&subst.rebound(&self.seam, &at_owner(ty)), &values)
+        let resolve = |ty: AstType| {
+            self.resolve_dependent_ty(subst.rebound_type(self.ctx, at_owner(ty)), &values)
                 .ok()
         };
         let mut arguments = self.own_parameter_arguments(&decls, &own, resolve)?;
@@ -3286,7 +3284,7 @@ impl Checker<'_> {
             .split_at_checked(function.defaults.len())?;
         let mut applied_params = Vec::with_capacity(slotted.len());
         for (argument, default) in slotted.iter().zip(&function.defaults) {
-            let ty = &self.held_type(argument.parameter_ty).ok()?;
+            let ty = argument.parameter_ty;
             let value = match supplied(argument.source) {
                 Some(expression) => {
                     let compiled = self.compiled_call_argument(expression)?;
@@ -3316,8 +3314,7 @@ impl Checker<'_> {
             .map(|(position, argument)| match argument.source {
                 CheckedCallArgumentSource::Positional(index) => {
                     let ty = self.collected_type(argument.parameter_ty, position)?;
-                    let ty = self.held_type(ty).ok()?;
-                    self.applied_value(self.compiled_call_argument(args.get(index)?)?, &ty)
+                    self.applied_value(self.compiled_call_argument(args.get(index)?)?, ty)
                 }
                 _ => None,
             })
@@ -3441,7 +3438,7 @@ impl Checker<'_> {
     /// binding of a call takes from the call's result, as upstream types
     /// `comptime L = f(x)` by `f`'s result type whatever `f(x)` folds to.
     /// `None` when that typing fails, or while it is under way.
-    pub(super) fn run_time_result_type(&self, expr: &Expr) -> Option<Ty> {
+    pub(super) fn run_time_result_type(&self, expr: &Expr) -> Option<AstType> {
         let span = expr.source_span();
         if !self.instance_inferences.borrow_mut().insert(span.clone()) {
             return None;
@@ -3454,9 +3451,8 @@ impl Checker<'_> {
     /// The struct `expr`'s run-time construction builds, as its run-time
     /// typing infers it (`Box[Int]` for `Box(5)`). `None` while that typing
     /// is under way, which asks for no application of `expr` itself.
-    fn run_time_type(&self, expr: &Expr) -> Option<Ty> {
+    fn run_time_type(&self, expr: &Expr) -> Option<AstType> {
         self.run_time_result_type(expr).filter(|ty| {
-            let ty = self.asked(ty);
             ty.non_pointer_struct(self.ctx).is_some() || ty.is_numeric_literal(self.ctx)
         })
     }
@@ -3475,30 +3471,29 @@ impl Checker<'_> {
             };
             self.lifting_positions.set(lifting);
             Ok(RunTimeTyping {
-                ty: self.held_type(typed?)?,
+                ty: typed?,
                 contract: self.recorded_contract(expr),
                 reflected: self.is_reflected_operator(&expr.source_span()),
             })
         })
     }
 
-    /// The application of the literal constructor of `ty`'s struct a list
+    /// The application of the literal constructor of `instance`'s struct a list
     /// (`list`) or tuple display of `count` elements calls, each element's
-    /// parameter expression at its element of `ty` given by `element`: a
+    /// parameter expression at its element of `instance` given by `element`: a
     /// list display's `__list_literal__` initializer, or a tuple display's
     /// collector at a `Tuple`. Upstream's parser emits the call
     /// positionally, so its arguments are the elements in order, then
     /// `None` for the marker. `None` for a struct with no such constructor,
-    /// `Some(Ok(None))` for a display that does not fit `ty` (its arity, or
+    /// `Some(Ok(None))` for a display that does not fit `instance` (its arity, or
     /// an element no parameter expression of its element type holds).
     fn literal_application(
         &self,
         list: bool,
         count: usize,
-        ty: &Ty,
-        element: impl Fn(usize, &Ty) -> Result<Option<ParamExpr>, TypeError>,
+        instance: AstType,
+        element: impl Fn(usize, AstType) -> Result<Option<ParamExpr>, TypeError>,
     ) -> Option<Result<Option<ParamExpr>, TypeError>> {
-        let instance = self.asked(ty);
         let applied = instance.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
         let instance_args = &self.seam.arguments(&applied.args).ok()?;
@@ -3520,7 +3515,7 @@ impl Checker<'_> {
         };
         // The constructor's registered signature: its own parameters, its
         // collector's element, and its marker parameters.
-        let self_ty = self.self_instance_ty(&name);
+        let self_ty = self.held_self_instance(&name);
         let signature = info.methods.get("__init__").and_then(|sigs| {
             sigs.iter()
                 .find(|sig| method_lowered_name(&name, "__init__", sig, self_ty.as_ref()) == symbol)
@@ -3542,8 +3537,8 @@ impl Checker<'_> {
             ))));
         }
         // Its own parameters (`Array`'s `__literal_size__`) bind where its
-        // refined `out self` meets `ty`, as a call's do at its instance.
-        let own = match self.literal_own_arguments(name.as_str(), signature, ty) {
+        // refined `out self` meets `instance`, as a call's do at its instance.
+        let own = match self.literal_own_arguments(name.as_str(), signature, instance) {
             Some(Ok(own)) => own,
             Some(Err(())) => return Some(Ok(None)),
             None => {
@@ -3555,18 +3550,13 @@ impl Checker<'_> {
         };
         // Each element at the collector's element, or at its own element
         // of the struct's type pack (`*args: *Self.Ts`).
-        let declared = self.substitute_variadic_at(collected.ty(), info, instance_args);
-        let element_types = match self.asked(&declared).runtime_pack_elements(self.ctx) {
-            Some(elements) => match elements
-                .into_iter()
-                .map(|element| self.held_type(element))
-                .collect::<Result<_, _>>()
-            {
-                Ok(elements) => elements,
-                Err(error) => return Some(Err(error)),
-            },
-            None => vec![declared; count],
+        let declared = match self.substitute_variadic_at(collected.handle(), info, instance_args) {
+            Ok(declared) => declared,
+            Err(error) => return Some(Err(error)),
         };
+        let element_types = declared
+            .runtime_pack_elements(self.ctx)
+            .unwrap_or_else(|| vec![declared; count]);
         let length = instance.array_parts(self.ctx).map(|(_, length)| length);
         if element_types.len() != count
             || length.is_some_and(|length| usize::try_from(length).ok() != Some(count))
@@ -3574,8 +3564,9 @@ impl Checker<'_> {
             return Some(Ok(None));
         }
         let applied = (|| {
+            let built = self.held_type(instance)?;
             let mut run = Vec::with_capacity(count);
-            for (index, element_ty) in element_types.iter().enumerate() {
+            for (index, element_ty) in element_types.into_iter().enumerate() {
                 match element(index, element_ty)? {
                     Some(applied) => run.push(applied),
                     None => return Ok(None),
@@ -3583,8 +3574,8 @@ impl Checker<'_> {
             }
             let mut arguments = Vec::with_capacity(own.len() + count + signature.params.len());
             for marker in &signature.params {
-                let marker = self.substitute_at(marker.ty(), info, instance_args);
-                let Some(marker) = self.applied_closed(CtValue::None, &marker) else {
+                let marker = self.substitute_at(marker.handle(), info, instance_args);
+                let Some(marker) = self.applied_closed(CtValue::None, marker) else {
                     return Ok(None);
                 };
                 arguments.push(marker);
@@ -3594,9 +3585,9 @@ impl Checker<'_> {
             arguments.splice(0..0, own);
             Ok(self.selected_call(Selected {
                 function,
-                instance: function.on_instance.then(|| ty.clone()),
+                instance: function.on_instance.then(|| built.clone()),
                 arguments,
-                result: Some(ty.clone()),
+                result: Some(built),
                 raises: function.raises,
             }))
         })();
@@ -3614,7 +3605,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         signature: &super::MethodSig,
-        ty: &Ty,
+        ty: AstType,
     ) -> Option<Result<Vec<ParamExpr>, ()>> {
         // An origin's `mut=` binder, which an application binds, takes its
         // value from a place no display lends.
@@ -3631,12 +3622,12 @@ impl Checker<'_> {
             return Some(Ok(Vec::new()));
         }
         let refined = signature.refined_self.as_ref()?.handle();
-        let Some(bound) = self.refined_self_binding(name, &decls, refined, self.asked(ty)) else {
+        let Some(bound) = self.refined_self_binding(name, &decls, refined, ty) else {
             return Some(Err(()));
         };
         let values = DependentValues::own(&decls, &bound.arguments);
-        let resolve = |ty: &Ty| {
-            self.resolve_dependent_ty(&bound.subst.rebound(&self.seam, ty), &values)
+        let resolve = |ty: AstType| {
+            self.resolve_dependent_ty(bound.subst.rebound_type(self.ctx, ty), &values)
                 .ok()
         };
         Some(
@@ -3651,22 +3642,20 @@ impl Checker<'_> {
     fn converted_display(
         &self,
         applied: Option<Result<Option<ParamExpr>, TypeError>>,
-        natural: &Ty,
-        target: Option<&Ty>,
+        natural: AstType,
+        target: Option<AstType>,
     ) -> Result<ParamExpr, TypeError> {
         let mismatch = || TypeError::TypeMismatch {
-            expected: target.unwrap_or(natural).to_string(),
-            found: natural.to_string(),
+            expected: self.spelled_type(target.unwrap_or(natural)),
+            found: self.spelled_type(natural),
             context: "a display's literal constructor".to_string(),
         };
         let applied = applied
             .unwrap_or_else(|| Err(mismatch()))?
             .ok_or_else(mismatch)?;
         match target {
-            Some(target) if target != natural => self
-                .implicit_parameter_application(self.type_handle(natural)?, target, |_| {
-                    Some(applied)
-                })?
+            Some(target) if !target.is_equal_canon(self.ctx, natural) => self
+                .implicit_parameter_application(natural, target, |_| Some(applied))?
                 .ok_or_else(mismatch),
             _ => Ok(applied),
         }
@@ -3989,7 +3978,10 @@ impl Checker<'_> {
         };
         let named = |name: &str, args: Vec<ParamArg>| {
             (self.binding_scope(name).is_none() && applicable(name))
-                .then(|| self.applied_type(name, &args).ok().map(|(ty, _)| ty))
+                .then(|| {
+                    let (ty, _) = self.applied_type(name, &args).ok()?;
+                    self.held_type(ty).ok()
+                })
                 .flatten()
         };
         let instance = match &object.kind {
@@ -4036,7 +4028,7 @@ impl Checker<'_> {
         &self,
         decls: &[ParamDecl],
         arguments: &[TyArg],
-        resolve: impl Fn(&Ty) -> Option<Ty>,
+        resolve: impl Fn(AstType) -> Option<AstType>,
     ) -> Option<Vec<ParamExpr>> {
         ParamDecl::aligned_pairs(decls, arguments)
             .map(|(decl, argument)| {
@@ -4061,11 +4053,11 @@ impl Checker<'_> {
                             && let Some(values) = argument.value_list_elements() =>
                     {
                         let element = self.asked(ty).param_list_element(self.ctx)?;
-                        let element = resolve(&self.held_type(element).ok()?)?;
+                        let element = resolve(element)?;
                         let values = values
                             .iter()
                             .map(|value| {
-                                self.applied_value_argument(value, &element)?
+                                self.applied_value_argument(value, element)?
                                     .as_constant()
                                     .cloned()
                             })
@@ -4082,7 +4074,7 @@ impl Checker<'_> {
                         pack.clone()
                     }
                     (ParamDecl::Value { ty, .. }, TyArg::Val(_)) => {
-                        self.applied_value_argument(argument, &resolve(ty)?)?
+                        self.applied_value_argument(argument, resolve(self.asked(ty))?)?
                     }
                     _ => return None,
                 })
@@ -4092,7 +4084,7 @@ impl Checker<'_> {
 
     /// The parameter expression of a call argument for a parameter of type
     /// `ty`.
-    pub(super) fn applied_argument(&self, argument: &Expr, ty: &Ty) -> Option<ParamExpr> {
+    pub(super) fn applied_argument(&self, argument: &Expr, ty: AstType) -> Option<ParamExpr> {
         let _lifting = self.lifting_position();
         let argument = self.compile_dependent_ct_expr(argument).ok()?;
         self.applied_value(argument, ty)
@@ -4102,7 +4094,7 @@ impl Checker<'_> {
     /// parameter of type `ty`. The default is its declaration's, so it
     /// stands only where every name it reads means what it means there: no
     /// local and no binder of the calling declaration.
-    fn applied_default(&self, default: &ListedDefault, ty: &Ty) -> Option<ParamExpr> {
+    fn applied_default(&self, default: &ListedDefault, ty: AstType) -> Option<ParamExpr> {
         let default = match default {
             ListedDefault::Spelled(default) => default,
             ListedDefault::Declared(value) => return self.applied_closed(value.clone(), ty),
@@ -4124,7 +4116,7 @@ impl Checker<'_> {
     /// `@implicit` constructor, as the run-time argument does, so `L(4) + 1`
     /// over `__add__(self, rhs: Self)` applies `__add__` to `L(4)` and
     /// `L(1)` ([`Self::implicit_parameter_application`]).
-    pub(super) fn applied_value(&self, value: ParamExpr, ty: &Ty) -> Option<ParamExpr> {
+    pub(super) fn applied_value(&self, value: ParamExpr, ty: AstType) -> Option<ParamExpr> {
         match value.as_constant() {
             Some(closed) => self.applied_closed(closed.clone(), ty),
             None => self.applied_residual(value, ty),
@@ -4132,36 +4124,37 @@ impl Checker<'_> {
     }
 
     /// [`Self::applied_value`] of a closed value.
-    pub(super) fn applied_closed(&self, value: CtValue, ty: &Ty) -> Option<ParamExpr> {
+    pub(super) fn applied_closed(&self, value: CtValue, ty: AstType) -> Option<ParamExpr> {
+        let held = &self.held_type(ty).ok()?;
         let argument = match &value {
             // A function's symbol carries no signature: it is a value of
             // the function type it materializes at.
             closed @ CtValue::FuncSymbol(_) => {
-                self.param_context.constant_as(closed.clone(), ty).ok()
+                self.param_context.constant_as(closed.clone(), held).ok()
             }
             // A lane attribute is a value of the `!kgen.simd` storage it
             // types (a `ref` argument's `x_is_mut`).
-            closed @ CtValue::Simd { .. } if self.asked(ty).storage_slots(self.ctx).is_some() => {
-                self.param_context.constant_as(closed.clone(), ty).ok()
+            closed @ CtValue::Simd { .. } if ty.storage_slots(self.ctx).is_some() => {
+                self.param_context.constant_as(closed.clone(), held).ok()
             }
             closed => closed
                 .clone()
-                .materialize_as(ty)
+                .materialize_as(held)
                 .and_then(|closed| self.param_context.constant(closed).ok()),
         };
-        if let Some(argument) = argument.filter(|argument| argument.meta().is_value_of(ty)) {
+        if let Some(argument) = argument.filter(|argument| argument.meta().is_value_of(held)) {
             return Some(argument);
         }
         let source = self
-            .ct_value_ty(&value, self.asked(ty))
-            .filter(|source| !source.is_equal_canon(self.ctx, self.asked(ty)))?;
+            .ct_value_ty(&value, ty)
+            .filter(|source| !source.is_equal_canon(self.ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| self.applied_closed(value, slot))
             .ok()
             .flatten()
     }
 
     /// [`Self::applied_value`] of the value argument `argument`.
-    fn applied_value_argument(&self, argument: &TyArg, ty: &Ty) -> Option<ParamExpr> {
+    fn applied_value_argument(&self, argument: &TyArg, ty: AstType) -> Option<ParamExpr> {
         match (argument.spelled_value(), argument.as_residual()) {
             (Some(closed), _) => self.applied_closed(closed.into_owned(), ty),
             (_, Some(residual)) => self.applied_residual(residual.clone(), ty),
@@ -4171,11 +4164,11 @@ impl Checker<'_> {
 
     /// [`Self::applied_value`] of a residual, a string parameter's
     /// application at a string `ty` included.
-    fn applied_residual(&self, value: ParamExpr, ty: &Ty) -> Option<ParamExpr> {
+    fn applied_residual(&self, value: ParamExpr, ty: AstType) -> Option<ParamExpr> {
         let argument = self
             .string_parameter_application(&value, ty)
             .unwrap_or(value);
-        if argument.meta().is_value_of(ty) {
+        if argument.meta().is_value_of(&self.held_type(ty).ok()?) {
             return Some(argument);
         }
         let source = argument
@@ -4183,7 +4176,7 @@ impl Checker<'_> {
             .value_ty()
             .and_then(|source| self.seam.handle(&source).ok())
             .or_else(|| self.type_pack_list_ty(&argument))
-            .filter(|source| !source.is_equal_canon(self.ctx, self.asked(ty)))?;
+            .filter(|source| !source.is_equal_canon(self.ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| {
             self.applied_residual(argument.clone(), slot)
         })
@@ -4350,7 +4343,7 @@ impl Checker<'_> {
             // type alias (`comptime F = G[dtype]`) is over binders unknown
             // here.
             if let Some(type_parameter) = self.lookup_tparam(name) {
-                read.insert(self.type_binder(self.asked(&type_parameter))?.id);
+                read.insert(self.type_binder(type_parameter)?.id);
                 continue;
             }
             let denoted = match self.display_named(name) {
@@ -4383,7 +4376,7 @@ impl Checker<'_> {
                     .local_comptime_value(name)
                     .and_then(|bound| self.reflection_handle(bound).ok().flatten()) =>
                 {
-                    if !self.read_type_binder(&subject, &mut read) {
+                    if !self.read_type_binder(&self.held_type(subject).ok()?, &mut read) {
                         return None;
                     }
                 }
@@ -4552,7 +4545,7 @@ impl Checker<'_> {
             return None;
         };
         let operand = self.comptime_type_operand(value).ok()??;
-        self.type_value_mismatch(self.asked(&operand), expected.handle())
+        self.type_value_mismatch(operand, expected.handle())
     }
 
     /// The rejection of a value initializer under a type-of-types
@@ -4610,7 +4603,7 @@ impl Checker<'_> {
     }
 
     /// `ty` as a diagnostic spells it.
-    fn spelled_type(&self, ty: AstType) -> String {
+    pub(super) fn spelled_type(&self, ty: AstType) -> String {
         ty.display(self.printer()).to_string()
     }
 
@@ -4673,7 +4666,7 @@ impl Checker<'_> {
         // struct's parameter, is compile-time only before any probe below
         // types it as a template's expression.
         if self.reads_raw_list(value) {
-            let found = self.member_value_type(value).map(|ty| self.asked(&ty));
+            let found = self.member_value_type(value);
             self.check_raw_list_annotation(name, annotation, found)?;
             return self.bind_compile_time_only_value(name, annotation, value);
         }
@@ -4724,10 +4717,10 @@ impl Checker<'_> {
                 let found = generator.meta().to_string();
                 if !generator
                     .meta()
-                    .is_generator_of(&MetaTy::value(expected.ty().clone()))
+                    .is_generator_of(&MetaTy::value(self.held_type(expected)?))
                 {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.handle().display(self.printer()).to_string(),
+                        expected: expected.display(self.printer()).to_string(),
                         found,
                         context: format!("comptime '{name}'"),
                     });
@@ -4817,16 +4810,15 @@ impl Checker<'_> {
         if let Some(expression) = denoted.clone() {
             // An annotation names the parameter expression's own type: no
             // conversion applies to one.
-            if let (Some(annotation), Some(found)) = (annotation, expression.meta().as_value()) {
+            if let (Some(annotation), Some(found)) = (annotation, self.value_type(&expression)) {
                 let expected = self
-                    .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?
-                    .into_ty();
+                    .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
                 // A `SIMDLength` in an `Int` binding binds its lane count,
                 // as an `Int` parameter slot does, and every read
                 // materializes that count.
-                if let Some(lanes) = self.simd_length_lanes(found, &expected, &expression) {
+                if let Some(lanes) = self.simd_length_lanes(found, expected, &expression) {
                     let lanes = lanes?;
-                    self.declare_immutable(name, self.type_handle(&expected)?)?;
+                    self.declare_immutable(name, expected)?;
                     self.record_statement_binding(stmt, name);
                     self.record_at(stmt.source_span()).comptime_value =
                         Some(Box::new(lanes.clone()));
@@ -4837,14 +4829,13 @@ impl Checker<'_> {
                 }
                 // Any other annotation converts the value, as a runtime
                 // binding's does (`comptime x: Float64 = i`).
-                let slot = self.asked(&expected);
-                if &expected != found && !(slot.is_int(self.ctx) || slot.is_bool(self.ctx)) {
-                    return Ok(false);
-                }
-                if &expected != found {
+                if !expected.is_equal_canon(self.ctx, found) {
+                    if !(expected.is_int(self.ctx) || expected.is_bool(self.ctx)) {
+                        return Ok(false);
+                    }
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: found.to_string(),
+                        expected: self.spelled_type(expected),
+                        found: self.spelled_type(found),
                         context: format!("comptime '{name}'"),
                     });
                 }
@@ -4922,7 +4913,7 @@ impl Checker<'_> {
                         .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
                         .ok()?;
                     let held = self
-                        .applied_closed(closed.as_constant()?.clone(), expected.ty())
+                        .applied_closed(closed.as_constant()?.clone(), expected)
                         .filter(|held| held.as_constant().is_some())?;
                     self.lifted_expressions
                         .borrow_mut()
@@ -4954,9 +4945,9 @@ impl Checker<'_> {
         let expected = self
             .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
             .ok()
-            .filter(|expected| expected.handle().non_pointer_struct(self.ctx).is_some())?;
+            .filter(|expected| expected.non_pointer_struct(self.ctx).is_some())?;
         let compiled = self.compile_dependent_ct_expr(value).ok()?;
-        self.converted_parameter_value(value, &compiled, expected.ty())
+        self.converted_parameter_value(value, &compiled, expected)
     }
 
     /// The conversion of a value of type `found` to the metatype of types
@@ -4983,13 +4974,11 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.converts_by_origins(found, expected.handle())
-            || self.param_list_converts(found, expected.handle())
-        {
-            return Ok(Some(expected.handle()));
+        if self.converts_by_origins(found, expected) || self.param_list_converts(found, expected) {
+            return Ok(Some(expected));
         }
         Err(TypeError::TypeMismatch {
-            expected: self.spelled_type(expected.handle()),
+            expected: self.spelled_type(expected),
             found: self.spelled_type(found),
             context: format!("comptime '{name}'"),
         })
@@ -5013,11 +5002,11 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.converts_by_origins(found, expected.handle()) {
+        if self.converts_by_origins(found, expected) {
             return Ok(());
         }
         Err(TypeError::TypeMismatch {
-            expected: expected.handle().display(self.printer()).to_string(),
+            expected: expected.display(self.printer()).to_string(),
             found: found.display(self.printer()).to_string(),
             context: format!("comptime '{name}'"),
         })
@@ -5126,8 +5115,8 @@ impl Checker<'_> {
         // pin's rejection too.
         let (ty, raised) = self.observing_raises(|| {
             let _position = self.comptime_position();
-            match &expected {
-                Some(expected) => self.infer_with_expected(value, expected.handle(), true),
+            match expected {
+                Some(expected) => self.infer_with_expected(value, expected, true),
                 None => self.infer(value),
             }
         });
@@ -5367,13 +5356,10 @@ impl Checker<'_> {
             ExprKind::BraceLit(_) => {
                 annotation.is_some()
                     && annotated().is_none_or(|ty| {
-                        ty.handle().set_element(self.ctx).is_none()
-                            && ty.handle().dict_elements(self.ctx).is_none()
+                        ty.set_element(self.ctx).is_none() && ty.dict_elements(self.ctx).is_none()
                     })
             }
-            ExprKind::ListLit(_) => {
-                annotated().is_some_and(|ty| self.list_literal_constructs(ty.handle()))
-            }
+            ExprKind::ListLit(_) => annotated().is_some_and(|ty| self.list_literal_constructs(ty)),
             _ => false,
         };
         if constructs {
@@ -5484,7 +5470,7 @@ impl Checker<'_> {
                     callable_default: None,
                     ..
                 } if !decl.binds_callables() => {
-                    Some(super::annotations::value_parameter_expr(decl, ty))
+                    Some(super::annotations::value_parameter_expr(decl))
                 }
                 ParamDecl::Value { .. } | ParamDecl::Origin { .. } => None,
             })
@@ -5649,7 +5635,7 @@ impl Checker<'_> {
     /// one builder reads it ([`Self::type_operand_expression`]); `None` for
     /// a value, or for an expression that denotes nothing at compile time.
     /// An unknown type argument (`List[Foo]`) is the diagnostic.
-    pub(super) fn comptime_type_operand(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
+    pub(super) fn comptime_type_operand(&self, expr: &Expr) -> Result<Option<AstType>, TypeError> {
         match &expr.kind {
             // A reflection handle is a compile-time value, not a type, and a
             // predicate or value `comptime` alias or a trivial predicate
@@ -5714,7 +5700,7 @@ impl Checker<'_> {
             let pack_ty = self
                 .self_pack_type(&starred)
                 .ok()
-                .filter(|ty| self.asked(ty).type_binder(self.ctx).is_some())?;
+                .filter(|ty| ty.type_binder(self.ctx).is_some())?;
             (pack_ty, format!("Self.{pack}"), reference)
         } else {
             let reference = self
@@ -5722,7 +5708,6 @@ impl Checker<'_> {
                 .filter(|_| !self.binds(pack) || self.is_value_parameter(pack))?;
             (self.lookup_tparam(&starred)?, pack.to_string(), reference)
         };
-        let pack_ty = self.asked(&pack_ty);
         Some(self.pack_element_type(pack_ty, index).and_then(|element| {
             if self.default_constructs(element) {
                 // A symbolic element is the template's construction,
@@ -5930,11 +5915,7 @@ impl Checker<'_> {
             .as_constant()
             .cloned()
             .map_or_else(|| TyArg::expr(index.clone()), TyArg::value);
-        self.type_handle(&self.associated_type_from_base(
-            &self.held_type(type_list)?,
-            "__getitem_param__",
-            &[index],
-        )?)
+        self.associated_type_from_base(type_list, "__getitem_param__", &[index])
     }
 
     /// The type pack an expression names by itself while it is still a
@@ -6121,24 +6102,23 @@ impl Checker<'_> {
         if name != LangItem::ParameterList.linked() || !args.is_empty() || !kwargs.is_empty() {
             return None;
         }
-        Some(
-            self.applied_type(name, param_args)
-                .and_then(|(ty, _)| match ty.kind() {
-                    struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
-                        match arguments.as_slice() {
-                            [TyArg::Ty(element), raw @ TyArg::Val(_), ..] => {
-                                Ok((element.clone(), raw.clone()))
-                            }
-                            _ => Err(TypeError::InvariantViolation(format!(
-                                "'{ty}' binds no raw parameter list"
-                            ))),
-                        }
+        Some(self.applied_type(name, param_args).and_then(|(ty, _)| {
+            match ty.non_pointer_struct(self.ctx) {
+                Some(applied) => match self.held_arguments(&applied.args)?.as_slice() {
+                    [TyArg::Ty(element), raw @ TyArg::Val(_), ..] => {
+                        Ok((element.clone(), raw.clone()))
                     }
                     _ => Err(TypeError::InvariantViolation(format!(
-                        "'{ty}' is not a 'ParameterList'"
+                        "'{}' binds no raw parameter list",
+                        self.spelled_type(ty)
                     ))),
-                }),
-        )
+                },
+                None => Err(TypeError::InvariantViolation(format!(
+                    "'{}' is not a 'ParameterList'",
+                    self.spelled_type(ty)
+                ))),
+            }
+        }))
     }
 
     /// The value pack a bracket argument spreads whole: `*vs` of a `def`'s
@@ -6175,10 +6155,10 @@ impl Checker<'_> {
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") =>
             {
                 let decl = self.self_pack_visible(field)?;
-                let ParamDecl::Value { ty, .. } = decl else {
+                if !matches!(decl, ParamDecl::Value { .. }) {
                     return None;
-                };
-                Some(super::annotations::value_parameter_expr(decl, ty))
+                }
+                Some(super::annotations::value_parameter_expr(decl))
             }
             ExprKind::Identifier(name)
                 if self.type_pack_in_scope(name).is_some()
@@ -6342,9 +6322,7 @@ impl Checker<'_> {
         let binder = element.type_binder(self.ctx)?;
         // The binder in scope carries the declared bounds; a pack reached
         // through a capture keeps the bounds its binding type has.
-        let pack = self
-            .lookup_tparam(&binder.name)
-            .map_or(element, |pack| self.asked(&pack));
+        let pack = self.lookup_tparam(&binder.name).unwrap_or(element);
         Some(ForwardedPack {
             binding: binding.clone(),
             pack,
@@ -6693,11 +6671,11 @@ impl Checker<'_> {
             self.applied_type(name, param_args)
                 .map(|(ty, _)| ty)
                 .and_then(|declared| {
-                    if self.asked(&declared).is_equal_canon(self.ctx, constructed) {
+                    if declared.is_equal_canon(self.ctx, constructed) {
                         Ok(constructed)
                     } else {
                         Err(TypeError::TypeMismatch {
-                            expected: declared.to_string(),
+                            expected: self.spelled_type(declared),
                             found: self.spelled_type(constructed),
                             context: format!("spread of '{binding}'"),
                         })
@@ -6745,11 +6723,12 @@ impl Checker<'_> {
         let pack_name = pack.map(|reference| reference.name.to_string());
         let declared = pack_name.as_deref().and_then(|pack| {
             self.lookup_tparam(&format!("*{pack}")).or_else(|| {
-                ParamDecl::type_pack_list(&self.self_decls, pack).and_then(type_parameter)
+                let list = ParamDecl::type_pack_list(&self.self_decls, pack)?;
+                self.type_parameter(list).ok()?
             })
         });
         let mut bounds = declared
-            .and_then(|declared| self.asked(&declared).type_binder_bounds(self.ctx))
+            .and_then(|declared| declared.type_binder_bounds(self.ctx))
             .or(member_traits)
             .unwrap_or_default();
         let spelled = element.to_string();
@@ -6796,10 +6775,14 @@ impl Checker<'_> {
 
     /// Reject a type-argument list that spreads a pack beside other
     /// arguments (`Tuple[Int, *Self.Ts]`), as the pinned Mojo does.
-    pub(super) fn reject_mixed_spread(name: &str, arguments: &[Ty]) -> Result<(), TypeError> {
+    pub(super) fn reject_mixed_spread(
+        &self,
+        name: &str,
+        arguments: &[AstType],
+    ) -> Result<(), TypeError> {
         let spreads = arguments
             .iter()
-            .any(|ty| mojito_types::types::pack_spread(std::slice::from_ref(ty)).is_some());
+            .any(|argument| argument.is_pack_spread(self.ctx));
         if spreads && arguments.len() > 1 {
             return Err(TypeError::BadCall {
                 func: name.to_string(),
@@ -6979,7 +6962,7 @@ impl Checker<'_> {
             .is_empty()
             .then(|| self.lookup_trait_assoc_value_ty(&bounds, name))
             .flatten()?;
-        self.asked(&declared)
+        declared
             .param_list_element(self.ctx)?
             .dyn_cast::<TraitType>(self.ctx)
             .map(|composed| composed.0.clone())
@@ -7986,7 +7969,7 @@ fn written_string(message: &Expr) -> Expr {
 /// its type, the callee its call resolves to, and the contract the call
 /// check bound it by ([`Checker::run_time_typing`]).
 struct RunTimeTyping {
-    ty: Ty,
+    ty: AstType,
     contract: Option<mojito_checked::checked::CheckedCallContract>,
     /// The operator's call is its reflected dunder on the right operand.
     reflected: bool,

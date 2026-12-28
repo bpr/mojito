@@ -18,10 +18,11 @@ mod signatures;
 use std::cell::RefCell;
 
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{ParamKey, import_param};
+use mojito_dialect::kgen::param::{ParamKey, import_meta, import_param};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, import_origin};
+use mojito_dialect::lit::signature::FnOriginMetadata;
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
 use mojito_dialect::pop::types as pop;
@@ -30,11 +31,12 @@ use mojito_dialect::types::{
     isa,
 };
 use mojito_types::ct::CtValue;
-use mojito_types::origin::{Mutability, Origin, RefTy};
-use mojito_types::param_expr::ParamExpr;
+use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefSig, RefTy};
+use mojito_types::param_expr::{MetaTy, ParamExpr};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, ArraySize, DependentType, OriginKind, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, ArraySize, DependentType, LitOriginMut, OriginKind, SimdDtype, SimdWidth, Ty,
+    TyArg, TyKind,
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
@@ -187,14 +189,94 @@ impl<'c> Seam<'c> {
         (origin, mutability): (&Origin, &Mutability),
         address_space: &AddressSpaceSlot,
     ) -> Result<AstType, String> {
-        let space = match address_space {
-            AddressSpaceSlot::Known(space) => PayloadAddressSpace::Known(*space),
-            AddressSpaceSlot::Expr(space) => PayloadAddressSpace::Expr(self.key(space)?),
-        };
+        let space = self.address_space(address_space)?;
         let origin = self.typed(origin, mutability)?;
         Ok(AstType(
             lit::RefType::get(self.ctx, referent.0, origin, space).into(),
         ))
+    }
+
+    /// The `Pointer` to `element` at `origin`, of the permission `mutability`,
+    /// in `address_space`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn pointer_to(
+        &self,
+        element: AstType,
+        (origin, mutability): (&Origin, &Mutability),
+        address_space: &AddressSpaceSlot,
+    ) -> Result<AstType, String> {
+        let reference = lit::RefType {
+            referent: element.0,
+            origin: self.typed(origin, mutability)?,
+            address_space: self.address_space(address_space)?,
+        };
+        AstType::pointer_over(self.ctx, &reference)
+            .ok_or_else(|| format!("no `Pointer` holds a reference at `{origin}`"))
+    }
+
+    /// `space` as the dialects hold it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn address_space(&self, space: &AddressSpaceSlot) -> Result<PayloadAddressSpace, String> {
+        Ok(match space {
+            AddressSpaceSlot::Known(space) => PayloadAddressSpace::Known(*space),
+            AddressSpaceSlot::Expr(space) => PayloadAddressSpace::Expr(self.key(space)?),
+        })
+    }
+
+    /// `width` as the dialects hold it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn width(&self, width: &SimdWidth) -> Result<kgen::SimdWidthSlot, String> {
+        Ok(match width {
+            SimdWidth::Known(lanes) => kgen::SimdWidthSlot::Known(*lanes),
+            SimdWidth::Expr(length) => kgen::SimdWidthSlot::Expr(self.key(length)?),
+        })
+    }
+
+    /// The type `!lit.origin<mutability>` of an origin.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn raw_origin(&self, mutability: &LitOriginMut) -> Result<AstType, String> {
+        let mutability = match mutability {
+            LitOriginMut::Known(mutable) => lit::OriginMutSlot::Known(*mutable),
+            LitOriginMut::Expr(read) => lit::OriginMutSlot::Expr(self.key(read)?),
+        };
+        Ok(AstType(lit::OriginType::get(self.ctx, mutability).into()))
+    }
+
+    /// `meta`, the type of a parameter, as the dialects hold it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn meta_type(&self, meta: &MetaTy) -> Result<TypeHandle, String> {
+        import_meta(self.ctx, meta).map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// What a signature's type says of the origins of its captures, its
+    /// reference arguments, and its reference result.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::handle`].
+    pub fn signature_origins(
+        &self,
+        environment: &CallableEnvironment,
+        ref_params: &[Option<RefSig>],
+        ref_return: Option<&RefSig>,
+    ) -> Result<FnOriginMetadata, String> {
+        FnOriginMetadata::import(self.ctx, environment, ref_params, ref_return)
+            .map_err(|error| error.disp(self.ctx).to_string())
     }
 
     /// The reference `ty` is the type of. `None` for a type that is no

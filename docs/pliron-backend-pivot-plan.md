@@ -1310,14 +1310,15 @@ package's checked syntax.
 | W7.13e | R3755 (landed 2026-12-28) | Inferring an expression gives a `Ty`. Landed as an `AstType` from `infer` and every function that types an argument by its expected type, with the rule of each expression kind still over a `Ty` (W7.13f). What was found is below. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
 | W7.13f | R3760 (landed 2026-12-28) | The rule of each expression kind gives a `Ty`, which `infer` converts. Landed with every such rule, `Checker::lookup`, and the operand rules of the MLIR ops over handles. What was found is below. | No `infer_*` function names `Ty` in its signature, and `Checker::lookup` gives an `AstType`. | W7.13e |
 | W7.14 | R3579 (landed 2026-12-28) | A checked fact holds a `Ty`, which the emitter imports. Landed with every type and bracket argument of a fact a handle, the emitter typing a value by its fact and a callee by its op. What was found is below. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
-| W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
+| W7.14a | R3749 (landed 2026-12-28) | A type expression is built as a `Ty` and then imported. Landed with every builder of a type in the checker giving an `AstType`, and the three walks over a `Ty` in the resolver as `ParameterReplacer`s. What was found is below. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
 | W7.14c | R3761 | A declaration table's row holds a `Ty` beside its handle. | `TableType` is gone, and each row holds an `AstType`. | W7.14a, W7.14d |
 | W7.14d | R3762 | A lowered declaration holds `Ty`s that its op holds as handles. | `declaration.rs` names `Ty` only inside a `ParamDecl`, `RefTy`, or `CtValue`. | W7.14 |
+| W7.14e | R3763 | A bracket's bound arguments are `TyArg`s, each imported where it enters an application. | No struct or signature of `type_resolution.rs` names `TyArg`. | W7.14b |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
-| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14b |
+| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14e |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20 |
@@ -2519,6 +2520,27 @@ package's checked syntax.
     from 6.00), a type being an entry of its section once. Checking the library
     from source takes the time it did (9 s in a release build), and so does
     checking a program against its package.
+- What R3749 (W7.14a) found, on 2026-12-28:
+  - The entry's test, that neither file names `TyKind`, could be met with the
+    work undone, by building through `Ty`'s own constructors. What landed is
+    that no builder of the two files gives or takes a `Ty`: one appears there as
+    a part of a `ParamDecl`, a `ParamExpr`'s type, or an edge a later entry
+    owns.
+  - The entry left out most of the sites. A substitution, a reference's
+    result, and a construction's solve all take what the resolver gives, so 45
+    files changed.
+  - A bracket's arguments stay `TyArg`s, imported as they enter an application.
+    They are a slice of their own (R3763, W7.14e).
+  - The solve of a generic call still reads a `FuncTy`
+    (`Checker::infer_generic_call` and the rules it calls), whose parameters are
+    a `ParamDecl` list (R3750).
+  - The dialects have two unsolved values: `PayloadNode::Unsolved`, a slot an
+    application leaves open, and `PayloadNode::Hole`, a `_` its initializer
+    solves. `is_open` answers the first alone.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over the
+    397 programs sampled. Checking the bundled library from source takes about
+    4% less time (12.6 s from 13.1 in a lightly optimized release build), and
+    checking a program against its package takes the time it did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

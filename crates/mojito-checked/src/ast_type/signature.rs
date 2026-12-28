@@ -2,8 +2,9 @@
 //! and its witness: their parameter lists and the types their signatures
 //! spell, whatever declares and names the parameters.
 
+use mojito_ast::ast::ArgConvention;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
-use mojito_dialect::kgen::func::{FnEffects, FnMetadata, PayloadConvention};
+use mojito_dialect::kgen::func::{ERROR_ARG, FnEffects, FnMetadata, PayloadConvention};
 use mojito_dialect::kgen::param::generator::{contract_identity, declared_type, retaining};
 use mojito_dialect::kgen::pog::{PassingKind, PogDefault, PogList, PogMetadata, VariadicKind};
 use mojito_dialect::kgen::types::{FuncType, GeneratorType};
@@ -93,6 +94,11 @@ impl SignatureTypes {
 
     /// The function type of these types that says nothing else of them.
     pub(super) fn function(&self, ctx: &Context) -> TypeHandle {
+        declared(ctx, self.signature(ctx))
+    }
+
+    /// The signature [`Self::function`] is the type of.
+    fn signature(&self, ctx: &Context) -> FuncType {
         let (pogs, inputs): (Vec<PogMetadata>, Vec<TypeHandle>) = (self
             .arguments
             .iter()
@@ -132,17 +138,62 @@ impl SignatureTypes {
             pogs,
             body_constraints: Vec::new(),
         };
-        FuncType::get(
-            ctx,
-            FunctionType::get(ctx, inputs, results).into(),
+        FuncType {
+            values: FunctionType::get(ctx, inputs, results).into(),
             metadata,
             args,
-        )
-        .into()
+        }
     }
 }
 
+/// What a function-type expression spells beside the types of its signature
+/// ([`SignatureTypes`]).
+#[derive(Clone, Debug)]
+pub struct SpelledContract {
+    /// Each regular argument's name and convention.
+    pub arguments: Vec<(String, Option<ArgConvention>)>,
+    /// The positional collector's convention.
+    pub collector: Option<ArgConvention>,
+    pub origins: FnOriginMetadata,
+}
+
+/// The type of the function whose signature is `func`.
+fn declared(ctx: &Context, func: FuncType) -> TypeHandle {
+    FuncType::get(ctx, func.values, func.metadata, func.args).into()
+}
+
 impl AstType {
+    /// The function type a function-type expression spells, of the types
+    /// `spelled` under `contract`.
+    #[must_use]
+    pub fn function(ctx: &Context, spelled: &SignatureTypes, contract: SpelledContract) -> Self {
+        let mut func = spelled.signature(ctx);
+        let mut regular = contract.arguments.into_iter();
+        let conventions = &mut func.metadata.conventions;
+        for (pog, convention) in func.args.pogs.iter_mut().zip(conventions) {
+            match (pog.passing, pog.variadic) {
+                (PassingKind::Implicit, _) => {
+                    pog.name = ERROR_ARG.to_string();
+                    *convention = PayloadConvention::ByrefError;
+                }
+                (_, VariadicKind::NotVararg) => {
+                    if let Some((name, declared)) = regular.next() {
+                        pog.name = name;
+                        *convention = PayloadConvention::import(declared);
+                    }
+                }
+                (_, VariadicKind::PosVararg) => {
+                    *convention = PayloadConvention::import(contract.collector);
+                }
+                (_, VariadicKind::KwVararg | VariadicKind::PackVararg) => {}
+            }
+        }
+        func.metadata.effects.refresult =
+            matches!(contract.origins.ref_result, PayloadRefArg::Ref(_));
+        func.metadata.origins = contract.origins;
+        Self(declared(ctx, func))
+    }
+
     /// Whether two generic functions take arguments of the same types over the
     /// same parameters, so that a call could not tell them apart; false when
     /// either is no generic function.

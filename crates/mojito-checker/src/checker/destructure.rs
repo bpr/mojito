@@ -698,7 +698,7 @@ impl Checker<'_> {
         let target_ty = self.check_place(place)?;
         self.record_place_write_invalidation(place.source_span(), place);
         if !self.converts_by_origins(self.asked(elem), target_ty) {
-            if let Some(mismatch) = self.struct_origin_mismatch(elem, &self.held_type(target_ty)?) {
+            if let Some(mismatch) = self.struct_origin_mismatch(self.asked(elem), target_ty) {
                 return Err(mismatch);
             }
             return Err(TypeError::TypeMismatch {

@@ -135,8 +135,7 @@ impl Checker<'_> {
                     .fields
                     .iter()
                     .find(|(candidate, _)| candidate == field)?;
-                self.type_handle(&self.substitute_at(field_ty.ty(), info, &arguments))
-                    .ok()
+                Some(self.substitute_at(field_ty.handle(), info, &arguments))
             }),
             ExprKind::Index { object, index } => self.index_storage_ty(object, index),
             _ => None,
@@ -1339,12 +1338,7 @@ impl Checker<'_> {
                 Some(if methods.len() == 1 {
                     format!("{name}.__mlir_index__")
                 } else {
-                    method_lowered_name(
-                        name,
-                        "__mlir_index__",
-                        selected,
-                        self.self_instance_ty(name).as_ref(),
-                    )
+                    self.method_symbol(name, "__mlir_index__", selected)
                 })
             }
             _ if ty.is_type_parameter(self.ctx) => {
@@ -1440,19 +1434,13 @@ impl Checker<'_> {
                 // `Self` value. A pack's is its visible `ParameterList[T,
                 // vs.values]` or `TypeList[Tr, Ts.values]` binder.
                 Some(decl @ ParamDecl::Value { ty, .. }) => {
-                    self.record_member_value(
-                        span,
-                        super::annotations::value_parameter_expr(decl, ty),
-                    );
+                    self.record_member_value(span, super::annotations::value_parameter_expr(decl));
                     self.type_handle(ty)
                 }
                 // An origin binder reads alike, as a value of its `Origin`
                 // type.
                 None if let Some((decl, ty)) = self.self_origin_value(field) => {
-                    self.record_member_value(
-                        span,
-                        super::annotations::value_parameter_expr(decl, &ty),
-                    );
+                    self.record_member_value(span, super::annotations::value_parameter_expr(decl));
                     self.type_handle(&ty)
                 }
                 _ => self
@@ -1480,7 +1468,7 @@ impl Checker<'_> {
         }
         if field == "length"
             && let Some(ty) = self.member_type_operand(object)
-            && let Some(read) = self.simd_length_read(span.clone(), self.asked(&ty))
+            && let Some(read) = self.simd_length_read(span.clone(), ty)
         {
             return Ok(read);
         }
@@ -1530,7 +1518,7 @@ impl Checker<'_> {
         };
         if names_type && let Some(ty) = self.member_type_operand(object) {
             return Err(TypeError::NoSuchField {
-                object_type: ty.to_string(),
+                object_type: self.spelled_type(ty),
                 field: field.to_string(),
             });
         }
@@ -1538,7 +1526,7 @@ impl Checker<'_> {
         // read as a value.
         if let Some(instance) = self.type_of_receiver(object) {
             return Err(TypeError::NoSuchField {
-                object_type: instance?.to_string(),
+                object_type: self.spelled_type(instance?),
                 field: field.to_string(),
             });
         }
@@ -1549,7 +1537,7 @@ impl Checker<'_> {
                 return Err(TypeError::NoTypeAttribute {
                     type_name: self.member_type_operand(object).map_or_else(
                         || ty.display(self.printer()).to_string(),
-                        |subject| subject.to_string(),
+                        |subject| self.spelled_type(subject),
                     ),
                     attribute: field.to_string(),
                 });
@@ -1607,7 +1595,7 @@ impl Checker<'_> {
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
-                return self.type_handle(&self.substitute_at_instance(fty.ty(), info, targs));
+                return Ok(self.substitute_at_instance(fty.handle(), info, targs));
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the
@@ -1616,9 +1604,8 @@ impl Checker<'_> {
             // emits it before the member's `kgen.param.constant`.
             if let Some(value) = self.struct_value_member(info, targs, field) {
                 let value = value?;
-                let ty = value
-                    .meta()
-                    .value_ty()
+                let ty = self
+                    .value_type(&value)
                     .or_else(|| self.declared_member_value_ty(info, targs, field))
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!("member '{field}' is not a value"))
@@ -1631,7 +1618,7 @@ impl Checker<'_> {
                         mojito_checked::checked::MlirOpKind::ParamMember { value },
                     );
                 }
-                return self.type_handle(&ty);
+                return Ok(ty);
             }
         }
         Err(TypeError::NoSuchField {
@@ -1658,7 +1645,6 @@ impl Checker<'_> {
         }
         let subject = self
             .member_subject(object)
-            .map(|subject| self.asked(&subject))
             .or_else(|| self.probe(|| self.infer(object)).ok())?;
         let subject = subject.metatype_instance(self.ctx).unwrap_or(subject);
         let hooked = if let Some(bounds) = subject.type_binder_bounds(self.ctx) {
@@ -1870,6 +1856,7 @@ impl Checker<'_> {
         if field == "dtype"
             && let Some(dtype) = self
                 .member_type_operand(object)
+                .and_then(|ty| self.held_type(ty).ok())
                 .as_ref()
                 .and_then(simd_dtype)
         {
@@ -1904,7 +1891,7 @@ impl Checker<'_> {
     /// `TypeList.of[Trait=AnyType, Int]`) or a construction of one
     /// (`TypeList[Trait=AnyType, Ts.values]()`), rather than a value. `None`
     /// when its root names a binding or it names no type.
-    pub(super) fn member_type_operand(&self, object: &Expr) -> Option<Ty> {
+    pub(super) fn member_type_operand(&self, object: &Expr) -> Option<AstType> {
         self.member_type_operand_resolution(object)?.ok()
     }
 
@@ -1914,7 +1901,7 @@ impl Checker<'_> {
     pub(super) fn member_type_operand_resolution(
         &self,
         object: &Expr,
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         // A member of a type or of its application (`S[Int].Of`).
         fn applied_member_root(object: &Expr) -> Option<&str> {
             let ExprKind::Member { object, .. } = &object.kind else {
@@ -1976,12 +1963,10 @@ impl Checker<'_> {
             }
             // A type operand is evaluated to its type alone: its bracket
             // arguments are the application's attributes, not ops.
-            ExprKind::Identifier(name) => self
-                .evaluating(|| self.named_type(name, &[]))
-                .map(TableType::into_ty),
-            _ if let Some((name, args)) = object.bracket_application() => self
-                .evaluating(|| self.named_type(name, &args))
-                .map(TableType::into_ty),
+            ExprKind::Identifier(name) => self.evaluating(|| self.named_type(name, &[])),
+            _ if let Some((name, args)) = object.bracket_application() => {
+                self.evaluating(|| self.named_type(name, &args))
+            }
             // A member application (`M.Pair[A, B]`, `S[Int].Of[Bool]`) or an
             // index into a member (`M.Buf[n]`).
             ExprKind::Index {
@@ -2045,22 +2030,22 @@ impl Checker<'_> {
     /// (`Picker.make().Chosen`), resolved against that type, as upstream
     /// types the receiver and resolves a member against its type. `None`
     /// when `base` has no such type or `field` is not a type member of it.
-    fn type_member_through(&self, base: &Expr, field: &str) -> Option<Result<Ty, TypeError>> {
+    fn type_member_through(&self, base: &Expr, field: &str) -> Option<Result<AstType, TypeError>> {
         let base_ty = self.member_type_operand(base).or_else(|| {
             matches!(
                 base.kind,
                 ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
             )
-            .then(|| self.held_type(self.infer_as_expression(base).ok()?).ok())
+            .then(|| self.infer_as_expression(base).ok())
             .flatten()
         })?;
-        let (name, _) = base_ty.kind().as_non_pointer_struct()?;
+        let applied = base_ty.non_pointer_struct(self.ctx)?;
         self.structs
-            .get(name)?
+            .get(applied.symbol.as_str())?
             .associated
             .get(field)
             .is_some_and(|member| member.as_type().is_some())
-            .then(|| self.associated_type_from_base(&base_ty, field, &[]))
+            .then(|| self.associated_type_from_base(base_ty, field, &[]))
     }
 
     /// Record that the view-typed (`result`) subscript at `span` stays
@@ -2094,7 +2079,7 @@ impl Checker<'_> {
         let collects = match self.nominal_struct(receiver) {
             Some(applied) => {
                 let name = applied.symbol.as_str();
-                let self_ty = self.self_instance_ty(name);
+                let self_ty = self.held_self_instance(name);
                 self.structs
                     .get(name)
                     .and_then(|info| info.methods.get(accessor))

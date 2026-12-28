@@ -211,7 +211,7 @@ impl Checker<'_> {
         let declared = match annotation {
             None => found.ty,
             Some(annotation) => {
-                let expected = self.emit_expr_type(annotation)?.handle();
+                let expected = self.emit_expr_type(annotation)?;
                 expected
                     .metatype_traits(self.ctx)
                     .filter(|declared| self.traits_satisfy(&found.ty, declared))
@@ -417,7 +417,7 @@ impl Checker<'_> {
                     self.generator_requirement(member, decls, result.into_ty())?
                 }
                 requirement => {
-                    let types = type_scope(&decls);
+                    let types = self.type_scope(&decls)?;
                     let clauses = self.member_clauses(&decls, types, &member.where_clauses)?;
                     (requirement, clauses)
                 }
@@ -600,9 +600,10 @@ impl Checker<'_> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let (self_ty, saved_scope) = self.enter_trait_scope(trait_name)?;
+        let subject = self.type_handle(&self_ty)?;
         let types: Vec<Ty> = types
             .iter()
-            .map(|ty| Ok(self.substitute_self(&self.held_type(*ty)?, &self_ty)))
+            .map(|ty| self.held_type(self.substitute_self(*ty, subject)))
             .collect::<Result<_, TypeError>>()?;
         let saved_site = self
             .method_site
@@ -698,10 +699,10 @@ impl Checker<'_> {
             this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref())), &m.params);
             if let Some(annotation) = &m.self_type {
                 let ty = this.ty_from_anno(annotation)?;
-                if ty.ty() != &Ty::self_type() {
+                if !ty.is_equal_canon(this.ctx, AstType::self_type(this.ctx)) {
                     return Err(TypeError::InvalidReceiver(format!(
                         "'self' argument must have type 'Self' in trait method declaration, but actually has type '{}'",
-                        ty.handle().display(this.printer())
+                        this.spelled_type(ty)
                     )));
                 }
             }
@@ -726,7 +727,7 @@ impl Checker<'_> {
                 })
                 .collect::<Vec<_>>();
             let ret = match &m.ret {
-                Some(t) => this.emit_expr_type(t)?,
+                Some(t) => this.table_row(this.emit_expr_type(t)?)?,
                 None => this.table_type(Ty::none())?,
             };
             let error = this.table_option(this.declared_error(m.raises, m.raises_type.as_ref())?)?;
@@ -1154,8 +1155,8 @@ impl Checker<'_> {
         })?;
         let decls = info.decls().into_owned();
         let param_decls = info.params.decls().to_vec();
-        let self_ty = Self::struct_instance_type(name, info.self_arguments());
-        let self_row = self.table_type(self_ty.clone())?;
+        let self_row = self.table_row(self.struct_instance_type(name, &info.self_arguments())?)?;
+        let self_ty = self_row.ty().clone();
         let saved = SavedStructScope {
             type_params: std::mem::replace(
                 &mut self.enclosing_type_params,
@@ -1411,6 +1412,7 @@ impl Checker<'_> {
         }
         match self.denoted_type(target, "@__nonmaterializable") {
             Ok(target) => {
+                let target = self.table_row(target)?;
                 if let Some(info) = self.structs.get_mut(declaration.name) {
                     info.materializes_to = Some(target);
                 }
@@ -1479,8 +1481,8 @@ impl Checker<'_> {
                 }
                 other => other,
             })?;
-            let ty = row.ty();
-            if self.type_contains_unsafe_any_pointer(self.asked(ty)) {
+            let row = self.table_row(row)?;
+            if self.type_contains_unsafe_any_pointer(row.handle()) {
                 return Err(TypeError::Unsupported(format!(
                     "field '{}' cannot hide a MutUnsafeAnyOrigin or ImmUnsafeAnyOrigin pointer",
                     f.name
@@ -1534,10 +1536,11 @@ impl Checker<'_> {
                         &format!("$callable:{name}"),
                         callable,
                         declaration.type_params,
-                    )
-                    .and_then(|contract| self.table_type(contract)),
+                    ),
                 _ => self.ty_from_anno(annotation),
             })
+            .transpose()?
+            .map(|contract| self.table_row(contract))
             .transpose()?;
         Ok((field_tys, field_origin_arguments, callable_conformance))
     }
@@ -1844,12 +1847,7 @@ impl Checker<'_> {
             method: method_index,
         };
         // A clone's own symbol is spelled from its own signature.
-        let symbol = method_lowered_name(
-            name,
-            method_name,
-            &sig,
-            self.self_instance_ty(name).as_ref(),
-        );
+        let symbol = self.method_symbol(name, method_name, &sig);
         sig.overload = mojito_symbol::symbol::overload_qualifier(&symbol).map(str::to_string);
         self.publish_method_symbol(declaration, method_index, m, &symbol);
         self.declaration_symbols.borrow_mut().insert(site, symbol);
@@ -2075,12 +2073,7 @@ impl Checker<'_> {
             let target = if call_methods.len() == 1 {
                 format!("{name}.__call__")
             } else {
-                method_lowered_name(
-                    name,
-                    "__call__",
-                    selected,
-                    self.self_instance_ty(name).as_ref(),
-                )
+                self.method_symbol(name, "__call__", selected)
             };
             // The function type is a trait whose one requirement is
             // `__call__`, so the conformance records its witness table as a
@@ -2418,9 +2411,9 @@ impl Checker<'_> {
                     })
                     .transpose()?;
                 if let Some(placeholders) = placeholders {
+                    let subject = self.type_handle(self_ty)?;
                     let instantiated =
-                        self.associated_type_from_base(self_ty, member, &placeholders)?;
-                    let instantiated = self.asked(&instantiated);
+                        self.associated_type_from_base(subject, member, &placeholders)?;
                     let satisfied = bounds.iter().all(|bound| {
                         self.conforms_to_under_assumption(
                             instantiated,
@@ -2489,12 +2482,11 @@ impl Checker<'_> {
         let mut normalized = got.clone();
         normalized.availability.clone_from(&required.availability);
         if normalized.params.len() == required.params.len() {
-            normalized.params =
-                self.table_types(normalized.params.iter().zip(&required.params).map(
-                    |(witness, requirement)| {
-                        Self::bind_unbound_tails(witness.ty(), requirement.ty())
-                    },
-                ))?;
+            normalized.params = (normalized.params.iter().zip(&required.params))
+                .map(|(witness, requirement)| {
+                    self.table_row(self.bind_unbound_tails(witness.handle(), requirement.handle()))
+                })
+                .collect::<Result<_, _>>()?;
         }
         if ref_return_within_subtree(&normalized, required) {
             normalized.ref_return.clone_from(&required.ref_return);
@@ -2523,7 +2515,8 @@ impl Checker<'_> {
         req_sig: &MethodSig,
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
-        let at = |ty: &Ty| self.requirement_ty_at(ty, self_ty);
+        let subject = self.type_handle(self_ty)?;
+        let at = |ty: &Ty| rewritten(&self.seam, ty, |ty| Ok(self.requirement_ty_at(ty, subject)));
         // The requirement's result reads its own receiver's mutability, as a
         // conformer's signature does.
         let ret =
@@ -2542,8 +2535,8 @@ impl Checker<'_> {
 
     /// One type of a requirement's signature at the conformer `self_ty`:
     /// `Self` and its value members replaced, associated types resolved.
-    fn requirement_ty_at(&self, ty: &Ty, self_ty: &Ty) -> Ty {
-        self.resolve_assoc_ty(&self.substitute_self_members(ty, self_ty))
+    fn requirement_ty_at(&self, ty: AstType, self_ty: AstType) -> AstType {
+        self.resolve_assoc_ty(self.substitute_self_members(ty, self_ty))
     }
 
     /// Prove Copyable without treating a conditional marker declaration as
@@ -4036,8 +4029,8 @@ impl Checker<'_> {
             // payload field answers for the concrete element.
             !user_lifecycle_defeats(info, kind)
                 && info.fields.iter().all(|(_, field_ty)| {
-                    let field_ty = self.substitute_at(field_ty.ty(), info, &args);
-                    self.trivial_lifecycle(kind, self.asked(&field_ty), visiting)
+                    let field_ty = self.substitute_at(field_ty.handle(), info, &args);
+                    self.trivial_lifecycle(kind, field_ty, visiting)
                 })
         });
         visiting.remove(name);
@@ -4676,12 +4669,12 @@ impl Checker<'_> {
         &self,
         bounds: &[String],
         member: &str,
-    ) -> Option<Ty> {
+    ) -> Option<AstType> {
         bounds
             .iter()
             .filter_map(|b| self.traits.get(b))
             .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Value(ty)) => Some(ty.ty().clone()),
+                Some(CtMemberReq::Value(ty)) => Some(ty.handle()),
                 _ => None,
             })
     }
@@ -4867,7 +4860,8 @@ impl Checker<'_> {
         // The requirement's `where` clauses close its parameter list, as a
         // generic alias's do, so an application through a bound checks them.
         // They compile with its own binders open.
-        let compiled = self.member_clauses(&params, type_scope(&params), &member.where_clauses)?;
+        let compiled =
+            self.member_clauses(&params, self.type_scope(&params)?, &member.where_clauses)?;
         if let Some(ParamDecl::Type { constraints, .. } | ParamDecl::Value { constraints, .. }) =
             params.last_mut()
         {
@@ -4964,7 +4958,7 @@ impl Checker<'_> {
     /// evaluation gives, or the type it names, which is no trait.
     fn non_trait_entry_error(&self, entry: &Expr) -> TypeError {
         match self.ty_from_anno(entry) {
-            Ok(ty) => TypeError::UnknownTrait(ty.handle().display(self.printer()).to_string()),
+            Ok(ty) => TypeError::UnknownTrait(self.spelled_type(ty)),
             Err(error) => error,
         }
     }

@@ -81,10 +81,9 @@ use mojito_types::param_expr::{
     ParamOp, ParamRef, UNBOUND_BINDER_PREFIX,
 };
 use mojito_types::types::{
-    CallableDefault, ConstraintOperand, DependentType, GenericConstraint, OriginMutability,
-    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, array_element, array_type, contains_infer,
-    dict_elements, dict_type, list_element, list_type, set_type, simd_slots, tuple_elements,
-    tuple_type as nominal_tuple_type,
+    CallableDefault, ConstraintOperand, GenericConstraint, OriginMutability, ParamDecl, SimdDtype,
+    SimdWidth, Ty, TyArg, array_element, array_type, contains_infer, dict_elements, list_element,
+    simd_slots, tuple_elements, tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -1095,27 +1094,31 @@ impl<'c> Checker<'c> {
     }
 
     /// `ty` as a diagnostic that leaves infer-only arguments out shows it
-    /// (`Span[Int]`). A type no handle stands for shows as its `Ty` does.
+    /// (`Span[Int]`).
+    fn elided_type(&self, ty: AstType) -> String {
+        ty.display(self.printer().eliding_infer_only()).to_string()
+    }
+
+    /// [`Self::elided_type`] of a `Ty`. A type no handle stands for shows as
+    /// its `Ty` does.
     fn printed_type(&self, ty: &Ty) -> String {
-        self.table_type(ty.clone()).map_or_else(
-            |_| ty.to_string(),
-            |row| {
-                let printer = self.printer().eliding_infer_only();
-                row.handle().display(printer).to_string()
-            },
-        )
+        self.seam
+            .handle(ty)
+            .map_or_else(|_| ty.to_string(), |ty| self.elided_type(ty))
     }
 
     /// `ty` as a diagnostic about its origins shows it, each by the names in
     /// scope (`P[origin_of(xs)]`).
+    fn type_with_origins(&self, ty: AstType) -> String {
+        ty.unqualified_name(self.printer().naming_origins())
+    }
+
+    /// [`Self::type_with_origins`] of a `Ty`. A type no handle stands for shows
+    /// as its `Ty` does.
     fn printed_type_with_origins(&self, ty: &Ty) -> String {
-        self.table_type(ty.clone()).map_or_else(
-            |_| ty.to_string(),
-            |row| {
-                let printer = self.printer().naming_origins();
-                row.handle().unqualified_name(printer)
-            },
-        )
+        self.seam
+            .handle(ty)
+            .map_or_else(|_| ty.to_string(), |ty| self.type_with_origins(ty))
     }
 
     /// `origin` as a diagnostic shows it, by the names in scope.
@@ -1202,6 +1205,40 @@ impl<'c> Checker<'c> {
         ))
     }
 
+    /// `ty` as the type argument of an application.
+    fn type_argument(&self, ty: AstType) -> Result<TyArg, TypeError> {
+        self.held_type(ty).map(TyArg::Ty)
+    }
+
+    /// The type `ty` as a compile-time value ([`ParamContext::type_shape`]).
+    fn shape(&self, ty: AstType) -> Result<ParamExpr, TypeError> {
+        (self.held_type(ty)).map(|ty| self.param_context.type_shape(ty))
+    }
+
+    /// The compile-time value `value` as an argument of an application.
+    fn value_argument(&self, value: &ParamExpr) -> Result<PayloadTyArg, TypeError> {
+        held(self.seam.key(value)).map(PayloadTyArg::Val)
+    }
+
+    /// The origins of `instance`, an instance of a struct, when there is one,
+    /// and else `fallback`.
+    fn instance_origins_or(
+        &self,
+        instance: Option<AstType>,
+        fallback: &[mojito_types::origin::Origin],
+    ) -> Result<Vec<mojito_types::origin::Origin>, TypeError> {
+        let applied = instance.and_then(|instance| instance.non_pointer_struct(self.ctx));
+        let Some(applied) = applied else {
+            return Ok(fallback.to_vec());
+        };
+        (applied.args.iter())
+            .filter_map(|argument| match argument {
+                PayloadTyArg::Origin { origin, .. } => Some(held(self.seam.origin(*origin))),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The type a raising callee that declares `error` raises: the library's
     /// `Error` when it names none.
     fn raised_type(&self, error: Option<AstType>) -> AstType {
@@ -1258,6 +1295,11 @@ impl<'c> Checker<'c> {
     /// [`table_type`] in the check's context.
     fn table_type(&self, ty: Ty) -> Result<TableType, TypeError> {
         table_type(self.ctx, ty)
+    }
+
+    /// `ty` as a declaration table holds it ([`Seam::table`]).
+    fn table_row(&self, ty: AstType) -> Result<TableType, TypeError> {
+        held(self.seam.table(ty))
     }
 
     /// [`table_types`] in the check's context.
@@ -1894,7 +1936,7 @@ impl<'c> Checker<'c> {
             return Ok(None);
         }
         Ok(Some(match raises_type {
-            Some(error) => self.ty_from_anno(error)?.into_ty(),
+            Some(error) => self.held_type(self.ty_from_anno(error)?)?,
             None => Ty::error(),
         }))
     }
@@ -2315,31 +2357,28 @@ impl<'c> Checker<'c> {
                     name.trim_start_matches('*')
                 )));
             };
-            let contract = subst.rebound(&self.seam, bound);
+            let contract = subst.rebound_type(self.ctx, self.type_handle(bound)?);
             // A contract naming the call's value arguments (`def[w:
             // SIMDLength](SIMD[d, w])` after `d: DType`) reads them; its own
             // binders stay its own.
-            let context = mojito_types::param_expr::ParamContext::shared();
             let mut bindings = mojito_types::param_expr::ParamBindings::new();
             bindings.bind_value_arguments(decls, arguments);
-            let contract =
-                mojito_types::types::replace_parameters(&context, &contract, &bindings, 0)
-                    .unwrap_or(contract);
+            let contract = resolve_values(&self.seam, contract, &bindings).unwrap_or(contract);
             // A member read the substitution closed (`InnerIteratorType.
             // Element` at `_ListIter[Int, o]`) is the type it reads.
-            let contract = self.resolve_assoc_ty(&contract);
+            let contract = self.resolve_assoc_ty(contract);
             let Some(actual_contract) = self.declared_callable_contract(self.asked(actual)) else {
                 return Err(TypeError::TraitNotSatisfied {
                     param: name.clone(),
                     ty: actual.to_string(),
-                    trait_name: contract.to_string(),
+                    trait_name: self.spelled_type(contract),
                     reason: Some(
                         "requires one monomorphic callable type or nominal callable conformance"
                             .to_string(),
                     ),
                 });
             };
-            if !actual_contract.callable_bound_accepts(self.ctx, self.asked(&contract)) {
+            if !actual_contract.callable_bound_accepts(self.ctx, contract) {
                 let actual_contract = self.held_type(actual_contract)?;
                 // An inflated function type is spelled as the signature it
                 // inflates, as the pin names the function passed.
@@ -2351,7 +2390,7 @@ impl<'c> Checker<'c> {
                 return Err(TypeError::TraitNotSatisfied {
                     param: name.clone(),
                     ty: shown.to_string(),
-                    trait_name: contract.to_string(),
+                    trait_name: self.spelled_type(contract),
                     reason: Some(format!(
                         "declared callable contract '{actual_contract}' is incompatible"
                     )),
@@ -2672,7 +2711,7 @@ impl<'c> Checker<'c> {
         origins: &crate::checker::origins::ConstructorOriginBindings,
         to: AstType,
     ) -> Result<AstType, TypeError> {
-        let (Some(refined), Some(instance)) = (&sig.refined_self, self.self_instance_ty(name))
+        let (Some(refined), Some(instance)) = (&sig.refined_self, self.held_self_instance(name))
         else {
             return Ok(to);
         };
@@ -2733,7 +2772,7 @@ impl<'c> Checker<'c> {
         origins: &crate::checker::origins::ConstructorOriginBindings,
         to: &Ty,
     ) -> bool {
-        let (Some(refined), Some(instance)) = (&sig.refined_self, self.self_instance_ty(name))
+        let (Some(refined), Some(instance)) = (&sig.refined_self, self.held_self_instance(name))
         else {
             return true;
         };
@@ -2839,7 +2878,7 @@ impl<'c> Checker<'c> {
                 sig.implicit
                     && converts_one_argument(sig)
                     && sig.refined_self.as_ref().is_none_or(|refined| {
-                        self.self_instance_ty(name).is_some_and(|instance| {
+                        self.held_self_instance(name).is_some_and(|instance| {
                             self.refinement_admits(
                                 refined.ty(),
                                 &instance,
@@ -2976,7 +3015,7 @@ impl<'c> Checker<'c> {
                     name,
                     "__init__",
                     sig,
-                    self.self_instance_ty(name).as_ref(),
+                    self.held_self_instance(name).as_ref(),
                 );
                 let source_borrow = sig
                     .ref_params
@@ -3364,7 +3403,6 @@ impl<'c> Checker<'c> {
                 .split_once(".__init__")
                 .filter(|(_, rest)| rest.is_empty() || rest.starts_with('$'))
                 .and_then(|(name, _)| self.self_instance_ty(name))
-                .map(|instance| self.asked(&instance))
         };
         let judged: Vec<(SourceSpan, bool, bool, bool, bool)> = {
             let records = self.emitter.borrow();
@@ -4182,20 +4220,6 @@ impl StructInfo {
             }
         }
         bindings
-    }
-
-    /// The origins of `instance`, an instance of the struct, when there is
-    /// one, and else `fallback`.
-    fn instance_origins_or(
-        instance: Option<&Ty>,
-        fallback: &[mojito_types::origin::Origin],
-    ) -> Vec<mojito_types::origin::Origin> {
-        instance
-            .and_then(|instance| instance.kind().as_non_pointer_struct())
-            .map_or_else(
-                || fallback.to_vec(),
-                |(_, arguments)| ParamDecl::origin_arguments(arguments).cloned().collect(),
-            )
     }
 }
 
@@ -5249,14 +5273,14 @@ impl MethodInstantiation {
     /// application's `origin_of(self)` over a bare `ref self` read as
     /// `origin_of` of the receiver's origin
     /// ([`origins::mark_implicit_origin_of`]).
-    fn bound_result(&self, checker: &Checker, ty: &Ty) -> Ty {
+    fn bound_result(&self, checker: &Checker, ty: AstType) -> AstType {
         let seam = &checker.seam;
         let mutability =
             |_, origin: &mojito_types::origin::Origin| checker.bound_origin_mutability(origin);
         let ty = origins::mark_implicit_origin_of(seam, ty, &self.implicit_origins);
-        let ty = generics::bind_struct_origins(seam, &ty, &self.bracket_origins, &mutability);
+        let ty = generics::bind_struct_origins(seam, ty, &self.bracket_origins, &mutability);
         match &self.origin_bindings {
-            Some(bindings) => bindings.substitute_result(seam, &ty, &mutability),
+            Some(bindings) => bindings.substitute_result(seam, ty, &mutability),
             None => ty,
         }
     }
@@ -5439,8 +5463,7 @@ mod iteration;
 mod type_resolution;
 use type_resolution::{
     BoundMutability, BoundOrigin, BoundParameters, BracketOrigins, BracketUse, DeclaredAttributes,
-    DependentValues, ExplicitTypes, T_PARAMS, bracket_attribute, tyarg_is_symbolic,
-    types_attributes,
+    DependentValues, ExplicitTypes, T_PARAMS, bracket_attribute,
 };
 
 mod constraints;
@@ -5507,7 +5530,7 @@ mod dependent_callable_signature_tests {
         let reference = value_binder_expr(
             ParamId::new(&format!("$contract:{binder}"), 0),
             binder,
-            &Ty::int(),
+            MetaTy::value(Ty::int()),
         );
         let index = context
             .infix(
@@ -5532,7 +5555,7 @@ mod dependent_callable_signature_tests {
             }],
             func: FuncTy {
                 environment: mojito_types::origin::CallableEnvironment::Thin,
-                params: vec![DependentType::resolve(
+                params: vec![mojito_types::types::DependentType::resolve(
                     context
                         .select(vec![Ty::int(), Ty::bool()], &index)
                         .expect("an Int index selects"),

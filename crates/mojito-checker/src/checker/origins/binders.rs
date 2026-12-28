@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::lit::origin::{OriginPayload, uncast};
 use mojito_types::types::{LitOriginMut, nominal_parts};
 
 impl Checker<'_> {
@@ -102,7 +103,7 @@ impl Checker<'_> {
                 };
                 (
                     SigOrigin::Param(index),
-                    self.ty_from_anno(&params[index].ty)?.into_ty(),
+                    self.held_type(self.ty_from_anno(&params[index].ty)?)?,
                 )
             }
             _ => {
@@ -132,7 +133,7 @@ impl Checker<'_> {
                     field: field.clone(),
                 });
             };
-            receiver_ty = self.substitute_at(field_ty.ty(), info, arguments);
+            receiver_ty = self.held_type(self.substitute_at(field_ty.handle(), info, arguments))?;
         }
         let Some((callee_struct, receiver_args)) = receiver_ty.kind().as_non_pointer_struct()
         else {
@@ -524,7 +525,9 @@ impl Checker<'_> {
             Err(_) if param_args.is_empty() => self.self_instance_ty(name)?,
             Err(_) => return None,
         };
-        let (head, arguments) = callee.kind().as_non_pointer_struct()?;
+        let applied = callee.non_pointer_struct(self.ctx)?;
+        let head = applied.symbol.as_str();
+        let arguments = &self.held_arguments(&applied.args).ok()?;
         if !self.is_library_origin(head) {
             return None;
         }
@@ -806,8 +809,9 @@ impl Checker<'_> {
                 // own origin per call.
                 if matches!(origin, Origin::UnsafeAny { .. })
                     && self.member_subject(object).is_some_and(|subject| {
-                        subject.pointer_lit_ref().is_some_and(|pointer| {
-                            matches!(pointer.origin.uncast(), Origin::UnsafeAny { .. })
+                        subject.pointer_lit_ref(self.ctx).is_some_and(|pointer| {
+                            let origin = uncast(self.ctx, pointer.origin.origin);
+                            matches!(origin.get(self.ctx), OriginPayload::Any(_))
                         })
                     })
                 {
@@ -1268,10 +1272,10 @@ impl Checker<'_> {
             }
             ExprKind::Member { object, field } => {
                 let subject = self.member_subject(object)?;
-                let (head, _) = subject.kind().as_non_pointer_struct()?;
+                let applied = subject.non_pointer_struct(self.ctx)?;
                 let member = self
                     .structs
-                    .get(head)?
+                    .get(applied.symbol.as_str())?
                     .parameterized_associated
                     .get(field)?;
                 match &member.template {

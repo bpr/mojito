@@ -95,7 +95,8 @@ pub enum PayloadConvention {
 }
 
 impl PayloadConvention {
-    pub(crate) const fn import(convention: Option<ArgConvention>) -> Self {
+    /// The convention an argument is declared with, spelled or not.
+    pub const fn import(convention: Option<ArgConvention>) -> Self {
         match convention {
             None => Self::Unspelled,
             Some(ArgConvention::Imm) => Self::Imm,

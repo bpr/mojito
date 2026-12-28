@@ -349,9 +349,9 @@ impl Checker<'_> {
         value: &mojito_ast::ast::ParamArg,
     ) -> Result<AstType, TypeError> {
         match value {
-            mojito_ast::ast::ParamArg::Value(expression) => self
-                .denoted_type(expression, "attribute '_type'")
-                .map(|named| named.handle()),
+            mojito_ast::ast::ParamArg::Value(expression) => {
+                self.denoted_type(expression, "attribute '_type'")
+            }
             mojito_ast::ast::ParamArg::Named { value, .. } => self.mlir_result_type(value),
         }
     }

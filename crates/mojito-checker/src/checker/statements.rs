@@ -456,9 +456,9 @@ impl Checker<'_> {
             Err(error) => return Err(error),
         };
         let declared = match ty {
-            Some(annotation) => self
-                .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
-                .map(|ty| ty.handle()),
+            Some(annotation) => {
+                self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
+            }
             None => self
                 .infer(value)
                 .and_then(|found| self.comptime_binding_ty(found, name)),
@@ -583,8 +583,7 @@ impl Checker<'_> {
         let vector = ty
             .as_ref()
             .filter(|_| matches!(self.module_values.get(name), Some(CtValue::Simd { .. })))
-            .and_then(|annotation| self.emit_expr_type(annotation).ok())
-            .map(|ty| ty.handle());
+            .and_then(|annotation| self.emit_expr_type(annotation).ok());
         // An annotation converting the value through its struct's
         // `@implicit` constructor binds the conversion's application
         // (`comptime W: L = 4` is `L(4)`), never the folded literal.
@@ -618,7 +617,6 @@ impl Checker<'_> {
             self.comptime_literals.remove(name);
             ty.as_ref()
                 .and_then(|annotation| self.emit_expr_type(annotation).ok())
-                .map(|ty| ty.handle())
         } else if super::traits::literal_default(value) {
             self.comptime_literals.insert(name.clone(), value.clone());
             self.infer(value).ok()
@@ -802,7 +800,7 @@ impl Checker<'_> {
         let snapshot = self.lift_snapshot();
         let _position = self.comptime_position();
         let typed = self.evaluating(|| match annotation {
-            Some(annotation) => self.emit_expr_type(annotation).map(|ty| ty.handle()),
+            Some(annotation) => self.emit_expr_type(annotation),
             None => self.infer_as_expression(value),
         });
         self.restore_lifts(snapshot);
@@ -1361,8 +1359,8 @@ impl Checker<'_> {
                     };
                     let declared = self
                         .resolve_storage_annotation(annotation, super::StorageStrictness::Full)?;
-                    self.declare(name, declared.handle())?;
-                    self.record_at(stmt.source_span()).binding_ty = Some(declared.handle());
+                    self.declare(name, declared)?;
+                    self.record_at(stmt.source_span()).binding_ty = Some(declared);
                     self.record_statement_binding(stmt, name);
                     if let Some(owner) = self.lookup_owner(name) {
                         self.uninitialized.borrow_mut().insert(owner);
@@ -1400,12 +1398,11 @@ impl Checker<'_> {
                             annotation,
                             super::StorageStrictness::AllowBare,
                         )?;
-                        (Some(contextual.into_ty()), demands)
+                        (Some(contextual), demands)
                     }
                     None => (None, Vec::new()),
                 };
-                let context = self.optional_handle(contextual.as_ref())?;
-                let found = match context {
+                let found = match contextual {
                     Some(expected) => self.infer_in_context(value, expected, true)?,
                     None => self.infer(value)?,
                 };
@@ -1416,7 +1413,7 @@ impl Checker<'_> {
                     return Err(match contextual {
                         Some(expected) => TypeError::MetatypeConversion {
                             found: found.display(self.printer()).to_string(),
-                            expected: expected.to_string(),
+                            expected: self.spelled_type(expected),
                         },
                         None => TypeError::DynamicTypeValue(name.clone()),
                     });
@@ -1424,7 +1421,7 @@ impl Checker<'_> {
                 // A borrowing view conversion (`var s: Span[Int, _] = xs`)
                 // consumes the conversion temporary, not the source place.
                 let conversion_borrows_source =
-                    self.storage_conversion_borrows_source(found, context);
+                    self.storage_conversion_borrows_source(found, contextual);
                 if !conversion_borrows_source {
                     self.check_consuming(value, found, &format!("variable '{name}'"))?;
                 }
@@ -1436,7 +1433,7 @@ impl Checker<'_> {
                             anno,
                             super::StorageStrictness::AllowBare,
                         )?;
-                        let expected = contextual.unwrap_or_else(|| resolved.into_ty());
+                        let expected = self.held_type(contextual.unwrap_or(resolved))?;
                         // A parametric function type (`var f: _B = add` over
                         // `comptime _B = def[dtype: DType, //](…) thin -> …`)
                         // has no runtime value, as the pin reports.
@@ -1472,7 +1469,8 @@ impl Checker<'_> {
                                     .pointer_address_space()
                                     .is_some_and(|space| space.is_inferred()) =>
                             {
-                                Self::bind_unbound_tails(&expected, &found_ty)
+                                let expected = self.type_handle(&expected)?;
+                                self.held_type(self.bind_unbound_tails(expected, found))?
                             }
                             _ => expected,
                         };
@@ -1491,7 +1489,7 @@ impl Checker<'_> {
                                 self.type_handle(&expected)?,
                             )? {
                                 if let Some(mismatch) =
-                                    self.struct_origin_mismatch(&found_ty, &expected)
+                                    self.struct_origin_mismatch(found, self.asked(&expected))
                                 {
                                     return Err(mismatch);
                                 }
@@ -1512,23 +1510,15 @@ impl Checker<'_> {
                                     let (target, source) = (self.asked(&expected), found);
                                     self.converted_instance(target, source, value)
                                 })
-                                .flatten()
-                                .map(|converted| self.held_type(converted))
-                                .transpose()?;
-                            let bound = Self::bind_unbound_tails(
-                                &expected,
-                                converted.as_ref().unwrap_or(&found_ty),
-                            );
+                                .flatten();
+                            let target = self.type_handle(&expected)?;
+                            let bound = self.bind_unbound_tails(target, converted.unwrap_or(found));
                             // The conversion builds that instance, every
                             // parameter of it decided, as upstream's does.
-                            if converted.is_some() && bound != expected {
-                                self.record_implicit_conversion(
-                                    value,
-                                    found,
-                                    self.type_handle(&bound)?,
-                                )?;
+                            if converted.is_some() && !bound.is_equal_canon(self.ctx, target) {
+                                self.record_implicit_conversion(value, found, bound)?;
                             }
-                            bound
+                            self.held_type(bound)?
                         }
                     }
                     // Inferred `var x = e`: declare the value's materialized type.
@@ -1723,10 +1713,7 @@ impl Checker<'_> {
                         // declaration: a view conversion's source place is an
                         // origin of the assigned value.
                         if !self.record_implicit_conversion(value, found, target)? {
-                            if let Some(mismatch) = self.struct_origin_mismatch(
-                                &self.held_type(found)?,
-                                &self.held_type(target)?,
-                            ) {
+                            if let Some(mismatch) = self.struct_origin_mismatch(found, target) {
                                 return Err(mismatch);
                             }
                             return Err(TypeError::TypeMismatch {
@@ -2190,7 +2177,7 @@ impl Checker<'_> {
                             annotation,
                             super::StorageStrictness::AllowBare,
                         )
-                        .map(TableType::into_ty)
+                        .and_then(|ty| self.held_type(ty))
                     })
                     .transpose()?;
                 // `comptime M: Int = 4` is an `Int`, a bare literal binding
@@ -2567,8 +2554,8 @@ impl Checker<'_> {
                         )
                         .then(|| self.body_return_type())
                         .flatten();
-                        let context = match &contextual {
-                            Some(annotation) => annotation.handle(),
+                        let context = match contextual {
+                            Some(annotation) => annotation,
                             None => self.type_handle(expected)?,
                         };
                         let found = self.held_type(self.infer_in_context(e, context, true)?)?;
@@ -2736,7 +2723,7 @@ impl Checker<'_> {
                 }
                 if !compatible {
                     return Err(self
-                        .struct_origin_mismatch(&found, expected)
+                        .struct_origin_mismatch(self.asked(&found), self.asked(expected))
                         .unwrap_or_else(|| TypeError::TypeMismatch {
                             expected: expected.to_string(),
                             found: found.to_string(),
@@ -2829,9 +2816,7 @@ impl Checker<'_> {
         }
         let ok = self.record_implicit_conversion(value, found, target)?;
         if !ok {
-            if let Some(mismatch) =
-                self.struct_origin_mismatch(&self.held_type(found)?, &self.held_type(target)?)
-            {
+            if let Some(mismatch) = self.struct_origin_mismatch(found, target) {
                 return Err(mismatch);
             }
             return Err(TypeError::TypeMismatch {
@@ -4268,9 +4253,9 @@ impl Checker<'_> {
                 }
                 (Some(t), _) => this.resolve_return_annotation(t)?,
                 (None, Some(result)) => this.ty_from_anno(&result.ty)?,
-                (None, None) => this.table_type(Ty::none())?,
-            }
-            .into_ty();
+                (None, None) => AstType::none(this.ctx),
+            };
+            let ret_ty = this.held_type(ret_ty)?;
             if !name.contains('$') {
                 this.check_result_origins(
                     ret_anno.as_ref(),
@@ -4851,7 +4836,7 @@ impl Checker<'_> {
                     self.resolving_parameter_annotation.set(false);
                     resolved
                 };
-                let resolved = declare_existential(resolved?.into_ty(), owner, decls)?;
+                let resolved = self.declare_existential(resolved?, owner, decls)?;
                 // A runtime value of a parametric function type is the
                 // closure a reference materializes, so its open parameters
                 // are origins alone, each call inferring them.
@@ -4859,13 +4844,14 @@ impl Checker<'_> {
                     &annotation.kind,
                     ExprKind::FunctionType(callable) if !callable.type_params.is_empty()
                 )
-                    && super::is_unbound_parametric_function(&self.seam, self.asked(&resolved))
+                    && super::is_unbound_parametric_function(&self.seam, resolved)
                 {
                     return Err(TypeError::Unsupported(
                         "a runtime parameter cannot use a parametric function type over a non-origin parameter; declare it as a compile-time callable parameter"
                             .to_string(),
                     ));
                 }
+                let resolved = self.held_type(resolved)?;
                 let declared = match parameter.kind {
                     mojito_ast::ast::ParamKind::Variadic => {
                         self.variadic_collector_ty(
@@ -5007,11 +4993,11 @@ impl Checker<'_> {
             let type_error = match self.lower_parameterized_member(
                 name,
                 &decls,
-                type_scope(&decls),
+                self.type_scope(&decls)?,
                 type_params,
                 value,
             ) {
-                Ok(template) => return Ok(AliasBody::Type(template)),
+                Ok(template) => return Ok(AliasBody::Type(self.table_row(template)?)),
                 Err(MemberBodyError::NotAType) => None,
                 Err(MemberBodyError::Failed(type_error)) => Some(type_error),
             };

@@ -712,7 +712,7 @@ impl Checker<'_> {
         let overloaded = self
             .overload_sets
             .method_is_overloaded(&source, wrapper.shape.arity);
-        let instance = self.self_instance_ty(name);
+        let instance = self.held_self_instance(name);
         let lowered = if overloaded {
             // An own member of its parameter shape that does not satisfy
             // the default stays beside the wrapper, its symbol the plain

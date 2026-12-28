@@ -148,12 +148,12 @@ impl Checker<'_> {
                     "_unqualified_type_name",
                     T_PARAMS,
                     param_args,
-                    types_attributes(param_args, std::slice::from_ref(&ty)),
+                    self.types_attributes(param_args, &[ty])?,
                 )?;
                 self.record_declared_attributes(span.clone(), &attributes);
                 self.reflected_static_name(
                     span,
-                    &ty,
+                    ty,
                     mojito_types::param_expr::TypeNameForm::Unqualified,
                 )
             }
@@ -186,8 +186,7 @@ impl Checker<'_> {
             _ if name == LangItem::Set.linked() => {
                 let (collection, attributes) = self.set_type(param_args)?;
                 self.record_declared_attributes(span, &attributes);
-                let element = self
-                    .type_handle(&collection)?
+                let element = collection
                     .set_element(self.ctx)
                     .expect("Set type helper returns a nominal Set");
                 for argument in args {
@@ -202,7 +201,7 @@ impl Checker<'_> {
                     self.record_literal_materializations(argument, actual, element)?;
                     self.check_consuming(argument, actual, "Set construction element")?;
                 }
-                self.type_handle(&self.nominal_set(self.held_type(element)?))
+                self.nominal_set(element)
             }
             _ if name == LangItem::Dict.linked() => {
                 if !args.is_empty() {
@@ -214,7 +213,7 @@ impl Checker<'_> {
                 }
                 let (dict, attributes) = self.dict_type(param_args)?;
                 self.record_declared_attributes(span, &attributes);
-                self.type_handle(&dict)
+                Ok(dict)
             }
             _ if name == LangItem::Tuple.linked() => {
                 let tuple = self.infer_tuple_construction(&span, param_args, args)?;
@@ -768,9 +767,9 @@ impl Checker<'_> {
             _ => self
                 .member_type_operand(object)
                 .and_then(|ty| {
-                    let (struct_name, _) = ty.kind().as_non_pointer_struct()?;
+                    let applied = ty.non_pointer_struct(self.ctx)?;
                     self.structs
-                        .get(struct_name)
+                        .get(&applied.symbol)
                         .map(|info| declares(&info.decls()))
                 })
                 .unwrap_or(false),
@@ -835,9 +834,7 @@ impl Checker<'_> {
         let info = self.structs.get(applied.symbol.as_str())?;
         let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
         let arguments = self.seam.arguments(&applied.args).ok()?;
-        let field_ty = self
-            .type_handle(&self.substitute_at(field_ty.ty(), info, &arguments))
-            .ok()?;
+        let field_ty = self.substitute_at(field_ty.handle(), info, &arguments);
         let receiver = super::initializer_list::spelled_node(
             call,
             1,
@@ -945,8 +942,7 @@ impl Checker<'_> {
                     self.self_decls
                         .iter()
                         .filter(|declaration| declaration.name() == name)
-                        .find_map(type_parameter)
-                        .map(|ty| self.asked(&ty))
+                        .find_map(|declaration| self.type_parameter(declaration).ok().flatten())
                 })
                 // A trait member's `Self` is its `_Self` binder.
                 .or_else(|| {
@@ -2034,12 +2030,13 @@ impl Checker<'_> {
             .collect::<HashMap<_, _>>();
         let declared = self.declared_call_arguments(binders, &tyargs, &bracket, origins.as_ref());
         let CallValues { values, open } = Self::call_values((binders, &declared), decls, &tyargs);
-        let resolve = |ty: &Ty| {
-            let expanded = super::generics::expand_solved_packs(ty, decls, &tyargs);
-            let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
-            self.resolve_dependent_ty(&substituted, &values)
-                .map(|resolved| self.defer_mutability_reads(&resolved, &open))
+        let resolve_type = |ty: AstType| {
+            let expanded = super::generics::expand_solved_packs(&self.seam, ty, decls, &tyargs);
+            let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
+            self.resolve_dependent_ty(substituted, &values)
+                .map(|resolved| self.defer_mutability_reads(resolved, &open))
         };
+        let resolve = |ty: &Ty| self.held_type(resolve_type(self.type_handle(ty)?)?);
         self.record_pack_element_conversions(decls, &tyargs, &use_params, &arg_tys, &arg_exprs)?;
         let (mut conversions, mut simd_erasures) = (0, 0);
         for ((aty, pty), expression) in arg_tys.iter().zip(&use_params).zip(arg_exprs) {
@@ -2056,7 +2053,7 @@ impl Checker<'_> {
             );
             // Re-inferred against the solved parameter: a display argument
             // constructs that parameter's collection.
-            let expected = self.type_handle(&resolve(pty)?)?;
+            let expected = resolve_type(pattern)?;
             let actual = self.infer_with_expected(expression, expected, true)?;
             if !self.record_implicit_conversion(expression, actual, expected)? {
                 return Err(TypeError::TypeMismatch {
@@ -2073,12 +2070,12 @@ impl Checker<'_> {
         if let Some(element) = kw_variadic.as_ref() {
             conversions += self.check_collected_keywords(
                 name,
-                self.type_handle(&resolve(element)?)?,
+                resolve_type(self.type_handle(element)?)?,
                 (keyword_actuals, forwarded_element),
                 kwargs,
             )?;
         }
-        let expected = |slot: usize| self.type_handle(&resolve(&params[slot])?);
+        let expected = |slot: usize| resolve_type(self.type_handle(&params[slot])?);
         self.check_consumed_slots((name, names), &slots, conventions, expected, args, kwargs)?;
         let collector = (name, *variadic_convention);
         self.check_owned_collector(collector, &overflow, args)?;
@@ -2248,8 +2245,8 @@ impl Checker<'_> {
         }
         // A contract position counts the explicit parameters a signature
         // spells; the application carries the whole list.
-        let explicit: Vec<usize> = (self.seam.ty(AstType(*base)).ok())
-            .and_then(|base| self.parameterized_assoc_params(&base, name))
+        let explicit: Vec<usize> = self
+            .parameterized_assoc_params(AstType(*base), name)
             .filter(|params| params.len() == members.len())
             .map_or_else(
                 || (0..members.len()).collect(),
@@ -2295,12 +2292,9 @@ impl Checker<'_> {
             name: name.clone(),
             args: members,
         };
-        self.seam
-            .ty(AstType(ParamType::get(ctx, bound).into()))
-            .map_or_else(
-                |_| ret.clone(),
-                |bound| self.settle_member_mutabilities(&bound),
-            )
+        let bound = AstType(ParamType::get(ctx, bound).into());
+        self.held_type(self.settle_member_mutabilities(bound))
+            .unwrap_or_else(|_| ret.clone())
     }
 
     /// A free call's result: `referent`, read through the reference it
@@ -2706,15 +2700,13 @@ impl Checker<'_> {
         };
         reject_uninferred_origins(name, decls, bracket.1, origins.as_ref(), &named)?;
         let substituted = origins.as_ref().map_or_else(
-            || Ok(lent[..patterns.len()].to_vec()),
+            || lent[..patterns.len()].to_vec(),
             |origins| {
-                self.type_handles(&origins.substitute_result_all(
-                    &self.seam,
-                    patterns,
-                    &|_, origin| self.bound_origin_mutability(origin),
-                ))
+                origins.substitute_result_all(&self.seam, &lent[..patterns.len()], &|_, origin| {
+                    self.bound_origin_mutability(origin)
+                })
             },
-        )?;
+        );
         // A compile-time argument is checked against its parameter's type
         // with the origins the call bound, as a run-time one is, and one
         // still open is the conversion's to bind, as the run-time view
@@ -2732,20 +2724,16 @@ impl Checker<'_> {
                     ParamDecl::Value { ty, .. }
                         if super::origins::names_origin_binder(self.ctx, self.asked(ty)) =>
                     {
-                        let ty = self
-                            .view_target(self.asked(ty), &unsolved)
-                            .and_then(|target| self.held_type(target).ok())
-                            .unwrap_or_else(|| ty.clone());
                         // The `mut=` binder its type reads binds with the
                         // origin, as a result's does.
-                        decl.with_value_type(origins.as_ref().map_or_else(
-                            || ty.clone(),
-                            |origins| {
-                                origins.substitute_result(&self.seam, &ty, &|_, origin| {
+                        decl.with_value_type(rewritten(&self.seam, ty, |ty| {
+                            let ty = self.view_target(ty, &unsolved).unwrap_or(ty);
+                            Ok(origins.as_ref().map_or(ty, |origins| {
+                                origins.substitute_result(&self.seam, ty, &|_, origin| {
                                     self.bound_origin_mutability(origin)
                                 })
-                            },
-                        ))
+                            }))
+                        }))
                     }
                     _ => decl.clone(),
                 })
@@ -2823,7 +2811,8 @@ impl Checker<'_> {
         if binders.is_empty() {
             return None;
         }
-        let pair = (self.seam.handle(pattern).ok()?, found);
+        let pattern = self.seam.handle(pattern).ok()?;
+        let pair = (pattern, found);
         let (solve_pattern, actual) =
             (self.reference_solve_pair(None, pair, default, &binders)).ok()?;
         let SolvedCall {
@@ -2840,21 +2829,16 @@ impl Checker<'_> {
                 (&[actual], &[Some(default)]),
             )
             .ok()?;
-        let pattern = origins.as_ref().map_or_else(
-            || pattern.clone(),
-            |origins| origins.substitute(&self.seam, pattern),
-        );
+        let pattern =
+            (origins.as_ref()).map_or(pattern, |origins| origins.bind(&self.seam, pattern));
         let declared =
             self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref());
         let view = ParamDecl::argument_view(&binders);
         let CallValues { values, .. } = Self::call_values((&binders, &declared), &view, &arguments);
-        let expanded = super::generics::expand_solved_packs(&pattern, &view, &arguments);
-        let solved = self
-            .resolve_dependent_ty(
-                &self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded)),
-                &values,
-            )
-            .ok()?;
+        let expanded = super::generics::expand_solved_packs(&self.seam, pattern, &view, &arguments);
+        let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
+        let solved = self.resolve_dependent_ty(substituted, &values).ok()?;
+        let solved = self.held_type(solved).ok()?;
         (!binders
             .iter()
             .any(|decl| names_declared_binder(&self.seam, &solved, decl)))
@@ -3460,31 +3444,27 @@ impl Checker<'_> {
     ) -> GenericCalleeOrigins {
         let binder_mutability =
             |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
-        let bind = |tys: &[Ty]| {
+        let bind = |ty: &Ty| {
             origins.map_or_else(
-                || tys.to_vec(),
-                |origins| origins.substitute_result_all(&self.seam, tys, &binder_mutability),
+                || ty.clone(),
+                |origins| {
+                    rewritten(&self.seam, ty, |ty| {
+                        Ok(origins.substitute_result(&self.seam, ty, &binder_mutability))
+                    })
+                },
             )
         };
-        let variadic = func.variadic.as_ref().map(|element| {
-            origins.map_or_else(
-                || element.clone(),
-                |origins| origins.substitute_result(&self.seam, element, &binder_mutability),
-            )
+        let implicit = super::origins::implicit_ref_origins(binders);
+        let ret = rewritten(&self.seam, &func.ret, |ret| {
+            Ok(super::origins::mark_implicit_origin_of(
+                &self.seam, ret, &implicit,
+            ))
         });
-        let (ret, ref_return) = self.bound_callee_result(
-            origins,
-            &super::origins::mark_implicit_origin_of(
-                &self.seam,
-                &func.ret,
-                &super::origins::implicit_ref_origins(binders),
-            ),
-            func.ref_return.as_deref(),
-        );
+        let (ret, ref_return) = self.bound_callee_result(origins, &ret, func.ref_return.as_deref());
         (
-            bind(use_params),
-            bind(&func.params),
-            variadic,
+            use_params.iter().map(bind).collect(),
+            func.params.iter().map(bind).collect(),
+            func.variadic.as_ref().map(bind),
             ret,
             ref_return,
         )
@@ -3503,8 +3483,10 @@ impl Checker<'_> {
             return (ret.clone(), ref_return.cloned().map(Box::new));
         };
         (
-            bindings.substitute_result(&self.seam, ret, &|_, origin| {
-                self.bound_origin_mutability(origin)
+            rewritten(&self.seam, ret, |ret| {
+                Ok(bindings.substitute_result(&self.seam, ret, &|_, origin| {
+                    self.bound_origin_mutability(origin)
+                }))
             }),
             ref_return.map(|reference| {
                 Box::new(

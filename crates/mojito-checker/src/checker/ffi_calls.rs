@@ -54,10 +54,10 @@ impl Checker<'_> {
             });
         };
         let ret = self.type_param_argument(return_arg, "external_call")?;
-        if !ffi::accepts_ret(row.ret, &ret) {
+        if !ffi::accepts_ret(row.ret, &self.held_type(ret)?) {
             return Err(TypeError::TypeMismatch {
                 expected: row.ret.describe(),
-                found: ret.to_string(),
+                found: self.spelled_type(ret),
                 context: format!("return type of external_call[\"{callee_name}\"]"),
             });
         }
@@ -120,6 +120,6 @@ impl Checker<'_> {
                 symbol: callee_name,
             },
         );
-        self.type_handle(&ret)
+        Ok(ret)
     }
 }

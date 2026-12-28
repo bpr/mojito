@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3763**.
+Next free ID: **R3764**.
 
 ## Ordered Work
 
@@ -1419,35 +1419,19 @@ copies.
 
 Track: `waist-w7b2`.
 
-Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part:
-the types an expression, a call, and a checked fact hold as `Ty`s, and the
-resolver's 138 mentions of `TyKind`, the last. The `waist-w7a` track's intro
-holds the stage's rules. A table's row holds each type as a
-`TableType`, the type's `AstType` beside its `Ty`, and an annotation resolves to
-one. It holds a parameter list as a `TableParams`, the list's generator beside
-its `ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`,
-and from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller
-no slice has moved asks a moved rule through `Checker::seam`
-(`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
-`Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
-one's answer through `Checker::held_type`.
-
-- [ ] **R3749 A type expression is built as a `Ty` and then imported**
-
-  Slice W7.14a of `docs/pliron-backend-pivot-plan.md`.
-  - An annotation resolves to a `TableType`, but the functions below that
-    result build `Ty`s: a struct's application, an associated type, a
-    dependent type's resolution, and an MLIR type's operands.
-  - A function that builds a handle alone gives a caller that still reads a
-    `Ty` one from `Checker::seam`.
-  - Sites: `type_resolution.rs` (129 matches), `annotations.rs` (8), and what
-    `constraints.rs` passes them (`denoted_type`, `body_template`).
-  - Build each type with the dialects' constructors, as upstream's `ASTType`
-    does. An origin and a parameter are imported where they enter one until
-    R3582 and R3583.
-  - Done when neither `type_resolution.rs` nor `annotations.rs` names `TyKind`.
-  - Depends on R3579 (W7.14).
-  - Model: Opus, Planned.
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part: the
+`Ty`s left beside a handle once an expression, a call, a checked fact, and a
+type expression hold one (R3749, 2026-12-28). The `waist-w7a` track's intro
+holds the stage's rules. A table's row holds each type as a `TableType`, the
+type's `AstType` beside its `Ty`, which `Checker::table_row` makes of the
+`AstType` an annotation resolves to. It holds a parameter list as a
+`TableParams`, the list's generator beside its `ParamDecl`s. A slice moves its
+files' readers from `.ty()` to `.handle()`, and from `.decls()` to
+`.generator(ctx)`, which `DeclaredParams` reads. A caller no slice has moved
+asks a moved rule through `Checker::seam` (`mojito_checked::ast_type::Seam`),
+which makes a `Ty`'s handle and a handle's `Ty`. It asks a rule that takes any
+type through `Checker::asked`, and reads one's answer through
+`Checker::held_type`.
 
 - [ ] **R3762 A lowered declaration holds `Ty`s that its op holds as handles**
 
@@ -1480,8 +1464,7 @@ one's answer through `Checker::held_type`.
     declaration's `Ty`. It takes the type from the package's
     `DeclarationForms`.
   - Done when `TableType` is gone and each row holds an `AstType`.
-  - Depends on R3749 (W7.14a), whose resolver builds the `Ty`s, and R3762
-    (W7.14d), whose handles `join` reads.
+  - Depends on R3762 (W7.14d), whose handles `join` reads.
   - Model: Opus, Planned.
 
 - [ ] **R3750 A declaration's parameter list is built as `ParamDecl`s and then
@@ -1505,6 +1488,23 @@ one's answer through `Checker::held_type`.
   - Depends on R3749 (W7.14a).
   - Model: Opus, Planned.
 
+- [ ] **R3763 A bracket's bound arguments are `TyArg`s**
+
+  Slice W7.14e of `docs/pliron-backend-pivot-plan.md`.
+  - The resolver binds a bracket to a list of `TyArg`s, and each is imported
+    where it enters a struct's application (`Seam::applied`). Upstream binds
+    parameter attributes.
+  - Sites: `BoundArgument`, `BoundParameters`, `BoundOrigin`,
+    `BoundMutability`, and `BracketAttributes` (`type_resolution.rs`), and `Checker::instance_origins_or`
+    with `StructInfo::{view_arguments, self_arguments}` (`checker.rs`).
+  - Their readers are most of the lines that name `TyArg` in
+    `declarations.rs` (100) and `type_resolution.rs` (88).
+  - Hold a `PayloadTyArg`, and pair it with its parameter through
+    `DeclaredParams::aligned`.
+  - Done when no struct or signature of `type_resolution.rs` names `TyArg`.
+  - Depends on R3750 (W7.14b), whose lists the arguments are paired with.
+  - Model: Opus, Planned.
+
 ### The Check Types With The Dialects' Types: Origins And Parameters
 
 Track: `waist-w7c`.
@@ -1520,8 +1520,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     `origins/sig.rs` (74).
   - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
   - Done when the three files name no `mojito_types::origin` type.
-  - Depends on R3749 (W7.14a), R589 (a method's reference contract is its
-    argument types).
+  - Depends on R589 (a method's reference contract is its argument types).
   - Model: Opus, Planned.
 
 - [ ] **R3581 A construction's and an argument's origins are Rust values**
@@ -1552,7 +1551,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - Most are in `constraints.rs`, `comptime_validation.rs`, `generics.rs`, and
     `type_resolution.rs`.
   - Done when no file of `mojito-checker` names either type.
-  - Depends on R3750 (W7.14b).
+  - Depends on R3763 (W7.14e).
   - Model: Opus, Planned.
 
 - [ ] **R3584 The checker holds a compile-time value as a `CtValue`**
@@ -13430,7 +13429,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     untracked, and unsafe-any origins).
   - A binder or receiver member needs call-site substitution and rebasing
     of each union member: `rebase_self_place_pointer`,
-    `substitute_struct_origins` (`checker/origins/subst.rs`), whose
+    `replace_struct_origins` (`checker/origins/subst.rs`), whose
     pointer decode guard keeps an undecodable union, and the dialects'
     splice (`crates/mojito-dialect/src/transforms/inlining_utils.rs`).
   - Probe: `struct S` with `def m(self, x: Int) -> Int: var y = x; var p =
@@ -13579,7 +13578,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   provenance through a separate pointer arm that builds
   `symbolic_cast_pointer` itself.
   - The checker binds a pointer as any struct application:
-    `substitute_struct_origins` substitutes each origin argument and each
+    `replace_struct_origins` substitutes each origin argument and each
     `mut` argument reading a bound binder's `mut` at once, and
     `Ty::new` refolds the pointer.
   - Do the same here: substitute a pointer's `mut` binder read from the

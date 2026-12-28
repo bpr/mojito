@@ -288,6 +288,6 @@ fn comptime_iterator_binder(iter: &Expr, iterator: &Ty) -> ParamExpr {
     value_binder_expr(
         ParamId::new(&comptime_validation::comptime_for_owner(iter), 0),
         "$iter",
-        iterator,
+        MetaTy::value(iterator.clone()),
     )
 }

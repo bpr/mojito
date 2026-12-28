@@ -134,7 +134,7 @@ impl Checker<'_> {
             && let Some((_, field_ty)) = info.fields.iter().find(|(fname, _)| fname == method)
         {
             let targs = self.held_arguments(&applied.args)?;
-            let field_ty = self.type_handle(&self.substitute_at(field_ty.ty(), info, &targs))?;
+            let field_ty = self.substitute_at(field_ty.handle(), info, &targs);
             if field_ty.callable_contract(self.ctx).is_some() {
                 return self.infer_field_invocation(span.clone(), object, field_ty, args, kwargs);
             }
@@ -262,7 +262,6 @@ impl Checker<'_> {
         let info = self.structs.get(sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
-        let receiver = &self.held_type(obj_ty)?;
         let overloaded = sigs.len() > 1;
         let has_instance_candidate = sigs.iter().any(|sig| sig.has_self);
         let mut matches = Vec::new();
@@ -271,18 +270,17 @@ impl Checker<'_> {
             .iter()
             .filter(|sig| sig.has_self || !has_instance_candidate)
         {
-            let receiver_params: Vec<Ty> = sig
-                .params
-                .iter()
-                .map(|t| self.resolve_assoc_ty(&self.substitute_at(t.ty(), info, targs)))
-                .collect();
-            let receiver_variadic = sig.variadic.as_ref().map(|ty| {
-                self.resolve_assoc_ty(&self.substitute_variadic_at(ty.ty(), info, targs))
-            });
-            let receiver_kw_variadic = sig
-                .kw_variadic
+            let at_arguments = |ty: &TableType| {
+                self.resolve_assoc_ty(self.substitute_at(ty.handle(), info, targs))
+            };
+            let receiver_params: Vec<AstType> = sig.params.iter().map(at_arguments).collect();
+            let receiver_variadic = sig
+                .variadic
                 .as_ref()
-                .map(|ty| self.resolve_assoc_ty(&self.substitute_at(ty.ty(), info, targs)));
+                .map(|ty| self.substitute_variadic_at(ty.handle(), info, targs))
+                .transpose()?
+                .map(|ty| self.resolve_assoc_ty(ty));
+            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(at_arguments);
             // A value parameter typed over the struct's pack (a handler
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
@@ -292,12 +290,12 @@ impl Checker<'_> {
                     &format!("{sname}.{method}"),
                     at_receiver.as_ref().unwrap_or(sig),
                     &receiver_params,
-                    receiver_variadic.as_ref(),
-                    receiver_kw_variadic.as_ref(),
+                    receiver_variadic,
+                    receiver_kw_variadic,
                     param_args,
                     args,
                     kwargs,
-                    Some((receiver, object)),
+                    Some((obj_ty, object)),
                 )
             };
             // Each overload's instantiation is a probe, which the selected
@@ -341,7 +339,7 @@ impl Checker<'_> {
                 .map(|reference| instantiated.bound_self_ref(self, reference));
             let declared_ret = instantiated.bound_result(
                 self,
-                &self.substitute_at_instance(sig.ret.ty(), info, targs),
+                self.substitute_at_instance(sig.ret.handle(), info, targs),
             );
             let accesses =
                 instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(targs));
@@ -381,28 +379,28 @@ impl Checker<'_> {
                 continue;
             }
             let close_space = |ty: &Ty| {
-                self.close_method_values(
-                    &method_subst
-                        .rebound(&self.seam, &self.substitute_at_instance(ty, info, targs)),
-                    &call_values,
-                )
+                rewritten(&self.seam, ty, |ty| {
+                    let ty = self.substitute_at_instance(ty, info, targs);
+                    let ty = method_subst.rebound_type(self.ctx, ty);
+                    Ok(self.close_method_values(ty, &call_values))
+                })
             };
             if let Ok(scored) =
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
             {
+                let expanded = super::super::generics::expand_solved_packs(
+                    &self.seam,
+                    declared_ret,
+                    &sig.decls(),
+                    &method_arguments,
+                );
                 let return_type = self.close_method_values(
-                    &method_subst.rebound(
-                        &self.seam,
-                        &super::super::generics::expand_solved_packs(
-                            &declared_ret,
-                            &sig.decls(),
-                            &method_arguments,
-                        ),
-                    ),
+                    method_subst.rebound_type(self.ctx, expanded),
                     &call_values,
                 );
                 let error = sig.error.as_ref().map(|error| {
-                    method_subst.rebound(&self.seam, &self.substitute_at(error.ty(), info, targs))
+                    let error = self.substitute_at(error.handle(), info, targs);
+                    method_subst.rebound_type(self.ctx, error)
                 });
                 matches.push(MethodCallResolution {
                     conversion_score: scored.rank,
@@ -416,10 +414,10 @@ impl Checker<'_> {
                     keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    return_type: self.type_handle(&return_type)?,
+                    return_type,
                     result_adapter: None,
                     raises: sig.raises,
-                    error: self.optional_handle(error.as_ref())?,
+                    error,
                     mutates_receiver: matches!(
                         sig.self_convention,
                         Some(mojito_ast::ast::ArgConvention::Mut)
@@ -434,12 +432,7 @@ impl Checker<'_> {
                     lowered_name: if let Some(member) = member {
                         Some(member.to_string())
                     } else if sig.overload.is_some() {
-                        Some(method_lowered_name(
-                            sname,
-                            method,
-                            sig,
-                            self.self_instance_ty(sname).as_ref(),
-                        ))
+                        Some(self.method_symbol(sname, method, sig))
                     } else if parameterized_syntax {
                         Some(format!("{sname}.{method}"))
                     } else {
@@ -517,35 +510,26 @@ impl Checker<'_> {
                 method: method.to_string(),
             });
         }
-        let receiver = &self.held_type(obj_ty)?;
+        let receiver = self.spelled_type(obj_ty);
         let receiver_origin = self.receiver_self_origin(object);
         let single_candidate = signatures.len() == 1;
         let mut matches = Vec::new();
         let mut requirements = Vec::new();
         for sig in signatures {
-            let receiver_params: Vec<_> = sig
-                .params
-                .iter()
-                .map(|ty| self.substitute_self_members(ty.ty(), receiver))
-                .collect();
-            let receiver_variadic = sig
-                .variadic
-                .as_ref()
-                .map(|ty| self.substitute_self_members(ty.ty(), receiver));
-            let receiver_kw_variadic = sig
-                .kw_variadic
-                .as_ref()
-                .map(|ty| self.substitute_self_members(ty.ty(), receiver));
+            let at_receiver = |ty: &TableType| self.substitute_self_members(ty.handle(), obj_ty);
+            let receiver_params: Vec<_> = sig.params.iter().map(at_receiver).collect();
+            let receiver_variadic = sig.variadic.as_ref().map(at_receiver);
+            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(at_receiver);
             let instantiated = match self.instantiate_method_generics(
                 &format!("{receiver}.{method}"),
                 &sig,
                 &receiver_params,
-                receiver_variadic.as_ref(),
-                receiver_kw_variadic.as_ref(),
+                receiver_variadic,
+                receiver_kw_variadic,
                 param_args,
                 args,
                 kwargs,
-                Some((receiver, object)),
+                Some((obj_ty, object)),
             ) {
                 Ok(instantiated) => instantiated,
                 Err(failure) => {
@@ -565,8 +549,7 @@ impl Checker<'_> {
                 .self_ref
                 .as_ref()
                 .map(|reference| instantiated.bound_self_ref(self, reference));
-            let declared_ret = instantiated
-                .bound_result(self, &self.substitute_self_members(sig.ret.ty(), receiver));
+            let declared_ret = instantiated.bound_result(self, at_receiver(&sig.ret));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -605,20 +588,21 @@ impl Checker<'_> {
                 continue;
             };
             let return_type = self.close_method_values(
-                &method_subst.rebound(&self.seam, &declared_ret),
+                method_subst.rebound_type(self.ctx, declared_ret),
                 &call_values,
             );
             let close_space = |ty: &Ty| {
-                self.close_method_values(
-                    &method_subst.rebound(&self.seam, &self.substitute_self_members(ty, receiver)),
-                    &call_values,
-                )
+                rewritten(&self.seam, ty, |ty| {
+                    let ty = self.substitute_self_members(ty, obj_ty);
+                    let ty = method_subst.rebound_type(self.ctx, ty);
+                    Ok(self.close_method_values(ty, &call_values))
+                })
             };
             let return_type = match &receiver_origin {
                 Some(origin) => self.settle_member_mutabilities(
-                    &crate::checker::origins::bind_self_origin_arguments(
+                    crate::checker::origins::bind_self_origin_arguments(
                         &self.seam,
-                        &return_type,
+                        return_type,
                         origin,
                         &self.origin_of_reference(origin.clone()),
                     ),
@@ -627,10 +611,7 @@ impl Checker<'_> {
             };
             let error = sig.error.as_ref().map(|error| {
                 self.close_method_values(
-                    &method_subst.rebound(
-                        &self.seam,
-                        &self.substitute_self_members(error.ty(), receiver),
-                    ),
+                    method_subst.rebound_type(self.ctx, at_receiver(error)),
                     &call_values,
                 )
             });
@@ -646,11 +627,11 @@ impl Checker<'_> {
                 keyword_element: kw_variadic,
                 conventions: sig.conventions.clone(),
                 self_convention: sig.self_convention,
-                return_type: self.type_handle(&return_type)?,
+                return_type,
                 result_adapter: (method == "__next__" && sig.ref_return.is_none())
                     .then_some(mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference),
                 raises: sig.raises,
-                error: self.optional_handle(error.as_ref())?,
+                error,
                 mutates_receiver: matches!(
                     sig.self_convention,
                     Some(mojito_ast::ast::ArgConvention::Mut)

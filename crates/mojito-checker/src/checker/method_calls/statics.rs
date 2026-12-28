@@ -47,7 +47,11 @@ impl Checker<'_> {
                 "dangling" => dangling_renamed(),
                 _ if declared_static => uninferred_parent_parameter(method, bracket.mutability),
                 _ => TypeError::NoTypeAttribute {
-                    type_name: format!("{}[{element}, _]", LangItem::Pointer.linked()),
+                    type_name: format!(
+                        "{}[{}, _]",
+                        LangItem::Pointer.linked(),
+                        self.spelled_type(*element)
+                    ),
                     attribute: method.to_string(),
                 },
             };
@@ -56,7 +60,7 @@ impl Checker<'_> {
             // The pre-rename spelling is gone upstream and stays gone here.
             ("dangling", _) => dangling_renamed(),
             (_, Ok((ptr_ty, _))) => TypeError::NoSuchMethod {
-                object_type: ptr_ty.to_string(),
+                object_type: self.spelled_type(ptr_ty),
                 method: method.to_string(),
             },
             (_, Err(error)) => error,
@@ -118,7 +122,7 @@ impl Checker<'_> {
             // A bare parametric struct's arguments are the receiver's own.
             info.decls()
                 .is_empty()
-                .then(|| self.type_handle(&Self::struct_instance_type(sname, Vec::new())))
+                .then(|| self.struct_instance_type(sname, &[]))
                 .transpose()?
         } else {
             let bracket = self.struct_bracket(sname, struct_targs)?;
@@ -134,10 +138,8 @@ impl Checker<'_> {
                 if let Some(application) = application {
                     self.record_declared_attributes(application, &bound.attributes);
                 }
-                self.type_handle(&Self::struct_instance_type(
-                    sname,
-                    self.place_struct_bracket(info, bound.arguments, None, &bracket),
-                ))
+                let arguments = self.place_struct_bracket(info, bound.arguments, None, &bracket)?;
+                self.struct_instance_type(sname, &arguments)
             })
             .transpose()?
         };
@@ -353,9 +355,9 @@ impl Checker<'_> {
                         match self.instantiate_method_generics(
                             &format!("{sname}.{method}"),
                             sig,
-                            &sig.param_tys(),
-                            sig.variadic.as_ref().map(TableType::ty),
-                            sig.kw_variadic.as_ref().map(TableType::ty),
+                            &sig.param_handles(),
+                            sig.variadic.as_ref().map(TableType::handle),
+                            sig.kw_variadic.as_ref().map(TableType::handle),
                             param_args,
                             args,
                             kwargs,
@@ -374,20 +376,18 @@ impl Checker<'_> {
             // type does (`View[origin_of(x)].same(p)` over `p: Pointer[T,
             // Self.o]`).
             let instance: Vec<TyArg> =
-                self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket);
-            let receiver_params: Vec<Ty> = sig
-                .params
-                .iter()
-                .map(|t| {
-                    self.resolve_assoc_ty(&self.substitute_at_instance(t.ty(), info, &instance))
-                })
-                .collect();
-            let receiver_variadic = sig.variadic.as_ref().map(|ty| {
-                self.resolve_assoc_ty(&self.substitute_variadic_at(ty.ty(), info, tyargs))
-            });
-            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(|ty| {
-                self.resolve_assoc_ty(&self.substitute_at_instance(ty.ty(), info, &instance))
-            });
+                self.place_struct_bracket(info, tyargs.iter().cloned(), None, &bracket)?;
+            let at_instance = |ty: &TableType| {
+                self.resolve_assoc_ty(self.substitute_at_instance(ty.handle(), info, &instance))
+            };
+            let receiver_params: Vec<AstType> = sig.params.iter().map(at_instance).collect();
+            let receiver_variadic = sig
+                .variadic
+                .as_ref()
+                .map(|ty| self.substitute_variadic_at(ty.handle(), info, tyargs))
+                .transpose()?
+                .map(|ty| self.resolve_assoc_ty(ty));
+            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(at_instance);
             // A default reading the struct's own binder (`[m: Int =
             // Self.n + 1]`) reads the receiver's argument, as a method
             // call's does.
@@ -398,8 +398,8 @@ impl Checker<'_> {
                 &format!("{sname}.{method}"),
                 at_receiver.as_ref().unwrap_or(sig),
                 &receiver_params,
-                receiver_variadic.as_ref(),
-                receiver_kw_variadic.as_ref(),
+                receiver_variadic,
+                receiver_kw_variadic,
                 param_args,
                 args,
                 kwargs,
@@ -415,7 +415,7 @@ impl Checker<'_> {
             });
             let declared_ret = instantiated.bound_result(
                 self,
-                &self.substitute_at_instance(sig.ret.ty(), info, &instance),
+                self.substitute_at_instance(sig.ret.handle(), info, &instance),
             );
             let accesses =
                 instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(&instance));
@@ -454,19 +454,19 @@ impl Checker<'_> {
             if let Ok(scored) =
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
             {
+                let expanded = super::super::generics::expand_solved_packs(
+                    &self.seam,
+                    declared_ret,
+                    &sig.decls(),
+                    &method_arguments,
+                );
                 let return_type = self.close_method_values(
-                    &method_subst.rebound(
-                        &self.seam,
-                        &super::super::generics::expand_solved_packs(
-                            &declared_ret,
-                            &sig.decls(),
-                            &method_arguments,
-                        ),
-                    ),
+                    method_subst.rebound_type(self.ctx, expanded),
                     &call_values,
                 );
                 let error = sig.error.as_ref().map(|error| {
-                    method_subst.rebound(&self.seam, &self.substitute_at(error.ty(), info, tyargs))
+                    let error = self.substitute_at(error.handle(), info, tyargs);
+                    method_subst.rebound_type(self.ctx, error)
                 });
                 candidate_sigs.push(sig);
                 matches.push(MethodCallResolution {
@@ -481,19 +481,14 @@ impl Checker<'_> {
                     keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    return_type: self.type_handle(&return_type)?,
+                    return_type,
                     result_adapter: None,
                     raises: sig.raises,
-                    error: self.optional_handle(error.as_ref())?,
+                    error,
                     mutates_receiver: false,
                     consumes_receiver: false,
                     lowered_name: if sig.overload.is_some() {
-                        Some(method_lowered_name(
-                            sname,
-                            method,
-                            sig,
-                            self.self_instance_ty(sname).as_ref(),
-                        ))
+                        Some(self.method_symbol(sname, method, sig))
                     } else if parameterized_syntax {
                         Some(format!("{sname}.{method}"))
                     } else {
@@ -540,14 +535,8 @@ impl Checker<'_> {
         // The selected static's binding of the struct application is the
         // receiver's one binding, which every record below reads.
         let bound = candidate_struct_args.swap_remove(selected);
-        let instance = receiver.map(|ty| self.held_type(ty)).transpose()?;
         let receiver_binding = StaticReceiver {
-            arguments: self.place_struct_bracket(
-                info,
-                bound.arguments,
-                instance.as_ref(),
-                &bracket,
-            ),
+            arguments: self.place_struct_bracket(info, bound.arguments, receiver, &bracket)?,
             attributes: bound.attributes,
         };
         self.finish_static_call(
@@ -862,7 +851,7 @@ impl Checker<'_> {
         // A receiver bound to its instance solves the struct's parameters
         // as a construction's instance does.
         let (patterns, actuals) =
-            self.constructed_unification(sname, receiver, &patterns, &actuals)?;
+            self.constructed_unification(sname, receiver, &patterns, &actuals);
         let params = self
             .structs
             .get(sname)

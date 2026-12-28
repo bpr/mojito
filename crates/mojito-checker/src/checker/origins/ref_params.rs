@@ -608,7 +608,7 @@ impl Checker<'_> {
                                 facts.overload_target.as_ref()
                             })
                             .and_then(|target| {
-                                let instance = self.self_instance_ty(name);
+                                let instance = self.held_self_instance(name);
                                 signatures.iter().find(|signature| {
                                     super::super::overload_support::selected_method_symbol(
                                         name,

@@ -25,19 +25,22 @@ use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, PayloadO
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{
-    DTypeType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
-    ParamTypeBody, PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot,
-    StructType as LiteralStructType, TypeType, VariantType,
+    DTypeType, DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType,
+    ParamType, ParamTypeBody, PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
+    StructType as LiteralStructType, TargetType, TypeType, VariantType,
 };
 use mojito_dialect::kgen::utils;
-use mojito_dialect::lit::application::{application, scalar};
-use mojito_dialect::lit::origin::OriginKey;
+use mojito_dialect::lit::application::{application, pointer_over, scalar, vector};
+use mojito_dialect::lit::origin::{OriginKey, TypedOrigin};
 use mojito_dialect::lit::type_decl_info;
-use mojito_dialect::lit::types::{MetaType, RefType, StructType, TraitType};
+use mojito_dialect::lit::types::{
+    MetaType, OriginSetType, RefPackType, RefType, StructType, TraitType,
+};
 use mojito_dialect::mangling;
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::memory;
+use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
@@ -57,7 +60,7 @@ mod table;
 
 pub use conformance::ElementAnswer;
 pub use seam::Seam;
-pub use signature::SignatureTypes;
+pub use signature::{SignatureTypes, SpelledContract};
 pub use table::{TableParams, TableType};
 
 /// A type of the program, a node of the compile's one context.
@@ -188,6 +191,12 @@ impl AstType {
         Self::item(ctx, LangItem::DType, Vec::new())
     }
 
+    /// `SIMDLength`.
+    #[must_use]
+    pub fn simd_length(ctx: &Context) -> Self {
+        Self::item(ctx, LangItem::SimdLength, Vec::new())
+    }
+
     /// `None`.
     #[must_use]
     pub fn none(ctx: &Context) -> Self {
@@ -210,6 +219,30 @@ impl AstType {
     #[must_use]
     pub fn list_of(ctx: &Context, element: Self) -> Self {
         Self::item(ctx, LangItem::List, vec![PayloadTyArg::Ty(element.0)])
+    }
+
+    /// `Set[element]`, with the hasher it spells, if any.
+    #[must_use]
+    pub fn set_of(ctx: &Context, element: Self, hasher: Option<Self>) -> Self {
+        Self::item_of(ctx, LangItem::Set, [Some(element), hasher])
+    }
+
+    /// `Dict[key, value]`, with the hasher it spells, if any.
+    #[must_use]
+    pub fn dict_of(ctx: &Context, key: Self, value: Self, hasher: Option<Self>) -> Self {
+        Self::item_of(ctx, LangItem::Dict, [Some(key), Some(value), hasher])
+    }
+
+    /// `Tuple[elements]`, spelled element by element.
+    #[must_use]
+    pub fn tuple_of(ctx: &Context, elements: Vec<Self>) -> Self {
+        Self::item_of(ctx, LangItem::Tuple, elements.into_iter().map(Some))
+    }
+
+    /// The type inference has yet to solve.
+    #[must_use]
+    pub fn infer(ctx: &Context) -> Self {
+        Self(InferType::get(ctx).into())
     }
 
     /// The type of the numeric literal `value`. `None` for a value that is no
@@ -236,6 +269,40 @@ impl AstType {
     pub fn storage_of(ctx: &Context, elements: Vec<Self>) -> Self {
         let elements = elements.into_iter().map(|element| element.0).collect();
         Self(LiteralStructType::get(ctx, elements).into())
+    }
+
+    /// The storage of a variant of the types `alternatives`.
+    #[must_use]
+    pub fn variant_of(ctx: &Context, alternatives: Vec<Self>) -> Self {
+        let alternatives = alternatives.into_iter().map(|held| held.0).collect();
+        Self(VariantType::get(ctx, alternatives).into())
+    }
+
+    /// The collector bound to the element types `elements`.
+    #[must_use]
+    pub fn runtime_pack(ctx: &Context, elements: Vec<Self>) -> Self {
+        let elements = elements.into_iter().map(|element| element.0).collect();
+        Self(RuntimePackType::get(ctx, elements).into())
+    }
+
+    /// The references at `origin` to values of the types `elements`.
+    #[must_use]
+    pub fn reference_pack(ctx: &Context, elements: Vec<Self>, origin: TypedOrigin) -> Self {
+        let elements = elements.into_iter().map(|element| element.0).collect();
+        Self(RefPackType::get(ctx, elements, origin).into())
+    }
+
+    /// The `Pointer` over the reference `held`. `None` for an erased argument
+    /// of one.
+    #[must_use]
+    pub fn pointer_over(ctx: &Context, held: &RefType) -> Option<Self> {
+        pointer_over(ctx, held).map(Self)
+    }
+
+    /// `SIMD[dtype, width]`. `None` for the lane KGEN's `address` is.
+    #[must_use]
+    pub fn vector(ctx: &Context, dtype: &SimdDtypeSlot, width: &SimdWidthSlot) -> Option<Self> {
+        vector(ctx, dtype, width).map(Self)
     }
 
     /// The type of the string literal whose text is `slot`, a
@@ -297,6 +364,81 @@ impl AstType {
     #[must_use]
     pub fn lanes(ctx: &Context, width: SimdWidthSlot, dtype: SimdDtypeSlot) -> Self {
         Self(SimdType::get(ctx, width, dtype).into())
+    }
+
+    /// The `!pop.array` of `size` elements of the type `element`.
+    #[must_use]
+    pub fn array_storage(ctx: &Context, size: ArraySizeSlot, element: Self) -> Self {
+        Self(ArrayType::get(ctx, size, element.0).into())
+    }
+
+    /// The `!kgen.pointer` to an `element` in `address_space`.
+    #[must_use]
+    pub fn kgen_pointer(ctx: &Context, element: Self, address_space: PayloadAddressSpace) -> Self {
+        Self(PointerType::get(ctx, element.0, address_space).into())
+    }
+
+    /// The type an MLIR name denotes on its own in `__mlir_type` (`index`,
+    /// `` `!kgen.scalar<bool>` ``), of those the subset reads. `None` for any
+    /// other name.
+    ///
+    /// It names what `mojito_types::types::mlir_type_named` does, whose last
+    /// caller is `mojito-comptime`'s.
+    #[must_use]
+    pub fn mlir_named(ctx: &Context, name: &str) -> Option<Self> {
+        Some(match name {
+            "index" => Self::index(ctx),
+            "i1" => Self::i1(ctx),
+            "ui8" => Self::ui8(ctx),
+            "!kgen.dtype" => Self::kgen_dtype(ctx),
+            "!kgen.type" => Self(TypeType::get(ctx).into()),
+            "!kgen.string" => Self(StringType::get(ctx).into()),
+            "!pop.int_literal" => Self(IntLiteralType::get(ctx).into()),
+            "!pop.float_literal" => Self(FloatLiteralType::get(ctx).into()),
+            "!kgen.deferred" => Self(DeferredType::get(ctx).into()),
+            "!kgen.target" => Self(TargetType::get(ctx).into()),
+            "!kgen.none" => Self::none(ctx),
+            "!lit.origin.set" => Self(OriginSetType::get(ctx).into()),
+            _ => {
+                return mnemonic_operand(name, "!kgen.scalar<")
+                    .and_then(Dtype::from_kgen_mnemonic)
+                    .map(|dtype| Self::scalar_storage(ctx, dtype))
+                    .or_else(|| Self::lanes_named(ctx, name))
+                    .or_else(|| Self::array_storage_named(ctx, name));
+            }
+        })
+    }
+
+    /// The `!kgen.simd<n, lane>` of a literal width over a dtype's mnemonic or
+    /// KGEN's `address`.
+    fn lanes_named(ctx: &Context, name: &str) -> Option<Self> {
+        let (width, lane) = mnemonic_operand(name, "!kgen.simd<")?.split_once(',')?;
+        let width = width.trim().parse().ok().filter(|width| *width > 0)?;
+        let lane = match lane.trim() {
+            "address" => SimdDtypeSlot::Address,
+            lane => SimdDtypeSlot::Known(PayloadDtype(Dtype::from_kgen_mnemonic(lane)?)),
+        };
+        Some(Self::lanes(ctx, SimdWidthSlot::Known(width), lane))
+    }
+
+    /// The `!pop.array<n, element>` of a literal size over a type
+    /// [`Self::mlir_named`] names.
+    fn array_storage_named(ctx: &Context, name: &str) -> Option<Self> {
+        let (size, element) = mnemonic_operand(name, "!pop.array<")?.split_once(',')?;
+        let size = ArraySizeSlot::Known(size.trim().parse().ok()?);
+        Self::mlir_named(ctx, element.trim()).map(|element| Self::array_storage(ctx, size, element))
+    }
+
+    /// The struct `item` applied to the type arguments among `arguments`.
+    fn item_of(
+        ctx: &Context,
+        item: LangItem,
+        arguments: impl IntoIterator<Item = Option<Self>>,
+    ) -> Self {
+        let arguments = (arguments.into_iter().flatten())
+            .map(|argument| PayloadTyArg::Ty(argument.0))
+            .collect();
+        Self::item(ctx, item, arguments)
     }
 
     /// The struct `item` applied to `arguments`.
@@ -888,6 +1030,45 @@ impl AstType {
 
 /// Metatypes, and the parameters a type is or names.
 impl AstType {
+    /// The type `body` spells.
+    #[must_use]
+    pub fn param(ctx: &Context, body: ParamTypeBody) -> Self {
+        Self(ParamType::get(ctx, body).into())
+    }
+
+    /// `Self`, the type conforming to a trait, in the trait's own scope.
+    #[must_use]
+    pub fn self_type(ctx: &Context) -> Self {
+        Self::param(ctx, ParamTypeBody::SelfType)
+    }
+
+    /// The associated type `name` of `base`, applied to `args` when it is
+    /// parameterized.
+    #[must_use]
+    pub fn associated(ctx: &Context, base: Self, name: &str, args: Vec<PayloadTyArg>) -> Self {
+        let name = name.to_string();
+        Self::param(
+            ctx,
+            ParamTypeBody::Assoc {
+                base: base.0,
+                name,
+                args,
+            },
+        )
+    }
+
+    /// The type the parameter `key` denotes ([`resolve`]).
+    #[must_use]
+    pub fn denoted(ctx: &Context, key: ParamKey) -> Self {
+        Self(resolve(ctx, key))
+    }
+
+    /// The type of the composition of `traits`, read as a type.
+    #[must_use]
+    pub fn trait_type(ctx: &Context, traits: Vec<String>) -> Self {
+        Self(TraitType::get(ctx, traits).into())
+    }
+
     /// The type whose metatype `AnyStruct[...]` the type is.
     #[must_use]
     pub fn metatype_instance(self, ctx: &Context) -> Option<Self> {
@@ -911,8 +1092,7 @@ impl AstType {
     /// The metatype `AnyTrait[...]` of the composition of `traits`.
     #[must_use]
     pub fn trait_metatype(ctx: &Context, traits: Vec<String>) -> Self {
-        let composition = TraitType::get(ctx, traits).into();
-        Self(MetaType::get(ctx, composition).into())
+        Self(MetaType::get(ctx, Self::trait_type(ctx, traits).0).into())
     }
 
     /// The traits a trait's metatype `AnyTrait[...]` composes.
@@ -1101,6 +1281,11 @@ fn same_dtype(ctx: &Context, left: &SimdDtypeSlot, right: &SimdDtypeSlot) -> boo
         (SimdDtypeSlot::Expr(left), SimdDtypeSlot::Expr(right)) => order::same(ctx, *left, *right),
         (left, right) => left == right,
     }
+}
+
+/// What the MLIR spelling `name` holds between `head` and its `>`.
+fn mnemonic_operand<'n>(name: &'n str, head: &str) -> Option<&'n str> {
+    name.strip_prefix(head)?.strip_suffix('>')
 }
 
 /// Whether `symbol` is the library struct `item`, by its bare or

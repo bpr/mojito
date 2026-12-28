@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A type expression is built in the dialects' form (R3749), as upstream's
+  `emitExprType` gives an `ASTType`: an annotation, a struct's application, an
+  associated type, a dependent type, and an MLIR type. Before, the resolver built
+  each in the old form and converted it once built. The old form is left beside a
+  handle only in a declaration table's row (R3761), a parameter list (R3750), and
+  a bracket's arguments (R3763). No program's output changes.
+
 - A checked fact holds its types in the dialects' form (R3579), and the emitter
   types a value by its fact and a callee by its op, as upstream's parser holds an
   `ASTType` and reads a callee's signature from the op of its declaration.

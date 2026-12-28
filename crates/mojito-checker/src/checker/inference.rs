@@ -160,23 +160,19 @@ impl Checker<'_> {
             self.register_named_bindings(value)?;
             let value_ty = self.recorded_element_ty(value)?;
             self.check_consuming(value, value_ty, "collection comprehension element")?;
-            let value_ty = self.held_type(value_ty)?;
             let result_ty = match kind {
-                mojito_ast::ast::CollectionKind::List => list_type(value_ty),
-                mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty),
+                mojito_ast::ast::CollectionKind::List => AstType::list_of(self.ctx, value_ty),
+                mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty)?,
                 mojito_ast::ast::CollectionKind::Dict => {
                     let key = key.as_ref().expect("dictionary comprehension has a key");
                     let key_ty = self.recorded_element_ty(key)?;
                     self.check_consuming(key, key_ty, "dictionary comprehension key")?;
-                    self.nominal_dict(self.held_type(key_ty)?, value_ty)
+                    self.nominal_dict(key_ty, value_ty)?
                 }
             };
-            self.check_declared_application(&result_ty)?;
-            self.record_comprehension_construction(
-                expression.source_span(),
-                self.type_handle(&result_ty)?,
-            )?;
-            self.record_at(expression.source_span()).ty = Some(self.type_handle(&result_ty)?);
+            self.check_declared_application(result_ty)?;
+            self.record_comprehension_construction(expression.source_span(), result_ty)?;
+            self.record_at(expression.source_span()).ty = Some(result_ty);
             self.record_at(expression.source_span())
                 .comprehension_bindings = Some(bindings.clone());
             self.comprehension_iterables
@@ -513,12 +509,12 @@ impl Checker<'_> {
                 | ExprKind::Index { .. } => self.use_ty(expr, ty),
                 _ => ty,
             })
-            .and_then(|ty| match expr.kind {
+            .map(|ty| match expr.kind {
                 ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
                     self.settle_implicit_origin_of(self.settle_symbolic_cast_pointer(ty))
                 }
                 ExprKind::Call { .. } => self.settle_implicit_origin_of(ty),
-                _ => Ok(ty),
+                _ => ty,
             })
             .and_then(|ty| self.reject_runtime_deferred_call(expr, ty))?;
         // A struct read as a value is its metatype, which no run-time
@@ -962,12 +958,13 @@ impl Checker<'_> {
                     ));
                 }
                 if dictionary {
-                    let result = self.nominal_dict(Ty::infer(), Ty::infer());
-                    let instance = self.type_handle(&result)?;
+                    let hole = AstType::infer(self.ctx);
+                    let instance = self.nominal_dict(hole, hole)?;
                     let construction =
                         self.display_construction(expr, instance).ok_or_else(|| {
                             TypeError::InvariantViolation(format!(
-                                "dictionary display at '{result}' spells no construction"
+                                "dictionary display at '{}' spells no construction",
+                                self.spelled_type(instance)
                             ))
                         })?;
                     return self.infer_initializer_list(expr, construction?, instance, true);
@@ -982,12 +979,12 @@ impl Checker<'_> {
                     key_ty,
                     "a collection display element",
                 )?;
-                let result = self.nominal_set(self.held_type(key_ty)?);
-                self.check_declared_application(&result)?;
-                let instance = self.type_handle(&result)?;
+                let instance = self.nominal_set(key_ty)?;
+                self.check_declared_application(instance)?;
                 let construction = self.display_construction(expr, instance).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
-                        "set display at '{result}' spells no construction"
+                        "set display at '{}' spells no construction",
+                        self.spelled_type(instance)
                     ))
                 })?;
                 self.infer_initializer_list(expr, construction?, instance, true)
@@ -1229,7 +1226,7 @@ impl Checker<'_> {
                     && (self.structs.contains_key(name) || self.denotes_type_value(expr)) =>
             {
                 self.denoted_type(expr, "a type read as a value")
-                    .map(|ty| self.metatype_of(ty.handle()))
+                    .map(|ty| self.metatype_of(ty))
             }
             ExprKind::Index { object, index } => {
                 // A subscript base that is itself a reference result
@@ -1398,7 +1395,7 @@ impl Checker<'_> {
         match &index.kind {
             ExprKind::Identifier(name)
                 if self.structs.contains_key(name)
-                    || (scalar_type_name(name).is_some() && !self.binds(name))
+                    || (scalar_type_name(self.ctx, name).is_some() && !self.binds(name))
                     || (self.lookup_tparam(name).is_some() && !self.is_local_binding(name)) =>
             {
                 Some(mojito_ast::ast::ParamArg::Value(index.clone()))
@@ -1516,7 +1513,7 @@ impl Checker<'_> {
                     &format!("{}.{field}", LangItem::Variant.name()),
                     T_PARAMS,
                     param_args,
-                    types_attributes(param_args, &[self.held_type(alternative)?]),
+                    self.types_attributes(param_args, &[alternative])?,
                 )?;
                 self.record_declared_attributes(span.clone(), &attributes);
                 Ok::<_, TypeError>(())
@@ -1609,8 +1606,7 @@ impl Checker<'_> {
                 got: args.len(),
             });
         }
-        let requested =
-            self.type_handle(&self.type_param_argument(&args[0], "Variant operation")?)?;
+        let requested = self.type_param_argument(&args[0], "Variant operation")?;
         let alternatives = variant.variant_alternatives(self.ctx).unwrap_or_default();
         self.variant_index(&alternatives, requested, |alternative| {
             alternative.is_equal_canon(self.ctx, requested)
@@ -2011,9 +2007,7 @@ impl Checker<'_> {
             .get(name)
             .and_then(|info| info.methods.get("__init__"))
             .and_then(|sigs| sigs.iter().find(|sig| sig.variadic.is_some()))
-            .map(|sig| {
-                method_lowered_name(name, "__init__", sig, self.self_instance_ty(name).as_ref())
-            })
+            .map(|sig| self.method_symbol(name, "__init__", sig))
     }
 
     /// Record the construction comprehension `span` of `target` lowers as:
@@ -2073,8 +2067,7 @@ impl Checker<'_> {
         let available = sig.availability.iter().try_for_each(|constraint| {
             self.validate_constraint_in_environment(name, constraint, &environment)
         });
-        let constructor =
-            method_lowered_name(name, "__init__", sig, self.self_instance_ty(name).as_ref());
+        let constructor = self.method_symbol(name, "__init__", sig);
         Some((constructor, available))
     }
 
@@ -2140,23 +2133,16 @@ impl Checker<'_> {
         let arguments = self
             .held_arguments(&target.non_pointer_struct(self.ctx)?.args)
             .ok()?;
-        let refined = self.held_type(refined).ok()?;
-        let refined = self.substitute_at(&refined, self.structs.get(name)?, &arguments);
+        let refined = self.substitute_at(refined, self.structs.get(name)?, &arguments);
         let bound = self
-            .resolve_use_params(
-                name,
-                own,
-                &[],
-                &[self.type_handle(&refined).ok()?],
-                &[target],
-            )
+            .resolve_use_params(name, own, &[], &[refined], &[target])
             .ok()?;
         let values = super::type_resolution::DependentValues::own(own, &bound.arguments);
         let constructed = self
-            .resolve_dependent_ty(&bound.subst.rebound(&self.seam, &refined), &values)
+            .resolve_dependent_ty(bound.subst.rebound_type(self.ctx, refined), &values)
             .ok()?;
-        self.type_handle(&constructed)
-            .is_ok_and(|constructed| constructed.is_equal_canon(self.ctx, target))
+        constructed
+            .is_equal_canon(self.ctx, target)
             .then_some(bound)
     }
 
@@ -2193,7 +2179,6 @@ impl Checker<'_> {
         if !param_args.is_empty() {
             let (collection, attributes) = self.list_type(param_args)?;
             self.record_declared_attributes(span.clone(), &attributes);
-            let collection = self.type_handle(&collection)?;
             let element = collection
                 .list_element(self.ctx)
                 .expect("List type construction has one type argument");
@@ -2244,13 +2229,11 @@ impl Checker<'_> {
         // own `Defaultable` initializer once the discovery pass has
         // materialized it, and the canonical type before, as the request.
         if args.is_empty() {
-            return self.type_handle(&tuple);
+            return Ok(tuple);
         }
-        let elements = tuple_elements(&tuple)
-            .expect("Tuple type construction has type arguments")
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
+        let elements = tuple
+            .tuple_elements(self.ctx)
+            .expect("Tuple type construction has type arguments");
         if elements.len() != args.len() {
             return Err(TypeError::ArityMismatch {
                 name: LangItem::Tuple.name().to_string(),
@@ -2258,8 +2241,7 @@ impl Checker<'_> {
                 got: args.len(),
             });
         }
-        for (index, (argument, declared)) in args.iter().zip(&elements).enumerate() {
-            let expected = self.type_handle(declared)?;
+        for (index, (argument, &expected)) in args.iter().zip(&elements).enumerate() {
             let actual = if self.type_contains_reference(expected) {
                 self.infer_storage_value(argument, expected)?
             } else {
@@ -2272,13 +2254,13 @@ impl Checker<'_> {
                 && !self.record_constructor_conversion(argument, actual, expected)?
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: declared.to_string(),
+                    expected: self.spelled_type(expected),
                     found: actual.display(self.printer()).to_string(),
                     context: format!("element {} of Tuple", index + 1),
                 });
             }
         }
-        self.type_handle(&mojito_types::types::tuple_type(elements))
+        Ok(AstType::tuple_of(self.ctx, elements))
     }
 
     /// `storage[id]` over an `enum`'s storage: the payload of case `id`, a
@@ -2343,7 +2325,6 @@ impl Checker<'_> {
     ) -> Result<AstType, TypeError> {
         let (storage, attributes) = self.enum_storage_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
-        let storage = self.type_handle(&storage)?;
         let alternatives = storage.variant_alternatives(self.ctx).ok_or_else(|| {
             TypeError::InvariantViolation(
                 "enum storage construction did not produce a variant".to_string(),
@@ -2415,7 +2396,6 @@ impl Checker<'_> {
             }
             let (variant, attributes) = self.variant_type(param_args)?;
             self.record_declared_attributes(span.clone(), &attributes);
-            let variant = self.type_handle(&variant)?;
             let alternatives = self.constructed_alternatives(variant)?;
             let factory = self.infer(&kwarg.value)?;
             let selected = match self.placement_factory_result(factory) {
@@ -2458,7 +2438,6 @@ impl Checker<'_> {
         }
         let (variant, attributes) = self.variant_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
-        let variant = self.type_handle(&variant)?;
         let alternatives = self.constructed_alternatives(variant)?;
         let actual = self.infer(&args[0])?;
         // Over a pack that is still a parameter, the payload's materialized
@@ -2607,7 +2586,7 @@ impl Checker<'_> {
         if let Some(value) = self.trait_value(expr) {
             return Some(value.map(|value| AstType::trait_metatype(self.ctx, value.ty)));
         }
-        if let Some(binder) = self.lookup_tparam(name).map(|ty| self.asked(&ty))
+        if let Some(binder) = self.lookup_tparam(name)
             && binder.type_binder(self.ctx).is_some()
         {
             return Some(Ok(self.metatype_of(binder)));
@@ -2615,7 +2594,7 @@ impl Checker<'_> {
         // A read of `_` is of the discard pattern, never the inference hole.
         (name != "_" && self.denotes_type_value(expr))
             .then(|| self.denoted_type(expr, "a type read as a value"))
-            .map(|ty| ty.map(|ty| self.metatype_of(ty.handle())))
+            .map(|ty| ty.map(|ty| self.metatype_of(ty)))
     }
 
     /// The type of a read of `name`, a value binder of the declaration

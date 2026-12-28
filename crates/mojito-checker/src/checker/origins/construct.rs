@@ -10,6 +10,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::PayloadNode;
+use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::lit::origin::{OriginKey, projected_binder, uncast};
 use mojito_dialect::lit::types::RefType;
 use mojito_types::origin::{Mutability, Origin, OriginParamId, OriginSeg, RefTy};
@@ -235,34 +237,29 @@ pub(in crate::checker) fn uninferred_origin_parameter(
 
 impl ConstructorOriginBindings {
     /// Substitute the bound binders into a parameter or field type
-    /// ([`substitute_struct_origins`]).
-    pub(in crate::checker) fn substitute(&self, seam: &Seam<'_>, ty: &Ty) -> Ty {
-        substitute_struct_origins(seam, ty, &self.bound)
-    }
-
-    /// [`Self::substitute`] over the dialects' type.
+    /// ([`replace_struct_origins`]).
     pub(in crate::checker) fn bind(&self, seam: &Seam<'_>, ty: AstType) -> AstType {
         replace_struct_origins(seam, ty, &self.bound)
     }
 
-    /// [`Self::substitute`] together with the origins `own`, the
+    /// [`Self::bind`] together with the origins `own`, the
     /// initializer's own binders' a call bound, in one substitution, so a
     /// struct binder's origin naming a caller's binder whose id is an own
     /// binder's, or the reverse, stays the caller's.
     pub(in crate::checker) fn substitute_with(
         &self,
         seam: &Seam<'_>,
-        ty: &Ty,
+        ty: AstType,
         own: &[(OriginParamId, Origin)],
-    ) -> Ty {
+    ) -> AstType {
         let mut bound = self.bound.clone();
         for (id, origin) in own {
             bound.origins.entry(*id).or_insert_with(|| origin.clone());
         }
-        substitute_struct_origins(seam, ty, &bound)
+        replace_struct_origins(seam, ty, &bound)
     }
 
-    /// [`Self::substitute`] for a declared result, or a compile-time
+    /// [`Self::bind`] for a declared result, or a compile-time
     /// parameter's type checked against its argument: a binder this call
     /// bound only through a struct argument's origin tail (`v: View[o]`
     /// over `-> Pointer[T, o]`) takes its `mut` from `binder_mutability`
@@ -272,12 +269,12 @@ impl ConstructorOriginBindings {
     pub(in crate::checker) fn substitute_result(
         &self,
         seam: &Seam<'_>,
-        ty: &Ty,
+        ty: AstType,
         binder_mutability: &dyn Fn(OriginParamId, &Origin) -> Option<Mutability>,
-    ) -> Ty {
+    ) -> AstType {
         let mut bound = self.bound.clone();
         bound.infer_mutabilities(binder_mutability);
-        substitute_struct_origins(seam, ty, &bound)
+        replace_struct_origins(seam, ty, &bound)
     }
 
     /// Bind each bound binder `decls` declares immutable (`o: ImmOrigin`)
@@ -307,13 +304,13 @@ impl ConstructorOriginBindings {
     pub(in crate::checker) fn substitute_result_all(
         &self,
         seam: &Seam<'_>,
-        tys: &[Ty],
+        tys: &[AstType],
         binder_mutability: &dyn Fn(OriginParamId, &Origin) -> Option<Mutability>,
-    ) -> Vec<Ty> {
+    ) -> Vec<AstType> {
         let mut bound = self.bound.clone();
         bound.infer_mutabilities(binder_mutability);
         tys.iter()
-            .map(|ty| substitute_struct_origins(seam, ty, &bound))
+            .map(|ty| replace_struct_origins(seam, *ty, &bound))
             .collect()
     }
 
@@ -664,12 +661,38 @@ impl Checker<'_> {
     /// governed origin is: the callee's binder is out of the caller's scope.
     pub(in crate::checker) fn defer_mutability_reads(
         &self,
-        ty: &Ty,
+        ty: AstType,
         open: &[mojito_types::param_expr::ParamId],
-    ) -> Ty {
-        mojito_types::types::defer_mutability_reads(ty, open, &|name| {
-            self.structs.get(name).map(|info| info.params.decls())
-        })
+    ) -> AstType {
+        if open.is_empty() {
+            return ty;
+        }
+        let rule = StructArguments(|name: &str, arguments: Vec<PayloadTyArg>| {
+            let Some(info) = self.structs.get(name) else {
+                return Ok(arguments);
+            };
+            let params = info.params.decls();
+            let deferred: Vec<_> = ParamDecl::aligned_pairs(params, &arguments)
+                .map(|(decl, argument)| {
+                    (decl.is_origin_mutability_binder(params)
+                        && reads_one_of(self.ctx, argument, open))
+                    .then_some(decl)
+                })
+                .collect();
+            if deferred.len() != arguments.len() {
+                return Ok(arguments);
+            }
+            arguments
+                .into_iter()
+                .zip(deferred)
+                .map(|(argument, deferred)| {
+                    deferred.map_or(Ok(argument), |decl| {
+                        self.seam.argument(&TyArg::unsolved(decl))
+                    })
+                })
+                .collect()
+        });
+        replaced(self.ctx, ty, &rule)
     }
 
     /// `ty` resolved at a call's `values` ([`Self::call_values`]): its
@@ -677,11 +700,11 @@ impl Checker<'_> {
     /// unsolved.
     pub(in crate::checker) fn resolve_call_dependent_ty(
         &self,
-        ty: &Ty,
+        ty: AstType,
         values: &CallValues,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.resolve_dependent_ty(ty, &values.values)
-            .map(|resolved| self.defer_mutability_reads(&resolved, &values.open))
+            .map(|resolved| self.defer_mutability_reads(resolved, &values.open))
     }
 
     /// The value a struct application's `mut=` slot `decl` holds when it
@@ -799,7 +822,7 @@ impl Checker<'_> {
         view: Vec<TyArg>,
         bracket: &super::super::type_resolution::StructBracket,
         bindings: &ConstructorOriginBindings,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let arguments = match self.structs.get(name) {
             Some(info) => {
                 let mut bound =
@@ -871,7 +894,7 @@ impl Checker<'_> {
             }
             None => view,
         };
-        Ok(Self::struct_instance_type(name, arguments))
+        self.struct_instance_type(name, &arguments)
     }
 
     /// Bind the struct origin binders the selected constructor's parameters
@@ -882,7 +905,7 @@ impl Checker<'_> {
     /// fills and that parameter's declared (unsubstituted) type; `arg_tys`
     /// runs parallel to it. The result maps each struct binder to what the
     /// call binds it to, for substitution into the parameter types before
-    /// coercion ([`ConstructorOriginBindings::substitute`]) and for the
+    /// coercion ([`ConstructorOriginBindings::bind`]) and for the
     /// constructed value's tail.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::checker) fn bind_constructor_origins(
@@ -1905,6 +1928,20 @@ fn conflicting_binding(struct_name: &str, slot: &str) -> TypeError {
         func: struct_name.to_string(),
         reason: format!("arguments bind conflicting origins for parameter '{slot}'"),
     }
+}
+
+/// Whether `argument`, a value no constant closes, reads one of the binders
+/// `open`.
+fn reads_one_of(ctx: &Context, argument: &PayloadTyArg, open: &[ParamId]) -> bool {
+    let PayloadTyArg::Val(value) = argument else {
+        return false;
+    };
+    !matches!(value.get(ctx).node, PayloadNode::Constant(_))
+        && parameter_references(ctx, argument).is_ok_and(|read| {
+            read.iter().any(|binder| {
+                (open.iter()).any(|id| *id.owner == *binder.owner && id.slot as u64 == binder.slot)
+            })
+        })
 }
 
 /// Why a pointer of provenance `origin` does not pass a `MutOrigin` binder,

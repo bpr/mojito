@@ -25,7 +25,7 @@ impl Checker<'_> {
     /// field), the type a returned initializer list constructs as upstream
     /// spells it in the body. `None` outside a body or where the annotation
     /// does not resolve so.
-    pub(in crate::checker) fn body_return_type(&self) -> Option<TableType> {
+    pub(in crate::checker) fn body_return_type(&self) -> Option<AstType> {
         let Some(Some((annotation, generated))) = self.return_annotations.last() else {
             return None;
         };
@@ -117,7 +117,7 @@ impl Checker<'_> {
         let mut mismatch = false;
         let reconciled = held(reconcile_origins(
             &self.seam,
-            [self.asked(found), self.asked(declared), bound.handle()],
+            [self.asked(found), self.asked(declared), bound],
             &fits,
             &converts,
             &mut mismatch,
@@ -125,7 +125,7 @@ impl Checker<'_> {
         if mismatch {
             return Err(TypeError::OriginIdentityMismatch {
                 found: self.printed_type_with_origins(found),
-                expected: self.printed_type_with_origins(bound.ty()),
+                expected: self.type_with_origins(bound),
             });
         }
         self.held_type(reconciled)

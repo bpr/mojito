@@ -236,7 +236,7 @@ impl Checker<'_> {
             origin: base
                 .origin
                 .map(|origin| project(origin, OriginSeg::Field(field.to_string()))),
-            ty: Some(self.substitute_at(field_ty.ty(), info, &arguments)),
+            ty: Some(self.held_type(self.substitute_at(field_ty.handle(), info, &arguments))?),
         })
     }
 

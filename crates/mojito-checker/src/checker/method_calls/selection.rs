@@ -151,10 +151,7 @@ impl Checker<'_> {
     /// as `j`, which already is its argument's `origin_of(x)`
     /// ([`Self::origin_of_reference`]), as a call binding a callee's
     /// `origin_of(x)` to such an argument leaves it.
-    pub(in crate::checker) fn settle_implicit_origin_of(
-        &self,
-        ty: AstType,
-    ) -> Result<AstType, TypeError> {
+    pub(in crate::checker) fn settle_implicit_origin_of(&self, ty: AstType) -> AstType {
         use mojito_types::origin::Origin;
         fn settle(
             origin: &Origin,
@@ -178,14 +175,11 @@ impl Checker<'_> {
             })
         }
         if self.enclosing_param_decls.is_empty() {
-            return Ok(ty);
+            return ty;
         }
-        let settled = crate::checker::origins::map_member_origins(
-            &self.seam,
-            &self.held_type(ty)?,
-            &|origin| settle(origin, &|id| self.is_implicit_ref_binder(id)),
-        );
-        self.type_handle(&settled)
+        crate::checker::origins::map_member_origins(&self.seam, ty, &|origin| {
+            settle(origin, &|id| self.is_implicit_ref_binder(id))
+        })
     }
 
     /// Whether the enclosing signature's origin binder `id` is a bare
@@ -256,12 +250,15 @@ impl Checker<'_> {
             arguments
         });
         if rebase_origins {
-            self.settle_member_mutabilities(&crate::checker::origins::bind_self_origin_arguments(
-                &self.seam,
-                &rebased,
-                receiver,
-                &self.origin_of_reference(receiver.clone()),
-            ))
+            rewritten(&self.seam, &rebased, |rebased| {
+                let bound = crate::checker::origins::bind_self_origin_arguments(
+                    &self.seam,
+                    rebased,
+                    receiver,
+                    &self.origin_of_reference(receiver.clone()),
+                );
+                Ok(self.settle_member_mutabilities(bound))
+            })
         } else {
             rebased
         }

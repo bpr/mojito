@@ -795,7 +795,9 @@ impl Checker<'_> {
         let slots = self.registered_slots(declaration, self.self_type())?;
         let result = match declaration.function.result() {
             result if result.is_self_annotation() => self.self_type().cloned(),
-            result => self.ty_from_anno(result).ok().map(TableType::into_ty),
+            result => {
+                (self.ty_from_anno(result).ok()).and_then(|result| self.held_type(result).ok())
+            }
         };
         let runtime = declaration
             .params
@@ -856,7 +858,7 @@ impl Checker<'_> {
             let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(owner, target)?;
             let owner = mojito_symbol::symbol::specialization_template(owner).unwrap_or(owner);
             let overloads = self.structs.get(owner)?.methods.get(method)?;
-            let self_ty = self.self_instance_ty(owner);
+            let self_ty = self.held_self_instance(owner);
             overloads
                 .iter()
                 .find(|sig| {
@@ -1150,7 +1152,10 @@ impl Checker<'_> {
             }
             let result = match declaration.function.result() {
                 result if result.is_self_annotation() => self_ty?,
-                result => checker.ty_from_anno(result).ok()?.into_ty(),
+                result => {
+                    let result = checker.ty_from_anno(result).ok()?;
+                    checker.held_type(result).ok()?
+                }
             };
             checker
                 .folded_statements(declaration.body, level, &result)
@@ -1180,7 +1185,8 @@ impl Checker<'_> {
                 continue;
             }
             let name = slot.name();
-            let operand = super::annotations::value_binder_expr(slot.id().clone(), name, self_ty);
+            let meta = MetaTy::value(self_ty.clone());
+            let operand = super::annotations::value_binder_expr(slot.id().clone(), name, meta);
             let read = fields
                 .iter()
                 .map(|(field, field_ty)| {
@@ -1211,7 +1217,8 @@ impl Checker<'_> {
         let Some(refined) = declaration.function.refined_self() else {
             return Some((self.self_type()?.clone(), declared));
         };
-        let refined = self.ty_from_anno(refined).ok()?.into_ty();
+        let refined = self.ty_from_anno(refined).ok()?;
+        let refined = self.held_type(refined).ok()?;
         if let Some(storage) = mojito_types::types::simd_storage(&refined) {
             let fields = declared
                 .into_iter()
@@ -1242,7 +1249,7 @@ impl Checker<'_> {
             .iter()
             .map(|field| {
                 let ty = self.ty_from_anno(&field.ty).ok()?;
-                Some((field.name.clone(), ty.into_ty()))
+                Some((field.name.clone(), self.held_type(ty).ok()?))
             })
             .collect()
     }
@@ -1339,10 +1346,16 @@ impl Checker<'_> {
             .iter()
             .map(|slot| match slot {
                 ParamDecl::Value { id, name, ty, .. } => {
-                    Some(super::annotations::value_binder_expr(id.clone(), name, ty))
+                    let meta = MetaTy::value(ty.clone());
+                    Some(super::annotations::value_binder_expr(
+                        id.clone(),
+                        name,
+                        meta,
+                    ))
                 }
-                ParamDecl::Type { .. } => super::annotations::type_parameter(slot)
-                    .map(|ty| self.param_context.type_shape(ty)),
+                ParamDecl::Type { .. } => {
+                    (self.type_parameter(slot).ok()?).and_then(|ty| self.shape(ty).ok())
+                }
                 ParamDecl::Origin { .. } => None,
             })
             .collect::<Option<_>>()?;
@@ -1454,7 +1467,7 @@ impl Checker<'_> {
                 .ok()?,
             None => match value.meta().as_value() {
                 Some(found) if found != ty => self
-                    .implicit_parameter_application(self.seam.handle(found).ok()?, ty, |_| {
+                    .implicit_parameter_application(self.asked(found), self.asked(ty), |_| {
                         Some(value.clone())
                     })
                     .ok()

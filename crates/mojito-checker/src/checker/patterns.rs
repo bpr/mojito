@@ -1483,11 +1483,9 @@ impl Checker<'_> {
     /// Require the qualified owner `owner` of an enum case to name the
     /// subject type's nominal family, parameters ignored.
     fn check_enum_owner(&self, owner: &Expr, subject: &Ty) -> Result<(), TypeError> {
-        let family = |ty: &Ty| match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-                Some(name.to_string())
-            }
-            _ => None,
+        let family = |ty: AstType| {
+            ty.non_pointer_struct(self.ctx)
+                .map(|applied| applied.symbol.clone())
         };
         let owner_family = match &owner.kind {
             ExprKind::Identifier(name) => {
@@ -1495,7 +1493,7 @@ impl Checker<'_> {
                     self.comptime_type_operand(owner)
                         .ok()
                         .flatten()
-                        .and_then(|ty| family(&ty))
+                        .and_then(family)
                 })
             }
             _ => self
@@ -1503,9 +1501,9 @@ impl Checker<'_> {
                 .ok()
                 .flatten()
                 .or_else(|| self.member_type_operand(owner))
-                .and_then(|ty| family(&ty)),
+                .and_then(family),
         };
-        if owner_family.is_some() && owner_family == family(subject) {
+        if owner_family.is_some() && owner_family == family(self.asked(subject)) {
             return Ok(());
         }
         Err(TypeError::MatchPattern(format!(

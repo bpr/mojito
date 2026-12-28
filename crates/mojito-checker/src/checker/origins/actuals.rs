@@ -1442,7 +1442,7 @@ impl Checker<'_> {
                 return ty;
             };
             *inner = self.bind_result_origin_at(inner.clone(), rest, slot, origin, mutability);
-            return Self::struct_instance_type(name, arguments);
+            return self.instance_of(name, &arguments).unwrap_or(ty);
         }
         let Some(position) = info.origin_decls().position(|(id, _)| id == slot) else {
             return ty;
@@ -1472,7 +1472,7 @@ impl Checker<'_> {
                 mutability.as_ref(),
             ));
         }
-        Self::struct_instance_type(name, arguments)
+        self.instance_of(name, &arguments).unwrap_or(ty)
     }
 
     /// Whether `expr` names a local `comptime` binding of a requested

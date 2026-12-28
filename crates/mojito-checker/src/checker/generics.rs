@@ -19,12 +19,13 @@ use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
-use replace::spread_bounded_by;
-pub(super) use replace::{SolvedTypes, rewritten};
+pub(super) use replace::{
+    SolvedTypes, StructArguments, holds_instances, replaced, replaced_types, resolve_values,
+    rewritten,
+};
+use replace::{bind_packs, spread_bounded_by, substitute_values};
 use unify::ValueSolver;
 pub(super) use unify::{TypeSolver, held, is_declared_by, solve_value_args};
-
-pub use mojito_types::types::map_tyargs;
 
 /// The declaration the binder `id` belongs to, as a diagnostic names its
 /// callee; `None` for a function type's slot, which no declaration owns.
@@ -42,11 +43,20 @@ pub(super) fn binder_callee(id: &ParamId) -> Option<String> {
 /// (`Tuple[Int, Bool]`) or as one bound list (a resolved `Pair[Int, Bool]`).
 /// A type over a pack still open, or of a struct with no pack, is returned as
 /// it is.
-pub(super) fn expand_bound_pack(ty: &Ty, decls: &[ParamDecl], targs: &[TyArg]) -> Ty {
-    match bound_pack_elements(decls, targs) {
-        Some((pack, elements)) => mojito_types::types::expand_pack_spread(ty, &pack, &elements),
-        None => ty.clone(),
-    }
+pub(super) fn expand_bound_pack(
+    seam: &Seam<'_>,
+    ty: AstType,
+    decls: &[ParamDecl],
+    targs: &[TyArg],
+) -> AstType {
+    let bound = bound_pack_elements(decls, targs);
+    bind_packs(
+        seam,
+        ty,
+        bound
+            .iter()
+            .map(|(pack, elements)| (pack, elements.clone())),
+    )
 }
 
 /// `ty` with every spread of a pack the callable itself declares expanded to
@@ -55,17 +65,20 @@ pub(super) fn expand_bound_pack(ty: &Ty, decls: &[ParamDecl], targs: &[TyArg]) -
 /// `other: Tuple[*OtherTs]` at `OtherTs = [Int, Bool]` is `Tuple[Int,
 /// Bool]`. A pack still open, or forwarded from the caller's, keeps its
 /// spread.
-pub(super) fn expand_solved_packs(ty: &Ty, decls: &[ParamDecl], tyargs: &[TyArg]) -> Ty {
-    ParamDecl::aligned_pairs(decls, tyargs)
-        .filter_map(|(decl, argument)| match (decl, argument) {
-            (ParamDecl::Type { variadic: true, .. }, argument) => argument
+pub(super) fn expand_solved_packs(
+    seam: &Seam<'_>,
+    ty: AstType,
+    decls: &[ParamDecl],
+    tyargs: &[TyArg],
+) -> AstType {
+    let solved =
+        ParamDecl::aligned_pairs(decls, tyargs).filter_map(|(decl, argument)| match decl {
+            ParamDecl::Type { variadic: true, .. } => argument
                 .type_list_elements()
                 .map(|elements| (decl.id(), elements)),
             _ => None,
-        })
-        .fold(ty.clone(), |ty, (pack, elements)| {
-            mojito_types::types::expand_pack_spread(&ty, pack, &elements)
-        })
+        });
+    bind_packs(seam, ty, solved)
 }
 
 /// The pack a closed application of a variadic struct binds, with its
@@ -133,30 +146,28 @@ pub(super) enum CallableValueSource<'n> {
 /// The bindings concrete resolution of a parameterized associated type
 /// substitutes into its symbolic template: type parameters by name (the
 /// enclosing struct's and the member's), value parameters by binder identity
-/// (`ids`) or else by name, and origin parameters by `OriginParamId`.
+/// (`ids`) or else by name. The origin parameters bind before these
+/// ([`bind_struct_origins`]).
 pub(super) struct AssocBindings {
     pub types: SolvedTypes,
     pub values: HashMap<String, ParamExpr>,
     pub ids: mojito_types::param_expr::ParamBindings,
-    pub origins: HashMap<u32, mojito_types::origin::Origin>,
 }
 
 /// Substitute a parameterized associated type's template with concrete
-/// arguments, every binder at once. Origin parameters (`Origin::Param`) are
-/// replaced first, while the template names only its own: an origin id is a
-/// slot number, so a type argument's binder of the same number (an enclosing
-/// clone's) must not be reached. Residual value arguments go next, for the same reason: they bind by name, and a
-/// type argument may hold another application of the same struct
-/// (`Pointer[Pointer[T, o, address_space=a], …]`), whose binders share
-/// those names. Types are substituted last, with the ordinary type
-/// substitution.
-pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: &Ty, bindings: &AssocBindings) -> Ty {
-    let bound = mojito_types::types::bind_origin_params(ty, &bindings.origins);
+/// arguments, every binder at once.
+///
+/// Residual value arguments go first, while the template names only its own
+/// binders: they bind by name, and a type argument may hold another application
+/// of the same struct (`Pointer[Pointer[T, o, address_space=a], …]`), whose
+/// binders share those names. Types are substituted last, with the ordinary
+/// type substitution.
+pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: AstType, bindings: &AssocBindings) -> AstType {
     let mut values = bindings.ids.clone();
     values.bind_named_values(&bindings.values);
     bindings
         .types
-        .rebound(seam, &replace::substitute_values(seam, &bound, &values))
+        .rebound_type(seam.ctx(), substitute_values(seam, ty, &values))
 }
 
 /// `ty` with every origin argument naming an explicitly bound origin
@@ -166,11 +177,11 @@ pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: &Ty, bindings: &AssocBinding
 /// bracket binds ([`super::origins::OriginBindings::inferred`]).
 pub(super) fn bind_struct_origins(
     seam: &Seam<'_>,
-    ty: &Ty,
+    ty: AstType,
     tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     binder_mutability: super::origins::BinderMutability<'_>,
-) -> Ty {
-    super::origins::substitute_struct_origins(
+) -> AstType {
+    super::origins::replace_struct_origins(
         seam,
         ty,
         &super::origins::OriginBindings::inferred(tails.clone(), binder_mutability),
@@ -463,7 +474,7 @@ impl Checker<'_> {
     /// parameters via [`substitute`], value parameters via the receiver's
     /// `TyArg::Val` bindings — `other: Self` on an `Array[Int, 3]` receiver
     /// becomes `Array[Int, 3]`, not `Array[Int, length]`.
-    pub(super) fn substitute_at(&self, ty: &Ty, info: &StructInfo, targs: &[TyArg]) -> Ty {
+    pub(super) fn substitute_at(&self, ty: AstType, info: &StructInfo, targs: &[TyArg]) -> AstType {
         self.substitute_at_with(ty, info, targs, None)
     }
 
@@ -473,10 +484,14 @@ impl Checker<'_> {
     /// caller's pack bound whole (`V[*Ts]`) is the struct's pack there, so it
     /// carries the struct pack's declared bounds, which a spread of the caller's
     /// collector must match exactly.
-    pub(super) fn substitute_variadic_at(&self, ty: &Ty, info: &StructInfo, targs: &[TyArg]) -> Ty {
+    pub(super) fn substitute_variadic_at(
+        &self,
+        ty: AstType,
+        info: &StructInfo,
+        targs: &[TyArg],
+    ) -> Result<AstType, TypeError> {
         let ctx = self.ctx;
-        let binder = (self.seam.handle(ty).ok()).and_then(|ty| ty.type_binder(ctx));
-        let declared = binder.and_then(|binder| {
+        let declared = ty.type_binder(ctx).and_then(|binder| {
             info.params.decls().iter().find_map(|decl| match decl {
                 ParamDecl::Type {
                     id,
@@ -488,20 +503,18 @@ impl Checker<'_> {
             })
         });
         let Some(declared) = declared else {
-            return self.substitute_at(ty, info, targs);
+            return Ok(self.substitute_at(ty, info, targs));
         };
-        let retyped = |ty: AstType| Ok(AstType(spread_bounded_by(ctx, ty.0, declared)));
+        let retyped = |ty: AstType| AstType(spread_bounded_by(ctx, ty.0, declared));
         match bound_pack_elements(&info.decls(), &info.view_arguments(targs)) {
             Some((_, elements)) => {
-                let elements = match elements.as_slice() {
-                    [element] => vec![rewritten(&self.seam, element, retyped)],
-                    _ => elements,
-                };
-                self.seam
-                    .runtime_pack(&elements)
-                    .unwrap_or_else(|_| ty.clone())
+                let mut elements = self.type_handles(&elements)?;
+                if let [element] = elements.as_mut_slice() {
+                    *element = retyped(*element);
+                }
+                Ok(AstType::runtime_pack(ctx, elements))
             }
-            None => rewritten(&self.seam, &self.substitute_at(ty, info, targs), retyped),
+            None => Ok(retyped(self.substitute_at(ty, info, targs))),
         }
     }
 
@@ -513,7 +526,12 @@ impl Checker<'_> {
     /// every parameter of the instance type into the member's signature. A
     /// slot holding an `ImmOrigin(...)` cast binds immutably, as the cast's
     /// `mut=False` does upstream.
-    pub(super) fn substitute_at_instance(&self, ty: &Ty, info: &StructInfo, targs: &[TyArg]) -> Ty {
+    pub(super) fn substitute_at_instance(
+        &self,
+        ty: AstType,
+        info: &StructInfo,
+        targs: &[TyArg],
+    ) -> AstType {
         self.substitute_at_with(
             ty,
             info,
@@ -531,13 +549,13 @@ impl Checker<'_> {
     /// upstream substitutes the whole instance into a member's type.
     fn substitute_at_with(
         &self,
-        ty: &Ty,
+        ty: AstType,
         info: &StructInfo,
         targs: &[TyArg],
         binder_mutability: Option<super::origins::BinderMutability<'_>>,
-    ) -> Ty {
+    ) -> AstType {
         let view = info.view_arguments(targs);
-        let expanded = expand_bound_pack(ty, &info.decls(), &view);
+        let expanded = expand_bound_pack(&self.seam, ty, &info.decls(), &view);
         // The receiver's origin tail binds the struct's own origin binders in
         // struct-typed positions (`other: Self`, `-> Self`, a `RefBox[Self.o]`
         // parameter), so a member instantiated on `P[origin_of(xs)]` names that
@@ -550,19 +568,18 @@ impl Checker<'_> {
             tails.infer_mutabilities(binder_mutability);
         }
         tails.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
-        let bound = substitute_struct_origins(&self.seam, &expanded, &tails);
-        let bound = self.bind_instance_mutabilities(&bound, info, targs);
+        let bound = replace_struct_origins(&self.seam, expanded, &tails);
+        let bound = self.bind_instance_mutabilities(bound, info, targs);
         // Each argument of an instance has a type the dialects hold, so a
         // refused one leaves the member type as its declaration spells it.
         let types = SolvedTypes::of_instance(&self.seam, info.params.decls(), &view);
         substitute_assoc(
             &self.seam,
-            &bound,
+            bound,
             &AssocBindings {
                 types: types.unwrap_or_default(),
                 values: solved_value_bindings(info.params.decls(), targs),
                 ids: mojito_types::param_expr::ParamBindings::new(),
-                origins: HashMap::new(),
             },
         )
     }
@@ -576,16 +593,13 @@ impl Checker<'_> {
     /// parameter of the instance at once.
     pub(super) fn bind_instance_mutabilities(
         &self,
-        ty: &Ty,
+        ty: AstType,
         info: &StructInfo,
         targs: &[TyArg],
-    ) -> Ty {
+    ) -> AstType {
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
         let open = self.instance_mutability_bindings(info, targs, &mut bindings);
-        self.defer_mutability_reads(
-            &replace::substitute_values(&self.seam, ty, &bindings),
-            &open,
-        )
+        self.defer_mutability_reads(substitute_values(&self.seam, ty, &bindings), &open)
     }
 
     /// Bind into `bindings` each origin `mut=` binder the struct `info`
@@ -907,9 +921,9 @@ impl Checker<'_> {
         let tag = |index| super::origins::declared_projection_operand(decls, &declared, index);
         let decls = ParamDecl::argument_view(decls);
         let resolve = |ty: &Ty| {
-            let expanded = expand_solved_packs(ty, &decls, &tyargs);
-            let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
-            self.resolve_call_dependent_ty(&substituted, &values)
+            let expanded = expand_solved_packs(&self.seam, self.type_handle(ty)?, &decls, &tyargs);
+            let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
+            self.held_type(self.resolve_call_dependent_ty(substituted, &values)?)
         };
         let mut func = func.try_map_types(resolve)?;
         for signature in func
@@ -1421,13 +1435,13 @@ impl Checker<'_> {
         &self,
         name: &str,
         signature: &MethodSig,
-        params: &[Ty],
-        variadic: Option<&Ty>,
-        kw_variadic: Option<&Ty>,
+        params: &[AstType],
+        variadic: Option<AstType>,
+        kw_variadic: Option<AstType>,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-        receiver: Option<(&Ty, &Expr)>,
+        receiver: Option<(AstType, &Expr)>,
     ) -> Result<MethodInstantiation, TypeError> {
         // The bracket binds the method's whole declared list, as a free
         // call's does, and the origins it bound are substituted into the
@@ -1443,32 +1457,29 @@ impl Checker<'_> {
         let binder_mutability =
             |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
         let bind =
-            |ty: &Ty| bind_struct_origins(&self.seam, ty, &bracket_origins, &binder_mutability);
-        let bracket_params: Vec<Ty> = params.iter().map(bind).collect();
-        let params = bracket_params.as_slice();
-        let bracket_variadic = variadic.map(bind);
-        let variadic = bracket_variadic.as_ref();
+            |ty: AstType| bind_struct_origins(&self.seam, ty, &bracket_origins, &binder_mutability);
+        let params: Vec<AstType> = params.iter().copied().map(bind).collect();
+        let variadic = variadic.map(bind);
         let kw_variadic = kw_variadic.map(bind);
-        let kw_variadic = kw_variadic.as_ref();
         // A custom receiver type is argument 0's declared type, at the
         // receiver instance's own arguments (`Self.T` is the receiver's).
-        let custom_receiver = receiver.and_then(|(receiver_ty, _)| {
-            let declared = signature.custom_self.as_ref()?;
-            let at_receiver = mojito_types::types::nominal_parts(receiver_ty)
-                .and_then(|(owner, targs)| {
-                    Some(self.substitute_at(declared.ty(), self.structs.get(owner)?, &targs))
-                })
-                .unwrap_or_else(|| declared.ty().clone());
-            Some((bind(&self.resolve_assoc_ty(&at_receiver)), receiver_ty))
-        });
+        let custom_receiver = receiver
+            .and_then(|(receiver_ty, _)| {
+                let declared = signature.custom_self.as_ref()?.handle();
+                let applied = self.nominal_struct(receiver_ty);
+                let owner = applied
+                    .as_ref()
+                    .and_then(|applied| Some((applied, self.structs.get(&applied.symbol)?)));
+                let at_receiver = owner.map_or(Ok(declared), |(applied, info)| {
+                    self.held_arguments(&applied.args)
+                        .map(|targs| self.substitute_at(declared, info, &targs))
+                });
+                Some(at_receiver.map(|ty| (bind(self.resolve_assoc_ty(ty)), receiver_ty)))
+            })
+            .transpose()?;
         if signature.declared.decls().is_empty() {
-            if let Some((declared, actual)) = &custom_receiver {
-                check_custom_receiver(
-                    self.ctx,
-                    self.printer(),
-                    name,
-                    (self.type_handle(declared)?, self.type_handle(actual)?),
-                )?;
+            if let Some(receiver) = custom_receiver {
+                check_custom_receiver(self.ctx, self.printer(), name, receiver)?;
             }
             let BoundParameters { attributes, .. } = self.resolve_explicit_use_params(
                 name,
@@ -1478,9 +1489,9 @@ impl Checker<'_> {
                 &[],
             )?;
             return Ok(MethodInstantiation {
-                params: self.type_handles(params)?,
-                variadic: self.optional_handle(variadic)?,
-                kw_variadic: self.optional_handle(kw_variadic)?,
+                params,
+                variadic,
+                kw_variadic,
                 subst: SolvedTypes::default(),
                 arguments: Vec::new(),
                 declared: Vec::new(),
@@ -1537,15 +1548,13 @@ impl Checker<'_> {
         // caller's, whose ids may coincide with the method's, so its
         // pattern leaves them unbound.
         if let (Some(self_ref), Some((receiver_ty, receiver))) = (&signature.self_ref, receiver) {
-            let receiver_pattern = mojito_types::types::map_every_origin(receiver_ty, &|_| {
+            let held = self.held_type(receiver_ty)?;
+            let receiver_pattern = mojito_types::types::map_every_origin(&held, &|_| {
                 mojito_types::origin::Origin::Unbound
             });
             let (pattern, actual) = self.reference_solve_pair(
                 Some(self_ref),
-                (
-                    self.type_handle(&receiver_pattern)?,
-                    self.type_handle(receiver_ty)?,
-                ),
+                (self.type_handle(&receiver_pattern)?, receiver_ty),
                 receiver,
                 signature.declared.decls(),
             )?;
@@ -1554,14 +1563,14 @@ impl Checker<'_> {
             pattern_arguments.push(Some(receiver));
             actuals.push(actual);
         }
-        if let Some((declared, actual)) = &custom_receiver {
+        if let Some((declared, actual)) = custom_receiver {
             pattern_names.push("self".to_string());
-            patterns.push(self.type_handle(declared)?);
+            patterns.push(declared);
             pattern_arguments.push(None);
-            actuals.push(self.type_handle(actual)?);
+            actuals.push(actual);
         }
         for (index, slot) in matched.slots.iter().enumerate() {
-            let parameter = self.type_handle(&params[index])?;
+            let parameter = params[index];
             let expression = match slot {
                 ArgSlot::Positional(position) => &args[*position],
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
@@ -1603,7 +1612,6 @@ impl Checker<'_> {
             actuals.push(actual);
         }
         if let Some(element) = variadic {
-            let element = self.type_handle(element)?;
             for position in matched.positional_overflow {
                 patterns.push(element);
                 pattern_arguments.push(Some(&args[position]));
@@ -1631,7 +1639,6 @@ impl Checker<'_> {
             }
         }
         if let Some(element) = kw_variadic {
-            let element = self.type_handle(element)?;
             for position in matched.keyword_overflow {
                 patterns.push(element);
                 pattern_arguments.push(Some(&kwargs[position].value));
@@ -1661,15 +1668,10 @@ impl Checker<'_> {
             (&pattern_names, &patterns),
             (&actuals, &pattern_arguments),
         )?;
-        let bound = |ty: &Ty| {
-            origin_bindings
-                .as_ref()
-                .map_or_else(|| ty.clone(), |origins| origins.substitute(&self.seam, ty))
+        let bound = |ty: AstType| {
+            (origin_bindings.as_ref()).map_or(ty, |origins| origins.bind(&self.seam, ty))
         };
-        let params: Vec<Ty> = params.iter().map(bound).collect();
-        let params = params.as_slice();
-        let bound_variadic = variadic.map(bound);
-        let variadic = bound_variadic.as_ref();
+        let variadic = variadic.map(bound);
         let declared = self.declared_call_arguments(
             signature.declared.decls(),
             &tyargs,
@@ -1681,16 +1683,16 @@ impl Checker<'_> {
             &signature.decls(),
             &tyargs,
         );
-        let resolve = |ty: &Ty| self.instantiated_ty(signature, (&tyargs, &subst, &values), ty);
+        let resolve = |ty: AstType| self.instantiated_ty(signature, (&tyargs, &subst, &values), ty);
         // The receiver binds argument 0 exactly: upstream ties each of
         // `Self`'s binders to the annotation's argument by an implicit
         // `identical` clause, so no receiver conversion exists.
-        if let Some((declared, actual)) = &custom_receiver {
+        if let Some((declared, actual)) = custom_receiver {
             check_custom_receiver(
                 self.ctx,
                 self.printer(),
                 name,
-                (resolve(&bound(declared))?, self.type_handle(actual)?),
+                (resolve(bound(declared))?, actual),
             )?;
         }
         // A method-level type pack (`*args: *Ts`) inferred from the overflow
@@ -1698,7 +1700,7 @@ impl Checker<'_> {
         // overflow argument scores and converts against its own element
         // (the specialized-pack shape the selection pass already handles).
         let pack = variadic
-            .and_then(|variadic| self.seam.handle(variadic).ok()?.pack_binder(self.ctx))
+            .and_then(|variadic| variadic.pack_binder(self.ctx))
             .and_then(|binder| {
                 let decls = signature.decls();
                 let index = decls
@@ -1707,11 +1709,13 @@ impl Checker<'_> {
                 tyargs.get(index)?.type_list_elements()
             });
         let resolved_variadic = match pack {
-            Some(types) => Some(self.type_handle(&held(self.seam.runtime_pack(&types))?)?),
+            Some(types) => Some(AstType::runtime_pack(self.ctx, self.type_handles(&types)?)),
             None => variadic.map(resolve).transpose()?,
         };
         Ok(MethodInstantiation {
-            params: params.iter().map(resolve).collect::<Result<Vec<_>, _>>()?,
+            params: (params.into_iter())
+                .map(|ty| resolve(bound(ty)))
+                .collect::<Result<_, _>>()?,
             variadic: resolved_variadic,
             kw_variadic: kw_variadic.map(resolve).transpose()?,
             subst,
@@ -1734,11 +1738,11 @@ impl Checker<'_> {
         &self,
         signature: &MethodSig,
         (tyargs, subst, values): (&[TyArg], &SolvedTypes, &super::origins::CallValues),
-        ty: &Ty,
+        ty: AstType,
     ) -> Result<AstType, TypeError> {
-        let expanded = expand_solved_packs(ty, &signature.decls(), tyargs);
-        let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
-        self.type_handle(&self.resolve_call_dependent_ty(&substituted, values)?)
+        let expanded = expand_solved_packs(&self.seam, ty, &signature.decls(), tyargs);
+        let substituted = self.resolve_assoc_ty(subst.rebound_type(self.ctx, expanded));
+        self.resolve_call_dependent_ty(substituted, values)
     }
 
     /// `signature` with each own value parameter's type closed under the
@@ -1790,7 +1794,8 @@ impl Checker<'_> {
                 ParamDecl::Value { ty, default, .. } => {
                     // A value parameter typed by the struct's own type binder
                     // (`[v: Self.T]`) takes the receiver's argument for it.
-                    let at_receiver = self.substitute_at(ty, info, targs);
+                    let at_receiver =
+                        rewritten(&self.seam, ty, |ty| Ok(self.substitute_at(ty, info, targs)));
                     retyped |= at_receiver != *ty;
                     *ty = at_receiver;
                     // A default reading the struct's own binder
@@ -1828,14 +1833,10 @@ impl Checker<'_> {
                         retyped = true;
                     }
                     for ty in callable_bound.iter_mut().chain(default.iter_mut()) {
-                        let at_receiver = self.substitute_at(ty, info, targs);
-                        let at_receiver = mojito_types::types::replace_parameters(
-                            &mojito_types::param_expr::ParamContext::shared(),
-                            &at_receiver,
-                            &owner_values,
-                            0,
-                        )
-                        .unwrap_or(at_receiver);
+                        let at_receiver = rewritten(&self.seam, ty, |ty| {
+                            let ty = self.substitute_at(ty, info, targs);
+                            Ok(resolve_values(&self.seam, ty, &owner_values).unwrap_or(ty))
+                        });
                         retyped |= at_receiver != *ty;
                         *ty = at_receiver;
                     }
@@ -1884,12 +1885,12 @@ impl Checker<'_> {
     /// DType.int16` is `Int16`), as a generic `def`'s result closes; a binder
     /// the call leaves symbolic stays as it stands, but a `mut=` binder's
     /// read is deferred ([`Checker::call_values`]).
-    pub(super) fn close_method_values(&self, ty: &Ty, values: &CallValues) -> Ty {
+    pub(super) fn close_method_values(&self, ty: AstType, values: &CallValues) -> AstType {
         let ty = self.resolve_assoc_ty(ty);
         if values.values.is_empty() && values.open.is_empty() {
             return ty;
         }
-        self.resolve_call_dependent_ty(&ty, values).unwrap_or(ty)
+        self.resolve_call_dependent_ty(ty, values).unwrap_or(ty)
     }
 
     /// Type the `DType` arguments a method call's brackets spell
@@ -2074,9 +2075,9 @@ impl Checker<'_> {
             .map(|sig| {
                 let ty = method_value_ty(sig, &instance);
                 match info {
-                    Some(info) if !receiver.is_empty() => {
-                        self.resolve_assoc_ty(&self.substitute_at(&ty, info, receiver))
-                    }
+                    Some(info) if !receiver.is_empty() => rewritten(&self.seam, &ty, |ty| {
+                        Ok(self.resolve_assoc_ty(self.substitute_at(ty, info, receiver)))
+                    }),
                     _ => ty,
                 }
             })
@@ -2090,7 +2091,7 @@ impl Checker<'_> {
                     owner,
                     method,
                     sig,
-                    self.self_instance_ty(owner).as_ref(),
+                    self.held_self_instance(owner).as_ref(),
                 ))
             })
             .collect();
@@ -2800,7 +2801,11 @@ fn bind_callable_origins(
             ret,
             ..
         } = func;
-        let bind = |ty: &mut Ty| *ty = bind_struct_origins(seam, ty, tails, binder_mutability);
+        let bind = |ty: &mut Ty| {
+            *ty = rewritten(seam, ty, |ty| {
+                Ok(bind_struct_origins(seam, ty, tails, binder_mutability))
+            });
+        };
         params.iter_mut().for_each(bind);
         variadic
             .iter_mut()

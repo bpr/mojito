@@ -7,9 +7,12 @@ use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, spread_list};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
+use mojito_dialect::kgen::types::{
+    FuncType, GeneratorType, ParamType, ParamTypeBody, StructType as LiteralStructType, VariantType,
+};
+use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::OriginKey;
-use mojito_dialect::lit::types::MetaType;
+use mojito_dialect::lit::types::{MetaType, RefType, StructType};
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::type_facts::is_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
@@ -145,31 +148,161 @@ impl Checker<'_> {
     /// type `replacement`: the struct that conforms, or a parameter the trait
     /// bounds. A read of a value member of `Self` stays one, for the caller
     /// that knows the member's value ([`Self::substitute_self_members`]).
-    pub(in crate::checker) fn substitute_self(&self, ty: &Ty, replacement: &Ty) -> Ty {
-        let seam = &self.seam;
-        rewritten(seam, ty, |ty| {
-            let subject = seam.handle(replacement)?.0;
-            Replacing::new(seam.ctx(), &AbstractSelf(subject))
-                .ty(ty.0)
-                .map(AstType)
-                .map_err(|error| error.to_string())
-        })
+    pub(in crate::checker) fn substitute_self(&self, ty: AstType, replacement: AstType) -> AstType {
+        replaced(self.ctx, ty, &AbstractSelf(replacement.0))
     }
 }
 
 /// `ty` with each value parameter and pack `bindings` binds replaced in its
 /// arguments and its slots. An origin argument stays as `ty` names it, and so
 /// does a type parameter.
-pub(super) fn substitute_values(seam: &Seam<'_>, ty: &Ty, bindings: &ParamBindings) -> Ty {
+pub(super) fn substitute_values(seam: &Seam<'_>, ty: AstType, bindings: &ParamBindings) -> AstType {
     if bindings.is_empty() {
-        return ty.clone();
+        return ty;
     }
-    rewritten(seam, ty, |ty| {
-        Replacing::new(seam.ctx(), &BoundValues { seam, bindings })
-            .ty(ty.0)
-            .map(AstType)
-            .map_err(|error| error.to_string())
-    })
+    let rule = BoundValues {
+        seam,
+        bindings,
+        whole: false,
+    };
+    replaced(seam.ctx(), ty, &rule)
+}
+
+/// `ty` with each value parameter and pack `bindings` binds replaced, in its
+/// origins too.
+///
+/// # Errors
+///
+/// A part the binding of a parameter in it does not fit.
+pub(in crate::checker) fn resolve_values(
+    seam: &Seam<'_>,
+    ty: AstType,
+    bindings: &ParamBindings,
+) -> Result<AstType, ParamError> {
+    if bindings.is_empty() {
+        return Ok(ty);
+    }
+    let rule = BoundValues {
+        seam,
+        bindings,
+        whole: true,
+    };
+    Replacing::new(seam.ctx(), &rule).ty(ty.0).map(AstType)
+}
+
+/// `ty` with every pack in `packs` bound to the types beside it, a spread of
+/// one (`Tuple[*Ts]`) becoming them. It is `ty` itself where the evaluator
+/// refuses.
+pub(super) fn bind_packs<'p>(
+    seam: &Seam<'_>,
+    ty: AstType,
+    packs: impl IntoIterator<Item = (&'p ParamId, Vec<Ty>)>,
+) -> AstType {
+    let ctx = seam.ctx();
+    let bound = packs
+        .into_iter()
+        .map(|(pack, elements)| {
+            let elements = (elements.iter())
+                .map(|element| seam.handle(element).map(|element| element.0))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((pack, type_list(ctx, &elements)))
+        })
+        .collect::<Result<Vec<_>, String>>();
+    let Some(bound) = bound.ok().filter(|bound| !bound.is_empty()) else {
+        return ty;
+    };
+    let mut evaluator = ParameterEvaluator::new();
+    for (pack, list) in bound {
+        evaluator.set_decl_binding(&pack.owner, pack.slot as u64, list);
+    }
+    evaluator.rebound_type(ctx, ty.0).map_or(ty, AstType)
+}
+
+/// `ty` as `rule` replaces its parts, and `ty` itself where the rule refuses
+/// one.
+pub(in crate::checker) fn replaced<R: ParameterReplacer>(
+    ctx: &Context,
+    ty: AstType,
+    rule: &R,
+) -> AstType {
+    Replacing::new(ctx, rule).ty(ty.0).map_or(ty, AstType)
+}
+
+/// The replacement of a struct instance's arguments, innermost first, by the
+/// rule held of the struct's name and them.
+///
+/// It reaches an instance through type arguments, the types storage and a
+/// collector hold, and a pointer's or a reference's referent, whose own
+/// arguments stay.
+pub(in crate::checker) struct StructArguments<F>(pub F);
+
+impl<F> ParameterReplacer for StructArguments<F>
+where
+    F: Fn(&str, Vec<PayloadTyArg>) -> Result<Vec<PayloadTyArg>, String>,
+{
+    fn try_replace_param(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        Ok(Some(key))
+    }
+
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        let ctx = walk.context();
+        if !holds_instances(ctx, AstType(ty)) {
+            return Ok(Some(ty));
+        }
+        let applied = AstType(ty)
+            .dyn_cast::<StructType>(ctx)
+            .filter(|_| !AstType(ty).is_pointer(ctx));
+        let Some(applied) = applied.as_deref() else {
+            return Ok(None);
+        };
+        let arguments = replaced_types(walk, &applied.args)?;
+        let arguments = (self.0)(&applied.symbol, arguments).map_err(ParamError::Unsupported)?;
+        Ok(Some(if arguments == applied.args {
+            ty
+        } else {
+            application(ctx, &applied.symbol, arguments)
+        }))
+    }
+
+    fn try_replace_origin(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        origin: OriginKey,
+    ) -> Replaced<OriginKey> {
+        Ok(Some(origin))
+    }
+}
+
+/// Whether the parts of `ty` are where an instance of a struct is looked for
+/// ([`StructArguments`]).
+pub(in crate::checker) fn holds_instances(ctx: &Context, ty: AstType) -> bool {
+    ty.isa::<StructType>(ctx)
+        || ty.isa::<RefType>(ctx)
+        || ty.isa::<LiteralStructType>(ctx)
+        || ty.isa::<RuntimePackType>(ctx)
+        || ty.isa::<VariantType>(ctx)
+}
+
+/// `arguments` with each type among them replaced as `walk` replaces it.
+pub(in crate::checker) fn replaced_types<R: ParameterReplacer>(
+    walk: &mut Replacing<'_, R>,
+    arguments: &[PayloadTyArg],
+) -> Result<Vec<PayloadTyArg>, ParamError> {
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            PayloadTyArg::Ty(ty) => walk.ty(*ty).map(PayloadTyArg::Ty),
+            argument => Ok(argument.clone()),
+        })
+        .collect()
 }
 
 /// `ty` as `rule` rewrites it.
@@ -246,27 +379,37 @@ impl ParameterReplacer for AbstractSelf {
 }
 
 /// The replacement of the value parameters `bindings` binds.
-///
-/// A part a binding does not fit (an operator over a value of another type)
-/// stays as it is.
 struct BoundValues<'a, 'c> {
     seam: &'a Seam<'c>,
     bindings: &'a ParamBindings,
+    /// Whether an origin's parameters are replaced too, and a part a binding
+    /// does not fit (an operator over a value of another type) is an error.
+    /// Otherwise both stay as they are.
+    whole: bool,
 }
 
 impl BoundValues<'_, '_> {
     /// A type whose own signature declares parameters, or one a trait-valued
     /// parameter bounds, with every parameter in it replaced.
-    fn whole(&self, ty: TypeHandle) -> Result<TypeHandle, String> {
-        let held = self.seam.ty(AstType(ty))?;
-        mojito_types::types::replace_parameters(&ParamContext::shared(), &held, self.bindings, 0)
-            .map_or(Ok(ty), |replaced| {
-                self.seam.handle(&replaced).map(|replaced| replaced.0)
-            })
+    fn signature(&self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        let held = self.seam.ty(AstType(ty)).map_err(ParamError::Unsupported)?;
+        let replaced = mojito_types::types::replace_parameters(
+            &ParamContext::shared(),
+            &held,
+            self.bindings,
+            0,
+        );
+        match replaced {
+            Ok(replaced) => (self.seam.handle(&replaced))
+                .map(|replaced| replaced.0)
+                .map_err(ParamError::Unsupported),
+            Err(error) if self.whole => Err(error),
+            Err(_) => Ok(ty),
+        }
     }
 
-    fn argument(&self, key: ParamKey) -> Result<ParamKey, String> {
-        let argument = TyArg::Val(self.seam.param(key)?);
+    fn argument(&self, key: ParamKey) -> Result<ParamKey, ParamError> {
+        let argument = TyArg::Val(self.seam.param(key).map_err(ParamError::Unsupported)?);
         let replaced = mojito_types::types::replace_argument_parameters(
             &ParamContext::shared(),
             &argument,
@@ -274,7 +417,8 @@ impl BoundValues<'_, '_> {
         );
         match replaced.map(|replaced| self.seam.argument(&replaced)) {
             Ok(Ok(PayloadTyArg::Val(replaced))) => Ok(replaced),
-            Ok(Err(error)) => Err(error),
+            Ok(Err(error)) => Err(ParamError::Unsupported(error)),
+            Err(error) if self.whole => Err(error),
             Ok(Ok(_)) | Err(_) => Ok(key),
         }
     }
@@ -286,9 +430,7 @@ impl ParameterReplacer for BoundValues<'_, '_> {
         _walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        self.argument(key)
-            .map(Some)
-            .map_err(ParamError::Unsupported)
+        self.argument(key).map(Some)
     }
 
     fn try_replace_type(
@@ -297,7 +439,7 @@ impl ParameterReplacer for BoundValues<'_, '_> {
         ty: TypeHandle,
     ) -> Replaced<TypeHandle> {
         let (ctx, held) = (walk.context(), AstType(ty));
-        let whole = match held.dyn_cast::<ParamType>(ctx).as_deref() {
+        let signature = match held.dyn_cast::<ParamType>(ctx).as_deref() {
             Some(ParamType(ParamTypeBody::Binder { trait_param, .. })) if trait_param.is_none() => {
                 return Ok(Some(ty));
             }
@@ -306,8 +448,8 @@ impl ParameterReplacer for BoundValues<'_, '_> {
             Some(_) => true,
             None => held.isa::<FuncType>(ctx) || held.isa::<GeneratorType>(ctx),
         };
-        if whole {
-            return self.whole(ty).map(Some).map_err(ParamError::Unsupported);
+        if signature {
+            return self.signature(ty).map(Some);
         }
         Ok(held.isa::<MetaType>(ctx).then_some(ty))
     }
@@ -317,6 +459,6 @@ impl ParameterReplacer for BoundValues<'_, '_> {
         _walk: &mut Replacing<'_, Self>,
         origin: OriginKey,
     ) -> Replaced<OriginKey> {
-        Ok(Some(origin))
+        Ok((!self.whole).then_some(origin))
     }
 }

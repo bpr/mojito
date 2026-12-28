@@ -5,6 +5,8 @@
 //! type. [`application`] folds the slots of a `SIMD`, a `Pointer`, and a
 //! literal's type so, and [`dtype_slot`], [`width_slot`], and
 //! [`address_space_slot`] fold those of the storage types.
+//! [`declared_application`] is an application's from an argument for each
+//! declared parameter.
 //!
 //! `mojito_types::types::Ty::new` is the check's copy, and a change to one
 //! goes in both.
@@ -18,21 +20,23 @@ use mojito_types::ct::CtValue;
 use mojito_types::param_expr::ParamError;
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::types::{
-    ADDRESS_SPACE_VALUE_FIELD, address_space_value, dtype_value, simd_length_ty, simd_length_value,
+    ADDRESS_SPACE_VALUE_FIELD, address_space_value, binds_pack_elementwise, dtype_value,
+    simd_length_ty, simd_length_value,
 };
 
 use super::origin::{OriginKey, OriginPayload};
-use super::types::{OriginMutSlot, OriginType, StructType};
+use super::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
     closed_type, dtype_value as dtype_of_value, is_simd_length, is_struct, spelled,
 };
-use crate::kgen::param::list::lane_count;
+use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::scalar::integer_value;
 use crate::kgen::param::struct_value::field;
 use crate::kgen::param::value::{PayloadValue, constant_of, import_value, spelled_value};
 use crate::kgen::param::{ParamKey, PayloadNode};
+use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::pop::memory::PointerStruct;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast};
@@ -52,6 +56,36 @@ pub fn application(ctx: &Context, symbol: &str, args: Vec<PayloadTyArg>) -> Type
         literal_argument(ctx, symbol, &args)
     };
     StructType::get(ctx, symbol.to_string(), canonical.unwrap_or(args)).into()
+}
+
+/// The struct `symbol` applied to `args`, one for each parameter it declares.
+///
+/// A pack bound as one list of types is spelled element by element for a
+/// struct that [`binds_pack_elementwise`], so `Tuple[Int, Bool]` is one type
+/// however its pack was solved. The list spells the pack's visible `TypeList`
+/// beside it, which drops.
+pub fn declared_application(
+    ctx: &Context,
+    symbol: &str,
+    mut args: Vec<PayloadTyArg>,
+) -> TypeHandle {
+    if binds_pack_elementwise(symbol) {
+        args.retain(|argument| !is_pack_value(ctx, argument));
+        let bound = args
+            .iter()
+            .enumerate()
+            .find_map(|(position, argument)| match argument {
+                PayloadTyArg::Val(list) => Some((position, known_types(ctx, *list, None)?)),
+                PayloadTyArg::Ty(_) | PayloadTyArg::Origin { .. } => None,
+            });
+        if let Some((position, elements)) = bound {
+            args.splice(
+                position..=position,
+                elements.into_iter().map(PayloadTyArg::Ty),
+            );
+        }
+    }
+    application(ctx, symbol, args)
 }
 
 /// `Scalar[dtype]`, the vector of one lane.
@@ -95,6 +129,27 @@ pub fn untracked_pointer(
         PayloadTyArg::Val(space),
     ];
     application(ctx, LangItem::Pointer.linked(), args)
+}
+
+/// The `Pointer` over the reference `held`, in its canonical form.
+pub fn pointer_over(ctx: &Context, held: &RefType) -> Option<TypeHandle> {
+    reference_arguments(ctx, held).map(|args| application(ctx, LangItem::Pointer.linked(), args))
+}
+
+/// `SIMD[dtype, length]` of the slots `dtype` and `width`. `None` for a lane
+/// that is no `DType` value, KGEN's `address`.
+pub fn vector(ctx: &Context, dtype: &SimdDtypeSlot, width: &SimdWidthSlot) -> Option<TypeHandle> {
+    let dtype = match dtype {
+        SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, *known)?,
+        SimdDtypeSlot::Expr(dtype) => *dtype,
+        SimdDtypeSlot::Address => return None,
+    };
+    let length = match width {
+        SimdWidthSlot::Known(lanes) => closed(ctx, &simd_length_value(*lanes))?,
+        SimdWidthSlot::Expr(length) => *length,
+    };
+    let args = vec![PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)];
+    Some(application(ctx, LangItem::Simd.linked(), args))
 }
 
 /// The slot holding the `DType` value `dtype`, known once it is constant.
@@ -186,6 +241,11 @@ fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadT
 /// to no reference ([`PointerStruct::reference`]).
 fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyArg>> {
     let held = PointerStruct::of_arguments(args)?.reference(ctx)?;
+    reference_arguments(ctx, &held)
+}
+
+/// The arguments of the `Pointer` over the reference `held`.
+fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg>> {
     let space = match held.address_space {
         PayloadAddressSpace::Known(known) => closed(ctx, &address_space_value(known))?,
         PayloadAddressSpace::Expr(space) => space,

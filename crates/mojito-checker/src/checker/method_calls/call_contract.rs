@@ -378,7 +378,7 @@ impl Checker<'_> {
                         // The target spells the overload symbol only when
                         // the name is overloaded (see `lowered_name` above).
                         let name = applied.symbol.as_str();
-                        let self_ty = self.self_instance_ty(name);
+                        let self_ty = self.held_self_instance(name);
                         signatures.iter().any(|sig| {
                             !sig.has_self
                                 && selected_method_symbol(name, method, sig, self_ty.as_ref())

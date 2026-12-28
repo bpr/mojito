@@ -329,11 +329,11 @@ impl Checker<'_> {
     pub(super) fn bind_local_type_alias(
         &mut self,
         name: &str,
-        ty: Ty,
+        ty: AstType,
         value: &Expr,
     ) -> Result<(), TypeError> {
         let empty = || TypeError::InvariantViolation("checker scope stack is empty".to_string());
-        let ty = self.table_type(ty)?;
+        let ty = self.table_row(ty)?;
         self.local_type_aliases
             .last_mut()
             .ok_or_else(empty)?
@@ -438,7 +438,7 @@ impl Checker<'_> {
                     .and_then(|ty| {
                         let applied =
                             mojito_ast::ast::named_subscript(name, param_args, expression.span);
-                        self.type_construction(expression, applied.as_ref(), &ty, args, kwargs)
+                        self.type_construction(expression, applied.as_ref(), ty, args, kwargs)
                             .and_then(|construction| self.infer_spelled(expression, construction))
                     }),
             ),
@@ -452,7 +452,7 @@ impl Checker<'_> {
                 kwargs,
             } if let Some(ty) = self.value_application_type(name, param_args) => {
                 Some(ty.and_then(|ty| {
-                    self.type_construction(expression, None, &ty, args, kwargs)
+                    self.type_construction(expression, None, ty, args, kwargs)
                         .and_then(|construction| self.infer_spelled(expression, construction))
                 }))
             }
@@ -464,7 +464,7 @@ impl Checker<'_> {
                 args,
                 kwargs,
             } if let Some((ty, value)) = self.type_member_callee(object, method) => Some(
-                self.alias_construction(expression, &ty, &value, args, kwargs)
+                self.alias_construction(expression, ty, &value, args, kwargs)
                     .and_then(|construction| self.infer_spelled(expression, construction)),
             ),
             _ if let Some(head) = receiver_of(expression)
@@ -519,9 +519,7 @@ impl Checker<'_> {
         {
             return Some(
                 self.denoted_type(callee, "a construction through 'type_of'")
-                    .and_then(|ty| {
-                        self.alias_construction(expression, ty.ty(), callee, args, kwargs)
-                    })
+                    .and_then(|ty| self.alias_construction(expression, ty, callee, args, kwargs))
                     .and_then(|construction| self.infer_spelled(expression, construction)),
             );
         }
@@ -533,7 +531,7 @@ impl Checker<'_> {
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
-        let receiver = derived_receiver(expression, &self.binder_spelling(ty.ty(), head.span)?);
+        let receiver = derived_receiver(expression, &self.binder_spelling(ty, head.span)?);
         Some(
             over_receiver(expression, |object| {
                 std::ptr::eq(object, head).then(|| receiver.clone())
@@ -548,11 +546,8 @@ impl Checker<'_> {
     /// The type `object` denotes when it is `type_of(operand)`: a receiver
     /// bound to the type value itself, on which upstream looks a member up.
     /// `None` for any other expression.
-    pub(super) fn type_of_receiver(&self, object: &Expr) -> Option<Result<Ty, TypeError>> {
-        is_type_of(object).then(|| {
-            self.denoted_type(object, "the receiver 'type_of'")
-                .map(TableType::into_ty)
-        })
+    pub(super) fn type_of_receiver(&self, object: &Expr) -> Option<Result<AstType, TypeError>> {
+        is_type_of(object).then(|| self.denoted_type(object, "the receiver 'type_of'"))
     }
 
     /// The construction a call through `type_of(operand)` spells (`type_of(
@@ -576,7 +571,7 @@ impl Checker<'_> {
         let ty = self
             .denoted_type(callee, "a construction through 'type_of'")
             .ok()?;
-        self.alias_construction(expression, ty.ty(), callee, args, kwargs)
+        self.alias_construction(expression, ty, callee, args, kwargs)
             .ok()
     }
 
@@ -595,7 +590,7 @@ impl Checker<'_> {
             return None;
         };
         let (ty, value) = self.type_member_callee(object, method)?;
-        self.alias_construction(expression, &ty, &value, args, kwargs)
+        self.alias_construction(expression, ty, &value, args, kwargs)
             .ok()
     }
 
@@ -694,7 +689,7 @@ impl Checker<'_> {
     /// it was bound to: a local alias, or else a zero-parameter module
     /// alias of a type. `None` when `name` names neither, or a binding or a
     /// type parameter shadows it.
-    fn type_alias_read(&self, name: &str) -> Option<(&Ty, &Expr)> {
+    fn type_alias_read(&self, name: &str) -> Option<(AstType, &Expr)> {
         if self.binds(name) {
             return None;
         }
@@ -708,7 +703,7 @@ impl Checker<'_> {
                 .get(name)
                 .filter(|alias| alias.params.decls().is_empty())
                 .and_then(|alias| match &alias.body {
-                    AliasBody::Type(ty) => Some((ty.ty(), &alias.value)),
+                    AliasBody::Type(ty) => Some((ty.handle(), &alias.value)),
                     AliasBody::Predicate(_)
                     | AliasBody::Value(_)
                     | AliasBody::Generator
@@ -716,7 +711,7 @@ impl Checker<'_> {
                 });
         };
         Some((
-            self.local_type_aliases[scope].get(name)?.ty(),
+            self.local_type_aliases[scope].get(name)?.handle(),
             self.local_type_alias_values[scope].get(name)?,
         ))
     }
@@ -730,7 +725,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         param_args: &[mojito_ast::ast::ParamArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         // An enum's storage is the compiler's intrinsic, constructed by its
         // own rule (`__EnumStorage[...](payload, index=i)`).
         // The literal families' lang items (`List`, `Set`, `Dict`, `Tuple`)
@@ -760,7 +755,7 @@ impl Checker<'_> {
         }
         match self.value_headed_type(name, param_args) {
             Err(TypeError::TypeMismatch { expected, .. }) if expected == "a type" => None,
-            denoted => Some(denoted.map(TableType::into_ty)),
+            denoted => Some(denoted),
         }
     }
 
@@ -887,13 +882,13 @@ impl Checker<'_> {
             return None;
         }
         let ty = match self.applied_type(name, &param_args).map(|(ty, _)| ty) {
-            Ok(ty) if ty.is_simd() => return None,
+            Ok(ty) if ty.is_simd(self.ctx) => return None,
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
-        mojito_types::ct::source_expr(&ty, object.span)
+        self.type_source(ty, object.span)
             .map(|spelled| self.keyword_spelling(spelled))
-            .or_else(|| self.binder_spelling(&ty, object.span))
+            .or_else(|| self.binder_spelling(ty, object.span))
             .map(Ok)
     }
 
@@ -905,17 +900,17 @@ impl Checker<'_> {
     fn simd_instance_construction(
         &self,
         expression: &Expr,
-        ty: &Ty,
+        ty: AstType,
         args: &[Expr],
         kwargs: &[KwArg],
     ) -> Result<Expr, TypeError> {
-        self.instance_construction(
-            expression,
-            self.type_handle(ty)?,
-            args.to_vec(),
-            kwargs.to_vec(),
-        )
-        .ok_or_else(|| TypeError::InvariantViolation(format!("'{ty}' lost its construction")))
+        self.instance_construction(expression, ty, args.to_vec(), kwargs.to_vec())
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(format!(
+                    "'{}' lost its construction",
+                    self.spelled_type(ty)
+                ))
+            })
     }
 
     /// The construction of `ty`, the type an application `applied` names,
@@ -927,11 +922,11 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         applied: Option<&Expr>,
-        ty: &Ty,
+        ty: AstType,
         args: &[Expr],
         kwargs: &[KwArg],
     ) -> Result<Expr, TypeError> {
-        if ty.is_simd() {
+        if ty.is_simd(self.ctx) {
             return self.simd_instance_construction(expression, ty, args, kwargs);
         }
         if let Some((name, param_args)) =
@@ -947,12 +942,7 @@ impl Checker<'_> {
                 },
             ));
         }
-        self.initializer_list_construction(
-            expression,
-            args.to_vec(),
-            kwargs.to_vec(),
-            self.type_handle(ty)?,
-        )
+        self.initializer_list_construction(expression, args.to_vec(), kwargs.to_vec(), ty)
     }
 
     /// The spelling of the type `object` reads when it names a struct's
@@ -967,7 +957,7 @@ impl Checker<'_> {
             return type_spelling_at(member?, object.span);
         }
         let ty = self.emit_expr_type(object).ok()?;
-        if let Some(spelled) = mojito_types::ct::source_expr(ty.ty(), object.span) {
+        if let Some(spelled) = self.type_source(ty, object.span) {
             return Some(self.keyword_spelling(spelled));
         }
         // A type with no closed spelling — an argument applying a function
@@ -979,6 +969,12 @@ impl Checker<'_> {
             return Some(spelled);
         }
         self_at_receiver(spelled, receiver)
+    }
+
+    /// The expression spelling the closed type `ty`
+    /// ([`mojito_types::ct::source_expr`]).
+    fn type_source(&self, ty: AstType, span: mojito_common::token::Span) -> Option<Expr> {
+        mojito_types::ct::source_expr(&self.held_type(ty).ok()?, span)
     }
 
     /// `spelling` with each bracket argument of an infer-only struct
@@ -1011,7 +1007,7 @@ impl Checker<'_> {
     /// The type a call of `object.member` constructs when `member` is a
     /// closed `comptime` type member of the struct `object` spells, beside
     /// that type's spelling ([`Self::type_member_spelling`]).
-    fn type_member_callee(&self, object: &Expr, member: &str) -> Option<(Ty, Expr)> {
+    fn type_member_callee(&self, object: &Expr, member: &str) -> Option<(AstType, Expr)> {
         let read = Expr::new(
             ExprKind::Member {
                 object: Box::new(object.clone()),
@@ -1021,7 +1017,7 @@ impl Checker<'_> {
         );
         self.type_member_read(&read)?;
         Some((
-            self.emit_expr_type(&read).ok()?.into_ty(),
+            self.emit_expr_type(&read).ok()?,
             self.type_member_spelling(&read)?,
         ))
     }
@@ -1041,7 +1037,7 @@ impl Checker<'_> {
             return None;
         };
         let owner = if inner.is_self_annotation() {
-            self.self_type()?.clone()
+            self.self_ty.as_ref()?.handle()
         } else if self.may_denote_type(inner) {
             // A bare parametric struct's member is read through its
             // unbound generator, as a type member read's base is.
@@ -1049,7 +1045,8 @@ impl Checker<'_> {
         } else {
             return None;
         };
-        let (instance, _) = mojito_types::types::nominal_parts(&owner)?;
+        let applied = self.nominal_struct(owner)?;
+        let instance = applied.symbol.as_str();
         let info = self
             .structs
             .get(mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance))?;
@@ -1071,12 +1068,12 @@ impl Checker<'_> {
     fn alias_construction(
         &self,
         expression: &Expr,
-        ty: &Ty,
+        ty: AstType,
         value: &Expr,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Expr, TypeError> {
-        if ty.is_simd() {
+        if ty.is_simd(self.ctx) {
             return self.simd_instance_construction(expression, ty, args, kwargs);
         }
         // The alias's application is read again under identities derived
@@ -1106,7 +1103,7 @@ impl Checker<'_> {
                 expression,
                 args.to_vec(),
                 kwargs.to_vec(),
-                self.type_handle(ty)?,
+                ty,
             );
         };
         Ok(derived_construction(
@@ -1168,7 +1165,7 @@ impl Checker<'_> {
         let applied = member_application(callee, param_args);
         let construction = self
             .member_type(object, field, param_args)
-            .and_then(|ty| self.type_construction(expression, applied.as_ref(), &ty, args, kwargs));
+            .and_then(|ty| self.type_construction(expression, applied.as_ref(), ty, args, kwargs));
         Some(construction.and_then(|construction| self.infer_spelled(expression, construction)))
     }
 
@@ -1293,13 +1290,14 @@ impl Checker<'_> {
     fn raw_list_spelling(
         &self,
         applied: &Expr,
-        ty: &Ty,
+        ty: AstType,
     ) -> Option<(String, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
-        let (target, arguments) = ty.kind().as_non_pointer_struct()?;
-        let info = self.structs.get(target)?;
+        let instance = ty.non_pointer_struct(self.ctx)?;
+        let info = self.structs.get(instance.symbol.as_str())?;
         let decls = &info.decls();
-        let arguments = &*info.view_arguments(arguments);
+        let arguments = self.held_arguments(&instance.args).ok()?;
+        let arguments = &*info.view_arguments(&arguments);
         let raw = decls.iter().any(|decl| {
             matches!(decl, ParamDecl::Value { ty, variadic: false, .. }
                 if self.asked(ty).param_list_element(self.ctx).is_some())
@@ -1333,7 +1331,7 @@ impl Checker<'_> {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((target.to_string(), spelled))
+        Some((instance.symbol.clone(), spelled))
     }
 
     /// Type `spelled`, the expression the checker spelled for `expression`,
@@ -1362,8 +1360,8 @@ impl Checker<'_> {
     /// A read of the binder of `ty`, a type parameter in scope: `Self.T`
     /// for the struct's own, `T` (or the pack `Ts`) for the declaration's.
     /// `None` for any other type.
-    fn binder_spelling(&self, ty: &Ty, at: mojito_common::token::Span) -> Option<Expr> {
-        let binder = self.asked(ty).type_binder(self.ctx)?;
+    fn binder_spelling(&self, ty: AstType, at: mojito_common::token::Span) -> Option<Expr> {
+        let binder = ty.type_binder(self.ctx)?;
         let name = binder.name.clone();
         let binds = |declared: &ParamId| is_declared_by(&binder, declared);
         if self

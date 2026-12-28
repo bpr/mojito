@@ -292,7 +292,7 @@ impl Checker<'_> {
                     .param_context
                     .list_pointer_remove(&held(self.seam.param(list))?)
                     .map_err(|_| not_pointers())?;
-                self.type_handle(&self.param_list_tuple(pointees, operand)?)?
+                self.param_list_tuple(&pointees, operand)?
             }
             _ => {
                 let pointees = elements

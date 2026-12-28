@@ -26,7 +26,7 @@ pub(in crate::checker) type BinderMutability<'a> =
         &mojito_types::origin::Origin,
     ) -> Option<mojito_types::origin::Mutability>;
 
-/// What one origin substitution ([`substitute_struct_origins`]) binds:
+/// What one origin substitution ([`replace_struct_origins`]) binds:
 /// each origin binder's origin, and the `mut` its implicit value binder
 /// (upstream's `m` in `o: Origin[mut=m]`) takes with it — a `Bool`,
 /// another binder's `mut`, or a symbolic cast's expression — as upstream
@@ -845,29 +845,14 @@ pub(in crate::checker) fn field_carries_origin_param(
 /// origin argument naming a bound binder, a projection re-applied below
 /// the bound origin ([`Origin::reprojected`]), and every `mut` argument
 /// reading a bound binder's `mut`. A `Pointer` is one more struct
-/// application, refolded by [`Ty::new`], so a pointer over a binder bound
+/// application, so a pointer over a binder bound
 /// to a symbolic cast becomes the nominal symbolic-cast pointer. An
 /// application that held a pointer keeps its origin and `mut` arguments
 /// when the bound ones are no pointer's (an unbound slot, a `mut` its
 /// origin contradicts), and a reference or reference pack its own,
-/// alike.
+/// alike. It is `ty` itself where a part of it takes no such origin.
 ///
 /// [`Origin::reprojected`]: mojito_types::origin::Origin::reprojected
-pub(in crate::checker) fn substitute_struct_origins(
-    seam: &Seam<'_>,
-    ty: &Ty,
-    bindings: &OriginBindings,
-) -> Ty {
-    if bindings.is_empty() {
-        return ty.clone();
-    }
-    rewritten(seam, ty, |ty| {
-        Ok(replace_struct_origins(seam, ty, bindings))
-    })
-}
-
-/// [`substitute_struct_origins`] over the dialects' type: `ty` itself where
-/// a part of it takes no such origin.
 pub(in crate::checker) fn replace_struct_origins(
     seam: &Seam<'_>,
     ty: AstType,
@@ -891,12 +876,12 @@ pub(in crate::checker) fn replace_struct_origins(
 /// [`Origin::origin_of`]: mojito_types::origin::Origin::origin_of
 pub(in crate::checker) fn mark_implicit_origin_of(
     seam: &Seam<'_>,
-    ty: &Ty,
+    ty: AstType,
     implicit: &[mojito_types::origin::OriginParamId],
-) -> Ty {
+) -> AstType {
     use mojito_types::origin::Origin;
     if implicit.is_empty() {
-        return ty.clone();
+        return ty;
     }
     map_member_origins(seam, ty, &|origin| match origin {
         Origin::Param(id) if implicit.contains(id) => Some(Origin::Of(*id)),
@@ -909,10 +894,10 @@ pub(in crate::checker) fn mark_implicit_origin_of(
 /// elements: the arguments an abstract application compares exactly.
 pub(in crate::checker) fn map_member_origins(
     seam: &Seam<'_>,
-    ty: &Ty,
+    ty: AstType,
     map: &dyn Fn(&mojito_types::origin::Origin) -> Option<mojito_types::origin::Origin>,
-) -> Ty {
-    rewritten_by(seam, ty, &MemberOrigins { seam, map })
+) -> AstType {
+    replaced(seam.ctx(), ty, &MemberOrigins { seam, map })
 }
 
 /// The bare-`ref` binders (`x_is_origin`) among `decls`
@@ -943,12 +928,12 @@ pub(in crate::checker) fn implicit_ref_origins(
 /// application keeps apart from `origin`.
 pub(in crate::checker) fn bind_self_origin_arguments(
     seam: &Seam<'_>,
-    ty: &Ty,
+    ty: AstType,
     origin: &mojito_types::origin::Origin,
     member: &mojito_types::origin::Origin,
-) -> Ty {
-    rewritten_by(
-        seam,
+) -> AstType {
+    replaced(
+        seam.ctx(),
         ty,
         &SelfOrigins {
             seam,
@@ -1394,17 +1379,7 @@ fn rooted_binder(
         .flatten()
 }
 
-/// `ty` with its parts replaced as `replacer` answers, through the seam.
-fn rewritten_by(seam: &Seam<'_>, ty: &Ty, replacer: &impl ParameterReplacer) -> Ty {
-    rewritten(seam, ty, |ty| {
-        Replacing::new(seam.ctx(), replacer)
-            .ty(ty.0)
-            .map(AstType)
-            .map_err(|error| error.to_string())
-    })
-}
-
-/// [`substitute_struct_origins`]'s replacement.
+/// [`replace_struct_origins`]'s replacement.
 struct BoundOrigins<'a, 'c> {
     seam: &'a Seam<'c>,
     bindings: &'a OriginBindings,

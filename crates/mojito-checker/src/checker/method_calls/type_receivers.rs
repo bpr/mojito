@@ -41,26 +41,27 @@ impl Checker<'_> {
                 .self_decls
                 .iter()
                 .filter(|declaration| declaration.name() == method)
-                .find_map(type_parameter)
-            && self.asked(&ty).is_type_parameter(self.ctx)
+                .find_map(|declaration| self.type_parameter(declaration).ok().flatten())
+            && ty.is_type_parameter(self.ctx)
         {
             if !(param_args.is_empty() && args.is_empty() && kwargs.is_empty()) {
                 return self
                     .infer_type_param_copy_construction(
                         span.clone(),
                         method,
-                        self.type_handle(&ty)?,
+                        ty,
                         param_args,
                         args,
                         kwargs,
                     )
                     .map(Some);
             }
-            if !self.default_constructs(self.asked(&ty)) {
-                return Err(self.not_default_constructible(method, &ty));
+            let held = self.held_type(ty)?;
+            if !self.default_constructs(ty) {
+                return Err(self.not_default_constructible(method, &held));
             }
-            self.record_default_construction(span.clone(), method, &ty)?;
-            return self.type_handle(&ty).map(Some);
+            self.record_default_construction(span.clone(), method, &held)?;
+            return Ok(Some(ty));
         }
         // `Self.width()`: a static method of the enclosing struct, called on
         // the instance `Self` is bound to, the struct over its own
@@ -147,22 +148,10 @@ impl Checker<'_> {
         // `Int` spells) is the type the alias names, on which upstream
         // looks the member up as on any spelling of that type.
         if let Some(instance) = self.alias_application_instance(object) {
-            return self.infer_instance_receiver_call(
-                span,
-                object,
-                self.type_handle(&instance?)?,
-                method,
-                call,
-            );
+            return self.infer_instance_receiver_call(span, object, instance?, method, call);
         }
         if let Some(instance) = self.type_of_receiver(object) {
-            return self.infer_instance_receiver_call(
-                span,
-                object,
-                self.type_handle(&instance?)?,
-                method,
-                call,
-            );
+            return self.infer_instance_receiver_call(span, object, instance?, method, call);
         }
         if let ExprKind::Identifier(sname) = &object.kind {
             return self.infer_struct_name_call(span, object, sname, method, call);
@@ -303,9 +292,7 @@ impl Checker<'_> {
                     return None;
                 }
                 match self.alias_application_instance(object) {
-                    Some(instance) => mojito_types::types::nominal_parts(&instance.ok()?)?
-                        .0
-                        .to_string(),
+                    Some(instance) => self.nominal_struct(instance.ok()?)?.symbol.clone(),
                     None => name.to_string(),
                 }
             }
@@ -354,7 +341,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn alias_application_instance(
         &self,
         object: &Expr,
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let (name, targs) = object.bracket_application()?;
         self.generic_type_alias(name)
             .then(|| self.applied_type(name, &targs).map(|(ty, _)| ty))
@@ -503,9 +490,9 @@ impl Checker<'_> {
             let instantiated = match self.instantiate_method_generics(
                 &format!("{sname}.{method}"),
                 sig,
-                &sig.param_tys(),
-                sig.variadic.as_ref().map(TableType::ty),
-                sig.kw_variadic.as_ref().map(TableType::ty),
+                &sig.param_handles(),
+                sig.variadic.as_ref().map(TableType::handle),
+                sig.kw_variadic.as_ref().map(TableType::handle),
                 param_args,
                 args,
                 kwargs,
@@ -523,7 +510,7 @@ impl Checker<'_> {
                 let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
-            let declared_ret = instantiated.bound_result(self, sig.ret.ty());
+            let declared_ret = instantiated.bound_result(self, sig.ret.handle());
             let accesses = instantiated.bound_accesses(&sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
                 params,
@@ -559,21 +546,20 @@ impl Checker<'_> {
             if let Ok(scored) =
                 self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
             {
+                let expanded = super::super::generics::expand_solved_packs(
+                    &self.seam,
+                    declared_ret,
+                    &sig.decls(),
+                    &method_arguments,
+                );
                 let return_type = self.close_method_values(
-                    &method_subst.rebound(
-                        &self.seam,
-                        &super::super::generics::expand_solved_packs(
-                            &declared_ret,
-                            &sig.decls(),
-                            &method_arguments,
-                        ),
-                    ),
+                    method_subst.rebound_type(self.ctx, expanded),
                     &call_values,
                 );
                 let error = sig
                     .error
                     .as_ref()
-                    .map(|error| method_subst.rebound(&self.seam, error.ty()));
+                    .map(|error| method_subst.rebound_type(self.ctx, error.handle()));
                 let instantiation = method_instantiation_arguments(sig, &method_arguments);
                 candidate_sigs.push(sig);
                 matches.push(MethodCallResolution {
@@ -588,19 +574,14 @@ impl Checker<'_> {
                     keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    return_type: self.type_handle(&return_type)?,
+                    return_type,
                     result_adapter: None,
                     raises: sig.raises,
-                    error: self.optional_handle(error.as_ref())?,
+                    error,
                     mutates_receiver: false,
                     consumes_receiver: false,
                     lowered_name: if sig.overload.is_some() {
-                        Some(method_lowered_name(
-                            sname,
-                            method,
-                            sig,
-                            self.self_instance_ty(sname).as_ref(),
-                        ))
+                        Some(self.method_symbol(sname, method, sig))
                     } else if parameterized_syntax {
                         Some(format!("{sname}.{method}"))
                     } else {
@@ -679,10 +660,13 @@ impl Checker<'_> {
     ) -> Result<Vec<TyArg>, TypeError> {
         if let Some(instance) = self.alias_application_instance(object) {
             let instance = instance?;
-            let arguments = mojito_types::types::nominal_parts(&instance)
-                .map_or_default(|(_, arguments)| arguments.into_owned());
+            let arguments = self
+                .nominal_struct(instance)
+                .map(|applied| self.held_arguments(&applied.args))
+                .transpose()?
+                .unwrap_or_default();
             if record {
-                self.record_at(object.source_span()).ty = Some(self.type_handle(&instance)?);
+                self.record_at(object.source_span()).ty = Some(instance);
             }
             return Ok(arguments);
         }
