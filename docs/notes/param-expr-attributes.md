@@ -76,18 +76,15 @@ allocation order, a randomized hash, or a source location. Where it differs
 from the pin's is R3709.
 
 A `Ty` hashes as the digest its node caches, the hash of its variant
-(`TyKind`), and everything the variant reaches derives `Hash`. `TransferSet`
-is equality-transparent by design, so its `Hash` hashes nothing; a type's
-hash never sees metadata its identity ignores. The context uniques types by
-that digest too (`ParamContext::intern_ty`), and refuses a decorated one for
-the same reason as a decorated node. A node whose payload holds a callable
-type with transfer effects is **not interned**: it is equal to its undecorated
-twin, and sharing one node would hand one occurrence another's effects
-(`equal_types_hash_equally_and_interning_keeps_decorations`).
+(`TyKind`), and everything the variant reaches derives `Hash`. The context
+uniques types by that digest too (`ParamContext::intern_ty`). It uniques
+every node and type it is given (R610). A folded construction's `Spelling`
+is all that equality leaves out, and the context's tables compare it
+(`is_one_node`), so two spellings of one struct value are equal and are two
+nodes (`a_context_keeps_each_spelling_of_a_struct_value`).
 
-`TyArg` equality is parameter identity (`identity_eq`/`identity_hash`): a
-residual by its node, a constant by its value, a dictionary's or set's display
-spelling left out.
+`TyArg` equality is derived: a value argument is its node, so a constant
+compares by its declared type and its value.
 
 A CTFE subprogram is a standalone checker boundary and makes its own context
 (`--timings` reports `param_expr.contexts`). Nothing depends on sharing it:
@@ -396,7 +393,7 @@ re-homing, not a redesign. R3046 landed its attribute half,
 
 | Here | Parametric dialect |
 |---|---|
-| `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings, binder names, and type decorations are kept. |
+| `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings and binder names are kept. |
 | `ParamContext::intern` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
 | raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a fixed point of `kgen::param::operator::rebuild`. |
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |
@@ -457,9 +454,8 @@ it, by the call (`Tagged[L(1, 2)]` does not solve `n` of `Tagged[L(n)]`), so
 the node keeps the call's `Apply` as a `Spelling` that equality, hashing,
 and order ignore: `Display` prints it, `solve_applied_args` matches it, and
 the elaborator answers the node by running it. A field read through the
-node is the stored field. Because interning shares equal nodes, the node
-is a decoration `intern` does not share, so each construction keeps its
-own spelling.
+node is the stored field. The context keeps each spelling a node of its own
+(`is_one_node`), at any depth of an expression or a type.
 
 A builtin method with `self` whose body builds a struct value (R1526), an
 operator's dunder among them, folds to that value respelled as the method's

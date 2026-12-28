@@ -29,7 +29,7 @@ use mojito_checked::declaration::{
 use mojito_checked::declarations::Declarations;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin, OwnerId, RefTy};
-use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, TransferSet, Ty, TyKind};
+use mojito_types::types::{AddressSpaceSlot, FuncTy, GenericConstraint, Ty, TyKind};
 
 use super::{
     DefaultSite, LiftedThunk, ParameterDefault, checked_or_record, declared_argument_ty,
@@ -536,7 +536,6 @@ fn closure_trait_witness_table(method: &FunctionDeclaration, symbol: &str) -> Op
         conventions: method.param_conventions.clone(),
         ref_params: vec![None; arity],
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     })));
     let requirement = mojito_symbol::symbol::callable_contract_target(&closure_trait)?;

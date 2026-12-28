@@ -12,8 +12,8 @@ use mojito_types::param_expr::{ParamContext, ParamError};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     ConstraintOperand, DependentType, FuncTy, GENERATOR_BINDER_OWNER, GenericConstraint,
-    GenericFuncTy, OriginKind, ParamDecl, SimdDtype, SimdWidth, TransferSet, Ty, TyArg, TyKind,
-    dtype_value, kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
+    GenericFuncTy, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind, dtype_value,
+    kgen_simd_ty, simd_length_ty, simd_storage, storage_ty,
 };
 use pliron::attribute::AttrObj;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
@@ -73,8 +73,6 @@ fn form_name(value: &CtValue) -> &'static str {
         CtValue::Str(_) => "Str",
         CtValue::Tuple(_) => "Tuple",
         CtValue::List(_) => "List",
-        CtValue::Dict { .. } => "Dict",
-        CtValue::Set { .. } => "Set",
         CtValue::Dtype(_) => "Dtype",
         CtValue::Simd { .. } => "Simd",
         CtValue::Struct { .. } => "Struct",
@@ -95,7 +93,7 @@ fn form_name(value: &CtValue) -> &'static str {
     }
 }
 
-const FORMS: usize = 30;
+const FORMS: usize = 28;
 
 fn struct_ty(name: &str) -> Ty {
     TyKind::Struct(SymbolRef::new(name), Vec::new()).into()
@@ -140,22 +138,6 @@ fn values(params: &ParamContext, n: &ParamExpr) -> Vec<CtValue> {
         CtValue::Str("q\"\\\n\0é\u{301}".to_string()),
         CtValue::Tuple(vec![CtValue::Int(1), CtValue::Bool(false)]),
         CtValue::List(vec![CtValue::Int(1), CtValue::Int(2)]),
-        CtValue::Dict {
-            spelling: None,
-            entries: vec![(CtValue::Str("a".to_string()), CtValue::Int(1))],
-        },
-        CtValue::Dict {
-            spelling: Some(struct_ty("Dict")),
-            entries: Vec::new(),
-        },
-        CtValue::Set {
-            spelling: Some(struct_ty("Set")),
-            elements: vec![CtValue::Int(1)],
-        },
-        CtValue::Set {
-            spelling: None,
-            elements: Vec::new(),
-        },
         CtValue::Dtype(Dtype::UInt1),
         CtValue::Simd {
             dtype: Dtype::Int128,
@@ -323,11 +305,7 @@ pub fn samples(params: &ParamContext) -> Vec<ParamExpr> {
         params.unsolved(MetaTy::bool()),
         params.hole(HoleKind::Unknown, MetaTy::int()),
         params.decode(
-            MetaTy::Dict(vec![(MetaTy::int(), MetaTy::Tuple(vec![MetaTy::Type]))]),
-            ParamKind::Unsolved,
-        ),
-        params.decode(
-            MetaTy::Set(vec![MetaTy::List(vec![MetaTy::bool()])]),
+            MetaTy::Tuple(vec![MetaTy::List(vec![MetaTy::bool()]), MetaTy::Type]),
             ParamKind::Unsolved,
         ),
     ];
@@ -1512,7 +1490,6 @@ fn function(argument: Ty, ret: Ty) -> FuncTy {
         conventions: vec![None],
         ref_params: vec![None],
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     }
 }
@@ -1575,21 +1552,11 @@ fn propositions_are_built_as_the_checks_are() {
     let params = ParamContext::new();
     let ctx = context();
     let mut exprs = every_operand(&params);
-    let spelled = |spelling| CtValue::Dict {
-        spelling,
-        entries: vec![(CtValue::Int(1), CtValue::Int(2))],
-    };
-    exprs.extend([
-        params.constant(spelled(None)).expect("constant"),
-        params
-            .constant(spelled(Some(struct_ty("Dict"))))
-            .expect("constant"),
-        // One value at two types.
-        params.decode(
-            MetaTy::value(TyKind::KgenDtype.into()),
-            ParamKind::Constant(dtype_value(Dtype::Int)),
-        ),
-    ]);
+    // One value at two types.
+    exprs.push(params.decode(
+        MetaTy::value(TyKind::KgenDtype.into()),
+        ParamKind::Constant(dtype_value(Dtype::Int)),
+    ));
     let operands = keyed(&ctx, exprs);
     let mut same = 0;
     for (left, left_key) in &operands {

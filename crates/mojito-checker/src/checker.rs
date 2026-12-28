@@ -32,9 +32,7 @@ use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    FuncTy, GenericFuncTy, TransferSet, VariantIndex, same_generic_callable,
-};
+use mojito_types::types::{FuncTy, GenericFuncTy, VariantIndex, same_generic_callable};
 use mojito_types::types::{ScalarKind, TyKind};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
@@ -2077,7 +2075,6 @@ impl Checker {
             names: (0..func.params.len())
                 .map(|index| format!("arg{index}"))
                 .collect(),
-            transfers: TransferSet::default(),
             defaults: None,
             ..func.map_types(|ty| substitute(ty, &subst))
         })));
@@ -5222,7 +5219,6 @@ mod dependent_callable_signature_tests {
                 conventions: vec![Some(ArgConvention::Var)],
                 ref_params: vec![None],
                 ref_return: None,
-                transfers: TransferSet::default(),
                 defaults: None,
             },
         }))

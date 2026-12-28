@@ -1,4 +1,4 @@
-//! Transfer effects: applying/baking/recording value-transfer and
+//! Transfer effects: applying and recording value-transfer and
 //! call-through effects and replaying them at call sites.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -75,53 +75,6 @@ impl Checker {
             return Ok(());
         };
         self.replay_transfer_effects(&effects, receiver, args, span, bindings)
-    }
-
-    /// A def name in value position carries the callable's committed
-    /// transfer effects on the produced function type, so a later call
-    /// through the VALUE replays them without name resolution. The
-    /// first-seen observation keeps fixpoint staleness exact: when the
-    /// name-keyed entry grows after this reference, the program re-checks
-    /// and the rebake sees the full set. A shadowing local that happens to
-    /// collide with an effectful declaration name over-approximates, the
-    /// same union the name-keyed call path already applies.
-    pub(in crate::checker) fn bake_value_transfer_effects(&self, name: &str, ty: Ty) -> Ty {
-        let bakeable = match ty.kind() {
-            TyKind::Func(_) | TyKind::GenericFunc(_) => true,
-            TyKind::Overload(members) => members
-                .iter()
-                .any(|member| matches!(member.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))),
-            _ => false,
-        };
-        if !bakeable {
-            return ty;
-        }
-        let effects = self.callee_transfer_effects(name);
-        self.note_body_effect_read(
-            name,
-            super::super::body_carry::ObservedEffects::Transfers(
-                effects.clone().unwrap_or_default(),
-            ),
-        );
-        self.effect_observations
-            .borrow_mut()
-            .entry(name.to_string())
-            .or_insert_with(|| effects.clone().unwrap_or_default());
-        let Some(effects) = effects else {
-            return ty;
-        };
-        match ty.kind() {
-            // Overloads share the bare-name effect entry; the union applies
-            // to whichever member a later call selects.
-            TyKind::Overload(members) => TyKind::Overload(
-                members
-                    .iter()
-                    .map(|member| with_transfer_effects(member.clone(), &effects))
-                    .collect(),
-            )
-            .into(),
-            _ => with_transfer_effects(ty, &effects),
-        }
     }
 
     /// Record a higher-order residue when a body calls through its own
@@ -412,10 +365,9 @@ impl Checker {
     }
 
     /// Replay already-resolved callee effects against the call's actuals.
-    /// Effects arriving here came from the name-keyed map (with its
-    /// observation recorded by the caller) or from a function-typed value
-    /// (observed when the def name was baked into the type). `bindings` are
-    /// the types the call solved for the callee's own binders.
+    /// Effects arriving here came from the name-keyed map, whose observation
+    /// the caller recorded. `bindings` are the types the call solved for the
+    /// callee's own binders.
     pub(in crate::checker) fn replay_transfer_effects(
         &self,
         effects: &[mojito_checked::checked::TransferEffect],

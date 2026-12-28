@@ -15,8 +15,8 @@
 use crate::param_expr::ParamExpr;
 use crate::symbol_ref::SymbolRef;
 use crate::types::{ScalarKind, TyKind};
-use crate::types::{Ty, TyArg, dict_elements, list_element, set_element, tuple_elements};
-use mojito_ast::ast::{Expr, ExprKind, KwArg, ParamArg, named_subscript};
+use crate::types::{Ty, TyArg, list_element, tuple_elements};
+use mojito_ast::ast::{Expr, ExprKind, ParamArg, named_subscript};
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::Span;
@@ -435,23 +435,6 @@ pub enum CtValue {
     Str(String),
     Tuple(Vec<Self>),
     List(Vec<Self>),
-    /// A compile-time dictionary display (`comptime M = {"a": 1}`):
-    /// insertion-ordered entries deduplicated by structural key equality (a
-    /// later duplicate key replaces the value in place, as `Dict.__setitem__`
-    /// does). `spelling` is the explicit nominal type when one was given — an
-    /// annotation (`comptime E: Dict[String, Int] = {}`) or the explicit
-    /// literal constructor (`Dict[K, V, S](keys, values, None)`) — so
-    /// materialization spells that constructor; `None` is the bare display,
-    /// which the checker types with the default hasher.
-    Dict {
-        spelling: Option<Ty>,
-        entries: Vec<(Self, Self)>,
-    },
-    /// A compile-time set display (`comptime S = {1, 2, 3}`); see `Dict`.
-    Set {
-        spelling: Option<Ty>,
-        elements: Vec<Self>,
-    },
     /// A `#kgen.dtype.constant<…> : !kgen.dtype` attribute, the one field
     /// of a `DType` value ([`crate::types::dtype_value`]). Materializes as
     /// its `__mlir_attr` spelling.
@@ -939,19 +922,12 @@ impl CtValue {
     }
 
     /// The elements a compile-time collection read sees, in order: a list's
-    /// or a set's elements, a dictionary's keys, and a bound value pack's
-    /// elements; `None` for any other value. Compile-time indexing, `len`,
+    /// elements, a bound value pack's, and a frozen bundled collection's
+    /// (a dictionary's are its keys); `None` for any other value. Compile-time indexing, `len`,
     /// and parameter-list reads share this one rule.
     pub fn comptime_iteration_elements(&self) -> Option<Vec<Self>> {
         match self {
-            Self::Tuple(values)
-            | Self::List(values)
-            | Self::Set {
-                elements: values, ..
-            } => Some(values.clone()),
-            Self::Dict { entries, .. } => {
-                Some(entries.iter().map(|(key, _)| key.clone()).collect())
-            }
+            Self::Tuple(values) | Self::List(values) => Some(values.clone()),
             Self::Struct { .. } => self.frozen_collection_elements(),
             _ => None,
         }
@@ -1016,44 +992,11 @@ impl CtValue {
         }
     }
 
-    /// A compile-time dictionary from display-ordered entries: a repeated key
-    /// keeps its first position and takes the last value.
-    pub fn dict(spelling: Option<Ty>, entries: Vec<(Self, Self)>) -> Self {
-        let mut deduplicated: Vec<(Self, Self)> = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
-            match deduplicated
-                .iter_mut()
-                .find(|(existing, _)| *existing == key)
-            {
-                Some(entry) => entry.1 = value,
-                None => deduplicated.push((key, value)),
-            }
-        }
-        Self::Dict {
-            spelling,
-            entries: deduplicated,
-        }
-    }
-
-    /// A compile-time set from display-ordered elements, first occurrence kept.
-    pub fn set(spelling: Option<Ty>, elements: Vec<Self>) -> Self {
-        let mut deduplicated: Vec<Self> = Vec::with_capacity(elements.len());
-        for element in elements {
-            if !deduplicated.contains(&element) {
-                deduplicated.push(element);
-            }
-        }
-        Self::Set {
-            spelling,
-            elements: deduplicated,
-        }
-    }
-
-    /// Whether this value is a collection that is not implicitly copyable at
-    /// runtime (`Array`/`List`, `Dict`, `Set`): it never crosses to runtime
-    /// implicitly and needs an explicit `materialize[...]()`.
+    /// Whether this value is an `Array` or `List` display's, which is not
+    /// implicitly copyable at runtime: it never crosses to runtime implicitly
+    /// and needs an explicit `materialize[...]()`.
     pub const fn is_runtime_collection(&self) -> bool {
-        matches!(self, Self::List(_) | Self::Dict { .. } | Self::Set { .. })
+        matches!(self, Self::List(_))
     }
 
     /// Whether this value is a runtime collection ([`Self::is_runtime_collection`])
@@ -1061,8 +1004,7 @@ impl CtValue {
     /// `Int`, a `Float64`, a `Bool`, or a `String`, or a tuple or struct
     /// over such values, closed ([`Self::is_closed_aggregate`]) or holding a
     /// string an instance constructs
-    /// ([`Self::is_constructed_parameter_value`]). A dictionary yields its
-    /// keys.
+    /// ([`Self::is_constructed_parameter_value`]).
     pub fn is_parameter_value_collection(&self) -> bool {
         let element = |value: &Self| {
             matches!(
@@ -1077,8 +1019,7 @@ impl CtValue {
                 || value.is_constructed_parameter_value()
         };
         match self {
-            Self::List(elements) | Self::Set { elements, .. } => elements.iter().all(element),
-            Self::Dict { entries, .. } => entries.iter().all(|(key, _)| element(key)),
+            Self::List(elements) => elements.iter().all(element),
             _ => false,
         }
     }
@@ -1225,27 +1166,6 @@ impl CtValue {
                 ScalarKind::Int.name(),
                 values.len()
             ),
-            Self::Dict { spelling, entries } => {
-                if let Some(ty) = spelling {
-                    ty.to_string()
-                } else {
-                    let (key, value) = entries.first()?;
-                    format!(
-                        "{}[{}, {}]",
-                        LangItem::Dict.name(),
-                        key.runtime_type_text()?,
-                        value.runtime_type_text()?
-                    )
-                }
-            }
-            Self::Set { spelling, elements } => match spelling {
-                Some(ty) => ty.to_string(),
-                None => format!(
-                    "{}[{}]",
-                    LangItem::Set.name(),
-                    elements.first()?.runtime_type_text()?
-                ),
-            },
             Self::Pointer { .. }
             | Self::StoreToMem(_)
             | Self::Type(_)
@@ -1461,25 +1381,6 @@ impl CtValue {
                     .collect::<Option<Vec<_>>>()
                     .map(CtValue::List)
             }
-            (Self::Dict { entries, .. }, _) if dict_elements(ty).is_some() => {
-                let (key_ty, value_ty) =
-                    dict_elements(ty).expect("guard established Dict elements");
-                let entries = entries
-                    .into_iter()
-                    .map(|(key, value)| {
-                        Some((key.materialize_as(key_ty)?, value.materialize_as(value_ty)?))
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Self::dict(Some(ty.clone()), entries))
-            }
-            (Self::Set { elements, .. }, _) if set_element(ty).is_some() => {
-                let element_ty = set_element(ty).expect("guard established Set element");
-                let elements = elements
-                    .into_iter()
-                    .map(|element| element.materialize_as(element_ty))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Self::set(Some(ty.clone()), elements))
-            }
             (Self::Tuple(values), _)
                 if tuple_elements(ty).is_some_and(|types| types.len() == values.len()) =>
             {
@@ -1527,73 +1428,6 @@ impl CtValue {
             // The bare display, or the explicit literal constructor
             // `Dict[K, V, S](keys, values, None)` when the value was spelled
             // with one (an empty explicit dict is `Dict[K, V]()`).
-            Self::Dict { spelling, entries } => match spelling {
-                None => ExprKind::BraceLit(
-                    entries
-                        .iter()
-                        .map(|(key, value)| {
-                            Some((key.materialize(span)?, Some(value.materialize(span)?)))
-                        })
-                        .collect::<Option<Vec<_>>>()?,
-                ),
-                Some(ty) => {
-                    let (name, param_args) = source_call_head(ty, span)?;
-                    // The key and value lists are explicit `List[K](...)`
-                    // constructions, which name their element type even
-                    // when a list is empty.
-                    let args = if entries.is_empty() {
-                        Vec::new()
-                    } else {
-                        let [ParamArg::Value(key_ty), ParamArg::Value(value_ty), ..] =
-                            param_args.as_slice()
-                        else {
-                            return None;
-                        };
-                        let keys: Vec<&Self> = entries.iter().map(|(key, _)| key).collect();
-                        let values: Vec<&Self> = entries.iter().map(|(_, value)| value).collect();
-                        vec![
-                            list_construction(key_ty.clone(), materialize_refs(&keys, span)?, span),
-                            list_construction(
-                                value_ty.clone(),
-                                materialize_refs(&values, span)?,
-                                span,
-                            ),
-                            literal(ExprKind::None, span),
-                        ]
-                    };
-                    ExprKind::Call {
-                        name,
-                        param_args,
-                        args,
-                        kwargs: Vec::new(),
-                    }
-                }
-            },
-            Self::Set { spelling, elements } => match spelling {
-                None => ExprKind::BraceLit(
-                    elements
-                        .iter()
-                        .map(|element| Some((element.materialize(span)?, None)))
-                        .collect::<Option<Vec<_>>>()?,
-                ),
-                Some(ty) => {
-                    let (name, param_args) = source_call_head(ty, span)?;
-                    let kwargs = if elements.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![KwArg {
-                            name: "__set_literal__".to_string(),
-                            value: literal(ExprKind::None, span),
-                        }]
-                    };
-                    ExprKind::Call {
-                        name,
-                        param_args,
-                        args: materialize_all(elements, span)?,
-                        kwargs,
-                    }
-                }
-            },
             // The typed attribute `` __mlir_attr.`#kgen.dtype.constant<si64> : !kgen.dtype` ``.
             Self::Dtype(_) => ExprKind::Member {
                 object: Box::new(Expr {
@@ -1905,26 +1739,6 @@ fn materialize_all(vs: &[CtValue], span: Span) -> Option<Vec<Expr>> {
     vs.iter().map(|v| v.materialize(span)).collect()
 }
 
-fn materialize_refs(vs: &[&CtValue], span: Span) -> Option<Vec<Expr>> {
-    vs.iter().map(|v| v.materialize(span)).collect()
-}
-
-/// `List[T](elements..., __list_literal__=None)`.
-fn list_construction(element: Expr, elements: Vec<Expr>, span: Span) -> Expr {
-    literal(
-        ExprKind::Call {
-            name: LangItem::List.name().to_string(),
-            param_args: vec![ParamArg::Value(element)],
-            args: elements,
-            kwargs: vec![KwArg {
-                name: "__list_literal__".to_string(),
-                value: literal(ExprKind::None, span),
-            }],
-        },
-        span,
-    )
-}
-
 fn literal(kind: ExprKind, span: Span) -> Expr {
     Expr {
         kind,
@@ -2033,26 +1847,6 @@ impl fmt::Display for CtValue {
             }
             Self::FuncSymbol(symbol) => write!(f, "{symbol}"),
             Self::RemovedArg => f.write_str("_REMOVED_ARG"),
-            Self::Dict { entries, .. } => {
-                write!(f, "{{")?;
-                for (index, (key, value)) in entries.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{key}: {value}")?;
-                }
-                write!(f, "}}")
-            }
-            Self::Set { elements, .. } => {
-                write!(f, "{{")?;
-                for (index, element) in elements.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{element}")?;
-                }
-                write!(f, "}}")
-            }
             Self::Tuple(vs) | Self::List(vs) => {
                 let (open, close) = match self {
                     Self::Tuple(_) => ('(', ')'),

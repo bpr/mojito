@@ -4,8 +4,7 @@
 //! builtin type, or to a `mojito` gap type where upstream has none, and
 //! folds nothing. Each type holds every field its kind holds, so Pliron's
 //! uniquing is exact identity: a type's parameter slots are
-//! `kgen.param_expr` keys ([`ParamKey`]), whose identity keeps spellings and
-//! decorations.
+//! `kgen.param_expr` keys ([`ParamKey`]), whose identity keeps spellings.
 //!
 //! No function maps a handle back to a [`Ty`]. A reader asks a handle what it
 //! is with [`dyn_cast`] and [`isa`], as upstream reads an `mlir::Type`, and

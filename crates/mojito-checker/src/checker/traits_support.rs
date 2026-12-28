@@ -5,7 +5,7 @@ use super::overload_support::explicit_parameter_names;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::param_expr::fold::comparison_holds;
-use mojito_types::types::{FuncTy, TransferSet};
+use mojito_types::types::FuncTy;
 use mojito_types::types::{GeneratorTy, TyKind};
 
 pub(super) use mojito_types::types::same_generator_signature;
@@ -453,7 +453,6 @@ pub(super) fn method_func_ty(
         conventions: method.conventions.clone(),
         ref_params: method.ref_params.clone(),
         ref_return: method.ref_return.clone().map(Box::new),
-        transfers: TransferSet::default(),
         defaults: None,
     }
 }

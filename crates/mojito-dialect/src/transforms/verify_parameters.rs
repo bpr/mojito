@@ -958,11 +958,9 @@ impl<'a> ParameterCollector<'a> {
     fn value(&mut self, value: &PayloadValue) -> Held {
         match value {
             PayloadValue::Type(ty) => self.ty(*ty),
-            PayloadValue::Tuple(values)
-            | PayloadValue::List(values)
-            | PayloadValue::Set {
-                elements: values, ..
-            } => values.iter().try_for_each(|value| self.value(value)),
+            PayloadValue::Tuple(values) | PayloadValue::List(values) => {
+                values.iter().try_for_each(|value| self.value(value))
+            }
             _ => Ok(()),
         }
     }

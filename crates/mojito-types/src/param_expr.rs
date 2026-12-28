@@ -38,6 +38,7 @@ use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::IntLiteral;
 use mojito_common::token::SourceSpan;
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -627,7 +628,7 @@ impl ParamContext {
             return self.boolean(true);
         }
         if let (Some(a), Some(b)) = (left.as_constant(), right.as_constant()) {
-            return self.boolean(identity_eq(a, b));
+            return self.boolean(a == b);
         }
         let (left, right) = ordered(left, right);
         self.make(MetaTy::bool(), ParamKind::Identical(left, right))
@@ -2199,12 +2200,6 @@ impl ParamContext {
         let Some(shared) = &self.shared else {
             return expr.clone();
         };
-        // A payload carrying checked decorations (a callable type's inferred
-        // transfer effects) is equal to its undecorated twin, so sharing one
-        // node would hand one occurrence another's effects.
-        if expr.carries_decorations() {
-            return expr.clone();
-        }
         let existing = shared.lookup_or_insert(expr);
         let counter = if existing.is_some() {
             &shared.hits
@@ -2218,17 +2213,10 @@ impl ParamContext {
     /// The context's node equal to `ty`, which becomes it when the context
     /// holds none yet, as MLIR's context uniques a type; `ty` itself when
     /// the context is detached.
-    ///
-    /// A type carrying a decoration its equality leaves out
-    /// ([`Ty::carries_decorations`]) is not shared, since sharing its node
-    /// would hand one occurrence another's decoration.
     pub fn intern_ty(&self, ty: &Ty) -> Ty {
         let Some(shared) = &self.shared else {
             return ty.clone();
         };
-        if ty.carries_decorations() {
-            return ty.clone();
-        }
         let existing = shared.lookup_or_insert_ty(ty);
         let counter = if existing.is_some() {
             &shared.type_hits
@@ -4156,18 +4144,6 @@ impl ParamContext {
             }
             MetaTy::Tuple(elements) => MetaTy::Tuple(each(elements)?),
             MetaTy::List(elements) => MetaTy::List(each(elements)?),
-            MetaTy::Set(elements) => MetaTy::Set(each(elements)?),
-            MetaTy::Dict(entries) => MetaTy::Dict(
-                entries
-                    .iter()
-                    .map(|(key, value)| {
-                        Ok((
-                            self.replace_meta(key, bindings, depth)?,
-                            self.replace_meta(value, bindings, depth)?,
-                        ))
-                    })
-                    .collect::<Result<_, ParamError>>()?,
-            ),
             MetaTy::ParamList(element) => {
                 MetaTy::ParamList(Box::new(self.replace_meta(element, bindings, depth)?))
             }
@@ -4955,14 +4931,6 @@ impl ParamExpr {
         }
     }
 
-    pub(crate) fn carries_decorations(&self) -> bool {
-        matches!(self.kind(), ParamKind::StructValue { .. })
-            || self
-                .embedded_types()
-                .into_iter()
-                .any(|ty| crate::types::mentions(ty, &carries_transfers))
-    }
-
     fn rank(&self) -> u8 {
         match self.kind() {
             ParamKind::Constant(_) => 0,
@@ -5219,15 +5187,18 @@ pub enum ParamKind {
     Hole { kind: HoleKind, token: u64 },
 }
 
-/// The construction a [`ParamKind::StructValue`] folded from: shown and
-/// elaborated, but every spelling of one struct value is equal and hashes
-/// alike, so identity is the fields'.
+/// The construction a [`ParamKind::StructValue`] folded from, shown and
+/// elaborated.
+///
+/// Every spelling of one struct value is equal and hashes alike, so two of
+/// them are one parameter by their fields. A context keeps each spelling a
+/// node of its own ([`is_one_node`]).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Spelling(pub ParamExpr);
 
 impl PartialEq for Spelling {
-    fn eq(&self, _: &Self) -> bool {
-        true
+    fn eq(&self, other: &Self) -> bool {
+        !COMPARING_NODES.get() || self.0 == other.0
     }
 }
 
@@ -5939,8 +5910,6 @@ pub enum MetaTy {
     Trait(Ty),
     Tuple(Vec<Self>),
     List(Vec<Self>),
-    Dict(Vec<(Self, Self)>),
-    Set(Vec<Self>),
     /// An ordered list of one element meta-type: a variadic pack's binder.
     ParamList(Box<Self>),
 }
@@ -5980,12 +5949,7 @@ impl MetaTy {
             Self::Type => true,
             Self::Trait(ty) => Self::trait_typed(ty.clone()).as_ref() == Some(self),
             Self::ParamList(element) => element.is_canonical(),
-            Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
-                elements.iter().all(Self::is_canonical)
-            }
-            Self::Dict(entries) => entries
-                .iter()
-                .all(|(key, value)| key.is_canonical() && value.is_canonical()),
+            Self::Tuple(elements) | Self::List(elements) => elements.iter().all(Self::is_canonical),
         }
     }
 
@@ -6047,13 +6011,6 @@ impl MetaTy {
             Self::Value(_) | Self::Type => self.clone(),
             Self::Tuple(metas) => Self::Tuple(each(metas)),
             Self::List(metas) => Self::List(each(metas)),
-            Self::Set(metas) => Self::Set(each(metas)),
-            Self::Dict(entries) => Self::Dict(
-                entries
-                    .iter()
-                    .map(|(key, value)| (key.erased(), value.erased()))
-                    .collect(),
-            ),
             Self::ParamList(element) => Self::ParamList(Box::new(element.erased())),
         }
     }
@@ -6125,13 +6082,6 @@ impl MetaTy {
             CtValue::Str(text) => Self::value(Ty::string_literal_of(text)),
             CtValue::Tuple(values) => Self::Tuple(all(values)),
             CtValue::List(values) => Self::List(all(values)),
-            CtValue::Dict { entries, .. } => Self::Dict(
-                entries
-                    .iter()
-                    .map(|(key, value)| (Self::of_value(key), Self::of_value(value)))
-                    .collect(),
-            ),
-            CtValue::Set { elements, .. } => Self::Set(all(elements)),
             CtValue::Dtype(_) => Self::value(Ty::kgen_dtype()),
             CtValue::Simd { dtype, lanes } => {
                 Self::value(crate::types::canonical_simd_ty(*dtype, lanes.len() as i64))
@@ -6237,15 +6187,6 @@ impl MetaTy {
             Self::List(elements) => {
                 Self::List(elements.iter().map(|e| e.substitute(subst)).collect())
             }
-            Self::Set(elements) => {
-                Self::Set(elements.iter().map(|e| e.substitute(subst)).collect())
-            }
-            Self::Dict(entries) => Self::Dict(
-                entries
-                    .iter()
-                    .map(|(key, value)| (key.substitute(subst), value.substitute(subst)))
-                    .collect(),
-            ),
             Self::Type => self.clone(),
             Self::Trait(ty) => {
                 Self::trait_typed(crate::types::substitute(ty, subst)).unwrap_or(Self::Type)
@@ -6275,13 +6216,6 @@ impl MetaTy {
             Self::ParamList(element) => Self::ParamList(Box::new(element.try_map_types(map)?)),
             Self::Tuple(elements) => Self::Tuple(each(elements, map)?),
             Self::List(elements) => Self::List(each(elements, map)?),
-            Self::Set(elements) => Self::Set(each(elements, map)?),
-            Self::Dict(entries) => Self::Dict(
-                entries
-                    .iter()
-                    .map(|(key, value)| Ok((key.try_map_types(map)?, value.try_map_types(map)?)))
-                    .collect::<Result<_, E>>()?,
-            ),
             Self::Type => Self::Type,
             Self::Trait(ty) => Self::trait_typed(map(ty)?).unwrap_or(Self::Type),
         })
@@ -6293,12 +6227,7 @@ impl MetaTy {
         match self {
             Self::Value(ty) => crate::types::is_symbolic(ty),
             Self::ParamList(element) => element.is_symbolic(),
-            Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
-                elements.iter().any(Self::is_symbolic)
-            }
-            Self::Dict(entries) => entries
-                .iter()
-                .any(|(key, value)| key.is_symbolic() || value.is_symbolic()),
+            Self::Tuple(elements) | Self::List(elements) => elements.iter().any(Self::is_symbolic),
             Self::Trait(ty) => crate::types::is_symbolic(ty),
             Self::Type => false,
         }
@@ -6313,12 +6242,9 @@ impl MetaTy {
                 matches!(inner.kind(), TyKind::Param { .. })
             }),
             Self::ParamList(element) => element.has_free_parameters(),
-            Self::Tuple(elements) | Self::List(elements) | Self::Set(elements) => {
+            Self::Tuple(elements) | Self::List(elements) => {
                 elements.iter().any(Self::has_free_parameters)
             }
-            Self::Dict(entries) => entries
-                .iter()
-                .any(|(key, value)| key.has_free_parameters() || value.has_free_parameters()),
             Self::Type | Self::Trait(_) => false,
         }
     }
@@ -6355,17 +6281,6 @@ impl fmt::Display for MetaTy {
             Self::Trait(ty) => write!(f, "{ty}"),
             Self::Tuple(metas) => list(f, "ComptimeTuple", metas),
             Self::List(metas) => list(f, "ComptimeList", metas),
-            Self::Set(metas) => list(f, "ComptimeSet", metas),
-            Self::Dict(entries) => {
-                write!(f, "ComptimeDict[")?;
-                for (index, (key, value)) in entries.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{key}: {value}")?;
-                }
-                write!(f, "]")
-            }
             Self::ParamList(element) => write!(f, "ParamList[{element}]"),
         }
     }
@@ -6885,87 +6800,27 @@ pub struct ParamStats {
     pub contexts: u64,
 }
 
-/// Whether two parameter expressions bind one parameter identity.
+/// Whether `left` and `right` are one node of a context: equal, with every
+/// construction within them spelled alike.
 ///
-/// Two constants compare by their declared type and then [`identity_eq`],
-/// as upstream compares typed attributes (`#kgen.int<4> : Int` is not
-/// `: IntLiteral`); two residuals by their canonical node.
-pub fn same_parameter(left: &ParamExpr, right: &ParamExpr) -> bool {
-    match (left.as_constant(), right.as_constant()) {
-        (Some(left_value), Some(right_value)) => {
-            left.meta() == right.meta() && identity_eq(left_value, right_value)
+/// Two spellings of one struct value are one parameter, which `==` answers,
+/// and two nodes, so a context that uniques a node never shows one
+/// construction by another's call.
+pub(crate) fn is_one_node<T: PartialEq>(left: &T, right: &T) -> bool {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COMPARING_NODES.set(self.0);
         }
-        (None, None) => left == right,
-        _ => false,
     }
+    let _outer = Restore(COMPARING_NODES.replace(true));
+    left == right
 }
 
-/// Whether two concrete values are the same parameter identity.
-///
-/// This is the comparison type arguments use. A dictionary's or set's display
-/// spelling is
-/// materialization metadata, and a callable type's transfer effects are
-/// checked decorations; neither takes part.
-pub fn identity_eq(left: &CtValue, right: &CtValue) -> bool {
-    let all = |a: &[CtValue], b: &[CtValue]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| identity_eq(a, b))
-    };
-    match (left, right) {
-        (CtValue::Tuple(a), CtValue::Tuple(b)) | (CtValue::List(a), CtValue::List(b)) => all(a, b),
-        (CtValue::Set { elements: a, .. }, CtValue::Set { elements: b, .. }) => all(a, b),
-        (CtValue::Dict { entries: a, .. }, CtValue::Dict { entries: b, .. }) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|((ak, av), (bk, bv))| identity_eq(ak, bk) && identity_eq(av, bv))
-        }
-        (
-            CtValue::Struct { name, fields },
-            CtValue::Struct {
-                name: other,
-                fields: other_fields,
-            },
-        ) => {
-            name == other
-                && fields.len() == other_fields.len()
-                && fields
-                    .iter()
-                    .zip(other_fields)
-                    .all(|((an, av), (bn, bv))| an == bn && identity_eq(av, bv))
-        }
-        _ => left == right,
-    }
-}
-
-/// The hash matching [`identity_eq`]: what that comparison ignores, this
-/// leaves out.
-pub fn identity_hash<H: Hasher>(value: &CtValue, state: &mut H) {
-    std::mem::discriminant(value).hash(state);
-    match value {
-        CtValue::Tuple(values)
-        | CtValue::List(values)
-        | CtValue::Set {
-            elements: values, ..
-        } => {
-            for value in values {
-                identity_hash(value, state);
-            }
-        }
-        CtValue::Dict { entries, .. } => {
-            for (key, value) in entries {
-                identity_hash(key, state);
-                identity_hash(value, state);
-            }
-        }
-        CtValue::Struct { name, fields } => {
-            name.hash(state);
-            for (field, value) in fields {
-                field.hash(state);
-                identity_hash(value, state);
-            }
-        }
-        scalar => scalar.hash(state),
-    }
+thread_local! {
+    /// Whether [`Spelling`]s compare by their construction: set for the span
+    /// of one [`is_one_node`].
+    static COMPARING_NODES: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Debug, Default)]
@@ -6992,7 +6847,10 @@ impl ContextState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bucket = table.entry(ty.digest()).or_default();
-        let found = bucket.iter().find(|candidate| *candidate == ty).cloned();
+        let found = bucket
+            .iter()
+            .find(|candidate| is_one_node(*candidate, ty))
+            .cloned();
         if found.is_none() {
             bucket.push(ty.clone());
         }
@@ -7008,7 +6866,10 @@ impl ContextState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let bucket = table.entry(expr.0.fingerprint).or_default();
-        let found = bucket.iter().find(|candidate| *candidate == expr).cloned();
+        let found = bucket
+            .iter()
+            .find(|candidate| is_one_node(*candidate, expr))
+            .cloned();
         if found.is_none() {
             bucket.push(expr.clone());
         }
@@ -7365,11 +7226,6 @@ fn is_scalar_domain(ty: &Ty) -> bool {
 /// function's symbol.
 fn is_function(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::Func(_) | TyKind::GenericFunc(_))
-}
-
-fn carries_transfers(ty: &Ty) -> bool {
-    ty.callable()
-        .is_some_and(|func| !func.transfers.0.is_empty())
 }
 
 fn ordered(left: ParamExpr, right: ParamExpr) -> (ParamExpr, ParamExpr) {

@@ -10,7 +10,7 @@ use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
+use mojito_types::types::{FuncTy, GenericFuncTy};
 use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind, is_simd_length};
 
 /// Current Mojo treats a bare `def(...)` in a general type position (struct
@@ -703,7 +703,6 @@ impl Checker {
                 .collect(),
             ref_params: self.lower_callable_ref_param_sigs(decls, &regular)?,
             ref_return,
-            transfers: TransferSet::default(),
             defaults: None,
         }))
         .into())

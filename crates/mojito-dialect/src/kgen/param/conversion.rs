@@ -22,8 +22,7 @@ use super::domain::{
 };
 use super::scalar::{host_scalar, lane_vector, vector as lanes_of};
 use super::value::{
-    PayloadEntry, PayloadValue, constant, constant_of, is_symbolic, spelled_value, type_of,
-    typed_constant,
+    PayloadValue, constant, constant_of, is_symbolic, spelled_value, type_of, typed_constant,
 };
 use super::{ParamKey, order};
 use crate::kgen::types::{
@@ -194,47 +193,6 @@ fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Option<P
                 },
             };
             return each(values, element).map(Value::List);
-        }
-        Value::Set { elements, .. } => {
-            let arguments = arguments_of(ctx, ty, LangItem::Set)?;
-            let ([element] | [element, _]) = arguments.as_slice() else {
-                return None;
-            };
-            let mut distinct: Vec<Value> = Vec::with_capacity(elements.len());
-            for element in each(elements, *element)? {
-                if !distinct
-                    .iter()
-                    .any(|held| order::same_value(ctx, held, &element))
-                {
-                    distinct.push(element);
-                }
-            }
-            return Some(Value::Set {
-                spelling: Some(ty),
-                elements: distinct,
-            });
-        }
-        Value::Dict { entries, .. } => {
-            let arguments = arguments_of(ctx, ty, LangItem::Dict)?;
-            let ([key_type, value_type] | [key_type, value_type, _]) = arguments.as_slice() else {
-                return None;
-            };
-            let mut distinct: Vec<PayloadEntry> = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let key = materialized(ctx, &entry.key, *key_type)?;
-                let value = materialized(ctx, &entry.value, *value_type)?;
-                match distinct
-                    .iter_mut()
-                    .find(|held| order::same_value(ctx, &held.key, &key))
-                {
-                    Some(held) => held.value = value,
-                    None => distinct.push(PayloadEntry { key, value }),
-                }
-            }
-            return Some(Value::Dict {
-                spelling: Some(ty),
-                entries: distinct,
-            });
         }
         Value::Variant { .. }
         | Value::Pointer { .. }

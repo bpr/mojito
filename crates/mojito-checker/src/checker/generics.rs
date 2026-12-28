@@ -918,10 +918,7 @@ fn unify_operator_pattern(
                 true
             }
             std::collections::hash_map::Entry::Occupied(slot) => {
-                mojito_types::param_expr::same_parameter(
-                    slot.get(),
-                    &ParamContext::detached().argument_node(actual.clone()),
-                )
+                *slot.get() == ParamContext::detached().argument_node(actual.clone())
             }
         };
     }

@@ -41,7 +41,7 @@ builtin.module @main
             
         }
     };
-    kgen.func () [] [builtin_sym_name: builtin.identifier same, mojito_symbol: builtin.string "same", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Flat" []>) -> (lit.struct <"Flat" []>)>, <[Unspelled], <false, false>, <Default, [], Plain, []>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Flat" []>) -> (lit.struct <"Flat" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain, []>>, <[<"f", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
+    kgen.func () [] [builtin_sym_name: builtin.identifier same, mojito_symbol: builtin.string "same", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Flat" []>) -> (lit.struct <"Flat" []>)>, <[Unspelled], <false, false>, <Default, [], Plain>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Flat" []>) -> (lit.struct <"Flat" []>)>, <[Unspelled], <false, false>, <Default, [Plain], Plain>>, <[<"f", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block10v1(r1_v0: lit.struct <"Flat" []>) !0:
         r90_v1 = mojito.value_copy (r1_v0) [] []: <(lit.struct <"Flat" []>) -> (lit.struct <"Flat" []>)> !1;

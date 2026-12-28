@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3734**.
+Next free ID: **R3735**.
 
 ## Ordered Work
 
@@ -2915,6 +2915,11 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     `List[Pointer[Int, Self.o]]` is "expected a pointer whose origin is the
     supplied 'o' argument". R3038 has the same shape over a display with
     elements.
+  - Probe: `put(b, Pointer(to=a))` over `def put[o: Origin[mut=False]](mut b:
+    Bag[o], p: Pointer[Int, o])`, `struct Bag[o: Origin[mut=False]]`, and `var
+    b = Bag(Pointer(to=a))` is "arguments bind conflicting origins for
+    parameter 'b'", with no cast in the program. It runs through `var f =
+    put[origin_of(a)]`.
   - Found while landing R3486 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -8171,6 +8176,20 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `(S.f)()` and `var x = S.f; x()`; the pin prints the result of
     each.
   - Found while landing R452 (2026-11-12).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3734 A `comptime` alias of a generic function with an unbound
+  parameter is rejected**
+
+  `comptime f = show` over `def show[T: Writable](x: T)`, then `f(3)`, is
+  "cannot use parametric function as a runtime closure: parameter 'T' of type
+  'Writable' is not bound". The pin runs it, inferring `T` at each call.
+  - Probe: the alias in a function and at module scope fail the same way, and
+    `f(3)` and `f("a")` print `3` and `a` at the pin.
+  - The check that refuses it is right for a runtime `var f = show`, which the
+    pin refuses in the same words.
+  - Found while landing R610 (2026-12-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13716,27 +13735,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - The lever: one compilation context reaches every phase that builds a
     type, carried by `CheckedProgram` across the waist, and `Ty::new`
     takes it.
+  - Probe: two struct values of one value and two spellings are equal and
+    are two nodes (`param_expr::is_one_node`), so equality between two nodes
+    of one context still compares their fields.
   - Found while landing R585 (2026-10-10).
   - Depends on R610.
-  - Model: Opus, Not Planned.
-
-- [ ] **R610 A type carries decorations its identity leaves out**
-
-  A callable type's transfer effects and a dictionary or set value
-  argument's display spelling ride inside a `Ty` but take no part in its
-  equality or hash, so a uniquing table must refuse such a type.
-  - `Ty::carries_decorations` reports them, and `ParamContext::intern_ty`
-    and `ParamContext::intern` decline to share such a node.
-  - Upstream's uniqued types carry no payload their identity ignores.
-  - The lever: transfer effects move to the callable value's checked facts,
-    and the display spelling to the display's own record.
-  - Probe: `kgen.func` holds a function type's transfer effects in its
-    `#lit.fn_origin_metadata` as `PayloadTransfer`
-    (`crates/mojito-dialect/src/lit/signature.rs`), which no upstream
-    attribute has a slot for, so two types equal by `Ty` are two Pliron
-    types.
-  - Found while landing R585 (2026-10-10).
-  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3160 An op's location is fused from its results' spans, where
@@ -15941,14 +15944,13 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3074 A compile-time tuple, list, dictionary, or set is typed one
-  meta-type per element, not as its library struct**
+- [ ] **R3074 A compile-time tuple or list is typed one meta-type per
+  element, not as its library struct**
 
   Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
-  `List[T]`, `Dict[K, V]`, `Set[T]`), but `MetaTy::Tuple`, `List`, `Dict`,
-  and `Set` keep one meta-type per element, so their `kgen.param_expr`
-  attributes are typed by the gap types `mojito.meta_tuple`,
-  `mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`
+  `List[T]`), but `MetaTy::Tuple` and `List` keep one meta-type per element,
+  so their `kgen.param_expr` attributes are typed by the gap types
+  `mojito.meta_tuple` and `mojito.meta_list`
   (`crates/mojito-dialect/src/mojito.rs`).
   - Probe: `comptime xs = [1, 2]` is a `MetaTy::List` of two distinct
     `IntLiteral` types, where upstream's value is a `List[Int]`.

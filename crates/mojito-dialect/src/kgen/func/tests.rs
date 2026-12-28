@@ -8,8 +8,8 @@ use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     AddressSpaceSlot, CallableDefault, ConstraintOperand, FuncTy, GeneratorTy, GenericConstraint,
-    GenericFuncTy, OriginMutability, PackPredicateRef, ParamDecl, TransferEffect, TransferSet,
-    TrivialLifecycle, Ty, TyArg, TyKind,
+    GenericFuncTy, OriginMutability, PackPredicateRef, ParamDecl, TrivialLifecycle, Ty, TyArg,
+    TyKind,
 };
 use pliron::context::Context;
 use pliron::parsable::{Parsable, parse_from_str};
@@ -17,10 +17,9 @@ use pliron::printable::Printable;
 use pliron::r#type::TypeHandle;
 
 use crate::kgen::param::domain::spelled_type;
-use crate::kgen::types::FuncType;
 use crate::kgen::utils::function;
 use crate::lit::type_decl_info::is_parametric_function;
-use crate::types::{dyn_cast, import_type};
+use crate::types::import_type;
 
 pub fn samples(params: &ParamContext) -> Vec<Ty> {
     let bare = |mutate: fn(&mut FuncTy)| -> Ty {
@@ -103,7 +102,6 @@ fn func(params: usize) -> FuncTy {
         conventions: vec![None; params],
         ref_params: vec![None; params],
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     }
 }
@@ -140,12 +138,11 @@ fn sig_origins(params: &ParamContext) -> Vec<SigOrigin> {
         ),
         SigOrigin::Union(vec![SigOrigin::Param(0), SigOrigin::Self_]),
         SigOrigin::Infer,
-        SigOrigin::Carried(Ty::int()),
     ]
 }
 
 /// A signature setting every field: each convention, both markers with
-/// both collectors, a typed `raises`, `ref` contracts, and a transfer over
+/// both collectors, a typed `raises`, and `ref` contracts, the result's over
 /// every contract origin form.
 fn full_func(params: &ParamContext) -> FuncTy {
     let origins = sig_origins(params);
@@ -185,21 +182,10 @@ fn full_func(params: &ParamContext) -> FuncTy {
         conventions: conventions.to_vec(),
         ref_params,
         ref_return: Some(Box::new(RefSig {
-            origin: SigOrigin::Projected(Box::new(SigOrigin::Infer), Vec::new()),
+            origin: SigOrigin::Union(origins),
             mutability: SigMutability::Mutable,
             address_space: AddressSpaceSlot::GENERIC,
         })),
-        transfers: TransferSet(
-            origins
-                .into_iter()
-                .map(|src| TransferEffect {
-                    dest: SigOrigin::Self_,
-                    src,
-                    src_is_place: true,
-                    mutable: false,
-                })
-                .collect(),
-        ),
         ..func(count)
     }
 }
@@ -372,32 +358,6 @@ fn an_origin_only_generic_function_stays_a_runtime_function() {
     assert!(function(&ctx, handle).is_some() && !is_parametric_function(&ctx, handle));
 }
 
-/// Two function types differing only in transfers, which `Ty` equality
-/// leaves out, are two Pliron types.
-#[test]
-fn transfers_keep_types_apart() {
-    let ctx = context();
-    let plain = func(1);
-    let decorated = FuncTy {
-        transfers: TransferSet(vec![TransferEffect {
-            dest: SigOrigin::Self_,
-            src: SigOrigin::Param(0),
-            src_is_place: true,
-            mutable: false,
-        }]),
-        ..func(1)
-    };
-    assert_eq!(plain, decorated);
-    let [plain, decorated] = [plain, decorated]
-        .map(|func| import_type(&ctx, &TyKind::Func(Box::new(func)).into()).expect("imports"));
-    assert_ne!(plain, decorated);
-    let transfers = |handle| {
-        let func = dyn_cast::<FuncType>(&ctx, handle).expect("a function type");
-        func.metadata.origins.transfers.len()
-    };
-    assert_eq!((transfers(plain), transfers(decorated)), (0, 1));
-}
-
 /// Each shape the type does not keep is refused by name.
 #[test]
 fn shapes_the_type_does_not_keep_are_refused() {
@@ -413,6 +373,13 @@ fn shapes_the_type_does_not_keep_are_refused() {
         func.names.pop();
     }));
     refused(with(|func| func.positional_only = Some(0)));
+    refused(with(|func| {
+        func.ref_return = Some(Box::new(RefSig {
+            origin: SigOrigin::Carried(Ty::int()),
+            mutability: SigMutability::Mutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        }));
+    }));
     refused(with(|func| func.positional_only = Some(3)));
     refused(with(|func| func.keyword_only = Some(2)));
     refused(with(|func| {

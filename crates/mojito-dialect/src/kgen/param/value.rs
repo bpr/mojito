@@ -29,9 +29,7 @@ use crate::display::source;
 use crate::kgen::types::{DTypeType, DeferredType, StringType, TargetType, TypeType, VariantType};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::types::{MetaType, StructType, TraitType};
-use crate::mojito::{
-    IndexType, InferType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
-};
+use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
 
@@ -63,18 +61,6 @@ pub enum PayloadValue {
     /// A compile-time list.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     List(Vec<Self>),
-    /// A compile-time dictionary display, with its explicit type if any.
-    #[format("`<` opt($spelling) `; [` vec($entries, CharSpace(`,`)) `]>`")]
-    Dict {
-        spelling: Option<TypeHandle>,
-        entries: Vec<PayloadEntry>,
-    },
-    /// A compile-time set display, with its explicit type if any.
-    #[format("`<` opt($spelling) `; [` vec($elements, CharSpace(`,`)) `]>`")]
-    Set {
-        spelling: Option<TypeHandle>,
-        elements: Vec<Self>,
-    },
     /// `#kgen.dtype.constant`.
     Dtype(PayloadDtype),
     /// A `SIMD` constant: `#pop.simd` over its lanes.
@@ -144,17 +130,12 @@ pub enum PayloadValue {
 
 impl PayloadValue {
     /// The elements a compile-time collection read sees, in order, as
-    /// [`CtValue::comptime_iteration_elements`] gives them: a list's or a
-    /// set's elements, a dictionary's keys, a pack's elements, and those a
-    /// frozen bundled collection holds. `None` for any other value.
+    /// [`CtValue::comptime_iteration_elements`] gives them: a list's
+    /// elements, a pack's, and those a frozen bundled collection holds.
+    /// `None` for any other value.
     pub fn iteration_elements(&self) -> Option<Vec<&Self>> {
         match self {
-            Self::Tuple(values)
-            | Self::List(values)
-            | Self::Set {
-                elements: values, ..
-            } => Some(values.iter().collect()),
-            Self::Dict { entries, .. } => Some(entries.iter().map(|entry| &entry.key).collect()),
+            Self::Tuple(values) | Self::List(values) => Some(values.iter().collect()),
             _ => self.frozen_elements(),
         }
     }
@@ -378,14 +359,6 @@ impl PayloadValue {
     }
 }
 
-/// One dictionary entry.
-#[format("$key `: ` $value")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadEntry {
-    pub key: PayloadValue,
-    pub value: PayloadValue,
-}
-
 /// One frozen struct field.
 #[format("$name `: ` $value")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -533,9 +506,6 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
             .map(|value| import_value(ctx, value))
             .collect::<Result<Vec<_>>>()
     };
-    let spelling = |ty: &Option<mojito_types::types::Ty>| {
-        ty.as_ref().map(|ty| import_type(ctx, ty)).transpose()
-    };
     Ok(match value {
         CtValue::Int(value) => PayloadValue::Int(*value),
         CtValue::UInt(value) => PayloadValue::UInt(*value),
@@ -548,28 +518,6 @@ pub fn import_value(ctx: &Context, value: &CtValue) -> Result<PayloadValue> {
         CtValue::Str(text) => PayloadValue::Str(text.clone()),
         CtValue::Tuple(values) => PayloadValue::Tuple(list(values)?),
         CtValue::List(values) => PayloadValue::List(list(values)?),
-        CtValue::Dict {
-            spelling: ty,
-            entries,
-        } => PayloadValue::Dict {
-            spelling: spelling(ty)?,
-            entries: entries
-                .iter()
-                .map(|(key, value)| {
-                    Ok(PayloadEntry {
-                        key: import_value(ctx, key)?,
-                        value: import_value(ctx, value)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        },
-        CtValue::Set {
-            spelling: ty,
-            elements,
-        } => PayloadValue::Set {
-            spelling: spelling(ty)?,
-            elements: list(elements)?,
-        },
         CtValue::Dtype(dtype) => PayloadValue::Dtype(PayloadDtype(*dtype)),
         CtValue::Simd { dtype, lanes } => PayloadValue::Simd {
             dtype: PayloadDtype(*dtype),
@@ -687,19 +635,6 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
         PayloadValue::None => closed(Ty::none())?,
         PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)?).into(),
         PayloadValue::List(values) => MetaListType::get(ctx, types(values)?).into(),
-        PayloadValue::Set { elements, .. } => MetaSetType::get(ctx, types(elements)?).into(),
-        PayloadValue::Dict { entries, .. } => {
-            let entries = entries
-                .iter()
-                .map(|entry| {
-                    Ok(MetaDictEntry {
-                        key: type_of(ctx, &entry.key)?,
-                        value: type_of(ctx, &entry.value)?,
-                    })
-                })
-                .collect::<Result<_>>()?;
-            MetaDictType::get(ctx, entries).into()
-        }
         PayloadValue::Dtype(_) => DTypeType::get(ctx).into(),
         PayloadValue::Simd { dtype, lanes } => {
             closed(canonical_simd_ty(dtype.0, lanes.len() as i64))?
@@ -808,13 +743,7 @@ pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
         },
         PayloadValue::StoreToMem(values)
         | PayloadValue::Tuple(values)
-        | PayloadValue::List(values)
-        | PayloadValue::Set {
-            elements: values, ..
-        } => any(values),
-        PayloadValue::Dict { entries, .. } => entries.iter().any(|entry| {
-            is_symbolic(ctx, &entry.key, keyed) || is_symbolic(ctx, &entry.value, keyed)
-        }),
+        | PayloadValue::List(values) => any(values),
         PayloadValue::Struct { fields, .. } => fields
             .iter()
             .any(|field| is_symbolic(ctx, &field.value, keyed)),
@@ -869,10 +798,6 @@ fn types_parametric(ctx: &Context, ty: TypeHandle) -> bool {
         any(&held.0)
     } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
         any(&held.0)
-    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
-        any(&held.0)
-    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
-        held.0.iter().any(|entry| any(&[entry.key, entry.value]))
     } else {
         is_parametric(ctx, ty)
     }

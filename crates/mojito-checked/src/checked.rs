@@ -6049,7 +6049,22 @@ pub enum GenericSite {
     },
 }
 
-pub use mojito_types::types::{TransferEffect, TransferSet};
+/// A loan-transfer effect inferred from a callable's body: an accepted store
+/// into an outliving destination (`self` or a parameter) whose loan roots at
+/// another parameter or `self`.
+///
+/// Call sites replay the effect against their actuals, installing the
+/// caller-side loan the callee's store implies.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct TransferEffect {
+    pub dest: mojito_types::origin::SigOrigin,
+    pub src: mojito_types::origin::SigOrigin,
+    /// Whether the loan roots at the source parameter's own (borrowed)
+    /// storage — a `mut`/`ref` actual's place is loaned at the call — as
+    /// opposed to loans merely carried by an owned value moving through.
+    pub src_is_place: bool,
+    pub mutable: bool,
+}
 
 /// A higher-order transfer residue.
 ///
@@ -7662,23 +7677,5 @@ impl NodeFacts {
         if let Some(plan) = &self.match_plan {
             self.match_plan = Some(plan.map_operands(map));
         }
-    }
-}
-
-#[cfg(test)]
-mod transfer_set_tests {
-    use super::*;
-
-    #[test]
-    fn transfer_sets_are_transparent_to_type_identity() {
-        // Two otherwise-equal function types must never differ by their
-        // inferred effects; acceptance and coercion do not consult them.
-        let effect = TransferEffect {
-            dest: mojito_types::origin::SigOrigin::Self_,
-            src: mojito_types::origin::SigOrigin::Param(0),
-            src_is_place: false,
-            mutable: true,
-        };
-        assert_eq!(TransferSet(vec![effect]), TransferSet(Vec::new()));
     }
 }

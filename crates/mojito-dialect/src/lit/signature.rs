@@ -1,42 +1,35 @@
 //! Upstream LIT's function metadata, `#lit.fn_origin_metadata`
 //! (`LITAttrs.td`): a function type's captured origins, with the reference
-//! contracts and loan transfers Mojito keeps beside them.
+//! contracts Mojito keeps beside them.
 //!
 //! Upstream's metadata holds `numImplicitOriginDecls`, `captureOrigins`, and
 //! the access promises (`definesInteriorOrigins`, `nestedOriginAccess`,
-//! `accessSets`). The captures are upstream's; the rest of
-//! [`FnOriginMetadata`] is Mojito's own:
-//!
-//! - A `ref` argument's or result's contract ([`PayloadRefSig`]) names
-//!   argument slots, where upstream types the argument `!lit.ref<T, o>`
-//!   over its own implicit origin declarations.
-//! - Loan transfers ([`PayloadTransfer`]) have no upstream attribute.
+//! `accessSets`). The captures are upstream's. A `ref` argument's or result's
+//! contract ([`PayloadRefSig`]) is Mojito's own: it names argument slots, where
+//! upstream types the argument `!lit.ref<T, o>` over its own implicit origin
+//! declarations.
 //!
 //! A contract origin ([`SigPayload`]) is uniqued as an origin is
 //! ([`crate::lit::origin`]), so equal sub-origins share one payload.
 
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
+use pliron::input_err_noloc;
 use pliron::result::Result;
-use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_types::origin::{
     CallableEnvironment, CaptureAccess, CaptureOriginSet, RefSig, SigMutability, SigOrigin,
 };
-use mojito_types::types::{TransferEffect, TransferSet};
 
 use super::origin::{OriginKey, PayloadSeg, import_origin};
-use crate::types::{PayloadAddressSpace, import_type};
+use crate::types::PayloadAddressSpace;
 
 /// One contract origin's node in a Pliron context.
 pub type SigKey = Uniqued<SigPayload>;
 
-/// `#lit.fn_origin_metadata`: the captures, with Mojito's reference contracts
-/// and loan transfers.
-#[format(
-    "`<` $environment `, [` vec($ref_args, CharSpace(`,`)) `], ` $ref_result `, [` vec($transfers, CharSpace(`,`)) `]>`"
-)]
+/// `#lit.fn_origin_metadata`: the captures, with Mojito's reference contracts.
+#[format("`<` $environment `, [` vec($ref_args, CharSpace(`,`)) `], ` $ref_result `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct FnOriginMetadata {
     pub environment: PayloadEnvironment,
@@ -45,7 +38,6 @@ pub struct FnOriginMetadata {
     /// The `ref` result's contract, which upstream's `refresult` effect
     /// marks.
     pub ref_result: PayloadRefArg,
-    pub transfers: Vec<PayloadTransfer>,
 }
 
 impl FnOriginMetadata {
@@ -55,7 +47,6 @@ impl FnOriginMetadata {
         environment: &CallableEnvironment,
         ref_params: &[Option<RefSig>],
         ref_return: Option<&RefSig>,
-        transfers: &TransferSet,
     ) -> Result<Self> {
         Ok(Self {
             environment: PayloadEnvironment::import(ctx, environment)?,
@@ -64,10 +55,6 @@ impl FnOriginMetadata {
                 .map(|sig| PayloadRefArg::import(ctx, sig.as_ref()))
                 .collect::<Result<_>>()?,
             ref_result: PayloadRefArg::import(ctx, ref_return)?,
-            transfers: transfers
-                .iter()
-                .map(|transfer| PayloadTransfer::import(ctx, transfer))
-                .collect::<Result<_>>()?,
         })
     }
 }
@@ -167,28 +154,6 @@ impl PayloadSigMutability {
     }
 }
 
-/// One inferred loan transfer ([`TransferEffect`]). No upstream attribute:
-/// upstream's nearest are `#lit.fn_origin_metadata`'s access sets.
-#[format("`<` $dest ` <- ` $src `, ` $src_is_place `, ` $mutable `>`")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadTransfer {
-    pub dest: SigKey,
-    pub src: SigKey,
-    pub src_is_place: bool,
-    pub mutable: bool,
-}
-
-impl PayloadTransfer {
-    fn import(ctx: &Context, transfer: &TransferEffect) -> Result<Self> {
-        Ok(Self {
-            dest: import_sig(ctx, &transfer.dest)?,
-            src: import_sig(ctx, &transfer.src)?,
-            src_is_place: transfer.src_is_place,
-            mutable: transfer.mutable,
-        })
-    }
-}
-
 /// A contract origin ([`SigOrigin`]), one variant per form Mojito keeps apart.
 /// Its roots name argument slots, where upstream's name the function's origin
 /// declarations.
@@ -216,8 +181,6 @@ pub enum SigPayload {
     Union(Vec<SigKey>),
     /// `#kgen.unknown`: an origin each call infers.
     Infer,
-    /// Every origin a value of this type names: a transfer's source.
-    Carried(TypeHandle),
 }
 
 /// Save `origin` in `ctx`, children first, as it is.
@@ -243,7 +206,11 @@ pub fn import_sig(ctx: &Context, origin: &SigOrigin) -> Result<SigKey> {
                 .collect::<Result<_>>()?,
         ),
         SigOrigin::Infer => SigPayload::Infer,
-        SigOrigin::Carried(ty) => SigPayload::Carried(import_type(ctx, ty)?),
+        SigOrigin::Carried(ty) => {
+            return input_err_noloc!(
+                "the origins a `{ty}` names are a transfer's source, which no `ref` contract is"
+            );
+        }
     };
     Ok(Uniqued::new(ctx, node))
 }

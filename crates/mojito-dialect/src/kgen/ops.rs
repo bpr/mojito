@@ -45,7 +45,6 @@ use pliron::verify_err;
 use mojito_checked::declaration::InlineLevel;
 
 use mojito_types::origin::CallableEnvironment;
-use mojito_types::types::TransferSet;
 
 use super::declared_signature::verify_declaration;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
@@ -559,13 +558,7 @@ pub fn concrete_signature(
             conventions.len()
         );
     }
-    let origins = FnOriginMetadata::import(
-        ctx,
-        &CallableEnvironment::default(),
-        &[],
-        None,
-        &TransferSet::default(),
-    )?;
+    let origins = FnOriginMetadata::import(ctx, &CallableEnvironment::default(), &[], None)?;
     let metadata = FnMetadata {
         conventions,
         effects,
@@ -765,7 +758,6 @@ mod tests {
             conventions: vec![None; count],
             ref_params: vec![None; count],
             ref_return: None,
-            transfers: mojito_types::types::TransferSet::default(),
             defaults: None,
         }
     }

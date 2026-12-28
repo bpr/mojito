@@ -7551,12 +7551,9 @@ fn meta_names_binder(
         MetaTy::Value(ty) => mojito_types::types::names_binder(ty, binder),
         MetaTy::Type | MetaTy::Trait(_) => false,
         MetaTy::ParamList(element) => meta_names_binder(element, binder),
-        MetaTy::Tuple(elements) | MetaTy::List(elements) | MetaTy::Set(elements) => elements
+        MetaTy::Tuple(elements) | MetaTy::List(elements) => elements
             .iter()
             .any(|element| meta_names_binder(element, binder)),
-        MetaTy::Dict(entries) => entries
-            .iter()
-            .any(|(key, value)| meta_names_binder(key, binder) || meta_names_binder(value, binder)),
     }
 }
 

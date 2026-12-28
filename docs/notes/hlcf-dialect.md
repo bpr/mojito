@@ -458,7 +458,7 @@ MIR form.
 | `mojito.trap_if` (`mojito_trap_category`) | none: upstream's library asserts what the VM traps on, or leaves it undefined | no MIR form: no import builds one; the passes of the lowering to LLVM write each run-time check as one, of a pointer, a zero divisor, a lane index, or a variant's tag, and `lower-control-flow` lowers it to a branch into the function's trap block for its category (R3219) | none: the VM's traps are the lowering's contract |
 | `mojito.runtime_pack`, `mojito.variadic_pack` | a `VariadicPack` of references, a `VariadicList` | `TyKind::RuntimePack` 10 in 8, `TyKind::VariadicPack` 0, built for a collector's storage (`call_defaults.rs`). `std`: 0 registers | R3151 |
 | `mojito.comptime_list` | the `List` struct | `TyKind::ComptimeList`: 0. `std`: 0 registers | R3074 |
-| `mojito.meta_tuple`, `meta_list`, `meta_set`, `meta_dict` | the `Tuple`, `List`, `Set`, or `Dict` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
+| `mojito.meta_tuple`, `meta_list` | the `Tuple` or `List` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
 | `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
 | `#mojito.uniqued_loc` | nothing: MLIR uniques every location | no MIR form: the import for the lowering to LLVM gives each op a fused location that holds a key to the context's one copy (R3216); the round trip builds none | R3223 (a Pliron release) |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
@@ -508,11 +508,11 @@ Four types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.runtime_pack` (`TyKind::RuntimePack`), `mojito.variadic_pack`
 (`VariadicPack`), `mojito.comptime_list` (`ComptimeList`), and
 `mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
-that does not carry its type, R3073). Four more type the compile-time
-aggregate meta-types (§Parameter attribute): `mojito.meta_tuple`,
-`mojito.meta_list`, `mojito.meta_dict`, and `mojito.meta_set`, one
-meta-type per element where upstream types the `Tuple`, `List`, `Dict`, or
-`Set` struct (R3074). `mojito.index` stands in for MLIR's builtin `index`
+that does not carry its type, R3073). Two more type the compile-time
+aggregate meta-types (§Parameter attribute): `mojito.meta_tuple` and
+`mojito.meta_list`, one meta-type per element where upstream types the
+`Tuple` or `List` struct (R3074). A compile-time dictionary or set is a
+frozen struct over its storage, typed as its struct. `mojito.index` stands in for MLIR's builtin `index`
 until a Pliron release carries `builtin.index` (R3109). Its gap is in
 Pliron, not in MIR, and so is `mojito.unrealized_conversion_cast`'s,
 MLIR's builtin cast, which step 3's lowering passes need (R3186).
@@ -977,8 +977,7 @@ R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's
-   spelling, a binder's name, a type's decorations, and a hole's token are
-   all kept, so the MIR text round trip (decision 6) keeps its bytes. Two
+   spelling, a binder's name, and a hole's token are all kept, so the MIR text round trip (decision 6) keeps its bytes. Two
    struct values equal by their fields but spelled apart are two keys.
 3. **Types cross as their own Pliron types** (§Types mapping, §Callable
    types). Nothing in the dialect encodes a `Ty`; binding owners cross as
@@ -1058,9 +1057,9 @@ Notes:
   bounds, which Mojito's decl-ref meta-type (`MetaTy::Type`) does not
   carry as upstream's `!lit.trait<…>` does.
 - **Identity is exact.** Each type holds every field its kind holds, and
-  its slots are `kgen.param_expr` keys, so a binder's spelling and a
-  value's decorations are kept: two binders equal by `ParamRef` but
-  spelled apart are two types.
+  its slots are `kgen.param_expr` keys, so a binder's and a construction's
+  spellings are kept: two binders equal by `ParamRef` but spelled apart are
+  two types.
 
 `dialect_census --types` round-trips every root type the census visits
 (each type site, type argument, variant alternative, and value
@@ -1088,7 +1087,7 @@ keeps more than upstream's slots.
 | `FunctionType values` | `builtin.function` | the inputs in call order (`FuncTy::call_layout`: regular arguments, the positional collector at `keyword_only`, or after every regular argument when none is keyword-only, the keyword collector), then the implicit `__error__` input for a typed `raises`, then a declaration's implicit `byref_result` input; one result, `ret`, `None` for a `byref_result` declaration |
 | `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a keyword collector's as `Unspelled` too, a positional collector's its `variadic_convention`, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
 | `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
-| `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args`, `ref_result` (R3171), and `transfers` (R610) |
+| `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args` and `ref_result` (R3171) |
 | `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false, and an unnamed collector (R3176) |
 
 **`GenericFunc` and `Generator` are

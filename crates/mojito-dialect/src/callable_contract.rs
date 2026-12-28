@@ -195,7 +195,7 @@ mod tests {
     use mojito_types::origin::CallableEnvironment;
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId};
     use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{FuncTy, GenericFuncTy, ParamDecl, TransferSet, Ty, TyArg, TyKind};
+    use mojito_types::types::{FuncTy, GenericFuncTy, ParamDecl, Ty, TyArg, TyKind};
 
     use crate::types::{import_ty_args, import_type};
 
@@ -221,7 +221,6 @@ mod tests {
             conventions: vec![None],
             ref_params: vec![None],
             ref_return: None,
-            transfers: TransferSet::default(),
             defaults: None,
         }
     }

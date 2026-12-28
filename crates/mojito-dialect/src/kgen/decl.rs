@@ -38,7 +38,7 @@ use pliron::r#type::TypeHandle;
 use mojito_checked::declaration::{FunctionDeclaration, FunctionProvenance, InlineLevel};
 use mojito_common::slot::VarId;
 use mojito_types::origin::{CallableEnvironment, RefTy};
-use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
+use mojito_types::types::{FuncTy, Ty, TyKind};
 
 use super::func::{PayloadConvention, import_func, import_generator};
 use super::ops::Signature;
@@ -148,7 +148,6 @@ pub fn import_declaration(
         conventions: Vec::new(),
         ref_params: vec![None; count + receiver],
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     };
     if declaration.receiver_ref.is_some()
@@ -357,7 +356,6 @@ pub fn undeclared_signature(ctx: &Context, name: &str) -> Result<Signature> {
         conventions: Vec::new(),
         ref_params: Vec::new(),
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     };
     Ok(Signature {

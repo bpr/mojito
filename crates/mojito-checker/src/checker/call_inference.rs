@@ -1236,13 +1236,6 @@ impl Checker {
             _ => std::borrow::Cow::Borrowed(&[][..]),
         };
         self.apply_call_through_effects(name, &callee_decls, None, param_args, args, &span)?;
-        // A function-typed VALUE carries its origin def's effects on the
-        // type; replay those too (the name-keyed entry above covers direct
-        // and nested calls by declaration name).
-        let carried = contract_transfer_effects(&ty);
-        if !carried.is_empty() {
-            self.replay_transfer_effects(carried, None, args, &span, &TySubst::new())?;
-        }
         // A callable struct value dispatches `Struct.__call__`; replay its
         // effects with the callee binding as the receiver actual.
         if let Some((struct_name, _)) = ty.kind().as_non_pointer_struct() {

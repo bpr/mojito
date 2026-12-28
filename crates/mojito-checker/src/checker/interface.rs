@@ -676,9 +676,6 @@ struct ProjectedBinding {
     environment: mojito_types::origin::CallableEnvironment,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,
     ref_return: Option<Box<mojito_types::origin::RefSig>>,
-    /// Its transfers, unless they are the transfer effects its record
-    /// summarizes for it.
-    transfers: Option<mojito_types::types::TransferSet>,
 }
 
 /// A struct whose row leaves its declared facts to its lowered declaration.
@@ -1220,21 +1217,12 @@ impl DeclarationInterface {
             ) else {
                 continue;
             };
-            let summarized = ProjectedBinding {
-                transfers: None,
-                ..projected.clone()
-            };
-            let projected = [summarized, projected]
-                .into_iter()
-                .find(|projected| {
-                    same_bytes(&projected.clone().ty(declaration, lowered), &binding.ty)
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "the lowered declaration of `{}` says other than its check of its type",
-                        binding.name
-                    )
-                })?;
+            if !same_bytes(&projected.clone().ty(declaration), &binding.ty) {
+                return Err(format!(
+                    "the lowered declaration of `{}` says other than its check of its type",
+                    binding.name
+                ));
+            }
             binding.ty = Ty::none();
             self.projected_bindings.push(projected);
         }
@@ -1329,7 +1317,7 @@ impl DeclarationInterface {
                 .binary_search_by(|binding| binding.name.cmp(&projected.name))
                 .map(|position| &mut self.bindings[position])
                 .map_err(|_| format!("function `{}` has no binding", projected.name))?;
-            binding.ty = projected.ty(declaration, lowered);
+            binding.ty = projected.ty(declaration);
         }
         Ok(())
     }
@@ -1757,16 +1745,15 @@ impl ProjectedBinding {
     /// What the `def` type `ty` of the binding `name` says beyond its
     /// lowered declaration; `None` for any other type.
     fn of(name: &str, ty: &Ty) -> Option<Self> {
-        let (generic, environment, ref_params, ref_return, transfers) = match ty.kind() {
+        let (generic, environment, ref_params, ref_return) = match ty.kind() {
             TyKind::Func(func) => {
                 let FuncTy {
                     environment,
                     ref_params,
                     ref_return,
-                    transfers,
                     ..
                 } = &**func;
-                (false, environment, ref_params, ref_return, transfers)
+                (false, environment, ref_params, ref_return)
             }
             TyKind::GenericFunc(generic) => {
                 let GenericFuncTy {
@@ -1775,12 +1762,11 @@ impl ProjectedBinding {
                             environment,
                             ref_params,
                             ref_return,
-                            transfers,
                             ..
                         },
                     ..
                 } = &**generic;
-                (true, environment, ref_params, ref_return, transfers)
+                (true, environment, ref_params, ref_return)
             }
             _ => return None,
         };
@@ -1790,21 +1776,11 @@ impl ProjectedBinding {
             environment: environment.clone(),
             ref_params: ref_params.clone(),
             ref_return: ref_return.clone(),
-            transfers: Some(transfers.clone()),
         })
     }
 
-    /// The binding's type, whose lowered declaration is `declaration` in
-    /// `lowered`.
-    fn ty(self, declaration: &FunctionDeclaration, lowered: &LoweredDeclaration) -> Ty {
-        let transfers = self.transfers.unwrap_or_else(|| {
-            mojito_types::types::TransferSet(
-                lowered
-                    .transfer_effects(&self.name)
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-        });
+    /// The binding's type, whose lowered declaration is `declaration`.
+    fn ty(self, declaration: &FunctionDeclaration) -> Ty {
         let params = declaration.value_types();
         let func = FuncTy {
             environment: self.environment,
@@ -1822,7 +1798,6 @@ impl ProjectedBinding {
             conventions: declaration.param_conventions.clone(),
             ref_params: self.ref_params,
             ref_return: self.ref_return,
-            transfers,
             defaults: None,
         };
         if self.generic {

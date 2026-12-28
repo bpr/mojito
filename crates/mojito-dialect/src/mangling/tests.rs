@@ -5,8 +5,8 @@ use mojito_types::origin::{Mutability, Origin, OriginParamId, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, FuncTy, GenericFuncTy, ParamDecl, SimdDtype, SimdWidth, TransferSet, Ty,
-    TyArg, TyKind, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
+    AddressSpaceSlot, FuncTy, GenericFuncTy, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
 };
 
 use super::*;
@@ -41,7 +41,6 @@ fn takes(tys: Vec<Ty>, variadic: Option<Ty>, keywords: Option<Ty>) -> FuncTy {
         conventions: vec![None; count],
         ref_params: vec![None; count],
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     }
 }

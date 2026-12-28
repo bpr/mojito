@@ -14,7 +14,7 @@ use mojito_common::timing;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
-use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
+use mojito_types::types::{FuncTy, GenericFuncTy};
 
 impl Checker {
     pub fn check_program(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
@@ -4395,7 +4395,6 @@ impl Checker {
             conventions: caller_regular.iter().map(|p| p.convention).collect(),
             ref_params,
             ref_return: ref_return.map(Box::new),
-            transfers: TransferSet::default(),
             defaults: None,
         };
         let view_return = self.view_return_origins(

@@ -866,14 +866,6 @@ fn param_expr_closed_specialization_keys() {
             "t2[i1;b0;]".to_string(),
         ),
         (CtValue::List(vec![CtValue::Int(1)]), "l1[i1;]".to_string()),
-        (
-            CtValue::dict(None, vec![(CtValue::Str("k".into()), CtValue::Int(1))]),
-            "m1[s1:ki1;]".to_string(),
-        ),
-        (
-            CtValue::set(None, vec![CtValue::Int(9)]),
-            "h1[i9;]".to_string(),
-        ),
         (CtValue::Dtype(Dtype::Float32), "Dfloat32;".to_string()),
         (
             CtValue::Simd {
@@ -891,7 +883,7 @@ fn param_expr_closed_specialization_keys() {
         ),
         (CtValue::Type(Ty::int()), "y3:Int".to_string()),
     ];
-    assert_eq!(concrete.len(), 15);
+    assert_eq!(concrete.len(), 13);
     for (value, encoding) in &concrete {
         assert_eq!(
             mangle("f", std::slice::from_ref(value)),

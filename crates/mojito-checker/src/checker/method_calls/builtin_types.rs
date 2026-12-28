@@ -203,9 +203,8 @@ impl Checker {
     }
 
     /// Type a call through a callable-typed struct field: validate the
-    /// arguments against the stored contract, replay any value-carried
-    /// transfer effects, and record the field's callable type, so the call
-    /// is the invocation of the field's read.
+    /// arguments against the stored contract and record the field's callable
+    /// type, so the call is the invocation of the field's read.
     pub(super) fn infer_field_invocation(
         &self,
         span: SourceSpan,
@@ -223,10 +222,6 @@ impl Checker {
             kwargs,
         )?;
         self.record_call_environment_effects(span.clone(), callable, &[], &[], args, kwargs)?;
-        let carried = contract_transfer_effects(callable);
-        if !carried.is_empty() {
-            self.replay_transfer_effects(carried, None, args, &span, &TySubst::new())?;
-        }
         if let Some(target) = self.indirect_callable_target(callable) {
             self.record_at(span.clone()).overload_target = Some(target);
         }

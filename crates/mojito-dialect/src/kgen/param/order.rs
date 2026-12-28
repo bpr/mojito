@@ -2,9 +2,9 @@
 //! `ParameterAttr::compare`: the order [`mojito_types::param_expr::order`]
 //! gives, over keys and type handles.
 //!
-//! A key's identity is finer than a parameter's: it keeps a binder's name, a
-//! struct value's spelling, and a type's decorations. So a fold asks [`same`],
-//! never `==`, whether two operands are one parameter.
+//! A key's identity is finer than a parameter's: it keeps a binder's name and a
+//! struct value's spelling. So a fold asks [`same`], never `==`, whether two
+//! operands are one parameter.
 
 use std::cmp::Ordering;
 
@@ -38,8 +38,7 @@ use crate::lit::signature::{
 };
 use crate::lit::{origin::PayloadSeg, types as lit};
 use crate::mojito::{
-    ComptimeListType, MetaDictType, MetaListType, MetaSetType, MetaTupleType, RuntimePackType,
-    VariadicPackType,
+    ComptimeListType, MetaListType, MetaTupleType, RuntimePackType, VariadicPackType,
 };
 use crate::pop::memory::pointer_struct;
 use crate::pop::types as pop;
@@ -363,13 +362,6 @@ fn value_term(ctx: &Context, value: &PayloadValue) -> Part {
         PayloadValue::Str(value) => form(5, [text(value)]),
         PayloadValue::Tuple(held) => form(6, [values(held)]),
         PayloadValue::List(held) => form(7, [values(held)]),
-        PayloadValue::Dict { entries, .. } => form(
-            8,
-            [list(entries, |entry| {
-                parts([value_term(ctx, &entry.key), value_term(ctx, &entry.value)])
-            })],
-        ),
-        PayloadValue::Set { elements, .. } => form(9, [values(elements)]),
         PayloadValue::Dtype(dtype) => form(10, [number(dtype.0.code())]),
         PayloadValue::Simd { dtype, lanes } => form(
             11,
@@ -552,15 +544,6 @@ fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Part {
         typed(name, [types(&held.0)])
     } else if let Some(held) = dyn_cast::<MetaListType>(ctx, handle) {
         typed(name, [types(&held.0)])
-    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, handle) {
-        typed(name, [types(&held.0)])
-    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, handle) {
-        typed(
-            name,
-            [list(&held.0, |entry| {
-                parts([ty(entry.key), ty(entry.value)])
-            })],
-        )
     } else if let Some(held) = dyn_cast::<IntegerType>(ctx, handle) {
         typed(name, [number(held.width())])
     } else if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, handle) {
@@ -760,7 +743,6 @@ fn signature_term(ctx: &Context, origin: SigKey) -> Part {
             form(7, [list(members, |member| signature_term(ctx, *member))])
         }
         SigPayload::Infer => form(8, []),
-        SigPayload::Carried(held) => form(9, [ty(*held)]),
     }
 }
 

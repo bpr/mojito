@@ -354,7 +354,7 @@ fn verify_implicit_arguments(
 }
 
 /// Check that `func` holds nothing a function *type* alone does: an
-/// environment, a `ref` contract, or a loan transfer.
+/// environment or a `ref` contract.
 fn verify_contracts(loc: &Location, name: &str, func: &FuncType) -> Result<()> {
     let origins = &func.metadata.origins;
     if origins.environment != PayloadEnvironment::Default
@@ -363,11 +363,10 @@ fn verify_contracts(loc: &Location, name: &str, func: &FuncType) -> Result<()> {
             .ref_args
             .iter()
             .any(|sig| *sig != PayloadRefArg::Plain)
-        || !origins.transfers.is_empty()
     {
         return verify_err!(
             loc.clone(),
-            "declaration `{name}`'s signature holds no environment, `ref` contract, or transfer"
+            "declaration `{name}`'s signature holds no environment or `ref` contract"
         );
     }
     let regular = func.args.pogs.iter().filter(|pog| {

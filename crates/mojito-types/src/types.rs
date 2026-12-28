@@ -15,61 +15,11 @@ use std::sync::{Arc, LazyLock};
 use crate::ct::CtValue;
 use crate::param_expr::{
     HoleKind, MetaTy, ParamBindings, ParamContext, ParamError, ParamExpr, ParamId, ParamKind,
-    ParamRef,
+    ParamRef, is_one_node,
 };
 use crate::symbol_ref::SymbolRef;
 use mojito_ast::ast::{ArgConvention, Dtype};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-
-/// A loan-transfer effect inferred from a callable's body: an accepted store
-/// into an outliving destination (`self` or a parameter) whose loan roots at
-/// another parameter or `self`.
-///
-/// Call sites replay the effect against their actuals, installing the
-/// caller-side loan the callee's store implies.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct TransferEffect {
-    pub dest: crate::origin::SigOrigin,
-    pub src: crate::origin::SigOrigin,
-    /// Whether the loan roots at the source parameter's own (borrowed)
-    /// storage — a `mut`/`ref` actual's place is loaned at the call — as
-    /// opposed to loans merely carried by an owned value moving through.
-    pub src_is_place: bool,
-    pub mutable: bool,
-}
-
-/// Inferred transfer effects riding a checked function type, so a call through
-/// a function-typed VALUE replays the effects of the `def` the value came
-/// from.
-///
-/// Transparent to type identity: two otherwise-equal function types never
-/// differ by their inferred effects, and acceptance/coercion must not consult
-/// them — a `def(...)` contract cannot spell effects (Mojo has no such
-/// syntax), so soundness comes from call-site replay off the value's type,
-/// never from acceptance filtering.
-#[derive(Debug, Clone, Default, Eq, serde::Serialize, serde::Deserialize)]
-pub struct TransferSet(pub Vec<TransferEffect>);
-
-impl TransferSet {
-    /// Iterate the canonical transfer effects retained by a callable type.
-    pub fn iter(&self) -> impl Iterator<Item = &TransferEffect> {
-        self.0.iter()
-    }
-}
-
-impl std::hash::Hash for TransferSet {
-    /// Hashes nothing, matching the always-equal `PartialEq` below: a type's
-    /// hash must not see metadata its identity ignores.
-    fn hash<H: std::hash::Hasher>(&self, _state: &mut H) {}
-}
-
-impl PartialEq for TransferSet {
-    /// Always equal BY DESIGN: the set is metadata on the type, not part of
-    /// its identity. See the type-level comment before relying on `==`.
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
 
 /// A checked type expression denoted by a Type-meta-type parameter
 /// expression.
@@ -1566,11 +1516,11 @@ impl Ty {
     }
 
     /// The type of variant `rebuilt`, keeping this handle when a rewrite
-    /// left the variant as it was, a decoration equality leaves out
-    /// included ([`Self::carries_decorations`]).
+    /// left the variant as it was, each construction's spelling included
+    /// ([`is_one_node`]).
     #[must_use]
     pub fn reusing(&self, rebuilt: TyKind) -> Self {
-        if *self.kind() == rebuilt && !redecorates_an_argument(self.kind(), &rebuilt) {
+        if is_one_node(self.kind(), &rebuilt) {
             self.clone()
         } else {
             Self::new(rebuilt)
@@ -1590,13 +1540,6 @@ impl Ty {
     /// The node's cached hash of its variant.
     pub(crate) fn digest(&self) -> u64 {
         self.0.digest
-    }
-
-    /// Whether the type, at any depth, carries a decoration its equality
-    /// leaves out: a callable's transfer effects, or a dictionary or set
-    /// value's display spelling.
-    pub fn carries_decorations(&self) -> bool {
-        !self.is_closed() && decorated(self)
     }
 
     /// The signature of a callable type, generic or not.
@@ -2149,9 +2092,6 @@ pub struct FuncTy {
     pub conventions: Vec<Option<ArgConvention>>,
     pub ref_params: Vec<Option<crate::origin::RefSig>>,
     pub ref_return: Option<Box<crate::origin::RefSig>>,
-    /// Identity-transparent inferred transfer effects; see
-    /// [`TransferSet`].
-    pub transfers: TransferSet,
     /// The function whose declared defaults fill the arguments a call
     /// through a value of this type leaves out, applied to the arguments
     /// of the binders in scope around it (its struct's, or the enclosing
@@ -2243,7 +2183,6 @@ impl FuncTy {
             conventions: self.conventions.clone(),
             ref_params: self.ref_params.clone(),
             ref_return: self.ref_return.clone(),
-            transfers: self.transfers.clone(),
             defaults,
         })
     }
@@ -5255,7 +5194,7 @@ pub type TySubst = HashMap<ParamId, Ty>;
 /// Origins participate in checked identity but erase from the runtime ABI,
 /// exactly like a pointer's origin — a parameterized iterator's `origin`
 /// argument distinguishes checked types without changing lowering.
-#[derive(Debug, Clone, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TyArg {
     Ty(Ty),
     /// A value argument, upstream's typed attribute: a constant node when
@@ -5293,39 +5232,6 @@ pub enum OriginKind {
     #[default]
     Origin,
     Set,
-}
-
-impl PartialEq for TyArg {
-    /// Value arguments compare by parameter identity
-    /// ([`crate::param_expr::identity_eq`]): a residual by its canonical
-    /// node, a constant by its value, with a display's spelling left out.
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Ty(left), Self::Ty(right)) => left == right,
-            (Self::Val(left), Self::Val(right)) => crate::param_expr::same_parameter(left, right),
-            (Self::Origin(left, left_kind), Self::Origin(right, right_kind)) => {
-                left_kind == right_kind && left == right
-            }
-            _ => false,
-        }
-    }
-}
-
-impl std::hash::Hash for TyArg {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
-        match self {
-            Self::Ty(ty) => ty.hash(state),
-            Self::Val(expr) => match expr.as_constant() {
-                Some(value) => crate::param_expr::identity_hash(value, state),
-                None => expr.hash(state),
-            },
-            Self::Origin(origin, kind) => {
-                origin.hash(state);
-                kind.hash(state);
-            }
-        }
-    }
 }
 
 /// A value argument's API, whose meaning does not depend on how
@@ -7830,7 +7736,6 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
                 conventions,
                 ref_params,
                 ref_return,
-                transfers,
                 defaults,
             },
     } = &**generic;
@@ -7873,7 +7778,6 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
             conventions: conventions.clone(),
             ref_params: ref_params.clone(),
             ref_return: ref_return.clone(),
-            transfers: transfers.clone(),
             defaults: defaults.clone(),
         }))
         .into(),
@@ -8524,8 +8428,8 @@ pub struct EraseDefaults;
 
 /// Rebuild `ty` through `rewrite`.
 ///
-/// Conventions, transfer effects, and an origin's own binder pass through:
-/// they are checked decorations, not parameter positions. An expression
+/// Conventions and an origin's own binder pass through: they are not
+/// parameter positions. An expression
 /// within an origin (`o._get_element[i]`) is one, and so is a reference's or
 /// pointer's symbolic mutability, its binder's read like any `mut=`
 /// argument.
@@ -8852,19 +8756,6 @@ pub fn rewrite_value(value: &CtValue, rewrite: &mut dyn TyRewrite) -> Result<CtV
         CtValue::PopArray { element, elements } => CtValue::PopArray {
             element: rewrite_ty(element, rewrite)?,
             elements: all(elements, rewrite)?,
-        },
-        CtValue::Set { spelling, elements } => CtValue::Set {
-            spelling: spelling.clone(),
-            elements: all(elements, rewrite)?,
-        },
-        CtValue::Dict { spelling, entries } => CtValue::Dict {
-            spelling: spelling.clone(),
-            entries: entries
-                .iter()
-                .map(|(key, value)| {
-                    Ok((rewrite_value(key, rewrite)?, rewrite_value(value, rewrite)?))
-                })
-                .collect::<Result<_, ParamError>>()?,
         },
         CtValue::Struct { name, fields } => CtValue::Struct {
             name: name.clone(),
@@ -9567,16 +9458,9 @@ fn ct_value_symbolic_in(value: &CtValue, keyed: bool) -> bool {
             .flatten()
             .any(|value| ct_value_symbolic_in(value, keyed)),
         CtValue::StoreToMem(referent) => ct_value_symbolic_in(referent, keyed),
-        CtValue::Tuple(values)
-        | CtValue::List(values)
-        | CtValue::Set {
-            elements: values, ..
-        } => values
+        CtValue::Tuple(values) | CtValue::List(values) => values
             .iter()
             .any(|value| ct_value_symbolic_in(value, keyed)),
-        CtValue::Dict { entries, .. } => entries.iter().any(|(key, value)| {
-            ct_value_symbolic_in(key, keyed) || ct_value_symbolic_in(value, keyed)
-        }),
         CtValue::Type(ty) => symbolic_in(ty, keyed),
         CtValue::Struct { fields, .. } => fields
             .iter()
@@ -9863,95 +9747,6 @@ fn mentions_below(ty: &Ty, predicate: &dyn Fn(&Ty) -> bool, skip_closed: bool) -
     }
 }
 
-/// [`Ty::carries_decorations`], below the closedness check.
-fn decorated(ty: &Ty) -> bool {
-    let callable = |func: &FuncTy| {
-        !func.transfers.0.is_empty()
-            || func
-                .params
-                .iter()
-                .chain(std::iter::once(&func.ret))
-                .chain(&func.variadic)
-                .chain(&func.kw_variadic)
-                .chain(&func.error)
-                .any(Ty::carries_decorations)
-    };
-    match ty.kind() {
-        TyKind::Func(func) => callable(func),
-        TyKind::GenericFunc(generic) => callable(&generic.func),
-        TyKind::Overload(types)
-        | TyKind::Tuple(types)
-        | TyKind::RuntimePack(types)
-        | TyKind::Variant(types) => types.iter().any(Ty::carries_decorations),
-        TyKind::Param { callable_bound, .. } => {
-            callable_bound.as_ref().is_some_and(Ty::carries_decorations)
-        }
-        TyKind::Assoc { base, args, .. } => {
-            base.carries_decorations() || args.iter().any(argument_decorated)
-        }
-        kind if let Some((element, address_space)) = kind.address_parts() => {
-            address_space
-                .expr()
-                .is_some_and(ParamExpr::carries_decorations)
-                || element.carries_decorations()
-        }
-        TyKind::Struct(_, arguments) => arguments.iter().any(argument_decorated),
-        TyKind::ComptimeList(element)
-        | TyKind::ParamList(element)
-        | TyKind::AnyStruct(element)
-        | TyKind::VariadicPack(element) => element.carries_decorations(),
-        TyKind::LitRefPack { elements, .. } => elements.iter().any(Ty::carries_decorations),
-        TyKind::PopArray { size, element } => {
-            matches!(size, ArraySize::Expr(expr) if expr.carries_decorations())
-                || element.carries_decorations()
-        }
-        TyKind::LitOrigin(LitOriginMut::Expr(expr)) => expr.carries_decorations(),
-        TyKind::Ref(reference) => reference.referent.carries_decorations(),
-        TyKind::Dependent(dependent) => dependent.expr().carries_decorations(),
-        TyKind::KgenSimd { dtype, width } => {
-            matches!(dtype, SimdDtype::Expr(expr) if expr.carries_decorations())
-                || matches!(width, SimdWidth::Expr(expr) if expr.carries_decorations())
-        }
-        TyKind::KgenAddressSimd {
-            width: SimdWidth::Expr(expr),
-        } => expr.carries_decorations(),
-        _ => false,
-    }
-}
-
-fn argument_decorated(argument: &TyArg) -> bool {
-    match argument {
-        TyArg::Ty(ty) => ty.carries_decorations(),
-        TyArg::Val(_) => match argument.as_residual() {
-            Some(expr) => expr.carries_decorations(),
-            None => argument.as_value().is_some_and(value_decorated),
-        },
-        TyArg::Origin(origin, ..) => {
-            origin.any_symbolic_expr(&mut |mutability| mutability.carries_decorations())
-        }
-    }
-}
-
-/// Whether a compile-time value carries a display spelling or a decorated
-/// type.
-fn value_decorated(value: &CtValue) -> bool {
-    match value {
-        CtValue::Dict { spelling, entries } => {
-            spelling.is_some()
-                || entries
-                    .iter()
-                    .any(|(key, value)| value_decorated(key) || value_decorated(value))
-        }
-        CtValue::Set { spelling, elements } => {
-            spelling.is_some() || elements.iter().any(value_decorated)
-        }
-        CtValue::Tuple(values) | CtValue::List(values) => values.iter().any(value_decorated),
-        CtValue::Struct { fields, .. } => fields.iter().any(|(_, field)| value_decorated(field)),
-        CtValue::Type(ty) => ty.carries_decorations(),
-        _ => false,
-    }
-}
-
 /// The storage behind a [`Ty`]: its variant with the variant's cached facts.
 #[derive(Clone)]
 struct TyNode {
@@ -9976,23 +9771,6 @@ impl TyNode {
         kind.hash(&mut hasher);
         hasher.finish()
     }
-}
-
-/// Whether `rebuilt`, equal to `kind`, rebuilt one of its argument types to
-/// another node carrying a decoration equality leaves out
-/// ([`Ty::carries_decorations`]).
-fn redecorates_an_argument(kind: &TyKind, rebuilt: &TyKind) -> bool {
-    let (before, after) = match (kind, rebuilt) {
-        (TyKind::Struct(_, before), TyKind::Struct(_, after)) => (before, after),
-        (TyKind::Assoc { args: before, .. }, TyKind::Assoc { args: after, .. }) => (before, after),
-        _ => return false,
-    };
-    before.iter().zip(after).any(|pair| match pair {
-        (TyArg::Ty(before), TyArg::Ty(after)) => {
-            !before.ptr_eq(after) && after.carries_decorations()
-        }
-        _ => false,
-    })
 }
 
 /// Whether one struct argument is closed; see [`Ty::is_closed`].
@@ -11762,7 +11540,6 @@ mod encoding_tests {
                     address_space: crate::types::AddressSpaceSlot::GENERIC,
                 })],
                 ref_return: None,
-                transfers: TransferSet::default(),
                 defaults: None,
             },
         }));
@@ -12968,7 +12745,6 @@ mod generic_callable_identity_tests {
                 conventions: vec![None],
                 ref_params: vec![None],
                 ref_return: None,
-                transfers: TransferSet::default(),
                 defaults: None,
             },
         }))

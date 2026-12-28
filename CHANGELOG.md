@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A type holds nothing its identity leaves out (R610), as upstream's uniqued
+  types hold nothing, so a compilation's context shares every type and parameter
+  it is given. A function type no longer lists what its function's body stores:
+  a function value's type gives a stored argument and its destination one
+  origin, which is what keeps the source alive. So a printed
+  `#lit.fn_origin_metadata` has no transfer list, and `mojito opt` and `exec`
+  refuse an artifact that has one. The compile-time dictionary and set constants,
+  with `mojito.meta_dict` and `mojito.meta_set`, are gone, since nothing built
+  one: such a value is its library struct. No program's output changes.
+
 - Nothing below the emitter converts a dialect type, parameter, constant, or
   declaration to the check's Rust form any more, and the conversions are deleted
   (R3565). The dead-symbol, duplicate-function, and dead-argument passes read the

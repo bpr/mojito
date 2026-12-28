@@ -35,8 +35,8 @@ use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{self, resolve, type_shape};
 use super::param::value::{
-    PayloadCell, PayloadEntry, PayloadMemory, PayloadValue, PayloadValueField, constant,
-    int_literal, spelled_value, type_of,
+    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, constant, int_literal,
+    spelled_value, type_of,
 };
 use super::param::{
     ParamAttr, ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery,
@@ -57,13 +57,12 @@ use crate::lit::origin::{
     mut_cast, pointer_parts, projected, recast, reference_mutability, static_mutability, union,
 };
 use crate::lit::signature::{
-    FnOriginMetadata, PayloadCapture, PayloadEnvironment, PayloadRefArg, PayloadRefSig,
-    PayloadTransfer, SigKey, SigPayload,
+    FnOriginMetadata, PayloadCapture, PayloadEnvironment, PayloadRefArg, PayloadRefSig, SigKey,
+    SigPayload,
 };
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
 use crate::mojito::{
-    ComptimeListType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
-    RuntimePackType, VariadicPackType,
+    ComptimeListType, MetaListType, MetaTupleType, RuntimePackType, VariadicPackType,
 };
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, is_dataless, isa};
@@ -267,19 +266,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
             PayloadValue::List(values) => PayloadValue::List(self.values(values)?),
             PayloadValue::StoreToMem(values) => PayloadValue::StoreToMem(self.values(values)?),
-            PayloadValue::Set { spelling, elements } => PayloadValue::Set {
-                spelling: *spelling,
-                elements: self.values(elements)?,
-            },
-            PayloadValue::Dict { spelling, entries } => PayloadValue::Dict {
-                spelling: *spelling,
-                entries: self.each_of(entries, |walk, entry| {
-                    Ok(PayloadEntry {
-                        key: walk.value(&entry.key)?,
-                        value: walk.value(&entry.value)?,
-                    })
-                })?,
-            },
             PayloadValue::Struct { name, fields } => PayloadValue::Struct {
                 name: name.clone(),
                 fields: self.each_of(fields, |walk, field| {
@@ -390,18 +376,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         }
         if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
             return Ok(MetaListType::get(ctx, self.each(&held.0, Self::declared)?).into());
-        }
-        if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
-            return Ok(MetaSetType::get(ctx, self.each(&held.0, Self::declared)?).into());
-        }
-        if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
-            let entries = self.each_of(&held.0, |walk, entry| {
-                Ok(MetaDictEntry {
-                    key: walk.declared(entry.key)?,
-                    value: walk.declared(entry.value)?,
-                })
-            })?;
-            return Ok(MetaDictType::get(ctx, entries).into());
         }
         let replaced = self.ty(ty)?;
         Ok(match is_trait(ctx, ty) {
@@ -599,14 +573,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         if let Some(held) = dyn_cast::<GeneratorType>(ctx, ty) {
             return self.generator_type(ty, &held);
         }
-        if [
-            isa::<MetaTupleType>(ctx, ty),
-            isa::<MetaListType>(ctx, ty),
-            isa::<MetaSetType>(ctx, ty),
-            isa::<MetaDictType>(ctx, ty),
-        ]
-        .contains(&true)
-        {
+        if [isa::<MetaTupleType>(ctx, ty), isa::<MetaListType>(ctx, ty)].contains(&true) {
             return self.declared(ty);
         }
         Err(self.unlisted(ty))
@@ -1012,13 +979,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 environment: self.environment(&origins.environment)?,
                 ref_args: self.each_of(&origins.ref_args, Self::contract)?,
                 ref_result: self.contract(&origins.ref_result)?,
-                transfers: self.each_of(&origins.transfers, |walk, transfer| {
-                    Ok(PayloadTransfer {
-                        dest: walk.contract_origin(transfer.dest)?,
-                        src: walk.contract_origin(transfer.src)?,
-                        ..transfer.clone()
-                    })
-                })?,
             },
         };
         let args = self.pog_list(&func.args)?;
@@ -1236,7 +1196,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             SigPayload::Union(members) => {
                 SigPayload::Union(self.each(members, Self::contract_origin)?)
             }
-            SigPayload::Carried(ty) => SigPayload::Carried(self.ty(*ty)?),
         };
         Ok(Uniqued::new(ctx, node))
     }

@@ -560,8 +560,7 @@ pub fn contract_permits_origin(
         | SigPayload::ArgSlot(_)
         | SigPayload::Projected { .. }
         | SigPayload::Union(_)
-        | SigPayload::Infer
-        | SigPayload::Carried(_) => true,
+        | SigPayload::Infer => true,
     }
 }
 
@@ -640,7 +639,7 @@ mod tests {
     use mojito_types::origin::CallableEnvironment;
     use mojito_types::param_expr::ParamRef;
     use mojito_types::symbol_ref::SymbolRef;
-    use mojito_types::types::{FuncTy, TransferSet, Ty, TyKind};
+    use mojito_types::types::{FuncTy, Ty, TyKind};
 
     use crate::types::import_type;
 
@@ -662,7 +661,6 @@ mod tests {
             conventions: vec![convention],
             ref_params: vec![None],
             ref_return: None,
-            transfers: TransferSet::default(),
             defaults: None,
         }))
         .into()

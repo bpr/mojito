@@ -26,9 +26,7 @@ use crate::kgen::types::{
 };
 use crate::kgen::utils::mentions;
 use crate::lit::types::{MetaType, StructType, TraitType};
-use crate::mojito::{
-    IndexType, MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType,
-};
+use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
 
@@ -255,9 +253,7 @@ pub fn holds_value(ctx: &Context, ty: TypeHandle) -> bool {
     !(is_type(ctx, ty)
         || isa::<ParamListType>(ctx, ty)
         || isa::<MetaTupleType>(ctx, ty)
-        || isa::<MetaListType>(ctx, ty)
-        || isa::<MetaSetType>(ctx, ty)
-        || isa::<MetaDictType>(ctx, ty))
+        || isa::<MetaListType>(ctx, ty))
 }
 
 /// Whether `ty` is a list of types, typed by a trait or not.
@@ -340,10 +336,6 @@ pub fn typed_by_binder(ctx: &Context, ty: TypeHandle) -> bool {
         any(&held.0)
     } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
         any(&held.0)
-    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
-        any(&held.0)
-    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
-        held.0.iter().any(|entry| any(&[entry.key, entry.value]))
     } else {
         mentions(ctx, ty, &|held| {
             dyn_cast::<ParamType>(ctx, held)
@@ -381,14 +373,6 @@ pub fn erased(ctx: &Context, ty: TypeHandle) -> TypeHandle {
         MetaTupleType::get(ctx, each(&held.0)).into()
     } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
         MetaListType::get(ctx, each(&held.0)).into()
-    } else if let Some(held) = dyn_cast::<MetaSetType>(ctx, ty) {
-        MetaSetType::get(ctx, each(&held.0)).into()
-    } else if let Some(held) = dyn_cast::<MetaDictType>(ctx, ty) {
-        let entries = held.0.iter().map(|entry| MetaDictEntry {
-            key: erased(ctx, entry.key),
-            value: erased(ctx, entry.value),
-        });
-        MetaDictType::get(ctx, entries.collect()).into()
     } else {
         ty
     }

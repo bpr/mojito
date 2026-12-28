@@ -706,40 +706,6 @@ pub(super) fn struct_declaration(stmt: &Stmt) -> Option<StructDeclaration<'_>> {
     })
 }
 
-/// Merge a callable's committed transfer effects into a function type taken
-/// as a value, so an indirect call replays them from the type itself. Union,
-/// never replacement: a rebake after the entry grew keeps earlier effects.
-pub(super) fn with_transfer_effects(
-    mut callable: Ty,
-    effects: &[mojito_checked::checked::TransferEffect],
-) -> Ty {
-    let missing = callable.callable().is_some_and(|func| {
-        effects
-            .iter()
-            .any(|effect| !func.transfers.0.contains(effect))
-    });
-    if missing {
-        callable.update(|kind| {
-            if let Some(FuncTy { transfers, .. }) = kind.callable_mut() {
-                for effect in effects {
-                    if !transfers.0.contains(effect) {
-                        transfers.0.push(effect.clone());
-                    }
-                }
-            }
-        });
-    }
-    callable
-}
-
-/// The transfer effects carried by a callable value's checked type (empty
-/// for non-callables and for contracts that never had effects baked).
-pub(super) fn contract_transfer_effects(ty: &Ty) -> &[mojito_checked::checked::TransferEffect] {
-    callable_contract_ty(ty)
-        .and_then(Ty::callable)
-        .map_or(&[], |func| &func.transfers.0)
-}
-
 pub(super) fn with_callable_environment(
     mut callable: Ty,
     environment: mojito_types::origin::CallableEnvironment,

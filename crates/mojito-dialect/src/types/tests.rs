@@ -5,7 +5,7 @@ use mojito_types::param_expr::ParamContext;
 use mojito_types::param_expr::{MetaTy, ParamExpr, ParamId, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::LitOriginMut;
-use mojito_types::types::{FuncTy, GenericFuncTy, TransferSet};
+use mojito_types::types::{FuncTy, GenericFuncTy};
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
 
@@ -214,7 +214,6 @@ fn func() -> FuncTy {
         conventions: vec![None],
         ref_params: vec![None],
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     }
 }

@@ -975,19 +975,8 @@ impl Checker {
                 )?;
                 self.record_declared_attributes(expr.source_span(), &attributes);
                 let attributes = attributes.source_order();
-                // Replay the effects the callable VALUE's type carries, and
-                // a callable struct's `Struct.__call__` entry with the
-                // callee expression as the receiver actual.
-                let carried = contract_transfer_effects(&callable);
-                if !carried.is_empty() {
-                    self.replay_transfer_effects(
-                        carried,
-                        None,
-                        args,
-                        &expr.source_span(),
-                        &TySubst::new(),
-                    )?;
-                }
+                // Replay a callable struct's `Struct.__call__` entry with
+                // the callee expression as the receiver actual.
                 if let Some((struct_name, _)) = callable.kind().as_non_pointer_struct() {
                     let method_key = format!("{struct_name}.__call__");
                     let effect_key = target.as_deref().unwrap_or(&method_key);
@@ -1131,7 +1120,6 @@ impl Checker {
                         self.lookup_ref_binding(name)
                             .map_or_else(|| ty.clone(), |reference| reference.referent.clone())
                     })
-                    .map(|ty| self.bake_value_transfer_effects(name, ty))
                     .map(|ty| self.with_named_defaults(name, name, &[], ty))
                     .map_or_else(
                         || match self.raw_list_named(name) {

@@ -8,9 +8,8 @@
 //! What a node holds is a [`Term`], which an [`Order`] opens one node at a
 //! time. [`ExprOrder`] opens a [`ParamExpr`], and `mojito-dialect` opens the
 //! parameter attribute the same way, so the two forms of one parameter order
-//! alike. A part that identity leaves out (a binder's spelling, a struct
-//! value's and a display's, a callable type's transfer effects) is no part
-//! of a term.
+//! alike. A part that equality leaves out (a binder's spelling and a struct
+//! value's) is no part of a term.
 
 use std::cmp::Ordering;
 
@@ -316,13 +315,6 @@ fn value_term(value: &CtValue) -> Part {
         CtValue::Str(value) => form(5, [text(value)]),
         CtValue::Tuple(values) => form(6, [list(values, value_term)]),
         CtValue::List(values) => form(7, [list(values, value_term)]),
-        CtValue::Dict { entries, .. } => form(
-            8,
-            [list(entries, |(key, value)| {
-                Term::Parts(vec![value_term(key), value_term(value)])
-            })],
-        ),
-        CtValue::Set { elements, .. } => form(9, [list(elements, value_term)]),
         CtValue::Dtype(dtype) => form(10, [number(dtype.code())]),
         CtValue::Simd { dtype, lanes } => form(
             11,
@@ -437,13 +429,6 @@ fn meta_term(held: &MetaTy) -> Part {
         MetaTy::ParamList(element) => typed("kgen.param_list", [meta(element)]),
         MetaTy::Tuple(elements) => typed("mojito.meta_tuple", [list(elements, meta)]),
         MetaTy::List(elements) => typed("mojito.meta_list", [list(elements, meta)]),
-        MetaTy::Set(elements) => typed("mojito.meta_set", [list(elements, meta)]),
-        MetaTy::Dict(entries) => typed(
-            "mojito.meta_dict",
-            [list(entries, |(key, value)| {
-                Term::Parts(vec![meta(key), meta(value)])
-            })],
-        ),
     }
 }
 

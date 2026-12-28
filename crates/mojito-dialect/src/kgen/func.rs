@@ -242,7 +242,6 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
             &func.environment,
             &func.ref_params,
             func.ref_return.as_deref(),
-            &func.transfers,
         )?,
     };
     let args = PogList {

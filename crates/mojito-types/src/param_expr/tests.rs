@@ -2,7 +2,7 @@ use super::*;
 use crate::ct::CtLane;
 use crate::origin::CallableEnvironment;
 use crate::types::TyKind;
-use crate::types::{DependentType, FuncTy, TransferEffect, TransferSet, TyArg};
+use crate::types::{DependentType, FuncTy, TyArg};
 use std::collections::hash_map::DefaultHasher;
 
 fn int_param(context: &ParamContext, owner: &str, slot: usize, name: &str) -> ParamExpr {
@@ -33,7 +33,7 @@ fn hash_of(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-fn callable(transfers: TransferSet) -> Ty {
+fn callable() -> Ty {
     TyKind::Func(Box::new(FuncTy {
         environment: CallableEnvironment::default(),
         params: vec![Ty::int()],
@@ -50,20 +50,9 @@ fn callable(transfers: TransferSet) -> Ty {
         conventions: vec![None],
         ref_params: vec![None],
         ref_return: None,
-        transfers,
         defaults: None,
     }))
     .into()
-}
-
-fn one_transfer() -> TransferSet {
-    use crate::origin::SigOrigin;
-    TransferSet(vec![TransferEffect {
-        dest: SigOrigin::Self_,
-        src: SigOrigin::Param(0),
-        src_is_place: true,
-        mutable: false,
-    }])
 }
 
 /// The identities the pinned Mojo accepts (`assets/ok/
@@ -413,44 +402,42 @@ fn constants_keep_bits_order_and_field_identity() {
         context.constant(point(1, 2)).expect("constant").meta(),
         &MetaTy::value(TyKind::Struct(SymbolRef::new("Point"), Vec::new()).into())
     );
-    // A display's spelling is materialization metadata, not identity.
-    let bare = CtValue::set(None, vec![CtValue::Int(1)]);
-    let spelled = CtValue::set(
-        Some(crate::types::set_type(Ty::int())),
-        vec![CtValue::Int(1)],
-    );
-    assert!(identity_eq(&bare, &spelled));
-    assert_eq!(
-        hash_of(&TyArg::value(bare.clone())),
-        hash_of(&TyArg::value(spelled.clone()))
-    );
-    assert_eq!(TyArg::value(bare), TyArg::value(spelled));
 }
 
+/// Two constructions storing the same fields are one parameter and two
+/// nodes, so a context that uniques every node keeps what each one shows,
+/// above it in an expression and inside a type too.
 #[test]
-fn equal_types_hash_equally_and_interning_keeps_decorations() {
-    let plain = callable(TransferSet::default());
-    let decorated = callable(one_transfer());
-    assert_eq!(plain, decorated, "transfer effects are not type identity");
-    assert_eq!(hash_of(&plain), hash_of(&decorated));
-
+fn a_context_keeps_each_spelling_of_a_struct_value() {
     let context = ParamContext::new();
-    let first = context.type_shape(plain);
-    let second = context.type_shape(decorated);
-    assert_eq!(first, second);
-    let effects = |expr: &ParamExpr| match expr.as_constant() {
-        Some(CtValue::Type(ty)) => match ty.kind() {
-            TyKind::Func(func) => func.transfers.0.len(),
-            _ => unreachable!("a callable type"),
-        },
-        _ => unreachable!("a closed type constant"),
+    let n = int_param(&context, "f", 0, "n");
+    let zero = context.constant(CtValue::Int(0)).expect("a constant");
+    let point: Ty = TyKind::Struct(SymbolRef::new("L"), Vec::new()).into();
+    let build = |symbol: &str, args: &[ParamExpr]| {
+        let spelling = context.apply(symbol, args, MetaTy::value(point.clone()));
+        context.struct_value(&[("v".to_string(), n.clone())], &spelling)
     };
-    assert_eq!(effects(&first), 0);
-    assert_eq!(
-        effects(&second),
-        1,
-        "the decorated occurrence keeps its own effects"
-    );
+    let short = || build("L.__init__", std::slice::from_ref(&n));
+    let long = || build("L.__init__$2", &[n.clone(), zero.clone()]);
+    let of = |value: ParamExpr| -> Ty {
+        TyKind::Struct(SymbolRef::new("Tagged"), vec![TyArg::expr(value)]).into()
+    };
+
+    assert_eq!(short(), long());
+    assert_eq!(hash_of(&short()), hash_of(&long()));
+    assert_eq!(context.intern(&short()).to_string(), "L(n)");
+    assert_eq!(context.intern(&long()).to_string(), "L(n, 0)");
+    let ord =
+        |value: &ParamExpr| context.apply("L.ord", std::slice::from_ref(value), MetaTy::int());
+    assert_eq!(ord(&short()), ord(&long()));
+    assert_ne!(ord(&short()).to_string(), ord(&long()).to_string());
+
+    let [short_ty, long_ty] = [short(), long()].map(|value| context.intern_ty(&of(value)));
+    assert_eq!(short_ty, long_ty);
+    assert_ne!(short_ty.to_string(), long_ty.to_string());
+    assert!(short_ty.ptr_eq(&context.intern_ty(&of(short()))));
+    assert!(long_ty.ptr_eq(&context.intern_ty(&of(long()))));
+    assert!(!short_ty.ptr_eq(&long_ty));
 }
 
 #[test]
@@ -1737,7 +1724,7 @@ fn bind_params_folds_a_constant_generator_and_binds_one_partially() {
 /// The type of `def twice[n: Int]() -> Int`: a generator over `n` whose
 /// result is the function at the bound signature.
 fn twice_ty() -> Ty {
-    let TyKind::Func(func) = callable(TransferSet::default()).kind().clone() else {
+    let TyKind::Func(func) = callable().kind().clone() else {
         unreachable!("`callable` builds a function type");
     };
     TyKind::GenericFunc(Box::new(crate::types::GenericFuncTy {

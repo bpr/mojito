@@ -9,9 +9,8 @@
 //! arrive as their own attributes when the payload replaces `ParamKind`
 //! (step 5 of `docs/pliron-future.md`).
 //!
-//! Identity is finer than `ParamExpr` equality: a struct value's spelling,
-//! a binder's name, and a type's decorations are all kept, so a node
-//! is spelled as it was imported.
+//! Identity is finer than `ParamExpr` equality: a struct value's spelling and
+//! a binder's name are kept, so a node is spelled as it was imported.
 //!
 //! Each node is built and folded over keys by the constructor of its kind:
 //! [`operator`] an operator, [`struct_value`] a struct's field and a struct
@@ -45,7 +44,7 @@ use mojito_types::types::{PackPredicateRef, TrivialLifecycle};
 use crate::display::source;
 use crate::kgen::types::{ParamListType, TypeType};
 use crate::lit::origin::{OriginKey, import_origin};
-use crate::mojito::{MetaDictEntry, MetaDictType, MetaListType, MetaSetType, MetaTupleType};
+use crate::mojito::{MetaListType, MetaTupleType};
 use crate::spelled::spelled_leaf;
 use crate::types::import_type;
 
@@ -569,20 +568,6 @@ pub fn import_meta(ctx: &Context, meta: &MetaTy) -> Result<TypeHandle> {
         MetaTy::ParamList(element) => ParamListType::get(ctx, import_meta(ctx, element)?).into(),
         MetaTy::Tuple(elements) => MetaTupleType::get(ctx, list(elements)?).into(),
         MetaTy::List(elements) => MetaListType::get(ctx, list(elements)?).into(),
-        MetaTy::Set(elements) => MetaSetType::get(ctx, list(elements)?).into(),
-        MetaTy::Dict(entries) => MetaDictType::get(
-            ctx,
-            entries
-                .iter()
-                .map(|(key, value)| {
-                    Ok(MetaDictEntry {
-                        key: import_meta(ctx, key)?,
-                        value: import_meta(ctx, value)?,
-                    })
-                })
-                .collect::<Result<_>>()?,
-        )
-        .into(),
     })
 }
 

@@ -170,37 +170,6 @@ pub struct MetaTupleType(pub Vec<TypeHandle>);
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct MetaListType(pub Vec<TypeHandle>);
 
-/// `mojito.meta_set<{…}>`: `MetaTy::Set`, a compile-time set typed one
-/// meta-type per element. Upstream types it as `Set[T]`.
-#[pliron_type(
-    name = "mojito.meta_set",
-    format = "`<{` vec($0, CharSpace(`,`)) `}>`",
-    generate_get = true,
-    verifier = "succ"
-)]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
-pub struct MetaSetType(pub Vec<TypeHandle>);
-
-/// `mojito.meta_dict<{k: v, …}>`: `MetaTy::Dict`, a compile-time dictionary
-/// typed one meta-type per key and per value. Upstream types it as
-/// `Dict[K, V]`.
-#[pliron_type(
-    name = "mojito.meta_dict",
-    format = "`<{` vec($0, CharSpace(`,`)) `}>`",
-    generate_get = true,
-    verifier = "succ"
-)]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
-pub struct MetaDictType(pub Vec<MetaDictEntry>);
-
-/// A `mojito.meta_dict` entry's key and value meta-types.
-#[format("$key `: ` $value")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct MetaDictEntry {
-    pub key: TypeHandle,
-    pub value: TypeHandle,
-}
-
 /// `mojito.span<start, end, origin>`: a span's offsets and origin.
 ///
 /// It holds the byte offsets and the variable the span originates in, the

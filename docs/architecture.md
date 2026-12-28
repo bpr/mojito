@@ -356,8 +356,8 @@ import (every compilation that links the bundled library):
   range in the header; the importer's `Payload` runs every record decode
   inside `decoding_types`, which decodes an entry the first time a record
   refers to it and shares the node with every later reference. An entry
-  is keyed by its own bytes, so a decorated type never shares an entry
-  with its undecorated twin. The section is 0.6 MB smaller than the
+  is keyed by its own bytes, so two spellings of one struct value never
+  share an entry. The section is 0.6 MB smaller than the
   inline types it replaced (2.54 MB to 1.98 MB), and decoding the units
   Hello World reaches takes about 25 ms rather than 30.
 - **A unit's record** (`checked_unit::CheckedUnit`) is a package body as
@@ -2289,10 +2289,12 @@ pointer to storage its context uniques (`mojito_types::types`):
   the declaration types), so lowering, which clones them into registers, shares
   one node per distinct type (`--timings` counts `types.interned` and
   `types.intern_hits`).
-- A type whose decoration equality leaves out (`Ty::carries_decorations`:
-  a callable's transfer effects, a dictionary or set value's display
-  spelling) is never uniqued, since sharing its node would hand one
-  occurrence another's decoration.
+- The context uniques every type and expression it is given; none is
+  refused. The one thing `==` leaves out is the call a folded struct value
+  was built by (`param_expr::Spelling`), which a diagnostic shows and the
+  elaborator runs. Two spellings of one value are equal and are two nodes
+  (`param_expr::is_one_node`), so sharing never shows one by the other's
+  call.
 - Below the check (mono, HIR, the emitter, the artifact reader) types are
   still built without the context, so identity stays structural there:
   equal types may be distinct nodes, and equality falls back to comparing
@@ -7382,13 +7384,13 @@ method's own callers. Augmented assignment needs no dedicated guard: the
 in-place dunder rides ordinary method selection, so its callee effects
 replay at the `+=` site.
 
-Effects also ride checked function types. A `def` name in value position
-bakes its committed effects into the produced `TyKind::Func`/`TyKind::GenericFunc`
-as an identity-transparent `TransferSet` (never part of type equality or
-acceptance — a `def(...)` contract cannot spell effects, so soundness comes
-from call-site replay, not acceptance filtering), with a fixpoint
-observation so a later-grown entry re-bakes. Indirect calls replay from the
-value's type; a callable-struct call replays its `Struct.__call__` entry
+Effects belong to a declaration, never to a function's type: as at the pin,
+two functions of one signature have one type whatever their bodies store. A
+call through a function value (`var f = put`, `f(bag, p)`) replays nothing.
+The value's type gives the stored argument and the destination one origin, so
+the destination's own type names what it borrows
+(`assets/ok/function_value_store_borrows_by_type.mojo`). A callable-struct
+call replays its `Struct.__call__` entry
 with the callee binding as the receiver; overloaded method calls replay the
 selected signature-qualified entry (free-function overloads retain their
 shared bare-name entry); and a trait-method call on a bounded receiver —

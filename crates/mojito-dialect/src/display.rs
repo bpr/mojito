@@ -224,18 +224,6 @@ impl Display for Source<'_, ParameterType> {
             applied(f, "ComptimeTuple", &members.0)
         } else if let Some(members) = dyn_cast::<mojito::MetaListType>(ctx, ty) {
             applied(f, "ComptimeList", &members.0)
-        } else if let Some(members) = dyn_cast::<mojito::MetaSetType>(ctx, ty) {
-            applied(f, "ComptimeSet", &members.0)
-        } else if let Some(members) = dyn_cast::<mojito::MetaDictType>(ctx, ty) {
-            f.write_str("ComptimeDict[")?;
-            write_list(
-                f,
-                members
-                    .0
-                    .iter()
-                    .map(|entry| Pair(show(entry.key), show(entry.value))),
-            )?;
-            f.write_str("]")
         } else {
             write!(f, "{}", source(ctx, ty))
         }
@@ -352,17 +340,8 @@ impl Display for Source<'_, &PayloadValue> {
             PayloadValue::Str(text) | PayloadValue::KgenString(text) => write!(f, "{text:?}"),
             PayloadValue::Tuple(values) => delimited(f, "(", values, ")"),
             PayloadValue::List(values) => delimited(f, "[", values, "]"),
-            PayloadValue::Set { elements, .. } => delimited(f, "{", elements, "}"),
             PayloadValue::PopArray { elements, .. } => delimited(f, "#pop.array<", elements, ">"),
             PayloadValue::StoreToMem(referent) => delimited(f, "store_to_mem(", referent, ")"),
-            PayloadValue::Dict { entries, .. } => {
-                let entries = entries
-                    .iter()
-                    .map(|entry| Pair(source(ctx, &entry.key), source(ctx, &entry.value)));
-                f.write_str("{")?;
-                write_list(f, entries)?;
-                f.write_str("}")
-            }
             PayloadValue::Dtype(dtype) => {
                 let mnemonic = dtype.0.kgen_mnemonic();
                 write!(f, "#kgen.dtype.constant<{mnemonic}> : !kgen.dtype")
@@ -588,15 +567,6 @@ impl Display for Source<'_, &PayloadOperand> {
             }
             PayloadOperand::Expr(key) => write!(f, "{}", source(ctx, *key)),
         }
-    }
-}
-
-/// `key: value`.
-struct Pair<K, V>(K, V);
-
-impl<K: Display, V: Display> Display for Pair<K, V> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.0, self.1)
     }
 }
 

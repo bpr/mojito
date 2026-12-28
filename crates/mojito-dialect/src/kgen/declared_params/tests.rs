@@ -4,7 +4,7 @@
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{CallableEnvironment, Origin, OriginParamId};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
-use mojito_types::types::{FuncTy, OriginMutability, ParamDecl, TransferSet, Ty, TyArg, TyKind};
+use mojito_types::types::{FuncTy, OriginMutability, ParamDecl, Ty, TyArg, TyKind};
 
 use super::*;
 use crate::kgen::func::import_generator;
@@ -67,7 +67,6 @@ fn thin_function() -> Ty {
         conventions: Vec::new(),
         ref_params: Vec::new(),
         ref_return: None,
-        transfers: TransferSet::default(),
         defaults: None,
     }))
     .into()
