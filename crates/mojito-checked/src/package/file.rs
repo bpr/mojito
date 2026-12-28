@@ -49,7 +49,7 @@
 use super::{PackageScope, ProgramConstants, ProgramOverloads};
 use crate::unit::{CheckedUnit, UnitProgram};
 use mojito_common::timing;
-use mojito_dialect::bytecode::SectionWriter;
+use mojito_dialect::bytecode::{SectionWriter, encoding};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::package_declarations::{
     DeclarationRecords, InterfaceTable, LibraryRoot, LoweredDeclaration, PackageBytes,
@@ -63,7 +63,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 364";
+pub const PACKAGE_FORMAT: &str = "mojito-package 365";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.
@@ -175,7 +175,8 @@ impl std::error::Error for PackageError {}
 /// encoding, so the checker residues it encodes refer to the section too.
 /// What each declaration's ops hold it holds as the dialects do, its types
 /// and attributes nodes of `ctx` and entries of the dialects' section
-/// ([`mojito_dialect::bytecode`]).
+/// ([`mojito_dialect::bytecode`]), and `records` runs inside that encoding
+/// too, for the handles a checker residue holds.
 ///
 /// # Errors
 ///
@@ -192,7 +193,7 @@ pub fn write_package(
 ) -> Result<Vec<u8>, PackageError> {
     let mut dialect_types = SectionWriter::new(Some(root));
     let (written, types) = encoding_types(|| {
-        let records = records().map_err(PackageError)?;
+        let records = encoding(ctx, &mut dialect_types, records).map_err(PackageError)?;
         let findings = declaration_findings(declarations, &records);
         if !findings.is_empty() {
             return Err(PackageError(findings.join("; ")));

@@ -274,7 +274,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&anchor, ret, in_loop)?;
         if !temporary && read_only {
-            self.make_reference_immutable(name, &anchor, subject.source_span());
+            self.make_reference_immutable(name, &anchor, subject.source_span())?;
         }
         let ty = self.lookup(name).cloned().ok_or_else(|| {
             TypeError::InvariantViolation("the match subject's anchor was not declared".into())
@@ -293,15 +293,16 @@ impl Checker<'_> {
         name: &str,
         declaration: &Stmt,
         value_span: SourceSpan,
-    ) {
+    ) -> Result<(), TypeError> {
         self.set_binding_mutable(name, false);
         self.record_at(value_span).reference_value_use = Some(false);
         if let Some(mut reference) = self.lookup_ref_binding(name).cloned() {
             reference.mutability = mojito_types::origin::Mutability::Immutable;
             let ty = Ty::new(TyKind::Ref(reference));
-            self.set_binding_type(name, ty.clone());
+            self.set_binding_type(name, ty.clone())?;
             self.record_at(declaration.source_span()).binding_ty = Some(ty);
         }
+        Ok(())
     }
 
     /// What the check proved of how control leaves `stmt`: for a `match`,
@@ -1330,7 +1331,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&declaration, None, false)?;
         if reference && !element.by_reference {
-            self.make_reference_immutable(&name, &declaration, value_span);
+            self.make_reference_immutable(&name, &declaration, value_span)?;
         }
         let ty = self
             .lookup_ref_binding(&name)
@@ -1825,7 +1826,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&declaration, None, false)?;
         if binding == Binding::Bare {
-            self.make_reference_immutable(name, &declaration, value_span);
+            self.make_reference_immutable(name, &declaration, value_span)?;
         }
         commands.program.push(CheckedCommand::Bind {
             declaration: self.emitted_statement(&declaration)?,

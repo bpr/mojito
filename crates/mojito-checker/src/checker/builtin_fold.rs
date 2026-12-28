@@ -470,8 +470,8 @@ impl Checker<'_> {
         f: impl FnOnce(&mut Self, usize) -> T,
     ) -> Option<T> {
         self.in_owner_scope(declaration, |checker| {
-            let slots = checker.registered_slots(declaration, checker.self_ty.as_ref())?;
-            checker.push_param_scope(&slots);
+            let slots = checker.registered_slots(declaration, checker.self_type())?;
+            checker.push_param_scope(&slots).ok()?;
             let level = checker.param_depth() - 1;
             checker.local_comptime_parameters.push(HashMap::new());
             checker.local_comptime_list_types.push(HashMap::new());
@@ -761,7 +761,7 @@ impl Checker<'_> {
                     checker
                         .self_ty
                         .clone()
-                        .is_some_and(|self_ty| checker.is_trivial_register_passable(&self_ty))
+                        .is_some_and(|self_ty| checker.is_trivial_register_passable(self_ty.ty()))
                 })
                 .unwrap_or(true);
             builtin
@@ -790,9 +790,9 @@ impl Checker<'_> {
         &self,
         declaration: &ApplicableDeclaration<'_>,
     ) -> Option<TypeError> {
-        let slots = self.registered_slots(declaration, self.self_ty.as_ref())?;
+        let slots = self.registered_slots(declaration, self.self_type())?;
         let result = match declaration.function.result() {
-            result if result.is_self_annotation() => self.self_ty.clone(),
+            result if result.is_self_annotation() => self.self_type().cloned(),
             result => self.ty_from_anno(result).ok(),
         };
         let runtime = declaration
@@ -1066,7 +1066,7 @@ impl Checker<'_> {
             }
             _ => (&[][..], None),
         };
-        let slots = self.registered_slots(declaration, self.self_ty.as_ref())?;
+        let slots = self.registered_slots(declaration, self.self_type())?;
         let named = |typed: &dyn Fn(&Ty) -> bool| {
             slots
                 .iter()
@@ -1077,8 +1077,7 @@ impl Checker<'_> {
         let mut operations = Operations {
             checker: self,
             receivers: self
-                .self_ty
-                .as_ref()
+                .self_type()
                 .map_or_default(|self_ty| named(&|ty| ty == self_ty)),
             methods,
             owner,
@@ -1137,7 +1136,7 @@ impl Checker<'_> {
                     .folded_construction(declaration, level)
                     .map(FoldedBody::Fields);
             }
-            let self_ty = checker.self_ty.clone();
+            let self_ty = checker.self_type().cloned();
             if let Some(self_ty) = &self_ty {
                 checker.bind_struct_slots(declaration, level, self_ty)?;
             }
@@ -1202,7 +1201,7 @@ impl Checker<'_> {
     ) -> Option<(Ty, Vec<(String, Ty)>)> {
         let declared = self.declared_fields(declaration)?;
         let Some(refined) = declaration.function.refined_self() else {
-            return Some((self.self_ty.clone()?, declared));
+            return Some((self.self_type()?.clone(), declared));
         };
         let refined = self.ty_from_anno(refined).ok()?;
         if let Some(storage) = mojito_types::types::simd_storage(&refined) {
@@ -1320,7 +1319,7 @@ impl Checker<'_> {
         declaration: &ApplicableDeclaration<'_>,
         level: usize,
     ) -> Option<Vec<(String, ParamExpr)>> {
-        let self_ty = self.self_ty.clone()?;
+        let self_ty = self.self_type()?.clone();
         let (constructed, declared) = self.constructed_fields(declaration)?;
         let symbol = self.listed_symbol(declaration)?;
         let mut slots: Vec<ParamExpr> = self

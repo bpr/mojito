@@ -733,8 +733,7 @@ impl Checker<'_> {
     /// checked, the binders `Self` holds.
     pub(in crate::checker) fn self_struct_params(&self) -> Option<&[ParamDecl]> {
         let (owner, _) = self
-            .self_ty
-            .as_ref()
+            .self_type()
             .and_then(mojito_types::types::nominal_parts)?;
         self.structs.get(owner).map(|info| info.params.as_slice())
     }
@@ -1020,7 +1019,7 @@ impl Checker<'_> {
         let (Some(refined), Some(info)) = (&sig.refined_self, self.structs.get(struct_name)) else {
             return Ok(());
         };
-        let refined = mojito_types::types::nominal_parts(refined)
+        let refined = mojito_types::types::nominal_parts(refined.ty())
             .map_or_default(|(_, arguments)| arguments.into_owned());
         let own: Vec<OriginParamId> = declared_origin_binders(&sig.declared).collect();
         for (defined, decl) in refined.iter().zip(&info.params) {
@@ -1077,7 +1076,7 @@ impl Checker<'_> {
                             binder.name,
                             sig.refined_self
                                 .as_ref()
-                                .map_or_else(String::new, Ty::to_string)
+                                .map_or_else(String::new, |instance| instance.ty().to_string())
                         ),
                     });
                 }
@@ -1135,7 +1134,7 @@ impl Checker<'_> {
                 struct_name,
                 &context,
                 params,
-                pattern,
+                pattern.ty(),
                 actual,
                 explicit,
                 &mut bindings,

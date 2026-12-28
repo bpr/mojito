@@ -628,6 +628,10 @@ fn each_type_shows_as_its_ty_does() {
     });
     declare_closure_trait("$closure$1$__storage", &plain);
     declare_closure_trait("$closure$2$__storage", &generic);
+    let declared = |ctx: &Context, storage: &str| {
+        import_type(ctx, &closure_trait::closure_trait(storage)?).ok()
+    };
+    let printer = PrinterContext::with_closure_traits(&ctx, &declared);
     let origin = || TyArg::Origin(Origin::Static, OriginKind::Origin);
     let storages = [
         applied("$closure$1$__storage", vec![]),
@@ -635,13 +639,13 @@ fn each_type_shows_as_its_ty_does() {
         applied("$closure$2$__storage", vec![origin()]),
     ];
     for storage in &storages {
-        let shown = handle(&ctx, storage).display(&ctx).to_string();
+        let shown = handle(&ctx, storage).display(printer).to_string();
         assert!(shown.starts_with("def"), "{shown}");
         assert!(shown.contains("(x: Int) -> "), "{shown}");
     }
     for ty in samples().iter().chain(&storages) {
         let expected = closure_trait::storage_closure_trait(ty);
-        let found = handle(&ctx, ty).storage_closure_trait(&ctx);
+        let found = handle(&ctx, ty).storage_closure_trait(&ctx, printer);
         assert_eq!(found.is_some(), expected.is_some(), "`{ty}`");
         let same =
             |(found, expected): (AstType, &Ty)| found.is_equal_canon(&ctx, handle(&ctx, expected));
@@ -654,9 +658,9 @@ fn each_type_shows_as_its_ty_does() {
         .chain(nested)
     {
         let held = handle(&ctx, &ty);
-        assert_eq!(held.display(&ctx).to_string(), ty.to_string());
+        assert_eq!(held.display(printer).to_string(), ty.to_string());
         assert_eq!(
-            held.unqualified_name(&ctx),
+            held.unqualified_name(printer),
             types::unqualified_type_name(&ty),
             "`{ty}`"
         );
@@ -838,4 +842,40 @@ fn a_derived_record_holds_its_types_by_entry() {
         postcard::from_bytes::<Row>(&record).is_err(),
         "no section is read"
     );
+}
+
+/// A row's pair shows as its `Ty` does, reads back whole into another
+/// context, and holds no overload set, which is no type of the dialects'.
+#[test]
+fn a_table_type_pairs_a_handle_with_its_ty() {
+    let source = registered_context();
+    let pointer = pointer(Origin::Static);
+    let row = TableType::new(&source, pointer.clone()).expect("the type imports");
+    assert_eq!(row.ty(), &pointer);
+    assert_eq!(row.handle().0, handle(&source, &pointer).0);
+    assert_eq!(
+        row.handle()
+            .display(PrinterContext::new(&source))
+            .to_string(),
+        pointer.to_string()
+    );
+
+    let mut section = SectionWriter::default();
+    let record =
+        encoding(&source, &mut section, || postcard::to_stdvec(&row)).expect("the row encodes");
+    let section = section.finish();
+    let length = section.len();
+    let section =
+        Arc::new(Section::new(Arc::new(section), 0..length, None).expect("a well-formed section"));
+    let mut ctx = registered_context();
+    section.attach(&mut ctx);
+    let read = decoding(&ctx, &section, || {
+        postcard::from_bytes::<TableType>(&record)
+    })
+    .expect("the row decodes");
+    assert_eq!(read, row);
+    assert_eq!(read.handle().0, handle(&ctx, &pointer).0);
+
+    let set: Ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
+    assert!(TableType::new(&source, set).is_err());
 }

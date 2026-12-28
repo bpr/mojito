@@ -139,7 +139,7 @@ impl Checker<'_> {
                     .fields
                     .iter()
                     .find(|(candidate, _)| candidate == field)?;
-                Some(self.substitute_at(field_ty, info, arguments))
+                Some(self.substitute_at(field_ty.ty(), info, arguments))
             }),
             ExprKind::Index { object, index } => self.index_storage_ty(object, index),
             _ => None,
@@ -1340,7 +1340,7 @@ impl Checker<'_> {
                 let selected = methods.iter().find(|method| {
                     method.has_self
                         && method.params.is_empty()
-                        && substitute(&method.ret, &substitution) == Ty::index()
+                        && substitute(method.ret.ty(), &substitution) == Ty::index()
                 })?;
                 Some(if methods.len() == 1 {
                     format!("{name}.__mlir_index__")
@@ -1354,11 +1354,10 @@ impl Checker<'_> {
                 })
             }
             TyKind::Param { .. } => {
-                let methods =
-                    self.lookup_trait_methods(&self.refined_bound(ty)?, "__mlir_index__", 0);
+                let methods = self.lookup_trait_methods(&self.refined_bound(ty)?, "__mlir_index__");
                 let selected = methods
                     .iter()
-                    .find(|method| method.params.is_empty() && method.ret == Ty::index())?;
+                    .find(|method| method.params.is_empty() && *method.ret.ty() == Ty::index())?;
                 Some(method_lowered_name(
                     "__trait_dispatch",
                     "__mlir_index__",
@@ -1433,7 +1432,7 @@ impl Checker<'_> {
         if let ExprKind::Identifier(s) = &object.kind
             && s == "Self"
         {
-            if let Some(self_ty) = &self.self_ty {
+            if let Some(self_ty) = self.self_type() {
                 self.record_at(object.source_span()).ty = Some(self_ty.clone());
             }
             return match self
@@ -1609,7 +1608,7 @@ impl Checker<'_> {
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
-                return Ok(self.substitute_at_instance(fty, info, targs));
+                return Ok(self.substitute_at_instance(fty.ty(), info, targs));
             }
             // A compile-time value member or a value parameter read through
             // an instance (`args.size`, `h.w.n`) is the member of the
@@ -1671,7 +1670,7 @@ impl Checker<'_> {
                     info.methods.contains_key(field) || info.comptime_members.contains_key(field)
                 })
             });
-            !declared && !self.lookup_trait_methods(&bounds[..], HOOK, 0).is_empty()
+            !declared && !self.lookup_trait_methods(&bounds[..], HOOK).is_empty()
         } else {
             let (name, _) = self.nominal_struct(&subject)?;
             let info = self.structs.get(name)?;
@@ -2255,7 +2254,7 @@ impl Checker<'_> {
                 .params
                 .iter()
                 .take(3)
-                .map(|parameter| substitute(parameter, &substitution))
+                .map(|parameter| substitute(parameter.ty(), &substitution))
                 .collect();
             let mut cost = Some(0);
             for (operand, parameter) in operands.iter().zip(&parameters) {

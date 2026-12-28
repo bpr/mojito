@@ -295,7 +295,9 @@ impl Checker<'_> {
             TyKind::Struct(name, arguments) if let Some(info) = self.structs.get(name) => Some(
                 info.fields
                     .iter()
-                    .map(|(field, ty)| (field.clone(), self.substitute_at(ty, info, arguments)))
+                    .map(|(field, ty)| {
+                        (field.clone(), self.substitute_at(ty.ty(), info, arguments))
+                    })
                     .collect::<Vec<_>>(),
             ),
             TyKind::Param { .. } | TyKind::Dependent(_) | TyKind::SelfType => {
@@ -361,7 +363,7 @@ impl Checker<'_> {
             .and_then(|overloads| {
                 overloads.iter().find(|sig| {
                     sig.names == ["_kgen"]
-                        && matches!(sig.params.as_slice(), [param] if matches!(param.kind(), TyKind::KgenString))
+                        && matches!(sig.params.as_slice(), [param] if matches!(param.ty().kind(), TyKind::KgenString))
                 })
             })
             .ok_or_else(|| {
@@ -483,7 +485,9 @@ impl Checker<'_> {
                 Ok(info.fields_resolved().then(|| {
                     info.fields
                         .iter()
-                        .map(|(field, ty)| (field.clone(), self.substitute_at(ty, info, arguments)))
+                        .map(|(field, ty)| {
+                            (field.clone(), self.substitute_at(ty.ty(), info, arguments))
+                        })
                         .collect()
                 }))
             }
@@ -684,7 +688,7 @@ impl Checker<'_> {
         }) = argument
             && name == "Self"
         {
-            self.self_ty.clone().unwrap_or_else(Ty::self_type)
+            self.self_type().cloned().unwrap_or_else(Ty::self_type)
         } else {
             self.type_param_argument(argument, "reflect")?
         };

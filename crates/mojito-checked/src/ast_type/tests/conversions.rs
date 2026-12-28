@@ -595,7 +595,10 @@ fn a_generic_functions_identity_is_as_the_check_has_it() {
     for ty in types.iter().chain(&[Ty::int(), function(vec![Ty::int()])]) {
         let canonical = types::canonical_generic_callable(ty);
         let found = handle(&ctx, ty).canonical_generic_callable(&ctx);
-        assert_eq!(found.display(&ctx).to_string(), canonical.to_string());
+        assert_eq!(
+            found.display(PrinterContext::new(&ctx)).to_string(),
+            canonical.to_string()
+        );
         assert!(found.is_equal_canon(&ctx, handle(&ctx, &canonical)));
     }
 }

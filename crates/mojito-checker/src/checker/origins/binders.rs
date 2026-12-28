@@ -28,7 +28,7 @@ impl Checker<'_> {
         let (owner, _) = self
             .self_ty
             .as_ref()
-            .and_then(|ty| ty.kind().as_non_pointer_struct())?;
+            .and_then(|ty| ty.ty().kind().as_non_pointer_struct())?;
         let mut owner = owner.clone();
         let mut current: Option<Vec<(u32, u32)>> = None;
         for field in &fields {
@@ -45,7 +45,7 @@ impl Checker<'_> {
                 })
                 .collect();
             let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
-            let (next, _) = field_ty.kind().as_non_pointer_struct()?;
+            let (next, _) = field_ty.ty().kind().as_non_pointer_struct()?;
             owner = next.clone();
             current = Some(composed);
         }
@@ -88,7 +88,7 @@ impl Checker<'_> {
         segs.reverse();
         let (base, mut receiver_ty) = match &root.kind {
             ExprKind::Identifier(name) if name == "self" => {
-                let Some(self_ty) = self.self_ty.clone() else {
+                let Some(self_ty) = self.self_type().cloned() else {
                     return Err(TypeError::Unsupported(
                         "a delegated-call origin expression requires a 'self' receiver in scope"
                             .to_string(),
@@ -132,7 +132,7 @@ impl Checker<'_> {
                     field: field.clone(),
                 });
             };
-            receiver_ty = self.substitute_at(field_ty, info, arguments);
+            receiver_ty = self.substitute_at(field_ty.ty(), info, arguments);
         }
         let Some((callee_struct, receiver_args)) = receiver_ty.kind().as_non_pointer_struct()
         else {
@@ -545,7 +545,7 @@ impl Checker<'_> {
         let [sig] = conversions.as_slice() else {
             return None;
         };
-        let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?)?.1;
+        let refinement = mojito_types::types::nominal_parts(sig.refined_self.as_ref()?.ty())?.1;
         let declared_mut =
             ParamDecl::source_argument(&info.params, &refinement, mut_slot)?.as_bool()?;
         let Some(TyArg::Origin(template, ..)) =
@@ -1374,7 +1374,7 @@ impl Checker<'_> {
         if sig.has_self || !sig.params.is_empty() {
             return None;
         }
-        let template = match sig.ret.kind() {
+        let template = match sig.ret.ty().kind() {
             TyKind::Struct(name, arguments) if name == LangItem::Origin.linked() => {
                 arguments.iter().find_map(|argument| match argument {
                     TyArg::Origin(origin, ..) => Some(origin),

@@ -346,9 +346,9 @@ impl Checker<'_> {
                 struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                     self.structs.get(name).is_some_and(|info| {
                         let subst = struct_subst(&info.params, arguments);
-                        info.fields
-                            .iter()
-                            .any(|(_, field)| contains_type_parameter(&substitute(field, &subst)))
+                        info.fields.iter().any(|(_, field)| {
+                            contains_type_parameter(&substitute(field.ty(), &subst))
+                        })
                     })
                 }
                 _ => false,
@@ -419,7 +419,7 @@ impl Checker<'_> {
                         .map(|(id, origin)| (id, bound(origin, origins)))
                         .collect();
                     for (_, field) in &info.fields {
-                        collect(checker, &substitute(field, &subst), &own, out);
+                        collect(checker, &substitute(field.ty(), &subst), &own, out);
                     }
                 }
                 _ if let Some(CaptureOriginSet(captures)) =
@@ -523,7 +523,12 @@ impl Checker<'_> {
                     let result = checker.structs.get(name).is_some_and(|info| {
                         let subst = struct_subst(&info.params, args);
                         info.fields.iter().any(|(_, field)| {
-                            contains(checker, &substitute(field, &subst), pointer_loans, seen)
+                            contains(
+                                checker,
+                                &substitute(field.ty(), &subst),
+                                pointer_loans,
+                                seen,
+                            )
                         })
                     });
                     seen.remove(&key);

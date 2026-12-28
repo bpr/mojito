@@ -37,11 +37,8 @@ use mojito_dialect::mojito::{InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::memory;
 use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
-use mojito_dialect::types::{
-    PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, import_type, isa,
-};
+use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::variadic_list;
-use mojito_types::closure_trait::closure_trait;
 use mojito_types::param_expr::{ParamId, ParamOp};
 use mojito_types::types::SCALAR_RANGE_FAMILY;
 use pliron::context::Context;
@@ -49,8 +46,10 @@ use pliron::r#type::{Type, TypeHandle};
 
 mod conformance;
 mod conversions;
+mod table;
 
 pub use conformance::ElementAnswer;
+pub use table::TableType;
 
 /// A type of the program, a node of the compile's one context.
 ///
@@ -131,19 +130,19 @@ impl AstType {
 ///
 /// The text is spelled where the diagnostic is raised, since a handle needs
 /// its context to be read. A closure's storage struct shows as the closure
-/// trait the running check declared for it.
+/// trait the printer's declarations answer.
 impl AstType {
     /// The type as source spells it, for `format!`: upstream's `getAsString`.
     #[must_use]
-    pub fn display(self, ctx: &Context) -> Source<'_, TypeHandle> {
-        printer(ctx).source(self.0)
+    pub const fn display(self, printer: PrinterContext<'_>) -> Source<'_, TypeHandle> {
+        printer.source(self.0)
     }
 
     /// The type's name with its parameters, each struct unqualified by its
     /// module and its origins left out.
     #[must_use]
-    pub fn unqualified_name(self, ctx: &Context) -> String {
-        unqualified_type_name(printer(ctx), self.0)
+    pub fn unqualified_name(self, printer: PrinterContext<'_>) -> String {
+        unqualified_type_name(printer, self.0)
     }
 }
 
@@ -746,13 +745,6 @@ impl AstType {
     pub fn binder_read_takes_slot(self, ctx: &Context) -> bool {
         self.isa::<VariadicPackType>(ctx) || self.isa::<ParamListType>(ctx)
     }
-}
-
-/// The context a diagnostic prints a type with.
-fn printer(ctx: &Context) -> PrinterContext<'_> {
-    PrinterContext::with_closure_traits(ctx, &|ctx, storage| {
-        import_type(ctx, &closure_trait(storage)?).ok()
-    })
 }
 
 /// Whether two dtype slots of vectors hold one dtype.

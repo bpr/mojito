@@ -134,8 +134,8 @@ impl Checker<'_> {
         let error_exit = exits.iter().any(|sig| {
             sig.has_self
                 && sig.params.len() == 1
-                && sig.params[0].kind().is_error()
-                && sig.ret.is_bool()
+                && sig.params[0].ty().kind().is_error()
+                && sig.ret.ty().is_bool()
         });
         if enter_consumes && (plain_exit || error_exit) {
             return Err(TypeError::ContextManager(format!(
@@ -150,7 +150,7 @@ impl Checker<'_> {
         }
         Ok(if enter_consumes {
             WithForm::ConsumingEnter {
-                returns_none: enter.ret == TyKind::None,
+                returns_none: *enter.ret.ty() == TyKind::None,
             }
         } else if !plain_exit {
             WithForm::KeptManager

@@ -1294,13 +1294,15 @@ package's checked syntax.
 | W7.4 | R3569 (landed 2026-12-27) | A type is spelled in a diagnostic from its `Ty`. Landed as `AstType::display` and `unqualified_name`, over the dialects' one printer. What was found is below. | Both spell every type of the corpus's checked programs alike. | W7.3 |
 | W7.5 | R3570 (landed 2026-12-28) | Coercions and callable contracts are decided over `Ty`. Landed as `ast_type/conversions.rs` and `ast_type/conformance.rs`, over origin rules in `mojito-dialect`. What was found is below. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
 | W7.6 | R3571 (landed 2026-12-28) | A package's types decode to `Ty`, which each use then copies. Landed as `mojito_dialect::bytecode`, a section of the dialects' own beside the one of `Ty`s, which the package's ops are made from. What was found is below. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` or `waist-w7c` has yet to move. | W7.3a |
-| W7.7 | R3572 | The checker's declaration tables hold `Ty`. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
+| W7.7 | R3572 (landed 2026-12-28) | The checker's declaration tables hold `Ty`. Landed as `mojito_checked::ast_type::TableType`, a type's handle beside its `Ty`, in every row but a parameter list (W7.7a), and an overload set as a scope's own value. What was found is below. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
+| W7.7a | R3747 | A declaration's parameter list in the checker is a list of `ParamDecl`s. | No table holds a `ParamDecl` without its handle. | W7.7 |
 | W7.8 | R3573 | An annotation resolves to a `Ty`. | Resolving an annotation gives an `AstType`. | W7.7 |
-| W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.8 |
+| W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.7a, W7.8 |
 | W7.10 | R3575 | Trait conformance is decided over `Ty`. | The three files name no `TyKind`. | W7.9 |
 | W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
-| W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind`. | W7.10, W7.11, W7.12 |
+| W7.12a | R3748 | Registering a declaration matches on `TyKind`. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
+| W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind`. | W7.12a |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13 |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14, R589 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
@@ -2134,16 +2136,14 @@ package's checked syntax.
   - Three answers are upstream's where `Ty`'s are not, and stay:
     - `names_binder` reports free references alone, as upstream's
       `collectParameterReferences` does, so a generic function does not name
-      its own parameter. The checker's callers are listed in R3572, R3574, and
-      R3577.
+      its own parameter. The checker's callers are listed in R3574 and R3577.
     - `trivially_register_passable_leaf` holds of every `Pointer`, one whose
       `mut` or origin decodes to no reference among them.
     - `mentions` reads a function's `raises` type.
   - `erase_origins` erases a value argument's own type too, where `Ty`'s
     leaves a `StringSpan`'s. The two spell alike.
   - The queries that read a declaration (`isCopyable`, `doesConformTo`,
-    `getDecl`) take upstream's `SharedState`. They wait for the tables (R3572,
-    R3575).
+    `getDecl`) take upstream's `SharedState`. They wait for R3575.
   - `AstType` has no `==` and no hash. A handle's own keep sugar.
   - An overload set has no handle, as upstream has no type for one.
 - What R3569 (W7.4) found, on 2026-12-27:
@@ -2159,7 +2159,7 @@ package's checked syntax.
     origin mismatch read `P[[origin_of(n)], origin_of(a)]`. It reads
     `P[def(x: Int) -> Int, origin_of(a)]` now, as the pin's does.
   - The checker's printers that read a declaration, to name an origin or leave
-    out an infer-only argument, wait for the tables (R3572).
+    out an infer-only argument, wait for R3573.
 - What R3736 (W7.3a) found, on 2026-12-27:
   - A type's handle and its `Ty` now answer alike on equality, on
     `is_same_template`, and on their order, over 4,094,579 types and
@@ -2200,8 +2200,6 @@ package's checked syntax.
   - `generator_converts` in `kgen/param/generator.rs` stays beside
     `AstType::generator_converts`: it erases origins, which an instance's
     arguments have lost.
-  - `storage_closure_trait` still reads the table of `Ty`s the check declares
-    (R3572).
 - What R3571 (W7.6) found, on 2026-12-28:
   - The reader that copied is the load of a package (`load_package`), not the
     check. It decoded every declaration to `Ty` and imported each one, in the
@@ -2218,6 +2216,23 @@ package's checked syntax.
   - Some lookups run before the check: `prepare_importing` and
     `mojito-comptime` read the installed interfaces. The compile makes its
     context, and attaches the package's section to it, before them.
+- What R3572 (W7.7) found, on 2026-12-28:
+  - A row holds a pair, since no rule makes a `Ty` of a handle. The handle is
+    imported as the row is made, and a reader says which it takes. The dialects
+    intern a type, so rows that share one share its node.
+  - A type with no handle is now an error where the row is made, so the
+    helpers that make a row can fail. Nothing in the corpus has one.
+  - An overload set is a value of the scope, as upstream's `OverloadSet` is.
+    `declare_with_mutability` alone makes one.
+  - The rows' lookups run before the check (`prepare_importing`), so an
+    `InstalledInterfaces` belongs to one context from its start.
+  - `names_binder` answers alike over a handle and its `Ty` where registering a
+    declaration asks it, in 5,352 questions of the library and 700 fixtures.
+  - A diagnostic's printer reads a closure's trait from its struct's row. `Ty`'s
+    own `Display` still reads the table of `closure_trait.rs` (R3586).
+  - The parameter lists are a slice of their own (W7.7a): 341 readers in 28
+    files. So is what registration matches on (W7.12a), which no slice listed.
+  - The package is 6.00 MB, from 5.99 MB, and two builds write the same bytes.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

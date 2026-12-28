@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// A key the program declares may be *pending* until its declaration
 /// registers ([`Self::begin_pending`]): a lookup that misses it records a
 /// demand ([`super::demand`]).
-pub struct DeclarationTable<V: 'static> {
+pub struct DeclarationTable<'c, V: 'static> {
     own: HashMap<String, V>,
     pending: HashSet<String>,
     demanded: Mutex<BTreeSet<String>>,
@@ -28,15 +28,15 @@ pub struct DeclarationTable<V: 'static> {
     /// ([`Self::synthesize`]). Append-only, so a borrow of one outlives
     /// later insertions.
     synthesized: elsa::FrozenMap<String, Box<V>>,
-    installed: Option<InstalledRows<V>>,
+    installed: Option<InstalledRows<'c, V>>,
 }
 
-impl<V: 'static> DeclarationTable<V> {
+impl<'c, V: 'static> DeclarationTable<'c, V> {
     /// Resolve the keys the own entries miss from `interfaces`' `table`,
     /// whose rows a record holds at `rows`.
     pub(super) fn attach(
         &mut self,
-        interfaces: &InstalledInterfaces,
+        interfaces: &InstalledInterfaces<'c>,
         table: Table,
         rows: fn(&DeclarationInterface) -> &[(String, V)],
     ) {
@@ -163,7 +163,7 @@ impl<V: 'static> DeclarationTable<V> {
     /// names, resolving only those keys' records.
     pub(super) fn iter_selected<'a, I>(
         &'a self,
-        select: impl FnOnce(&'a InstalledInterfaces) -> I,
+        select: impl FnOnce(&'a InstalledInterfaces<'c>) -> I,
     ) -> impl Iterator<Item = (&'a String, &'a V)>
     where
         I: Iterator<Item = &'a str> + 'a,
@@ -196,7 +196,7 @@ impl<V: 'static> DeclarationTable<V> {
     }
 }
 
-impl<V: 'static> Default for DeclarationTable<V> {
+impl<V: 'static> Default for DeclarationTable<'_, V> {
     fn default() -> Self {
         Self {
             own: HashMap::new(),
@@ -208,13 +208,13 @@ impl<V: 'static> Default for DeclarationTable<V> {
     }
 }
 
-impl<V: 'static> Extend<(String, V)> for DeclarationTable<V> {
+impl<V: 'static> Extend<(String, V)> for DeclarationTable<'_, V> {
     fn extend<I: IntoIterator<Item = (String, V)>>(&mut self, entries: I) {
         self.own.extend(entries);
     }
 }
 
-impl<V: 'static> std::ops::Index<&str> for DeclarationTable<V> {
+impl<V: 'static> std::ops::Index<&str> for DeclarationTable<'_, V> {
     type Output = V;
 
     fn index(&self, key: &str) -> &V {
@@ -226,14 +226,14 @@ impl<V: 'static> std::ops::Index<&str> for DeclarationTable<V> {
 /// A set of declaration names, the installed ones answered from the
 /// package's directory without resolving a record.
 #[derive(Default)]
-pub(super) struct DeclarationSet {
+pub(super) struct DeclarationSet<'c> {
     own: HashSet<String>,
-    installed: Option<(InstalledInterfaces, Table)>,
+    installed: Option<(InstalledInterfaces<'c>, Table)>,
 }
 
-impl DeclarationSet {
+impl<'c> DeclarationSet<'c> {
     /// Answer the names the own set misses from `interfaces`' `table`.
-    pub(super) fn attach(&mut self, interfaces: &InstalledInterfaces, table: Table) {
+    pub(super) fn attach(&mut self, interfaces: &InstalledInterfaces<'c>, table: Table) {
         self.installed = Some((interfaces.clone(), table));
     }
 
@@ -254,7 +254,7 @@ impl DeclarationSet {
     }
 }
 
-impl Extend<String> for DeclarationSet {
+impl Extend<String> for DeclarationSet<'_> {
     fn extend<I: IntoIterator<Item = String>>(&mut self, names: I) {
         self.own.extend(names);
     }
@@ -262,13 +262,13 @@ impl Extend<String> for DeclarationSet {
 
 /// Where a table's installed rows are: the interfaces, the table's
 /// directory keys, and the field of a record holding its rows.
-struct InstalledRows<V: 'static> {
-    interfaces: InstalledInterfaces,
+struct InstalledRows<'c, V: 'static> {
+    interfaces: InstalledInterfaces<'c>,
     table: Table,
     rows: fn(&DeclarationInterface) -> &[(String, V)],
 }
 
-impl<V: 'static> InstalledRows<V> {
+impl<V: 'static> InstalledRows<'_, V> {
     /// The row `key`, resolving the record of the declaration it belongs to.
     fn get(&self, key: &str) -> Option<(&String, &V)> {
         let rows = (self.rows)(self.interfaces.declaration(self.table, key)?);

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3747**.
+Next free ID: **R3749**.
 
 ## Ordered Work
 
@@ -1440,74 +1440,62 @@ copies.
 Track: `waist-w7b`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
-checker's 1,096 mentions of `TyKind`, by file. The `waist-w7a` track's
-intro holds the stage's rules.
-
-- [ ] **R3572 The checker's declaration tables hold `Ty`**
-
-  Slice W7.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `StructInfo` and `TraitInfo` (`checker.rs`, 45 matches),
-    `declarations.rs` (64), `struct_types.rs`, `method_table.rs`,
-    `declaration_table.rs`, `scopes.rs`, and `interface.rs`.
-  - No rule makes a `Ty` of a handle since R3565 deleted `export_type`. A table
-    keeps each handle's `Ty` beside it until its last reader moves.
-  - An overload set (`TyKind::Overload`) has no handle, since upstream resolves
-    a set where it is referenced. A scope that binds one needs a value of its
-    own for it.
-  - `canonical_generic_signature` (`mojito-types/src/types.rs`), which compares
-    two declarations' parameter lists, is over `ParamDecl`s. Over handles it is
-    `contract_identity` (`mojito-dialect`, `kgen/param/generator.rs`).
-  - `Ty`'s `names_binder` answers yes of a generic function asked about its own
-    parameter, and `AstType`'s, as upstream's `collectParameterReferences`,
-    answers no. Check that no caller here relies on it:
-    `solve_binders_from_values`, `bind_constructor_pointer_params`, and
-    `bind_bracket_params`.
-  - The closure traits a diagnostic prints a closure's storage as
-    (`mojito_types::closure_trait`) are a table of `Ty` too, which
-    `AstType::display` imports at each print. Hold handles, and hand them to
-    the printer through its `PrinterContext`.
-  - The checker's printers that read a declaration
-    (`display_ty_with_origin_names`, `display_ty_without_infer_only`,
-    `display_origin_with_names`) print a `Ty`. Upstream has one printer, which
-    reads the declarations through its context's `shared`.
-  - `AstType` encodes as its entry in the dialects' section, inside
-    `mojito_dialect::bytecode::{encoding, decoding}`, and no table uses it yet.
-    The residue's decode (`checker/interface.rs`) runs under
-    `PackageDeclarations::decoding`, which gives it `Ty`s alone.
-  - `InstalledInterfaces::declaration` reads a record with no context. The
-    compile's holds the package's section before the first lookup, and has to
-    be passed to it.
-  - `join` (`checker/interface.rs`) takes a row's types from the lowered
-    declaration. The same record's `DeclarationForms` holds them as handles.
-  - Done when each table holds `AstType`.
-  - Depends on R3569 (W7.4), R3570 (W7.5), R3571 (W7.6).
-  - Model: Opus, Planned.
+checker's 967 mentions of `TyKind`, by file. The `waist-w7a` track's
+intro holds the stage's rules. A table's row holds each type as a `TableType`,
+the type's `AstType` beside its `Ty`. A slice moves its files' readers from
+`.ty()` to `.handle()`. The stage's next three entries are in `waist-w7b2`.
 
 - [ ] **R3573 An annotation resolves to a `Ty`**
 
   Slice W7.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `type_resolution.rs` (159 matches) and `annotations.rs`.
+  - Sites: `type_resolution.rs` (132 matches) and `annotations.rs` (9).
+  - Its three printers that read a declaration (`display_ty_with_origin_names`,
+    `display_ty_without_infer_only`, `display_origin_with_names`) print a `Ty`.
+    Upstream has one printer, which reads the declarations through its
+    context's `shared`. `Checker::printer` gives one `PrinterContext` over the
+    closures' declarations, and what the three read goes there too.
   - Done when resolving an annotation gives an `AstType`.
+  - Depends on R3572 (W7.7).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3747 A declaration's parameter list in the checker is a list of
+  `ParamDecl`s**
+
+  Slice W7.7a of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's list is part of the declaration's generator type. In the
+    dialects it is `import_generator(ctx, decls, NoneType)`, as
+    `StructForm::params` holds it, read through
+    `kgen::declared_params::DeclaredParams`.
+  - Sites: `StructInfo::params`, `MethodSig::declared`, `ComptimeAlias::decls`,
+    and the lists of `MemberTemplate`. Their readers are 341 places in 28
+    files, most in `declarations.rs` (67), `generics.rs` (38), `checker.rs`
+    (36), and `type_resolution.rs` (31).
+  - `canonical_generic_signature` (`mojito-types/src/types.rs`), which compares
+    two declarations' lists, becomes `contract_identity`
+    (`kgen/param/generator.rs`).
+  - Done when no table holds a `ParamDecl` without its handle.
   - Depends on R3572 (W7.7).
   - Model: Opus, Not Planned.
 
 - [ ] **R3574 Generic inference unifies `Ty`s**
 
   Slice W7.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `generics.rs` (127 matches), `call_inference.rs` (40), and
-    `origins/subst.rs` (21).
+  - Sites: `generics.rs` (91 matches), `call_inference.rs` (33), and
+    `origins/subst.rs` (17).
   - `MemoKey` (`argument_memo.rs`) hashes a `Ty`, and an `AstType` has no hash:
     a handle's own keeps sugar, which `is_equal_canon` ignores.
   - `names_declared_binder` and `solving_argument_ty` ask `names_binder`, which
-    reports free references alone (R3572).
+    reports free references alone. `solve_binders_from_values` and
+    `bind_bracket_params` (`declarations.rs`) get one answer from both, over
+    the library and 700 fixtures (R3572).
   - Done when the three files name no `TyKind`.
-  - Depends on R3573 (W7.8).
+  - Depends on R3573 (W7.8), R3747 (W7.7a).
   - Model: Opus, Not Planned.
 
 - [ ] **R3575 Trait conformance is decided over `Ty`**
 
   Slice W7.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `traits.rs` (90 matches), `traits_support.rs`, and
+  - Sites: `traits.rs` (73 matches), `traits_support.rs`, and
     `trait_defaults.rs`.
   - Done when the three files name no `TyKind`.
   - Depends on R3574 (W7.9).
@@ -1516,7 +1504,7 @@ intro holds the stage's rules.
 - [ ] **R3576 A `where` clause is solved over `Ty`**
 
   Slice W7.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `constraints.rs` (84 matches) and `overload_support.rs`.
+  - Sites: `constraints.rs` (69 matches) and `overload_support.rs`.
   - Done when the two files name no `TyKind`.
   - Depends on R3574 (W7.9).
   - Model: Opus, Not Planned.
@@ -1524,8 +1512,8 @@ intro holds the stage's rules.
 - [ ] **R3577 Compile-time code is checked over `Ty`**
 
   Slice W7.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `comptime_validation.rs` (84 matches), `reflection.rs` (17),
-    `method_calls/mlir_op.rs` (12), `builtin_fold.rs`, and
+  - Sites: `comptime_validation.rs` (78 matches), `reflection.rs` (12),
+    `method_calls/mlir_op.rs` (10), `builtin_fold.rs`, and
     `comptime_iteration.rs`.
   - `Checker::comptime_iterator_elements` is a map keyed by `Ty` (R3574).
   - `named_application` and `meta_names_binder` ask `names_binder`, which
@@ -1534,17 +1522,34 @@ intro holds the stage's rules.
   - Depends on R3574 (W7.9).
   - Model: Opus, Not Planned.
 
+### The Check Types With The Dialects' Types: Registration, Statements, And Facts
+
+Track: `waist-w7b2`.
+
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part.
+The `waist-w7a` track's intro holds the stage's rules, and `waist-w7b`'s what a
+table's row holds.
+
+- [ ] **R3748 Registering a declaration matches on `TyKind`**
+
+  Slice W7.12a of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `declarations.rs` (51 matches) and `checker.rs` (34).
+  - Their rows hold handles (R3572), and the rules they ask are the slices'
+    before this one.
+  - Done when neither file names `TyKind`.
+  - Depends on R3575 (W7.10), R3576 (W7.11), R3577 (W7.12).
+  - Model: Opus, Not Planned.
+
 - [ ] **R3578 Statements and expressions are typed over `Ty`**
 
   Slice W7.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `statements.rs` (38 matches), `inference.rs` (36), `indexing.rs`
-    (28), `origins/ref_params.rs` (24), `origins/solve.rs` (14),
-    `origins/construct.rs` (13), `iteration.rs` (11), and every checker file
-    with ten or fewer.
-  - An expression that names an overload set has R3572's value for it, not a
-    type.
+  - Sites: `statements.rs` (20 matches), `inference.rs` (32), `indexing.rs`
+    (28), `origins/ref_params.rs` (16), `origins/solve.rs` (15),
+    `iteration.rs` (11), and every checker file with ten or fewer.
+  - An expression that names an overload set is a `ScopeValue::Overloads`
+    (`scopes.rs`), not a type.
   - Done when no file of `mojito-checker` names `TyKind`.
-  - Depends on R3575 (W7.10), R3576 (W7.11), R3577 (W7.12).
+  - Depends on R3748 (W7.12a).
   - Model: Opus, Not Planned.
 
 - [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
@@ -1557,6 +1562,9 @@ intro holds the stage's rules.
   - The emitter imports a callee's signature from its declaration, where the
     callee's op, a package's among them, holds it: `import_declaration` in
     `emitter.rs`, `exprs.rs`, `calls.rs` (3), and `call_shape.rs` (2).
+  - `TableType` becomes `AstType` once its last `.ty()` goes. The rows' `join`
+    (`checker/interface.rs`) then takes a type from the declaration's
+    `DeclarationForms`, where it imports the lowered declaration's `Ty`.
   - Done when `import_type` is called by no file of `mojito-emit`.
   - Depends on R3578 (W7.13), R3735 (a fact is a node of the one context its
     program is emitted in).
@@ -1642,6 +1650,9 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - Delete `Ty`, `TyKind`, `ParamExpr`, `ParamKind`, `ParamContext`,
     `CtValue`, and `Origin`, with their folds and their tests. A test that
     pins a rule moves to that rule's owner.
+  - `closure_trait.rs` goes too: `Ty`'s own `Display` is all that reads its
+    table, since a handle's printer reads the struct's row
+    (`Checker::printer`).
   - Move what is left, the op and intrinsic tables, to `mojito-dialect`.
   - Done when a type, a parameter, a value, and an origin each have one form.
   - Depends on R3585 (W7.20).

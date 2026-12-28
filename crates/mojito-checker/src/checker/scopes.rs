@@ -8,6 +8,78 @@ use mojito_types::origin::RefTy;
 use mojito_types::types::FuncTy;
 use mojito_types::types::TyKind;
 
+/// What a scope binds a name to.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) enum ScopeValue {
+    /// A value of one type, a function's among them.
+    Value(TableType),
+    /// Several functions sharing a name, resolved where it is used.
+    Overloads(OverloadSet),
+}
+
+impl ScopeValue {
+    /// What a name of type `ty` is bound to.
+    ///
+    /// # Errors
+    ///
+    /// A type, or a candidate's, a table cannot hold ([`super::table_type`]).
+    pub(super) fn new(ctx: &Context, ty: Ty) -> Result<Self, TypeError> {
+        Ok(match ty.kind() {
+            TyKind::Overload(candidates) => {
+                let candidates: Vec<_> = super::table_types(ctx, candidates.iter().cloned())?;
+                Self::Overloads(candidates.into())
+            }
+            _ => Self::Value(super::table_type(ctx, ty)?),
+        })
+    }
+
+    /// The bound type as the rules over a `Ty` read it, an overload set's
+    /// being [`TyKind::Overload`].
+    pub(super) const fn ty(&self) -> &Ty {
+        match self {
+            Self::Value(ty) => ty.ty(),
+            Self::Overloads(set) => &set.ty,
+        }
+    }
+
+    /// The functions the name is bound to, in declaration order; none when
+    /// it is bound to any other value.
+    fn functions(&self) -> &[TableType] {
+        match self {
+            Self::Value(ty) if ty.ty().is_function() => std::slice::from_ref(ty),
+            Self::Value(_) => &[],
+            Self::Overloads(set) => &set.candidates,
+        }
+    }
+}
+
+/// The candidates a name bound to several functions has, upstream's
+/// `OverloadSet` (`lib/MojoParser/OverloadSet.h`): no type of the dialects',
+/// since a use of the name selects one.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(from = "Vec<TableType>", into = "Vec<TableType>")]
+pub(super) struct OverloadSet {
+    candidates: Vec<TableType>,
+    /// The set as the rules over a `Ty` read it.
+    ty: Ty,
+}
+
+impl From<Vec<TableType>> for OverloadSet {
+    fn from(candidates: Vec<TableType>) -> Self {
+        let types = candidates.iter().map(|ty| ty.ty().clone()).collect();
+        Self {
+            candidates,
+            ty: TyKind::Overload(types).into(),
+        }
+    }
+}
+
+impl From<OverloadSet> for Vec<TableType> {
+    fn from(set: OverloadSet) -> Self {
+        set.candidates
+    }
+}
+
 /// What an open signature gives each of its arguments, by name, as
 /// upstream's `Signatures.cpp` emits each argument at its convention's
 /// origin ([`Checker::declare_signature_arguments`]).
@@ -325,12 +397,13 @@ impl Checker<'_> {
         name: &str,
         ty: Ty,
     ) -> Result<(), TypeError> {
+        let value = ScopeValue::new(self.ctx, ty)?;
         self.scopes
             .last_mut()
             .ok_or_else(|| {
                 TypeError::InvariantViolation("checker scope stack is empty".to_string())
             })?
-            .insert(name.to_string(), ty);
+            .insert(name.to_string(), value);
         self.mutable_scopes
             .last_mut()
             .ok_or_else(|| {
@@ -344,8 +417,10 @@ impl Checker<'_> {
     /// binding `target` resolves to: a read of either is a read of the one
     /// binding, with its type and its owner.
     pub(super) fn declare_alias(&mut self, name: &str, target: &str) -> Result<(), TypeError> {
-        let (Some(ty), Some(owner)) = (self.lookup(target).cloned(), self.lookup_owner(target))
-        else {
+        let (Some(value), Some(owner)) = (
+            self.lookup_value(target).cloned(),
+            self.lookup_owner(target),
+        ) else {
             return Err(TypeError::InvariantViolation(format!(
                 "alias '{name}' names '{target}', which is not in scope"
             )));
@@ -356,7 +431,7 @@ impl Checker<'_> {
         if scope.contains_key(name) {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
-        scope.insert(name.to_string(), ty);
+        scope.insert(name.to_string(), value);
         self.mutable_scopes
             .last_mut()
             .ok_or_else(|| {
@@ -378,6 +453,7 @@ impl Checker<'_> {
         ty: Ty,
         mutable: bool,
     ) -> Result<(), TypeError> {
+        let value = ScopeValue::new(self.ctx, ty)?;
         let nested_scope = self.scopes.len() > 1;
         let predeclared = !nested_scope && self.predeclared_constants.remove(name);
         let scope = self.scopes.last_mut().ok_or_else(|| {
@@ -386,23 +462,27 @@ impl Checker<'_> {
         if let Some(existing) = scope.get_mut(name)
             && !predeclared
         {
-            if let Some(mut candidates) = overload_candidates(existing, &ty) {
+            let declared = existing.functions();
+            if let ScopeValue::Value(added) = &value
+                && callable_parameter_count(added.ty()).is_some()
+                && !declared.is_empty()
+            {
                 if nested_scope {
                     return Err(TypeError::Unsupported("overloaded nested def".to_string()));
                 }
-                if candidates
+                if declared
                     .iter()
-                    .any(|candidate| same_callable_signature(candidate, &ty))
+                    .any(|candidate| same_callable_signature(candidate.ty(), added.ty()))
                 {
                     return Err(TypeError::Redeclaration(name.to_string()));
                 }
-                candidates.push(ty);
-                *existing = TyKind::Overload(candidates).into();
+                let candidates = declared.iter().chain([added]).cloned().collect::<Vec<_>>();
+                *existing = ScopeValue::Overloads(candidates.into());
                 return Ok(());
             }
             return Err(TypeError::Redeclaration(name.to_string()));
         }
-        scope.insert(name.to_string(), ty);
+        scope.insert(name.to_string(), value);
         self.mutable_scopes
             .last_mut()
             .ok_or_else(|| {
@@ -433,15 +513,17 @@ impl Checker<'_> {
     }
 
     /// Retype the innermost binding of `name` as `ty`.
-    pub(super) fn set_binding_type(&mut self, name: &str, ty: Ty) {
+    pub(super) fn set_binding_type(&mut self, name: &str, ty: Ty) -> Result<(), TypeError> {
+        let value = ScopeValue::new(self.ctx, ty)?;
         if let Some(scope) = self
             .scopes
             .iter_mut()
             .rev()
             .find(|scope| scope.contains_key(name))
         {
-            scope.insert(name.to_string(), ty);
+            scope.insert(name.to_string(), value);
         }
+        Ok(())
     }
 
     pub(super) fn push_scope(&mut self) {
@@ -590,6 +672,12 @@ impl Checker<'_> {
     /// module `def` whose signature has not bound yet demands it
     /// ([`Self::demand_function`]).
     pub(super) fn lookup(&self, name: &str) -> Option<&Ty> {
+        self.lookup_value(name).map(ScopeValue::ty)
+    }
+
+    /// [`Self::lookup`], answering what the scope binds `name` to, an
+    /// overload set among them.
+    fn lookup_value(&self, name: &str) -> Option<&ScopeValue> {
         if let Some(local) = self
             .scopes
             .iter()
@@ -606,7 +694,10 @@ impl Checker<'_> {
             .scopes
             .first()
             .and_then(|module| module.get(name))
-            .or_else(|| self.installed_binding(name).map(|(_, binding)| &binding.ty));
+            .or_else(|| {
+                self.installed_binding(name)
+                    .map(|(_, binding)| &binding.value)
+            });
         if found.is_none() {
             self.demand_function(name);
         }

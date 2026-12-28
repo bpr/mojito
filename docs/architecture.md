@@ -254,6 +254,13 @@ a type converts to, and which contract a function fulfills, no pass asks, so
 `ast_type/conversions.rs` decides both, as upstream's `ExprConversions.cpp`
 does over an origin rule of the dialect (`lit::origin`).
 
+Every type in a row of the checker's declaration tables is a
+`TableType`: the type's `AstType` in the compile's context, made when the row
+is, with the `Ty` that the rules still over a `Ty` read. No rule makes a `Ty`
+of a handle, so a row keeps both until stage W7 of
+`docs/pliron-backend-pivot-plan.md` moves the last such rule. A declaration's
+parameter list is `ParamDecl`s alone until R3747.
+
 ## Big Picture
 
 The post-parse pipeline is:
@@ -455,7 +462,12 @@ import (every compilation that links the bundled library):
   emitter does not carry, and from a `def`'s type the same, after comparing
   each, byte for byte, with its declaration: a difference refuses the package,
   so no two copies diverge. A compilation's check decodes a residue and joins
-  it with the lowered part (`DeclarationInterface::join`).
+  it with the lowered part (`DeclarationInterface::join`). A residue refers to
+  each type of its rows twice, by its entry in the dialects' section and by its
+  entry in the section of `Ty`s, so the build encodes the residues inside
+  `bytecode::encoding`, and an importer decodes one inside
+  `bytecode::decoding`, into the one context its `InstalledInterfaces` is made
+  for. `join` imports the types it takes from the lowered part.
 - **The declarations** are attached, never copied
   (`mojito_dialect::declarations::link_declarations`): the importer's
   `Declarations` holds
@@ -551,7 +563,8 @@ import (every compilation that links the bundled library):
   `resolveDeclFromBytecode`). The process indexes the declaration directory
   once (`checker::DeclarationInterfaces`); each compilation marks the modules
   its link reached and decodes no record
-  (`checker::InstalledInterfaces::reaching`). The checker's declaration-keyed
+  (`checker::InstalledInterfaces::reaching`), whose rows are nodes of its own
+  context. The checker's declaration-keyed
   tables (`checker::DeclarationTable`, `DeclarationSet`) hold the program's own
   entries over that handle: a lookup the own entries miss finds its key's
   declaration in the directory and decodes that residue the first time, once
@@ -4724,8 +4737,10 @@ elaborator's to judge per instance. The living contract is
 
 Top-level functions, methods, trait requirements, and constructors may form
 overload sets. The checker represents a repeated top-level `def` name as
-`TyKind::Overload(Vec<Ty>)`; struct and trait methods use a per-name list of
-`MethodSig`s.
+an `OverloadSet` (`checker/scopes.rs`), a value a scope binds beside a typed
+one (`ScopeValue`), as upstream's `OverloadSet` is no type; a rule still over a
+`Ty` reads it as `TyKind::Overload(Vec<Ty>)`. Struct and trait methods use a
+per-name list of `MethodSig`s.
 
 Duplicate-equivalent signatures are rejected. Distinct arities are naturally
 different signatures, and same-arity signatures are allowed when their parameter

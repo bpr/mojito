@@ -11074,40 +11074,38 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     let mut building = CheckContext::new();
     building.record_interfaces();
     let ctx = registered_context();
-    let checked = check_program_in(&ctx, &library, &mut building).expect("the library checks");
+    let checked =
+        check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
     let lowered = mojito::emit::declare_program(&checked, None).declarations;
-    let mut records = building
-        .take_interfaces()
-        .expect("the library exports")
-        .records(
-            vec![library_module(library_path)],
-            lowered.structs,
-            lowered.functions,
-            lowered.traits,
-        )
-        .expect("the library records");
-    records
-        .declarations
-        .get_mut("WIDTH")
-        .expect("the constant's record")
-        .residue = vec![0xff; 4];
+    let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
-        mojito::dialect::package_declarations::PackageDeclarations::of_records(records)
-            .expect("the records encode");
+        mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
+            let mut records = interfaces.records(
+                &ctx,
+                vec![library_module(library_path)],
+                lowered.structs,
+                lowered.functions,
+                lowered.traits,
+            )?;
+            records
+                .declarations
+                .get_mut("WIDTH")
+                .expect("the constant's record")
+                .residue = vec![0xff; 4];
+            Ok(records)
+        })
+        .expect("the records encode");
+    let ctx = importing_context(&declarations);
     let package = std::sync::Arc::new(DeclarationInterfaces::new(std::sync::Arc::new(
         declarations,
     )));
-    let installed = InstalledInterfaces::reaching(&package, [0]);
-    let mut context = CheckContext::new();
-    context.install(installed.clone());
+    let installed = InstalledInterfaces::reaching(&ctx, &package, [0]);
     let own = parse("def main():\n    var n: Int = double(2)\n").expect("parse error");
-    check_program_in(&registered_context(), &own, &mut context)
+    check_program_in(&ctx, &own, Some(&installed), &mut CheckContext::new())
         .expect("an undecodable record nobody names is unread");
     assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     let own = parse("def main():\n    var n: Int = WIDTH\n").expect("parse error");
-    let mut context = CheckContext::new();
-    context.install(installed.clone());
-    let _ = check_program_in(&registered_context(), &own, &mut context);
+    let _ = check_program_in(&ctx, &own, Some(&installed), &mut CheckContext::new());
     let failures = installed.failures();
     assert!(
         failures.iter().any(|failure| failure.contains("`WIDTH`")),
@@ -11115,12 +11113,12 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     );
 }
 
-/// The declaration records of a library declaring `trait Probe` with an
-/// overloaded `probe` requirement, one overload defaulted, after `edit`
-/// rewrites its lowered trait declarations.
-fn overloaded_requirement_records(
+/// The package of a library declaring `trait Probe` with an overloaded
+/// `probe` requirement, one overload defaulted, after `edit` rewrites its
+/// lowered trait declarations.
+fn overloaded_requirement_package(
     edit: impl FnOnce(&mut Vec<mojito::declaration::TraitDeclaration>),
-) -> Result<mojito::dialect::package_declarations::DeclarationRecords, String> {
+) -> Result<mojito::dialect::package_declarations::PackageDeclarations, String> {
     let library_path = "/library/probe.mojo";
     let mut library = parse(
         "trait Probe:\n\
@@ -11133,19 +11131,33 @@ fn overloaded_requirement_records(
     let mut building = mojito::checker::CheckContext::new();
     building.record_interfaces();
     let ctx = registered_context();
-    let checked = mojito::checker::check_program_in(&ctx, &library, &mut building)
+    let checked = mojito::checker::check_program_in(&ctx, &library, None, &mut building)
         .expect("the library checks");
     let mut lowered = mojito::emit::declare_program(&checked, None).declarations;
     edit(&mut lowered.traits);
-    building
-        .take_interfaces()
-        .expect("the library exports")
-        .records(
+    let interfaces = building.take_interfaces().expect("the library exports");
+    mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
+        interfaces.records(
+            &ctx,
             vec![library_module(library_path)],
             lowered.structs,
             lowered.functions,
             lowered.traits,
         )
+    })
+}
+
+/// A context holding a table of the types the package `declarations` holds,
+/// as an importer's does before its first lookup.
+fn importing_context(
+    declarations: &mojito::dialect::package_declarations::PackageDeclarations,
+) -> mojito::dialect::pliron::context::Context {
+    let mut ctx = registered_context();
+    declarations
+        .dialect_types()
+        .expect("the package holds a section")
+        .attach(&mut ctx);
+    ctx
 }
 
 #[test]
@@ -11153,11 +11165,8 @@ fn a_library_trait_s_overloaded_requirement_is_found_by_lookup() {
     // A lookup of `Trait.method` finds every requirement its trait
     // declares, defaulted or not, as upstream's trait declares each.
     use mojito::symbol::OverloadLookup;
-    let records = overloaded_requirement_records(|_| {}).expect("the library records");
-    let package = std::sync::Arc::new(
-        mojito::dialect::package_declarations::PackageDeclarations::of_records(records)
-            .expect("the records encode"),
-    );
+    let package =
+        std::sync::Arc::new(overloaded_requirement_package(|_| {}).expect("the library packages"));
     let reached = mojito::checked_package::PackageScope::new(
         package.clone(),
         std::sync::Arc::from([true]),
@@ -11177,7 +11186,7 @@ fn a_library_trait_s_overloaded_requirement_is_found_by_lookup() {
 
 #[test]
 fn a_library_trait_whose_lowered_requirements_differ_is_refused() {
-    let refused = overloaded_requirement_records(|traits| {
+    let refused = overloaded_requirement_package(|traits| {
         for declaration in traits
             .iter_mut()
             .filter(|declaration| declaration.name == "Probe")
@@ -11212,30 +11221,26 @@ fn an_installed_module_interface_checks_like_its_statements() {
     let mut building = CheckContext::new();
     building.record_interfaces();
     let ctx = registered_context();
-    let checked = check_program_in(&ctx, &library, &mut building).expect("the library checks");
+    let checked =
+        check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
     let lowered = mojito::emit::declare_program(&checked, None).declarations;
-    let records = building
-        .take_interfaces()
-        .expect("the library exports")
-        .records(
-            vec![library_module(library_path)],
-            lowered.structs,
-            lowered.functions,
-            lowered.traits,
-        )
-        .expect("the library records");
+    let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
-        mojito::dialect::package_declarations::PackageDeclarations::of_records(records)
-            .expect("the records encode");
+        mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
+            interfaces.records(
+                &ctx,
+                vec![library_module(library_path)],
+                lowered.structs,
+                lowered.functions,
+                lowered.traits,
+            )
+        })
+        .expect("the records encode");
+    let ctx = importing_context(&declarations);
     let package = std::sync::Arc::new(DeclarationInterfaces::new(std::sync::Arc::new(
         declarations,
     )));
-    let install = |installed: &InstalledInterfaces| {
-        let mut context = CheckContext::new();
-        context.install(installed.clone());
-        context
-    };
-    let reaching = || InstalledInterfaces::reaching(&package, [0]);
+    let reaching = || InstalledInterfaces::reaching(&ctx, &package, [0]);
     assert_eq!(
         reaching().decoded(),
         0,
@@ -11247,7 +11252,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     )
     .expect("parse error");
     let installed = reaching();
-    check_program_in(&registered_context(), &own, &mut install(&installed))
+    check_program_in(&ctx, &own, Some(&installed), &mut CheckContext::new())
         .expect("the importer checks against the interface");
     assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     assert!(
@@ -11256,7 +11261,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     );
     let wrong = parse("def main():\n    var n: Int = double(Square(1))\n").expect("parse error");
     let whole = check(&[library.clone(), wrong.clone()].concat()).expect_err("rejected whole");
-    let installed = check_program_in(&registered_context(), &wrong, &mut install(&reaching()))
+    let installed = check_program_in(&ctx, &wrong, Some(&reaching()), &mut CheckContext::new())
         .expect_err("rejected installed");
     assert_eq!(installed.to_string(), whole.to_string());
 }

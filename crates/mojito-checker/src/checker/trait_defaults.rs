@@ -27,6 +27,7 @@ use super::origins::ref_binding_is_writable;
 use super::overload_support::method_lowered_name;
 use super::traits_support::{own_origins_past, same_resolved_shape};
 use super::{Checker, MethodSig, StructDeclaration, Ty};
+use mojito_checked::ast_type::TableType;
 use mojito_symbol::symbol::lifecycle_method_name;
 
 /// A trait's own default, as its declaration gives it: what a conformer
@@ -412,8 +413,8 @@ impl Checker<'_> {
             }
             let mut wrapper = wrapper.clone();
             wrapper.shape = self.registered_default(&wrapper)?.clone();
-            let sig = self.resolved_default(&wrapper, &self_ty)?;
-            if self.default_is_provided(name, &wrapper, &self_ty, &spelled)? {
+            let sig = self.resolved_default(&wrapper, self_ty.ty())?;
+            if self.default_is_provided(name, &wrapper, self_ty.ty(), &spelled)? {
                 suppressed.push(slot);
                 continue;
             }
@@ -631,7 +632,7 @@ impl Checker<'_> {
         wrapper: &DefaultWrapper,
         self_ty: &Ty,
     ) -> Result<MethodSig, TypeError> {
-        Ok(self.requirement_at(&self.default_requirement(wrapper)?, self_ty))
+        self.requirement_at(&self.default_requirement(wrapper)?, self_ty)
     }
 
     /// Whether one of struct `name`'s own members, the first `spelled` of
@@ -656,22 +657,25 @@ impl Checker<'_> {
             return Ok(false);
         };
         let want = self.requirement_at(
-            &own_origins_past(&self.default_requirement(wrapper)?, info.params.len()),
+            &own_origins_past(
+                self.ctx,
+                &self.default_requirement(wrapper)?,
+                info.params.len(),
+            )?,
             self_ty,
-        );
-        Ok(info.methods.get(method).is_some_and(|overloads| {
-            overloads
-                .iter()
-                .take(spelled.get(method).copied().unwrap_or_default())
-                .any(|own| {
-                    self.method_satisfies_requirement_under(
-                        own,
-                        &want,
-                        assumption.as_ref(),
-                        method == "__next__",
-                    )
-                })
-        }))
+        )?;
+        let spelled = spelled.get(method).copied().unwrap_or_default();
+        for own in info.methods.get(method).into_iter().flatten().take(spelled) {
+            if self.method_satisfies_requirement_under(
+                own,
+                &want,
+                assumption.as_ref(),
+                method == "__next__",
+            )? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `wrapper`'s default's requirement as its trait records it.
@@ -736,7 +740,7 @@ impl Checker<'_> {
             &sig.declared,
             &super::annotations::binder_owner(&lowered),
         );
-        let moved = |ty: &Ty| {
+        sig = sig.with_types(self.ctx, |ty| {
             mojito_types::types::replace_parameters(
                 &mojito_types::param_expr::ParamContext::shared(),
                 ty,
@@ -744,16 +748,8 @@ impl Checker<'_> {
                 0,
             )
             .unwrap_or_else(|_| ty.clone())
-        };
+        })?;
         sig.declared = decls;
-        sig.params = sig.params.iter().map(moved).collect();
-        for ty in [&mut sig.variadic, &mut sig.kw_variadic, &mut sig.error]
-            .into_iter()
-            .flatten()
-        {
-            *ty = moved(ty);
-        }
-        sig.ret = moved(&sig.ret);
         if let Some(gate) = &wrapper.gate {
             sig.availability
                 .extend(self.conformance_availability(name, gate)?);
@@ -774,9 +770,9 @@ impl Checker<'_> {
         let mut regular = sig.params.iter();
         for (param, declared) in wrapper.shape.params.iter().enumerate() {
             let ty = match declared.kind {
-                ParamKind::Regular => regular.next().cloned(),
-                ParamKind::Variadic => sig.variadic.clone(),
-                ParamKind::KwVariadic => sig.kw_variadic.clone(),
+                ParamKind::Regular => regular.next(),
+                ParamKind::Variadic => sig.variadic.as_ref(),
+                ParamKind::KwVariadic => sig.kw_variadic.as_ref(),
             }
             .ok_or_else(|| {
                 TypeError::InvariantViolation(format!(
@@ -791,7 +787,7 @@ impl Checker<'_> {
                     method: index,
                     param,
                 },
-                ty,
+                ty.ty().clone(),
             );
         }
         let return_site = AnnotationSite::MethodReturn {
@@ -801,20 +797,24 @@ impl Checker<'_> {
         };
         self.declaration_types
             .borrow_mut()
-            .insert(return_site.clone(), sig.ret.clone());
+            .insert(return_site.clone(), sig.ret.ty().clone());
         let self_ty = Ty::self_type();
         let ref_arguments = super::origins::ref_argument_types(
             sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
             &sig.ref_params,
             &sig.origin_binders,
-            &sig.params,
+            &sig.param_tys(),
             &sig.declared,
         )?;
         self.declaration_effects.borrow_mut().insert(
             return_site,
             DeclarationEffect {
                 raises: sig.raises,
-                error: sig.raises.then(|| sig.error.clone()).flatten(),
+                error: sig
+                    .error
+                    .clone()
+                    .filter(|_| sig.raises)
+                    .map(TableType::into_ty),
                 returns_reference: sig.ref_return.is_some(),
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
@@ -848,7 +848,7 @@ impl Checker<'_> {
         symbol: &str,
     ) -> Result<(), TypeError> {
         let owner = super::annotations::binder_owner(symbol);
-        let (self_ty, saved) = self.enter_trait_scope(trait_name);
+        let (self_ty, saved) = self.enter_trait_scope(trait_name)?;
         let checked = self
             .register_trait_member(module, (trait_name, index), m, (&owner, symbol))
             .and_then(|availability| {
@@ -882,7 +882,7 @@ impl Checker<'_> {
             &m.type_params,
             self.enclosing_type_params.len(),
         )?;
-        self.push_param_scope(&method_decls);
+        self.push_param_scope(&method_decls)?;
         let saved_type_params = self.enclosing_type_params.clone();
         let saved_decls = self.enclosing_param_decls.clone();
         let saved_struct_count = self
@@ -963,7 +963,7 @@ impl Checker<'_> {
         let saved_site = self
             .method_site
             .replace((wrapper.module.clone(), declaration.to_string()));
-        self.push_param_scope(&signature.decls());
+        self.push_param_scope(&signature.decls())?;
         let saved_struct_count = self
             .enclosing_struct_type_params
             .replace(self.enclosing_type_params.len());
@@ -990,7 +990,8 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         let method = wrapper.shape.method.as_str();
         self.push_scope();
-        self.raising_context.push(signature.error.clone());
+        self.raising_context
+            .push(signature.error.clone().map(TableType::into_ty));
         let result = (|| {
             self.declare_value_parameters(&signature.decls())?;
             let self_writable =
@@ -999,17 +1000,16 @@ impl Checker<'_> {
             let mut regular = signature.params.iter();
             for param in &wrapper.shape.params {
                 let pty = match param.kind {
-                    ParamKind::Regular => regular.next().cloned(),
-                    ParamKind::Variadic => signature
-                        .variadic
-                        .clone()
-                        .map(|element| self.variadic_collector_ty(element, param.convention)),
+                    ParamKind::Regular => regular.next().map(|ty| ty.ty().clone()),
+                    ParamKind::Variadic => signature.variadic.clone().map(|element| {
+                        self.variadic_collector_ty(element.into_ty(), param.convention)
+                    }),
                     ParamKind::KwVariadic => signature
                         .kw_variadic
                         .clone()
                         .map(|element| {
                             self.kwargs_collector_ty(
-                                element,
+                                element.into_ty(),
                                 &format!("keyword collector '{}'", param.name),
                             )
                         })
@@ -1054,7 +1054,7 @@ impl Checker<'_> {
                 ref_return: signature.ref_return.clone(),
                 return_annotation: None,
                 generic: !signature.decls().is_empty(),
-                ret_ty: &signature.ret,
+                ret_ty: signature.ret.ty(),
                 body: &wrapper.body,
             })
         })();

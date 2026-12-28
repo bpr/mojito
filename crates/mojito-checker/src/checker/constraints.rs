@@ -221,7 +221,7 @@ impl Checker<'_> {
                 params: params.to_vec(),
             });
         }
-        Ok(CtMemberReq::Value(declared))
+        Ok(CtMemberReq::Value(self.table_type(declared)?))
     }
 
     /// The `comptime` members a struct registers, each with whether it is
@@ -263,8 +263,7 @@ impl Checker<'_> {
         conformance_conditions: &[(String, GenericConstraint)],
     ) -> Result<(), TypeError> {
         let struct_name = self
-            .self_ty
-            .as_ref()
+            .self_type()
             .filter(|ty| !ty.is_simd())
             .and_then(mojito_types::types::nominal_parts)
             .map_or_else(|| "Self".to_string(), |(name, _)| name.to_string());
@@ -293,7 +292,7 @@ impl Checker<'_> {
             let member_scope = member_type_scope(&member_owner, &member.params, |slot| {
                 self.origin_binder_at(&member.params, slot).is_some()
             });
-            self.push_param_scope_as(&own_decls, member_scope.clone());
+            self.push_param_scope_as(&own_decls, member_scope.clone())?;
             let requirement = member
                 .ty
                 .as_ref()
@@ -328,10 +327,10 @@ impl Checker<'_> {
                     if let Some(found) = self.raw_origin_read(&member.value) {
                         return Err(match &requirement {
                             Some(CtMemberReq::Value(declared))
-                                if !matches!(declared.kind(), TyKind::LitOrigin(_)) =>
+                                if !matches!(declared.ty().kind(), TyKind::LitOrigin(_)) =>
                             {
                                 TypeError::TypeMismatch {
-                                    expected: declared.to_string(),
+                                    expected: declared.ty().to_string(),
                                     found,
                                     context: format!("comptime member '{}'", member.name),
                                 }
@@ -358,7 +357,7 @@ impl Checker<'_> {
                             &member.name,
                             &member.value,
                             value,
-                            declared,
+                            declared.ty(),
                         )?,
                         _ => value,
                     };
@@ -387,10 +386,14 @@ impl Checker<'_> {
                         &member.params,
                         &member.value,
                     )
-                    .map(|template| MemberTemplate::Type {
-                        decls,
-                        declared,
-                        template,
+                    .and_then(|template| {
+                        let template =
+                            self.table_type(template).map_err(MemberBodyError::Failed)?;
+                        Ok(MemberTemplate::Type {
+                            decls,
+                            declared,
+                            template,
+                        })
                     })
                 });
                 let template = match as_type {
@@ -410,7 +413,7 @@ impl Checker<'_> {
                     }
                     attempt => {
                         let declared = match &requirement {
-                            Some(CtMemberReq::Value(ty)) => Some(ty),
+                            Some(CtMemberReq::Value(ty)) => Some(ty.ty()),
                             _ => None,
                         };
                         // A value member is a generator over its whole
@@ -452,7 +455,9 @@ impl Checker<'_> {
                                     .flatten()
                             })
                             .or_else(|| self.param_expr_ty(&value, &Ty::infer()))
-                            .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_))),
+                            .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_)))
+                            .map(|ty| self.table_type(ty))
+                            .transpose()?,
                     };
                     // A later member reads an earlier one through `Self`
                     // (`comptime m = Box[Self.n].w`).
@@ -851,7 +856,8 @@ impl Checker<'_> {
         let classified = self
             .classify_param_list_after(owner, params, saved)
             .unwrap_or_default();
-        self.push_param_scope_as(decls, scope);
+        self.push_param_scope_as(decls, scope)
+            .map_err(MemberBodyError::Failed)?;
         self.enclosing_type_params.extend(params.iter().cloned());
         self.enclosing_param_decls.extend(classified);
         // The body's own occurrence records what it resolved to, under the
@@ -903,7 +909,7 @@ impl Checker<'_> {
         body: &Expr,
         declared: Option<&Ty>,
     ) -> Result<ParamExpr, TypeError> {
-        self.push_param_scope(decls);
+        self.push_param_scope(decls)?;
         let compiled = {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(body).map(|compiled| {
@@ -1089,7 +1095,7 @@ impl Checker<'_> {
                 if mojito_ast::call::bracket_unbound_slots(&alias.decls, args)
                     .is_ok_and(|unbound| unbound.any_open()) =>
             {
-                self.param_context.type_shape(ty.clone())
+                self.param_context.type_shape(ty.ty().clone())
             }
             _ => return None,
         };
@@ -1120,7 +1126,7 @@ impl Checker<'_> {
         let body = match &alias.body {
             AliasBody::Value(body) => body.clone(),
             AliasBody::Predicate(_) => alias.predicate_value.clone()?,
-            AliasBody::Type(ty) => self.param_context.type_shape(ty.clone()),
+            AliasBody::Type(ty) => self.param_context.type_shape(ty.ty().clone()),
             AliasBody::Generator | AliasBody::OriginValue => return None,
         };
         self.generator_constant(alias.decls.clone(), body).ok()
@@ -1165,7 +1171,7 @@ impl Checker<'_> {
                 let CtMemberReq::Value(ty) = self.trait_self_comptime.last()?.get(field)? else {
                     return None;
                 };
-                let generator = ty.as_generator()?;
+                let generator = ty.ty().as_generator()?;
                 return Some(self.generator_application(
                     &subject,
                     field,
@@ -1507,7 +1513,7 @@ impl Checker<'_> {
     /// The member `field` the enclosing struct's shell holds, as resolved
     /// so far: `SIMD`'s too, whose `Self` is the bridged vector.
     fn self_struct_member(&self, field: &str) -> Option<&ParamExpr> {
-        let (name, _) = mojito_types::types::nominal_parts(self.self_ty.as_ref()?)?;
+        let (name, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
         self.structs.get(name)?.associated.get(field)
     }
 
@@ -1553,7 +1559,7 @@ impl Checker<'_> {
         let (enum_name, enum_arguments) = self
             .self_ty
             .as_ref()
-            .and_then(|ty| ty.kind().as_non_pointer_struct())?;
+            .and_then(|ty| ty.ty().kind().as_non_pointer_struct())?;
         let index = index
             .to_u64()
             .and_then(|index| usize::try_from(index).ok())?;
@@ -1656,7 +1662,7 @@ impl Checker<'_> {
         self.local_comptime_list_types
             .get(depth)?
             .get(name)
-            .cloned()
+            .map(|ty| ty.ty().clone())
     }
 
     /// The application a local `comptime NAME = f(…)` binding denotes, or a
@@ -1915,8 +1921,18 @@ impl Checker<'_> {
     /// level for level beside them, its value parameters.
     /// [`Self::pop_param_scope`] closes both, since a value scope deeper than
     /// the type scopes is dead.
-    pub(super) fn push_param_scope(&self, decls: &[ParamDecl]) {
-        self.push_param_scope_as(decls, type_scope(decls));
+    ///
+    /// # Errors
+    ///
+    /// A type parameter a table cannot hold ([`super::table_type`]), with no
+    /// scope opened.
+    pub(super) fn push_param_scope(&self, decls: &[ParamDecl]) -> Result<(), TypeError> {
+        self.push_param_scope_as(decls, type_scope(decls))
+    }
+
+    /// [`Self::push_param_scope`] of a declaration with no binder yet.
+    pub(super) fn push_empty_param_scope(&self) {
+        self.open_param_scope(&[], HashMap::new());
     }
 
     /// How many declaration scopes are open.
@@ -1934,9 +1950,9 @@ impl Checker<'_> {
     pub(super) fn in_param_scope<R>(
         &self,
         decls: &[ParamDecl],
-        compile: impl FnOnce(&Self) -> R,
-    ) -> R {
-        self.push_param_scope(decls);
+        compile: impl FnOnce(&Self) -> Result<R, TypeError>,
+    ) -> Result<R, TypeError> {
+        self.push_param_scope(decls)?;
         let compiled = compile(self);
         self.pop_param_scope();
         compiled
@@ -1944,7 +1960,28 @@ impl Checker<'_> {
 
     /// [`Self::push_param_scope`] with the type binders `scope` spells,
     /// as a `comptime` member's own binders are keyed by member.
-    pub(super) fn push_param_scope_as(&self, decls: &[ParamDecl], scope: HashMap<String, Ty>) {
+    pub(super) fn push_param_scope_as(
+        &self,
+        decls: &[ParamDecl],
+        scope: HashMap<String, Ty>,
+    ) -> Result<(), TypeError> {
+        self.open_param_scope(decls, self.table_scope(scope)?);
+        Ok(())
+    }
+
+    /// A scope's named types as a table holds them.
+    pub(super) fn table_scope(
+        &self,
+        scope: HashMap<String, Ty>,
+    ) -> Result<HashMap<String, TableType>, TypeError> {
+        scope
+            .into_iter()
+            .map(|(name, ty)| Ok((name, self.table_type(ty)?)))
+            .collect()
+    }
+
+    /// Open the scope of `decls`, whose type binders are `types`.
+    fn open_param_scope(&self, decls: &[ParamDecl], types: HashMap<String, TableType>) {
         let mut scopes = self.param_scopes.borrow_mut();
         let depth = scopes.types.len();
         scopes.values.truncate(depth);
@@ -1953,7 +1990,7 @@ impl Checker<'_> {
         scopes.packs.truncate(depth);
         scopes.packs.resize_with(depth, HashMap::new);
         scopes.packs.push(pack_scope(decls));
-        scopes.types.push(scope);
+        scopes.types.push(types);
     }
 
     /// The list a type pack `decl` binds when its argument forwards a pack
@@ -2186,8 +2223,7 @@ impl Checker<'_> {
             return true;
         }
         let Some((struct_name, _)) = self
-            .self_ty
-            .as_ref()
+            .self_type()
             .filter(|ty| !ty.is_simd())
             .and_then(mojito_types::types::nominal_parts)
         else {
@@ -2202,7 +2238,8 @@ impl Checker<'_> {
     /// the enclosing struct declares that field, and a field needs an
     /// instance.
     pub(super) fn instance_field_without_instance(&self, field: &str) -> Option<TypeError> {
-        let self_ty = self.self_ty.as_ref()?;
+        let self_row = self.self_ty.as_ref()?;
+        let self_ty = self_row.ty();
         let (name, _) =
             mojito_types::types::nominal_parts(self_ty).filter(|_| !self_ty.is_simd())?;
         self.structs
@@ -2210,7 +2247,7 @@ impl Checker<'_> {
             .is_some_and(|info| info.declared_field_names.iter().any(|f| f == field))
             .then(|| TypeError::InstanceFieldWithoutInstance {
                 field: field.to_string(),
-                ty: self_ty.to_string(),
+                ty: self_row.handle().display(self.printer()).to_string(),
             })
     }
 
@@ -3199,7 +3236,7 @@ impl Checker<'_> {
             .rev()
             .find_map(|scope| scope.get(name))
         {
-            return Ok(self.param_context.type_shape(ty.clone()));
+            return Ok(self.param_context.type_shape(ty.ty().clone()));
         }
         // A local `comptime` binding of a string literal's KGEN string
         // (`comptime v = "None".value`), of an untyped attribute, or of a
@@ -3220,7 +3257,7 @@ impl Checker<'_> {
             .rev()
             .find_map(|scope| scope.get(name))
         {
-            return self.ct_param(CtValue::Type(ty.clone()));
+            return self.ct_param(CtValue::Type(ty.ty().clone()));
         }
         // An applied constant is its application in a type position,
         // whatever literal the elaborator folded it to.
@@ -3253,7 +3290,7 @@ impl Checker<'_> {
         // `comptime` member names as its value (`comptime current = Self`).
         if name == "Self"
             && self.lookup(name).is_none()
-            && let Some(self_ty) = &self.self_ty
+            && let Some(self_ty) = self.self_type()
         {
             return self.ct_param(CtValue::Type(self_ty.clone()));
         }
@@ -3303,7 +3340,7 @@ impl Checker<'_> {
         found: Ty,
         expected: &Ty,
     ) -> Result<Ty, TypeError> {
-        if let Some(inflated) = self.inflate_function_argument(argument, &found, expected) {
+        if let Some(inflated) = self.inflate_function_argument(argument, &found, expected)? {
             return Ok(inflated);
         }
         let TyKind::Param {
@@ -3342,27 +3379,30 @@ impl Checker<'_> {
         argument: &Expr,
         found: &Ty,
         expected: &Ty,
-    ) -> Option<Ty> {
+    ) -> Result<Option<Ty>, TypeError> {
         let TyKind::Param {
             callable_bound: Some(contract),
             ..
         } = expected.kind()
         else {
-            return None;
+            return Ok(None);
         };
         if !found.is_function_or_overload() {
-            return None;
+            return Ok(None);
         }
         // A capture-free nested `def` or lambda is its generator applied
         // to the binders in scope where it is declared, which each
         // instance of the enclosing body closes.
-        let (signature, callee, nested) =
-            match self.callable_value_symbol(argument, contract).ok()? {
-                Some((signature, callee)) => (signature, callee, false),
-                None => (found.clone(), self.nested_callable_symbol(argument)?, true),
-            };
+        let (signature, callee, nested) = match self.callable_value_symbol(argument, contract) {
+            Err(_) => return Ok(None),
+            Ok(Some((signature, callee))) => (signature, callee, false),
+            Ok(None) => match self.nested_callable_symbol(argument) {
+                Some(callee) => (found.clone(), callee, true),
+                None => return Ok(None),
+            },
+        };
         if !signature.is_function() {
-            return None;
+            return Ok(None);
         }
         let inflated: Ty = TyKind::Struct(
             SymbolRef::new(mojito_symbol::symbol::inflated_function_name(&signature)),
@@ -3370,10 +3410,10 @@ impl Checker<'_> {
         )
         .into();
         if !nested && mojito_types::types::is_symbolic(&inflated) {
-            return None;
+            return Ok(None);
         }
-        self.register_inflated_function(&signature);
-        Some(inflated)
+        self.register_inflated_function(&signature)?;
+        Ok(Some(inflated))
     }
 
     /// The module function `name` read as a compile-time value: its symbol,
@@ -4549,7 +4589,10 @@ impl Checker<'_> {
         // reads `SIMDLength` above the struct types) resolves its declared
         // annotations here, as the pin resolves a declaration on demand.
         let field_tys = if info.fields_resolved() {
-            info.fields.to_vec()
+            info.fields
+                .iter()
+                .map(|(field, ty)| (field.clone(), ty.ty().clone()))
+                .collect()
         } else {
             info.declared_field_names
                 .iter()
@@ -4761,7 +4804,7 @@ impl Checker<'_> {
             info.fields
                 .iter()
                 .find(|(name, _)| name == field)
-                .map(|(_, ty)| self.substitute_at(ty, info, arguments))
+                .map(|(_, ty)| self.substitute_at(ty.ty(), info, arguments))
         })?;
         Some(
             self.param_context
@@ -5008,7 +5051,8 @@ impl Checker<'_> {
         arguments: &[TyArg],
         field: &str,
     ) -> Option<Ty> {
-        let declared = info.associated_value_types.get(field).or_else(|| {
+        let member = info.associated_value_types.get(field).map(TableType::ty);
+        let declared = member.or_else(|| {
             info.params.iter().find_map(|decl| match decl {
                 ParamDecl::Value { name, ty, .. } if name == field => Some(ty),
                 _ => None,
@@ -5265,7 +5309,7 @@ impl Checker<'_> {
                 .map(|condition| self.compile_where_clause(condition))
                 .collect();
         }
-        self.push_param_scope_as(decls, types);
+        self.push_param_scope_as(decls, types)?;
         let compiled = clauses
             .iter()
             .map(|condition| self.compile_where_clause(condition))
@@ -6571,10 +6615,10 @@ impl Checker<'_> {
             .iter()
             .flat_map(HashMap::values)
             .filter_map(|ty| {
-                let TyKind::Param { binder, .. } = ty.kind() else {
+                let TyKind::Param { binder, .. } = ty.ty().kind() else {
                     return None;
                 };
-                Some((binder.id.clone(), TyArg::Ty(ty.clone())))
+                Some((binder.id.clone(), TyArg::Ty(ty.ty().clone())))
             });
         let values = scopes
             .values
@@ -7081,8 +7125,8 @@ impl Checker<'_> {
             .iter()
             .rev()
             .flat_map(HashMap::values)
-            .filter_map(|ty| match ty.kind() {
-                TyKind::Param { binder, .. } => Some((binder.clone(), ty.clone())),
+            .filter_map(|ty| match ty.ty().kind() {
+                TyKind::Param { binder, .. } => Some((binder.clone(), ty.ty().clone())),
                 _ => None,
             })
             .collect()
@@ -7145,7 +7189,7 @@ impl Checker<'_> {
             types
                 .get(spelling)
                 .or_else(|| types.get(&format!("*{spelling}")))
-                .and_then(|ty| match ty.kind() {
+                .and_then(|ty| match ty.ty().kind() {
                     TyKind::Param { binder, .. } => Some(binder.id.clone()),
                     _ => None,
                 })
@@ -7336,7 +7380,7 @@ impl Checker<'_> {
     /// whose scope is being checked, which its own `Self` reads.
     fn trait_self_value_ty(&self, field: &str) -> Option<Ty> {
         match self.trait_self_comptime.last()?.get(field)? {
-            CtMemberReq::Value(ty) => Some(ty.clone()),
+            CtMemberReq::Value(ty) => Some(ty.ty().clone()),
             CtMemberReq::Type { .. } => None,
         }
     }
@@ -7349,7 +7393,7 @@ impl Checker<'_> {
     /// through the value; a field path (`h.w.n`) stays a dynamic value.
     pub(super) fn member_subject(&self, object: &Expr) -> Option<Ty> {
         match &object.kind {
-            ExprKind::Identifier(name) if name == "Self" => self.self_ty.clone(),
+            ExprKind::Identifier(name) if name == "Self" => self.self_type().cloned(),
             ExprKind::Identifier(name) if let Some(ty) = self.origin_binder_subject(name) => {
                 Some(ty)
             }

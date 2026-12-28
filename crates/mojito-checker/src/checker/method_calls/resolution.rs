@@ -27,7 +27,7 @@ impl Checker<'_> {
             let Some((sname, targs)) = self.nominal_struct(site.obj_ty) else {
                 return Ok(Ok(None));
             };
-            let bound = member_at_receiver(member, trait_name, site.obj_ty);
+            let bound = member_at_receiver(self.ctx, member, trait_name, site.obj_ty)?;
             // The member's declared signature, over its trait's binder,
             // decides each argument's convention, as upstream's generic
             // signature does before any substitution.
@@ -41,8 +41,8 @@ impl Checker<'_> {
                 .map(|selection| {
                     selection.map(|resolution| {
                         resolution.map(|mut resolution| {
-                            resolution.declared_params.clone_from(&member.params);
-                            resolution.declared_return = Some(member.ret.clone());
+                            resolution.declared_params = member.param_tys();
+                            resolution.declared_return = Some(member.ret.ty().clone());
                             resolution
                         })
                     })
@@ -140,7 +140,7 @@ impl Checker<'_> {
             && let Some(info) = self.structs.get(sname)
             && let Some((_, field_ty)) = info.fields.iter().find(|(fname, _)| fname == method)
         {
-            let field_ty = self.substitute_at(field_ty, info, targs);
+            let field_ty = self.substitute_at(field_ty.ty(), info, targs);
             if callable_contract_ty(&field_ty).is_some() {
                 return self.infer_field_invocation(span.clone(), object, &field_ty, args, kwargs);
             }
@@ -273,16 +273,15 @@ impl Checker<'_> {
             let receiver_params: Vec<Ty> = sig
                 .params
                 .iter()
-                .map(|t| self.resolve_assoc_ty(&self.substitute_at(t, info, targs)))
+                .map(|t| self.resolve_assoc_ty(&self.substitute_at(t.ty(), info, targs)))
                 .collect();
-            let receiver_variadic = sig
-                .variadic
-                .as_ref()
-                .map(|ty| self.resolve_assoc_ty(&self.substitute_variadic_at(ty, info, targs)));
+            let receiver_variadic = sig.variadic.as_ref().map(|ty| {
+                self.resolve_assoc_ty(&self.substitute_variadic_at(ty.ty(), info, targs))
+            });
             let receiver_kw_variadic = sig
                 .kw_variadic
                 .as_ref()
-                .map(|ty| self.resolve_assoc_ty(&self.substitute_at(ty, info, targs)));
+                .map(|ty| self.resolve_assoc_ty(&self.substitute_at(ty.ty(), info, targs)));
             // A value parameter typed over the struct's pack (a handler
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
@@ -339,8 +338,10 @@ impl Checker<'_> {
                 .self_ref
                 .as_ref()
                 .map(|reference| instantiated.bound_self_ref(self, reference));
-            let declared_ret = instantiated
-                .bound_result(self, &self.substitute_at_instance(&sig.ret, info, targs));
+            let declared_ret = instantiated.bound_result(
+                self,
+                &self.substitute_at_instance(sig.ret.ty(), info, targs),
+            );
             let accesses =
                 instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(targs));
             let MethodInstantiation {
@@ -442,7 +443,7 @@ impl Checker<'_> {
                     result_adapter: None,
                     raises: sig.raises,
                     error: sig.error.as_ref().map(|error| {
-                        substitute(&self.substitute_at(error, info, targs), &method_subst)
+                        substitute(&self.substitute_at(error.ty(), info, targs), &method_subst)
                     }),
                     mutates_receiver: matches!(
                         sig.self_convention,
@@ -485,8 +486,8 @@ impl Checker<'_> {
                     parameter_names: sig.names.clone(),
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
-                    declared_return: Some(sig.ret.clone()),
-                    declared_params: sig.params.clone(),
+                    declared_return: Some(sig.ret.ty().clone()),
+                    declared_params: sig.param_tys(),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -533,7 +534,7 @@ impl Checker<'_> {
         // does.
         let effective_bounds = self.refined_bound(obj_ty).unwrap_or_default();
         let refined_bound = self.recorded_refined_bound(obj_ty);
-        let signatures = self.lookup_trait_methods(&effective_bounds, method, args.len());
+        let signatures = self.lookup_bound_methods(&effective_bounds, method, args.len())?;
         if signatures.is_empty() {
             return Err(TypeError::NoSuchMethod {
                 object_type: obj_ty.to_string(),
@@ -548,16 +549,16 @@ impl Checker<'_> {
             let receiver_params: Vec<_> = sig
                 .params
                 .iter()
-                .map(|ty| self.substitute_self_members(ty, obj_ty))
+                .map(|ty| self.substitute_self_members(ty.ty(), obj_ty))
                 .collect();
             let receiver_variadic = sig
                 .variadic
                 .as_ref()
-                .map(|ty| self.substitute_self_members(ty, obj_ty));
+                .map(|ty| self.substitute_self_members(ty.ty(), obj_ty));
             let receiver_kw_variadic = sig
                 .kw_variadic
                 .as_ref()
-                .map(|ty| self.substitute_self_members(ty, obj_ty));
+                .map(|ty| self.substitute_self_members(ty.ty(), obj_ty));
             let instantiated = match self.instantiate_method_generics(
                 &format!("{obj_ty}.{method}"),
                 &sig,
@@ -587,8 +588,8 @@ impl Checker<'_> {
                 .self_ref
                 .as_ref()
                 .map(|reference| instantiated.bound_self_ref(self, reference));
-            let declared_ret =
-                instantiated.bound_result(self, &self.substitute_self_members(&sig.ret, obj_ty));
+            let declared_ret = instantiated
+                .bound_result(self, &self.substitute_self_members(sig.ret.ty(), obj_ty));
             let MethodInstantiation {
                 params,
                 variadic,
@@ -675,7 +676,10 @@ impl Checker<'_> {
                 raises: sig.raises,
                 error: sig.error.as_ref().map(|error| {
                     self.close_method_values(
-                        &substitute(&self.substitute_self_members(error, obj_ty), &method_subst),
+                        &substitute(
+                            &self.substitute_self_members(error.ty(), obj_ty),
+                            &method_subst,
+                        ),
                         &call_values,
                     )
                 }),
@@ -919,22 +923,15 @@ fn collector_element_failure(sig: &MethodSig, failure: &TypeError) -> Option<Str
 
 /// Trait member signature `member` of trait `trait_name` with the trait's
 /// `_Self` binder bound to `receiver`.
-fn member_at_receiver(member: &MethodSig, trait_name: &str, receiver: &Ty) -> MethodSig {
+fn member_at_receiver(
+    ctx: &Context,
+    member: &MethodSig,
+    trait_name: &str,
+    receiver: &Ty,
+) -> Result<MethodSig, TypeError> {
     let binder = mojito_dialect::declaration::TraitDeclaration::self_binder(trait_name);
     let subst = mojito_types::types::TySubst::from([(binder.id().clone(), receiver.clone())]);
-    let at = |ty: &Ty| mojito_types::types::substitute(ty, &subst);
-    let mut bound = member.clone();
-    bound.params = bound.params.iter().map(at).collect();
-    bound.ret = at(&bound.ret);
-    for ty in [
-        &mut bound.variadic,
-        &mut bound.kw_variadic,
-        &mut bound.error,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        *ty = at(ty);
-    }
-    bound
+    member
+        .clone()
+        .with_types(ctx, |ty| mojito_types::types::substitute(ty, &subst))
 }

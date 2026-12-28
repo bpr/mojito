@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker's declaration tables hold each type as the dialects do (R3572),
+  as upstream's declarations hold an `ASTType`: a struct's rows, a method's
+  signature, an alias's type, and what a scope binds. Each keeps the type's
+  `Ty` beside it until the rules that read one move. An overload set is a value
+  a scope binds, as upstream's `OverloadSet`, and no type. The package format
+  is 365, and no program's output changes.
+
 - A package holds what each of its declarations' ops holds as the dialects do
   (R3571), in a section of types and attributes that each context reads into
   its own nodes, as an importer reads MLIR bytecode. Loading the library no

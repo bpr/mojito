@@ -1034,7 +1034,7 @@ impl Checker<'_> {
         index: usize,
     ) -> Option<ParamDecl> {
         let param = params.get(index)?;
-        self.push_param_scope(&[]);
+        self.push_empty_param_scope();
         let unresolved: Vec<&str> = params
             .iter()
             .filter(|sibling| sibling.name != param.name && !sibling.name.starts_with('*'))
@@ -1984,7 +1984,7 @@ impl Checker<'_> {
         )?;
         let CallableValueCandidates {
             callable, targets, ..
-        } = self.static_value_candidates(owner, method, &[])?;
+        } = self.static_value_candidates(owner, method, &[]).ok()??;
         let candidates = match callable.kind() {
             TyKind::Overload(candidates) => candidates.clone(),
             _ => vec![callable],
@@ -2116,9 +2116,9 @@ impl Checker<'_> {
             let declared = signature.custom_self.as_ref()?;
             let at_receiver = mojito_types::types::nominal_parts(receiver_ty)
                 .and_then(|(owner, targs)| {
-                    Some(self.substitute_at(declared, self.structs.get(owner)?, &targs))
+                    Some(self.substitute_at(declared.ty(), self.structs.get(owner)?, &targs))
                 })
-                .unwrap_or_else(|| declared.clone());
+                .unwrap_or_else(|| declared.ty().clone());
             Some((bind(&self.resolve_assoc_ty(&at_receiver)), receiver_ty))
         });
         if signature.declared.is_empty() {
@@ -2223,7 +2223,7 @@ impl Checker<'_> {
                         pattern_names.push(signature.names[index].clone());
                         patterns.push(params[index].clone());
                         pattern_arguments.push(None);
-                        actuals.push(solved.clone());
+                        actuals.push(solved.ty().clone());
                     }
                     continue;
                 }
@@ -2679,7 +2679,7 @@ impl Checker<'_> {
                 owner,
                 method,
                 receiver,
-            } => Ok(self.static_value_candidates(owner, method, receiver)),
+            } => self.static_value_candidates(owner, method, receiver),
             CallableValueSource::Binding(name) => {
                 let Some(callable) = self.lookup(name).cloned() else {
                     return Ok(None);
@@ -2715,7 +2715,7 @@ impl Checker<'_> {
         owner: &str,
         method: &str,
         receiver: &[TyArg],
-    ) -> Option<CallableValueCandidates> {
+    ) -> Result<Option<CallableValueCandidates>, TypeError> {
         let synthesized;
         let signatures = if let Some(signatures) = self
             .structs
@@ -2724,7 +2724,7 @@ impl Checker<'_> {
         {
             signatures
         } else {
-            synthesized = vec![self.fieldwise_initializer_sig(owner, method)?];
+            synthesized = Vec::from_iter(self.fieldwise_initializer_sig(owner, method)?);
             &synthesized
         };
         // An initializer's `out self` is its result, as upstream's
@@ -2759,15 +2759,15 @@ impl Checker<'_> {
             })
             .collect();
         let callable = match types.len() {
-            0 => return None,
+            0 => return Ok(None),
             1 => types.pop().expect("one static"),
             _ => TyKind::Overload(types).into(),
         };
-        Some(CallableValueCandidates {
+        Ok(Some(CallableValueCandidates {
             name: format!("{owner}.{method}"),
             callable,
             targets,
-        })
+        }))
     }
 
     /// `origin` folded as [`Self::fold_origin_mut_casts`] folds a type's
@@ -3230,7 +3230,11 @@ pub(super) fn origin_mutability_literal(
 fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
     let mut func = method_func_ty(sig, mojito_types::origin::CallableEnvironment::Thin);
     if is_initializer_sig(sig) {
-        func.ret = sig.refined_self.clone().unwrap_or_else(|| owner.clone());
+        func.ret = sig
+            .refined_self
+            .as_ref()
+            .map_or(owner, TableType::ty)
+            .clone();
     } else if sig.has_self {
         func = with_receiver_parameter(func, sig.self_convention, sig.self_ref.as_ref(), owner);
     }

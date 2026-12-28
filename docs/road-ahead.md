@@ -26,6 +26,7 @@ scripts/claude_loop.py --model opus --track waist-w6d -n 0
 ```sh
 scripts/claude_loop.py --model opus --track waist-w7a -n 0
 scripts/claude_loop.py --model opus --track waist-w7b -n 0
+scripts/claude_loop.py --model opus --track waist-w7b2 -n 0
 scripts/claude_loop.py --model opus --track waist-w7c -n 0
 ```
 

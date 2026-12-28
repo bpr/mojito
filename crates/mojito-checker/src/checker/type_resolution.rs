@@ -911,7 +911,7 @@ impl Checker<'_> {
         let decls = self.classify_param_list(owner, params)?;
         // The list scopes the result, as a declaration's list scopes its
         // signature: `__generator_type[T: Copyable] List[T]`.
-        self.push_param_scope(&decls);
+        self.push_param_scope(&decls)?;
         let result = match &result.kind {
             // A trait-valued binder in scope is the trait it binds used as a
             // type (`__generator_type[From: From] To` over `To:
@@ -1018,7 +1018,7 @@ impl Checker<'_> {
     /// The arguments the enclosing struct's `Self` gives its argument
     /// binders (`self_decls`), position by position.
     pub(super) fn self_view_arguments(&self) -> Option<std::borrow::Cow<'_, [TyArg]>> {
-        let (owner, arguments) = self.self_ty.as_ref()?.kind().as_non_pointer_struct()?;
+        let (owner, arguments) = self.self_type()?.kind().as_non_pointer_struct()?;
         Some(
             self.structs
                 .get(owner)
@@ -1333,7 +1333,7 @@ impl Checker<'_> {
             // struct) when there is one, so the member resolves concretely;
             // otherwise a trait's abstract `Self`.
             _ if let Some(name) = base.self_member() => {
-                let base = match &self.self_ty {
+                let base = match self.self_type() {
                     Some(ty)
                         if ty.is_simd() || ty.is_pointer() || ty.kind().is_non_pointer_struct() =>
                     {
@@ -2624,7 +2624,7 @@ impl Checker<'_> {
     /// rebinds already-checked spellings and keeps its context's leniency.
     pub(super) fn application_strictness(&self) -> super::StorageStrictness {
         let generated = self.generated_declaration.get()
-            || self.self_ty.as_ref().is_some_and(|ty| {
+            || self.self_type().is_some_and(|ty| {
                 ty.kind()
                     .as_non_pointer_struct()
                     .is_some_and(|(name, _)| name.contains('$'))
@@ -3015,7 +3015,7 @@ impl Checker<'_> {
                 }),
             };
         }
-        let Some(self_ty) = &self.self_ty else {
+        let Some(self_ty) = self.self_type() else {
             return Err(TypeError::UnknownSelfParam(name.to_string()));
         };
         if let Some((sname, _)) = self_ty.kind().as_non_pointer_struct()
@@ -3222,7 +3222,7 @@ impl Checker<'_> {
             }
         }
         // A spread of a type pack (`Tuple[*Ts]`) expands to its elements.
-        let template = super::generics::expand_solved_packs(template, &alias.decls, &tyargs);
+        let template = super::generics::expand_solved_packs(template.ty(), &alias.decls, &tyargs);
         let bindings = AssocBindings {
             types,
             values,
@@ -3434,7 +3434,7 @@ impl Checker<'_> {
                     .map(|decl| (decl.clone(), argument.clone()))
             })
             .unzip();
-        let template = super::generics::expand_solved_packs(template, &packs, &elements);
+        let template = super::generics::expand_solved_packs(template.ty(), &packs, &elements);
         // Each of the member's origin `mut=` binders takes the mutability
         // its bound origin decides, as upstream infers it with the origin;
         // one nothing decides yet is deferred as the origin is.
@@ -5016,7 +5016,7 @@ impl Checker<'_> {
             Origin::Param(id) => self
                 .self_ty
                 .as_ref()
-                .and_then(|ty| match ty.kind() {
+                .and_then(|ty| match ty.ty().kind() {
                     struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
                         self.structs.get(name)
                     }
@@ -5492,7 +5492,7 @@ impl Checker<'_> {
             .iter()
             .rev()
             .find_map(|scope| scope.get(name))
-            .cloned()
+            .map(|ty| ty.ty().clone())
             .or_else(|| {
                 self.param_scopes
                     .borrow()
@@ -5500,7 +5500,7 @@ impl Checker<'_> {
                     .iter()
                     .rev()
                     .find_map(|scope| scope.get(name))
-                    .cloned()
+                    .map(|ty| ty.ty().clone())
             })
     }
 

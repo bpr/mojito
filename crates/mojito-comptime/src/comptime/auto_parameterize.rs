@@ -91,11 +91,11 @@ struct Declared<'a> {
     /// (`comptime ImmOrigin = Origin[mut=False]`), as the struct and its
     /// arguments.
     applied_aliases: HashMap<String, (String, Vec<ParamArg>)>,
-    installed: Option<&'a InstalledInterfaces>,
+    installed: Option<&'a InstalledInterfaces<'a>>,
 }
 
 impl<'a> Declared<'a> {
-    fn of(program: &[Stmt], installed: Option<&'a InstalledInterfaces>) -> Self {
+    fn of(program: &[Stmt], installed: Option<&'a InstalledInterfaces<'a>>) -> Self {
         let mut declared = Self {
             structs: HashMap::new(),
             parametric_aliases: HashMap::new(),

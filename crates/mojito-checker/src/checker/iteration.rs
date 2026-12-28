@@ -825,16 +825,16 @@ impl Checker<'_> {
         let params = signature
             .params
             .iter()
-            .map(|ty| substitute(ty, &receiver_subst))
+            .map(|ty| substitute(ty.ty(), &receiver_subst))
             .collect::<Vec<_>>();
         let receiver_variadic = signature
             .variadic
             .as_ref()
-            .map(|ty| substitute(ty, &receiver_subst));
+            .map(|ty| substitute(ty.ty(), &receiver_subst));
         let receiver_kw_variadic = signature
             .kw_variadic
             .as_ref()
-            .map(|ty| substitute(ty, &receiver_subst));
+            .map(|ty| substitute(ty.ty(), &receiver_subst));
         let instantiated = self
             .instantiate_method_generics(
                 &format!("{owner} iterator protocol"),
@@ -887,7 +887,7 @@ impl Checker<'_> {
                 .and_then(|closed| self.resolve_call_dependent_ty(&closed, call_values))
                 .unwrap_or(substituted)
         };
-        let referent = instantiate(&signature.ret);
+        let referent = instantiate(signature.ret.ty());
         let mut semantic_arguments = receiver_arguments.to_vec();
         semantic_arguments.extend(method_arguments.iter().cloned());
         let reference_result = signature.call_ref_return().map(|reference| {
@@ -907,9 +907,10 @@ impl Checker<'_> {
         Some(IterationMethod {
             result,
             reference: reference_result,
-            error: signature
-                .raises
-                .then(|| signature.error.as_ref().map_or_else(Ty::error, instantiate)),
+            error: signature.raises.then(|| match &signature.error {
+                Some(error) => instantiate(error.ty()),
+                None => Ty::error(),
+            }),
             instantiated_args: super::generics::method_declared_arguments(
                 signature,
                 method_arguments,
@@ -933,6 +934,7 @@ impl Checker<'_> {
                 .first()?
                 .error
                 .clone()
+                .map(TableType::into_ty)
         };
         let mut pending: Vec<&str> = bounds.iter().map(String::as_str).collect();
         let mut visited: Vec<&str> = Vec::new();
@@ -1036,7 +1038,7 @@ impl Checker<'_> {
         iter: &MethodSig,
         receiver: Option<&Expr>,
     ) -> (Ty, Vec<TyArg>) {
-        let declared = || self.resolve_assoc_ty(&substitute_self(&iter.ret, ty));
+        let declared = || self.resolve_assoc_ty(&substitute_self(iter.ret.ty(), ty));
         let Some(receiver) = receiver.filter(|_| !iter.declared.is_empty()) else {
             return (declared(), Vec::new());
         };
@@ -1053,7 +1055,8 @@ impl Checker<'_> {
         ) else {
             return (declared(), Vec::new());
         };
-        let result = instantiated.bound_result(self, &self.substitute_self_members(&iter.ret, ty));
+        let result =
+            instantiated.bound_result(self, &self.substitute_self_members(iter.ret.ty(), ty));
         let result = self.close_method_values(
             &substitute(&result, &instantiated.subst),
             &instantiated.values,
@@ -1126,7 +1129,7 @@ impl Checker<'_> {
     ) -> Option<(MethodSig, Vec<String>)> {
         let unique = |bounds: Vec<String>| {
             let mut found = self
-                .lookup_trait_methods(&bounds, method, 0)
+                .lookup_trait_methods(&bounds, method)
                 .into_iter()
                 .filter(|sig| accept(sig));
             let first = found.next()?;
@@ -1155,7 +1158,7 @@ fn struct_may_refer_elsewhere(info: &StructInfo) -> bool {
         || info
             .fields
             .iter()
-            .any(|(_, ty)| ty.is_pointer() || matches!(ty.kind(), TyKind::Ref(_)))
+            .any(|(_, ty)| ty.ty().is_pointer() || matches!(ty.ty().kind(), TyKind::Ref(_)))
 }
 
 fn instantiate_iterator_reference(

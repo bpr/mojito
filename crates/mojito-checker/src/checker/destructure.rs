@@ -379,7 +379,7 @@ impl Checker<'_> {
                     value: read,
                 });
                 self.check_stmt(&declaration, ret, in_loop)?;
-                self.make_reference_immutable(name, &declaration, read_span);
+                self.make_reference_immutable(name, &declaration, read_span)?;
                 statements.push(declaration);
                 return Ok(());
             }
@@ -505,7 +505,7 @@ impl Checker<'_> {
         });
         self.check_stmt(&declaration, ret, in_loop)?;
         if reference {
-            self.make_reference_immutable(name, &declaration, read_span);
+            self.make_reference_immutable(name, &declaration, read_span)?;
         }
         statements.push(declaration);
         Ok(!reference)

@@ -603,7 +603,7 @@ impl Checker<'_> {
             }
             simd_erasures += usize::from(
                 matches!(
-                    signature.params.get(index).map(Ty::kind),
+                    signature.params.get(index).map(|ty| ty.ty().kind()),
                     Some(TyKind::Param { .. })
                 ) && mojito_types::types::simd_shape(&actual).is_some(),
             );
@@ -731,7 +731,7 @@ impl Checker<'_> {
                     decl.is_origin() && mojito_ast::ast::ref_binder_display(decl.name()).is_none()
                 })
                 .count()
-            + inferred_origin_count(&signature.params);
+            + inferred_origin_count(&signature.param_tys());
         Ok(MethodCallScore {
             rank: overload_rank(
                 score,

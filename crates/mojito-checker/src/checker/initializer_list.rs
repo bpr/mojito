@@ -324,6 +324,7 @@ impl Checker<'_> {
         value: &Expr,
     ) -> Result<(), TypeError> {
         let empty = || TypeError::InvariantViolation("checker scope stack is empty".to_string());
+        let ty = self.table_type(ty)?;
         self.local_type_aliases
             .last_mut()
             .ok_or_else(empty)?
@@ -358,7 +359,7 @@ impl Checker<'_> {
                 kwargs,
             } if name == "Self" && param_args.is_empty() && self.lookup(name).is_none() => {
                 self.self_struct_owner()?;
-                let self_ty = self.self_ty.as_ref()?;
+                let self_ty = self.self_type()?;
                 let construction =
                     self.instance_construction(expression, self_ty, args.clone(), kwargs.clone())?;
                 Some(self.infer_spelled(expression, construction))
@@ -577,7 +578,7 @@ impl Checker<'_> {
     /// The struct the enclosing declaration's `Self` is bound to. `None`
     /// outside a struct.
     pub(super) fn self_struct_owner(&self) -> Option<String> {
-        let (instance, _) = mojito_types::types::nominal_parts(self.self_ty.as_ref()?)?;
+        let (instance, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
         let owner = mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance);
         self.structs.contains_key(owner).then(|| owner.to_string())
     }
@@ -683,7 +684,7 @@ impl Checker<'_> {
                 .get(name)
                 .filter(|alias| alias.decls.is_empty())
                 .and_then(|alias| match &alias.body {
-                    AliasBody::Type(ty) => Some((ty, &alias.value)),
+                    AliasBody::Type(ty) => Some((ty.ty(), &alias.value)),
                     AliasBody::Predicate(_)
                     | AliasBody::Value(_)
                     | AliasBody::Generator
@@ -691,7 +692,7 @@ impl Checker<'_> {
                 });
         };
         Some((
-            self.local_type_aliases[scope].get(name)?,
+            self.local_type_aliases[scope].get(name)?.ty(),
             self.local_type_alias_values[scope].get(name)?,
         ))
     }
@@ -996,7 +997,7 @@ impl Checker<'_> {
             return None;
         };
         let owner = if inner.is_self_annotation() {
-            self.self_ty.clone()?
+            self.self_type()?.clone()
         } else if self.may_denote_type(inner) {
             // A bare parametric struct's member is read through its
             // unbound generator, as a type member read's base is.
@@ -1107,7 +1108,7 @@ impl Checker<'_> {
             if self.lookup("Self").is_some() {
                 return None;
             }
-            let (instance, _) = mojito_types::types::nominal_parts(self.self_ty.as_ref()?)?;
+            let (instance, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
             mojito_symbol::symbol::specialization_template(instance).unwrap_or(instance)
         } else {
             object
@@ -1138,7 +1139,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<Ty, TypeError>> {
-        let (owner, _) = mojito_types::types::nominal_parts(self.self_ty.as_ref()?)?;
+        let (owner, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
         let info = self.structs.get(owner)?;
         if info.methods.contains_key(alias) {
             return None;
@@ -1201,7 +1202,7 @@ impl Checker<'_> {
             .any(|scope| scope.contains_key(name))
         {
             let owner = if name == "Self" {
-                mojito_types::types::nominal_parts(self.self_ty.as_ref()?)?.0
+                mojito_types::types::nominal_parts(self.self_type()?)?.0
             } else {
                 name
             };
@@ -1343,7 +1344,7 @@ impl Checker<'_> {
                     .or_else(|| scope.get(name.trim_start_matches('*')))
             })
             .filter(
-                |scoped| matches!(scoped.kind(), TyKind::Param { binder, .. } if binds(&binder.id)),
+                |scoped| matches!(scoped.ty().kind(), TyKind::Param { binder, .. } if binds(&binder.id)),
             )
             .map(|_| Expr::new(ExprKind::Identifier(name), at))
     }

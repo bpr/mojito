@@ -923,7 +923,10 @@ impl Compiler {
         let linked = link(package.as_deref()).map_err(CompilerError::Module)?;
         Ok((
             linked.statements,
-            package.map(|package| importing(package, &linked.packaged)),
+            package.map(|package| ReachedPackage {
+                package,
+                modules: linked.packaged,
+            }),
         ))
     }
 
@@ -935,7 +938,7 @@ impl Compiler {
     fn compile_importing(
         &self,
         linked: &[Stmt],
-        package: Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
+        package: Option<ReachedPackage>,
         sources: SourceTexts,
         context: &mut CheckContext,
     ) -> Result<CompiledProgram, CompilerError> {
@@ -993,7 +996,7 @@ impl Compiler {
     fn check_importing(
         &self,
         linked: &[Stmt],
-        package: Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
+        package: Option<ReachedPackage>,
         context: &mut CheckContext,
     ) -> Result<FrontEnd, CompilerError> {
         with_compile_time_defines(&self.defines, || {
@@ -1006,26 +1009,28 @@ impl Compiler {
     fn check_importing_with_defines(
         &self,
         linked: &[Stmt],
-        package: Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
+        package: Option<ReachedPackage>,
         context: &mut CheckContext,
     ) -> Result<FrontEnd, CompilerError> {
         // The compile's one context: the check holds it, the emitter builds
         // in it, and the passes and the elaborator run there. It holds a
         // table of the imported package's types before the first lookup.
         let mut ctx = registered_context();
-        if let Some((package, installed)) = &package {
-            if let Some(section) = package.declarations.dialect_types() {
-                section.attach(&mut ctx);
-            }
-            context.install(installed.clone());
+        if let Some(section) = package
+            .as_ref()
+            .and_then(|reached| reached.package.declarations.dialect_types())
+        {
+            section.attach(&mut ctx);
         }
+        let installed = package.as_ref().map(|reached| {
+            let _decode = timing::span("package.interfaces");
+            let modules = reached.modules.iter().copied();
+            InstalledInterfaces::reaching(&ctx, &reached.package.checked, modules)
+        });
         let prepared = {
             let _prepare = timing::span("prepare");
-            prepare_importing(
-                linked.to_vec(),
-                package.as_ref().map(|(_, installed)| installed),
-            )
-            .map_err(CompilerError::Comptime)?
+            prepare_importing(linked.to_vec(), installed.as_ref())
+                .map_err(CompilerError::Comptime)?
         };
         context.set_body_fact_reuse(self.body_fact_reuse.unwrap_or_else(|| {
             std::env::var_os("MOJITO_BODY_FACT_REUSE").is_none_or(|value| value != "0")
@@ -1041,10 +1046,10 @@ impl Compiler {
         if !self.allow_executable_module_scope {
             validate_module_scope(&own).map_err(CompilerError::Type)?;
         }
-        let (package, installed): (Option<_>, Option<_>) = package.unzip();
+        let package = package.map(|reached| reached.package);
         let checked = {
             let _check = timing::span("check");
-            crate::checker::check_program_in(&ctx, &own, context)
+            crate::checker::check_program_in(&ctx, &own, installed.as_ref(), context)
         };
         // A package declaration whose record does not decode is missing from
         // every lookup, so its failure outranks the check's verdict.
@@ -1410,12 +1415,15 @@ impl Ran {
     }
 }
 
-/// A link's own statements, and the package it imports with the
-/// declaration interfaces of the modules it read from the package's records.
-type LinkedImport = (
-    Vec<Stmt>,
-    Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
-);
+/// A link's own statements, and the package it imports.
+type LinkedImport = (Vec<Stmt>, Option<ReachedPackage>);
+
+/// The package a link imports, and the modules it reached there: their
+/// positions in the package's module table, in link order.
+struct ReachedPackage {
+    package: Arc<ImportedPackage>,
+    modules: Vec<u32>,
+}
 
 /// What the front half leaves: the compile's context, the program's own
 /// elaborated statements, its checked program, and the package it imports.
@@ -1432,18 +1440,6 @@ const fn from_source(statements: Vec<Stmt>) -> LinkedProgram {
         statements,
         packaged: Vec::new(),
     }
-}
-
-/// `package` with the declaration interfaces of the modules `packaged`, the
-/// link read from its records, each declaration's to decode on first
-/// lookup.
-fn importing(
-    package: Arc<ImportedPackage>,
-    packaged: &[u32],
-) -> (Arc<ImportedPackage>, InstalledInterfaces) {
-    let _decode = timing::span("package.interfaces");
-    let installed = InstalledInterfaces::reaching(&package.checked, packaged.iter().copied());
-    (package, installed)
 }
 
 impl Default for Compiler {

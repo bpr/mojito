@@ -911,17 +911,23 @@ impl PackageDeclarations {
         })
     }
 
-    /// `records` encoded on their own, as a package holding no bodies
-    /// would hold them.
+    /// The declaration records `records` gives encoded on their own, as a
+    /// package holding no bodies would hold them.
+    ///
+    /// `records` runs inside the encoding of the package's section, from
+    /// `ctx`, whose nodes a residue it encodes holds.
     ///
     /// # Errors
     ///
-    /// A record that does not encode.
-    pub fn of_records(records: DeclarationRecords) -> Result<Self, String> {
-        let ctx = crate::registered_context();
+    /// What `records` gives, or a record that does not encode.
+    pub fn of_records(
+        ctx: &Context,
+        records: impl FnOnce() -> Result<DeclarationRecords, String>,
+    ) -> Result<Self, String> {
         let mut section = bytecode::SectionWriter::default();
+        let records = bytecode::encoding(ctx, &mut section, records)?;
         let mut payload = Vec::new();
-        let range = records.encode(&ctx, &mut section, None, None, &mut |bytes| {
+        let range = records.encode(ctx, &mut section, None, None, &mut |bytes| {
             let start = payload.len();
             payload.extend_from_slice(bytes);
             start..payload.len()

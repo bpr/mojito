@@ -10,7 +10,7 @@
 //! declaration item that read it can have it registered first and be typed
 //! again ([`super::demand::DemandDriver`]).
 
-use mojito_types::types::Ty;
+use mojito_checked::ast_type::TableType;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Mutex;
@@ -129,19 +129,19 @@ impl<'de, V: serde::Deserialize<'de>> serde::Deserialize<'de> for MemberMap<V> {
 /// answer for a struct whose fields have not registered.
 #[derive(Default)]
 pub(super) struct FieldList {
-    fields: Vec<(String, Ty)>,
+    fields: Vec<(String, TableType)>,
     pending: bool,
     demanded: AtomicBool,
 }
 
 impl FieldList {
     /// Replaces the fields, keeping the pending state.
-    pub(super) fn replace(&mut self, fields: Vec<(String, Ty)>) {
+    pub(super) fn replace(&mut self, fields: Vec<(String, TableType)>) {
         self.fields = fields;
     }
 
     /// The fields, recording no demand.
-    pub(super) fn registered(&self) -> &[(String, Ty)] {
+    pub(super) fn registered(&self) -> &[(String, TableType)] {
         &self.fields
     }
 
@@ -158,8 +158,8 @@ impl FieldList {
     }
 }
 
-impl From<Vec<(String, Ty)>> for FieldList {
-    fn from(fields: Vec<(String, Ty)>) -> Self {
+impl From<Vec<(String, TableType)>> for FieldList {
+    fn from(fields: Vec<(String, TableType)>) -> Self {
         Self {
             fields,
             ..Self::default()
@@ -178,9 +178,9 @@ impl Clone for FieldList {
 }
 
 impl Deref for FieldList {
-    type Target = Vec<(String, Ty)>;
+    type Target = Vec<(String, TableType)>;
 
-    fn deref(&self) -> &Vec<(String, Ty)> {
+    fn deref(&self) -> &Vec<(String, TableType)> {
         if self.pending {
             self.demanded.store(true, Ordering::Relaxed);
         }
@@ -189,14 +189,14 @@ impl Deref for FieldList {
 }
 
 impl DerefMut for FieldList {
-    fn deref_mut(&mut self) -> &mut Vec<(String, Ty)> {
+    fn deref_mut(&mut self) -> &mut Vec<(String, TableType)> {
         &mut self.fields
     }
 }
 
 impl<'a> IntoIterator for &'a FieldList {
-    type Item = &'a (String, Ty);
-    type IntoIter = std::slice::Iter<'a, (String, Ty)>;
+    type Item = &'a (String, TableType);
+    type IntoIter = std::slice::Iter<'a, (String, TableType)>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.deref().iter()

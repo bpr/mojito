@@ -91,6 +91,10 @@ impl InterfaceExport {
     /// declaration it belongs to, beside that declaration's residue, which
     /// leaves out what its lowered declarations say.
     ///
+    /// The rows hold nodes of `ctx`, the library's check's, and encode them
+    /// inside the package's section
+    /// ([`mojito_dialect::bytecode::encoding`]).
+    ///
     /// # Errors
     ///
     /// A lowered declaration, constant, or summary no library declaration
@@ -100,6 +104,7 @@ impl InterfaceExport {
     /// encode.
     pub fn records(
         self,
+        ctx: &Context,
         modules: Vec<PackagedModule>,
         structs: Vec<StructDeclaration>,
         functions: Vec<FunctionDeclaration>,
@@ -182,7 +187,7 @@ impl InterfaceExport {
                         ..DeclarationRecord::default()
                     });
             record.lowered.name.clone_from(&name);
-            interface.project(&record.lowered)?;
+            interface.project(ctx, &record.lowered)?;
             interface.refuse_unrestorable(&name, &keys, &record.lowered)?;
             record.residue = postcard::to_stdvec(&interface).map_err(|error| {
                 format!("the interface of `{name}` cannot be exported: {error}")
@@ -213,24 +218,31 @@ impl InterfaceExport {
 /// its keys, once per compilation, since the expressions it holds are
 /// stamped with the path its importer reached the module by.
 #[derive(Clone)]
-pub struct InstalledInterfaces(Arc<Installed>);
+pub struct InstalledInterfaces<'c> {
+    installed: Arc<Installed>,
+    /// The context a record's types are read into, the compile's one: the
+    /// rows a record decodes to hold handles of its nodes.
+    ctx: &'c Context,
+}
 
-impl std::fmt::Debug for InstalledInterfaces {
+impl std::fmt::Debug for InstalledInterfaces<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
             "InstalledInterfaces({} modules)",
-            self.0.reached_order.len()
+            self.installed.reached_order.len()
         )
     }
 }
 
-impl InstalledInterfaces {
+impl<'c> InstalledInterfaces<'c> {
     /// The interfaces of `modules`, positions in the package's module table
     /// in the order the link reached them, from `package`. Nothing decodes
     /// here: a declaration's record decodes the first time a lookup names
-    /// one of its keys.
+    /// one of its keys, its types into `ctx`, which holds a table of the
+    /// package's section by then.
     pub fn reaching(
+        ctx: &'c Context,
         package: &Arc<DeclarationInterfaces>,
         modules: impl IntoIterator<Item = u32>,
     ) -> Self {
@@ -252,16 +264,19 @@ impl InstalledInterfaces {
         let decoded = (0..directory.declaration_count())
             .map(|_| OnceLock::new())
             .collect();
-        Self(Arc::new(Installed {
-            package: Arc::clone(package),
-            reached: reached.into(),
-            reached_order,
-            binding_bases,
-            binding_count,
-            decoded,
-            failures: Mutex::new(Vec::new()),
-            reached_failures: mojito_dialect::package_declarations::ReachedFailures::default(),
-        }))
+        Self {
+            installed: Arc::new(Installed {
+                package: Arc::clone(package),
+                reached: reached.into(),
+                reached_order,
+                binding_bases,
+                binding_count,
+                decoded,
+                failures: Mutex::new(Vec::new()),
+                reached_failures: mojito_dialect::package_declarations::ReachedFailures::default(),
+            }),
+            ctx,
+        }
     }
 
     /// Whether a reached module declares struct `name`, decoding nothing.
@@ -279,7 +294,7 @@ impl InstalledInterfaces {
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.decls.is_empty() => Some(ty),
+            AliasBody::Type(ty) if alias.decls.is_empty() => Some(ty.ty()),
             _ => None,
         }
     }
@@ -387,15 +402,15 @@ impl InstalledInterfaces {
     /// the program's own overload sets miss.
     pub fn package_scope(&self) -> mojito_checked::package::PackageScope {
         mojito_checked::package::PackageScope::new(
-            Arc::clone(&self.0.package.package),
-            Arc::clone(&self.0.reached),
-            self.0.reached_failures.clone(),
+            Arc::clone(&self.installed.package.package),
+            Arc::clone(&self.installed.reached),
+            self.installed.reached_failures.clone(),
         )
     }
 
     /// How many declaration records have decoded.
     pub fn decoded(&self) -> usize {
-        self.0
+        self.installed
             .decoded
             .iter()
             .filter(|record| record.get().is_some())
@@ -406,12 +421,16 @@ impl InstalledInterfaces {
     /// [`Self::package_scope`], and that did not decode failed.
     pub fn failures(&self) -> Vec<String> {
         let mut failures = self
-            .0
+            .installed
             .failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        failures.extend(self.0.reached_failures.messages(&self.0.package.package));
+        failures.extend(
+            self.installed
+                .reached_failures
+                .messages(&self.installed.package.package),
+        );
         failures
     }
 
@@ -420,29 +439,36 @@ impl InstalledInterfaces {
     /// record does not decode (a failure [`Self::failures`] reports).
     pub(super) fn declaration(&self, table: Table, key: &str) -> Option<&DeclarationInterface> {
         let position = self.position(table, key)?;
-        self.0.decoded[position]
+        self.installed.decoded[position]
             .get_or_init(|| {
-                let package = &self.0.package.package;
+                let package = &self.installed.package.package;
                 let directory = package.directory();
                 let entry = directory.declaration(position)?;
                 let path = directory.module(entry.module as usize)?.path;
-                package
-                    .decoding(|| {
+                let decode = || {
+                    package.decoding(|| {
                         mojito_ast::ast::decoding_from(path, || {
                             postcard::from_bytes::<DeclarationInterface>(package.residue(position))
                         })
                     })
-                    .map_err(|error| error.to_string())
+                };
+                package
+                    .dialect_types()
+                    .ok_or_else(|| "its package holds no section of dialect types".to_string())
+                    .and_then(|section| {
+                        mojito_dialect::bytecode::decoding(self.ctx, section, decode)
+                            .map_err(|error| error.to_string())
+                    })
                     .and_then(|mut record| {
                         let lowered = package
                             .lowered(position)
                             .ok_or_else(|| "its lowered declarations do not decode".to_string())?;
                         let keys: Vec<_> = directory.declaration_keys(position).collect();
-                        record.join(&keys, lowered)?;
+                        record.join(self.ctx, &keys, lowered)?;
                         Ok(Box::new(record))
                     })
                     .map_err(|error| {
-                        self.0
+                        self.installed
                             .failures
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -500,10 +526,12 @@ impl InstalledInterfaces {
     /// The lowered part of the declaration owning `name`, noting a record
     /// that does not decode.
     fn lowered_owning(&self, name: &str) -> Option<&LoweredDeclaration> {
-        let package = &self.0.package.package;
+        let package = &self.installed.package.package;
         let lowered = package.lowered_owning(name);
         if lowered.is_none() {
-            self.0.reached_failures.note(package, package.owning(name));
+            self.installed
+                .reached_failures
+                .note(package, package.owning(name));
         }
         lowered
     }
@@ -511,7 +539,7 @@ impl InstalledInterfaces {
     /// The dotted name of the reached module declaring `table`'s `key`
     /// (`std.builtin.comparable`), decoding nothing.
     pub(super) fn declaring_module(&self, table: Table, key: &str) -> Option<&str> {
-        let directory = self.0.package.package.directory();
+        let directory = self.installed.package.package.directory();
         let entry = directory.declaration(self.position(table, key)?)?;
         Some(directory.module(entry.module as usize)?.name)
     }
@@ -525,7 +553,7 @@ impl InstalledInterfaces {
     /// Every key of `table` a reached module's declaration holds, decoding
     /// nothing.
     pub(super) fn keys(&self, table: Table) -> impl Iterator<Item = &str> {
-        self.0
+        self.installed
             .package
             .package
             .directory()
@@ -540,7 +568,7 @@ impl InstalledInterfaces {
         &'a self,
         method: &'a str,
     ) -> impl Iterator<Item = &'a str> + 'a {
-        let directory = self.0.package.package.directory();
+        let directory = self.installed.package.package.directory();
         directory
             .methods_declaring(method)
             .filter(|position| self.reached_declaration(*position))
@@ -553,11 +581,16 @@ impl InstalledInterfaces {
     /// modules' bindings: by module in the order the link reached them,
     /// then by name.
     pub(super) fn binding(&self, name: &str) -> Option<(u32, &ModuleBinding)> {
-        let directory = self.0.package.package.directory();
+        let directory = self.installed.package.package.directory();
         let declaration = directory.key_declaration(Table::Bindings, name)?;
         let module = directory.declaration(declaration as usize)?.module as usize;
         let position = directory.binding_position(module, name)? as u32;
-        let base = self.0.binding_bases.get(module).copied().flatten()?;
+        let base = self
+            .installed
+            .binding_bases
+            .get(module)
+            .copied()
+            .flatten()?;
         let bindings = &self.declaration(Table::Bindings, name)?.bindings;
         let found = bindings
             .binary_search_by(|binding| binding.name.as_str().cmp(name))
@@ -567,9 +600,9 @@ impl InstalledInterfaces {
 
     /// The name of the module binding numbered `ordinal`.
     pub(super) fn binding_name(&self, ordinal: u32) -> Option<&str> {
-        self.0.reached_order.iter().find_map(|module| {
-            let base = self.0.binding_bases[*module as usize]?;
-            self.0
+        self.installed.reached_order.iter().find_map(|module| {
+            let base = self.installed.binding_bases[*module as usize]?;
+            self.installed
                 .package
                 .package
                 .directory()
@@ -579,12 +612,12 @@ impl InstalledInterfaces {
 
     /// How many module bindings the reached modules make.
     pub(super) fn binding_count(&self) -> u32 {
-        self.0.binding_count
+        self.installed.binding_count
     }
 
     fn position(&self, table: Table, key: &str) -> Option<usize> {
         let position = self
-            .0
+            .installed
             .package
             .package
             .directory()
@@ -594,12 +627,12 @@ impl InstalledInterfaces {
     }
 
     fn reached_declaration(&self, position: u32) -> bool {
-        self.0
+        self.installed
             .package
             .package
             .directory()
             .declaration(position as usize)
-            .and_then(|entry| self.0.reached.get(entry.module as usize).copied())
+            .and_then(|entry| self.installed.reached.get(entry.module as usize).copied())
             .unwrap_or(false)
     }
 }
@@ -699,14 +732,14 @@ struct ProjectedStruct {
 struct MethodResidue {
     function: u32,
     variadic_name: Option<String>,
-    refined_self: Option<Ty>,
-    custom_self: Option<Ty>,
+    refined_self: Option<TableType>,
+    custom_self: Option<TableType>,
     self_ref: Option<mojito_types::origin::RefSig>,
     ref_params: Vec<Option<mojito_types::origin::RefSig>>,
     ref_return: Option<mojito_types::origin::RefSig>,
     view_return_interior: Vec<String>,
     view_return: Vec<ViewReturnOrigin>,
-    default_solves: Vec<Option<Ty>>,
+    default_solves: Vec<Option<TableType>>,
     implicit: bool,
     origin_binders: Vec<
         Option<(
@@ -725,7 +758,7 @@ pub(super) struct ModuleBinding {
     /// Restored from the directory's key span for its declaration.
     #[serde(skip)]
     pub(super) name: String,
-    pub(super) ty: Ty,
+    pub(super) value: scopes::ScopeValue,
     pub(super) mutable: bool,
     /// One entry per overload declaration, as `callable_origin_scopes` keeps.
     pub(super) callable_origins: Option<Vec<CallableOriginSignature>>,
@@ -736,7 +769,7 @@ pub(super) struct ModuleBinding {
     pub(super) compile_time: bool,
 }
 
-impl Checker<'_> {
+impl<'c> Checker<'c> {
     /// The interface of every library declaration `program` makes, from
     /// this checker's tables after it checked `program` whole.
     ///
@@ -897,12 +930,12 @@ impl Checker<'_> {
             .cloned()
             .unwrap_or_default();
         let builtin_scope = module_scope(&builtin.scopes);
-        for (name, ty) in &scope {
+        for (name, value) in &scope {
             if let Some(declaration) = place(name, builtin_scope.contains_key(name)) {
                 let (record, keys) = declarations.entry(declaration).or_default();
                 record.bindings.push(ModuleBinding {
                     name: name.clone(),
-                    ty: ty.clone(),
+                    value: value.clone(),
                     mutable: mutable.get(name).copied().unwrap_or(false),
                     callable_origins: origins.get(name).cloned(),
                     comptime: owners
@@ -940,7 +973,7 @@ impl Checker<'_> {
     /// The checker's binding identities run out.
     pub(super) fn attach_interfaces(
         &mut self,
-        installed: &InstalledInterfaces,
+        installed: &InstalledInterfaces<'c>,
     ) -> Result<(), TypeError> {
         self.structs
             .attach(installed, Table::Structs, |record| &record.structs);
@@ -1044,7 +1077,7 @@ impl Checker<'_> {
     pub(super) fn explicit_destroy_table(
         &self,
         own: HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
-    ) -> DeclarationTable<mojito_dialect::declaration::ExplicitDestroyInfo> {
+    ) -> DeclarationTable<'c, mojito_dialect::declaration::ExplicitDestroyInfo> {
         let mut table = DeclarationTable::default();
         table.extend(own);
         if let Some((installed, _)) = &self.installed {
@@ -1172,7 +1205,7 @@ impl DeclarationInterface {
     /// what its declaration in `lowered` says, once the guard finds it says
     /// exactly that: a method's declaration is the function named by its
     /// struct, its name, and its overload qualifier.
-    fn project(&mut self, lowered: &LoweredDeclaration) -> Result<(), String> {
+    fn project(&mut self, ctx: &Context, lowered: &LoweredDeclaration) -> Result<(), String> {
         self.project_constants(lowered)?;
         for (name, info) in &mut self.structs {
             let Some(declaration) = lowered_struct(lowered, name) else {
@@ -1211,18 +1244,18 @@ impl DeclarationInterface {
         });
         for binding in &mut self.bindings {
             let (Some(projected), Some(declaration)) = (
-                ProjectedBinding::of(&binding.name, &binding.ty),
+                ProjectedBinding::of(&binding.name, binding.value.ty()),
                 lowered_function(lowered, &binding.name),
             ) else {
                 continue;
             };
-            if !same_bytes(&projected.clone().ty(declaration), &binding.ty) {
+            if !same_bytes(&projected.clone().ty(declaration), binding.value.ty()) {
                 return Err(format!(
                     "the lowered declaration of `{}` says other than its check of its type",
                     binding.name
                 ));
             }
-            binding.ty = Ty::none();
+            binding.value = binding_value(ctx, Ty::none())?;
             self.projected_bindings.push(projected);
         }
         Ok(())
@@ -1247,8 +1280,13 @@ impl DeclarationInterface {
 
     /// Restore what [`Self::project`] left out from `lowered`, and every
     /// key and projected name from the directory's `keys` for the
-    /// declaration.
-    fn join(&mut self, keys: &[(Table, &str)], lowered: &LoweredDeclaration) -> Result<(), String> {
+    /// declaration. The types of `lowered` are imported into `ctx`.
+    fn join(
+        &mut self,
+        ctx: &Context,
+        keys: &[(Table, &str)],
+        lowered: &LoweredDeclaration,
+    ) -> Result<(), String> {
         for (column, names) in self.key_columns() {
             let implied = implied_keys(column, keys, lowered);
             if names.len() != implied.len() {
@@ -1268,7 +1306,7 @@ impl DeclarationInterface {
                 .find(|(owner, _)| *owner == name)
                 .ok_or_else(|| format!("struct `{name}` has no row"))?;
             info.params.clone_from(&declaration.param_decls);
-            info.fields.replace(declaration.fields.clone());
+            info.fields.replace(table_fields(ctx, &declaration.fields)?);
             info.explicit_destructors
                 .clone_from(&declaration.explicit_destructors);
             info.provided_defaults
@@ -1291,7 +1329,7 @@ impl DeclarationInterface {
                                 function.lowered_name
                             )
                         })?;
-                let sig = residue.sig(method, qualifier, info.params.len(), function);
+                let sig = residue.sig(ctx, method, qualifier, info.params.len(), function)?;
                 info.methods
                     .entry(method.to_string())
                     .or_default()
@@ -1316,7 +1354,7 @@ impl DeclarationInterface {
                 .binary_search_by(|binding| binding.name.cmp(&projected.name))
                 .map(|position| &mut self.bindings[position])
                 .map_err(|_| format!("function `{}` has no binding", projected.name))?;
-            binding.ty = projected.ty(declaration);
+            binding.value = binding_value(ctx, projected.ty(declaration))?;
         }
         Ok(())
     }
@@ -1467,7 +1505,15 @@ fn struct_projection_differs(
             "parameters",
             same_bytes(&info.params, &declaration.param_decls),
         ),
-        ("fields", same_bytes(&info.fields, &declaration.fields)),
+        (
+            "fields",
+            info.fields.len() == declaration.fields.len()
+                && info.fields.iter().zip(&declaration.fields).all(
+                    |((name, ty), (declared, declared_ty))| {
+                        name == declared && same_bytes(ty.ty(), declared_ty)
+                    },
+                ),
+        ),
         (
             "explicit-destroy message",
             info.explicit_destroy_message.as_ref()
@@ -1521,7 +1567,7 @@ fn method_projection_differs(
         ),
         (
             "parameter types",
-            same_bytes(&sig.params, &declaration.value_types()),
+            same_types(&sig.params, &declaration.value_types()),
         ),
         ("parameter names", sig.names == declaration.param_names),
         ("required", sig.required == declaration.required),
@@ -1536,7 +1582,7 @@ fn method_projection_differs(
                         default_declared_alike(default.as_ref(), declared.as_ref())
                     }),
         ),
-        ("variadic", same_bytes(&sig.variadic, &declaration.variadic)),
+        ("variadic", same_types(&sig.variadic, &declaration.variadic)),
         (
             "variadic index",
             sig.variadic_index == declaration.variadic_index,
@@ -1547,7 +1593,7 @@ fn method_projection_differs(
         ),
         (
             "keyword variadic",
-            same_bytes(&sig.kw_variadic, &declaration.kw_variadic),
+            same_types(&sig.kw_variadic, &declaration.kw_variadic),
         ),
         (
             "positional-only",
@@ -1560,10 +1606,10 @@ fn method_projection_differs(
         ),
         (
             "return",
-            same_bytes(&sig.ret, &checked_result(method, declaration)),
+            same_bytes(sig.ret.ty(), &checked_result(method, declaration)),
         ),
         ("raises", sig.raises == declaration.raises),
-        ("error", same_bytes(&sig.error, &declaration.error_ty)),
+        ("error", same_types(&sig.error, &declaration.error_ty)),
         (
             "receiver convention",
             sig.self_convention == checked_receiver_convention(method, declaration),
@@ -1689,20 +1735,30 @@ impl MethodResidue {
     /// The signature of `method`, whose overload qualifier is `qualifier`,
     /// on a struct of `owner_decls` parameters, whose lowered declaration is
     /// `declaration`.
+    ///
+    /// # Errors
+    ///
+    /// A declared type that does not import into `ctx`.
     fn sig(
         self,
+        ctx: &Context,
         method: &str,
         qualifier: Option<&str>,
         owner_decls: usize,
         declaration: &FunctionDeclaration,
-    ) -> MethodSig {
-        MethodSig {
+    ) -> Result<MethodSig, String> {
+        let ty = |ty: &Ty| TableType::new(ctx, ty.clone());
+        Ok(MethodSig {
             declared: own_decls(method, owner_decls, declaration)
                 .unwrap_or_default()
                 .to_vec(),
             availability: declaration.availability.clone(),
             has_self: declaration.has_receiver || out_self_result(method, declaration),
-            params: declaration.value_types(),
+            params: declaration
+                .value_types()
+                .iter()
+                .map(ty)
+                .collect::<Result<_, _>>()?,
             names: declaration.param_names.clone(),
             required: declaration.required.clone(),
             defaults: declaration
@@ -1710,17 +1766,17 @@ impl MethodResidue {
                 .iter()
                 .map(|default| default.as_ref().map(SignatureDefault::of_declared))
                 .collect(),
-            variadic: declaration.variadic.clone(),
+            variadic: declaration.variadic.as_ref().map(ty).transpose()?,
             variadic_index: declaration.variadic_index,
             variadic_convention: declaration.variadic_convention,
             variadic_name: self.variadic_name,
-            kw_variadic: declaration.kw_variadic.clone(),
+            kw_variadic: declaration.kw_variadic.as_ref().map(ty).transpose()?,
             positional_only: declaration.positional_only,
             keyword_only: declaration.keyword_only,
             conventions: declaration.param_conventions.clone(),
-            ret: checked_result(method, declaration),
+            ret: ty(&checked_result(method, declaration))?,
             raises: declaration.raises,
-            error: declaration.error_ty.clone(),
+            error: declaration.error_ty.as_ref().map(ty).transpose()?,
             self_convention: checked_receiver_convention(method, declaration),
             refined_self: self.refined_self,
             custom_self: self.custom_self,
@@ -1736,7 +1792,7 @@ impl MethodResidue {
             accesses: self.accesses,
             overload: qualifier.map(str::to_string),
             generated: self.generated,
-        }
+        })
     }
 }
 
@@ -1790,6 +1846,22 @@ impl ProjectedBinding {
             TyKind::Func(Box::new(func)).into()
         }
     }
+}
+
+/// What a module binding of type `ty` holds.
+fn binding_value(ctx: &Context, ty: Ty) -> Result<scopes::ScopeValue, String> {
+    scopes::ScopeValue::new(ctx, ty).map_err(|error| error.to_string())
+}
+
+/// The lowered declaration's `fields` as a struct's row holds them.
+fn table_fields(
+    ctx: &Context,
+    fields: &[(String, Ty)],
+) -> Result<Vec<(String, TableType)>, String> {
+    fields
+        .iter()
+        .map(|(name, ty)| Ok((name.clone(), TableType::new(ctx, ty.clone())?)))
+        .collect()
 }
 
 /// The struct declaration `name` among `lowered`'s, which are sorted.
@@ -1847,6 +1919,17 @@ fn same_bytes<L: serde::Serialize, R: serde::Serialize>(left: &L, right: &R) -> 
         (postcard::to_stdvec(left), postcard::to_stdvec(right)),
         (Ok(left), Ok(right)) if left == right
     )
+}
+
+/// Whether a row's types `row` are the `declared` ones, in order, byte for
+/// byte.
+fn same_types<'t>(
+    row: impl IntoIterator<Item = &'t TableType>,
+    declared: impl IntoIterator<Item = &'t Ty>,
+) -> bool {
+    let row: Vec<&Ty> = row.into_iter().map(TableType::ty).collect();
+    let declared: Vec<&Ty> = declared.into_iter().collect();
+    same_bytes(&row, &declared)
 }
 
 /// Sort `entries` by name.
@@ -1961,6 +2044,8 @@ fn alias_binder_hole(
 
 #[cfg(test)]
 mod tests {
+    use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
+
     use super::*;
 
     fn constant_n(value: i64) -> LoweredDeclaration {
@@ -2017,6 +2102,7 @@ mod tests {
     /// The signature of `S.{method}{qualifier}` whose lowered declaration
     /// is `function`.
     fn method_sig(
+        ctx: &Context,
         method: &str,
         qualifier: Option<&str>,
         function: &FunctionDeclaration,
@@ -2038,12 +2124,16 @@ mod tests {
             accesses: mojito_types::origin::AccessContract::default(),
             generated: false,
         }
-        .sig(method, qualifier, 0, function)
+        .sig(ctx, method, qualifier, 0, function)
+        .expect("the dialects have the types")
     }
 
     /// Struct `S`'s row, with `methods`, and its lowered part, with a
     /// function of each method's lowered name.
-    fn struct_s(methods: &[(&str, Option<&str>)]) -> (DeclarationInterface, LoweredDeclaration) {
+    fn struct_s(
+        ctx: &Context,
+        methods: &[(&str, Option<&str>)],
+    ) -> (DeclarationInterface, LoweredDeclaration) {
         let mut functions: Vec<FunctionDeclaration> = methods
             .iter()
             .map(|(method, qualifier)| {
@@ -2056,7 +2146,7 @@ mod tests {
         for ((method, qualifier), function) in methods.iter().zip(&functions) {
             rows.entry((*method).to_string())
                 .or_default()
-                .push(method_sig(method, *qualifier, function));
+                .push(method_sig(ctx, method, *qualifier, function));
         }
         functions.sort_by(|left, right| left.lowered_name.cmp(&right.lowered_name));
         let info = StructInfo {
@@ -2118,6 +2208,18 @@ mod tests {
         )
     }
 
+    /// `interface` written to a package and read back.
+    fn reread(ctx: &Context, interface: &DeclarationInterface) -> DeclarationInterface {
+        let mut types = SectionWriter::default();
+        let bytes = encoding(ctx, &mut types, || postcard::to_stdvec(interface)).expect("encodes");
+        let section = types.finish();
+        let length = section.len();
+        let section = Arc::new(
+            Section::new(Arc::new(section), 0..length, None).expect("a well-formed section"),
+        );
+        decoding(ctx, &section, || postcard::from_bytes(&bytes)).expect("decodes")
+    }
+
     /// The overload qualifiers of each of `interface`'s struct's methods,
     /// by name, in row order.
     fn qualifiers(interface: &DeclarationInterface) -> BTreeMap<String, Vec<Option<String>>> {
@@ -2134,6 +2236,7 @@ mod tests {
 
     #[test]
     fn a_method_residue_names_its_function_and_joins_back_its_name_and_qualifier() {
+        let ctx = Context::new();
         use mojito_symbol::symbol::OV_SEP;
         let (b, a) = (format!("{OV_SEP}b"), format!("{OV_SEP}a"));
         let methods = [
@@ -2142,54 +2245,56 @@ mod tests {
             ("pop", Some(OV_SEP)),
             ("g", None),
         ];
-        let (mut residue, lowered) = struct_s(&methods);
+        let (mut residue, lowered) = struct_s(&ctx, &methods);
         let expected = qualifiers(&residue);
-        residue.project(&lowered).expect("the rows agree");
+        residue.project(&ctx, &lowered).expect("the rows agree");
         assert!(residue.structs[0].1.methods.is_empty());
-        let bytes = postcard::to_stdvec(&residue).expect("encodes");
-        let mut decoded: DeclarationInterface = postcard::from_bytes(&bytes).expect("decodes");
+        let mut decoded = reread(&ctx, &residue);
         decoded
-            .join(&[(Table::Structs, "S")], &lowered)
+            .join(&ctx, &[(Table::Structs, "S")], &lowered)
             .expect("joins");
         assert_eq!(qualifiers(&decoded), expected);
     }
 
     #[test]
     fn a_method_whose_function_would_not_split_back_is_refused() {
-        let (mut residue, lowered) = struct_s(&[("f", Some("x"))]);
+        let ctx = Context::new();
+        let (mut residue, lowered) = struct_s(&ctx, &[("f", Some("x"))]);
         let error = residue
-            .project(&lowered)
+            .project(&ctx, &lowered)
             .expect_err("`S.fx` splits as method `fx`");
         assert!(error.contains("would not join back"), "{error}");
     }
 
     #[test]
     fn a_constant_value_is_held_once_and_joined_back() {
+        let ctx = Context::new();
         let lowered = constant_n(3);
         let mut residue = residue_of_n(3);
-        residue.project(&lowered).expect("the rows agree");
+        residue.project(&ctx, &lowered).expect("the rows agree");
         assert_eq!(
             residue.comptimes,
             [] as [(std::string::String, mojito_common::literal::IntLiteral); 0]
         );
-        let bytes = postcard::to_stdvec(&residue).expect("encodes");
-        let mut decoded: DeclarationInterface = postcard::from_bytes(&bytes).expect("decodes");
-        decoded.join(&KEYS, &lowered).expect("joins");
+        let mut decoded = reread(&ctx, &residue);
+        decoded.join(&ctx, &KEYS, &lowered).expect("joins");
         assert!(same_bytes(&decoded.comptimes, &residue_of_n(3).comptimes));
     }
 
     #[test]
     fn a_lowered_constant_other_than_the_check_is_refused() {
+        let ctx = Context::new();
         let error = residue_of_n(3)
-            .project(&constant_n(4))
+            .project(&ctx, &constant_n(4))
             .expect_err("the values differ");
         assert!(error.contains("the lowered constant `N`"), "{error}");
     }
 
     #[test]
     fn a_constant_key_with_neither_row_nor_lowered_value_is_refused() {
+        let ctx = Context::new();
         let error = DeclarationInterface::default()
-            .join(&KEYS, &LoweredDeclaration::default())
+            .join(&ctx, &KEYS, &LoweredDeclaration::default())
             .expect_err("the key has no row");
         assert!(error.contains("Comptimes"), "{error}");
     }

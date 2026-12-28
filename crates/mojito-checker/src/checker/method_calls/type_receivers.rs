@@ -70,7 +70,7 @@ impl Checker<'_> {
         if let ExprKind::Identifier(name) = &object.kind
             && name == "Self"
             && let Some(owner) = self.self_struct_owner()
-            && let Some(instance) = self.self_ty.clone()
+            && let Some(instance) = self.self_type().cloned()
             && self
                 .structs
                 .get(&owner)
@@ -307,7 +307,7 @@ impl Checker<'_> {
         let parametric =
             !info.decls().is_empty() || !matches!(object.kind, ExprKind::Identifier(_));
         (info.methods.contains_key(method)
-            || self.fieldwise_initializer_sig(&owner, method).is_some())
+            || self.synthesizes_initializer(&owner, method).is_some())
         .then_some((owner, parametric))
     }
 
@@ -319,17 +319,24 @@ impl Checker<'_> {
         &self,
         owner: &str,
         method: &str,
-    ) -> Option<MethodSig> {
-        let info = self.structs.get(owner)?;
-        if method != "__init__" || !info.fieldwise_init || info.methods.contains_key(method) {
-            return None;
-        }
-        let params = info.fields.iter().map(|(_, ty)| ty.clone()).collect();
-        Some(MethodSig {
+    ) -> Result<Option<MethodSig>, TypeError> {
+        let Some(info) = self.synthesizes_initializer(owner, method) else {
+            return Ok(None);
+        };
+        let params = info.fields.iter().map(|(_, ty)| ty.ty().clone()).collect();
+        Ok(Some(MethodSig {
             names: info.fields.iter().map(|(name, _)| name.clone()).collect(),
             conventions: self.fieldwise_conventions(info),
             self_convention: Some(mojito_ast::ast::ArgConvention::Out),
-            ..MethodSig::intrinsic(params, Ty::none())
+            ..MethodSig::intrinsic(self.ctx, params, Ty::none())?
+        }))
+    }
+
+    /// Struct `owner`'s row, when `method` names the `__init__` it
+    /// synthesizes ([`Self::fieldwise_initializer_sig`]).
+    fn synthesizes_initializer(&self, owner: &str, method: &str) -> Option<&StructInfo> {
+        self.structs.get(owner).filter(|info| {
+            method == "__init__" && info.fieldwise_init && !info.methods.contains_key(method)
         })
     }
 
@@ -473,7 +480,12 @@ impl Checker<'_> {
             .transpose()?;
         for sig in signatures.iter().filter(|sig| !sig.has_self) {
             if let Some(Err(error)) = bracket.as_ref().map(|bracket| {
-                self.reject_uninferred_struct_origins(sname, method, bracket, (&sig.params, sig))
+                self.reject_uninferred_struct_origins(
+                    sname,
+                    method,
+                    bracket,
+                    (&sig.param_tys(), sig),
+                )
             }) {
                 if single_candidate {
                     rejection = Some(error);
@@ -483,9 +495,9 @@ impl Checker<'_> {
             let instantiated = match self.instantiate_method_generics(
                 &format!("{sname}.{method}"),
                 sig,
-                &sig.params,
-                sig.variadic.as_ref(),
-                sig.kw_variadic.as_ref(),
+                &sig.param_tys(),
+                sig.variadic.as_ref().map(TableType::ty),
+                sig.kw_variadic.as_ref().map(TableType::ty),
                 param_args,
                 args,
                 kwargs,
@@ -503,7 +515,7 @@ impl Checker<'_> {
                 let reference = instantiated.bound_ref_tags(sig, &info.params, reference);
                 instantiated.bound_ref_return(self, &reference)
             });
-            let declared_ret = instantiated.bound_result(self, &sig.ret.clone());
+            let declared_ret = instantiated.bound_result(self, sig.ret.clone().ty());
             let accesses = instantiated.bound_accesses(&sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
                 params,
@@ -580,7 +592,7 @@ impl Checker<'_> {
                     error: sig
                         .error
                         .as_ref()
-                        .map(|error| substitute(error, &method_subst)),
+                        .map(|error| substitute(error.ty(), &method_subst)),
                     mutates_receiver: false,
                     consumes_receiver: false,
                     lowered_name: if sig.overload.is_some() {
@@ -607,7 +619,7 @@ impl Checker<'_> {
                     view_return_interior: Vec::new(),
                     view_return: Vec::new(),
                     declared_return: None,
-                    declared_params: sig.params.clone(),
+                    declared_params: sig.param_tys(),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -706,7 +718,7 @@ impl Checker<'_> {
             return self.static_receiver_arguments(object, owner, &struct_targs, record);
         }
         if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self")
-            && let Some(instance) = self.self_ty.clone()
+            && let Some(instance) = self.self_type().cloned()
             && let Some((_, arguments)) = instance.kind().as_non_pointer_struct()
         {
             let arguments = arguments.clone();

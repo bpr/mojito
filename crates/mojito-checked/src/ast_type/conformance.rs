@@ -2,17 +2,17 @@
 //! [`mojito_dialect::conformance`], upstream's `TriBool` answers over its
 //! `ASTType`, and the closure trait a closure's storage struct shows as.
 //!
-//! `mojito_types::{conformance, closure_trait}` hold the copies over a `Ty` that
-//! the check still asks, and a change to one goes in both.
+//! `mojito-types` holds the copies over a `Ty` that the check still asks, and a
+//! change to one goes in both.
 
 use mojito_dialect::conformance;
-use mojito_dialect::display::storage_closure_trait;
+use mojito_dialect::display::{PrinterContext, storage_closure_trait};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::StructType;
 use mojito_types::conformance::Conformance;
 use pliron::context::Context;
 
-use super::{AstType, printer};
+use super::AstType;
 
 /// What answers for a component of an aggregate: whether it conforms to the
 /// named trait.
@@ -82,10 +82,10 @@ impl AstType {
     }
 
     /// The closure trait the type shows as, when it is a closure's storage
-    /// struct whose trait the running check declared.
+    /// struct whose trait `printer`'s declarations answer.
     #[must_use]
-    pub fn storage_closure_trait(self, ctx: &Context) -> Option<Self> {
+    pub fn storage_closure_trait(self, ctx: &Context, printer: PrinterContext<'_>) -> Option<Self> {
         let applied = self.dyn_cast::<StructType>(ctx)?;
-        storage_closure_trait(printer(ctx), &applied).map(Self)
+        storage_closure_trait(printer, &applied).map(Self)
     }
 }

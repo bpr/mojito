@@ -74,12 +74,21 @@ pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
 pub struct PrinterContext<'c> {
     pub(crate) ctx: &'c Context,
     /// Upstream's `shared`, which the parser's printer alone has.
-    closure_trait: Option<&'c ClosureTraitOf<'c>>,
+    declarations: Option<&'c dyn ClosureTraits>,
 }
 
-/// What answers for the closure trait the struct of a linked name conforms to,
-/// when the struct is a closure's storage.
-pub type ClosureTraitOf<'a> = dyn Fn(&Context, &str) -> Option<TypeHandle> + 'a;
+/// The declarations a diagnostic's printer reads.
+pub trait ClosureTraits {
+    /// The closure trait the struct of linked name `symbol` conforms to, when
+    /// the struct is a closure's storage.
+    fn closure_trait(&self, ctx: &Context, symbol: &str) -> Option<TypeHandle>;
+}
+
+impl<F: Fn(&Context, &str) -> Option<TypeHandle>> ClosureTraits for F {
+    fn closure_trait(&self, ctx: &Context, symbol: &str) -> Option<TypeHandle> {
+        self(ctx, symbol)
+    }
+}
 
 impl<'c> PrinterContext<'c> {
     /// The context a pass prints with, which holds no declaration: a closure's
@@ -87,19 +96,19 @@ impl<'c> PrinterContext<'c> {
     pub const fn new(ctx: &'c Context) -> Self {
         Self {
             ctx,
-            closure_trait: None,
+            declarations: None,
         }
     }
 
     /// The context a diagnostic prints with: a closure's storage struct shows
-    /// as the closure trait `closure_trait` answers.
+    /// as the closure trait `declarations` answers.
     pub const fn with_closure_traits(
         ctx: &'c Context,
-        closure_trait: &'c ClosureTraitOf<'c>,
+        declarations: &'c dyn ClosureTraits,
     ) -> Self {
         Self {
             ctx,
-            closure_trait: Some(closure_trait),
+            declarations: Some(declarations),
         }
     }
 
@@ -162,12 +171,12 @@ pub fn storage_closure_trait(
     printer: PrinterContext<'_>,
     applied: &lit::StructType,
 ) -> Option<TypeHandle> {
-    let closure_trait = printer.closure_trait?;
+    let declarations = printer.declarations?;
     applied
         .args
         .iter()
         .all(|argument| matches!(argument, PayloadTyArg::Origin { .. }))
-        .then(|| closure_trait(printer.ctx, &applied.symbol))
+        .then(|| declarations.closure_trait(printer.ctx, &applied.symbol))
         .flatten()
 }
 

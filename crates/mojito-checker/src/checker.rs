@@ -9,7 +9,7 @@
 //! forward-reference note below — so a few valid Mojo programs are rejected.
 //!
 //! ## Scoping
-//! A stack of scopes (`Vec<HashMap<String, Ty>>`) models lexical name lookup.
+//! A stack of scopes (`Vec<HashMap<String, ScopeValue>>`) models lexical name lookup.
 //! Names are bound *sequentially* in source order, and a nested `def` body is checked at its definition
 //! site with the enclosing scopes still on the stack (so capture is lexical).
 //! One consequence: a function body may not forward-reference a sibling `def`
@@ -30,7 +30,9 @@ use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::ast_type::TableType;
 use mojito_checked::fact_store::{FactMap, FactSet};
+use mojito_dialect::display::{ClosureTraits, PrinterContext};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     FuncGeneratorTy, FuncTy, GenericFuncTy, VariantIndex, same_generic_callable,
@@ -74,6 +76,7 @@ use mojito_types::types::{
     tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
 /// Type-check a whole program, in a Pliron context of its own. Convenience
 /// wrapper over [`Checker`].
@@ -89,17 +92,22 @@ pub fn check_program(
     ctx: &Context,
     stmts: &[Stmt],
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
-    check_program_in(ctx, stmts, &mut CheckContext::default())
+    check_program_in(ctx, stmts, None, &mut CheckContext::default())
 }
 
 /// [`check_program`] in a compilation's [`CheckContext`].
+///
+/// The check reads the declarations of `installed`, the package modules the
+/// program's link reached, which the program does not declare again. Its rows
+/// hold nodes of `ctx`.
 pub fn check_program_in(
     ctx: &Context,
     stmts: &[Stmt],
+    installed: Option<&InstalledInterfaces<'_>>,
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
     let _closure_traits = mojito_types::closure_trait::ClosureTraits::install();
-    let handoff = check_program_carrying(ctx, stmts, context)?;
+    let handoff = check_program_carrying(ctx, stmts, installed, context)?;
     let _arena = timing::span("arena");
     timing::count("arena_builds", 1);
     handoff.into_program()
@@ -114,9 +122,6 @@ pub struct CheckContext {
     /// Carry an unchanged body's raw facts from one checker pass to the
     /// next instead of inferring it again (`checker/body_carry.rs`).
     body_fact_reuse: bool,
-    /// The declaration interfaces of the package modules the program's link
-    /// reached, attached to every pass in place of their statements.
-    installed: Option<InstalledInterfaces>,
     /// Whether the check exports each library module's declaration
     /// interface, as a package build's does.
     record_interfaces: bool,
@@ -129,16 +134,9 @@ impl CheckContext {
     pub const fn new() -> Self {
         Self {
             body_fact_reuse: true,
-            installed: None,
             record_interfaces: false,
             interfaces: None,
         }
-    }
-
-    /// Check against the declarations `installed` holds, which the program
-    /// given to the check does not declare again.
-    pub fn install(&mut self, installed: InstalledInterfaces) {
-        self.installed = Some(installed);
     }
 
     /// Export each library module's declaration interface when the check
@@ -186,6 +184,7 @@ impl Default for CheckContext {
 fn check_program_carrying(
     ctx: &Context,
     stmts: &[Stmt],
+    installed: Option<&InstalledInterfaces<'_>>,
     context: &mut CheckContext,
 ) -> Result<HandoffStores, TypeError> {
     // Two-phase transfer effects: a call site checked before its callee's
@@ -226,7 +225,7 @@ fn check_program_carrying(
         let _round = timing::round("transfer.round", rounds);
         let (transfer_seed, call_through_seed) = previous.as_ref().map_or_default(PassCarry::seeds);
         let mut checker = Checker::new_seeded(ctx, transfer_seed, call_through_seed);
-        if let Some(installed) = &context.installed {
+        if let Some(installed) = installed {
             checker.attach_interfaces(installed)?;
         }
         if let Some(previous) = &previous {
@@ -378,7 +377,7 @@ pub struct Checker<'c> {
     /// check.
     ctx: &'c Context,
     /// Lexical scope chain, innermost last. Starts with the global scope.
-    scopes: Vec<HashMap<String, Ty>>,
+    scopes: Vec<HashMap<String, scopes::ScopeValue>>,
     /// How many of `scopes` are signature scopes
     /// ([`Self::in_signature_scope`]), which no body owns.
     signature_scopes: usize,
@@ -459,14 +458,14 @@ pub struct Checker<'c> {
     /// Explicit capture policy for each nested function body being checked.
     capture_contexts: RefCell<Vec<CapturePolicy>>,
     /// Defined structs, by name (a separate namespace from value bindings).
-    structs: declaration_table::DeclarationTable<StructInfo>,
+    structs: declaration_table::DeclarationTable<'c, StructInfo>,
     /// The declaration site of each closure storage struct `structs`
     /// registers (`register_closure_storage`), by its nested name.
     closure_sites: HashMap<String, SourceSpan>,
     /// Top-level struct symbols in the checked program, collected before body
     /// checking. Concrete Tuple types can therefore select their generated
     /// implementation independent of declaration order.
-    declared_structs: declaration_table::DeclarationSet,
+    declared_structs: declaration_table::DeclarationSet<'c>,
     /// The program's overloaded top-level names, so an overloaded `def` owns
     /// its binders under its declaration-relative owner and is named by the
     /// signature-qualified symbol the emitter names it by: its own, and an
@@ -535,7 +534,7 @@ pub struct Checker<'c> {
     /// removes each entry instead of re-registering.
     predeclared_traits: HashSet<String>,
     /// Defined traits, by name (their method requirements).
-    traits: declaration_table::DeclarationTable<TraitInfo>,
+    traits: declaration_table::DeclarationTable<'c, TraitInfo>,
     /// The parameter scopes of the enclosing declarations, innermost last;
     /// interior so that resolving a type that spells its own parameter list
     /// (`def[d: DType](Scalar[d]) thin -> Scalar[d]`) opens that list in
@@ -543,7 +542,7 @@ pub struct Checker<'c> {
     param_scopes: RefCell<ParamScopes>,
     /// The dependent pack element each bounded view of one stands for, by the
     /// view's parameter name (see `opaque_element`).
-    pack_element_views: RefCell<HashMap<String, Ty>>,
+    pack_element_views: RefCell<HashMap<String, TableType>>,
     /// The context the checker builds types and parameter expressions in.
     param_context: ParamContext,
     /// The enclosing struct's parameters while checking its fields and methods,
@@ -565,7 +564,7 @@ pub struct Checker<'c> {
     /// without such a construct is declared but not checked.
     /// Per-scope function-local `comptime NAME = <type>` aliases, each the
     /// type its parameter expression names. Consulted ahead of `tparams`.
-    local_type_aliases: Vec<HashMap<String, Ty>>,
+    local_type_aliases: Vec<HashMap<String, TableType>>,
     /// The parameter expression each of `local_type_aliases` was bound to,
     /// as written: a call of the alias constructs its application.
     local_type_alias_values: Vec<HashMap<String, Expr>>,
@@ -583,7 +582,7 @@ pub struct Checker<'c> {
     /// raw parameter list, scoped as `local_comptime_parameters` is:
     /// `MetaTy::ParamList` keeps no element trait, so this keeps
     /// `KGENParamList[AnyType]` and `KGENParamList[!kgen.type]` apart.
-    local_comptime_list_types: Vec<HashMap<String, Ty>>,
+    local_comptime_list_types: Vec<HashMap<String, TableType>>,
     /// Per-scope function-local `comptime NAME = <display>` bindings over
     /// the binders of the template body being checked, whose display the
     /// elaborator evaluates per instance: a `comptime for` over the name
@@ -596,7 +595,7 @@ pub struct Checker<'c> {
     /// The package interfaces the check resolves its misses from, and the
     /// first of the owners reserved for their module bindings, which bind
     /// below the module scope ([`Self::installed_binding`]).
-    installed: Option<(InstalledInterfaces, u32)>,
+    installed: Option<(InstalledInterfaces<'c>, u32)>,
     /// How many type or parameter arguments, or local `comptime` values,
     /// the check is evaluating: an `Int` or `Bool` expression there that
     /// compiles to no parameter expression is lifted as a function
@@ -628,11 +627,11 @@ pub struct Checker<'c> {
     /// declaration is checked, since a field type or a signature may call
     /// one declared below it.
     applicable_functions:
-        declaration_table::DeclarationTable<Vec<comptime_validation::ApplicableFunction>>,
+        declaration_table::DeclarationTable<'c, Vec<comptime_validation::ApplicableFunction>>,
     /// The package's builtin callables' folded bodies, by symbol
     /// ([`comptime_validation::FoldedBuiltin`]), as upstream's package
     /// keeps a builtin's folded body.
-    folded_builtins: declaration_table::DeclarationTable<comptime_validation::FoldedBuiltin>,
+    folded_builtins: declaration_table::DeclarationTable<'c, comptime_validation::FoldedBuiltin>,
     /// The entry of each package callable a compile-time call named, by
     /// symbol, built from its lowered declaration on first use
     /// ([`Self::imported_applicable`]); `None` for one no call applies.
@@ -665,7 +664,7 @@ pub struct Checker<'c> {
     /// The declared result of each non-generic module `def` that declares
     /// one, the first declaration's under an overloaded name: what a module
     /// constant applying it denotes ([`Self::applied_constant_expr`]).
-    module_def_results: declaration_table::DeclarationTable<Expr>,
+    module_def_results: declaration_table::DeclarationTable<'c, Expr>,
     /// The expressions lifted so far, each with the application it denotes.
     lifted_applications: RefCell<Vec<comptime_validation::LiftedApplication>>,
     /// The hidden slot each temporary materialized as, by its source span,
@@ -756,7 +755,7 @@ pub struct Checker<'c> {
     /// Each function's positional collector's parameter name, by function
     /// name, for the argument exclusivity rule's diagnostics. A name whose
     /// overloads disagree is absent.
-    collector_names: declaration_table::DeclarationTable<String>,
+    collector_names: declaration_table::DeclarationTable<'c, String>,
     /// Per-scope compile-time bindings of a validated body: `comptime for`
     /// variables and the declaration's value parameters. The elaborator
     /// substitutes each as a literal, so a nested function or lambda reading
@@ -782,25 +781,25 @@ pub struct Checker<'c> {
     classifying_param_decls: std::cell::RefCell<Vec<ParamDecl>>,
     /// The `Ty` denoted by a bare `Self` while checking a struct's members (the
     /// struct type) or a trait's requirements (`TyKind::SelfType`). `None` elsewhere.
-    self_ty: Option<Ty>,
+    self_ty: Option<TableType>,
     /// Trait-associated comptime requirements in scope while checking a trait's
     /// own method requirement signatures, so `Self.Element` can resolve.
     trait_self_comptime: Vec<HashMap<String, CtMemberReq>>,
     /// Exact integer constants declared by `comptime NAME = value`.
-    comptimes: declaration_table::DeclarationTable<mojito_common::literal::IntLiteral>,
+    comptimes: declaration_table::DeclarationTable<'c, mojito_common::literal::IntLiteral>,
     /// Module constants declared by `comptime NAME = <literal>`, which a
     /// trait requirement's default folds to (`Float`, `Bool`, string).
-    comptime_literals: declaration_table::DeclarationTable<Expr>,
+    comptime_literals: declaration_table::DeclarationTable<'c, Expr>,
     /// Module constants whose initializer folds to a closed attribute
     /// (`comptime D = DType.int16`, `comptime T = (1, 2)`, `comptime K =
     /// Int32(4)`, a string, a vector of literal lanes): the value a body's
     /// read denotes (decision D3).
-    module_values: declaration_table::DeclarationTable<CtValue>,
+    module_values: declaration_table::DeclarationTable<'c, CtValue>,
     /// Module constants whose initializer applies a function (`comptime B =
     /// f(A)`, `comptime S = size_of[T]()`), as the symbolic application the
     /// pin keeps through the check (decision D3,
     /// `docs/notes/ctfe-request-path.md`).
-    comptime_applied: declaration_table::DeclarationTable<ParamExpr>,
+    comptime_applied: declaration_table::DeclarationTable<'c, ParamExpr>,
     /// Dtypes declared by `comptime NAME = <dtype>`, for SIMD element-type
     /// arguments, one map per lexical scope: a binding is visible to the
     /// rest of its block. A binding of a `[dt: DType]` parameter keys a lane
@@ -808,11 +807,11 @@ pub struct Checker<'c> {
     comptime_dtypes: Vec<HashMap<String, SimdDtype>>,
     /// Generic top-level type aliases declared by `comptime NAME[params] = Type`,
     /// expanded per application during type resolution. See [`ComptimeAlias`].
-    comptime_aliases: declaration_table::DeclarationTable<ComptimeAlias>,
+    comptime_aliases: declaration_table::DeclarationTable<'c, ComptimeAlias>,
     /// The module `comptime` declarations whose value is an origin, as
     /// upstream's `std.origin` declares its named origins: what
     /// [`Checker::named_origin_value`] reads a use of one from.
-    origin_values: declaration_table::DeclarationTable<OriginValueDecl>,
+    origin_values: declaration_table::DeclarationTable<'c, OriginValueDecl>,
     /// Whether `self` is writable in the method body being checked — set while
     /// checking a `mut self` method's body (so `self.x = e` is allowed there).
     self_mutable: bool,
@@ -1075,6 +1074,35 @@ impl<'c> Checker<'c> {
     /// phase test's) declares none.
     pub(crate) fn declares_lang_struct(&self, item: LangItem) -> bool {
         self.structs.contains_key(item.linked())
+    }
+
+    /// What `Self` denotes in the declaration being checked.
+    fn self_type(&self) -> Option<&Ty> {
+        self.self_ty.as_ref().map(TableType::ty)
+    }
+
+    /// The context a diagnostic prints a handle with, upstream's
+    /// `ASTTypePrinterContext` over the parser's declarations.
+    fn printer(&self) -> PrinterContext<'_> {
+        PrinterContext::with_closure_traits(self.ctx, self)
+    }
+
+    /// [`table_type`] in the check's context.
+    fn table_type(&self, ty: Ty) -> Result<TableType, TypeError> {
+        table_type(self.ctx, ty)
+    }
+
+    /// [`table_types`] in the check's context.
+    fn table_types<C: FromIterator<TableType>>(
+        &self,
+        types: impl IntoIterator<Item = Ty>,
+    ) -> Result<C, TypeError> {
+        table_types(self.ctx, types)
+    }
+
+    /// [`Self::table_type`] of a type there may be none of.
+    fn table_option(&self, ty: Option<Ty>) -> Result<Option<TableType>, TypeError> {
+        ty.map(|ty| self.table_type(ty)).transpose()
     }
 
     /// Whether a value of `ty` is memory-only, which upstream passes to and
@@ -1796,7 +1824,8 @@ impl<'c> Checker<'c> {
         if !mojito_symbol::symbol::is_inflated_function_name(name) {
             return None;
         }
-        self.structs.get(name)?.callable_conformance.clone()
+        let signature = self.structs.get(name)?.callable_conformance.as_ref()?;
+        Some(signature.ty().clone())
     }
 
     /// Whether `from`, a function's type or an overload set holding one,
@@ -2119,7 +2148,10 @@ impl<'c> Checker<'c> {
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                 let info = self.structs.get(name)?;
                 let contract = info.callable_conformance.as_ref()?;
-                Some(substitute(contract, &struct_subst(&info.params, arguments)))
+                Some(substitute(
+                    contract.ty(),
+                    &struct_subst(&info.params, arguments),
+                ))
             }
             _ => None,
         }
@@ -2455,7 +2487,7 @@ impl<'c> Checker<'c> {
             return to.clone();
         };
         let (Some((_, refinement)), Some((_, binders)), Some((_, target))) = (
-            mojito_types::types::nominal_parts(refined),
+            mojito_types::types::nominal_parts(refined.ty()),
             mojito_types::types::nominal_parts(&instance),
             mojito_types::types::nominal_parts(to),
         ) else {
@@ -2518,7 +2550,7 @@ impl<'c> Checker<'c> {
             mojito_types::types::nominal_parts(ty).map(|(_, arguments)| arguments.into_owned())
         };
         let (Some(refinement), Some(binders), Some(target)) =
-            (arguments(refined), arguments(&instance), arguments(to))
+            (arguments(refined.ty()), arguments(&instance), arguments(to))
         else {
             return false;
         };
@@ -2614,7 +2646,7 @@ impl<'c> Checker<'c> {
                     && sig.refined_self.as_ref().is_none_or(|refined| {
                         self.self_instance_ty(name).is_some_and(|instance| {
                             declarations::refinement_admits(
-                                refined,
+                                refined.ty(),
                                 &instance,
                                 &sig.declared,
                                 &origins::declared_origin_binders(&sig.declared)
@@ -2764,9 +2796,12 @@ impl<'c> Checker<'c> {
                 );
                 let error = sig
                     .raises
-                    .then(|| sig.error.clone().unwrap_or_else(Ty::error));
+                    .then(|| sig.error.clone().map_or_else(Ty::error, TableType::into_ty));
                 let declared_by_address = sig.params.first().map(|declared| {
-                    self.declared_by_address(sig.conventions.first().copied().flatten(), declared)
+                    self.declared_by_address(
+                        sig.conventions.first().copied().flatten(),
+                        declared.ty(),
+                    )
                 });
                 Ok(Some(SelectedConversion {
                     target,
@@ -3462,6 +3497,17 @@ impl<'c> Checker<'c> {
     }
 }
 
+impl ClosureTraits for Checker<'_> {
+    fn closure_trait(&self, _: &Context, symbol: &str) -> Option<TypeHandle> {
+        use mojito_symbol::symbol::{is_closure_storage_name, is_inflated_function_name};
+        if !is_closure_storage_name(symbol) && !is_inflated_function_name(symbol) {
+            return None;
+        }
+        let info = self.structs.get(symbol)?;
+        Some(info.callable_conformance.as_ref()?.handle().0)
+    }
+}
+
 /// The ordinal of a truthiness test's `__bool__` call among the
 /// occurrences derived from its operand, past every ordinal a desugar
 /// derives, so the call's facts never meet the operand's own.
@@ -3476,7 +3522,7 @@ struct ParamScopes {
     /// resolves to the complete `TyKind::Param`, including any anonymous
     /// callable-trait contract. (A `def`'s *value* parameters are ordinary
     /// `Int` locals, not here.)
-    types: Vec<HashMap<String, Ty>>,
+    types: Vec<HashMap<String, TableType>>,
     /// Value parameters by bare name: the typed references a dependent
     /// parameter expression resolves its names to.
     values: Vec<HashMap<String, ParamExpr>>,
@@ -3501,7 +3547,7 @@ struct MethodSig {
     availability: Vec<GenericConstraint>,
     has_self: bool,
     /// Regular parameters only; variadic element type is stored separately.
-    params: Vec<Ty>,
+    params: Vec<TableType>,
     names: Vec<String>,
     required: Vec<bool>,
     /// Per regular parameter, its declared default attribute. A conforming
@@ -3513,21 +3559,21 @@ struct MethodSig {
     /// binders that parameter's type names to, when it solves any
     /// ([`Checker::solved_default_parameter`]): a call leaving the argument
     /// out solves them from it. The method's check records it.
-    default_solves: Vec<Option<Ty>>,
-    variadic: Option<Ty>,
+    default_solves: Vec<Option<TableType>>,
+    variadic: Option<TableType>,
     variadic_index: Option<usize>,
     /// The positional collector's convention (`var *args`), which a pack
     /// forwarded into it must match.
     variadic_convention: Option<ArgConvention>,
     /// The positional collector's parameter name.
     variadic_name: Option<String>,
-    kw_variadic: Option<Ty>,
+    kw_variadic: Option<TableType>,
     positional_only: Option<usize>,
     keyword_only: Option<usize>,
     conventions: Vec<Option<ArgConvention>>,
-    ret: Ty,
+    ret: TableType,
     raises: bool,
-    error: Option<Ty>,
+    error: Option<TableType>,
     /// Receiver convention. `None` means plain read-only `self`; explicit
     /// conventions (`mut`, `var`, `ref`, ...) are preserved so trait
     /// requirements can compare them exactly. Today only `mut self` changes call
@@ -3538,13 +3584,13 @@ struct MethodSig {
     /// each position is that position's own binder (the parameter stays
     /// free) or a type over the initializer's own binders, which defines
     /// it. `None` for an unannotated receiver and for `Self`.
-    refined_self: Option<Ty>,
+    refined_self: Option<TableType>,
     /// Argument 0's declared type under `@__allow_legacy_custom_self_type`
     /// (`self: Pointer[U, _]`), an application of the enclosing struct over
     /// the method's own binders. A call deduces those binders from the
     /// receiver as from any argument, and the receiver must match it
     /// exactly. `None` when the receiver is `Self`.
-    custom_self: Option<Ty>,
+    custom_self: Option<TableType>,
     /// The receiver's `ref` contract, as upstream types argument 0: a
     /// `ref[...] self` clause lowered as a `ref` parameter's, a bare `ref
     /// self` inferring its origin and mutability in `AddressSpace.generic`.
@@ -3607,9 +3653,59 @@ impl MethodSig {
         ParamDecl::argument_view(&self.declared)
     }
 
-    fn intrinsic(params: Vec<Ty>, ret: Ty) -> Self {
+    /// The type of each regular parameter.
+    fn param_tys(&self) -> Vec<Ty> {
+        self.params.iter().map(|ty| ty.ty().clone()).collect()
+    }
+
+    /// The types the signature spells, in the order [`Self::with_types`]
+    /// rewrites them: its parameters', its result, its collectors', and its
+    /// error.
+    fn types(&self) -> impl Iterator<Item = &Ty> {
+        self.params
+            .iter()
+            .chain([&self.ret])
+            .chain(&self.variadic)
+            .chain(&self.kw_variadic)
+            .chain(&self.error)
+            .map(TableType::ty)
+    }
+
+    /// The signature with each type it spells ([`Self::types`]) what
+    /// `rewrite` makes of it.
+    ///
+    /// # Errors
+    ///
+    /// A type `rewrite` makes that a table cannot hold ([`table_type`]).
+    fn with_types(
+        mut self,
+        ctx: &Context,
+        mut rewrite: impl FnMut(&Ty) -> Ty,
+    ) -> Result<Self, TypeError> {
+        for ty in self
+            .params
+            .iter_mut()
+            .chain([&mut self.ret])
+            .chain(&mut self.variadic)
+            .chain(&mut self.kw_variadic)
+            .chain(&mut self.error)
+        {
+            *ty = table_type(ctx, rewrite(ty.ty()))?;
+        }
+        Ok(self)
+    }
+
+    /// The signature of a method taking `params` by position and returning
+    /// `ret`, with no declaration of its own.
+    ///
+    /// # Errors
+    ///
+    /// A type a table cannot hold ([`table_type`]).
+    fn intrinsic(ctx: &Context, params: Vec<Ty>, ret: Ty) -> Result<Self, TypeError> {
+        let params: Vec<TableType> = table_types(ctx, params)?;
+        let ret = table_type(ctx, ret)?;
         let len = params.len();
-        Self {
+        Ok(Self {
             declared: Vec::new(),
             availability: Vec::new(),
             has_self: true,
@@ -3643,7 +3739,7 @@ impl MethodSig {
             accesses: mojito_types::origin::AccessContract::default(),
             overload: None,
             generated: false,
-        }
+        })
     }
 }
 
@@ -3687,7 +3783,7 @@ struct StructInfo {
     module: String,
     /// Traits this struct declares conformance to (verified at definition).
     conforms: Vec<String>,
-    callable_conformance: Option<Ty>,
+    callable_conformance: Option<TableType>,
     /// Exact lowered `__call__` method selected by the declared callable
     /// conformance. This is distinct from the callable contract: overloaded
     /// methods with the same arity require the signature-qualified target to
@@ -3733,7 +3829,7 @@ struct StructInfo {
     /// raw-list type of an unannotated list body (`comptime _cases =
     /// Self.Ts.values`), at the struct's own binders: a read of the member
     /// has this type.
-    associated_value_types: struct_types::MemberMap<Ty>,
+    associated_value_types: struct_types::MemberMap<TableType>,
     /// The body expression of each `associated` type alias whose body
     /// names a type (`comptime _Mask = SIMD[.bool, Self.length]`), which a
     /// construction through the alias (`Self._Mask(mlir_value=v)`) calls.
@@ -3758,7 +3854,7 @@ struct StructInfo {
     provided_defaults: Vec<(String, usize)>,
     /// The type its `@__nonmaterializable(T)` names: a value of the struct
     /// becomes one of these where it materializes as a run-time value.
-    materializes_to: Option<Ty>,
+    materializes_to: Option<TableType>,
 }
 
 impl StructInfo {
@@ -3912,6 +4008,24 @@ impl StructInfo {
     }
 }
 
+/// `ty` as a declaration table holds it, a node of `ctx`.
+///
+/// # Errors
+///
+/// A type the dialects have none for, an overload set among them, which a
+/// scope holds as a value of its own.
+fn table_type(ctx: &Context, ty: Ty) -> Result<TableType, TypeError> {
+    TableType::new(ctx, ty).map_err(TypeError::InvariantViolation)
+}
+
+/// [`table_type`] of each of `types`.
+fn table_types<C: FromIterator<TableType>>(
+    ctx: &Context,
+    types: impl IntoIterator<Item = Ty>,
+) -> Result<C, TypeError> {
+    types.into_iter().map(|ty| table_type(ctx, ty)).collect()
+}
+
 /// The value expressions among `param_args` that binding left as runtime
 /// values: those with no attribute among `attributes`, the call's
 /// parameter attributes in source order. A bare type argument
@@ -3963,11 +4077,11 @@ fn explicit_destroy_types(
                         fields: info
                             .fields
                             .iter()
-                            .filter_map(|(field, ty)| match ty.kind() {
+                            .filter_map(|(field, ty)| match ty.ty().kind() {
                                 struct_ty
                                     if let Some((field_ty, _)) =
                                         struct_ty.as_non_pointer_struct()
-                                        && !checker.is_deinitable(ty) =>
+                                        && !checker.is_deinitable(ty.ty()) =>
                                 {
                                     Some((field.clone(), field_ty.to_string()))
                                 }
@@ -4310,7 +4424,7 @@ struct SelectedConversion {
 /// binds by substitution and the elaborator folds per instance.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum AliasBody {
-    Type(Ty),
+    Type(TableType),
     Predicate(Box<GenericConstraint>),
     Value(ParamExpr),
     /// A parametric struct's generator with no type the alias's own
@@ -4338,7 +4452,7 @@ enum MemberTemplate {
     Type {
         decls: Vec<ParamDecl>,
         declared: Vec<ParamDecl>,
-        template: Ty,
+        template: TableType,
     },
     /// A value body (`comptime get[idx: Int]: Int = Self.values[idx]`) over
     /// the member's classified binders, which an application binds like a
@@ -4386,7 +4500,7 @@ impl ParameterizedMember {
                 declared, template, ..
             } => (
                 declared,
-                ParamContext::shared().type_shape(template.clone()),
+                ParamContext::shared().type_shape(template.ty().clone()),
             ),
         }
     }
@@ -4440,7 +4554,7 @@ impl ParameterizedMember {
         Some(mojito_dialect::declaration::ParameterizedAssociatedType {
             name: name.to_string(),
             params,
-            template: template.clone(),
+            template: template.ty().clone(),
         })
     }
 
@@ -4810,7 +4924,7 @@ struct CallableOriginSignature {
     /// parameter's type names to, when it solves any
     /// ([`Checker::solved_default_parameter`]): a call leaving the argument
     /// out solves them from it, as from an argument of that type.
-    default_solves: Vec<Option<Ty>>,
+    default_solves: Vec<Option<TableType>>,
     /// See [`MethodSig::accesses`].
     accesses: mojito_types::origin::AccessContract,
 }

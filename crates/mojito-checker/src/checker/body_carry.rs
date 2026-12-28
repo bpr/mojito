@@ -423,7 +423,15 @@ impl Checker<'_> {
     /// Serve the body site `key` from the previous pass, if its record is
     /// clean and every effect entry it read is still what it read. The
     /// facts are copied and a fresh record is left for the next pass.
-    pub(super) fn carry_body(&mut self, key: &SourceSpan, display: &str) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// A carried closure whose storage does not register.
+    pub(super) fn carry_body(
+        &mut self,
+        key: &SourceSpan,
+        display: &str,
+    ) -> Result<bool, TypeError> {
         if let Some(refusal) = self.carry_refusal(key).err() {
             if !matches!(refusal, CarryRefusal::NoPrevious) {
                 timing::count("body_facts.carry_refused", 1);
@@ -431,7 +439,7 @@ impl Checker<'_> {
                     format!("{display}: {}", refusal.describe())
                 });
             }
-            return false;
+            return Ok(false);
         }
         let previous = self
             .previous
@@ -454,7 +462,7 @@ impl Checker<'_> {
                 .get(site)
                 .is_some_and(|facts| facts.closure_storage.is_some())
             {
-                self.register_closure_storage(site);
+                self.register_closure_storage(site)?;
             }
         }
         for (callee, observed) in &record.reads {
@@ -484,7 +492,7 @@ impl Checker<'_> {
         self.previous = Some(previous);
         timing::count("body_facts.carried", 1);
         timing::note("body_facts.carried", || display.to_string());
-        true
+        Ok(true)
     }
 
     /// Open a body site: the store marks and reads frame the record needs.

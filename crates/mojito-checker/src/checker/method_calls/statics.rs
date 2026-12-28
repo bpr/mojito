@@ -335,9 +335,9 @@ impl Checker<'_> {
                         match self.instantiate_method_generics(
                             &format!("{sname}.{method}"),
                             sig,
-                            &sig.params,
-                            sig.variadic.as_ref(),
-                            sig.kw_variadic.as_ref(),
+                            &sig.param_tys(),
+                            sig.variadic.as_ref().map(TableType::ty),
+                            sig.kw_variadic.as_ref().map(TableType::ty),
                             param_args,
                             args,
                             kwargs,
@@ -360,16 +360,16 @@ impl Checker<'_> {
             let receiver_params: Vec<Ty> = sig
                 .params
                 .iter()
-                .map(|t| self.resolve_assoc_ty(&self.substitute_at_instance(t, info, &instance)))
+                .map(|t| {
+                    self.resolve_assoc_ty(&self.substitute_at_instance(t.ty(), info, &instance))
+                })
                 .collect();
-            let receiver_variadic = sig
-                .variadic
-                .as_ref()
-                .map(|ty| self.resolve_assoc_ty(&self.substitute_variadic_at(ty, info, tyargs)));
-            let receiver_kw_variadic = sig
-                .kw_variadic
-                .as_ref()
-                .map(|ty| self.resolve_assoc_ty(&self.substitute_at_instance(ty, info, &instance)));
+            let receiver_variadic = sig.variadic.as_ref().map(|ty| {
+                self.resolve_assoc_ty(&self.substitute_variadic_at(ty.ty(), info, tyargs))
+            });
+            let receiver_kw_variadic = sig.kw_variadic.as_ref().map(|ty| {
+                self.resolve_assoc_ty(&self.substitute_at_instance(ty.ty(), info, &instance))
+            });
             // A default reading the struct's own binder (`[m: Int =
             // Self.n + 1]`) reads the receiver's argument, as a method
             // call's does.
@@ -397,7 +397,7 @@ impl Checker<'_> {
             });
             let declared_ret = instantiated.bound_result(
                 self,
-                &self.substitute_at_instance(&sig.ret, info, &instance),
+                &self.substitute_at_instance(sig.ret.ty(), info, &instance),
             );
             let accesses =
                 instantiated.bound_accesses(&sig.accesses, &info.instance_substitution(&instance));
@@ -475,7 +475,7 @@ impl Checker<'_> {
                     result_adapter: None,
                     raises: sig.raises,
                     error: sig.error.as_ref().map(|error| {
-                        substitute(&self.substitute_at(error, info, tyargs), &method_subst)
+                        substitute(&self.substitute_at(error.ty(), info, tyargs), &method_subst)
                     }),
                     mutates_receiver: false,
                     consumes_receiver: false,
@@ -503,7 +503,7 @@ impl Checker<'_> {
                     view_return_interior: sig.view_return_interior.clone(),
                     view_return: sig.view_return.clone(),
                     declared_return: None,
-                    declared_params: sig.params.clone(),
+                    declared_params: sig.param_tys(),
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
@@ -824,7 +824,7 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            patterns.push(sig.params[index].clone());
+            patterns.push(sig.params[index].ty().clone());
             actuals.push(self.infer(expression)?);
         }
         // A forwarded pack that is still a parameter (`*args`) solves no
@@ -834,13 +834,13 @@ impl Checker<'_> {
                 if self.forwarded_pack(&args[position]).is_some() {
                     continue;
                 }
-                patterns.push(element.clone());
+                patterns.push(element.ty().clone());
                 actuals.push(self.infer(&args[position])?);
             }
         }
         if let Some(element) = sig.kw_variadic.as_ref() {
             for position in matched.keyword_overflow {
-                patterns.push(element.clone());
+                patterns.push(element.ty().clone());
                 actuals.push(self.infer(&kwargs[position].value)?);
             }
         }

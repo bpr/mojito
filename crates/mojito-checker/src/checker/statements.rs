@@ -974,7 +974,7 @@ impl Checker<'_> {
             return false;
         };
         op.inplace_dunder()
-            .is_some_and(|dunder| !self.lookup_trait_methods(&bounds, dunder, 1).is_empty())
+            .is_some_and(|dunder| !self.lookup_trait_methods(&bounds, dunder).is_empty())
     }
 
     /// Select the in-place dunder (`__iadd__`, …) for `receiver OP= value` on a
@@ -1606,7 +1606,7 @@ impl Checker<'_> {
                         .iter()
                         .rev()
                         .find_map(|s| s.get(name))
-                        .cloned()
+                        .map(|value| value.ty().clone())
                         .or_else(|| {
                             // A mutable captured variable is updated by reference;
                             // an immutable capture (notably `comptime`) is instead
@@ -1627,9 +1627,10 @@ impl Checker<'_> {
                                     .rev()
                                     .find_map(|s| s.get(name))
                                     .or_else(|| {
-                                        self.installed_binding(name).map(|(_, binding)| &binding.ty)
+                                        self.installed_binding(name)
+                                            .map(|(_, binding)| &binding.value)
                                     })
-                                    .cloned()
+                                    .map(|value| value.ty().clone())
                             } else {
                                 None
                             }
@@ -2655,7 +2656,7 @@ impl Checker<'_> {
                     // this privilege at the return boundary, restricted to
                     // compiler-shipped source paths.
                     let bundled_private_storage_bridge =
-                        (self.self_ty.as_ref().is_some_and(|ty| {
+                        (self.self_type().is_some_and(|ty| {
                             list_element(ty).is_some()
                                 || dict_elements(ty).is_some()
                                 || array_element(ty).is_some()
@@ -3382,7 +3383,7 @@ impl Checker<'_> {
         let declared = fn_ty
             .as_generic_func()
             .map_or_else(|| decls.clone(), |generic| generic.decls.to_vec());
-        self.push_param_scope(&declared);
+        self.push_param_scope(&declared)?;
         let capture_policy = if self.function_bases.is_empty() {
             if captures.is_some() {
                 self.pop_param_scope();
@@ -3564,7 +3565,10 @@ impl Checker<'_> {
         // frames, and its inference are what the previous pass recorded for
         // it, or what this pass records.
         let site = (module_level && self.carries_bodies()).then(|| stmt.source_span());
-        let carried = site.as_ref().is_some_and(|key| self.carry_body(key, name));
+        let carried = match &site {
+            Some(key) => self.carry_body(key, name)?,
+            None => false,
+        };
         let site_start = if carried {
             None
         } else {
@@ -3843,7 +3847,7 @@ impl Checker<'_> {
                     parameters_by_address,
                 );
                 self.record_at(stmt.source_span()).closure_storage = Some(Box::new(storage));
-                self.register_closure_storage(&stmt.source_span())
+                self.register_closure_storage(&stmt.source_span())?
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
                             "closure '{name}' records no storage"
@@ -3867,9 +3871,9 @@ impl Checker<'_> {
                 .checked_sub(1)
                 .and_then(|scope| self.scopes.get_mut(scope))
                 .and_then(|scope| scope.get_mut(name))
-                && !matches!(existing.kind(), TyKind::Overload(_))
+                && !matches!(existing, super::scopes::ScopeValue::Overloads(_))
             {
-                *existing = finalized.clone();
+                *existing = super::scopes::ScopeValue::new(self.ctx, finalized.clone())?;
             }
             self.declaration_types.borrow_mut().insert(
                 mojito_checked::checked::AnnotationSite::FunctionType {
@@ -4166,7 +4170,7 @@ impl Checker<'_> {
         // bare `T`), and value parameters as the typed references a
         // dependent parameter expression names (`Buf[n + 1]`), an origin
         // binder among them (`where o.mut`).
-        self.push_param_scope(&decls);
+        self.push_param_scope(&decls)?;
         let signature =
             self.def_signature_in_scope(stmt, shape, (owner, decls), unavailable, required);
         self.pop_param_scope();
@@ -4422,8 +4426,8 @@ impl Checker<'_> {
                     p.kind == mojito_ast::ast::ParamKind::Regular
                         && !matches!(p.convention, Some(mojito_ast::ast::ArgConvention::Out))
                 })
-                .map(|(_, solved)| solved)
-                .collect(),
+                .map(|(_, solved)| self.table_option(solved))
+                .collect::<Result<_, _>>()?,
         };
         let fn_ty = if decls.is_empty() {
             TyKind::Func(Box::new(func)).into()
@@ -4599,10 +4603,18 @@ impl Checker<'_> {
     /// `ImplicitlyCopyable` when its captures are, and as register-passable
     /// as they are. A carried body registers its closures again from the
     /// storage it copies.
-    pub(super) fn register_closure_storage(&mut self, site: &SourceSpan) -> Option<Ty> {
+    pub(super) fn register_closure_storage(
+        &mut self,
+        site: &SourceSpan,
+    ) -> Result<Option<Ty>, TypeError> {
         use mojito_checked::checked::StoragePassability;
-        let storage = self.fact(site, |facts| facts.closure_storage.as_deref())?;
-        let name = mojito_symbol::symbol::nested_closure_storage_name(site.syntax?);
+        let (Some(storage), Some(syntax)) = (
+            self.fact(site, |facts| facts.closure_storage.as_deref()),
+            site.syntax,
+        ) else {
+            return Ok(None);
+        };
+        let name = mojito_symbol::symbol::nested_closure_storage_name(syntax);
         let contract = storage.contract.clone();
         let mut conforms = vec!["Movable".to_string()];
         if storage.copyable {
@@ -4625,7 +4637,7 @@ impl Checker<'_> {
         }
         mojito_types::closure_trait::declare_closure_trait(&name, &contract);
         let params = storage.origin_parameters(&name, 0);
-        let fields: Vec<(String, Ty)> = storage
+        let fields = storage
             .fields
             .iter()
             .map(|field| {
@@ -4641,9 +4653,9 @@ impl Checker<'_> {
                         .into()
                     },
                 );
-                (field.name.clone(), ty)
+                Ok((field.name.clone(), self.table_type(ty)?))
             })
-            .collect();
+            .collect::<Result<Vec<_>, TypeError>>()?;
         let arguments = storage
             .origin_arguments
             .iter()
@@ -4651,7 +4663,7 @@ impl Checker<'_> {
             .map(TyArg::origin)
             .collect();
         let mut methods = MethodTable::default();
-        if let Some(call) = closure_call_method(&contract, storage.collector.as_ref()) {
+        if let Some(call) = closure_call_method(self.ctx, &contract, storage.collector.as_ref())? {
             methods
                 .entry("__call__".to_string())
                 .or_default()
@@ -4665,7 +4677,7 @@ impl Checker<'_> {
                 module: site.source.clone().unwrap_or_default(),
                 conforms,
                 callable_target: super::callable_contract_target(&contract),
-                callable_conformance: Some(contract),
+                callable_conformance: Some(self.table_type(contract)?),
                 witness_tables: Vec::new(),
                 conformance_conditions: HashMap::new(),
                 fields: fields.into(),
@@ -4687,7 +4699,7 @@ impl Checker<'_> {
             },
         );
         self.closure_sites.insert(name.clone(), site.clone());
-        Some(TyKind::Struct(SymbolRef::new(name), arguments).into())
+        Ok(Some(TyKind::Struct(SymbolRef::new(name), arguments).into()))
     }
 
     /// Register the type a function of type `signature` inflates to where
@@ -4697,7 +4709,7 @@ impl Checker<'_> {
     /// the callee and is its `__call__` witness. It has no field, so it is
     /// zero-sized, trivially register-passable, and copyable, and it
     /// conforms to its signature as its `def(...)` conformance.
-    pub(super) fn register_inflated_function(&self, signature: &Ty) -> String {
+    pub(super) fn register_inflated_function(&self, signature: &Ty) -> Result<String, TypeError> {
         let name = mojito_symbol::symbol::inflated_function_name(signature);
         mojito_types::closure_trait::declare_closure_trait(&name, signature);
         let callee = mojito_types::types::ParamDecl::Value {
@@ -4711,6 +4723,7 @@ impl Checker<'_> {
             variadic: false,
             constraints: Vec::new(),
         };
+        let conformance = self.table_type(signature.clone())?;
         self.structs.synthesize(&name, || super::StructInfo {
             params: vec![callee],
             source_params: Vec::new(),
@@ -4720,7 +4733,7 @@ impl Checker<'_> {
                 .map(|conformance| (*conformance).to_string())
                 .collect(),
             callable_target: super::callable_contract_target(signature),
-            callable_conformance: Some(signature.clone()),
+            callable_conformance: Some(conformance),
             witness_tables: Vec::new(),
             conformance_conditions: HashMap::new(),
             fields: Vec::new().into(),
@@ -4740,7 +4753,7 @@ impl Checker<'_> {
             provided_defaults: Vec::new(),
             materializes_to: None,
         });
-        name
+        Ok(name)
     }
 
     /// The first runtime binding — an enclosing local or a parameter — a
@@ -4939,10 +4952,10 @@ impl Checker<'_> {
             }
             // A `Bool` annotation admits a proposition as well as a value.
             if let Some(declared) = &declared {
-                return match self.lower_parametric_value(&decls, value, Some(declared)) {
+                return match self.lower_parametric_value(&decls, value, Some(declared.ty())) {
                     Ok(body) => Ok(AliasBody::Value(body)),
                     Err(error) => match self.compile_predicate_alias_body(&decls, value) {
-                        Ok(constraint) if declared.kind().is_bool() => {
+                        Ok(constraint) if declared.ty().kind().is_bool() => {
                             Ok(AliasBody::Predicate(Box::new(constraint)))
                         }
                         _ => Err(error),
@@ -4958,7 +4971,7 @@ impl Checker<'_> {
                 type_params,
                 value,
             ) {
-                Ok(template) => return Ok(AliasBody::Type(template)),
+                Ok(template) => return Ok(AliasBody::Type(self.table_type(template)?)),
                 Err(MemberBodyError::NotAType) => None,
                 Err(MemberBodyError::Failed(type_error)) => Some(type_error),
             };
@@ -5329,17 +5342,21 @@ fn alias_dependency_order(stmts: &[Stmt]) -> Vec<usize> {
 /// spell, and its `**kwargs` collector last. `None` when `contract` is no
 /// callable.
 fn closure_call_method(
+    ctx: &Context,
     contract: &Ty,
     collector: Option<&mojito_checked::checked::CheckedCollector>,
-) -> Option<MethodSig> {
-    let func = contract.kind().callable()?;
+) -> Result<Option<MethodSig>, TypeError> {
+    let Some(func) = contract.kind().callable() else {
+        return Ok(None);
+    };
+    let ty = |ty: &Ty| super::table_type(ctx, ty.clone());
     // A `*args` collector closes the positional parameters: the regular
     // ones after it are keyword-only.
     let variadic_index = func
         .variadic
         .as_ref()
         .map(|_| func.keyword_only.unwrap_or(func.params.len()));
-    Some(MethodSig {
+    Ok(Some(MethodSig {
         declared: contract
             .kind()
             .as_generic_func()
@@ -5355,14 +5372,14 @@ fn closure_call_method(
         keyword_only: func.keyword_only,
         conventions: func.conventions.clone(),
         raises: func.raises,
-        error: func.error.clone(),
+        error: func.error.as_ref().map(ty).transpose()?,
         ref_params: func.ref_params.clone(),
         ref_return: func.ref_return.as_deref().cloned(),
-        variadic: func.variadic.clone(),
+        variadic: func.variadic.as_ref().map(ty).transpose()?,
         variadic_index,
         variadic_convention: func.variadic_convention,
         variadic_name: collector.map(|collector| collector.name.clone()),
-        kw_variadic: func.kw_variadic.clone(),
-        ..MethodSig::intrinsic(func.params.clone(), func.ret.clone())
-    })
+        kw_variadic: func.kw_variadic.as_ref().map(ty).transpose()?,
+        ..MethodSig::intrinsic(ctx, func.params.clone(), func.ret.clone())?
+    }))
 }

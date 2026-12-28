@@ -414,6 +414,7 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
     // so they refer to the package's type section as its other records do.
     let records = || {
         interfaces.records(
+            &ctx,
             modules,
             declarations.structs.clone(),
             declarations.functions.clone(),
@@ -910,7 +911,9 @@ mod tests {
                 .filter_map(|position| directory.declaration(position))
                 .any(|entry| entry.module as usize == list)
         );
+        let ctx = dialect_context();
         let installed = crate::checker::InstalledInterfaces::reaching(
+            &ctx,
             &package.checked,
             0..directory.module_count() as u32,
         );

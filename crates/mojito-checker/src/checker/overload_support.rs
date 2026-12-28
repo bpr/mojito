@@ -6,7 +6,6 @@
 use super::*;
 use mojito_ast::lang_items::LangMethod;
 use mojito_types::types::FuncTy;
-use mojito_types::types::TyKind;
 pub use mojito_types::types::canonical_generic_signature;
 
 /// Whether control can leave the owned iterator before exhaustion. A `break`
@@ -66,7 +65,7 @@ pub(super) enum CtMemberReq {
     /// upstream types it, by the generator type `__generator_type[idx: Int]
     /// Int` ([`TyKind::Generator`]), which a conformer's member converts to
     /// position by position, names aside.
-    Value(Ty),
+    Value(TableType),
     /// A compile-time type value whose type must conform to these trait bounds.
     /// `params` is non-empty for a parameterized associated type such as
     /// `comptime IteratorType[iterable_mut: Bool, //, iterable_origin:
@@ -431,13 +430,13 @@ pub(super) fn method_lowered_name(
 ) -> String {
     // The variadic element participates in overload identity at its declared
     // position (the symbol walks parameters in source order).
-    let mut signature_types: Vec<&Ty> = sig.params.iter().collect();
+    let mut signature_types: Vec<&Ty> = sig.params.iter().map(TableType::ty).collect();
     if let Some(element) = sig.variadic.as_ref() {
         let index = sig
             .variadic_index
             .unwrap_or(signature_types.len())
             .min(signature_types.len());
-        signature_types.insert(index, element);
+        signature_types.insert(index, element.ty());
     }
     let keyword_names = match sig.keyword_only {
         Some(index) => sig.names[index..].to_vec(),
@@ -448,10 +447,10 @@ pub(super) fn method_lowered_name(
         method,
         SignatureParts {
             types: signature_types,
-            kw_variadic: sig.kw_variadic.as_ref(),
+            kw_variadic: sig.kw_variadic.as_ref().map(TableType::ty),
             keyword_names,
             decls: &sig.decls(),
-            custom_receiver: sig.custom_self.as_ref(),
+            custom_receiver: sig.custom_self.as_ref().map(TableType::ty),
             generated: sig.generated,
         },
         self_ty,
@@ -1089,15 +1088,6 @@ pub(super) fn select_method_overload_index(
         return Ok(*index);
     }
     Err(OverloadSelect::Ambiguous)
-}
-
-pub(super) fn overload_candidates(existing: &Ty, new_ty: &Ty) -> Option<Vec<Ty>> {
-    callable_parameter_count(new_ty)?;
-    match existing.kind() {
-        _ if existing.is_function() => Some(vec![existing.clone()]),
-        TyKind::Overload(candidates) => Some(candidates.clone()),
-        _ => None,
-    }
 }
 
 /// The bit of a variadic binding's rank that marks it undecided.

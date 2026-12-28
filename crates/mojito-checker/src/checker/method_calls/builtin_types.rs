@@ -35,7 +35,7 @@ impl Checker<'_> {
         let params: Vec<Ty> = sig
             .params
             .iter()
-            .map(|t| self.substitute_at(t, info, &targs))
+            .map(|t| self.substitute_at(t.ty(), info, &targs))
             .collect();
         if params.len() != args.len() {
             return Some(Err(TypeError::ArityMismatch {
@@ -53,7 +53,7 @@ impl Checker<'_> {
                 }));
             }
         }
-        Some(Ok(self.substitute_at(&sig.ret, info, &targs)))
+        Some(Ok(self.substitute_at(sig.ret.ty(), info, &targs)))
     }
 
     /// The dunder overload implicit dispatch selects for `args`: among the
@@ -78,7 +78,7 @@ impl Checker<'_> {
         };
         let accepts = |sig: &MethodSig| {
             sig.params.iter().zip(args).all(|(param, arg)| {
-                self.value_coerces(arg, &self.substitute_at(param, info, &targs))
+                self.value_coerces(arg, &self.substitute_at(param.ty(), info, &targs))
             })
         };
         let sig = same_arity()

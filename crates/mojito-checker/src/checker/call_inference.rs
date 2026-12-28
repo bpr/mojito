@@ -453,9 +453,9 @@ impl Checker<'_> {
             TyKind::Struct(name, _) => name.as_str(),
             _ => return None,
         };
-        let target = self.structs.get(name)?.materializes_to.clone()?;
+        let target = self.structs.get(name)?.materializes_to.as_ref()?;
         (self.register_passability(ty) == super::traits::RegisterPassability::Proven)
-            .then_some(target)
+            .then(|| target.ty().clone())
     }
 
     /// The type a type parameter deduced from an argument of type `actual`
@@ -830,7 +830,7 @@ impl Checker<'_> {
         let (struct_name, arguments) = object_ty.kind().as_non_pointer_struct()?;
         let info = self.structs.get(struct_name)?;
         let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
-        let field_ty = self.substitute_at(field_ty, info, arguments);
+        let field_ty = self.substitute_at(field_ty.ty(), info, arguments);
         let receiver = super::initializer_list::spelled_node(
             call,
             1,
@@ -942,7 +942,7 @@ impl Checker<'_> {
                 .types
                 .iter()
                 .rev()
-                .find_map(|scope| scope.get(name).cloned())
+                .find_map(|scope| scope.get(name).map(|ty| ty.ty().clone()))
                 .or_else(|| {
                     self.self_decls
                         .iter()
@@ -951,8 +951,8 @@ impl Checker<'_> {
                 })
                 // A trait member's `Self` is its `_Self` binder.
                 .or_else(|| {
-                    self.self_ty
-                        .clone()
+                    self.self_type()
+                        .cloned()
                         .filter(|ty| name == "Self" && matches!(ty.kind(), TyKind::Param { .. }))
                 });
             if let Some(ty) = type_parameter.as_ref()
@@ -2788,7 +2788,7 @@ impl Checker<'_> {
             if let (ArgSlot::Default, Some(Some(solved))) = (slot, default_solves.get(index)) {
                 solve_names.push(names[index].clone());
                 patterns.push(params[index].clone());
-                actuals.push(solved.clone());
+                actuals.push(solved.ty().clone());
             }
         }
         self.resolve_call_params(
@@ -3899,7 +3899,12 @@ type SuppliedSolve<'a> = (
 
 /// A generic call's slots, with its callee's parameter names, types, and
 /// solved defaults, which an argument the call leaves out solves from.
-type OmittedSolve<'a> = (&'a [ArgSlot], &'a [String], &'a [Ty], &'a [Option<Ty>]);
+type OmittedSolve<'a> = (
+    &'a [ArgSlot],
+    &'a [String],
+    &'a [Ty],
+    &'a [Option<TableType>],
+);
 
 /// `compile_time` ([`Checker::bracket_origin_places`]) with each argument
 /// its check converted to its parameter's struct at the type of the value

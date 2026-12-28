@@ -617,7 +617,7 @@ fn spelled_kgen_type(expr: &Expr) -> Option<Ty> {
 /// and those of the struct being walked, which `Self.` names.
 struct KgenTypeFold<'a> {
     module_aliases: &'a HashMap<String, Ty>,
-    installed: Option<&'a InstalledInterfaces>,
+    installed: Option<&'a InstalledInterfaces<'a>>,
     members: &'a HashMap<String, HashMap<String, Ty>>,
     own: Option<&'a HashMap<String, Ty>>,
     /// The span of the top-level statement being walked, where a folded

@@ -3115,7 +3115,7 @@ impl Checker<'_> {
                 name, args, kwargs, ..
             } if name == "Self" && self.lookup("Self").is_none() => {
                 self.self_struct_owner()?;
-                (Some(self.self_ty.clone()?), None, args, kwargs)
+                (Some(self.self_type()?.clone()), None, args, kwargs)
             }
             // A local of the name shadows the module function, but a
             // nested `def` that captures nothing is applied as its generator.
@@ -3567,7 +3567,7 @@ impl Checker<'_> {
         };
         // Each element at the collector's element, or at its own element
         // of the struct's type pack (`*args: *Self.Ts`).
-        let declared = self.substitute_variadic_at(collected, info, instance_args);
+        let declared = self.substitute_variadic_at(collected.ty(), info, instance_args);
         let element_types = match declared.kind() {
             TyKind::RuntimePack(elements) => elements.clone(),
             _ => vec![declared; count],
@@ -3588,7 +3588,7 @@ impl Checker<'_> {
             }
             let mut arguments = Vec::with_capacity(own.len() + count + signature.params.len());
             for marker in &signature.params {
-                let marker = self.substitute_at(marker, info, instance_args);
+                let marker = self.substitute_at(marker.ty(), info, instance_args);
                 let Some(marker) = self.applied_closed(CtValue::None, &marker) else {
                     return Ok(None);
                 };
@@ -3636,7 +3636,7 @@ impl Checker<'_> {
             return Some(Ok(Vec::new()));
         }
         let Some(bound) =
-            self.refined_self_binding(name, &decls, signature.refined_self.as_ref()?, ty)
+            self.refined_self_binding(name, &decls, signature.refined_self.as_ref()?.ty(), ty)
         else {
             return Some(Err(()));
         };
@@ -3979,11 +3979,13 @@ impl Checker<'_> {
                 .flatten()
         };
         let instance = match &object.kind {
-            ExprKind::Identifier(name) if name == "Self" => self.self_ty.clone().filter(|ty| {
-                ty.kind()
-                    .as_non_pointer_struct()
-                    .is_some_and(|(owner, _)| applicable(template_name(owner)))
-            }),
+            ExprKind::Identifier(name) if name == "Self" => {
+                self.self_type().cloned().filter(|ty| {
+                    ty.kind()
+                        .as_non_pointer_struct()
+                        .is_some_and(|(owner, _)| applicable(template_name(owner)))
+                })
+            }
             ExprKind::Identifier(name) => named(name, Vec::new()),
             _ if let Some((name, args)) = object.bracket_application() => {
                 named(name, args.into_owned())
@@ -4451,7 +4453,7 @@ impl Checker<'_> {
                         info.fieldwise_init
                             && info.decls().is_empty()
                             && !info.fields.is_empty()
-                            && info.fields.iter().all(|(_, ty)| leaf(ty))
+                            && info.fields.iter().all(|(_, ty)| leaf(ty.ty()))
                     })
             })
     }
@@ -4554,7 +4556,7 @@ impl Checker<'_> {
             return None;
         };
         let operand = self.comptime_type_operand(value).ok()??;
-        self.type_value_mismatch(operand, &expected)
+        self.type_value_mismatch(operand, expected.ty())
     }
 
     /// The rejection of a value initializer under a type-of-types
@@ -4868,6 +4870,7 @@ impl Checker<'_> {
             } else {
                 None
             };
+            let list_ty = self.table_option(list_ty)?;
             if let Some(scope) = self.local_comptime_parameters.last_mut() {
                 scope.insert(name.to_string(), (level, expression));
             }
@@ -5480,7 +5483,7 @@ impl Checker<'_> {
             let packs = scopes.packs.get(level);
             let mut types: Vec<ParamExpr> = types
                 .values()
-                .filter_map(|ty| match ty.kind() {
+                .filter_map(|ty| match ty.ty().kind() {
                     TyKind::Param { binder, .. } => Some(
                         packs
                             .and_then(|packs| packs.get(binder.name.trim_start_matches('*')))
@@ -6790,14 +6793,15 @@ impl Checker<'_> {
         }
         // Two packs may share a spelling (`Tuple.Ts`, `Bag.Ts`); a view's name
         // is its element's alone, so the owner qualifies the later one.
+        let element = self.table_type(ty.clone()).ok()?;
         let mut views = self.pack_element_views.borrow_mut();
         let name = match (views.get(&spelled), pack) {
-            (Some(viewed), Some(reference)) if viewed != ty => {
+            (Some(viewed), Some(reference)) if viewed.ty() != ty => {
                 format!("{}.{spelled}", reference.id.owner)
             }
             _ => spelled,
         };
-        views.insert(name.clone(), ty.clone());
+        views.insert(name.clone(), element);
         Some(
             TyKind::Param {
                 binder: pack_element_view_binder(&name),
@@ -6834,7 +6838,7 @@ impl Checker<'_> {
         }
         let elements: TySubst = views
             .iter()
-            .map(|(name, element)| (pack_element_view_binder(name).id, element.clone()))
+            .map(|(name, element)| (pack_element_view_binder(name).id, element.ty().clone()))
             .collect();
         substitute(&ty, &elements)
     }

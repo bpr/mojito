@@ -574,7 +574,7 @@ impl Checker<'_> {
         self.param_scopes.borrow().types.iter().any(|scope| {
             scope
                 .values()
-                .any(|declared| matches!(declared.kind(), TyKind::Param { binder: own, .. } if own == binder))
+                .any(|declared| matches!(declared.ty().kind(), TyKind::Param { binder: own, .. } if own == binder))
         })
     }
 

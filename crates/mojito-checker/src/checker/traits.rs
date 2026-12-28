@@ -399,7 +399,7 @@ impl Checker<'_> {
             let (requirement, constraints) = match declared {
                 CtMemberReq::Value(result) if !member.params.is_empty() => {
                     let decls = self.classify_param_list(&owner, &member.params)?;
-                    self.generator_requirement(member, decls, result)?
+                    self.generator_requirement(member, decls, result.into_ty())?
                 }
                 requirement => {
                     let types = type_scope(&decls);
@@ -411,7 +411,7 @@ impl Checker<'_> {
                 && member.params.is_empty()
                 && let Some(default) = &member.default
             {
-                self.check_requirement_default(&member.name, default, declared)?;
+                self.check_requirement_default(&member.name, default, declared.ty())?;
             }
             if !constraints.is_empty()
                 && let Some(previous) =
@@ -438,7 +438,8 @@ impl Checker<'_> {
             }
         }
         // Requirement signatures resolve `Self` to the abstract `TyKind::SelfType`.
-        let saved_self_ty = self.self_ty.replace(Ty::self_type());
+        let abstract_self = self.table_type(Ty::self_type())?;
+        let saved_self_ty = self.self_ty.replace(abstract_self);
         let saved_self_decls = std::mem::take(&mut self.self_decls);
         self.trait_self_comptime.push(ct_members.clone());
         let result = (|| {
@@ -583,7 +584,7 @@ impl Checker<'_> {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let (self_ty, saved_scope) = self.enter_trait_scope(trait_name);
+        let (self_ty, saved_scope) = self.enter_trait_scope(trait_name)?;
         let types: Vec<Ty> = types
             .iter()
             .map(|ty| super::generics::substitute_self(ty, &self_ty))
@@ -591,7 +592,7 @@ impl Checker<'_> {
         let saved_site = self
             .method_site
             .replace((module.cloned(), trait_name.to_string()));
-        self.push_param_scope(&declared);
+        self.push_param_scope(&declared)?;
         self.enclosing_type_params.extend(m.type_params.clone());
         self.enclosing_param_decls.extend(declared.iter().cloned());
         let checked = self
@@ -671,7 +672,7 @@ impl Checker<'_> {
             .collect();
         let regular_params: Vec<_> = regular.iter().map(|(_, param)| *param).collect();
         // The signature reads an origin binder as a value (`Pointer[T, o]`).
-        self.push_param_scope(&declared);
+        self.push_param_scope(&declared)?;
         let saved_type_params = self.enclosing_type_params.clone();
         let saved_decls = self.enclosing_param_decls.clone();
         self.enclosing_type_params.extend(m.type_params.clone());
@@ -781,10 +782,7 @@ impl Checker<'_> {
             declared,
             availability: Vec::new(),
             has_self: true,
-            params: regular
-                .iter()
-                .map(|(index, _)| all_types[*index].clone())
-                .collect(),
+            params: self.table_types(regular.iter().map(|(index, _)| all_types[*index].clone()))?,
             names: regular
                 .iter()
                 .map(|(_, param)| param.name.clone())
@@ -794,18 +792,21 @@ impl Checker<'_> {
                 .iter()
                 .map(|(index, _)| defaults[*index].clone())
                 .collect(),
-            default_solves,
-            variadic: collectors.variadic,
+            default_solves: default_solves
+                .into_iter()
+                .map(|solved| self.table_option(solved))
+                .collect::<Result<_, _>>()?,
+            variadic: self.table_option(collectors.variadic)?,
             variadic_index: collectors.variadic_index,
             variadic_convention: collectors.variadic_convention,
             variadic_name: collectors.variadic_name,
-            kw_variadic: collectors.kw_variadic,
+            kw_variadic: self.table_option(collectors.kw_variadic)?,
             positional_only: m.positional_only,
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, param)| param.convention).collect(),
-            ret,
+            ret: self.table_type(ret)?,
             raises: error.as_ref().is_some_and(|ty| *ty != TyKind::Never),
-            error,
+            error: self.table_option(error)?,
             self_convention: m.self_convention,
             refined_self: None,
             custom_self: None,
@@ -1132,6 +1133,7 @@ impl Checker<'_> {
         let decls = info.decls().into_owned();
         let param_decls = info.params.clone();
         let self_ty = Self::struct_instance_type(name, info.self_arguments());
+        let self_row = self.table_type(self_ty.clone())?;
         let saved = SavedStructScope {
             type_params: std::mem::replace(
                 &mut self.enclosing_type_params,
@@ -1139,7 +1141,7 @@ impl Checker<'_> {
             ),
             param_decls: std::mem::replace(&mut self.enclosing_param_decls, param_decls),
             self_decls: std::mem::replace(&mut self.self_decls, decls),
-            self_ty: self.self_ty.replace(self_ty.clone()),
+            self_ty: self.self_ty.replace(self_row),
             bundled_stdlib: std::mem::replace(
                 &mut self.bundled_stdlib_declaration,
                 super::is_bundled_stdlib_source(super::bundled_struct_source(
@@ -1160,9 +1162,13 @@ impl Checker<'_> {
     /// ([`TraitDeclaration::self_binder`](mojito_dialect::declaration::TraitDeclaration::self_binder))
     /// encloses its members, and `Self` is that binder's type. Returns
     /// `Self` and the saved outer scope for `exit_struct_scope`.
-    pub(super) fn enter_trait_scope(&mut self, name: &str) -> (Ty, SavedStructScope) {
+    pub(super) fn enter_trait_scope(
+        &mut self,
+        name: &str,
+    ) -> Result<(Ty, SavedStructScope), TypeError> {
         use mojito_dialect::declaration::TraitDeclaration;
         let self_ty = TraitDeclaration::self_type(name);
+        let self_row = self.table_type(self_ty.clone())?;
         let binder = mojito_ast::ast::TypeParam {
             name: TraitDeclaration::SELF_BINDER.to_string(),
             bounds: vec![mojito_ast::ast::Expr::from(ExprKind::Identifier(
@@ -1181,11 +1187,11 @@ impl Checker<'_> {
                 vec![TraitDeclaration::self_binder(name)],
             ),
             self_decls: std::mem::take(&mut self.self_decls),
-            self_ty: self.self_ty.replace(self_ty.clone()),
+            self_ty: self.self_ty.replace(self_row),
             bundled_stdlib: std::mem::replace(&mut self.bundled_stdlib_declaration, false),
             enum_declaration: std::mem::replace(&mut self.enum_declaration, false),
         };
-        (self_ty, saved)
+        Ok((self_ty, saved))
     }
 
     /// Leave every enclosing struct or trait scope for the module's, as a
@@ -1351,6 +1357,13 @@ impl Checker<'_> {
                 "callable conformance must be a def(...) function type".to_string(),
             ));
         }
+        let fields = fields
+            .into_iter()
+            .map(|(field, ty)| Ok((field, self.table_type(ty)?)))
+            .collect::<Result<_, TypeError>>()?;
+        let callable_conformance = callable_conformance
+            .map(|contract| self.table_type(contract))
+            .transpose()?;
         let info = self
             .structs
             .get_mut(declaration.name)
@@ -1380,6 +1393,7 @@ impl Checker<'_> {
         }
         match self.denoted_type(target, "@__nonmaterializable") {
             Ok(target) => {
+                let target = self.table_type(target)?;
                 if let Some(info) = self.structs.get_mut(declaration.name) {
                     info.materializes_to = Some(target);
                 }
@@ -1417,7 +1431,7 @@ impl Checker<'_> {
         // field names are a redeclaration.
         let mut field_tys: Vec<(String, Ty)> = Vec::new();
         let mut field_origin_arguments = HashMap::new();
-        let self_display = self.self_ty.as_ref().map(std::string::ToString::to_string);
+        let self_display = self.self_type().map(std::string::ToString::to_string);
         // A generated specialization's annotations rebind checked types, so
         // a nested origin slot they leave unbound is not a concreteness error.
         self.generated_declaration
@@ -1772,7 +1786,7 @@ impl Checker<'_> {
             declaration: name.to_string(),
             method: method_index,
         };
-        types.insert(result.clone(), sig.ret.clone());
+        types.insert(result.clone(), sig.ret.ty().clone());
         // A custom receiver and a refined `out self` are exclusive: only an
         // `out self` refines, and only a non-`out` one is custom.
         if let Some(receiver) = sig.custom_self.as_ref().or(sig.refined_self.as_ref()) {
@@ -1782,7 +1796,7 @@ impl Checker<'_> {
                     declaration: name.to_string(),
                     method: method_index,
                 },
-                receiver.clone(),
+                receiver.ty().clone(),
             );
         }
         let self_ty = Ty::self_type();
@@ -1790,14 +1804,18 @@ impl Checker<'_> {
             sig.has_self.then_some((sig.self_ref.as_ref(), &self_ty)),
             &sig.ref_params,
             &sig.origin_binders,
-            &sig.params,
+            &sig.param_tys(),
             &sig.declared,
         )?;
         self.declaration_effects.borrow_mut().insert(
             result,
             DeclarationEffect {
                 raises: sig.raises,
-                error: sig.raises.then(|| sig.error.clone()).flatten(),
+                error: sig
+                    .error
+                    .clone()
+                    .filter(|_| sig.raises)
+                    .map(TableType::into_ty),
                 returns_reference: sig.ref_return.is_some(),
                 availability: sig.availability.clone(),
                 ref_arguments: DeclarationEffect::ref_arguments(ref_arguments),
@@ -1860,7 +1878,7 @@ impl Checker<'_> {
             self.enclosing_type_params.len(),
         )?;
         // The signature reads an origin binder as a value (`where o.mut`).
-        self.push_param_scope(&method_decls);
+        self.push_param_scope(&method_decls)?;
         let saved_method_type_params = self.enclosing_type_params.clone();
         let saved_method_decls = self.enclosing_param_decls.clone();
         let saved_struct_count = self
@@ -2014,7 +2032,7 @@ impl Checker<'_> {
         for tr in &conforms {
             witness_tables.extend(self.verify_conformance(name, tr, self_ty)?);
         }
-        witness_tables.extend(self.copyable_witness_table(name, &conforms));
+        witness_tables.extend(self.copyable_witness_table(name, &conforms)?);
         witness_tables.sort_by(|left: &WitnessTable, right| left.trait_name.cmp(&right.trait_name));
         witness_tables.dedup_by(|left, right| left.trait_name == right.trait_name);
         if let Some(info) = self.structs.get_mut(name) {
@@ -2023,7 +2041,8 @@ impl Checker<'_> {
         if let Some(expected) = self
             .structs
             .get(name)
-            .and_then(|info| info.callable_conformance.clone())
+            .and_then(|info| info.callable_conformance.as_ref())
+            .map(|contract| contract.ty().clone())
         {
             let Some(call_methods) = self
                 .structs
@@ -2137,7 +2156,7 @@ impl Checker<'_> {
             };
             let subst = struct_subst(&info.params, args);
             for (_, field_ty) in &info.fields {
-                visit_field(checker, root, &substitute(field_ty, &subst), visiting)?;
+                visit_field(checker, root, &substitute(field_ty.ty(), &subst), visiting)?;
             }
             Ok(())
         }
@@ -2159,7 +2178,7 @@ impl Checker<'_> {
         };
         let mut visiting = HashSet::new();
         for (_, field_ty) in &info.fields {
-            visit_field(self, name, field_ty, &mut visiting)?;
+            visit_field(self, name, field_ty.ty(), &mut visiting)?;
         }
         Ok(())
     }
@@ -2222,9 +2241,9 @@ impl Checker<'_> {
                     })?;
             for req_sig in req_sigs {
                 let want = self.requirement_at(
-                    &own_origins_past(req_sig, struct_info.params.len()),
+                    &own_origins_past(self.ctx, req_sig, struct_info.params.len())?,
                     self_ty,
-                );
+                )?;
                 let satisfies = |got: &MethodSig| {
                     self.method_satisfies_requirement_under(
                         got,
@@ -2237,23 +2256,25 @@ impl Checker<'_> {
                 // constraints the conformance cannot prove blocks
                 // selecting any other: the lookup is ambiguous until it is
                 // disproved, as at the pin.
-                let undecided = got_sigs.iter().any(|got| {
-                    !got.availability.is_empty()
-                        && !satisfies(got)
-                        && satisfies(&MethodSig {
+                let mut undecided = false;
+                let mut witness = None;
+                for got in got_sigs {
+                    if satisfies(got)? {
+                        witness = witness.or(Some(got));
+                    } else if !got.availability.is_empty() {
+                        undecided |= satisfies(&MethodSig {
                             availability: Vec::new(),
                             ..got.clone()
-                        })
-                });
-                let got = got_sigs
-                    .iter()
-                    .find(|got| satisfies(got))
-                    .filter(|_| !undecided)
-                    .ok_or_else(|| TypeError::TraitMethodMismatch {
+                        })?;
+                    }
+                }
+                let got = witness.filter(|_| !undecided).ok_or_else(|| {
+                    TypeError::TraitMethodMismatch {
                         struct_name: name.to_string(),
                         trait_name: tr.to_string(),
                         method: mname.clone(),
-                    })?;
+                    }
+                })?;
                 witnesses.push(Witness {
                     requirement: method_lowered_name(TRAIT_DISPATCH, mname, req_sig, None),
                     member: qualified_method_symbol(name, mname, got.overload.as_deref()),
@@ -2330,7 +2351,7 @@ impl Checker<'_> {
                 if let (CtMemberReq::Value(expected), MemberTemplate::Value { decls, body }) =
                     (req, &parameterized.template)
                 {
-                    if !generator_witnesses(decls, body, expected) {
+                    if !generator_witnesses(decls, body, expected.ty()) {
                         return Err(TypeError::TraitComptimeMemberMismatch {
                             struct_name: name.to_string(),
                             trait_name: tr.to_string(),
@@ -2453,7 +2474,7 @@ impl Checker<'_> {
         required: &MethodSig,
         conformance_assumption: Option<&GenericConstraint>,
         allow_copyable_iterator_reference: bool,
-    ) -> bool {
+    ) -> Result<bool, TypeError> {
         // A witness may spell its own binders as it likes, so a clause names
         // them by position on both sides.
         let required_availability = canonical_availability(required);
@@ -2468,7 +2489,7 @@ impl Checker<'_> {
                         .is_some_and(|premise| self.constraint_implies(premise, constraint))
             });
         if !availability_is_covered {
-            return false;
+            return Ok(false);
         }
         // Availability was proved above. Normalize it to the requirement before
         // comparing the remainder of the callable contract. A parameter
@@ -2477,12 +2498,12 @@ impl Checker<'_> {
         let mut normalized = got.clone();
         normalized.availability.clone_from(&required.availability);
         if normalized.params.len() == required.params.len() {
-            normalized.params = normalized
-                .params
-                .iter()
-                .zip(&required.params)
-                .map(|(witness, requirement)| Self::bind_unbound_tails(witness, requirement))
-                .collect();
+            normalized.params =
+                self.table_types(normalized.params.iter().zip(&required.params).map(
+                    |(witness, requirement)| {
+                        Self::bind_unbound_tails(witness.ty(), requirement.ty())
+                    },
+                ))?;
         }
         if ref_return_within_subtree(&normalized, required) {
             normalized.ref_return.clone_from(&required.ref_return);
@@ -2491,74 +2512,41 @@ impl Checker<'_> {
                 && normalized.ref_return.is_some()
                 && required.ref_return.is_none()
                 && normalized.ret == required.ret
-                && self.is_copyable_under_assumption(&required.ret, conformance_assumption);
+                && self.is_copyable_under_assumption(required.ret.ty(), conformance_assumption);
             if !copyable_reference_refinement {
-                return false;
+                return Ok(false);
             }
             // The concrete reference ABI is observed as the abstract value ABI
             // through an explicit checked result adapter. Normalize only after
             // proving that directional refinement is legal.
             normalized.ref_return = None;
         }
-        method_satisfies_requirement(&normalized, required)
+        method_satisfies_requirement(self.ctx, &normalized, required)
     }
 
     /// A trait requirement as struct `Self` type `self_ty` must satisfy it:
     /// the requirement's `Self` becomes the struct's type, and receiver
     /// conventions are part of the contract.
-    pub(super) fn requirement_at(&self, req_sig: &MethodSig, self_ty: &Ty) -> MethodSig {
-        MethodSig {
-            declared: req_sig.declared.clone(),
-            availability: req_sig.availability.clone(),
+    pub(super) fn requirement_at(
+        &self,
+        req_sig: &MethodSig,
+        self_ty: &Ty,
+    ) -> Result<MethodSig, TypeError> {
+        let at = |ty: &Ty| self.requirement_ty_at(ty, self_ty);
+        // The requirement's result reads its own receiver's mutability, as a
+        // conformer's signature does.
+        let ret =
+            self.with_signature_arguments(requirement_receiver(req_sig), || at(req_sig.ret.ty()));
+        Ok(MethodSig {
             has_self: true,
-            params: req_sig
-                .params
-                .iter()
-                .map(|t| self.requirement_ty_at(t, self_ty))
-                .collect(),
-            names: req_sig.names.clone(),
-            required: req_sig.required.clone(),
-            defaults: req_sig.defaults.clone(),
-            default_solves: req_sig.default_solves.clone(),
-            variadic: req_sig
-                .variadic
-                .as_ref()
-                .map(|ty| self.requirement_ty_at(ty, self_ty)),
-            variadic_index: req_sig.variadic_index,
-            variadic_convention: req_sig.variadic_convention,
-            variadic_name: req_sig.variadic_name.clone(),
-            kw_variadic: req_sig
-                .kw_variadic
-                .as_ref()
-                .map(|ty| self.requirement_ty_at(ty, self_ty)),
-            positional_only: req_sig.positional_only,
-            keyword_only: req_sig.keyword_only,
-            conventions: req_sig.conventions.clone(),
-            // The requirement's result reads its own receiver's
-            // mutability, as a conformer's signature does.
-            ret: self.with_signature_arguments(requirement_receiver(req_sig), || {
-                self.requirement_ty_at(&req_sig.ret, self_ty)
-            }),
-            raises: req_sig.raises,
-            error: req_sig
-                .error
-                .as_ref()
-                .map(|error| self.requirement_ty_at(error, self_ty)),
-            self_convention: req_sig.self_convention,
+            ret: self.table_type(ret)?,
             refined_self: None,
             custom_self: None,
-            self_ref: req_sig.self_ref.clone(),
-            ref_params: req_sig.ref_params.clone(),
-            ref_return: req_sig.ref_return.clone(),
-            view_return_interior: req_sig.view_return_interior.clone(),
-            view_return: req_sig.view_return.clone(),
-            implicit: req_sig.implicit,
-            origin_binders: req_sig.origin_binders.clone(),
             synthesized_default: false,
-            accesses: req_sig.accesses.clone(),
             overload: None,
             generated: false,
-        }
+            ..req_sig.clone().with_types(self.ctx, at)?
+        })
     }
 
     /// One type of a requirement's signature at the conformer `self_ty`:
@@ -2695,12 +2683,12 @@ impl Checker<'_> {
             // NAME = "a"` for `comptime NAME: String`).
             CtMemberReq::Value(expected) => {
                 self.param_expr_ty(value, self_ty).is_some_and(|actual| {
-                    self.coerces_by_origins(&actual, expected)
-                        || mojito_types::types::generator_converts(&actual, expected)
+                    self.coerces_by_origins(&actual, expected.ty())
+                        || mojito_types::types::generator_converts(&actual, expected.ty())
                 }) || value
                     .as_constant()
                     .cloned()
-                    .and_then(|constant| constant.materialize_as(expected))
+                    .and_then(|constant| constant.materialize_as(expected.ty()))
                     .is_some()
             }
             CtMemberReq::Type { bounds, .. } => {
@@ -3089,7 +3077,7 @@ impl Checker<'_> {
                                 arity: *arity,
                                 dispatch: method_lowered_name("__trait_dispatch", name, sig, None),
                                 param_names: sig.names.clone(),
-                                param_types: sig.params.clone(),
+                                param_types: sig.param_tys(),
                                 // Lowering gives a requirement without a
                                 // body its parameters' default attributes.
                                 defaults: vec![None; sig.names.len()],
@@ -3098,12 +3086,12 @@ impl Checker<'_> {
                                 required: sig.required.clone(),
                                 positional_only: sig.positional_only,
                                 keyword_only: sig.keyword_only,
-                                variadic: sig.variadic.clone(),
-                                kw_variadic: sig.kw_variadic.clone(),
+                                variadic: sig.variadic.clone().map(TableType::into_ty),
+                                kw_variadic: sig.kw_variadic.clone().map(TableType::into_ty),
                                 variadic_convention: sig.variadic_convention,
                                 receiver_convention: sig.self_convention,
                                 param_decls: sig.declared.clone(),
-                                return_type: sig.ret.clone(),
+                                return_type: sig.ret.ty().clone(),
                             }
                         })
                         .collect(),
@@ -3231,7 +3219,7 @@ impl Checker<'_> {
         info.fields
             .iter()
             .map(|(_, ty)| {
-                (!self.is_trivial_register_passable(ty))
+                (!self.is_trivial_register_passable(ty.ty()))
                     .then_some(mojito_ast::ast::ArgConvention::Var)
             })
             .collect()
@@ -3421,11 +3409,12 @@ impl Checker<'_> {
         // proves the facet; one a binder decides stays a conjunct.
         let mut fieldwise = Some(capability?);
         for (_, field_ty) in &info.fields {
-            let decided = if mojito_types::types::is_symbolic(field_ty) {
-                ((field_ty.is_simd() || field_ty.is_pointer()) && self.is_trivially(kind, field_ty))
-                    .then_some(true)
+            let decided = if mojito_types::types::is_symbolic(field_ty.ty()) {
+                ((field_ty.ty().is_simd() || field_ty.ty().is_pointer())
+                    && self.is_trivially(kind, field_ty.ty()))
+                .then_some(true)
             } else {
-                Some(self.is_trivially(kind, field_ty))
+                Some(self.is_trivially(kind, field_ty.ty()))
             };
             fieldwise = match decided {
                 Some(true) => fieldwise,
@@ -3435,7 +3424,7 @@ impl Checker<'_> {
                         Box::new(joined),
                         Box::new(GenericConstraint::Trivial(
                             kind,
-                            ConstraintOperand::Type(field_ty.clone()),
+                            ConstraintOperand::Type(field_ty.ty().clone()),
                         )),
                     )
                 }),
@@ -3712,9 +3701,12 @@ impl Checker<'_> {
         let field_failure = |predicate: &dyn Fn(&Ty) -> bool| {
             info.fields
                 .iter()
-                .find(|(_, field_ty)| !predicate(field_ty))
+                .find(|(_, field_ty)| !predicate(field_ty.ty()))
                 .map(|(field, field_ty)| {
-                    format!("field '{field}' has type '{field_ty}', which is not {tr}")
+                    format!(
+                        "field '{field}' has type '{}', which is not {tr}",
+                        field_ty.ty()
+                    )
                 })
         };
         match tr {
@@ -3973,7 +3965,7 @@ impl Checker<'_> {
                     // payload field answers for the concrete element.
                     !user_lifecycle_defeats(info, kind)
                         && info.fields.iter().all(|(_, field_ty)| {
-                            let field_ty = self.substitute_at(field_ty, info, args);
+                            let field_ty = self.substitute_at(field_ty.ty(), info, args);
                             self.trivial_lifecycle(kind, &field_ty, visiting)
                         })
                 });
@@ -4133,12 +4125,12 @@ impl Checker<'_> {
         };
         info.methods.contains_key("__copyinit__")
             || info.fields.iter().all(|(_, ty)| {
-                self.is_copyable_under_assumption(ty, assumption)
+                self.is_copyable_under_assumption(ty.ty(), assumption)
                     // The focused checker (no linked prelude) sees a
                     // `List[Int]`/`Tuple[*Ts]` field as an unregistered
                     // nominal spelling; the ordinary capability helper's
                     // compatibility default answers for it.
-                    || ty.kind().as_non_pointer_struct().is_some_and(|(field_struct, _)| !self.structs.contains_key(field_struct) && self.is_copyable(ty))
+                    || ty.ty().kind().as_non_pointer_struct().is_some_and(|(field_struct, _)| !self.structs.contains_key(field_struct) && self.is_copyable(ty.ty()))
             })
     }
 
@@ -4154,12 +4146,12 @@ impl Checker<'_> {
             || info.fields.iter().all(|(_, ty)| {
                 // A field of a parameter's type the conformance's own
                 // `where` clause states is implicitly copyable.
-                self.is_implicitly_copyable_under_assumption(ty, assumption)
+                self.is_implicitly_copyable_under_assumption(ty.ty(), assumption)
                     // Private storage (`__RuntimeTuple[*Self.Ts]`, an
                     // enum's `__EnumStorage[Self.T, Self.E]`) copies as its
                     // elements do, which the conformance's own `where`
                     // clause states.
-                    || match ty.kind() {
+                    || match ty.ty().kind() {
                         TyKind::Tuple(elements) | TyKind::Variant(elements) => {
                             match mojito_types::types::pack_spread(elements) {
                                 Some(pack) => self.is_implicitly_copyable_under_assumption(pack, assumption),
@@ -4212,7 +4204,7 @@ impl Checker<'_> {
             .fields
             .iter()
             .find(|(field, _)| field == "__enum_storage")
-            .map(|(_, ty)| ty.kind())
+            .map(|(_, ty)| ty.ty().kind())
         else {
             return Ok(());
         };
@@ -4423,21 +4415,36 @@ impl Checker<'_> {
     /// full candidate set is important: bounded calls use the same named-argument
     /// binder, generic specialization, overload ranking, and effect selection as
     /// concrete method calls.
-    pub(super) fn lookup_trait_methods(
+    pub(super) fn lookup_bound_methods(
         &self,
         bounds: &[String],
         method: &str,
         argc: usize,
-    ) -> Vec<MethodSig> {
-        let mut methods = Vec::new();
+    ) -> Result<Vec<MethodSig>, TypeError> {
+        let declared = self.lookup_trait_methods(bounds, method);
         // Current Mojo's `Copyable` trait carries a non-overridable default
         // `copy(self) -> Self`; elaboration synthesizes the concrete method on
         // every conforming struct, and a Copyable-bounded parameter resolves
         // the same contract here.
-        if method == "copy" && argc == 0 && bounds.iter().any(|b| self.trait_implies(b, "Copyable"))
+        if method != "copy"
+            || argc != 0
+            || !bounds.iter().any(|b| self.trait_implies(b, "Copyable"))
         {
-            methods.push(copyable_copy_requirement());
+            return Ok(declared);
         }
+        let copy = copyable_copy_requirement(self.ctx)?;
+        let mut methods = vec![copy];
+        for signature in declared {
+            if !methods.contains(&signature) {
+                methods.push(signature);
+            }
+        }
+        Ok(methods)
+    }
+
+    /// The requirements named `method` the given trait `bounds` declare.
+    pub(super) fn lookup_trait_methods(&self, bounds: &[String], method: &str) -> Vec<MethodSig> {
+        let mut methods = Vec::new();
         for bound in bounds {
             let Some(signatures) = self
                 .traits
@@ -4567,6 +4574,7 @@ impl Checker<'_> {
             .filter_map(|b| self.traits.get(b))
             .find_map(|info| match info.comptime_members.get(member) {
                 Some(CtMemberReq::Value(ty)) => ty
+                    .ty()
                     .as_generator()
                     .map(|generator| (generator.params.as_slice(), generator.yielded())),
                 _ => None,
@@ -4583,7 +4591,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|b| self.traits.get(b))
             .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Value(ty)) => Some(ty.clone()),
+                Some(CtMemberReq::Value(ty)) => Some(ty.ty().clone()),
                 _ => None,
             })
     }
@@ -4777,32 +4785,39 @@ impl Checker<'_> {
         {
             constraints.extend(compiled.iter().cloned());
         }
-        Ok((CtMemberReq::Value(Ty::generator(params, result)), compiled))
+        let requirement = self.table_type(Ty::generator(params, result))?;
+        Ok((CtMemberReq::Value(requirement), compiled))
     }
 
     /// The `Copyable` table of a struct whose declared conformances reach
     /// it: the `copy` default the trait declares, as the struct's own or
     /// synthesized `copy` satisfies it. `Copyable` declares no requirement
     /// here, so `verify_conformance` records no table of its own for it.
-    fn copyable_witness_table(&self, name: &str, conforms: &[String]) -> Option<WitnessTable> {
+    fn copyable_witness_table(
+        &self,
+        name: &str,
+        conforms: &[String],
+    ) -> Result<Option<WitnessTable>, TypeError> {
         if !conforms.iter().any(|tr| self.trait_implies(tr, "Copyable")) {
-            return None;
+            return Ok(None);
         }
-        let requirement = copyable_copy_requirement();
-        let got = self
+        let requirement = copyable_copy_requirement(self.ctx)?;
+        let own = self
             .structs
-            .get(name)?
-            .methods
-            .get("copy")?
-            .iter()
-            .find(|got| got.has_self && got.params.is_empty())?;
-        Some(WitnessTable {
+            .get(name)
+            .and_then(|info| info.methods.get("copy"))
+            .and_then(|copies| {
+                copies
+                    .iter()
+                    .find(|got| got.has_self && got.params.is_empty())
+            });
+        Ok(own.map(|got| WitnessTable {
             trait_name: "Copyable".to_string(),
             witnesses: vec![Witness {
                 requirement: method_lowered_name(TRAIT_DISPATCH, "copy", &requirement, None),
                 member: qualified_method_symbol(name, "copy", got.overload.as_deref()),
             }],
-        })
+        }))
     }
 
     /// `type_params` with every default left out that selects only after
@@ -5012,7 +5027,7 @@ pub(super) struct SavedStructScope {
     type_params: Vec<mojito_ast::ast::TypeParam>,
     param_decls: Vec<ParamDecl>,
     self_decls: Vec<ParamDecl>,
-    self_ty: Option<Ty>,
+    self_ty: Option<TableType>,
     bundled_stdlib: bool,
     enum_declaration: bool,
 }
@@ -5108,8 +5123,8 @@ pub(super) fn binder_type_name(param: &mojito_ast::ast::TypeParam) -> Option<&st
 
 /// `Copyable`'s non-overridable `copy(self) -> Self` default: the
 /// requirement a call through the bound dispatches and its table records.
-fn copyable_copy_requirement() -> MethodSig {
-    MethodSig::intrinsic(vec![], Ty::self_type())
+fn copyable_copy_requirement(ctx: &Context) -> Result<MethodSig, TypeError> {
+    MethodSig::intrinsic(ctx, vec![], Ty::self_type())
 }
 
 /// A requirement's default as the attribute its signature holds, as an

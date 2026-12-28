@@ -294,7 +294,7 @@ impl Checker<'_> {
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name))
-                .cloned();
+                .map(|value| value.ty().clone());
             // The walrus yields its destination, read at the variable's type.
             let destination = self
                 .lookup_ref_binding(name)

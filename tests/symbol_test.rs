@@ -1075,7 +1075,10 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
     records
         .place_constant("N", mojito::IntLiteral::from(2_i64))
         .expect("a library declaration");
-    let package = Arc::new(PackageDeclarations::of_records(records).expect("the records encode"));
+    let package = Arc::new(
+        PackageDeclarations::of_records(&registered_context(), || Ok(records))
+            .expect("the records encode"),
+    );
     let scope = PackageScope::new(
         Arc::clone(&package),
         Arc::from([true, false]),
@@ -1157,7 +1160,8 @@ fn a_package_record_keys_its_constant_and_effect_summaries_by_its_directory() {
         .place_transfer_effects(&picked, Vec::new())
         .expect("a function of its record");
     assert!(records.place_function(last).is_err(), "after a summary");
-    let package = PackageDeclarations::of_records(records).expect("the records encode");
+    let package = PackageDeclarations::of_records(&registered_context(), || Ok(records))
+        .expect("the records encode");
     let lowered = package.lowered_owning(&picked).expect("a record");
     assert!(lowered.transfer_effects(&picked).is_some());
     assert!(lowered.call_through_effects(&picked).is_none());
@@ -1205,7 +1209,8 @@ fn a_package_answers_a_function_name_prefix_from_its_by_name_table() {
         }
     }
     names.sort();
-    let package = PackageDeclarations::of_records(records).expect("the records encode");
+    let package = PackageDeclarations::of_records(&registered_context(), || Ok(records))
+        .expect("the records encode");
     let prefixed = |prefix: &str| -> Vec<String> {
         package
             .functions_prefixed(prefix)
