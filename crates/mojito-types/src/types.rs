@@ -6836,12 +6836,6 @@ pub fn generator_converts(actual: &Ty, expected: &Ty) -> bool {
     result == expected || coerces(&result, &expected)
 }
 
-/// The checker's value-coercion predicate, shared with the ops' verifiers so
-/// that they never re-derives conversion rules.
-pub fn value_coerces(from: &Ty, to: &Ty) -> bool {
-    coerces(from, to)
-}
-
 /// The `Ty` for a SIMD of `dtype`/`width`. `Int`, `UInt`, and `Float64` are
 /// its width-one `int`, `uint`, and `float64` instances.
 ///
@@ -7547,27 +7541,6 @@ pub fn splats_to(ty: &TyKind, dtype: &SimdDtype) -> bool {
             matches!(kind.as_simd(), Some((d, SimdWidth::Known(1))) if d == *dtype)
         }
     }
-}
-
-/// Whether a literal of type `found` materializes at type `target` as a
-/// written literal argument does: a numeric literal at a scalar, or at a
-/// multi-lane vector it splats to.
-pub fn literal_materializes_to(found: &Ty, target: &Ty) -> bool {
-    let scalar = match found.kind() {
-        kind if kind.is_int_literal() => {
-            target.is_int() || target.is_uint() || target.is_float64() || is_scalar_simd(target)
-        }
-        kind if kind.is_float_literal() => {
-            target.is_float64() || scalar_simd_dtype(target).is_some_and(Dtype::is_float)
-        }
-        _ => false,
-    };
-    scalar
-        || simd_shape(target).is_some_and(|(dtype, width)| {
-            width > 1
-                && found.kind().is_numeric_literal()
-                && splats_to(found, &SimdDtype::Known(dtype))
-        })
 }
 
 /// The value-coercion policy for callable environments.
@@ -11040,14 +11013,20 @@ fn bind_reowned(bindings: &mut ParamBindings, decl: &ParamDecl, reowned: &ParamR
     match decl {
         ParamDecl::Type {
             bounds,
+            trait_param,
             callable_bound,
             variadic,
             ..
         } => {
             // A type pack's list binder is read as a list too
-            // (`TypeList[Tr, Ts.values]`).
+            // (`TypeList[Tr, Ts.values]`), of the moved `Tr`'s types.
             if *variadic {
-                bindings.bind(declared.id.clone(), reference(decl.binder_meta()));
+                let context = ParamContext::shared();
+                let moved = &mut Replacer::new(&context, bindings);
+                let (bounds, trait_param) =
+                    rewrite_trait_param(bounds, trait_param.as_ref(), moved);
+                let meta = MetaTy::type_pack_of(&bounds, trait_param.as_ref());
+                bindings.bind(declared.id.clone(), reference(meta));
             }
             let ty = Ty::new(TyKind::Param {
                 binder: reowned.clone(),

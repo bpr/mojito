@@ -3,7 +3,9 @@
 //! asks of a type alone.
 //!
 //! Each query takes the context the handle is a node of, and calls the rule
-//! of the dialects' that decides it wherever a pass asks the same question.
+//! of the dialects' that decides it wherever a pass asks the same question. What
+//! a type converts to, and which contract a function fulfills, are asked of a
+//! type alone too, and are decided here, as upstream's parser decides them.
 //! A query that reads a declaration, whether a type is `Copyable` among them,
 //! is the checker's, which holds the declaration tables.
 
@@ -43,6 +45,11 @@ use mojito_types::param_expr::{ParamId, ParamOp};
 use mojito_types::types::SCALAR_RANGE_FAMILY;
 use pliron::context::Context;
 use pliron::r#type::{Type, TypeHandle};
+
+mod conformance;
+mod conversions;
+
+pub use conformance::ElementAnswer;
 
 /// A type of the program, a node of the compile's one context.
 ///
@@ -447,13 +454,7 @@ impl AstType {
             return known == Some(Dtype::Bool);
         }
         self.simd(ctx).is_some_and(|held| {
-            held.width == SimdWidthSlot::Known(1)
-                && match (&held.dtype, dtype) {
-                    (SimdDtypeSlot::Expr(held), SimdDtypeSlot::Expr(dtype)) => {
-                        order::same(ctx, *held, *dtype)
-                    }
-                    (held, dtype) => held == dtype,
-                }
+            held.width == SimdWidthSlot::Known(1) && same_dtype(ctx, &held.dtype, dtype)
         })
     }
 
@@ -730,6 +731,14 @@ fn printer(ctx: &Context) -> PrinterContext<'_> {
     PrinterContext::with_closure_traits(ctx, &|ctx, storage| {
         import_type(ctx, &closure_trait(storage)?).ok()
     })
+}
+
+/// Whether two dtype slots of vectors hold one dtype.
+fn same_dtype(ctx: &Context, left: &SimdDtypeSlot, right: &SimdDtypeSlot) -> bool {
+    match (left, right) {
+        (SimdDtypeSlot::Expr(left), SimdDtypeSlot::Expr(right)) => order::same(ctx, *left, *right),
+        (left, right) => left == right,
+    }
 }
 
 /// Whether `symbol` is the library struct `item`, by its bare or

@@ -25,7 +25,10 @@ use crate::kgen::parameter_evaluator::{
     within_one_signature,
 };
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
-use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogList, PogMetadata};
+use crate::kgen::pog::{
+    ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PogDefault, PogList,
+    PogMetadata,
+};
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, TypeType};
 use crate::kgen::utils::is_elaborated_parametric;
 use crate::lit::types::TraitType;
@@ -191,31 +194,35 @@ pub fn bind_params(
 ///
 /// A generic function's type keeps the parameters its declaration owns.
 pub fn generator_type(ctx: &Context, signature: GeneratorType) -> TypeHandle {
-    let positions = signature.decls.iter().zip(0..);
-    let owned = positions
-        .clone()
+    let owned = (signature.decls.iter().zip(0..))
         .all(|(decl, position)| decl.id() == (CONTRACT_BINDER_OWNER, position));
     if owned || isa::<FuncType>(ctx, signature.body) {
         return declared_type(ctx, signature);
     }
-    let renaming = Reowned {
-        slots: positions
-            .map(|(decl, position)| {
-                let (owner, slot) = decl.id();
-                ((owner.to_string(), slot), position)
-            })
-            .collect(),
-    };
-    let mut renamed = Replacing::new(ctx, &renaming)
-        .signature(&signature)
-        .unwrap_or(signature);
-    for (decl, position) in renamed.decls.iter_mut().zip(0..) {
-        let (DeclExtra::Type { owner, slot, .. }
-        | DeclExtra::Value { owner, slot }
-        | DeclExtra::Origin { owner, slot, .. }) = decl;
-        (*owner, *slot) = (CONTRACT_BINDER_OWNER.to_string(), position);
+    declared_type(ctx, reowned(ctx, signature, false))
+}
+
+/// What the generic function type `signature` is as a contract: its parameters
+/// its own by position, each spelled by it (`$0` the first).
+///
+/// A parameter's name, default, and inference marker govern a call through the
+/// contract, and a clause's message and location its diagnostic, so none is
+/// kept. `mojito_types::types::erase_generic_callable_binders` is the check's
+/// copy.
+pub fn contract_identity(ctx: &Context, signature: GeneratorType) -> GeneratorType {
+    let mut contract = reowned(ctx, signature, true);
+    for (pog, position) in contract.params.pogs.iter_mut().zip(0..) {
+        *pog = PogMetadata {
+            name: positional_name(position),
+            passing: PassingKind::PosOrKw,
+            variadic: pog.variadic,
+            default: PogDefault::Absent,
+        };
     }
-    declared_type(ctx, renamed)
+    for body in &mut contract.params.body_constraints {
+        body.constraint = condition(ctx, body.constraint);
+    }
+    contract
 }
 
 /// The generator type of `signature` over the parameters as they were declared,
@@ -279,6 +286,45 @@ pub fn generator_converts(ctx: &Context, found: TypeHandle, declared: TypeHandle
     same_signature(ctx, &found, &declared)
         && (same_type(ctx, result(&found), result(&declared))
             || literal_materializes_to(ctx, found.body, declared.body))
+}
+
+/// Whether two generators declare the same parameters.
+///
+/// Position by position, they are of one kind, one type or set of bounds, and
+/// the same infer-only and variadic markers. Names are the declarations' own
+/// and take no part.
+/// `mojito_types::types::same_generator_signature` is the check's copy.
+pub fn same_signature(ctx: &Context, left: &GeneratorType, right: &GeneratorType) -> bool {
+    let bounds = |input| dyn_cast::<TraitType>(ctx, input);
+    let inputs = |(left, right): (&TypeHandle, &TypeHandle)| match (bounds(*left), bounds(*right)) {
+        (Some(left), Some(right)) => {
+            left.0.len() == right.0.len() && left.0.iter().all(|bound| right.0.contains(bound))
+        }
+        _ => same_type(ctx, *left, *right),
+    };
+    let inferred = |pog: &PogMetadata| pog.passing == PassingKind::Inferred;
+    let pogs = |(left, right): (&PogMetadata, &PogMetadata)| {
+        inferred(left) == inferred(right) && left.variadic == right.variadic
+    };
+    let decls = |pair: (&DeclExtra, &DeclExtra)| match pair {
+        (DeclExtra::Type { .. }, DeclExtra::Type { .. })
+        | (DeclExtra::Value { .. }, DeclExtra::Value { .. }) => true,
+        (
+            DeclExtra::Origin {
+                lit, mlir_origin, ..
+            },
+            DeclExtra::Origin {
+                lit: more_lit,
+                mlir_origin: more_mlir_origin,
+                ..
+            },
+        ) => lit == more_lit && mlir_origin == more_mlir_origin,
+        _ => false,
+    };
+    left.decls.len() == right.decls.len()
+        && left.decls.iter().zip(&right.decls).all(decls)
+        && left.inputs.iter().zip(&right.inputs).all(inputs)
+        && left.params.pogs.iter().zip(&right.params.pogs).all(pogs)
 }
 
 /// `signature` over its parameters at the ascending positions `kept` alone.
@@ -352,42 +398,6 @@ pub fn applies(ctx: &Context, key: ParamKey) -> bool {
         || node.operands().iter().any(|part| applies(ctx, *part))
 }
 
-/// Whether two generators declare the same parameters: position by position,
-/// one kind, one type or set of bounds, and the same infer-only and variadic
-/// markers. Names are the declarations' own and take no part.
-fn same_signature(ctx: &Context, left: &GeneratorType, right: &GeneratorType) -> bool {
-    let bounds = |input| dyn_cast::<TraitType>(ctx, input);
-    let inputs = |(left, right): (&TypeHandle, &TypeHandle)| match (bounds(*left), bounds(*right)) {
-        (Some(left), Some(right)) => {
-            left.0.len() == right.0.len() && left.0.iter().all(|bound| right.0.contains(bound))
-        }
-        _ => same_type(ctx, *left, *right),
-    };
-    let inferred = |pog: &PogMetadata| pog.passing == PassingKind::Inferred;
-    let pogs = |(left, right): (&PogMetadata, &PogMetadata)| {
-        inferred(left) == inferred(right) && left.variadic == right.variadic
-    };
-    let decls = |pair: (&DeclExtra, &DeclExtra)| match pair {
-        (DeclExtra::Type { .. }, DeclExtra::Type { .. })
-        | (DeclExtra::Value { .. }, DeclExtra::Value { .. }) => true,
-        (
-            DeclExtra::Origin {
-                lit, mlir_origin, ..
-            },
-            DeclExtra::Origin {
-                lit: more_lit,
-                mlir_origin: more_mlir_origin,
-                ..
-            },
-        ) => lit == more_lit && mlir_origin == more_mlir_origin,
-        _ => false,
-    };
-    left.decls.len() == right.decls.len()
-        && left.decls.iter().zip(&right.decls).all(decls)
-        && left.inputs.iter().zip(&right.inputs).all(inputs)
-        && left.params.pogs.iter().zip(&right.params.pogs).all(pogs)
-}
-
 /// The declarations of `decls` bound to `args`, an unbound one left open.
 fn bindings<'c>(
     ctx: &Context,
@@ -410,6 +420,41 @@ fn bindings<'c>(
         }
     }
     bindings
+}
+
+/// `signature` over parameters its own by position, each spelled by it when
+/// `spelled`.
+fn reowned(ctx: &Context, signature: GeneratorType, spelled: bool) -> GeneratorType {
+    let slots = (signature.decls.iter().zip(0..))
+        .map(|(decl, position)| {
+            let (owner, slot) = decl.id();
+            ((owner.to_string(), slot), position)
+        })
+        .collect();
+    let mut reowned = Replacing::new(ctx, &Reowned { slots, spelled })
+        .signature(&signature)
+        .unwrap_or(signature);
+    for (decl, position) in reowned.decls.iter_mut().zip(0..) {
+        let (DeclExtra::Type { owner, slot, .. }
+        | DeclExtra::Value { owner, slot }
+        | DeclExtra::Origin { owner, slot, .. }) = decl;
+        (*owner, *slot) = (CONTRACT_BINDER_OWNER.to_string(), position);
+    }
+    reowned
+}
+
+/// The spelling of the parameter at `position` that no declaration names.
+fn positional_name(position: u64) -> String {
+    format!("${position}")
+}
+
+/// The condition a `where` clause states, without its location and its message.
+fn condition(ctx: &Context, clause: ConstraintKey) -> ConstraintKey {
+    match clause.get(ctx) {
+        ConstraintPayload::Located { clause, .. } => condition(ctx, *clause),
+        ConstraintPayload::WithMessage { condition, .. } => *condition,
+        _ => clause,
+    }
 }
 
 /// `signature` over the parameters `args` leaves unbound.
@@ -447,6 +492,8 @@ const fn slot_value(slot: &PayloadSlot) -> Option<ParamKey> {
 /// its position, which a signature inside the type names a depth further out.
 struct Reowned {
     slots: HMap<(String, u64), u64>,
+    /// Whether each is spelled by its position, or as it was declared.
+    spelled: bool,
 }
 
 impl Reowned {
@@ -456,7 +503,11 @@ impl Reowned {
         Some(PayloadBinder {
             owner: signature_owner(walk.signatures()).into_owned(),
             slot,
-            name: named.name,
+            name: if self.spelled {
+                positional_name(slot)
+            } else {
+                named.name
+            },
         })
     }
 }

@@ -387,6 +387,187 @@ pub fn pointer_parts(
     }
 }
 
+/// Whether `origin` is `root` or a field or element projection of it at any
+/// depth, upstream's `isSpecializedOriginWithin`.
+///
+/// An interior, a subtree, or an index no identity holds is within only
+/// itself, on either side. A union's members and a mutability cast's operand
+/// are the callers' to pair.
+///
+/// `mojito_types::origin::Origin::is_specialized_within` is the check's copy.
+pub fn is_specialized_within(ctx: &Context, origin: OriginKey, root: OriginKey) -> bool {
+    if order::same_origin(ctx, origin, root) {
+        return true;
+    }
+    let opaque = |origin: OriginKey| {
+        matches!(
+            origin.get(ctx),
+            OriginPayload::Interior { .. }
+                | OriginPayload::Subtree(_)
+                | OriginPayload::AnyIndex(_)
+                | OriginPayload::Any(_)
+        )
+    };
+    if opaque(origin) || opaque(root) {
+        return false;
+    }
+    let base = |origin: &OriginKey| match origin.get(ctx) {
+        OriginPayload::Element { base, .. } => Some(*base),
+        OriginPayload::Field { base, .. } if !is_static(ctx, *origin) => Some(*base),
+        _ => None,
+    };
+    std::iter::successors(base(&origin), base).any(|base| order::same_origin(ctx, base, root))
+}
+
+/// Whether the origin argument `origin` satisfies the slot `expected` when a
+/// struct type converts to another, upstream's `OriginType::covers`.
+///
+/// - An unbound slot takes any origin.
+/// - A place or a binder takes itself and its field and element projections
+///   ([`is_specialized_within`]), and a subtree also the storage it projects.
+/// - An untracked or unsafe-any slot takes any origin but an unbound one, and
+///   a union what one of its members takes.
+/// - A mutability cast is an origin of its own, which only a cast to the same
+///   mutability satisfies.
+///
+/// `mojito_types::origin::Origin::coerces_to` is the check's copy.
+pub fn coerces_to(ctx: &Context, origin: OriginKey, expected: OriginKey) -> bool {
+    if matches!(expected.get(ctx), OriginPayload::Unbound)
+        || is_specialized_within(ctx, origin, expected)
+    {
+        return true;
+    }
+    let (storage, slot) = (reduced(ctx, origin), reduced(ctx, expected));
+    if (storage, slot) != (origin, expected) {
+        return coerces_to(ctx, storage, slot);
+    }
+    match (origin.get(ctx), expected.get(ctx)) {
+        (
+            OriginPayload::MutCast { operand, ty },
+            OriginPayload::MutCast {
+                operand: slot,
+                ty: expected,
+            },
+        ) => order::same_type(ctx, *ty, *expected) && coerces_to(ctx, *operand, *slot),
+        (_, OriginPayload::MutCast { .. }) => false,
+        (held, OriginPayload::Untracked(_) | OriginPayload::Any(_)) => {
+            !matches!(held, OriginPayload::Unbound)
+        }
+        (OriginPayload::Unbound, OriginPayload::Union(_)) => false,
+        (OriginPayload::Union(held), OriginPayload::Union(_)) => {
+            held.iter().all(|member| coerces_to(ctx, *member, expected))
+        }
+        (_, OriginPayload::Union(members)) => members
+            .iter()
+            .any(|member| coerces_to(ctx, origin, *member)),
+        (held, OriginPayload::Subtree(base)) => {
+            !matches!(held, OriginPayload::Subtree(_)) && order::same_origin(ctx, origin, *base)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a pointer or a reference under `held` converts to one under
+/// `expected`, each typed by its mutability.
+///
+/// - A union of closed origins takes any origin within it that is at least as
+///   mutable.
+/// - An unsafe-any origin takes any origin at least as mutable.
+/// - An immutable origin takes its own storage at any mutability, and the
+///   immutable untracked one any untracked origin.
+/// - Any other takes its own storage, or a field or an element of it, at its
+///   own mutability ([`pointer_parts`]).
+///
+/// `mojito_types::origin::provenance_coerces` is the check's copy.
+pub fn provenance_coerces(ctx: &Context, held: &TypedOrigin, expected: &TypedOrigin) -> bool {
+    let same = || {
+        order::same_origin(ctx, held.origin, expected.origin)
+            && order::same_type(ctx, held.ty, expected.ty)
+    };
+    let parts = |origin: &TypedOrigin| pointer_parts(ctx, origin.origin, origin.mutability(ctx)?);
+    let Some((origin, own)) = parts(held) else {
+        return same();
+    };
+    let as_mutable = |slot: &OriginMutSlot| {
+        let ty = |slot: &OriginMutSlot| OriginType::get(ctx, slot.clone()).into();
+        order::same_type(ctx, ty(&own), ty(slot))
+    };
+    let storage = uncast(ctx, expected.origin);
+    if let OriginPayload::Union(members) = storage.get(ctx)
+        && members.iter().all(|member| is_closed(ctx, *member))
+    {
+        return coerces_to(ctx, uncast(ctx, origin), storage)
+            && expected
+                .mutability(ctx)
+                .is_some_and(|slot| slot == OriginMutSlot::Known(false) || as_mutable(&slot));
+    }
+    match parts(expected) {
+        Some((slot, _)) if matches!(slot.get(ctx), OriginPayload::Any(_)) => {
+            static_mutability(ctx, slot) == Some(false) || own.known() == Some(true)
+        }
+        Some((slot, mutability)) if !matches!(origin.get(ctx), OriginPayload::Union(_)) => {
+            let untracked =
+                |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Untracked(_));
+            let within = is_specialized_within(ctx, origin, slot)
+                && (mutability == OriginMutSlot::Known(false) || as_mutable(&mutability));
+            within
+                || untracked(origin)
+                    && untracked(slot)
+                    && static_mutability(ctx, slot) == Some(false)
+        }
+        _ => same(),
+    }
+}
+
+/// `origin` with each `origin_of(o)` the binder `o` it is the storage of,
+/// through unions, casts, and projections: what a conversion compares.
+///
+/// `mojito_types::origin::Origin::reduced` is the check's copy.
+pub fn reduced(ctx: &Context, origin: OriginKey) -> OriginKey {
+    let rebuilt = |base: OriginKey, node: &dyn Fn(OriginKey) -> OriginPayload| {
+        let storage = reduced(ctx, base);
+        if storage == base {
+            origin
+        } else {
+            Uniqued::new(ctx, node(storage))
+        }
+    };
+    match origin.get(ctx) {
+        OriginPayload::OriginOf(id) => Uniqued::new(ctx, OriginPayload::Binder(*id)),
+        OriginPayload::Union(members) => {
+            let storage: Vec<OriginKey> =
+                members.iter().map(|member| reduced(ctx, *member)).collect();
+            if storage == *members {
+                origin
+            } else {
+                union(ctx, storage)
+            }
+        }
+        OriginPayload::MutCast { operand, ty } => {
+            let storage = reduced(ctx, *operand);
+            match dyn_cast::<OriginType>(ctx, *ty) {
+                Some(ty) if storage != *operand => mut_cast(ctx, storage, ty.0.clone()),
+                _ => origin,
+            }
+        }
+        OriginPayload::Field { base, name } => rebuilt(*base, &|base| OriginPayload::Field {
+            base,
+            name: name.clone(),
+        }),
+        OriginPayload::Element { base, index } => rebuilt(*base, &|base| OriginPayload::Element {
+            base,
+            index: index.clone(),
+        }),
+        OriginPayload::Interior { base, tag } => rebuilt(*base, &|base| OriginPayload::Interior {
+            base,
+            tag: tag.clone(),
+        }),
+        OriginPayload::Subtree(base) => rebuilt(*base, &OriginPayload::Subtree),
+        OriginPayload::AnyIndex(base) => rebuilt(*base, &OriginPayload::AnyIndex),
+        _ => origin,
+    }
+}
+
 /// Whether a pointer under `origin` holds a loan on the storage it names,
 /// below a mutability cast.
 ///

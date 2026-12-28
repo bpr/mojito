@@ -66,13 +66,38 @@ pub fn same(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
 
 /// Whether two constants hold one value, whatever types them.
 pub fn same_value(ctx: &Context, left: &PayloadValue, right: &PayloadValue) -> bool {
-    let (left, right) = (value_term(ctx, left), value_term(ctx, right));
-    order::compare_terms(&KeyOrder::new(ctx), &left, &right).is_eq()
+    same_term(ctx, &value_term(ctx, left), &value_term(ctx, right))
 }
 
 /// Whether two handles are one type, as two parameters of them compare.
 pub fn same_type(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
     order::compare(&KeyOrder::new(ctx), &Node::Type(left), &Node::Type(right)).is_eq()
+}
+
+/// Whether two origins are one, whatever spells the parameters they read.
+pub fn same_origin(ctx: &Context, left: OriginKey, right: OriginKey) -> bool {
+    left == right || same_term(ctx, &origin_term(ctx, left), &origin_term(ctx, right))
+}
+
+/// Whether two arguments of a struct type or a function's symbol are one.
+pub fn same_argument(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
+    same_term(ctx, &argument_term(ctx, left), &argument_term(ctx, right))
+}
+
+/// Whether two arguments of function types have one `ref` contract, or
+/// neither has one.
+pub fn same_contract(ctx: &Context, left: &PayloadRefArg, right: &PayloadRefArg) -> bool {
+    same_term(ctx, &contract_term(ctx, left), &contract_term(ctx, right))
+}
+
+/// Whether two `where` constraints are one clause.
+pub fn same_constraint(ctx: &Context, left: ConstraintKey, right: ConstraintKey) -> bool {
+    left == right
+        || same_term(
+            ctx,
+            &constraint_term(ctx, left),
+            &constraint_term(ctx, right),
+        )
 }
 
 /// Whether two handles are one type as a type comparison (`T == Int`)
@@ -178,6 +203,10 @@ impl Order for KeyOrder<'_> {
                 .unwrap_or_else(|| type_term(self.ctx, *handle, self.naming == Naming::Template)),
         }
     }
+}
+
+fn same_term(ctx: &Context, left: &Part, right: &Part) -> bool {
+    order::compare_terms(&KeyOrder::new(ctx), left, right).is_eq()
 }
 
 const fn param(key: ParamKey) -> Part {

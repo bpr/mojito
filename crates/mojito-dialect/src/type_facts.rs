@@ -33,7 +33,9 @@ use crate::kgen::param::domain::{
     known_dtype, known_width, literal_slot, spelled_type, storage, vector,
 };
 use crate::kgen::param::list::known_types;
-use crate::kgen::param::order::{same, same_lowered, same_lowered_param, same_type, same_value};
+use crate::kgen::param::order::{
+    same, same_lowered, same_lowered_param, same_origin, same_type, same_value,
+};
 use crate::kgen::param::value::{PayloadLane, PayloadValue};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
@@ -138,7 +140,7 @@ pub fn types_compatible(ctx: &Context, found: TypeHandle, expected: TypeHandle) 
     // capturing closure stored in the unqualified callable storage of a
     // specialized instance is one value.
     if let Some((found, expected)) = &functions
-        && !environment_coerces(environment(found), environment(expected))
+        && !environment_coerces(ctx, environment(found), environment(expected))
     {
         return false;
     }
@@ -833,6 +835,39 @@ pub fn carries_references(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
+/// Whether a callable of the environment `found` satisfies a contract of the
+/// environment `expected`.
+///
+/// This is deliberately the permissive bound-channel predicate: the
+/// checker's strict value-coercion rule (no capturing closure into an
+/// unqualified `def(...)` value) has already run, and comptime callable
+/// bounds legitimately ground capturing values against unqualified
+/// contracts. A non-capturing callable satisfies every `capturing[...]`
+/// contract, its capture set being empty.
+///
+/// `mojito_types::types::callable_environment_coerces` is the check's copy.
+pub fn environment_coerces(
+    ctx: &Context,
+    found: &PayloadEnvironment,
+    expected: &PayloadEnvironment,
+) -> bool {
+    match (found, expected) {
+        (_, PayloadEnvironment::Default)
+        | (PayloadEnvironment::Thin, PayloadEnvironment::Thin | PayloadEnvironment::Capturing(_)) => {
+            true
+        }
+        (PayloadEnvironment::Capturing(found), PayloadEnvironment::Capturing(expected)) => {
+            found.iter().all(|capture| {
+                expected.iter().any(|allowed| {
+                    capture.write == allowed.write
+                        && same_origin(ctx, capture.origin, allowed.origin)
+                })
+            })
+        }
+        _ => false,
+    }
+}
+
 /// Whether two address spaces are one.
 pub fn same_space(
     ctx: &Context,
@@ -1221,28 +1256,6 @@ fn mutability_weakens(ctx: &Context, found: TypeHandle, expected: TypeHandle) ->
 
 const fn environment(func: &FuncType) -> &PayloadEnvironment {
     &func.metadata.origins.environment
-}
-
-/// Whether a callable of the environment `found` satisfies a contract of the
-/// environment `expected`.
-///
-/// This is deliberately the permissive bound-channel predicate: the
-/// checker's strict value-coercion rule (no capturing closure into an
-/// unqualified `def(...)` value) has already run, and comptime callable
-/// bounds legitimately ground capturing values against unqualified
-/// contracts. A non-capturing callable satisfies every `capturing[...]`
-/// contract, its capture set being empty.
-fn environment_coerces(found: &PayloadEnvironment, expected: &PayloadEnvironment) -> bool {
-    match (found, expected) {
-        (_, PayloadEnvironment::Default)
-        | (PayloadEnvironment::Thin, PayloadEnvironment::Thin | PayloadEnvironment::Capturing(_)) => {
-            true
-        }
-        (PayloadEnvironment::Capturing(found), PayloadEnvironment::Capturing(expected)) => {
-            found.iter().all(|capture| expected.contains(capture))
-        }
-        _ => false,
-    }
 }
 
 /// Whether the parameters the generator `ty` declares are all origins.

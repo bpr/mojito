@@ -1292,7 +1292,7 @@ package's checked syntax.
 | W7.3 | R3568 (landed 2026-12-27) | The checker has no wrapper over a dialect type. Landed as `mojito_checked::ast_type::AstType`, with the queries on a type alone. What was found is below. | Each query answers as `Ty`'s does over the types of the corpus's checked programs, but for the cases below. | W7.2 |
 | W7.3a | R3736 (landed 2026-12-27) | A function type's handle does not say whose defaults its arguments take. Landed as `PogDefault::Declared`, with the argument list dropped from each instance's function types. What was found is below. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
 | W7.4 | R3569 (landed 2026-12-27) | A type is spelled in a diagnostic from its `Ty`. Landed as `AstType::display` and `unqualified_name`, over the dialects' one printer. What was found is below. | Both spell every type of the corpus's checked programs alike. | W7.3 |
-| W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
+| W7.5 | R3570 (landed 2026-12-28) | Coercions and callable contracts are decided over `Ty`. Landed as `ast_type/conversions.rs` and `ast_type/conformance.rs`, over origin rules in `mojito-dialect`. What was found is below. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
 | W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3a |
 | W7.7 | R3572 | The checker's declaration tables hold `Ty`. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
 | W7.8 | R3573 | An annotation resolves to a `Ty`. | Resolving an annotation gives an `AstType`. | W7.7 |
@@ -2179,6 +2179,29 @@ package's checked syntax.
     slice (R2989).
   - The package has no version to raise, since its build id names it. The
     artifact's is 2.1.
+- What R3570 (W7.5) found, on 2026-12-28:
+  - Upstream decides conversions in its parser (`ExprConversions.cpp`) and an
+    origin's part of them in its dialect (`OriginType::covers`,
+    `isSpecializedOriginWithin`). The rules are divided so here: `AstType` has
+    the conversions, and `lit::origin` has `coerces_to`,
+    `provenance_coerces`, and `is_specialized_within`.
+  - Each rule answers as `Ty`'s does over what the checks of the corpus's 3,811
+    programs ask: 65,140 pairs of types to `coerces`, 10,048 pairs of origins,
+    299 pairs of references, 250 contracts, and 118 pairs of generators. The
+    rules on one type agree over 6.4 million types.
+  - The dialects' conformance rule answered yes or no, where the check's has a
+    third answer. It is one rule now, with upstream's three (`TriBool`).
+  - `Ty`'s copy had a defect the comparison showed. A pack bounded by a
+    trait-valued parameter (`*Ts: Tr`) kept its first owner's `Tr` when its
+    signature was compared, so two functions of one signature were two types.
+  - A generic function's canonical type differs between the forms where a `ref`
+    argument's `mut` parameter is renamed: import knows the parameter's storage
+    by its name. No answer reads the difference.
+  - `generator_converts` in `kgen/param/generator.rs` stays beside
+    `AstType::generator_converts`: it erases origins, which an instance's
+    arguments have lost.
+  - `storage_closure_trait` still reads the table of `Ty`s the check declares
+    (R3572).
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

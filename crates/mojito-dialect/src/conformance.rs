@@ -4,13 +4,14 @@
 //! which whoever holds those reads. What is left (scalars, vectors, literal
 //! structs, functions) conforms by its shape alone.
 //!
-//! `mojito_types::conformance::{leaf_conformance, modeled_conformance}` are the
-//! check's copies, and a change to one goes in both.
+//! `mojito_types::conformance` holds the check's copies, and a change to one
+//! goes in both.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_types::conformance::Conformance;
 
 use crate::kgen::param::domain::{
     declared_struct, is_host_scalar, is_numeric_literal, is_struct, vector,
@@ -25,11 +26,12 @@ use crate::lit::type_decl_info::{is_machine_scalar, is_string_literal};
 use crate::lit::types::{MetaType, RefPackType, RefType, TraitType};
 use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::holds_reference;
+use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{dyn_cast, isa};
 
 /// What answers for a component of an aggregate: whether it conforms to the
-/// named trait.
-pub type ElementAnswer<'a> = dyn FnMut(TypeHandle, &str) -> bool + 'a;
+/// named trait, unknown where only an instance decides.
+pub type ElementAnswer<'a> = dyn FnMut(TypeHandle, &str) -> Conformance + 'a;
 
 /// Whether the shape of `ty` alone decides its conformance to the built-in
 /// trait `trait_name`, and how.
@@ -41,7 +43,7 @@ pub fn leaf_conforms(
     ty: TypeHandle,
     trait_name: &str,
     element: &mut ElementAnswer<'_>,
-) -> Option<bool> {
+) -> Option<Conformance> {
     let declared = declared_struct(ctx, ty).is_some() && !holds_reference(ctx, ty);
     if declared || isa::<ParamType>(ctx, ty) || isa::<InferType>(ctx, ty) {
         return None;
@@ -53,11 +55,12 @@ pub fn leaf_conforms(
             if let Some(item) = dyn_cast::<ComptimeListType>(ctx, ty).map(|list| list.0) {
                 element(item, trait_name)
             } else {
-                every(positional_elements(ctx, ty), trait_name, element).unwrap_or(true)
+                every(positional_elements(ctx, ty), trait_name, element)
+                    .unwrap_or(Conformance::Proven)
             }
         }
         // `AnyType`, and the layout markers that stay shallow.
-        _ => true,
+        _ => Conformance::Proven,
     })
 }
 
@@ -71,26 +74,37 @@ pub fn modeled_declares(
     ty: TypeHandle,
     trait_name: &str,
     element: &mut ElementAnswer<'_>,
-) -> bool {
+) -> Conformance {
     let elements = || positional_elements(ctx, ty);
     let is_variant = isa::<VariantType>(ctx, ty);
-    match LangItem::of_linked(trait_name) {
+    let declares = match LangItem::of_linked(trait_name) {
         Some(LangItem::Boolable) => is_string_literal(ctx, ty),
         Some(LangItem::Writable) => {
-            every(elements(), trait_name, element).unwrap_or_else(|| is_writable_leaf(ctx, ty))
+            if let Some(held) = every(elements(), trait_name, element) {
+                return held;
+            }
+            is_writable_leaf(ctx, ty)
         }
         Some(LangItem::Defaultable) => {
-            every(elements().filter(|_| !is_variant), trait_name, element)
-                .unwrap_or_else(|| is_numeric(ctx, ty) || is_string_literal(ctx, ty))
+            let storage = elements().filter(|_| !is_variant);
+            if let Some(held) = every(storage, trait_name, element) {
+                return held;
+            }
+            is_numeric(ctx, ty) || is_string_literal(ctx, ty)
         }
         Some(LangItem::TrivialRegisterPassable) => {
             let storage = elements().filter(|_| !is_variant && !isa::<RuntimePackType>(ctx, ty));
-            every(storage, trait_name, element)
-                .unwrap_or_else(|| is_trivially_register_passable(ctx, ty))
+            if let Some(held) = every(storage, trait_name, element) {
+                return held;
+            }
+            is_trivially_register_passable(ctx, ty)
         }
         Some(LangItem::RegisterPassable) => {
-            every(elements().filter(|_| !is_variant), trait_name, element)
-                .unwrap_or_else(|| is_trivially_register_passable(ctx, ty))
+            let storage = elements().filter(|_| !is_variant);
+            if let Some(held) = every(storage, trait_name, element) {
+                return held;
+            }
+            is_trivially_register_passable(ctx, ty)
         }
         Some(LangItem::Sized) => {
             elements().is_some() && !is_variant
@@ -98,7 +112,22 @@ pub fn modeled_declares(
                 || isa::<ComptimeListType>(ctx, ty)
         }
         _ => false,
-    }
+    };
+    declares.into()
+}
+
+/// Whether a closed `conforms_to(ty, Tr)` is `False` for every trait: `ty` is a
+/// raw MLIR type, as `!kgen.none` or `index` is.
+///
+/// A trait-bounded binder still binds one, and `conforms_to` over that binder
+/// answers by the type's shape.
+pub fn reflects_no_conformance(ctx: &Context, ty: TypeHandle) -> bool {
+    is_register_value(ctx, ty)
+        || isa::<StringType>(ctx, ty)
+        || isa::<IntLiteralType>(ctx, ty)
+        || isa::<FloatLiteralType>(ctx, ty)
+        || isa::<DeferredType>(ctx, ty)
+        || isa::<TargetType>(ctx, ty)
 }
 
 /// Whether every one of `items` conforms to `trait_name`, as `element` answers
@@ -107,8 +136,17 @@ fn every(
     items: Option<Vec<TypeHandle>>,
     trait_name: &str,
     element: &mut ElementAnswer<'_>,
-) -> Option<bool> {
-    Some(items?.into_iter().all(|item| element(item, trait_name)))
+) -> Option<Conformance> {
+    let answer = items?
+        .into_iter()
+        .try_fold(Conformance::Proven, |all, item| {
+            match all.and(element(item, trait_name)) {
+                Conformance::Refuted => None,
+                all => Some(all),
+            }
+        })
+        .unwrap_or(Conformance::Refuted);
+    Some(answer)
 }
 
 /// Whether `ty`, which has no elements, is `Writable`: a value of an upstream
@@ -161,9 +199,7 @@ fn is_register_value(ctx: &Context, ty: TypeHandle) -> bool {
 mod tests {
     use super::*;
     use crate::types::import_type;
-    use mojito_types::conformance::{
-        COMPILER_TRAITS, Conformance, leaf_conformance, modeled_conformance,
-    };
+    use mojito_types::conformance::{COMPILER_TRAITS, leaf_conformance, modeled_conformance};
     use mojito_types::param_expr::ParamContext;
     use mojito_types::types::{Ty, TyKind};
 
@@ -182,14 +218,23 @@ mod tests {
         {
             let handle =
                 import_type(&ctx, ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));
-            for answer in [false, true] {
-                let checked = &mut |_: &Ty, _: &str| answer.into();
+            assert_eq!(
+                reflects_no_conformance(&ctx, handle),
+                mojito_types::conformance::reflects_no_conformance(ty),
+                "a raw MLIR type is `{ty}`"
+            );
+            for answer in [
+                Conformance::Proven,
+                Conformance::Refuted,
+                Conformance::Unknown,
+            ] {
+                let checked = &mut |_: &Ty, _: &str| answer;
                 let held = &mut |_, _: &str| answer;
                 for name in COMPILER_TRAITS {
                     assert_eq!(
                         leaf_conforms(&ctx, handle, name, held),
-                        leaf_conformance(ty, name, checked).map(Conformance::is_proven),
-                        "`{ty}` is `{name}`, a component answering {answer}"
+                        leaf_conformance(ty, name, checked),
+                        "`{ty}` is `{name}`, a component answering {answer:?}"
                     );
                 }
                 for item in [
@@ -206,8 +251,8 @@ mod tests {
                     }
                     assert_eq!(
                         modeled_declares(&ctx, handle, name, held),
-                        modeled_conformance(ty, name, checked).is_proven(),
-                        "`{ty}` is `{name}`, a component answering {answer}"
+                        modeled_conformance(ty, name, checked),
+                        "`{ty}` is `{name}`, a component answering {answer:?}"
                     );
                 }
             }

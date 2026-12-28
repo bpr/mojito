@@ -29,7 +29,7 @@ use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::ComptimeListType;
-use mojito_types::conformance::{StructTraitRule, refines, struct_trait_rule};
+use mojito_types::conformance::{Conformance, StructTraitRule, refines, struct_trait_rule};
 use mojito_types::types::trivial_predicate_spelling;
 use std::borrow::Cow;
 
@@ -344,25 +344,19 @@ impl Specializer<'_> {
         let Some(applied) =
             dyn_cast::<StructType>(ctx, ty).filter(|applied| by_declaration(applied))
         else {
-            let mut undecided = false;
             let mut element = |element: TypeHandle, required: &str| {
                 self.type_conforms(ctx, element, required, visiting)
-                    .unwrap_or_else(|| {
-                        undecided = true;
-                        true
-                    })
+                    .map_or(Conformance::Unknown, Conformance::from)
             };
             let conforms = if by_program {
                 // A compiler-known type conforms to a declared trait only as
                 // the upstream struct it models declares.
-                leaf_conforms(ctx, ty, trait_name, &mut |_, _| true)?;
+                leaf_conforms(ctx, ty, trait_name, &mut |_, _| Conformance::Proven)?;
                 modeled_declares(ctx, ty, trait_name, &mut element)
             } else {
                 leaf_conforms(ctx, ty, trait_name, &mut element)?
             };
-            // An undecided element counted as conforming, so only a
-            // conforming aggregate is in doubt.
-            return (!conforms || !undecided).then_some(conforms);
+            return conforms.known();
         };
         let name = nominal_template(&applied.symbol);
         let op = module.lookup_struct(name)?;

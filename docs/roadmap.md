@@ -1407,22 +1407,8 @@ copies.
   R3567, whose crate sits above the dialects.
 - The checker reads a dialect's type through `AstType`
   (`crates/mojito-checked/src/ast_type.rs`), upstream's `ASTType`, since R3568
-  (2026-12-27).
-
-- [ ] **R3570 Coercions and callable contracts are decided over `Ty`**
-
-  Slice W7.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Move the coercion and contract predicates of `mojito-types`
-    (`generator_converts`, `conformance.rs`, `closure_trait.rs`) onto
-    `AstType`.
-  - Done when each answers alike in both forms over the pairs the corpus's
-    checks ask about.
-  - `declares_same_arguments` (`types.rs`) compares the argument lists of two
-    function types, whose defaults they take among them. A handle holds both.
-  - `AstType::callable_contract`, `splats_to`, and `matching_pointer_parts` are
-    there already.
-  - Depends on R3568 (W7.3), R3736 (W7.3a), R2144 (one generator type).
-  - Model: Opus, Not Planned.
+  (2026-12-27). It decides conversions and callable contracts there too since
+  R3570 (2026-12-28), beside the `Ty` copies the checker still asks.
 
 - [ ] **R3571 A package's types decode to `Ty`, which each use then copies**
 
@@ -1483,6 +1469,9 @@ intro holds the stage's rules.
   - An overload set (`TyKind::Overload`) has no handle, since upstream resolves
     a set where it is referenced. A scope that binds one needs a value of its
     own for it.
+  - `canonical_generic_signature` (`mojito-types/src/types.rs`), which compares
+    two declarations' parameter lists, is over `ParamDecl`s. Over handles it is
+    `contract_identity` (`mojito-dialect`, `kgen/param/generator.rs`).
   - `Ty`'s `names_binder` answers yes of a generic function asked about its own
     parameter, and `AstType`'s, as upstream's `collectParameterReferences`,
     answers no. Check that no caller here relies on it:

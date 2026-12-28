@@ -217,7 +217,8 @@ What the generator carries:
   trait by its shape alone. That shape rule is
   `mojito_types::conformance::leaf_conformance` for the checker's
   `conforms_to` and its copy over a type handle,
-  `mojito_dialect::conformance::leaf_conforms`, for the elaborator.
+  `mojito_dialect::conformance::leaf_conforms`, for the elaborator and
+  `AstType`.
 
 How the elaborator uses it:
 

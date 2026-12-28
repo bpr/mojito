@@ -4,7 +4,8 @@
 use super::*;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
-use mojito_types::closure_trait::{ClosureTraits, declare_closure_trait};
+use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
+use mojito_types::conformance::{self, COMPILER_TRAITS, Conformance};
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamRef};
@@ -13,6 +14,8 @@ use mojito_types::types::{
     self as types, AddressSpaceSlot, DependentType, FuncTy, GenericFuncTy, OriginKind, ParamDecl,
     SimdDtype, SimdWidth, Ty, TyArg, TyKind,
 };
+
+mod conversions;
 
 /// A flag query's name, `Ty`'s answer, and the handle's.
 type Flag = (&'static str, fn(&Ty) -> bool, fn(AstType, &Context) -> bool);
@@ -106,6 +109,23 @@ const FLAGS: &[Flag] = &[
         "is_numeric_literal",
         |ty| ty.kind().is_numeric_literal(),
         AstType::is_numeric_literal,
+    ),
+    ("is_scalar", conformance::is_scalar, AstType::is_scalar),
+    ("is_numeric", conformance::is_numeric, AstType::is_numeric),
+    (
+        "is_simd_valued",
+        conformance::simd_valued_ty,
+        AstType::is_simd_valued,
+    ),
+    (
+        "is_thin_callable",
+        conformance::thin_callable,
+        AstType::is_thin_callable,
+    ),
+    (
+        "reflects_no_conformance",
+        conformance::reflects_no_conformance,
+        AstType::reflects_no_conformance,
     ),
     (
         "splats_to",
@@ -427,6 +447,11 @@ fn samples() -> Vec<Ty> {
             vec![TyArg::Origin(Origin::Static, OriginKind::Origin)],
         ),
         function(vec![Ty::int()]),
+        TyKind::Func(Box::new(FuncTy {
+            environment: CallableEnvironment::Thin,
+            ..func(vec![Ty::int()], None)
+        }))
+        .into(),
         defaulted("use", Vec::new()),
         defaulted("times", Vec::new()),
         Ty::func_generator(GenericFuncTy {
@@ -548,6 +573,39 @@ fn each_value_is_the_one_ty_answers() {
     }
 }
 
+/// A compiler-known type conforms as the check has it, whatever a component of
+/// it answers.
+#[test]
+fn each_conformance_is_the_one_ty_answers() {
+    let ctx = registered_context();
+    let modeled = [LangItem::Writable, LangItem::Defaultable, LangItem::Sized];
+    let names = COMPILER_TRAITS
+        .iter()
+        .copied()
+        .chain(modeled.iter().map(|item| item.linked()));
+    for name in names {
+        for ty in samples() {
+            let held = handle(&ctx, &ty);
+            for answer in [
+                Conformance::Proven,
+                Conformance::Refuted,
+                Conformance::Unknown,
+            ] {
+                let leaf = held.leaf_conformance(&ctx, name, &mut |_, _| answer);
+                let expected = conformance::leaf_conformance(&ty, name, &mut |_, _| answer);
+                assert_eq!(leaf, expected, "`{ty}` is `{name}`");
+                if leaf.is_some() {
+                    assert_eq!(
+                        held.modeled_conformance(&ctx, name, &mut |_, _| answer),
+                        conformance::modeled_conformance(&ty, name, &mut |_, _| answer),
+                        "`{ty}` is `{name}`"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The diagnostic spellings are `Ty`'s, a closure's storage struct's among
 /// them, which spells as the closure trait the check declared for it.
 #[test]
@@ -577,6 +635,14 @@ fn each_type_shows_as_its_ty_does() {
         let shown = handle(&ctx, storage).display(&ctx).to_string();
         assert!(shown.starts_with("def"), "{shown}");
         assert!(shown.contains("(x: Int) -> "), "{shown}");
+    }
+    for ty in samples().iter().chain(&storages) {
+        let expected = closure_trait::storage_closure_trait(ty);
+        let found = handle(&ctx, ty).storage_closure_trait(&ctx);
+        assert_eq!(found.is_some(), expected.is_some(), "`{ty}`");
+        let same =
+            |(found, expected): (AstType, &Ty)| found.is_equal_canon(&ctx, handle(&ctx, expected));
+        assert!(found.zip(expected.as_ref()).is_none_or(same), "`{ty}`");
     }
     let nested = storages.iter().map(|ty| types::list_type(ty.clone()));
     for ty in samples()

@@ -4,8 +4,8 @@
 //! both belong to whoever holds those. What is left — the scalars, SIMD
 //! values, tuples, callables — conforms by its shape alone.
 //!
-//! `mojito_dialect::conformance` is the elaborator's copy over a type handle,
-//! and a change to one goes in both.
+//! `mojito_dialect::conformance` is the copy over a type handle, and a change
+//! to one goes in both.
 
 use std::borrow::Cow;
 
@@ -35,6 +35,16 @@ pub enum Conformance {
 impl Conformance {
     pub fn is_proven(self) -> bool {
         self == Self::Proven
+    }
+
+    /// Whether it conforms; `None` where that is unknown.
+    #[must_use]
+    pub const fn known(self) -> Option<bool> {
+        match self {
+            Self::Proven => Some(true),
+            Self::Refuted => Some(false),
+            Self::Unknown => None,
+        }
     }
 
     /// Both hold: a refutation decides, then an unknown.

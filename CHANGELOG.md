@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- What a type converts to, which contract a function fulfills, and which traits
+  a type's shape alone gives it are decided over a dialect's type too (R3570):
+  `AstType::{coerces, generator_converts, callable_bound_accepts}` and its
+  conformance queries, as upstream's `ExprConversions.cpp` decides them over
+  `ASTType`. The checker still asks the copies over `Ty`. A `def[...]`
+  parameter over a trait-valued parameter and the pack it bounds (`F: def[Tr:
+  type_of(AnyType), //, *Ts: Tr]() thin -> Int`) now takes a function of that
+  signature, which was refused as "expected X, found X".
+
 - A generic function's type is a generator over its parameters (R2144), as
   upstream's `FuncTypeGeneratorType` is a view of its one `GeneratorType`:
   `TyKind::GenericFunc` is gone, `Ty::as_generic_func` reads the view, and

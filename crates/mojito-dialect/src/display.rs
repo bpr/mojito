@@ -158,7 +158,7 @@ pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
 
 /// The closure trait of the struct `applied`, when it is a closure's storage
 /// and the printer has the declarations that say so.
-pub(crate) fn storage_closure_trait(
+pub fn storage_closure_trait(
     printer: PrinterContext<'_>,
     applied: &lit::StructType,
 ) -> Option<TypeHandle> {

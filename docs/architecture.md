@@ -249,7 +249,10 @@ lends the package's context the emission of its units
 (`dialect::package::UnitEmission`), as upstream's `ModuleLoader` sits above
 the passes that run over what it loads. `mojito-checked`'s `ast_type` holds
 `AstType`, upstream's `ASTType`: a dialect type's handle with the queries the
-check asks of a type alone, each of which calls the rule the passes read.
+check asks of a type alone, each of which calls the rule the passes read. What
+a type converts to, and which contract a function fulfills, no pass asks, so
+`ast_type/conversions.rs` decides both, as upstream's `ExprConversions.cpp`
+does over an origin rule of the dialect (`lit::origin`).
 
 ## Big Picture
 
