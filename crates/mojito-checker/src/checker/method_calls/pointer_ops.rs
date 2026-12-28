@@ -11,6 +11,7 @@
 use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_types::mlir::PointerOp;
+use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type ``__mlir_op.`name`[attributes](operands)`` for the pointer op

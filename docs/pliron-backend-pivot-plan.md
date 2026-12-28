@@ -1301,7 +1301,7 @@ package's checked syntax.
 | W7.10 | R3575 (landed 2026-12-28) | Trait conformance is decided over `Ty`. Landed with every rule of `traits.rs` over a handle, `Checker::asked` between them and the callers still over `Ty`, and the rules' copies in `mojito-types` deleted. What was found is below. | The three files name no `TyKind`. | W7.9 |
 | W7.11 | R3576 (landed 2026-12-28) | A `where` clause is solved over `Ty`. Landed with every question the solver and overload ranking ask of a type over a handle, and the predicates over a compiled operand the `Checker`'s own. What was found is below. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 (landed 2026-12-28) | Compile-time code is checked over `Ty`. Landed with a reflection query over a closed type answered by the dialects' one rule, as the elaborator answers it, and the check's copies deleted. What was found is below. | The five files name no `TyKind`. | W7.9 |
-| W7.12a | R3748 | Registering a declaration matches on `TyKind`. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
+| W7.12a | R3748 (landed 2026-12-28) | Registering a declaration matches on `TyKind`. Landed with what registration asks of a type over its handle, and three more rules' copies over `Ty` deleted. What was found is below. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
 | W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13 |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
@@ -2340,6 +2340,25 @@ package's checked syntax.
   - The values these files read (`CtValue`, `ParamExpr`) are still the check's
     own (R3583). `Seam::constant` gives a constant attribute's.
   - The checker names `TyKind` on 476 lines, from 579.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
+    programs.
+- What R3748 (W7.12a) found, on 2026-12-28:
+  - Whether a value converts was decided twice over: `AstType::coerces`, and the
+    checker's own step that leaves an origin's `mut=` value to the origin. That
+    step is over handles now (`Checker::converts_by_origins`), and reads which
+    parameters are origins from the struct's generator (`DeclaredParams`).
+  - Its 45 callers hold an expression's type, so `Checker::coerces_by_origins`
+    still takes two `Ty`s for them. R3578 ends it.
+  - `callable_bound_accepts`, `same_generic_callable`, and
+    `defer_origin_decided_mutability` over a `Ty` had no reader left and are
+    deleted. `coerces` and `generator_converts` are the conversions that still
+    have a copy.
+  - A function that builds an instance can now fail, as a row that holds one
+    can. An argument with no handle is an `InvariantViolation`.
+  - An overload set is still a type where an expression names one.
+    `Ty::overloads` reads it for the two rules here that take one.
+  - Nine files took `TyKind` from `checker.rs`'s imports and name their own
+    now. The checker names it on 400 lines in 39 files, from 476.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
 - Not yet known of W6 to W10, and the entry that asks:

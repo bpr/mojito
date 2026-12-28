@@ -14,6 +14,7 @@ use super::*;
 use mojito_types::mlir::{
     LaneKinds, MlirLowering, MlirOp, MlirOpError, is_fastmath_attribute, storage_bits,
 };
+use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type `__mlir_op.`name`[attributes](operands)` for an admitted `pop`

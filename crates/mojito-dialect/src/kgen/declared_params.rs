@@ -746,6 +746,18 @@ impl DeclaredParam<'_> {
         }
     }
 
+    /// The argument that leaves the parameter for a later argument to decide
+    /// ([`is_open`]).
+    pub fn unsolved(&self, ctx: &Context) -> PayloadTyArg {
+        let (ty, node) = (self.input, PayloadNode::Unsolved);
+        PayloadTyArg::Val(Uniqued::new(ctx, ParamPayload { ty, node }))
+    }
+
+    /// Whether the parameter is an origin's raw `!lit.origin<m>` attribute.
+    pub const fn is_raw_origin(&self) -> bool {
+        matches!(self.decl, DeclExtra::Origin { lit: true, .. })
+    }
+
     /// The kind of origin the parameter takes.
     pub fn origin_kind(&self, ctx: &Context) -> PayloadOriginKind {
         if isa::<OriginSetType>(ctx, self.input) {

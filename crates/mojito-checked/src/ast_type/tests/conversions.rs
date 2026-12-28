@@ -568,18 +568,91 @@ fn a_generator_converts_as_the_check_has_it() {
     );
 }
 
+/// A function serves a contract that raises, or that lets an argument it only
+/// reads be written, and no contract that promises less than it asks.
 #[test]
-fn a_function_fulfills_a_contract_as_the_check_has_it() {
-    let mut types: Vec<Ty> = as_types(functions()).collect();
-    types.extend(generic_functions());
-    types.extend(generators());
-    types.push(Ty::int());
-    assert_pairs(
-        "callable_bound_accepts",
-        &types,
-        types::callable_bound_accepts,
-        |from, ctx, to| from.callable_bound_accepts(ctx, to),
-    );
+fn a_function_fulfills_a_contract_one_way() {
+    let ctx = registered_context();
+    let fulfills = |function: &Ty, contract: &Ty| {
+        handle(&ctx, function).callable_bound_accepts(&ctx, handle(&ctx, contract))
+    };
+    let of = |func: FuncTy| Ty::func(func);
+    let one = || func(vec![Ty::int()], None);
+    let passed = |convention| {
+        of(FuncTy {
+            conventions: vec![Some(convention)],
+            ..one()
+        })
+    };
+    let environment = |environment| {
+        of(FuncTy {
+            environment,
+            ..one()
+        })
+    };
+    let stricter = [
+        (of(one()), of(raising(Some(Ty::error())))),
+        (of(raising(Some(Ty::int()))), of(raising(Some(Ty::error())))),
+        (passed(ArgConvention::Imm), passed(ArgConvention::Mut)),
+        (
+            environment(CallableEnvironment::Thin),
+            environment(CallableEnvironment::Default),
+        ),
+    ];
+    for (function, contract) in &stricter {
+        assert!(fulfills(function, contract), "{function} at {contract}");
+        assert!(!fulfills(contract, function), "{contract} at {function}");
+    }
+    let plain = of(one());
+    let renamed = of(FuncTy {
+        names: vec!["other".to_string()],
+        ..one()
+    });
+    assert!(fulfills(&renamed, &plain) && fulfills(&plain, &renamed));
+    for other in [
+        of(func(vec![Ty::bool()], None)),
+        of(func(vec![Ty::int(), Ty::bool()], None)),
+        of(FuncTy {
+            ret: Ty::int(),
+            ..one()
+        }),
+        of(FuncTy {
+            variadic: Some(Ty::int()),
+            ..one()
+        }),
+        passed(ArgConvention::Var),
+        Ty::int(),
+    ] {
+        assert!(!fulfills(&other, &plain), "{other} at {plain}");
+        assert!(!fulfills(&plain, &other), "{plain} at {other}");
+    }
+}
+
+/// A generic function's parameters are told apart by position, and each of its
+/// `where` clauses is one the contract states.
+#[test]
+fn a_generic_function_fulfills_a_contract_over_its_parameters() {
+    let ctx = registered_context();
+    let generics = generic_functions();
+    let [
+        spelled,
+        renamed,
+        _,
+        constrained,
+        located,
+        over_constrained,
+        ..,
+    ] = generics.as_slice()
+    else {
+        panic!("the samples are fewer than the cases");
+    };
+    let fulfills = |function: &Ty, contract: &Ty| {
+        handle(&ctx, function).callable_bound_accepts(&ctx, handle(&ctx, contract))
+    };
+    assert!(fulfills(spelled, renamed) && fulfills(renamed, spelled));
+    assert!(fulfills(spelled, constrained) && !fulfills(constrained, spelled));
+    assert!(fulfills(located, over_constrained) && !fulfills(over_constrained, located));
+    assert!(!fulfills(spelled, &Ty::func(func(vec![Ty::int()], None))));
 }
 
 /// Two contracts are one where each converts to the other over one list of
@@ -611,13 +684,20 @@ fn a_contract_is_one_over_a_list_of_parameters() {
 #[test]
 fn a_generic_functions_identity_is_as_the_check_has_it() {
     let types = generic_functions();
-    assert_pairs(
-        "same_generic_callable",
-        &types,
-        types::same_generic_callable,
-        |from, ctx, to| from.same_generic_callable(ctx, to),
-    );
     let ctx = registered_context();
+    let same = |left: usize, right: usize| {
+        handle(&ctx, &types[left]).same_generic_callable(&ctx, handle(&ctx, &types[right]))
+    };
+    let last = types.len() - 1;
+    assert!(same(0, 1), "one signature two declarations own and spell");
+    assert!(
+        same(last - 1, last),
+        "one contract over another's parameter"
+    );
+    assert!(!same(0, 3), "a `where` clause is part of the signature");
+    assert!(!same(0, 6), "so is each parameter");
+    let int = handle(&ctx, &Ty::int());
+    assert!(!int.same_generic_callable(&ctx, int));
     for ty in types.iter().chain(&[Ty::int(), function(vec![Ty::int()])]) {
         let canonical = types::canonical_generic_callable(ty);
         let found = handle(&ctx, ty).canonical_generic_callable(&ctx);

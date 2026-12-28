@@ -124,6 +124,12 @@ fn a_parameter_is_what_the_check_says_it_is() {
             assert_eq!(param.is_callable(&ctx), decl.binds_callables(), "{name}");
             let variadic = matches!(decl, ParamDecl::Type { variadic: true, .. });
             assert_eq!(param.is_variadic(), variadic, "{name}");
+            let raw = matches!(decl, ParamDecl::Origin { lit: true, .. });
+            assert_eq!(param.is_raw_origin(), raw, "{name}");
+            if matches!(decl, ParamDecl::Value { .. }) {
+                let unsolved = import_ty_args(&ctx, &[TyArg::unsolved(decl)]).expect("imports");
+                assert_eq!([param.unsolved(&ctx)], unsolved.as_slice(), "{name}");
+            }
         }
     }
 }

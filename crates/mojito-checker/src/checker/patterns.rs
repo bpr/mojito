@@ -78,6 +78,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
+use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Check `match subject:` with its `cases`: anchor the subject, compile

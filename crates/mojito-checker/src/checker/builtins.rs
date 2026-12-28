@@ -4,7 +4,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
-pub use mojito_types::types::{builtin_copy_is_value_read, callable_environment_coerces, coerces};
+pub use mojito_types::types::{builtin_copy_is_value_read, coerces};
 
 pub(super) use mojito_types::conformance::{is_numeric, is_scalar};
 pub(super) use mojito_types::types::default_literal;

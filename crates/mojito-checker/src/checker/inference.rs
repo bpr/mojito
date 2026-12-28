@@ -936,7 +936,9 @@ impl Checker<'_> {
                     && param_args
                         .iter()
                         .all(|argument| matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-                    && self.declared_callable_contract(&callable).is_none()
+                    && self
+                        .declared_callable_contract(self.asked(&callable))
+                        .is_none()
                     && self
                         .structs
                         .get(struct_name)

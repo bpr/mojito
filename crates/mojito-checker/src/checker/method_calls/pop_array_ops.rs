@@ -9,6 +9,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::MlirOpKind;
+use mojito_types::types::TyKind;
 
 pub(super) const POP_ARRAY_REPEAT: &str = "pop.array.repeat";
 pub(super) const POP_ARRAY_GET: &str = "pop.array.get";

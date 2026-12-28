@@ -4,6 +4,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_types::types::TyKind;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
 /// `!lit.origin` attribute the `Origin` value `X` holds, spelled as a value

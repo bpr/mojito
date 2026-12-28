@@ -1440,7 +1440,7 @@ copies.
 Track: `waist-w7b2`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part:
-the checker's 476 mentions of `TyKind` that are left, by file. The `waist-w7a`
+the checker's 400 mentions of `TyKind` that are left, by file. The `waist-w7a`
 track's intro holds the stage's rules. A table's row holds each type as a
 `TableType`, the type's `AstType` beside its `Ty`, and an annotation resolves to
 one. It holds a parameter list as a `TableParams`, the list's generator beside
@@ -1451,28 +1451,19 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, which answers
 for an overload set too, and reads one's answer through `Checker::held_type`.
 
-- [ ] **R3748 Registering a declaration matches on `TyKind`**
-
-  Slice W7.12a of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `declarations.rs` (51 matches) and `checker.rs` (34).
-  - Their rows hold handles (R3572), and the rules they ask are the slices'
-    before this one.
-  - Done when neither file names `TyKind`.
-  - Depends on R3575 (W7.10), R3576 (W7.11), R3577 (W7.12).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3578 Statements and expressions are typed over `Ty`**
 
   Slice W7.13 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `statements.rs` (20 matches), `inference.rs` (31), `indexing.rs`
     (28), `origins/ref_params.rs` (16), `origins/solve.rs` (15),
     `iteration.rs` (11), and every checker file with ten or fewer.
-  - 272 calls of a moved rule pass a `Ty` through `Checker::asked`. The
-    rules of `traits.rs` that take a `Ty` themselves (`check_consuming`,
-    `borrowed_in_register`, `default_constructs`) are asked with an
-    expression's type.
+  - 317 calls of a moved rule pass a `Ty` through `Checker::asked`, and 45
+    ask whether one converts through `Checker::coerces_by_origins`, whose rule
+    (`converts_by_origins`) is over handles. The rules of `traits.rs` that take
+    a `Ty` themselves (`check_consuming`, `borrowed_in_register`,
+    `default_constructs`) are asked with an expression's type.
   - An expression that names an overload set is a `ScopeValue::Overloads`
-    (`scopes.rs`), not a type.
+    (`scopes.rs`), not a type. `Ty::overloads` goes with the set's type.
   - What inference solves is still `Ty`s: `TySubst`, and the pairs
     `reference_solve_pair` (`call_inference.rs`) and `solve_binders_from_values`
     (`declarations.rs`) give the solve. `MemoKey` (`argument_memo.rs`) hashes a
@@ -5991,8 +5982,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     "'Self.*Int' is not a type parameter of the enclosing struct".
   - Cause: the function-type parser
     (`crates/mojito-parser/src/parser/types.rs`) reads `**` but no `*`
-    collector, and `callable_bound_accepts`
-    (`crates/mojito-types/src/types.rs`) refuses a contract holding one.
+    collector, and `AstType::callable_bound_accepts`
+    (`crates/mojito-checked/src/ast_type/conversions.rs`) refuses a contract
+    holding one.
   - Probe: `/home/bpr/claude/probes/r3440/fx/bound2.mojo`.
   - Found while landing R3440 (2026-12-23).
   - Done when the probe prints what the pin does on both backends.

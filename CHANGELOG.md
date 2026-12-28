@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A declaration is registered over the dialects' types (R3748): its parameter
+  list is read from its generator, and what a callable bound, a trait-bounded
+  binder, or a refined `out self` accepts is asked of handles. Whether one type
+  converts to another once its origins decide their `mut=` values is asked of
+  handles too. The copies over a `Ty` that nothing reads are gone
+  (`mojito_types::types::{callable_bound_accepts, same_generic_callable,
+  defer_origin_decided_mutability}`). No program's output changes.
+
 - Compile-time code is checked over the dialects' types (R3577): `comptime if`,
   `comptime for`, `comptime` bindings, packs, `__mlir_op`, builtin folds, and
   reflection. The check answers `reflect[T]` for a closed type by the rules the

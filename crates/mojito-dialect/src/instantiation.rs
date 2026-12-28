@@ -23,7 +23,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_initializer_symbol, split_method_symbol};
@@ -42,7 +41,7 @@ use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{LiteralKind, closed_type, is_function, literal_slot, spelled};
 use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant_of};
-use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, spelled_param};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{DeclExtra, PogDefault, PogMetadata};
@@ -737,12 +736,11 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
             let mut deferred = Vec::new();
             for (param, argument) in pairs {
                 let open = whole && param.is_mutability && self.reads_open(ctx, argument)?;
-                deferred.push(open.then_some(param.input));
+                deferred.push(open.then(|| param.unsolved(ctx)));
             }
-            for (argument, input) in args.iter_mut().zip(deferred) {
-                if let Some(ty) = input {
-                    let node = PayloadNode::Unsolved;
-                    *argument = PayloadTyArg::Val(Uniqued::new(ctx, ParamPayload { ty, node }));
+            for (argument, unsolved) in args.iter_mut().zip(deferred) {
+                if let Some(unsolved) = unsolved {
+                    *argument = unsolved;
                 }
             }
         }

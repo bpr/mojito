@@ -2710,25 +2710,19 @@ impl Checker<'_> {
         // memory's, immutable, as the pin types the converted value
         // (`Span[Float64, ComptimeOrigin]`).
         let instance = match conversion.borrowed_origin.filter(|_| by_reference) {
-            Some(id) => self.structs.get(template_name(owner)).map_or_else(
-                || ty.clone(),
-                |info| {
+            Some(id) => match self.structs.get(template_name(owner)) {
+                Some(info) => {
                     let origin = mojito_types::origin::Origin::Static;
-                    super::instance_with_origin(
+                    let immutable = mojito_types::origin::Mutability::Immutable;
+                    self.instance_with_origin(
                         info.params.decls(),
                         &conversion.constructed,
-                        id,
-                        &origin,
-                        |decl| {
-                            self.origin_mutability_slot(
-                                decl,
-                                &origin,
-                                Some(&mojito_types::origin::Mutability::Immutable),
-                            )
-                        },
-                    )
-                },
-            ),
+                        (id, &origin),
+                        |decl| self.origin_mutability_slot(decl, &origin, Some(&immutable)),
+                    )?
+                }
+                None => ty.clone(),
+            },
             None => ty.clone(),
         };
         let mut arguments = match &own {

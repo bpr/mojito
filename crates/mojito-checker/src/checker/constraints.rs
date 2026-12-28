@@ -3390,7 +3390,11 @@ impl Checker<'_> {
         let conforms_by_declaration = self.seam.handle(&found).is_ok_and(|found| {
             found.callable(self.ctx).is_some() || found.isa::<StructType>(self.ctx)
         });
-        if conforms_by_declaration && self.declared_callable_contract(&found).is_none() {
+        if conforms_by_declaration
+            && self
+                .declared_callable_contract(self.asked(&found))
+                .is_none()
+        {
             let contract = self.held_type(contract)?;
             return Err(TypeError::BadCall {
                 func: func.to_string(),

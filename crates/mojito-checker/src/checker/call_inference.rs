@@ -511,7 +511,7 @@ impl Checker<'_> {
         // The constructor's own parameters solved from the value (`String`'s
         // `__init__(data: StringLiteral)` binds the literal's `value`) are
         // its call's arguments, as any conversion passes them.
-        let instantiation = self.conversion_instantiation(&selected, None);
+        let instantiation = self.conversion_instantiation(&selected, None)?;
         // A view conversion already recorded at this span supersedes the
         // materialization; re-inferring the expression must not revert it.
         let mut facts = self.record_at(span);
@@ -738,7 +738,9 @@ impl Checker<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
         let (struct_name, _) = base_ty.kind().as_non_pointer_struct()?;
-        if self.declared_callable_contract(base_ty).is_some()
+        if self
+            .declared_callable_contract(self.asked(base_ty))
+            .is_some()
             || !self
                 .structs
                 .get(struct_name)
@@ -1167,7 +1169,7 @@ impl Checker<'_> {
             && param_args
                 .iter()
                 .all(|argument| matches!(argument, mojito_ast::ast::ParamArg::Value(_)))
-            && self.declared_callable_contract(&ty).is_none()
+            && self.declared_callable_contract(self.asked(&ty)).is_none()
             && self
                 .structs
                 .get(struct_name)
@@ -1211,7 +1213,10 @@ impl Checker<'_> {
             }
             _ => None,
         };
-        let contract = self.closure_contract(&ty).unwrap_or_else(|| ty.clone());
+        let contract = match self.closure_contract(self.asked(&ty)) {
+            Some(contract) => self.held_type(contract)?,
+            None => ty.clone(),
+        };
         if indirect_target.is_some() && contract.is_generic_function() {
             let (contract, arguments) =
                 self.instantiate_generic_callable_value(name, contract, param_args)?;
@@ -1566,8 +1571,9 @@ impl Checker<'_> {
         }
         if let Some(applied) = handle.and_then(|ty| ty.non_simd_struct(self.ctx)) {
             let callable = self
-                .declared_callable_contract(&callee)
+                .declared_callable_contract(self.asked(&callee))
                 .ok_or_else(|| self.struct_not_callable(name, &applied.symbol, param_args))?;
+            let callable = self.held_type(callable)?;
             return self
                 .infer_callable_ty(span, name, callable, (param_args, signature), args, kwargs)
                 .map(|call| with_callee(call, callee));
@@ -3279,13 +3285,10 @@ impl Checker<'_> {
         {
             return None;
         }
-        Some(super::instance_with_origin(
-            params,
-            &selected.constructed,
-            id,
-            &origin,
-            |decl| self.origin_mutability_slot(decl, &origin, lent.as_ref()),
-        ))
+        self.instance_with_origin(params, &selected.constructed, (id, &origin), |decl| {
+            self.origin_mutability_slot(decl, &origin, lent.as_ref())
+        })
+        .ok()
     }
 
     /// A generic callee's argument patterns `use_params`, parameters,

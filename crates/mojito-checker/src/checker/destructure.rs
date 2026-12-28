@@ -49,6 +49,7 @@ use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, Seq
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
 use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
+use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Check the statement `stmt`, `target = value`. For a tuple target the

@@ -9,6 +9,7 @@
 use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
+use mojito_types::types::TyKind;
 
 /// The spelling of `pop.atomic.rmw`.
 pub(super) const ATOMIC_RMW: &str = "pop.atomic.rmw";

@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
+use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,

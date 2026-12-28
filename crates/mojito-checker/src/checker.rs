@@ -33,12 +33,18 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, Seam, SignatureTypes, TableParams, TableType};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
-use mojito_dialect::lit::origin::import_origin;
+use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::types::{NeverType, ParamType, ParamTypeBody};
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::origin::{OriginPayload, import_origin};
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mojito::ComptimeListType;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{
-    FuncGeneratorTy, FuncTy, GenericFuncTy, VariantIndex, same_generic_callable,
-};
-use mojito_types::types::{ScalarKind, TyKind};
+use mojito_types::types::ScalarKind;
+use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy, VariantIndex};
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use origins::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
@@ -397,7 +403,7 @@ pub struct Checker<'c> {
     /// confused with the binding of the same source name in an outer scope.
     owner_scopes: Vec<HashMap<String, mojito_types::origin::OwnerId>>,
     /// Origins retained inside reference-bearing aggregate bindings, parallel
-    /// to the lexical value scopes.  Unlike `TyKind::Struct`, this preserves the
+    /// to the lexical value scopes.  Unlike a struct's type, this preserves the
     /// use-site owner identity needed for escape checking.
     aggregate_origin_scopes: Vec<HashMap<String, Vec<mojito_types::origin::Origin>>>,
     /// Field-specific projection of `aggregate_origin_scopes`. Keeping direct
@@ -550,7 +556,7 @@ pub struct Checker<'c> {
     /// The context the checker builds types and parameter expressions in.
     param_context: ParamContext,
     /// The enclosing struct's parameters while checking its fields and methods,
-    /// so `Self.T` resolves to `TyKind::Param` and `Self.n` to a value parameter.
+    /// so `Self.T` resolves to a type parameter and `Self.n` to a value parameter.
     /// Saved/restored around a (possibly nested) struct definition.
     self_decls: Vec<ParamDecl>,
     /// What each enclosing scope knows, innermost last, as upstream's
@@ -560,7 +566,7 @@ pub struct Checker<'c> {
     /// conformance fact is a `conforms_to`, `IsTrivially*`, or pack
     /// `conforms_to` atom. Facts are kept apart from `self_decls`: adding a
     /// temporary bound to the declaration changes the identity of
-    /// `TyKind::Param`.
+    /// the type parameter.
     assumptions: RefCell<Vec<Vec<ParamExpr>>>,
     /// Source-validation mode (`validate_comptime_templates`): compile-time
     /// control flow is checked with every arm visited and the declaration's
@@ -741,7 +747,7 @@ pub struct Checker<'c> {
     /// that borrows its element): as upstream's `ref` declaration binds a
     /// `!lit.ref` value and makes every use of its name an lvalue of the
     /// referent, a read of such a name reads through. The declaration
-    /// decides it, never the binding's `TyKind::Ref` type
+    /// decides it, never the binding's `!lit.ref` type
     /// ([`Self::lookup_ref_binding`]).
     ref_bindings: HashSet<mojito_types::origin::OwnerId>,
     /// While an in-place operator over an element is selected
@@ -785,7 +791,7 @@ pub struct Checker<'c> {
     /// `enclosing_param_decls`.
     classifying_param_decls: std::cell::RefCell<Vec<ParamDecl>>,
     /// The `Ty` denoted by a bare `Self` while checking a struct's members (the
-    /// struct type) or a trait's requirements (`TyKind::SelfType`). `None` elsewhere.
+    /// struct type) or a trait's requirements (its abstract `Self`). `None` elsewhere.
     self_ty: Option<TableType>,
     /// Trait-associated comptime requirements in scope while checking a trait's
     /// own method requirement signatures, so `Self.Element` can resolve.
@@ -1148,6 +1154,17 @@ impl<'c> Checker<'c> {
             .is_some_and(|ty| ty.isa::<T>(self.ctx))
     }
 
+    /// Whether `error`, the type a signature raises, is the one that never is.
+    fn is_never(&self, error: &Ty) -> bool {
+        self.asked(error).isa::<NeverType>(self.ctx)
+    }
+
+    /// The struct `name` applied to `arguments`, as the check's rules still
+    /// over a `Ty` read it ([`Seam::applied`]).
+    fn instance_of(&self, name: &str, arguments: &[TyArg]) -> Result<Ty, TypeError> {
+        self.held_type(held(self.seam.applied(name, arguments))?)
+    }
+
     /// [`table_type`] in the check's context.
     fn table_type(&self, ty: Ty) -> Result<TableType, TypeError> {
         table_type(self.ctx, ty)
@@ -1178,10 +1195,10 @@ impl<'c> Checker<'c> {
     /// passed in registers; a closure's storage is a struct, passed as its
     /// captures allow.
     pub(crate) fn memory_only(&self, ty: &Ty) -> bool {
-        let function = ty.callable().is_some();
-        !mojito_types::types::trivially_register_passable_leaf(ty.kind())
-            && !function
-            && self.register_passability(self.asked(ty)) != traits::RegisterPassability::Proven
+        let held = self.asked(ty);
+        !held.trivially_register_passable_leaf(self.ctx)
+            && !ty.is_function()
+            && self.register_passability(held) != traits::RegisterPassability::Proven
     }
 
     /// Whether a parameter declared with `convention` and type `declared`
@@ -1417,7 +1434,7 @@ impl<'c> Checker<'c> {
             || self
                 .raising_context
                 .last()
-                .is_some_and(|error| error.as_ref().is_some_and(|ty| *ty != TyKind::Never))
+                .is_some_and(|error| error.as_ref().is_some_and(|ty| !self.is_never(ty)))
     }
 
     fn require_error(&self, operation: impl Into<String>, error: Ty) -> Result<(), TypeError> {
@@ -1625,7 +1642,7 @@ impl<'c> Checker<'c> {
             return Ok(None);
         };
         Ok(Some(mojito_checked::checked::ConversionMaterialization {
-            instantiated_args: self.conversion_instantiation(&selected, None),
+            instantiated_args: self.conversion_instantiation(&selected, None)?,
             constructor: selected.target,
             ty: to.clone(),
             reads: !selected.consumes_source,
@@ -1886,35 +1903,45 @@ impl<'c> Checker<'c> {
     /// binding or argument site.
     /// The signature of the function the type `to` inflates
     /// ([`Self::register_inflated_function`]); `None` for any other type.
-    fn inflated_signature(&self, to: &Ty) -> Option<Ty> {
-        let (name, _) = to.kind().as_non_pointer_struct()?;
-        if !mojito_symbol::symbol::is_inflated_function_name(name) {
+    fn inflated_signature(&self, to: AstType) -> Option<AstType> {
+        let applied = to.non_pointer_struct(self.ctx)?;
+        if !mojito_symbol::symbol::is_inflated_function_name(&applied.symbol) {
             return None;
         }
-        let signature = self.structs.get(name)?.callable_conformance.as_ref()?;
-        Some(signature.ty().clone())
+        let info = self.structs.get(applied.symbol.as_str())?;
+        info.callable_conformance.as_ref().map(TableType::handle)
     }
 
     /// Whether `from`, a function's type or an overload set holding one,
     /// is the signature the type `to` inflates: the reference binds `to`
     /// as its inflated value.
     fn inflates_to(&self, from: &Ty, to: &Ty) -> bool {
-        self.inflated_signature(to)
-            .is_some_and(|signature| match from.kind() {
-                TyKind::Overload(candidates) => candidates
-                    .iter()
-                    .any(|candidate| self.coerces_by_origins(candidate, &signature)),
-                TyKind::Func(_) => self.coerces_by_origins(from, &signature),
-                _ if from.is_generic_function() => {
-                    self.coerces_by_origins(from, &signature)
-                        || same_generic_callable(from, &signature)
-                }
-                _ => false,
-            })
+        let Some(signature) = self.inflated_signature(self.asked(to)) else {
+            return false;
+        };
+        if let Some(candidates) = from.overloads() {
+            return candidates
+                .iter()
+                .any(|candidate| self.converts_by_origins(self.asked(candidate), signature));
+        }
+        let from = self.asked(from);
+        from.callable(self.ctx).is_some()
+            && (self.converts_by_origins(from, signature)
+                || from.same_generic_callable(self.ctx, signature))
     }
 
-    /// Whether `from` coerces to `to` ([`coerces`]), or does once each
-    /// origin's `mut=` argument whose origin both sides bind is left to
+    /// [`Self::converts_by_origins`] of two types a caller still over a `Ty`
+    /// holds. An overload set, which no handle stands for, coerces to itself
+    /// alone.
+    pub(super) fn coerces_by_origins(&self, from: &Ty, to: &Ty) -> bool {
+        match (self.seam.handle(from), self.seam.handle(to)) {
+            (Ok(from), Ok(to)) => self.converts_by_origins(from, to),
+            _ => from == to,
+        }
+    }
+
+    /// Whether `from` coerces to `to` ([`AstType::coerces`]), or does once
+    /// each origin's `mut=` argument whose origin both sides bind is left to
     /// those origins ([`Self::defer_bound_mutability`]): the checker
     /// relates bound origins by their own rule, an `ImmOrigin` cast of
     /// storage binding as the storage, so the value that follows each
@@ -1922,10 +1949,10 @@ impl<'c> Checker<'c> {
     /// spells over an unbound origin (`Span[mut=False, T, _]`) still
     /// decides, as upstream's converts only through an implicit
     /// constructor.
-    pub(super) fn coerces_by_origins(&self, from: &Ty, to: &Ty) -> bool {
-        mojito_types::types::coerces(from, to) || {
+    fn converts_by_origins(&self, from: AstType, to: AstType) -> bool {
+        from.coerces(self.ctx, to) || {
             let (from, to) = self.defer_bound_mutability(from, to);
-            mojito_types::types::coerces(&from, &to)
+            from.coerces(self.ctx, to)
         }
     }
 
@@ -1936,121 +1963,77 @@ impl<'c> Checker<'c> {
     /// a mutable instance, or one an instance may make mutable, reaches an
     /// immutable one only through a converting constructor, as upstream's
     /// `Span` view does.
-    fn defer_bound_mutability(&self, from: &Ty, to: &Ty) -> (Ty, Ty) {
-        // A member application whose origin is unbound (`C.IteratorType[_]`,
-        // a signature's `origin_of(x.f)` each call binds) holds the `mut=`
-        // argument it governs unsolved, which takes any value as the origin
-        // does.
-        if let (
-            TyKind::Assoc {
-                base,
-                name,
-                args: from_args,
-            },
-            TyKind::Assoc {
-                base: to_base,
-                name: to_name,
-                args: to_args,
-            },
-        ) = (from.kind(), to.kind())
-            && base == to_base
-            && name == to_name
-            && from_args.len() == to_args.len()
-            && to_args.iter().any(|argument| {
-                matches!(
-                    argument,
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..)
-                )
-            })
-        {
-            let to_args = to_args
-                .iter()
-                .zip(from_args)
-                .map(|(target, source)| {
-                    if target.is_unsolved() && matches!(source, TyArg::Val(_)) {
-                        source.clone()
-                    } else {
-                        target.clone()
-                    }
-                })
-                .collect();
-            return (
-                from.clone(),
-                to.reusing(TyKind::Assoc {
-                    base: to_base.clone(),
-                    name: to_name.clone(),
-                    args: to_args,
-                }),
-            );
+    fn defer_bound_mutability(&self, from: AstType, to: AstType) -> (AstType, AstType) {
+        let ctx = self.ctx;
+        if let Some(to) = member_with_open_mutability(ctx, from, to) {
+            return (from, to);
         }
-        let (TyKind::Struct(name, from_args), TyKind::Struct(to_name, to_args)) =
-            (from.kind(), to.kind())
+        let (Some(held), Some(expected)) =
+            (from.non_pointer_struct(ctx), to.non_pointer_struct(ctx))
         else {
-            return (from.clone(), to.clone());
+            return (from, to);
         };
-        if name != to_name
-            || from_args.len() != to_args.len()
-            || from.is_simd()
-            || from.is_pointer()
-            || to.is_pointer()
-        {
-            return (from.clone(), to.clone());
+        if held.symbol != expected.symbol || held.args.len() != expected.args.len() {
+            return (from, to);
         }
-        let decls = self.structs.get(name).map(|info| info.params.decls());
-        let deferred = |arguments: &[TyArg]| {
-            decls.map_or_else(
-                || arguments.to_vec(),
-                |decls| {
-                    mojito_types::types::defer_origin_decided_mutability(decls, arguments.to_vec())
-                },
-            )
+        let generator =
+            (self.structs.get(held.symbol.as_str())).map(|info| info.params.generator(ctx));
+        let declared = generator
+            .as_ref()
+            .map(|generator| DeclaredParams::new(ctx, generator));
+        let decided = |arguments: &[PayloadTyArg]| {
+            declared
+                .as_ref()
+                .map_or_default(|declared| origin_decided_mutabilities(ctx, declared, arguments))
         };
-        let (from_deferred, to_deferred) = (deferred(from_args), deferred(to_args));
+        let (from_decided, to_decided) = (decided(&held.args), decided(&expected.args));
         // A raw `!lit.origin<m>` binder the struct declares itself
         // (`_mlir_origin: _LitOriginTypeOfMut[mut]`, `Origin`'s own)
         // casts to its immutable form as an attribute, so its `mut=` still
         // follows it; a struct holding an `Origin` value converts by its
         // constructor, whatever raw binder its origin parameter implies
         // (`$_mlir_origin_o`).
-        let converts_to_immutable = decls.is_none_or(|decls| {
-            !decls.iter().any(|decl| {
-                matches!(decl, ParamDecl::Origin { lit: true, .. })
-                    && !decl.is_raw_origin_binder(decls)
-            })
+        let converts_to_immutable = declared.as_ref().is_none_or(|declared| {
+            !(declared.params().iter())
+                .any(|param| param.is_raw_origin() && declared.raw_origin_source(param).is_none())
         });
-        let mut from_out = Vec::with_capacity(from_args.len());
-        let mut to_out = Vec::with_capacity(to_args.len());
-        for (index, (a, b)) in from_args.iter().zip(to_args).enumerate() {
-            match (a, b) {
-                (TyArg::Ty(a), TyArg::Ty(b)) => {
-                    let (a, b) = self.defer_bound_mutability(a, b);
-                    from_out.push(TyArg::Ty(a));
-                    to_out.push(TyArg::Ty(b));
+        let mut from_out = Vec::with_capacity(held.args.len());
+        let mut to_out = Vec::with_capacity(expected.args.len());
+        for (index, (a, b)) in held.args.iter().zip(&expected.args).enumerate() {
+            let (a, b) = match (a, b) {
+                (PayloadTyArg::Ty(a), PayloadTyArg::Ty(b)) => {
+                    let (a, b) = self.defer_bound_mutability(AstType(*a), AstType(*b));
+                    (PayloadTyArg::Ty(a.0), PayloadTyArg::Ty(b.0))
                 }
-                (TyArg::Val(_), TyArg::Val(_))
-                    if from_deferred[index].is_unsolved()
-                        && from_deferred[index] != *a
-                        && to_deferred[index] != *b
-                        && !matches!(
-                            (a.as_bool(), b.as_bool()),
-                            (Some(a), Some(b)) if a != b
-                        )
-                        && !(converts_to_immutable
-                            && b.as_bool() == Some(false)
-                            && a.as_residual().is_some()) =>
+                (PayloadTyArg::Val(value), PayloadTyArg::Val(expected))
+                    if let Some(from_open) = from_decided.get(index).and_then(Option::as_ref)
+                        && let Some(to_open) = to_decided.get(index).and_then(Option::as_ref)
+                        && !is_open(ctx, a)
+                        && !is_open(ctx, b) =>
                 {
-                    from_out.push(from_deferred[index].clone());
-                    to_out.push(to_deferred[index].clone());
+                    let known = |key: &ParamKey| match key.get(ctx).node.as_constant() {
+                        Some(PayloadValue::Bool(value)) => Some(*value),
+                        _ => None,
+                    };
+                    let differ = matches!((known(value), known(expected)),
+                        (Some(value), Some(expected)) if value != expected);
+                    let narrows = converts_to_immutable
+                        && known(expected) == Some(false)
+                        && value.get(ctx).node.as_constant().is_none();
+                    if differ || narrows {
+                        (a.clone(), b.clone())
+                    } else {
+                        (from_open.clone(), to_open.clone())
+                    }
                 }
-                _ => {
-                    from_out.push(a.clone());
-                    to_out.push(b.clone());
-                }
-            }
+                _ => (a.clone(), b.clone()),
+            };
+            from_out.push(a);
+            to_out.push(b);
         }
         (
-            from.reusing(TyKind::Struct(name.clone(), from_out)),
-            to.reusing(TyKind::Struct(name.clone(), to_out)),
+            AstType(application(ctx, &held.symbol, from_out)),
+            AstType(application(ctx, &held.symbol, to_out)),
         )
     }
 
@@ -2133,23 +2116,18 @@ impl<'c> Checker<'c> {
         ) {
             return true;
         }
-        if let TyKind::Param {
-            bounds,
-            callable_bound,
-            ..
-        } = to.kind()
-            && bounds
-                .iter()
-                .all(|bound| self.conforms_to(self.asked(from), bound))
-            && callable_bound.as_ref().is_none_or(|contract| {
-                self.declared_callable_contract(from)
-                    .is_some_and(|declared| callable_bound_accepts(&declared, contract))
+        let (held, expected) = (self.asked(from), self.asked(to));
+        if let Some(bounds) = expected.type_binder_bounds(self.ctx)
+            && bounds.iter().all(|bound| self.conforms_to(held, bound))
+            && expected.callable_bound(self.ctx).is_none_or(|contract| {
+                self.declared_callable_contract(held)
+                    .is_some_and(|declared| declared.callable_bound_accepts(self.ctx, contract))
             })
         {
             return true;
         }
         if from.is_generic_function() && to.is_generic_function() {
-            return callable_bound_accepts(from, to);
+            return held.callable_bound_accepts(self.ctx, expected);
         }
         let (
             Some(FuncGeneratorTy { decls, func }),
@@ -2171,20 +2149,21 @@ impl<'c> Checker<'c> {
         else {
             return false;
         };
-        let instantiated = Ty::new(TyKind::Func(Box::new(FuncTy {
+        let instantiated = Ty::func(FuncTy {
             names: (0..func.params.len())
                 .map(|index| format!("arg{index}"))
                 .collect(),
             defaults: None,
             ..func.map_types(|ty| substitute(ty, &subst))
-        })));
+        });
         self.coerces_by_origins(&instantiated, to)
     }
 
     /// The closure trait of a closure's own value `ty`, its storage struct,
     /// with the closure's full signature; `None` for any other type.
-    fn closure_contract(&self, ty: &Ty) -> Option<Ty> {
-        is_closure_storage(ty)
+    fn closure_contract(&self, ty: AstType) -> Option<AstType> {
+        ty.non_pointer_struct(self.ctx)
+            .is_some_and(|applied| mojito_symbol::symbol::is_closure_storage_name(&applied.symbol))
             .then(|| self.declared_callable_contract(ty))
             .flatten()
     }
@@ -2194,10 +2173,10 @@ impl<'c> Checker<'c> {
     /// `def(...)` value. Runtime retargeting uses the latter only when the value
     /// is a callable struct.
     fn indirect_callable_target(&self, callable: &Ty) -> Option<String> {
-        if let Some((name, _)) = callable.kind().as_non_pointer_struct() {
+        if let Some(applied) = self.asked(callable).non_pointer_struct(self.ctx) {
             return self
                 .structs
-                .get(name)
+                .get(applied.symbol.as_str())
                 .and_then(|info| info.callable_target.clone());
         }
         callable_contract_target(callable)
@@ -2209,22 +2188,19 @@ impl<'c> Checker<'c> {
     /// storage and an inflated function type among them) and a type
     /// parameter through its bound. Defining a shape-compatible `__call__`
     /// is not enough, and a function value's own type conforms to none.
-    fn declared_callable_contract(&self, actual: &Ty) -> Option<Ty> {
-        match actual.kind() {
-            TyKind::Param {
-                callable_bound: Some(bound),
-                ..
-            } => Some((*bound).clone()),
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
-                let info = self.structs.get(name)?;
-                let contract = info.callable_conformance.as_ref()?;
-                Some(substitute(
-                    contract.ty(),
-                    &struct_subst(info.params.decls(), arguments),
-                ))
-            }
-            _ => None,
+    fn declared_callable_contract(&self, actual: AstType) -> Option<AstType> {
+        if let Some(bound) = actual.callable_bound(self.ctx) {
+            return Some(bound);
         }
+        let applied = actual.non_pointer_struct(self.ctx)?;
+        let info = self.structs.get(applied.symbol.as_str())?;
+        let contract = info.callable_conformance.as_ref()?;
+        let arguments = self.seam.arguments(&applied.args).ok()?;
+        let contract = substitute(
+            contract.ty(),
+            &struct_subst(info.params.decls(), &arguments),
+        );
+        self.seam.handle(&contract).ok()
     }
 
     fn validate_callable_parameter_bounds(
@@ -2262,7 +2238,7 @@ impl<'c> Checker<'c> {
             // A member read the substitution closed (`InnerIteratorType.
             // Element` at `_ListIter[Int, o]`) is the type it reads.
             let contract = self.resolve_assoc_ty(&contract);
-            let Some(actual_contract) = self.declared_callable_contract(actual) else {
+            let Some(actual_contract) = self.declared_callable_contract(self.asked(actual)) else {
                 return Err(TypeError::TraitNotSatisfied {
                     param: name.clone(),
                     ty: actual.to_string(),
@@ -2273,7 +2249,8 @@ impl<'c> Checker<'c> {
                     ),
                 });
             };
-            if !callable_bound_accepts(&actual_contract, &contract) {
+            if !actual_contract.callable_bound_accepts(self.ctx, self.asked(&contract)) {
+                let actual_contract = self.held_type(actual_contract)?;
                 // An inflated function type is spelled as the signature it
                 // inflates, as the pin names the function passed.
                 let shown = if mojito_symbol::symbol::inflated_callee(actual).is_some() {
@@ -2322,9 +2299,12 @@ impl<'c> Checker<'c> {
             };
             let traits = match (bound.as_value(), bound.as_residual()) {
                 (Some(CtValue::Trait(traits)), _) => traits.clone(),
-                (_, Some(expr)) => match expr.meta().as_value().map(Ty::kind) {
-                    Some(TyKind::AnyTrait(traits)) => traits.clone(),
-                    _ => continue,
+                (_, Some(expr)) => match self
+                    .value_type(expr)
+                    .and_then(|ty| ty.metatype_traits(self.ctx))
+                {
+                    Some(traits) => traits,
+                    None => continue,
                 },
                 _ => continue,
             };
@@ -2452,7 +2432,7 @@ impl<'c> Checker<'c> {
         else {
             return Ok(None);
         };
-        let instantiated_args = self.conversion_instantiation(&materialize, None);
+        let instantiated_args = self.conversion_instantiation(&materialize, None)?;
         Ok(Some(SelectedConversion {
             materialization: Some(mojito_checked::checked::ConversionMaterialization {
                 constructor: materialize.target,
@@ -2479,33 +2459,34 @@ impl<'c> Checker<'c> {
         &self,
         selected: &SelectedConversion,
         source: Option<&Expr>,
-    ) -> Vec<TyArg> {
+    ) -> Result<Vec<TyArg>, TypeError> {
         let constructed = &selected.constructed;
-        let TyKind::Struct(name, _) = constructed.kind() else {
-            return Vec::new();
+        let instance = self.asked(constructed);
+        let Some(applied) =
+            (instance.dyn_cast::<StructType>(self.ctx)).filter(|_| !instance.is_pointer(self.ctx))
+        else {
+            return Ok(Vec::new());
         };
-        if constructed.is_pointer() {
-            return Vec::new();
-        }
-        let Some(info) = self.structs.get(name).filter(|_| {
+        let Some(info) = self.structs.get(applied.symbol.as_str()).filter(|_| {
             mojito_symbol::symbol::lifecycle_constructor(&selected.target)
                 .is_some_and(|(_, method)| method == "__init__")
         }) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let constructed = match (selected.borrowed_origin, source) {
-            (Some(id), Some(source)) => self.reference_argument(source).map_or_else(
-                || constructed.clone(),
-                |(origin, lent)| {
-                    instance_with_origin(info.params.decls(), constructed, id, &origin, |decl| {
-                        self.origin_mutability_slot(decl, &origin, lent.as_ref())
-                    })
-                },
-            ),
+            (Some(id), Some(source)) => match self.reference_argument(source) {
+                Some((origin, lent)) => self.instance_with_origin(
+                    info.params.decls(),
+                    constructed,
+                    (id, &origin),
+                    |decl| self.origin_mutability_slot(decl, &origin, lent.as_ref()),
+                )?,
+                None => constructed.clone(),
+            },
             _ => constructed.clone(),
         };
-        let Some((_, arguments)) = mojito_types::types::nominal_parts(&constructed) else {
-            return Vec::new();
+        let Some((name, arguments)) = mojito_types::types::nominal_parts(&constructed) else {
+            return Ok(Vec::new());
         };
         let decls = info.decls();
         let arguments = info.view_arguments(&arguments);
@@ -2537,7 +2518,54 @@ impl<'c> Checker<'c> {
                 *argument = TyArg::expr(value.clone());
             }
         }
-        instantiated
+        Ok(instantiated)
+    }
+
+    /// `instance`, an instance of the struct declaring `params`, with the
+    /// origin binder `id` bound to `origin` where the instance leaves it
+    /// unbound, and the `mut=` binder governing it the value `mutability`
+    /// gives that binder where the instance leaves it undecided.
+    fn instance_with_origin(
+        &self,
+        params: &[ParamDecl],
+        instance: &Ty,
+        (id, origin): (
+            mojito_types::origin::OriginParamId,
+            &mojito_types::origin::Origin,
+        ),
+        mutability: impl Fn(&ParamDecl) -> ParamExpr,
+    ) -> Result<Ty, TypeError> {
+        let Some((name, arguments)) = mojito_types::types::nominal_parts(instance) else {
+            return Ok(instance.clone());
+        };
+        if arguments.len() != params.len() {
+            return Ok(instance.clone());
+        }
+        let governing = match struct_origin_decl(params, id) {
+            Some(ParamDecl::Origin {
+                mutability: mojito_types::types::OriginMutability::Binder(binder),
+                ..
+            }) => Some(&binder.id),
+            _ => None,
+        };
+        let arguments = params
+            .iter()
+            .zip(arguments.iter())
+            .map(|(decl, argument)| match (decl, argument) {
+                (
+                    ParamDecl::Origin { origin: slot, .. },
+                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
+                ) if *slot == id => TyArg::origin_for(decl, origin.clone()),
+                (_, argument) if argument.is_unsolved() && governing == Some(decl.id()) => {
+                    TyArg::expr(mutability(decl))
+                }
+                _ => argument.clone(),
+            })
+            .collect::<Vec<_>>();
+        // A raw `_mlir_origin` binder holds the origin its sibling now does.
+        let mut arguments = arguments;
+        ParamDecl::place_raw_origins(params, &mut arguments);
+        self.instance_of(name, &arguments)
     }
 
     /// The instance the converting constructor `sig` of `name` builds
@@ -2553,20 +2581,20 @@ impl<'c> Checker<'c> {
         sig: &MethodSig,
         origins: &crate::checker::origins::ConstructorOriginBindings,
         to: &Ty,
-    ) -> Ty {
+    ) -> Result<Ty, TypeError> {
         let (Some(refined), Some(instance)) = (&sig.refined_self, self.self_instance_ty(name))
         else {
-            return to.clone();
+            return Ok(to.clone());
         };
         let (Some((_, refinement)), Some((_, binders)), Some((_, target))) = (
             mojito_types::types::nominal_parts(refined.ty()),
             mojito_types::types::nominal_parts(&instance),
             mojito_types::types::nominal_parts(to),
         ) else {
-            return to.clone();
+            return Ok(to.clone());
         };
         if refinement.len() != target.len() || binders.len() != target.len() {
-            return to.clone();
+            return Ok(to.clone());
         }
         let mut arguments: Vec<TyArg> = refinement
             .iter()
@@ -2601,7 +2629,7 @@ impl<'c> Checker<'c> {
                 }
             }
         }
-        TyKind::Struct(SymbolRef::new(name), arguments).into()
+        self.instance_of(name, &arguments)
     }
 
     /// Whether `sig`'s refined `out self`, with the own origin binders
@@ -2679,9 +2707,9 @@ impl<'c> Checker<'c> {
     ) -> Result<Option<SelectedConversion>, TypeError> {
         // `SIMD`'s declared `@implicit` initializers take every dtype; an
         // instance their body rejects fails its own assert.
-        let Some((name, args)) = mojito_types::types::nominal_parts(to).filter(|_| {
-            matches!(to.kind(), TyKind::Struct(..)) && !to.is_pointer() && !to.is_string_literal()
-        }) else {
+        let Some((name, args)) = mojito_types::types::nominal_parts(to)
+            .filter(|_| !to.is_pointer() && !to.is_string_literal())
+        else {
             return Ok(None);
         };
         let name = name.to_string();
@@ -2720,7 +2748,7 @@ impl<'c> Checker<'c> {
                     && converts_one_argument(sig)
                     && sig.refined_self.as_ref().is_none_or(|refined| {
                         self.self_instance_ty(name).is_some_and(|instance| {
-                            declarations::refinement_admits(
+                            self.refinement_admits(
                                 refined.ty(),
                                 &instance,
                                 sig.declared.decls(),
@@ -2766,7 +2794,7 @@ impl<'c> Checker<'c> {
                 let own_origins = origins::declared_origin_binders(sig.declared.decls())
                     .filter_map(|id| origins.tail(id).map(|origin| (id, origin)))
                     .collect::<HashMap<_, _>>();
-                let constructed = self.conversion_constructed(name, sig, &origins, to);
+                let constructed = self.conversion_constructed(name, sig, &origins, to).ok()?;
                 // The capability a source place lends a `ref[o]` parameter
                 // over an own binder, which the borrow takes.
                 let lent_mutable = source
@@ -2949,7 +2977,7 @@ impl<'c> Checker<'c> {
         // A constructor restates its struct's parameters, so the conversion
         // passes the constructed instance's binder prefix, then the
         // constructor's own arguments, as any construction does.
-        let instantiation = self.conversion_instantiation(&selected, Some(expression));
+        let instantiation = self.conversion_instantiation(&selected, Some(expression))?;
         let SelectedConversion {
             target,
             source_borrow,
@@ -3036,8 +3064,9 @@ impl<'c> Checker<'c> {
         // A function's reference at the type it inflated to where it bound
         // a `def(...)` bound ([`Self::inflate_function_argument`]).
         if self.inflates_to(from, to)
-            && let Some(signature) = self.inflated_signature(to)
+            && let Some(signature) = self.inflated_signature(self.asked(to))
         {
+            let signature = self.held_type(signature)?;
             // The inflation is the reference's one operation record.
             let mut record = self.record_at(expression.source_span());
             record.clear_operation_record();
@@ -3048,7 +3077,7 @@ impl<'c> Checker<'c> {
                 }));
             return Ok(true);
         }
-        if let TyKind::Overload(candidates) = from.kind() {
+        if let Some(candidates) = from.overloads() {
             let matches: Vec<_> = candidates
                 .iter()
                 .filter(|candidate| self.value_coerces(candidate, to))
@@ -3194,9 +3223,11 @@ impl<'c> Checker<'c> {
             return Ok(());
         }
 
-        if let (TyKind::ComptimeList(actual), TyKind::ComptimeList(expected)) =
-            (from.kind(), to.kind())
-        {
+        let list = |ty: &Ty| {
+            let list = self.asked(ty).dyn_cast::<ComptimeListType>(self.ctx)?.0;
+            self.held_type(list).ok()
+        };
+        if let (Some(actual), Some(expected)) = (list(from), list(to)) {
             let values = match &expression.kind {
                 ExprKind::ListLit(values) => Some(values.as_slice()),
                 ExprKind::Call { name, args, .. } if name == LangItem::List.linked() => {
@@ -3205,7 +3236,7 @@ impl<'c> Checker<'c> {
                 _ => None,
             };
             for value in values.into_iter().flatten() {
-                self.record_literal_materializations(value, actual, expected)?;
+                self.record_literal_materializations(value, &actual, &expected)?;
             }
         }
         Ok(())
@@ -3317,7 +3348,9 @@ impl<'c> Checker<'c> {
                         .is_some_and(|effects| effects.raises.is_some());
                     let indirect = result.is_some_and(|ty| {
                         memory_only(&ty)
-                            || (raises && !ty.kind().is_none_type() && *ty != TyKind::Never)
+                            || (raises
+                                && !self.asked(&ty).is_none_type(self.ctx)
+                                && !self.is_never(&ty))
                     });
                     let converted = conversion.as_ref().is_some_and(|ty| {
                         memory_only(ty)
@@ -3443,11 +3476,7 @@ impl<'c> Checker<'c> {
                 "{context} cannot contain references until keyword collectors carry origin metadata"
             )));
         }
-        Ok(TyKind::Struct(
-            SymbolRef::from(LangItem::StringDict),
-            vec![TyArg::Ty(element)],
-        )
-        .into())
+        self.instance_of(LangItem::StringDict.linked(), &[TyArg::Ty(element)])
     }
 
     /// Require `expr` to be usable as a condition (`if`/`while`/ternary/
@@ -3627,7 +3656,7 @@ const TRUTHINESS_CALL_ORDINAL: u32 = u32::MAX - 64;
 #[derive(Default)]
 struct ParamScopes {
     /// A declaration's checked type parameters. A bare `T` annotation
-    /// resolves to the complete `TyKind::Param`, including any anonymous
+    /// resolves to the complete type parameter, including any anonymous
     /// callable-trait contract. (A `def`'s *value* parameters are ordinary
     /// `Int` locals, not here.)
     types: Vec<HashMap<String, TableType>>,
@@ -4022,7 +4051,7 @@ impl StructInfo {
     /// The struct's origin binders — every `Origin`/`OriginSet` binder its
     /// checked list declares, infer-only ones included, with its
     /// `OriginParamId`, in declared order, as upstream binds every declared
-    /// origin. A struct instance's `TyKind::Struct` arguments carry one
+    /// origin. A struct instance's arguments carry one
     /// `TyArg::Origin` per binder, at its declared position.
     fn origin_decls(
         &self,
@@ -4179,11 +4208,8 @@ fn explicit_destroy_types(
         .own()
         .iter()
         .filter_map(|(name, info)| {
-            let self_ty = Ty::new(TyKind::Struct(
-                SymbolRef::new(name.clone()),
-                info.self_arguments(),
-            ));
-            (!checker.is_deinitable(checker.asked(&self_ty))).then(|| {
+            let self_ty = checker.seam.applied(name, &info.self_arguments());
+            self_ty.is_ok_and(|ty| !checker.is_deinitable(ty)).then(|| {
                 (
                     name.clone(),
                     mojito_dialect::declaration::ExplicitDestroyInfo {
@@ -4195,15 +4221,10 @@ fn explicit_destroy_types(
                         fields: info
                             .fields
                             .iter()
-                            .filter_map(|(field, ty)| match ty.ty().kind() {
-                                struct_ty
-                                    if let Some((field_ty, _)) =
-                                        struct_ty.as_non_pointer_struct()
-                                        && !checker.is_deinitable(ty.handle()) =>
-                                {
-                                    Some((field.clone(), field_ty.to_string()))
-                                }
-                                _ => None,
+                            .filter_map(|(field, ty)| {
+                                let applied = ty.handle().non_pointer_struct(checker.ctx)?;
+                                (!checker.is_deinitable(ty.handle()))
+                                    .then(|| (field.clone(), applied.symbol.clone()))
                             })
                             .collect(),
                     },
@@ -4389,48 +4410,77 @@ fn governing_mutability_argument(
         .and_then(|index| arguments.get(index).cloned())
 }
 
-/// `instance`, an instance of the struct declaring `params`, with the
-/// origin binder `id` bound to `origin` where the instance leaves it
-/// unbound, and the `mut=` binder governing it the value `mutability`
-/// gives that binder where the instance leaves it undecided.
-fn instance_with_origin(
-    params: &[ParamDecl],
-    instance: &Ty,
-    id: mojito_types::origin::OriginParamId,
-    origin: &mojito_types::origin::Origin,
-    mutability: impl Fn(&ParamDecl) -> ParamExpr,
-) -> Ty {
-    let Some((name, arguments)) = mojito_types::types::nominal_parts(instance) else {
-        return instance.clone();
+/// `to` with each `mut=` argument its unbound origin governs `from`'s.
+///
+/// Both read one associated type of one base, and `to` binds no origin
+/// (`C.IteratorType[_]`, a signature's `origin_of(x.f)` each call binds): it
+/// holds the `mut=` argument that origin governs unsolved, which takes any value
+/// as the origin does. `None` for any other two types.
+fn member_with_open_mutability(ctx: &Context, from: AstType, to: AstType) -> Option<AstType> {
+    let (held, expected) = (
+        from.dyn_cast::<ParamType>(ctx)?,
+        to.dyn_cast::<ParamType>(ctx)?,
+    );
+    let (
+        ParamTypeBody::Assoc { base, name, args },
+        ParamTypeBody::Assoc {
+            base: to_base,
+            name: to_name,
+            args: to_args,
+        },
+    ) = (&held.0, &expected.0)
+    else {
+        return None;
     };
-    if arguments.len() != params.len() {
-        return instance.clone();
+    let one_member = AstType(*base).is_equal_canon(ctx, AstType(*to_base))
+        && name == to_name
+        && args.len() == to_args.len();
+    if !one_member || !(to_args.iter()).any(|argument| is_unbound_origin(ctx, argument)) {
+        return None;
     }
-    let governing = match struct_origin_decl(params, id) {
-        Some(ParamDecl::Origin {
-            mutability: mojito_types::types::OriginMutability::Binder(binder),
-            ..
-        }) => Some(&binder.id),
-        _ => None,
-    };
-    let arguments = params
-        .iter()
-        .zip(arguments.iter())
-        .map(|(decl, argument)| match (decl, argument) {
-            (
-                ParamDecl::Origin { origin: slot, .. },
-                TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
-            ) if *slot == id => TyArg::origin_for(decl, origin.clone()),
-            (_, argument) if argument.is_unsolved() && governing == Some(decl.id()) => {
-                TyArg::expr(mutability(decl))
-            }
-            _ => argument.clone(),
+    let args = (to_args.iter().zip(args))
+        .map(|(target, source)| match source {
+            PayloadTyArg::Val(_) if is_open(ctx, target) => source.clone(),
+            _ => target.clone(),
         })
-        .collect::<Vec<_>>();
-    // A raw `_mlir_origin` binder holds the origin its sibling now does.
-    let mut arguments = arguments;
-    ParamDecl::place_raw_origins(params, &mut arguments);
-    TyKind::Struct(SymbolRef::new(name), arguments).into()
+        .collect();
+    let member = ParamTypeBody::Assoc {
+        base: *to_base,
+        name: to_name.clone(),
+        args,
+    };
+    Some(AstType(ParamType::get(ctx, member).into()))
+}
+
+/// For each of `arguments`, an instance of a struct declaring `declared`, the
+/// unsolved argument its slot holds when it is the `mut=` of an origin the
+/// instance binds, which that origin decides.
+///
+/// A comparison that relates origins by their own rule (an `ImmOrigin` cast of
+/// storage within another) reads the instance so.
+fn origin_decided_mutabilities(
+    ctx: &Context,
+    declared: &DeclaredParams<'_>,
+    arguments: &[PayloadTyArg],
+) -> Vec<Option<PayloadTyArg>> {
+    if arguments.len() != declared.params().len() {
+        return Vec::new();
+    }
+    let decided = |param: &DeclaredParam<'_>| {
+        param.is_mutability
+            && declared
+                .governed_origin_position(ctx, param)
+                .is_some_and(|origin| !is_unbound_origin(ctx, &arguments[origin]))
+    };
+    (declared.params().iter())
+        .map(|param| decided(param).then(|| param.unsolved(ctx)))
+        .collect()
+}
+
+/// Whether `argument` leaves its origin to each use.
+fn is_unbound_origin(ctx: &Context, argument: &PayloadTyArg) -> bool {
+    matches!(argument, PayloadTyArg::Origin { origin, .. }
+        if matches!(origin.get(ctx), OriginPayload::Unbound))
 }
 
 /// How a body's `return` meets its result.
@@ -4451,7 +4501,7 @@ enum BodyResult {
 /// clauses attach to the last one — so each type-bodied application validates
 /// arity, bounds, defaults, and declaration constraints through the same
 /// `resolve_use_params` contract as a struct application. A type body is
-/// lowered once to a symbolic template (`TyKind::Param` / a residual) and
+/// lowered once to a symbolic template (a type parameter / a residual) and
 /// substituted per application; a Bool body is lowered once to a symbolic
 /// [`GenericConstraint`] and inlined into the consuming proposition per
 /// application. Aliases lower sequentially at declaration, so a body may
@@ -4582,7 +4632,7 @@ enum MemberTemplate {
 /// (`comptime Buf[n: Int] = Fixed[n]`) or a value (`comptime plus[k: Int] =
 /// Self.n + k`). The body is lowered once with the member's own parameters
 /// in scope, so the resulting `template` carries them symbolically
-/// (`TyKind::Param`, a residual, `Origin::Param`); concrete resolution
+/// (a type parameter, a residual, `Origin::Param`); concrete resolution
 /// substitutes an application's arguments into it. The raw
 /// `TypeParam`s are retained (rather than classified `ParamDecl`s) so the
 /// argument-to-parameter binding can distinguish type, value, and origin kinds.
@@ -4693,7 +4743,7 @@ impl ParameterizedMember {
 
 /// The checked signature of a trait: required methods plus associated
 /// compile-time facts. A method requirement's signature may mention
-/// `TyKind::SelfType` (the conforming type).
+/// the trait's abstract `Self` (the conforming type).
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct TraitInfo {
     refines: Vec<String>,
@@ -5028,7 +5078,7 @@ impl CapturePolicy {
 }
 
 /// Origin-specialization metadata for one declaration in an overload set.
-/// Entries are registered in the same order as `TyKind::Overload` candidates.
+/// Entries are registered in the same order as the overload set's candidates.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct CallableOriginSignature {
     /// See [`MethodSig::view_return`]; the free-function twin.
@@ -5319,7 +5369,7 @@ mod calls;
 
 mod builtins;
 
-pub use builtins::{builtin_copy_is_value_read, callable_environment_coerces};
+pub use builtins::builtin_copy_is_value_read;
 
 mod operators;
 
@@ -5339,7 +5389,7 @@ mod scopes;
 mod origins;
 
 pub use mojito_symbol::symbol::callable_contract_target;
-pub use mojito_types::types::{callable_bound_accepts, callable_contract_ty};
+pub use mojito_types::types::callable_contract_ty;
 
 mod traits;
 

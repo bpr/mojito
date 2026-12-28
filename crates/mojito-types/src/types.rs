@@ -1405,7 +1405,15 @@ impl Ty {
 
     /// Whether this is a function type or a set of them one name denotes.
     pub fn is_function_or_overload(&self) -> bool {
-        self.is_function() || matches!(self.kind(), TyKind::Overload(_))
+        self.is_function() || self.overloads().is_some()
+    }
+
+    /// The functions one name denotes, when this is their set's type.
+    pub fn overloads(&self) -> Option<&[Self]> {
+        match self.kind() {
+            TyKind::Overload(candidates) => Some(candidates),
+            _ => None,
+        }
     }
 
     /// Whether this is a generic function's type
@@ -6664,47 +6672,6 @@ pub fn defer_mutability_arguments(decls: &[ParamDecl], arguments: Vec<TyArg>) ->
         .collect()
 }
 
-/// `arguments`, an instance of a struct declaring `decls`, with each
-/// origin's `mut=` argument whose origin is bound unsolved.
-///
-/// It is the instance as far as its origins decide it, which a comparison
-/// that relates origins by their own rule (an `ImmOrigin` cast of storage
-/// within another) reads, since each such `mut=` value follows its origin;
-/// one beside an [`Origin::Unbound`](crate::origin::Origin::Unbound) stays.
-pub fn defer_origin_decided_mutability(decls: &[ParamDecl], arguments: Vec<TyArg>) -> Vec<TyArg> {
-    if arguments.len() != decls.len()
-        || !decls
-            .iter()
-            .any(|decl| decl.is_origin_mutability_binder(decls))
-    {
-        return arguments;
-    }
-    let decided: Vec<bool> = decls
-        .iter()
-        .map(|decl| {
-            decl.is_origin_mutability_binder(decls)
-                && ParamDecl::governing_origin_position(decls, decl.id()).is_some_and(|governing| {
-                    !matches!(
-                        arguments[governing],
-                        TyArg::Origin(crate::origin::Origin::Unbound, ..)
-                    )
-                })
-        })
-        .collect();
-    decls
-        .iter()
-        .zip(arguments)
-        .zip(decided)
-        .map(|((decl, argument), decided)| {
-            if decided {
-                TyArg::unsolved(decl)
-            } else {
-                argument
-            }
-        })
-        .collect()
-}
-
 /// A declaration's parameter list as its source spells it, `[a: Int, T:
 /// Copyable]`.
 pub fn write_param_decls(f: &mut fmt::Formatter<'_>, decls: &[ParamDecl]) -> fmt::Result {
@@ -7555,8 +7522,8 @@ pub fn splats_to(ty: &TyKind, dtype: &SimdDtype) -> bool {
 /// `AnyTrait[def(...)]`), so no thin or capturing value converts to it;
 /// only a value already of that type binds.
 ///
-/// Comptime callable *bounds* stay on the permissive
-/// `callable_environment_coerces` below.
+/// A `def(...)` *bound* takes any environment, which the dialects' rule
+/// (`mojito_dialect::type_facts::environment_coerces`) answers.
 pub fn callable_environment_value_coerces(
     from: &crate::origin::CallableEnvironment,
     to: &crate::origin::CallableEnvironment,
@@ -7568,7 +7535,7 @@ pub fn callable_environment_value_coerces(
     }
 }
 
-pub fn callable_environment_coerces(
+fn callable_environment_coerces(
     from: &crate::origin::CallableEnvironment,
     to: &crate::origin::CallableEnvironment,
 ) -> bool {
@@ -7577,17 +7544,6 @@ pub fn callable_environment_coerces(
         return true;
     }
     match (from, to) {
-        // An unqualified callable contract does not constrain the environment
-        // in the *bound* channel: a supplied callable argument against `F:
-        // def(...)` may capture (upstream accepts this — see
-        // `subscript_call_contracts.mojo`), so `unify`,
-        // `callable_bound_accepts`, and the ops' verifiers stay on this
-        // permissive predicate. Runtime value coercion uses the strict
-        // `callable_environment_value_coerces` above.
-        (
-            CallableEnvironment::Thin | CallableEnvironment::Capturing(_),
-            CallableEnvironment::Default,
-        ) => true,
         // A non-capturing callable satisfies every `capturing[...]` contract:
         // its capture set is empty, a subset of any allowed origin set
         // (upstream accepts a thin function for a capturing funarg).
@@ -7695,123 +7651,6 @@ pub fn callable_contract_ty(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// Whether a concrete monomorphic callable implementation fulfills an
-/// anonymous `def(...)` trait contract.
-///
-/// This is intentionally directional: non-raising/read-only implementations
-/// may fulfill raising/mutable contracts, but not vice versa. Binder
-/// constraints are directional the other way (upstream 2026-08): every `where`
-/// constraint the implementation declares must be declared by the contract —
-/// otherwise calls through the contract could violate the implementation's
-/// precondition — while an unconstrained implementation may serve a
-/// constrained contract.
-pub fn callable_bound_accepts(actual: &Ty, contract: &Ty) -> bool {
-    if actual.is_generic_function() || contract.is_generic_function() {
-        let (Some((actual_decls, actual)), Some((contract_decls, contract))) = (
-            erase_generic_callable_binders(actual),
-            erase_generic_callable_binders(contract),
-        ) else {
-            return false;
-        };
-        let strip = |decl: &ParamDecl| {
-            let mut decl = decl.clone();
-            if let Some(constraints) = decl.constraints_mut() {
-                constraints.clear();
-            }
-            decl
-        };
-        let constraints_of = |decl: &ParamDecl| decl.constraints().to_vec();
-        let structural = actual_decls.len() == contract_decls.len()
-            && actual_decls
-                .iter()
-                .zip(&contract_decls)
-                .all(|(actual, contract)| strip(actual) == strip(contract));
-        let constraints_declared =
-            actual_decls
-                .iter()
-                .zip(&contract_decls)
-                .all(|(actual, contract)| {
-                    let declared = constraints_of(contract);
-                    constraints_of(actual)
-                        .iter()
-                        .all(|constraint| declared.contains(constraint))
-                });
-        return structural && constraints_declared && callable_bound_accepts(&actual, &contract);
-    }
-
-    let (TyKind::Func(actual_func), TyKind::Func(contract_func)) = (actual.kind(), contract.kind())
-    else {
-        return false;
-    };
-    let FuncTy {
-        environment: actual_environment,
-        params: actual_params,
-        ret: actual_ret,
-        required: actual_required,
-        variadic: actual_variadic,
-        kw_variadic: actual_kw_variadic,
-        positional_only: actual_positional_only,
-        keyword_only: actual_keyword_only,
-        raises: actual_raises,
-        error: actual_error,
-        conventions: actual_conventions,
-        ref_params: actual_ref_params,
-        ref_return: actual_ref_return,
-        ..
-    } = &**actual_func;
-    let FuncTy {
-        environment: contract_environment,
-        params: contract_params,
-        ret: contract_ret,
-        required: contract_required,
-        variadic: contract_variadic,
-        kw_variadic: contract_kw_variadic,
-        positional_only: contract_positional_only,
-        keyword_only: contract_keyword_only,
-        raises: contract_raises,
-        error: contract_error,
-        conventions: contract_conventions,
-        ref_params: contract_ref_params,
-        ref_return: contract_ref_return,
-        ..
-    } = &**contract_func;
-
-    callable_environment_coerces(actual_environment, contract_environment)
-        && actual_params.len() == contract_params.len()
-        && actual_params
-            .iter()
-            .zip(contract_params)
-            .all(|(actual, contract)| actual == contract)
-        && coerces(actual_ret, contract_ret)
-        && actual_required.len() == contract_required.len()
-        && actual_required
-            .iter()
-            .zip(contract_required)
-            .all(|(actual, contract)| !*actual || *contract)
-        && actual_variadic.is_none()
-        && contract_variadic.is_none()
-        && actual_kw_variadic == contract_kw_variadic
-        && actual_positional_only == contract_positional_only
-        && actual_keyword_only == contract_keyword_only
-        && actual_conventions.len() == contract_conventions.len()
-        && actual_conventions
-            .iter()
-            .zip(contract_conventions)
-            .all(|(actual, contract)| callable_convention_accepts(*actual, *contract))
-        && actual_ref_params == contract_ref_params
-        && actual_ref_return == contract_ref_return
-        && (!*actual_raises || *contract_raises)
-        && match (
-            actual_error.as_ref().map(Ty::kind),
-            contract_error.as_ref().map(Ty::kind),
-        ) {
-            (None | Some(TyKind::Never), _) => true,
-            (Some(_), None) => false,
-            (Some(actual), Some(contract)) if contract.is_error() => *actual != TyKind::Never,
-            (Some(actual), Some(contract)) => actual == contract,
-        }
-}
-
 /// A generic callable as its declaration list and a monomorphic callable
 /// shape, both over signature slots ([`ParamId::signature_slot`]).
 ///
@@ -7827,18 +7666,6 @@ pub fn erase_generic_callable_binders(callable: &Ty) -> Option<(Vec<ParamDecl>, 
         over_slots(&generic)
     };
     Some((decls, TyKind::Func(Box::new(func)).into()))
-}
-
-/// Whether two generic callables are one signature up to their own binders.
-///
-/// [`erase_generic_callable_binders`] of each is equal, so a signature
-/// owned by one declaration and the same signature owned by another (or
-/// spelled with other binder names) are one type, as upstream's positional
-/// binders make them.
-pub fn same_generic_callable(left: &Ty, right: &Ty) -> bool {
-    erase_generic_callable_binders(left)
-        .zip(erase_generic_callable_binders(right))
-        .is_some_and(|(left, right)| left == right)
 }
 
 /// A generic callable with its own binders spelled by position; any other
@@ -8902,23 +8729,6 @@ pub fn bind_reference(reference: &ParamRef, scopes: &[&[ParamDecl]]) -> ParamRef
                 name: reference.name.clone(),
             },
         )
-}
-
-pub fn callable_convention_accepts(
-    actual: Option<ArgConvention>,
-    contract: Option<ArgConvention>,
-) -> bool {
-    let actual = actual.unwrap_or(ArgConvention::Imm);
-    let contract = contract.unwrap_or(ArgConvention::Imm);
-    match (actual, contract) {
-        // A read-only callee demands less access than a mutable callable
-        // contract promises to supply, so it is a valid implementation.
-        (ArgConvention::Imm, ArgConvention::Imm | ArgConvention::Mut) => true,
-        (ArgConvention::Mut, ArgConvention::Mut) => true,
-        // Ownership-changing and parametric-reference conventions retain their
-        // exact ABI until their full subtyping rules are modeled.
-        (actual, contract) => actual == contract,
-    }
 }
 
 /// Whether `name` is the bundled nominal `String` struct — the linked
@@ -12719,19 +12529,13 @@ mod generic_callable_identity_tests {
     }
 
     #[test]
-    fn same_generic_callable_is_identity_up_to_its_own_binders() {
+    fn a_canonical_generic_callable_names_no_binder_of_its_own() {
         let add = signature("add_fn", "width", Ty::int(), Ty::int());
         let max = signature("max_fn", "w", Ty::int(), Ty::int());
-        assert!(same_generic_callable(&add, &max));
         assert_eq!(
             canonical_generic_callable(&add).to_string(),
             canonical_generic_callable(&max).to_string()
         );
-        let bool_binder = signature("max_fn", "width", Ty::bool(), Ty::int());
-        assert!(!same_generic_callable(&add, &bool_binder));
-        let bool_result = signature("max_fn", "width", Ty::int(), Ty::bool());
-        assert!(!same_generic_callable(&add, &bool_result));
-        assert!(!same_generic_callable(&Ty::int(), &Ty::int()));
     }
 
     /// `callable` as the function type a program spells it as.
@@ -12749,7 +12553,6 @@ mod generic_callable_identity_tests {
         // A binder's name is part of the type, as at the pin.
         let renamed = contract(&signature("$callable:A", "m", Ty::int(), Ty::int()));
         assert_ne!(spelled("$callable:A"), renamed);
-        assert!(same_generic_callable(&spelled("$callable:A"), &renamed));
     }
 
     #[test]

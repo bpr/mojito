@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::LitOriginMut;
+use mojito_types::types::{LitOriginMut, TyKind};
 
 impl Checker<'_> {
     /// See [`Checker::lower_ref_sig_resolved`]. `Ok(None)` when `member` is

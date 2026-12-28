@@ -2,8 +2,9 @@
 //! the literals and `SIMD` take: upstream's zero-cost conversions
 //! (`MojoParser/ExprConversions.cpp`) over its `ASTType`.
 //!
-//! `mojito_types::types` holds the copies over a `Ty` that the check still
-//! asks, and a change to one goes in both.
+//! `mojito_types::types` holds the copies over a `Ty` of
+//! [`AstType::coerces`] and [`AstType::generator_converts`] that the check
+//! still asks, and a change to one goes in both.
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::kgen::func::PayloadConvention;

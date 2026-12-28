@@ -282,7 +282,9 @@ A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 operands a clause compiles to are still `ParamExpr`s, and `Checker::value_type`
 gives the handle of an operand's type. So does the check of compile-time code
 (`checker/{comptime_validation, comptime_iteration, builtin_fold,
-reflection}.rs`, `checker/method_calls/mlir_op.rs`).
+reflection}.rs`, `checker/method_calls/mlir_op.rs`), and the registration of a
+declaration (`checker.rs`, `checker/declarations.rs`), which reads a parameter
+list from its generator through `DeclaredParams`.
 
 Two overloads are one, and a method witnesses a requirement, when their
 signatures' types are the same with each one's parameters its own by position
@@ -4341,7 +4343,7 @@ raw binder's `LITOrigin[m]` names `m` too but only holds what its sibling
 decides. Because the checker relates bound origins by its own rule (an
 `ImmOrigin` cast of storage binding as the storage), its comparisons leave a
 `mut=` value both sides' origins bind to those origins
-(`Checker::coerces_by_origins`, `types::defer_origin_decided_mutability`),
+(`Checker::converts_by_origins`, `defer_bound_mutability`),
 while a `mut=` value spelled over an unbound origin (`Span[mut=False, Int, _]`)
 still decides, so a mutable span converts through the implicit immutable-view
 constructor, as upstream's does; an unsolved value agrees with any
