@@ -883,6 +883,11 @@ impl<'a> ParameterCollector<'a> {
     }
 
     fn function_ty(&mut self, function: &FuncType) -> Held {
+        for pog in &function.args.pogs {
+            if let PogDefault::Declared { arguments, .. } = &pog.default {
+                self.arguments(None, arguments)?;
+            }
+        }
         signature_types(self.ctx, function)
             .into_iter()
             .try_for_each(|ty| self.ty(ty))

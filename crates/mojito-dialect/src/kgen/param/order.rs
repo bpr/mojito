@@ -759,7 +759,13 @@ fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Part {
                 text(&pog.name),
                 number(pog.passing as u8),
                 number(pog.variadic as u8),
-                number(pog.default != PogDefault::Absent),
+                match &pog.default {
+                    PogDefault::Absent => form(0, []),
+                    PogDefault::Declared { symbol, arguments } => {
+                        form(2, symbol_parts(ctx, symbol, arguments))
+                    }
+                    _ => form(1, []),
+                },
                 number(*convention as u8),
             ])
         })

@@ -37,6 +37,11 @@ pub fn samples(params: &ParamContext) -> Vec<Ty> {
         TyKind::Func(Box::new(func(0))).into(),
         bare(|func| func.environment = CallableEnvironment::Default),
         bare(|func| func.raises = true),
+        bare(|func| func.required = vec![true, false, false]),
+        declaring("f", Vec::new()),
+        declaring("g", Vec::new()),
+        declaring("g", vec![TyArg::Ty(Ty::int())]),
+        declaring("g", vec![TyArg::Ty(Ty::bool())]),
         bare(|func| func.variadic = Some(Ty::int())),
         bare(|func| {
             func.variadic = Some(Ty::int());
@@ -70,6 +75,19 @@ pub fn samples(params: &ParamContext) -> Vec<Ty> {
         }))
         .into(),
     ]
+}
+
+/// A function type whose two defaults the function `symbol` declares.
+fn declaring(symbol: &str, arguments: Vec<TyArg>) -> Ty {
+    TyKind::Func(Box::new(FuncTy {
+        required: vec![true, false, false],
+        defaults: Some(Box::new(FuncSymbolRef {
+            symbol: SymbolRef::new(symbol),
+            arguments,
+        })),
+        ..func(3)
+    }))
+    .into()
 }
 
 fn context() -> Context {

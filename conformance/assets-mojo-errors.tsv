@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1603
+# swept-count	1605
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -77,7 +77,9 @@ assets/type_error/function_bracket_fixed_mutability_rejects_immutable.mojo	compi
 assets/type_error/function_bracket_unbound_origin_uninferred.mojo	compile-reject	agree	error: invalid call to 'f': failed to infer parameter 'origin_of(_mlir_origin)'
 assets/type_error/function_type_bound_then_trait.mojo	compile-reject	agree	error: invalid call to '__and__': value passed to 'self' cannot be converted from 'AnyStruct[Int]' to 'SIMD[dtype, length]', it depends on an unresolved parameter 'dtype'
 assets/type_error/function_value_annotated_default.mojo	compile-reject	agree	error: invalid indirect call: missing required argument: ''
+assets/type_error/function_value_array_argument_names.mojo	compile-reject	agree	error: cannot implicitly convert 'Array[def(y: Int) thin -> Int, Int(1)]' value to 'Array[def(x: Int) thin -> Int, Int(1)]': no implicit constructor found
 assets/type_error/function_value_array_defaults.mojo	compile-reject	agree	error: cannot implicitly convert 'Array[def(x: Int) thin -> Int, Int(1)]' value to 'Array[def(x: Int) thin -> Int, Int(1)]': no implicit constructor found
+assets/type_error/function_value_array_positional_only.mojo	compile-reject	agree	error: cannot implicitly convert 'Array[def(x: Int, /) thin -> Int, Int(1)]' value to 'Array[def(x: Int) thin -> Int, Int(1)]': no implicit constructor found
 assets/type_error/function_value_keyword_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly
 assets/type_error/function_value_merge_defaults.mojo	compile-reject	agree	error: ambiguous merge: left value has type 'def use(x: Int) thin -> Int' and right value has type 'def use2(x: Int) thin -> Int', and both convert to each other
 assets/type_error/function_value_positional_bracket_leaves_origin_uninferred.mojo	compile-reject	agree	error: failed to infer parameter 'o', specify the parameter or use '_' or '...' to unbind the parameter explicitly

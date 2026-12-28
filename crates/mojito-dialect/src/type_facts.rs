@@ -38,7 +38,7 @@ use crate::kgen::param::value::{PayloadLane, PayloadValue};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
-use crate::kgen::pog::{DeclExtra, PogDefault, VariadicKind};
+use crate::kgen::pog::{DeclExtra, PassingKind, PogDefault, VariadicKind};
 use crate::kgen::types::{
     DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody,
     PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StructType, TargetType, VariantType,
@@ -431,18 +431,28 @@ pub fn atomic_holds(ctx: &Context, found: TypeHandle, element: TypeHandle) -> bo
 /// fills its defaults before this is asked, so no later phase reads either.
 pub fn held_alike(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
     let unnamed = |ty| {
-        let func = dyn_cast::<FuncType>(ctx, ty)?;
-        let mut args = func.args.clone();
-        for pog in &mut args.pogs {
-            pog.name.clear();
-            pog.default = PogDefault::Absent;
-        }
-        Some(FuncType::get(ctx, func.values, func.metadata.clone(), args).into())
+        Some(without_argument_names(
+            ctx,
+            &*dyn_cast::<FuncType>(ctx, ty)?,
+        ))
     };
     same_storage(ctx, left, right)
         || unnamed(left)
             .zip(unnamed(right))
             .is_some_and(|(left, right)| same_type(ctx, left, right))
+}
+
+/// The function type `func` with no argument's name, passing kind, or default.
+pub fn without_argument_names(ctx: &Context, func: &FuncType) -> TypeHandle {
+    let mut args = func.args.clone();
+    for pog in &mut args.pogs {
+        if pog.passing != PassingKind::Implicit {
+            pog.name.clear();
+            pog.passing = PassingKind::PosOrKw;
+        }
+        pog.default = PogDefault::Absent;
+    }
+    FuncType::get(ctx, func.values, func.metadata.clone(), args).into()
 }
 
 /// Whether the erased struct instance `erased` (`_REMOVED_ARG`) and

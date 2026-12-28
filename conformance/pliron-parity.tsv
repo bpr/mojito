@@ -604,6 +604,7 @@ assets/ok/function_value_array_element_binding.mojo	main	exe-differential	saniti
 assets/ok/function_value_declared_defaults.mojo	main	exe-differential	sanitized
 assets/ok/function_value_returns_its_bound_origin.mojo	main	exe-differential	sanitized
 assets/ok/function_value_store_borrows_by_type.mojo	main	exe-differential	sanitized
+assets/ok/function_values_of_one_shape.mojo	main	exe-differential	sanitized
 assets/ok/generator_binds_origin_binder.mojo	main	exe-differential	sanitized
 assets/ok/generator_runtime_value.mojo	main	exe-differential	sanitized
 assets/ok/generator_type_construction.mojo	main	exe-differential	sanitized

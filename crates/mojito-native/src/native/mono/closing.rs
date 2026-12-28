@@ -732,6 +732,10 @@ impl ParameterReplacer for InstanceTypes<'_> {
                 Ok(Some(ty))
             };
         }
+        if let Some(held) = dyn_cast::<FuncType>(ctx, ty) {
+            let held = type_facts::without_argument_names(ctx, &held);
+            return walk.type_parts(held).map(Some);
+        }
         if let Some(held) = dyn_cast::<RefType>(ctx, ty) {
             let origin = reference_origin(ctx, &held.origin);
             let held = RefType::get(ctx, held.referent, origin, held.address_space.clone());

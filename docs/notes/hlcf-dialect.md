@@ -1091,7 +1091,7 @@ keeps more than upstream's slots.
 | `FnMetadataAttr` `argConventions` | `PayloadConvention` per input | `conventions`: unspelled as `Unspelled` (R3174), a keyword collector's as `Unspelled` too, a positional collector's its `variadic_convention`, `var` as `owned_in_mem`, `deinit` as `deinit_mem`, `out` as `byref_result`; `byref_error` for `__error__` |
 | `FnMetadataAttr` `fnEffects` | `FnEffects { throws, refresult }` | `raises`; whether `ref_return` is set |
 | `FnMetadataAttr` `metadata` | `#lit.fn_origin_metadata`, `FnOriginMetadata` | `environment` as the captures; Mojito halves `ref_args` and `ref_result` (R3171) |
-| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Elided` where `required` is false, and an unnamed collector (R3176) |
+| `PogListAttr argListAttrs` | `PogList`, one `PogMetadata` per input | `names`; passing kind `pos` before `positional_only`, `kw` from `keyword_only`, `pos_or_kw` otherwise, `implicit` for `__error__` and a declaration's `byref_result` (named `self`); `pos_vararg`/`kw_vararg` on the collectors; default `Declared` where `required` is false and `defaults` names the function that declares it, with what that function is applied to, `Elided` where it names none, and an unnamed collector (R3176) |
 
 **`GenericFunc` and `Generator` are
 `!kgen.generator<inputParamTypes, body, paramListAttrs>`.** A

@@ -687,13 +687,13 @@ const BYREF_ERROR: u8 = 7;
 /// A function type as `!kgen.func` holds it: one input per argument, in call
 /// order, a collector and the implicit error argument among them.
 fn func_term(func: &FuncTy) -> Part {
-    let input = |held: &Ty, name: &str, passing: u8, variadic: u8, default: bool, passed: u8| {
+    let input = |held: &Ty, name: &str, passing: u8, variadic: u8, default: Part, passed: u8| {
         Term::Parts(vec![
             ty(held),
             text(name),
             number(passing),
             number(variadic),
-            number(default),
+            default,
             number(passed),
         ])
     };
@@ -703,7 +703,7 @@ fn func_term(func: &FuncTy) -> Part {
             "",
             POS_OR_KW,
             variadic,
-            false,
+            form(0, []),
             convention_number(convention),
         )
     };
@@ -729,7 +729,11 @@ fn func_term(func: &FuncTy) -> Part {
                 func.names.get(at).map_or("", String::as_str),
                 passing,
                 NOT_VARARG,
-                func.required.get(at) == Some(&false),
+                match func.defaults.as_deref() {
+                    _ if func.required.get(at) != Some(&false) => form(0, []),
+                    Some(function) => form(2, symbol_parts(function)),
+                    None => form(1, []),
+                },
                 convention_number(func.conventions.get(at).copied().flatten()),
             ));
         }
@@ -743,7 +747,7 @@ fn func_term(func: &FuncTy) -> Part {
             ERROR_ARG,
             IMPLICIT,
             NOT_VARARG,
-            false,
+            form(0, []),
             BYREF_ERROR,
         ));
     }

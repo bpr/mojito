@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A function type says whose defaults its arguments take in the dialects too
+  (R3736), as upstream's `#kgen.pog_metadata` holds each default:
+  `PogDefault::Declared`. Two function types are now one handle exactly when the
+  check takes them for one type. Two functions of one shape, differing in their
+  arguments' names, passing kinds, or defaults, can now each be held in an array
+  or passed to one generic function: elaboration stopped at "concrete instance
+  symbol … collides with an existing declaration", and an instance now drops the
+  argument list, as upstream's `LowerLIT` does (R2989). An array of one such
+  function no longer assigns to an array of the other, as the pin rejects it.
+  The artifact format is 2.1, and 2.0 is still read. `types::EraseDefaults` is
+  gone.
+
 - A dialect's type prints in a diagnostic as the check's own does (R3569), as
   upstream's `ASTPrinter` prints an `ASTType`: `AstType::display` and
   `unqualified_name`. The dialects' printer takes a context, as upstream's

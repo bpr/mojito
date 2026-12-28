@@ -1307,7 +1307,11 @@ fn default_references(
                 }
             }
         },
-        PogDefault::Absent | PogDefault::Elided | PogDefault::Argument(_) => {}
+        // A function argument's, never a parameter's.
+        PogDefault::Absent
+        | PogDefault::Elided
+        | PogDefault::Argument(_)
+        | PogDefault::Declared { .. } => {}
     }
     Ok(())
 }

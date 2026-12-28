@@ -6438,9 +6438,18 @@ defaults one representative, as upstream's structurally equal attributes are
 one. No conversion reads it (`types::coerces`), but an argument of a nominal
 type keeps it (`types::arguments_coerce`). `filled_defaults` and the emitter
 bind a call through a value against that function
-(`mojito_emit::call_defaults::value_bindings`), and the fill then erases it from
-every type a body names (`types::EraseDefaults`), so no pass, dialect type
-holds one.
+(`mojito_emit::call_defaults::value_bindings`). The dialect's function type
+holds it too, in the argument's pog (`PogDefault::Declared`, which
+`verify-parameters` checks as any other use of a parameter), so two handles are
+equal exactly when their `Ty`s are.
+
+An instance holds no argument list. The elaborator drops each argument's name,
+passing kind, and default from a function type as it closes an instance's types
+(`type_facts::without_argument_names`), so function types that differ there
+alone share one instance, as they do past upstream's `LowerLIT`, which rebuilds
+each from its values, conventions, and effects. Before that they are distinct,
+and no conversion of a nominal type's argument drops one
+(`types::arguments_coerce`).
 
 The type of a function taking `*args` holds the collector's element type and
 its convention (`FuncTy::{variadic, variadic_convention}`), as upstream's

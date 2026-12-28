@@ -46,7 +46,7 @@ use crate::kgen::param::{PayloadBinder, import_key};
 use crate::lit::origin::origin_type;
 use crate::lit::signature::FnOriginMetadata;
 use crate::lit::types::{OriginSetType, TraitType};
-use crate::types::import_type;
+use crate::types::{import_ty_args, import_type};
 
 /// The name upstream gives a raising function's implicit error argument.
 pub const ERROR_ARG: &str = "__error__";
@@ -205,7 +205,13 @@ pub fn import_func(ctx: &Context, func: &FuncTy) -> Result<TypeHandle> {
                 default: if func.required[index] {
                     PogDefault::Absent
                 } else {
-                    PogDefault::Elided
+                    match func.defaults.as_deref() {
+                        Some(source) => PogDefault::Declared {
+                            symbol: source.symbol.to_string(),
+                            arguments: import_ty_args(ctx, &source.arguments)?,
+                        },
+                        None => PogDefault::Elided,
+                    }
                 },
             },
             PayloadConvention::import(func.conventions[index]),

@@ -8,7 +8,9 @@
 //! parameter, or a value, so a spelling that is a symbol of the table is a use
 //! of it there alone. A local, a field, a keyword, or a literal that spells a
 //! symbol is no reference, so it keeps nothing live. Neither is a parameter's
-//! binder, which names the declaration that owns it.
+//! binder, which names the declaration that owns it, or the function a function
+//! type's argument takes its default from ([`PogDefault::Declared`]), which
+//! says whose default it is.
 
 use std::cell::RefCell;
 use std::collections::HashSet;

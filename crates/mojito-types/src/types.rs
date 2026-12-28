@@ -7343,9 +7343,9 @@ fn arguments_coerce(
 ) -> bool {
     from.len() == to.len()
         && from.iter().zip(to).all(|(a, b)| match (a, b) {
-            // A function type's defaults are part of its identity, which no
-            // conversion of an argument drops.
-            (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b) && declares_same_defaults(a, b),
+            // A function type's argument list is part of its identity, which
+            // no conversion of an argument drops.
+            (TyArg::Ty(a), TyArg::Ty(b)) => coerces(a, b) && declares_same_arguments(a, b),
             // An unsolved `mut=` slot agrees with any, the origin beside
             // it deciding, as an unbound origin infers.
             (TyArg::Val(_), TyArg::Val(_)) => a == b || a.is_unsolved() || b.is_unsolved(),
@@ -7361,13 +7361,16 @@ fn arguments_coerce(
         })
 }
 
-/// Whether the function types `from` and `to` leave out the same arguments
-/// and take them from the same function ([`FuncTy::defaults`]), as far as
-/// both name one; true of any other types.
-fn declares_same_defaults(from: &Ty, to: &Ty) -> bool {
+/// Whether the function types `from` and `to` name and pass their arguments
+/// alike, leave out the same ones, and take them from the same function
+/// ([`FuncTy::defaults`]), as far as both name one; true of any other types.
+fn declares_same_arguments(from: &Ty, to: &Ty) -> bool {
     match (from.callable(), to.callable()) {
         (Some(from), Some(to)) => {
-            from.required == to.required
+            from.names == to.names
+                && from.positional_only == to.positional_only
+                && from.keyword_only == to.keyword_only
+                && from.required == to.required
                 && (from.defaults == to.defaults
                     || from.defaults.is_none()
                     || to.defaults.is_none())
@@ -8399,10 +8402,6 @@ pub trait TyRewrite {
         false
     }
 }
-
-/// The [`TyRewrite`] that drops the function whose defaults each function
-/// type holds ([`FuncTy::defaults`]).
-pub struct EraseDefaults;
 
 /// Rebuild `ty` through `rewrite`.
 ///
@@ -9583,35 +9582,6 @@ impl TyRewrite for IndexAdjuster<'_> {
 
     fn exit_signature(&mut self) {
         self.cutoff -= 1;
-    }
-}
-
-impl TyRewrite for EraseDefaults {
-    fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-        if ty.is_closed() {
-            return Some(ty.clone());
-        }
-        ty.callable()?.defaults.as_ref()?;
-        let bare = match ty.kind() {
-            TyKind::GenericFunc(generic) => TyKind::GenericFunc(Box::new(GenericFuncTy {
-                decls: generic.decls.clone(),
-                func: FuncTy {
-                    defaults: None,
-                    ..generic.func.clone()
-                },
-            })),
-            kind => TyKind::Func(Box::new(FuncTy {
-                defaults: None,
-                ..kind.as_func()?.clone()
-            })),
-        };
-        rewrite_ty(&bare.into(), self).ok()
-    }
-
-    fn expr(&mut self, expr: &ParamExpr) -> Result<ParamExpr, ParamError> {
-        Ok(ParamContext::shared().map_leaf_type(expr, &mut |ty| {
-            rewrite_ty(ty, self).unwrap_or_else(|_| ty.clone())
-        }))
     }
 }
 

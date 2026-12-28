@@ -5,7 +5,7 @@ use super::*;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
 use mojito_types::closure_trait::{ClosureTraits, declare_closure_trait};
-use mojito_types::ct::CtValue;
+use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
@@ -324,6 +324,20 @@ fn function(params: Vec<Ty>) -> Ty {
     TyKind::Func(Box::new(func(params, None))).into()
 }
 
+/// The type of a function whose one argument takes the default `symbol`
+/// declares, at `arguments`.
+fn defaulted(symbol: &str, arguments: Vec<TyArg>) -> Ty {
+    TyKind::Func(Box::new(FuncTy {
+        required: vec![false],
+        defaults: Some(Box::new(FuncSymbolRef {
+            symbol: SymbolRef::new(symbol),
+            arguments,
+        })),
+        ..func(vec![Ty::int()], None)
+    }))
+    .into()
+}
+
 fn read(slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
     ParamContext::shared().decl_ref(id("f", slot), name, meta)
 }
@@ -413,6 +427,8 @@ fn samples() -> Vec<Ty> {
             vec![TyArg::Origin(Origin::Static, OriginKind::Origin)],
         ),
         function(vec![Ty::int()]),
+        defaulted("use", Vec::new()),
+        defaulted("times", Vec::new()),
         TyKind::GenericFunc(Box::new(GenericFuncTy {
             decls: Vec::new(),
             func: func(vec![Ty::int()], None),
@@ -664,6 +680,21 @@ fn a_signatures_own_parameter_is_no_reference() {
     let generic = handle(&ctx, &generic);
     assert!(!generic.names_binder(&ctx, &id("f", 0)));
     assert!(generic.names_binder(&ctx, &id("f", 1)));
+}
+
+/// The type of `pick[M + 1]` names `M`, though only its argument's default
+/// reads it.
+#[test]
+fn a_default_names_the_parameters_its_function_is_applied_to() {
+    let ctx = registered_context();
+    let params = ParamContext::shared();
+    let one = params.constant(CtValue::Int(1)).expect("a constant");
+    let next = params
+        .op(ParamOp::Add, &[read(1, "M", MetaTy::int()), one])
+        .expect("a sum");
+    let held = handle(&ctx, &defaulted("pick", vec![TyArg::expr(next)]));
+    assert!(held.names_binder(&ctx, &id("f", 1)));
+    assert!(!held.names_binder(&ctx, &id("f", 0)));
 }
 
 /// Mojo's `Pointer` is `TrivialRegisterPassable` whatever its `mut` and its

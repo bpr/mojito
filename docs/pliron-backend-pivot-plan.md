@@ -1290,7 +1290,7 @@ package's checked syntax.
 | W7.1b | R3735 | A compiled program read twice is emitted again, into a second context. | No compile emits its program into two contexts. | W7.1 |
 | W7.2 | R3567 (landed 2026-12-27) | The checked facts sit below the dialects, so none can hold a dialect's type. Landed with the declarations and a package's records of its own in `mojito-dialect`, and a call's checked form still in `mojito-checked`. What was found is below. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
 | W7.3 | R3568 (landed 2026-12-27) | The checker has no wrapper over a dialect type. Landed as `mojito_checked::ast_type::AstType`, with the queries on a type alone. What was found is below. | Each query answers as `Ty`'s does over the types of the corpus's checked programs, but for the cases below. | W7.2 |
-| W7.3a | R3736 | A function type's handle does not say whose defaults its arguments take. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
+| W7.3a | R3736 (landed 2026-12-27) | A function type's handle does not say whose defaults its arguments take. Landed as `PogDefault::Declared`, with the argument list dropped from each instance's function types. What was found is below. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
 | W7.4 | R3569 (landed 2026-12-27) | A type is spelled in a diagnostic from its `Ty`. Landed as `AstType::display` and `unqualified_name`, over the dialects' one printer. What was found is below. | Both spell every type of the corpus's checked programs alike. | W7.3 |
 | W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
 | W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3a |
@@ -2128,8 +2128,9 @@ package's checked syntax.
   - A type's handle and its `Ty` answer alike over 4,094,581 types and
     403 million pairs, those live at the end of the check of each of the
     corpus's 2,574 programs that pass it, but for the cases below.
-  - Two function types that differ in whose defaults they take are one handle
-    (R3736): 30 pairs in three programs, and four of `names_binder`'s answers.
+  - Two function types that differ in whose defaults they take were one handle
+    until R3736: 30 pairs in three programs, and four of `names_binder`'s
+    answers.
   - Three answers are upstream's where `Ty`'s are not, and stay:
     - `names_binder` reports free references alone, as upstream's
       `collectParameterReferences` does, so a generic function does not name
@@ -2159,6 +2160,25 @@ package's checked syntax.
     `P[def(x: Int) -> Int, origin_of(a)]` now, as the pin's does.
   - The checker's printers that read a declaration, to name an origin or leave
     out an infer-only argument, wait for the tables (R3572).
+- What R3736 (W7.3a) found, on 2026-12-27:
+  - A type's handle and its `Ty` now answer alike on equality, on
+    `is_same_template`, and on their order, over 4,094,579 types and
+    1.46 billion pairs: those live at the end of the check of each of the
+    corpus's 2,574 programs that pass it. `names_binder` differs in 43 answers,
+    all a generic function's own parameter, as R3568 left it.
+  - The entry missed three sites. The check's own order (`func_term` in
+    `param_expr/order.rs`) left defaults out too, `verify-parameters` did not
+    read what a default's function is applied to, and the elaborator keyed an
+    instance by a type its symbol does not show in full. Two types of one
+    spelling then collided on one symbol.
+  - Upstream has no such collision: its `LowerLIT` drops every argument list
+    before the elaborator. Mojito's elaborator drops it as it closes an
+    instance's types. Doing so in `lower-lit` needs the declarations rewritten
+    as well as the bodies (R3737).
+  - Names, passing kinds, and `required` had collided the same way before this
+    slice (R2989).
+  - The package has no version to raise, since its build id names it. The
+    artifact's is 2.1.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -30,6 +30,19 @@ def function_value():
     result += 2
 
 
+def pick[N: Int](x: Int = N) -> Int:
+    return x
+
+
+# The type of a function read as a value says whose default its argument takes,
+# and what that function is applied to.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "held_default"
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"function"{{.*}}<"x", PosOrKw, NotVararg, Declared<"pick" [Val(<{{.*}}DeclRef(<"held_default", 0, "M">)
+def held_default[M: Int]() -> Int:
+    var function = pick[M]
+    return function()
+
+
 def choose[
     origin: Origin[mut=True]
 ](ref[origin] value: Int) -> ref[origin] Int:

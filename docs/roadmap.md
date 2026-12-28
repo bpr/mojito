@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3737**.
+Next free ID: **R3741**.
 
 ## Ordered Work
 
@@ -1409,39 +1409,6 @@ copies.
   (`crates/mojito-checked/src/ast_type.rs`), upstream's `ASTType`, since R3568
   (2026-12-27).
 
-- [ ] **R3736 A function type's handle does not say whose defaults its
-  arguments take**
-
-  Slice W7.3a of `docs/pliron-backend-pivot-plan.md`. Upstream's
-  `#kgen.pog_metadata` holds an argument's default in the function's type, so
-  two functions of different defaults have two types.
-  - `FuncTy::defaults` names the function that declares them, and is part of a
-    `Ty`'s identity. `import_func` (`kgen/func.rs`) writes `PogDefault::Elided`
-    for each, so two such types are one handle.
-  - Add `PogDefault::Declared { symbol, arguments }` (`kgen/pog.rs`), which
-    `import_func` writes where `FuncTy::defaults` is set. R3176 later puts the
-    default's value in its place.
-  - Sites that need an arm: `kgen/parameter_replacer.rs`,
-    `parameter_reads.rs` (`default_references`), and `func_term` in
-    `kgen/param/order.rs`.
-  - Sites to read, which match on `Elided` or on a default's presence:
-    `kgen/declared_signature.rs`, `transforms/verify_parameters.rs`,
-    `type_facts.rs`, `call_contract.rs`, and `mono/equiv.rs`.
-  - The emitted text of a program with such a value changes, toward upstream's,
-    unlike the track's other slices. Raise what versions the artifact and the
-    package.
-  - Probe: `AstType::is_equal_canon` and `is_same_template` answer yes of the
-    types of two functions of `assets/ok/function_value_declared_defaults.mojo`
-    where `Ty`'s equality answers no.
-  - Probe: `AstType::names_binder` misses a parameter only the declaring
-    function's arguments name (`pick[M + 1]`).
-  - Probe: that fixture and `assets/ok/instance_method_value.mojo` run on both
-    backends in a debug build, which verifies after each pass.
-  - Done when `AstType::is_equal_canon` answers as `Ty`'s equality for every
-    pair of the corpus's types.
-  - Depends on R3568 (W7.3).
-  - Model: Opus, Planned.
-
 - [ ] **R3570 Coercions and callable contracts are decided over `Ty`**
 
   Slice W7.5 of `docs/pliron-backend-pivot-plan.md`.
@@ -1450,8 +1417,8 @@ copies.
     `AstType`.
   - Done when each answers alike in both forms over the pairs the corpus's
     checks ask about.
-  - `declares_same_defaults` (`types.rs`) compares whose defaults two function
-    types take, which a handle holds once R3736 lands.
+  - `declares_same_arguments` (`types.rs`) compares the argument lists of two
+    function types, whose defaults they take among them. A handle holds both.
   - `AstType::callable_contract`, `splats_to`, and `matching_pointer_parts` are
     there already.
   - Depends on R3568 (W7.3), R3736 (W7.3a), R2144 (one generator type).
@@ -5816,30 +5783,40 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2989 A function value type's identity includes its parameter
-  names**
+- [ ] **R3738 A function's name passed to a `read` parameter of a generic
+  type is taken for a place**
 
-  `FuncTy::names` takes part in `Ty` equality, so `inc`'s own type
-  (`v`) and a declared `def(Int) thin -> Int` (`arg0`) are two types,
-  where the pin's function types are positional and two values declared
-  `def(Int) thin -> Int` are one type.
-  - Probe: `is_trp[T: AnyType](v: T)` called as `check(inc)`, where
-    `check(f: def(Int) thin -> Int)` calls `is_trp(f)`, beside a direct
-    `is_trp(inc)`, prints `True True` on the pin. Mojito stops with "concrete
-    instance symbol `is_trp$REMOVED$ARG$mono$Tdef$Int$$thin$$$$Int`
-    collides with an existing declaration": two instance keys mangle alike.
-  - `type_facts::held_alike` compares function types without their names so
-    that `pop.select` verifies and folds after inlining. It becomes equality
-    of storage again once names leave the type's identity.
-  - Probe: two arrays, `var a = [use]` and `var b = [use3]`, over functions
-    whose one parameter has the same name but a default in `use` alone. The
-    pin prints `1 2`; Mojito stops with the same collision, in
-    `Array.__init__`: `FuncTy::required` is in the identity too, and mangles
-    to nothing (`k4.mojo` in `/home/bpr/claude/probes/r1084/fx`; `k3.mojo`
-    there is the same over names, which the pin rejects at the assignment).
-  - Lever: keep the names a keyword call binds on the checked signature,
-    not in the type the elaborator keys and MIR compares.
-  - Found while landing R1468 (2026-12-09).
+  Problem: `count(inc)` over `def count[T: AnyType](x: T) -> Int` and a function
+  `inc` stops with "invalid checked program: `main`: expr.name is not emitted
+  yet". The pin prints the call's result.
+  - Such a parameter is passed by address, so the emitter lends the operand's
+    slot (`Emitter::retained_operand`, `mojito-emit/src/calls.rs`), and a
+    function's name has none (`Emitter::local_slot`, `exprs.rs`).
+  - `var f = inc; count(f)` runs, and so does `count(inc)` where the parameter
+    is `var x: T`.
+  - Lever: a name that reads as a function (`Emitter::function_name`) is an
+    operand with no place, which `materialize_operand` gives a temporary, as
+    upstream's `emitMBValue` does.
+  - Probe: `Holder(inc)` over `def __init__(out self, v: Self.T)` in
+    `struct Holder[T: ImplicitlyCopyable & Deinitable]`.
+  - Probe: the name of a nested `def` that captures nothing fails the same way.
+  - Found while landing R3736 (2026-12-27).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3739 A call through a field that holds a function cannot leave an
+  argument out**
+
+  Problem: `h.v()` over `struct Holder[T: ImplicitlyCopyable & Deinitable]` with
+  `var v: Self.T`, holding `def inc(v: Int = 4) -> Int`, stops with "invalid
+  checked program: `main`: call_value.omitted is not emitted yet". The pin
+  prints `5`.
+  - `h.v(1)` runs, and so does `var f = h.v; f()`.
+  - Cause: the emitter fills a call's omitted arguments from the function that
+    declares them (`Emitter::filled_defaults`), and this call reaches it with
+    none (`mojito-emit/src/callables.rs`), though the field's type names it
+    (`FuncTy::defaults`).
+  - Found while landing R3736 (2026-12-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12486,6 +12463,28 @@ new bridge (2026-09-07 direction). The ports are independent of each other, and
 an entry that waits on another names it. Four runtime services are
 deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
+- [ ] **R3737 A function type keeps its argument list past `lower-lit`, where
+  upstream's `LowerLIT` drops it**
+
+  Upstream rebuilds every function type from its values, conventions, and effects
+  (`lowerAttributesAndTypes`, `LowerLIT.cpp:874`), so nothing below it sees an
+  argument's name, passing kind, or default. Mojito drops them as the
+  elaborator closes an instance's types (`InstanceTypes`,
+  `mono/closing.rs`, by `type_facts::without_argument_names`).
+  - Lever: rewrite each body in `lower-lit` by
+    `attr_type_replacer::replace_generator`, and the declarations of the program
+    and of its package alike. The elaborator's own step then goes.
+  - Probe: `assets/ok/comptime_function_symbol_value.mojo` fails when only the
+    bodies are rewritten: the declarations they call keep their lists, and a
+    package's never pass through `lower-lit`.
+  - Probe: a generic function's type (`!kgen.generator`) keeps its list in an
+    instance too.
+  - `type_facts::held_alike` compares two function types without their lists, and
+    becomes equality of storage past `lower-lit`.
+  - Found while landing R3736 (2026-12-27).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
 - [ ] **R3670 The pin's pipeline has a store-forwarding `cse` and a
   `memory-copy-optimizer` that Mojito lacks**
 
@@ -15873,8 +15872,9 @@ follow-ups the landed producer stages filed come last.
   declaration keeps each default as MIR's `CheckedConst` and no collector
   name either.
   - Probe: a function type's optional argument crosses `kgen.func` as
-    `PogDefault::Elided` (`crates/mojito-dialect/src/kgen/func.rs`), and once
-    R3736 lands as the name of the function declaring it, never its value.
+    `PogDefault::Declared` (`crates/mojito-dialect/src/kgen/func.rs`), the
+    function that declares it, or as `Elided` when the type names none, never
+    as its value.
   - Probe: a declaration's default crosses `mojito.fn_decl`'s pog as
     `PogDefault::Argument` over `ArgDefaultPayload`
     (`crates/mojito-dialect/src/kgen/pog.rs`), a Mojito half
@@ -15883,7 +15883,7 @@ follow-ups the landed producer stages filed come last.
     the declaration, where upstream's carries `args` or `kwargs`.
   - Probe: a call through a function value that leaves an argument out reads
     the default from the check (`CheckedCallee::callable_defaults`, read by
-    `callables.rs`), since the value's type holds only that it has one.
+    `callables.rs`), since the value's type holds only whose it is.
   - Lever: once R2173 records a default as its parameter expression, the
     declaration's and the function type's argument lists hold it, and
     `required` derives from it.

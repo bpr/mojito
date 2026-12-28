@@ -1045,6 +1045,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     PogDefault::Value(key) => PogDefault::Value(walk.param(*key)?),
                     PogDefault::Type(ty) => PogDefault::Type(walk.ty(*ty)?),
                     PogDefault::Callable(key) => PogDefault::Callable(walk.callable_default(*key)?),
+                    PogDefault::Declared { symbol, arguments } => PogDefault::Declared {
+                        symbol: symbol.clone(),
+                        arguments: walk.ty_args(arguments)?,
+                    },
                     // An argument's default is its own function's, which
                     // names none of the signature's parameters.
                     known @ (PogDefault::Absent | PogDefault::Elided | PogDefault::Argument(_)) => {

@@ -101,6 +101,13 @@ pub enum PogDefault {
     Callable(CallableDefaultKey),
     /// A function argument's default, as its declaration keeps it.
     Argument(ArgDefaultKey),
+    /// A function value type's default: the one the function `symbol`
+    /// declares for the argument, applied to `arguments`.
+    #[format("`<` $symbol ` [` vec($arguments, CharSpace(`,`)) `]>`")]
+    Declared {
+        symbol: String,
+        arguments: Vec<PayloadTyArg>,
+    },
 }
 
 /// One `where` constraint of a generator's body, with its declaration.
