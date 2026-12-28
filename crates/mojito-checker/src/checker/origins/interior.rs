@@ -430,7 +430,7 @@ impl Checker<'_> {
                 let mut result = HashMap::new();
                 if info.fieldwise_init {
                     for ((field_name, field_ty), argument) in fields.into_iter().zip(args) {
-                        let origins = if self.type_may_carry_loans(field_ty.ty()) {
+                        let origins = if self.type_may_carry_loans(field_ty.handle()) {
                             self.aggregate_origins(argument)
                         } else {
                             Vec::new()

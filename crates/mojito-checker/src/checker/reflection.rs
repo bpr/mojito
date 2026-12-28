@@ -454,7 +454,7 @@ impl Checker<'_> {
     /// construction is recorded for the emitter, which constructs the type the
     /// expression denotes.
     pub(super) fn construct_dependent(&self, span: SourceSpan, ty: Ty) -> Result<Ty, TypeError> {
-        if !self.default_constructs(&ty) {
+        if !self.default_constructs(self.asked(&ty)) {
             return Err(TypeError::BadCall {
                 func: "__init__".to_string(),
                 reason: format!(

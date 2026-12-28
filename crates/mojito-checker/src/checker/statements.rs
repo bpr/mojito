@@ -1143,7 +1143,7 @@ impl Checker<'_> {
                     allowed.contains(&owner) || self.owner_in_enclosing_scope(owner)
                 })
             });
-        if outward && (self.type_carries_loans(found) || reference.is_some()) {
+        if outward && (self.type_carries_loans(self.asked(found)) || reference.is_some()) {
             let mut origins = self.aggregate_origins(value);
             // A rebinding store's loan roots at the right-hand place
             // itself, which a plain value expression does not surface
@@ -1165,7 +1165,7 @@ impl Checker<'_> {
             self.record_transfer_effect(place, &origins, reference, None);
         } else if outward
             && mojito_types::types::is_symbolic(found)
-            && self.type_may_carry_loans(found)
+            && self.type_may_carry_loans(self.asked(found))
         {
             // A symbolic value carries no loan here, but an instance at a
             // loan-carrying argument records this store's effect: keep it
@@ -1253,7 +1253,7 @@ impl Checker<'_> {
             }
         }
         for element in &mut plan {
-            element.carries_loans = self.type_carries_loans(&element.ty);
+            element.carries_loans = self.type_carries_loans(self.asked(&element.ty));
         }
         Ok(plan)
     }
@@ -1429,7 +1429,7 @@ impl Checker<'_> {
                 let conversion_borrows_source =
                     self.storage_conversion_borrows_source(&found, contextual.as_ref());
                 if !conversion_borrows_source {
-                    self.check_consuming(value, &found, &format!("variable '{name}'"))?;
+                    self.check_consuming(value, self.asked(&found), &format!("variable '{name}'"))?;
                 }
                 let declared = match &ty {
                     // Annotated: the value must coerce to the annotation.
@@ -1551,7 +1551,7 @@ impl Checker<'_> {
                 self.record_at(value.source_span()).binding_ty = Some(declared.clone());
                 self.record_binding_verdict(value.source_span(), &declared);
                 let (aggregate_origins, aggregate_field_origins) =
-                    if self.type_may_carry_loans(&declared) {
+                    if self.type_may_carry_loans(self.asked(&declared)) {
                         (
                             self.aggregate_origins(value),
                             self.aggregate_field_origins(value),
@@ -1595,7 +1595,7 @@ impl Checker<'_> {
                         .insert(value.source_span());
                     // A place is used where it lies, transferred or not.
                     if !self.discards_place(value) {
-                        self.check_consuming(value, &found, "discard assignment")?;
+                        self.check_consuming(value, self.asked(&found), "discard assignment")?;
                     }
                     // The discard destroys the value implicitly: a linear
                     // one is abandoned there, as a statement expression's is.
@@ -1665,7 +1665,11 @@ impl Checker<'_> {
                 let conversion_borrows_source =
                     self.storage_conversion_borrows_source(&found, assigned.as_ref());
                 if !conversion_borrows_source {
-                    self.check_consuming(value, &found, &format!("assignment to '{name}'"))?;
+                    self.check_consuming(
+                        value,
+                        self.asked(&found),
+                        &format!("assignment to '{name}'"),
+                    )?;
                 }
                 match target {
                     // Re-assignment: the value must keep the variable's type.
@@ -1732,15 +1736,16 @@ impl Checker<'_> {
                                 context: format!("assignment to '{name}'"),
                             });
                         }
-                        let (aggregate_origins, aggregate_field_origins) =
-                            if !target_is_reference && self.type_may_carry_loans(&target) {
-                                (
-                                    self.aggregate_origins(value),
-                                    self.aggregate_field_origins(value),
-                                )
-                            } else {
-                                (Vec::new(), HashMap::new())
-                            };
+                        let (aggregate_origins, aggregate_field_origins) = if !target_is_reference
+                            && self.type_may_carry_loans(self.asked(&target))
+                        {
+                            (
+                                self.aggregate_origins(value),
+                                self.aggregate_field_origins(value),
+                            )
+                        } else {
+                            (Vec::new(), HashMap::new())
+                        };
                         // The annotation's explicit origins remain demands on
                         // every later assignment, exactly as on the initializer.
                         let origin_demands = self.lookup_storage_origin_demands(name);
@@ -1893,7 +1898,7 @@ impl Checker<'_> {
                     (target.clone(), Some(contract))
                 } else {
                     let result = self.infer_infix(None, *op, place, value)?;
-                    if !self.coerces_by_origins(&result, &target) {
+                    if !self.converts_by_origins(self.asked(&result), self.asked(&target)) {
                         return Err(TypeError::TypeMismatch {
                             expected: target.to_string(),
                             found: result.to_string(),
@@ -2588,10 +2593,11 @@ impl Checker<'_> {
                     Some(expression) => {
                         self.record_implicit_conversion(expression, &found, expected)?
                     }
-                    None => self.value_coerces(&found, expected),
+                    None => self.value_coerces(self.asked(&found), self.asked(expected)),
                 };
                 if let Some(expression) = expr
-                    && (self.type_may_carry_loans(expected) || self.type_may_carry_loans(&found))
+                    && (self.type_may_carry_loans(self.asked(expected))
+                        || self.type_may_carry_loans(self.asked(&found)))
                     && self
                         .aggregate_origins(expression)
                         .iter()
@@ -2702,7 +2708,7 @@ impl Checker<'_> {
                     && !returning_reference
                     && !self.storage_conversion_borrows_source(&found, Some(expected))
                 {
-                    self.check_consuming(e, &found, "return value")?;
+                    self.check_consuming(e, self.asked(&found), "return value")?;
                 }
                 // Returning a callable *value*, or an aggregate storing a
                 // closure, is an escape; returning a checked reference to
@@ -2813,7 +2819,7 @@ impl Checker<'_> {
             // lowering runs the lifecycle instead of sharing the source's
             // storage.
             if !self.storage_conversion_borrows_source(&found, Some(&target)) {
-                self.check_consuming(value, &found, "assignment target")?;
+                self.check_consuming(value, self.asked(&found), "assignment target")?;
             }
         }
         let ok = self.record_implicit_conversion(value, &found, &target)?;
@@ -2835,7 +2841,7 @@ impl Checker<'_> {
             && self.is_copyable(self.asked(&found))
             && !self.storage_conversion_borrows_source(&found, Some(&target))
         {
-            self.check_consuming(value, &found, "assignment target")?;
+            self.check_consuming(value, self.asked(&found), "assignment target")?;
         }
         Ok(target)
     }
@@ -3610,7 +3616,7 @@ impl Checker<'_> {
                         );
                     }
                     if result.is_ok()
-                        && self.type_carries_loans(&bind_ty)
+                        && self.type_carries_loans(self.asked(&bind_ty))
                         && let Some(owner) = self.lookup_owner(&param.name)
                     {
                         self.set_aggregate_origins(
@@ -3820,7 +3826,7 @@ impl Checker<'_> {
                     })
                     .map(|(param, ty)| {
                         param.kind == mojito_ast::ast::ParamKind::Regular
-                            && self.declared_by_address(param.convention, ty)
+                            && self.declared_by_address(param.convention, self.asked(ty))
                     })
                     .collect();
                 let storage = self.closure_storage(
@@ -3982,7 +3988,8 @@ impl Checker<'_> {
                 };
                 Ok(mojito_checked::checked::CheckedStorageField {
                     name: capture.name.clone(),
-                    by_address: capture.kind == CaptureKind::Copy && self.memory_only(&ty),
+                    by_address: capture.kind == CaptureKind::Copy
+                        && self.memory_only(self.asked(&ty)),
                     ty,
                     reference,
                 })
@@ -4341,7 +4348,9 @@ impl Checker<'_> {
             }
         }
         let declared_error = self.declared_error(*raises, raises_type.as_ref())?;
-        let effect_raises = declared_error.as_ref().is_some_and(|ty| !self.is_never(ty));
+        let effect_raises = declared_error
+            .as_ref()
+            .is_some_and(|ty| !self.is_never(self.asked(ty)));
         let referents: Vec<Ty> = caller_regular
             .iter()
             .map(|parameter| {
@@ -4555,7 +4564,7 @@ impl Checker<'_> {
         // binding and argument positions do (records the ctor target so
         // the omitted-arg default materializes it). A `None` default for
         // `Optional[T]` resolves here.
-        if self.coerces_by_origins(found, expected)
+        if self.converts_by_origins(self.asked(found), self.asked(expected))
             || self.record_constructor_conversion(default, found, expected)?
         {
             return Ok(None);
@@ -4571,7 +4580,7 @@ impl Checker<'_> {
         };
         let found = self.infer_in_context(default, &solved, true)?;
         self.record_default_literal_materialization(default, &found, &solved)?;
-        if self.coerces_by_origins(&found, &solved)
+        if self.converts_by_origins(self.asked(&found), self.asked(&solved))
             || self.record_constructor_conversion(default, &found, &solved)?
         {
             Ok(Some(solved))

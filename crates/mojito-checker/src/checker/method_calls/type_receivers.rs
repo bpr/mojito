@@ -56,7 +56,7 @@ impl Checker<'_> {
                     )
                     .map(Some);
             }
-            if !self.default_constructs(&ty) {
+            if !self.default_constructs(self.asked(&ty)) {
                 return Err(self.not_default_constructible(method, &ty));
             }
             self.record_default_construction(span.clone(), method, &ty)?;

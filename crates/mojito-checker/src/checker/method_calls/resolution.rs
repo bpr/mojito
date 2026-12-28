@@ -412,31 +412,14 @@ impl Checker<'_> {
                     keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
-                    // A pack element closes under the receiver's and the
-                    // call's own arguments at once: an argument may name the
-                    // caller's binder of the same identity
-                    // (`result[Self.Ts.length + i]` inside a method of the
-                    // struct), which the receiver's must not rewrite.
                     return_type: self.close_method_values(
-                        &self.close_pack_elements(
-                            method_subst.rebound(
-                                &self.seam,
-                                &super::super::generics::expand_solved_packs(
-                                    &declared_ret,
-                                    &sig.decls(),
-                                    &method_arguments,
-                                ),
+                        &method_subst.rebound(
+                            &self.seam,
+                            &super::super::generics::expand_solved_packs(
+                                &declared_ret,
+                                &sig.decls(),
+                                &method_arguments,
                             ),
-                            &[
-                                (&sig.decls(), &method_arguments),
-                                (
-                                    &info.decls(),
-                                    &elementwise_pack_arguments(
-                                        &info.decls(),
-                                        &info.view_arguments(targs),
-                                    ),
-                                ),
-                            ],
                         ),
                         &call_values,
                     ),

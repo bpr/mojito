@@ -147,14 +147,14 @@ impl Checker<'_> {
                 self.check_place(object)?;
                 let add = format!("{}.add", LangItem::Set.name());
                 let values = self.builtin_args(&add, 1, args)?;
-                if !self.coerces_by_origins(&values[0], element) {
+                if !self.converts_by_origins(self.asked(&values[0]), self.asked(element)) {
                     return Err(TypeError::TypeMismatch {
                         expected: element.to_string(),
                         found: values[0].to_string(),
                         context: format!("{add} value"),
                     });
                 }
-                self.check_consuming(&args[0], &values[0], &format!("{add} value"))?;
+                self.check_consuming(&args[0], self.asked(&values[0]), &format!("{add} value"))?;
                 Ok(Ty::none())
             }
             _ => Err(TypeError::NoSuchMethod {
@@ -178,7 +178,7 @@ impl Checker<'_> {
             "or_else" => {
                 let or_else = format!("{}.or_else", LangItem::Optional.name());
                 let types = self.builtin_args(&or_else, 1, args)?;
-                if self.coerces_by_origins(&types[0], &Ty::int()) {
+                if self.converts_to_int(self.asked(&types[0])) {
                     Ok(Ty::int())
                 } else {
                     Err(TypeError::TypeMismatch {

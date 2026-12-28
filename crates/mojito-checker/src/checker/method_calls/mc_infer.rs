@@ -193,7 +193,7 @@ impl Checker<'_> {
         let call_error = resolved
             .raises
             .then(|| resolved.error.clone().unwrap_or_else(Ty::error))
-            .filter(|error| !self.is_never(error));
+            .filter(|error| !self.is_never(self.asked(error)));
         if let Some(error) = &call_error {
             self.require_call_error(
                 span.clone(),

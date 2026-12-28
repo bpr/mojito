@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3756**.
+Next free ID: **R3760**.
 
 ## Ordered Work
 
@@ -1452,25 +1452,6 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
 one's answer through `Checker::held_type`.
 
-- [ ] **R3753 A rule that takes any expression's type takes a `Ty`**
-
-  Slice W7.13c of `docs/pliron-backend-pivot-plan.md`.
-  - Each asks its own questions of a handle, which it makes from the `Ty`.
-  - `Checker::coerces_by_origins` (46 calls), whose rule `converts_by_origins`
-    is over handles.
-  - `traits.rs`: `check_consuming`, `check_consuming_as`,
-    `borrowed_in_register`, and `default_constructs`.
-  - `checker.rs`: `memory_only`, `declared_by_address`, and `is_never`.
-  - `origins/ref_params.rs`: `type_storage_contains`, `type_may_carry_loans`,
-    and `capture_origins_in_type`, which put a struct's arguments into its
-    fields' types over `Ty`s.
-  - Probe: `Tuple[Int]` binds its pack to `Int`, not to a list of one, so
-    `Ts[idx]` stays open and `Checker::close_pack_elements` closes it apart.
-    `DeclaredParams::application` binds the list, as upstream does.
-  - Done when `coerces_by_origins` is gone and none of the others takes a `Ty`.
-  - Depends on R3751 (W7.13a), R3752 (W7.13b).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3754 A resolved call holds its types as `Ty`s**
 
   Slice W7.13d of `docs/pliron-backend-pivot-plan.md`.
@@ -2565,6 +2546,13 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `look()` over a closure capturing `{var p}`, a struct holding
     `Pointer(to=l)`, invalidates `r` at the pin and not here.
   - `run(grow)`, and a closure called through `var g = add`, are caught.
+  - Probe: `xs.append(3)` between the declaration of `get`, over `{var s}` with
+    `s = Span(xs)`, and `print(get())` is "use of invalidated interior
+    reference" at the pin. Here it stops in the VM the same way
+    (`target/probes/r3753/p/c2.mojo`).
+  - Probe: `call(get, l)` over `call[F: def() -> Int](f: F, mut l: List[Int])`,
+    with `get` capturing a view into `l`, is rejected as aliasing at the pin
+    (`target/probes/r3753/p/d7.mojo`).
   - Found while landing R2941 (2026-12-25).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -6549,6 +6537,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3756 A tuple built with explicit element types does not type an
+  argument at its own element**
+
+  `Tuple[Int, List[String]](3, [])` fails with "cannot infer type parameter 'T'
+  of 'Array' from the arguments", where the pin prints `3 0` for its element
+  and the length of its list.
+  - The bracket's types bind the pack, but an argument its collector takes is
+    typed with no context.
+  - The annotated form runs, `var t: Tuple[Int, List[String]] = (3, [])`. Its
+    solve types each collected argument at its own pack element
+    (`Checker::infer_construction_ranked`, `checker/declarations.rs`).
+  - Probe: `Tuple[Int, Color](3, .blue)` reports "no contextual type is
+    available here".
+  - Probe: a user struct whose initializer takes `var *args: *Self.Ts`, built as
+    `Held[Int, List[Int]](3, [])`, fails alike.
+  - The probes are `b1.mojo` to `b3.mojo` in `target/probes/r3753/q`.
+  - Found while landing R3753 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R416 A pack forwarded into a plain struct's own-pack `__init__` is
   rejected**
 
@@ -7126,6 +7134,60 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     "..."`), and it is reported when a value is abandoned for parameters
     that fail the condition. Respell the bundled library's
     `@explicit_destroy` uses the same way once this lands.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3757 A closure over a value whose origin's mutability is a parameter
+  does not compile**
+
+  `def go[m: Bool, //, o: Origin[mut=m]](v: Span[Int, o])` declaring `def get()
+  {var v} -> Int: return v[0]` stops with "nested def `get`: the check recorded
+  no enclosing binders for its closure storage". The pin prints the element.
+  - `v: Span[Int, _]`, whose mutability is a binder of its own, fails the same
+    way. A concrete mutability (`ImmOrigin`) runs.
+  - Cause: the captured type names `m`, and the scope `closure_uses`
+    (`crates/mojito-checked/src/closure_uses.rs`) searches holds the
+    declaration's argument binders alone (`ParamDecl::argument_binders`), which
+    leave out an origin's `mut=` binder.
+  - Upstream's `usesFromAbove` finds every parameter the closure names, of any
+    kind.
+  - Probes: `p/d1.mojo`, `p/d5.mojo`, `p/c6.mojo`, and `q/a1.mojo` in
+    `target/probes/r3753`.
+  - Found while landing R3753 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3758 A type parameter's default that reads an earlier parameter is not
+  bound at the call**
+
+  `show[Int]()` over `def show[A: AnyType, T: AnyType = A]()` fails the
+  dialects' verifier: "invalid use of parameter with no declaration `A` of
+  `show`". The pin runs it.
+  - The call's argument for `T` is the default as declared, still naming `A`.
+    Upstream puts the arguments before it into a default.
+  - The verifier runs in a debug build. A release build runs a body that does
+    not use `T`, and stops in the elaborator on one that does ("unsupported
+    unresolved type parameter `A`").
+  - Probe: the defaults `List[A]`, and `Ts[0]` over an earlier `*Ts`, fail
+    alike.
+  - R972 is the like gap for a value parameter's default.
+  - The probes are `d4.mojo` to `d7.mojo` in `target/probes/r3753/q`.
+  - Found while landing R3753 (2026-12-28).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3759 A type parameter's default cannot be a member read**
+
+  `def show[T: AnyType = Self.A](self)` in `struct One[A: AnyType]` is rejected
+  with "type mismatch for type parameter default: expected a type, found a
+  value", where the pin runs it.
+  - Cause: `Checker::type_default_from_expr` (`checker/declarations.rs`) reads a
+    name, a function type, or an application, and refuses any other expression.
+    Upstream reads a default as an expression in a type context, as an
+    annotation is read here (`emit_expr_type`).
+  - Probe: `T: AnyType = Self.Ts[index]`, over the struct's pack, fails alike.
+  - The probes are `q/d1.mojo` and `q/d3.mojo` in `target/probes/r3753`.
+  - Found while landing R3753 (2026-12-28).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7895,6 +7957,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     TypeList[Movable, Us], found TypeList[Movable, Ts]": the spread binds
     `Us` but does not reach the `Us.values` inside the parameter's type.
     The pin prints `2`.
+  - Probe: `count(p)` over `def count[*Ts: ...](p: Pair[*Ts])`, where `Pair` is a
+    user struct over a pack, reports "expected Pair[()], found Pair[(Int,
+    Bool)]", where the pin prints `2` (`target/probes/r3753/p/k1c.mojo`). The
+    same over `Tuple[*Ts]` runs.
   - `show[Int, Bool](TypeList.of[Trait=Movable, Int, Bool]())` runs.
   - Found while landing R1169 (2026-10-27).
   - Depends on nothing.

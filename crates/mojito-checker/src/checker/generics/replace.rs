@@ -3,12 +3,14 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use crate::checker::*;
 use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, spread_list};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::types::{FuncType, GeneratorType, ParamType, ParamTypeBody};
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::types::MetaType;
+use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::type_facts::is_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::param_expr::ParamBindings;
@@ -23,7 +25,9 @@ pub(in crate::checker) struct SolvedTypes(HashMap<ParamId, AstType>);
 
 impl SolvedTypes {
     /// The type parameters among `decls`, a struct's, at an instance's
-    /// `arguments`. A value parameter binds no type.
+    /// `arguments`. A value parameter binds no type, and the pack of a struct
+    /// applied element by element (`Tuple[Int]`) binds the list of them all, as
+    /// `DeclaredParams::application` binds it.
     ///
     /// # Errors
     ///
@@ -33,6 +37,13 @@ impl SolvedTypes {
         decls: &[ParamDecl],
         arguments: &[TyArg],
     ) -> Result<Self, TypeError> {
+        if let Some((list, elements)) = positional_pack_types(decls, arguments) {
+            let elements = (elements.iter())
+                .map(|ty| seam.handle(ty).map(|ty| ty.0))
+                .collect::<Result<_, _>>();
+            let pack = RuntimePackType::get(seam.ctx(), held(elements)?);
+            return Ok(Self::from_iter([(list.clone(), AstType(pack.into()))]));
+        }
         ParamDecl::aligned_pairs(decls, arguments)
             .filter_map(|(decl, argument)| match (decl, argument) {
                 (ParamDecl::Type { id, .. }, TyArg::Ty(ty)) => {
@@ -83,8 +94,7 @@ impl SolvedTypes {
     /// solution, upstream's `getReboundType`.
     ///
     /// It is `ty` itself where nothing is solved, and where the evaluator
-    /// refuses: a pack an instance's elements bind one by one is no list, so a
-    /// read of one of its elements (`Ts[i]`) stays open.
+    /// refuses.
     pub fn rebound_type(&self, ctx: &Context, ty: AstType) -> AstType {
         if self.is_empty() {
             return ty;
@@ -108,7 +118,14 @@ impl SolvedTypes {
         let mut evaluator = ParameterEvaluator::new();
         for (id, ty) in self.iter() {
             let slot = id.slot as u64;
-            match spread_list(ctx, ty.0).or_else(|| ty.list_spread(ctx)) {
+            let elements = ty.runtime_pack_elements(ctx).map(|elements| {
+                let elements: Vec<_> = elements.into_iter().map(|ty| ty.0).collect();
+                type_list(ctx, &elements)
+            });
+            match elements
+                .or_else(|| spread_list(ctx, ty.0))
+                .or_else(|| ty.list_spread(ctx))
+            {
                 Some(list) => evaluator.set_decl_binding(&id.owner, slot, list),
                 None => evaluator.set_type_binding(ctx, (&*id.owner, slot), ty.0),
             }

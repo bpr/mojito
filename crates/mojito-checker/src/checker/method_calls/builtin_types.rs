@@ -44,7 +44,7 @@ impl Checker<'_> {
             }));
         }
         for (arg, expected) in args.iter().zip(&params) {
-            if !self.coerces_by_origins(arg, expected) {
+            if !self.converts_by_origins(self.asked(arg), self.asked(expected)) {
                 return Some(Err(TypeError::TypeMismatch {
                     expected: expected.to_string(),
                     found: arg.to_string(),
@@ -77,7 +77,10 @@ impl Checker<'_> {
         };
         let accepts = |sig: &MethodSig| {
             sig.params.iter().zip(args).all(|(param, arg)| {
-                self.value_coerces(arg, &self.substitute_at(param.ty(), info, &targs))
+                self.value_coerces(
+                    self.asked(arg),
+                    self.asked(&self.substitute_at(param.ty(), info, &targs)),
+                )
             })
         };
         let sig = same_arity()
@@ -124,7 +127,7 @@ impl Checker<'_> {
         }
         // Require the argument at position `i` to coerce to the element type.
         let expect_elem = |tys: &[Ty], i: usize| -> Result<(), TypeError> {
-            if self.coerces_by_origins(&tys[i], elem) {
+            if self.converts_by_origins(self.asked(&tys[i]), self.asked(elem)) {
                 Ok(())
             } else {
                 Err(TypeError::TypeMismatch {
@@ -142,7 +145,7 @@ impl Checker<'_> {
             }
             "insert" => {
                 let tys = self.builtin_args("insert", 2, args)?;
-                if !self.coerces_by_origins(&tys[0], &Ty::int()) {
+                if !self.converts_to_int(self.asked(&tys[0])) {
                     return Err(TypeError::TypeMismatch {
                         expected: ScalarKind::Int.name().to_string(),
                         found: tys[0].to_string(),
@@ -168,7 +171,7 @@ impl Checker<'_> {
                 }
                 if let Some(a) = args.first() {
                     let ity = self.infer(a)?;
-                    if !self.coerces_by_origins(&ity, &Ty::int()) {
+                    if !self.converts_to_int(self.asked(&ity)) {
                         return Err(TypeError::TypeMismatch {
                             expected: ScalarKind::Int.name().to_string(),
                             found: ity.to_string(),
@@ -227,7 +230,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).overload_target = Some(target);
         }
         self.record_at(span.clone()).field_invocation = Some(callable.clone());
-        if let Some(error) = error.filter(|ty| !self.is_never(ty)) {
+        if let Some(error) = error.filter(|ty| !self.is_never(self.asked(ty))) {
             self.require_call_error(span, "call through a stored callable field", error)?;
         }
         Ok(ret)

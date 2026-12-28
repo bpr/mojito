@@ -488,7 +488,7 @@ impl Checker<'_> {
                         source_retained: true,
                         prepare: method_lowered_name(TRAIT_DISPATCH, "__iter__", &iter, None),
                         prepare_raises: None,
-                        prepare_receiver: (!owned && self.memory_only(ty))
+                        prepare_receiver: (!owned && self.memory_only(self.asked(ty)))
                             .then_some(mojito_types::origin::Mutability::Immutable),
                         prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(&iter, &iter_arguments),
@@ -753,7 +753,9 @@ impl Checker<'_> {
                     Some(
                         mojito_ast::ast::ArgConvention::Mut | mojito_ast::ast::ArgConvention::Ref,
                     ) => Some(mojito_types::origin::Mutability::Mutable),
-                    None | Some(mojito_ast::ast::ArgConvention::Imm) if self.memory_only(c_ty) => {
+                    None | Some(mojito_ast::ast::ArgConvention::Imm)
+                        if self.memory_only(self.asked(c_ty)) =>
+                    {
                         Some(mojito_types::origin::Mutability::Immutable)
                     }
                     _ => None,

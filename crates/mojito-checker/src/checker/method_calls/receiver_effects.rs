@@ -312,7 +312,7 @@ impl Checker<'_> {
             {
                 self.check_consuming_as(
                     expression,
-                    &ty,
+                    self.asked(&ty),
                     &format!("argument {} to method '{}'", index + 1, method),
                     crate::checker::traits::ConsumeKind::Forward,
                 )?;

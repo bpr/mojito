@@ -2063,7 +2063,7 @@ variable is the index's binder). That type is the element's identity: it
 substitutes when `Tuple.__getitem_param__[index]` is applied at `i`, renames
 when one struct's pack is forwarded as another's (`Tuple[*Self.Ts]`), and
 folds to the element once the pack binds to a list
-(`Checker::close_pack_elements`). Its capabilities are read through a bounded
+(`SolvedTypes::rebound_type`). Its capabilities are read through a bounded
 type-parameter view (`Checker::opaque_element`): the pack's declared bounds plus
 every trait a conjunctive `conforms_to(Ts.values, Trait)` or
 `Ts.all_conforms_to[Trait]()` of the enclosing declarations guarantees, and

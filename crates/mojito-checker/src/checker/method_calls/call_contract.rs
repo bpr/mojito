@@ -161,7 +161,7 @@ impl Checker<'_> {
                     referent: result.clone(),
                     ..reference.clone()
                 }),
-                raises: raises.filter(|ty| !self.is_never(ty)).cloned(),
+                raises: raises.filter(|ty| !self.is_never(self.asked(ty))).cloned(),
             },
         );
         self.bound_direct_calls
@@ -233,8 +233,8 @@ impl Checker<'_> {
         // A capturing closure bound to a compile-time callable parameter
         // runs while the call is active, as a runtime callable argument does,
         // and a closure's own `__call__` runs it, as a call through it does.
-        let called_closure =
-            (method == "__call__" && is_closure_storage(obj_ty)).then(|| obj_ty.clone());
+        let called_closure = (method == "__call__" && self.is_closure_storage(self.asked(obj_ty)))
+            .then(|| obj_ty.clone());
         let attributes = self.recorded_bracket_attributes(span);
         let argument_types = called_closure
             .into_iter()
@@ -414,11 +414,11 @@ impl Checker<'_> {
         let MethodCallArguments { args, kwargs, .. } = call;
         let lends_receiver = !resolved.consumes_receiver
             && if return_type.is_non_pointer_struct() {
-                self.type_carries_loans(return_type)
+                self.type_carries_loans(self.asked(return_type))
                     && resolved
                         .declared_return
                         .as_ref()
-                        .is_none_or(|declared| self.type_carries_loans(declared))
+                        .is_none_or(|declared| self.type_carries_loans(self.asked(declared)))
             } else {
                 let held = self.asked(return_type).dyn_cast::<ParamType>(self.ctx);
                 held.is_some_and(|held| {
@@ -453,7 +453,7 @@ impl Checker<'_> {
         // receiver alone: another adjustment owns its lowering
         // contract.
         if (!self.designates_place(object) || self.temporary_field_chain(object).is_some())
-            && !self.type_carries_loans(obj_ty)
+            && !self.type_carries_loans(self.asked(obj_ty))
         {
             let _ = self.materialize_borrow_place(object, resolved.mutates_receiver);
         }

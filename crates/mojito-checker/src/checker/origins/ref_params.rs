@@ -3,7 +3,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::lit::origin::uncast;
+use mojito_dialect::lit::origin::{OriginKey, loan_origin, uncast};
+use mojito_dialect::lit::signature::{PayloadCapture, PayloadEnvironment};
 use mojito_dialect::lit::types::RefType;
 
 impl Checker<'_> {
@@ -310,13 +311,13 @@ impl Checker<'_> {
             .find_map(|scope| scope.get(name).cloned())
     }
 
-    pub(in crate::checker) fn type_contains_reference(&self, ty: &Ty) -> bool {
+    pub(in crate::checker) fn type_contains_reference(&self, ty: AstType) -> bool {
         self.type_storage_contains(ty, false)
     }
 
     /// Whether storage of this type carries owner loans: reference-valued
     /// leaves, or pointers whose provenance designates checked storage.
-    pub(in crate::checker) fn type_carries_loans(&self, ty: &Ty) -> bool {
+    pub(in crate::checker) fn type_carries_loans(&self, ty: AstType) -> bool {
         self.type_storage_contains(ty, true)
     }
 
@@ -325,102 +326,61 @@ impl Checker<'_> {
     /// instantiated with a loan-carrying type. Origin bookkeeping stays
     /// conservative for such storage so generic bodies record transfer
     /// effects.
-    pub(in crate::checker) fn type_may_carry_loans(&self, ty: &Ty) -> bool {
-        let open = |ty: &Ty| contains_type_parameter(self.ctx, self.asked(ty));
+    pub(in crate::checker) fn type_may_carry_loans(&self, ty: AstType) -> bool {
         // A struct's fields, at the application's arguments, may hold
         // a type parameter the arguments leave open.
         self.type_carries_loans(ty)
-            || open(ty)
-            || ty
-                .kind()
-                .as_non_pointer_struct()
-                .and_then(|(name, arguments)| self.structs.get(name).zip(Some(arguments)))
-                .is_some_and(|(info, arguments)| {
-                    let subst = field_arguments(&self.seam, info, arguments);
-                    info.fields.iter().any(|(_, field)| {
-                        contains_type_parameter(
-                            self.ctx,
-                            subst.rebound_type(self.ctx, field.handle()),
-                        )
-                    })
-                })
+            || contains_type_parameter(self.ctx, ty)
+            || (self.declared_field_types(ty).into_iter())
+                .any(|field| contains_type_parameter(self.ctx, field))
     }
 
     /// The origins a value of `ty` holds loans on, and how a use of it may
-    /// access them. A struct contributes its fields at its arguments, its
-    /// origin parameters bound to its origin tail.
+    /// access them. A struct contributes its fields at its arguments.
     pub(in crate::checker) fn capture_origins_in_type(
         &self,
-        ty: &Ty,
+        ty: AstType,
     ) -> Vec<mojito_types::origin::CaptureOrigin> {
-        use mojito_types::origin::{CaptureOrigin, CaptureOriginSet, Origin, OriginParamId};
+        use mojito_types::origin::{CaptureAccess, CaptureOrigin, CaptureOriginSet};
 
-        type Bindings = HashMap<OriginParamId, Origin>;
-
-        fn bound(origin: Origin, origins: &Bindings) -> Origin {
-            super::subst::substitute_origin_params(origin, &|id| origins.get(&id).cloned())
-        }
-
-        fn collect(checker: &Checker, ty: &Ty, origins: &Bindings, out: &mut Vec<CaptureOrigin>) {
-            if let Some(element) = list_element(ty).or_else(|| set_element(ty)) {
-                collect(checker, element, origins, out);
-                return;
-            }
-            if let Some((key, value)) = dict_elements(ty) {
-                collect(checker, key, origins, out);
-                collect(checker, value, origins, out);
-                return;
-            }
-            if let Some(elements) = tuple_elements(ty) {
-                for element in elements {
-                    collect(checker, element, origins, out);
+        fn collect(
+            checker: &Checker,
+            ty: AstType,
+            seen: &mut HashSet<TypeHandle>,
+            out: &mut Vec<(OriginKey, CaptureAccess)>,
+        ) {
+            let ctx = checker.ctx;
+            if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
+                out.push((reference.origin.origin, CaptureAccess::Read));
+            } else if let Some(reference) = ty.pointer_lit_ref(ctx) {
+                if let Some(origin) = loan_origin(ctx, reference.origin.origin) {
+                    out.push((origin, CaptureAccess::Read));
                 }
-                return;
-            }
-            if let Some(reference) = checker.held_reference(ty) {
-                out.push(CaptureOrigin::read(bound(reference.origin, origins)));
-                return;
-            }
-            for part in checker.held_parts(ty) {
-                collect(checker, &part, origins, out);
-            }
-            match ty.kind() {
-                handle if let Some(reference) = handle.pointer_or_lit_ref() => {
-                    if let Some(origin) = reference.origin.pointer_loan_origin() {
-                        out.push(CaptureOrigin::read(bound(origin, origins)));
-                    }
-                    collect(checker, &reference.referent, origins, out);
-                }
-                struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
-                    let Some(info) = checker.structs.get(name) else {
-                        return;
+                collect(checker, AstType(reference.referent), seen, out);
+            } else if let Some(captures) = environment_captures(ctx, ty) {
+                out.extend(captures.into_iter().map(|capture| {
+                    let access = if capture.write {
+                        CaptureAccess::Write
+                    } else {
+                        CaptureAccess::Read
                     };
-                    let subst = field_arguments(&checker.seam, info, arguments);
-                    let own: Bindings = info
-                        .instance_origin_bindings(arguments)
-                        .into_iter()
-                        .map(|(id, origin)| (id, bound(origin, origins)))
-                        .collect();
-                    for (_, field) in &info.fields {
-                        collect(
-                            checker,
-                            &subst.rebound(&checker.seam, field.ty()),
-                            &own,
-                            out,
-                        );
-                    }
+                    (capture.origin, access)
+                }));
+            } else if seen.insert(ty.0) {
+                let parts = held_values(ctx, ty).unwrap_or_else(|| checker.field_types(ty));
+                for part in parts {
+                    collect(checker, part, seen, out);
                 }
-                _ if let Some(CaptureOriginSet(captures)) =
-                    ty.callable().and_then(|func| func.environment.captures()) =>
-                {
-                    out.extend(captures.iter().cloned());
-                }
-                _ => {}
+                seen.remove(&ty.0);
             }
         }
 
         let mut origins = Vec::new();
-        collect(self, ty, &HashMap::new(), &mut origins);
+        collect(self, ty, &mut HashSet::new(), &mut origins);
+        let origins = origins.into_iter().filter_map(|(origin, access)| {
+            let origin = self.seam.origin(origin).ok()?;
+            Some(CaptureOrigin { origin, access })
+        });
         CaptureOriginSet::concrete(origins).0
     }
 
@@ -440,7 +400,7 @@ impl Checker<'_> {
             }
             kind => kind,
         };
-        let mut origins = self.capture_origins_in_type(&ty);
+        let mut origins = self.capture_origins_in_type(self.asked(&ty));
         match kind {
             mojito_ast::ast::CaptureKind::Imm => origins.push(CaptureOrigin {
                 origin: Origin::Place(OriginPlace {
@@ -471,70 +431,39 @@ impl Checker<'_> {
         }
     }
 
-    pub(in crate::checker) fn type_storage_contains(&self, ty: &Ty, pointer_loans: bool) -> bool {
+    pub(in crate::checker) fn type_storage_contains(
+        &self,
+        ty: AstType,
+        pointer_loans: bool,
+    ) -> bool {
         fn contains(
             checker: &Checker,
-            ty: &Ty,
+            ty: AstType,
             pointer_loans: bool,
-            seen: &mut HashSet<String>,
+            seen: &mut HashSet<TypeHandle>,
         ) -> bool {
-            if let Some(element) = list_element(ty).or_else(|| set_element(ty)) {
-                return contains(checker, element, pointer_loans, seen);
-            }
-            if let Some((key, value)) = dict_elements(ty) {
-                return contains(checker, key, pointer_loans, seen)
-                    || contains(checker, value, pointer_loans, seen);
-            }
-            if let Some(elements) = tuple_elements(ty) {
-                return elements
-                    .into_iter()
-                    .any(|element| contains(checker, element, pointer_loans, seen));
-            }
-            if checker.asked(ty).isa::<RefType>(checker.ctx)
-                || checker
-                    .held_parts(ty)
-                    .iter()
-                    .any(|part| contains(checker, part, pointer_loans, seen))
-            {
+            let ctx = checker.ctx;
+            if ty.isa::<RefType>(ctx) {
                 return true;
             }
-            match ty.kind() {
-                handle if let Some(reference) = handle.pointer_or_lit_ref() => {
-                    (pointer_loans && reference.origin.pointer_loan_origin().is_some())
-                        || contains(checker, &reference.referent, pointer_loans, seen)
-                }
-                struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                    let key = ty.to_string();
-                    if !seen.insert(key.clone()) {
-                        return false;
-                    }
-                    let result = checker.structs.get(name).is_some_and(|info| {
-                        let subst = field_arguments(&checker.seam, info, args);
-                        info.fields.iter().any(|(_, field)| {
-                            contains(
-                                checker,
-                                &subst.rebound(&checker.seam, field.ty()),
-                                pointer_loans,
-                                seen,
-                            )
-                        })
-                    });
-                    seen.remove(&key);
-                    result
-                }
-                _ if let Some(mojito_types::origin::CaptureOriginSet(captures)) =
-                    ty.callable().and_then(|func| func.environment.captures()) =>
-                {
-                    captures.iter().any(|capture| {
-                        matches!(
-                            capture.origin,
-                            mojito_types::origin::Origin::Place(_)
-                                | mojito_types::origin::Origin::Param(_)
-                        )
-                    })
-                }
-                _ => false,
+            if let Some(reference) = ty.pointer_lit_ref(ctx) {
+                return (pointer_loans && loan_origin(ctx, reference.origin.origin).is_some())
+                    || contains(checker, AstType(reference.referent), pointer_loans, seen);
             }
+            if let Some(captures) = environment_captures(ctx, ty) {
+                return captures.iter().any(|capture| {
+                    use mojito_types::origin::Origin;
+                    let origin = checker.seam.origin(capture.origin);
+                    matches!(origin, Ok(Origin::Place(_) | Origin::Param(_)))
+                });
+            }
+            if !seen.insert(ty.0) {
+                return false;
+            }
+            let parts = held_values(ctx, ty).unwrap_or_else(|| checker.declared_field_types(ty));
+            let held = (parts.into_iter()).any(|part| contains(checker, part, pointer_loans, seen));
+            seen.remove(&ty.0);
+            held
         }
         contains(self, ty, pointer_loans, &mut HashSet::new())
     }
@@ -548,26 +477,8 @@ impl Checker<'_> {
                 OriginPayload::Any(_)
             ) || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
         }
-        ty.list_element(ctx)
-            .or_else(|| ty.set_element(ctx))
-            .into_iter()
-            .chain(
-                ty.dict_elements(ctx)
-                    .into_iter()
-                    .flat_map(<[AstType; 2]>::from),
-            )
-            .chain(ty.tuple_elements(ctx).into_iter().flatten())
-            .chain(ty.held_parts(ctx).into_iter().flatten())
+        (held_values(ctx, ty).into_iter().flatten())
             .any(|part| self.type_contains_unsafe_any_pointer(part))
-    }
-
-    /// The types of the parts a storage, a collector, or a compile-time list
-    /// holds; none for any other type.
-    fn held_parts(&self, ty: &Ty) -> Vec<Ty> {
-        self.asked(ty)
-            .held_parts(self.ctx)
-            .and_then(|parts| self.held_types(parts).ok())
-            .unwrap_or_default()
     }
 
     /// Origins retained by a value expression. This follows only value flow;
@@ -604,22 +515,19 @@ impl Checker<'_> {
                 if let Some(reference) = self.lookup_ref_binding(name) {
                     return vec![reference.origin.clone()];
                 }
-                let found = self.lookup(name);
-                match found.map(Ty::kind) {
-                    Some(handle) if let Some(reference) = handle.pointer_or_lit_ref() => reference
-                        .origin
-                        .pointer_loan_origin()
-                        .map_or_default(|origin| vec![origin]),
-                    Some(kind) if kind.callable().is_some() => self
-                        .capture_origins_in_type(found.expect("matched a callable"))
-                        .into_iter()
-                        .map(|capture| capture.origin)
-                        .collect(),
-                    _ if found.is_some_and(|ty| self.is_callable_struct(ty)) => self
-                        .capture_origins_in_type(found.expect("matched a callable struct"))
-                        .into_iter()
-                        .map(|capture| capture.origin)
-                        .collect(),
+                match self.lookup(name).map(|ty| self.asked(ty)) {
+                    Some(ty) if let Some(reference) = ty.pointer_or_lit_ref(self.ctx) => {
+                        loan_origin(self.ctx, reference.origin.origin)
+                            .and_then(|origin| self.seam.origin(origin).ok())
+                            .into_iter()
+                            .collect()
+                    }
+                    Some(ty) if ty.callable(self.ctx).is_some() || self.is_callable_struct(ty) => {
+                        self.capture_origins_in_type(ty)
+                            .into_iter()
+                            .map(|capture| capture.origin)
+                            .collect()
+                    }
                     _ => self
                         .lookup_reference_parameter(name)
                         .map_or_default(|reference| vec![reference.origin]),
@@ -984,6 +892,43 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// The types of the fields of a value of the struct type `ty` at its
+    /// arguments, each origin parameter bound among them. None for a pointer
+    /// and for any other type.
+    fn field_types(&self, ty: AstType) -> Vec<AstType> {
+        ty.non_pointer_struct(self.ctx)
+            .map_or_default(|applied| self.applied_fields(&applied.symbol, &applied.args))
+    }
+
+    /// [`Self::field_types`] with each origin parameter left as the struct
+    /// declares it: a field over one can hold a loan, whichever origin the
+    /// instance gives it.
+    fn declared_field_types(&self, ty: AstType) -> Vec<AstType> {
+        ty.non_pointer_struct(self.ctx).map_or_default(|applied| {
+            let mut arguments = applied.args.clone();
+            arguments.retain(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
+            self.applied_fields(&applied.symbol, &arguments)
+        })
+    }
+
+    /// The types of the fields of the struct `symbol` applied to `arguments`
+    /// ([`DeclaredParams::application`]), each as declared where the arguments
+    /// leave a parameter it names open.
+    fn applied_fields(&self, symbol: &str, arguments: &[PayloadTyArg]) -> Vec<AstType> {
+        let ctx = self.ctx;
+        self.structs.get(symbol).map_or_default(|info| {
+            let generator = info.params.generator(ctx);
+            let application =
+                DeclaredParams::new(ctx, &generator).application(ctx, symbol, arguments);
+            (info.fields.iter())
+                .map(|(_, field)| {
+                    let field = field.handle();
+                    (application.rebound_type(ctx, field.0)).map_or(field, AstType)
+                })
+                .collect()
+        })
+    }
+
     /// The origins a call whose checked result is a pointer carries: its
     /// origin, as its type names it, and none for a `!kgen.pointer`. `None`
     /// for any other expression.
@@ -1000,10 +945,24 @@ impl Checker<'_> {
     }
 }
 
-/// What a field's type is read under in the instance of the struct `info` at
-/// `arguments`. A type argument no dialect has leaves each field as declared.
-fn field_arguments(seam: &Seam<'_>, info: &StructInfo, arguments: &[TyArg]) -> SolvedTypes {
-    SolvedTypes::of_instance(seam, info.params.decls(), arguments).unwrap_or_default()
+/// The types of the values a container, a storage, a collector, or a
+/// compile-time list holds. `None` for any other type.
+fn held_values(ctx: &Context, ty: AstType) -> Option<Vec<AstType>> {
+    ty.list_element(ctx)
+        .or_else(|| ty.set_element(ctx))
+        .map(|element| vec![element])
+        .or_else(|| ty.dict_elements(ctx).map(|(key, value)| vec![key, value]))
+        .or_else(|| ty.tuple_elements(ctx))
+        .or_else(|| ty.held_parts(ctx))
+}
+
+/// What the function type `ty`'s concrete environment captures. `None` for a
+/// function with no such environment, and for any other type.
+fn environment_captures(ctx: &Context, ty: AstType) -> Option<Vec<PayloadCapture>> {
+    match ty.callable(ctx)?.metadata.origins.environment {
+        PayloadEnvironment::Capturing(captures) => Some(captures),
+        PayloadEnvironment::Default | PayloadEnvironment::Thin => None,
+    }
 }
 
 /// Whether a value of `ty` stores one of a type parameter, whatever origins

@@ -470,7 +470,7 @@ impl Checker<'_> {
         if self.asked(to).is_type_parameter(self.ctx) {
             return Ok(from == to);
         }
-        Ok(self.value_coerces(from, to)
+        Ok(self.value_coerces(self.asked(from), self.asked(to))
             || self.implicit_conversion_target((from, None), to)?.is_some())
     }
 
@@ -687,7 +687,7 @@ impl Checker<'_> {
                 let receiver = if reflected { right } else { left };
                 let receiver_ty = self.chain_operand_ty(receiver)?;
                 self.borrow_operator_operand(receiver, &receiver_ty);
-                !self.memory_only(&receiver_ty)
+                !self.memory_only(self.asked(&receiver_ty))
             } else {
                 false
             };
@@ -905,13 +905,14 @@ impl Checker<'_> {
                     && !self.structs.contains_key(name) =>
             {
                 if let Some(element) = list_element(rt).or_else(|| set_element(rt)) {
-                    self.coerces_by_origins(lt, element)
+                    self.converts_by_origins(self.asked(lt), self.asked(element))
                         && self.is_list_equatable(self.asked(element))
                 } else if let Some((key, _)) = dict_elements(rt) {
-                    self.coerces_by_origins(lt, key) && self.is_list_equatable(self.asked(key))
+                    self.converts_by_origins(self.asked(lt), self.asked(key))
+                        && self.is_list_equatable(self.asked(key))
                 } else if let Some(elements) = tuple_elements(rt) {
                     elements.into_iter().any(|element| {
-                        self.coerces_by_origins(lt, element)
+                        self.converts_by_origins(self.asked(lt), self.asked(element))
                             && self.is_list_equatable(self.asked(element))
                     })
                 } else {
@@ -1170,7 +1171,7 @@ impl Checker<'_> {
         if self.is_copyable(self.asked(&value_ty))
             && !self.storage_conversion_borrows_source(&value_ty, Some(&element))
         {
-            self.check_consuming(value, &value_ty, "assignment target")?;
+            self.check_consuming(value, self.asked(&value_ty), "assignment target")?;
         }
         Ok(Some(element))
     }

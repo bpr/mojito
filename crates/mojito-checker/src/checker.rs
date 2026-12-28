@@ -335,14 +335,6 @@ pub fn enum_support_source() -> Option<String> {
     })
 }
 
-/// Whether `ty` is a closure's own value: its storage struct, nested in the
-/// closure's declaration ([`mojito_symbol::symbol::nested_closure_storage_name`]).
-pub(crate) fn is_closure_storage(ty: &Ty) -> bool {
-    ty.kind()
-        .as_non_pointer_struct()
-        .is_some_and(|(name, _)| mojito_symbol::symbol::is_closure_storage_name(name))
-}
-
 /// The rejection of the parametric function type `ty` read as a runtime
 /// value, as the pin rejects a bare reference that binds none of its
 /// parameters: the note names the first unbound one.
@@ -1210,8 +1202,8 @@ impl<'c> Checker<'c> {
     }
 
     /// Whether `error`, the type a signature raises, is the one that never is.
-    fn is_never(&self, error: &Ty) -> bool {
-        self.asked(error).isa::<NeverType>(self.ctx)
+    fn is_never(&self, error: AstType) -> bool {
+        error.isa::<NeverType>(self.ctx)
     }
 
     /// The struct `name` applied to `arguments`, as the check's rules still
@@ -1249,11 +1241,10 @@ impl<'c> Checker<'c> {
     /// and a function value, which upstream holds as a raw MLIR value, are
     /// passed in registers; a closure's storage is a struct, passed as its
     /// captures allow.
-    pub(crate) fn memory_only(&self, ty: &Ty) -> bool {
-        let held = self.asked(ty);
-        !held.trivially_register_passable_leaf(self.ctx)
-            && !ty.is_function()
-            && self.register_passability(held) != traits::RegisterPassability::Proven
+    pub(crate) fn memory_only(&self, ty: AstType) -> bool {
+        !ty.trivially_register_passable_leaf(self.ctx)
+            && ty.callable(self.ctx).is_none()
+            && self.register_passability(ty) != traits::RegisterPassability::Proven
     }
 
     /// Whether a parameter declared with `convention` and type `declared`
@@ -1265,7 +1256,7 @@ impl<'c> Checker<'c> {
     pub(crate) fn declared_by_address(
         &self,
         convention: Option<ArgConvention>,
-        declared: &Ty,
+        declared: AstType,
     ) -> bool {
         match convention {
             Some(ArgConvention::Mut | ArgConvention::Ref) => true,
@@ -1290,7 +1281,7 @@ impl<'c> Checker<'c> {
                 declared
                     .get(index)
                     .or_else(|| bound.get(index))
-                    .is_some_and(|ty| self.declared_by_address(*convention, ty))
+                    .is_some_and(|ty| self.declared_by_address(*convention, self.asked(ty)))
             })
             .collect()
     }
@@ -1486,10 +1477,11 @@ impl<'c> Checker<'c> {
 
     fn raising_allowed(&self) -> bool {
         self.handled_raise_depth > 0
-            || self
-                .raising_context
-                .last()
-                .is_some_and(|error| error.as_ref().is_some_and(|ty| !self.is_never(ty)))
+            || self.raising_context.last().is_some_and(|error| {
+                error
+                    .as_ref()
+                    .is_some_and(|ty| !self.is_never(self.asked(ty)))
+            })
     }
 
     fn require_error(&self, operation: impl Into<String>, error: Ty) -> Result<(), TypeError> {
@@ -1702,7 +1694,7 @@ impl<'c> Checker<'c> {
             ty: to.clone(),
             reads: !selected.consumes_source,
             by_address: !selected.consumes_source
-                && (selected.declared_by_address.is_none() || self.memory_only(from)),
+                && (selected.declared_by_address.is_none() || self.memory_only(self.asked(from))),
         }))
     }
 
@@ -1718,21 +1710,18 @@ impl<'c> Checker<'c> {
     /// The origins a call through a value of `ty` may access: a callable
     /// struct's (a closure's storage) are its fields' at its arguments, a
     /// callable type's its concrete environment's.
-    fn concrete_callable_captures(&self, ty: &Ty) -> Vec<mojito_types::origin::CaptureOrigin> {
-        if self.is_callable_struct(ty) {
+    fn concrete_callable_captures(&self, ty: AstType) -> Vec<mojito_types::origin::CaptureOrigin> {
+        if self.is_callable_struct(ty) || ty.callable(self.ctx).is_some() {
             return self.capture_origins_in_type(ty);
         }
-        ty.callable()
-            .and_then(|func| func.environment.captures())
-            .map_or_default(|captures| captures.0.clone())
+        Vec::new()
     }
 
     /// Whether `ty` is a struct conforming to a callable contract: a
     /// closure's storage.
-    fn is_callable_struct(&self, ty: &Ty) -> bool {
-        ty.kind()
-            .as_non_pointer_struct()
-            .and_then(|(name, _)| self.structs.get(name))
+    fn is_callable_struct(&self, ty: AstType) -> bool {
+        ty.non_pointer_struct(self.ctx)
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
             .is_some_and(|info| info.callable_conformance.is_some())
     }
 
@@ -1747,7 +1736,7 @@ impl<'c> Checker<'c> {
         use mojito_types::origin::CaptureOriginSet;
         let captures = types
             .into_iter()
-            .flat_map(|ty| self.concrete_callable_captures(ty))
+            .flat_map(|ty| self.concrete_callable_captures(self.asked(ty)))
             .collect::<Vec<_>>();
         CaptureOriginSet::concrete(captures).0
     }
@@ -1969,23 +1958,13 @@ impl<'c> Checker<'c> {
 
     /// Whether `from`, a function's type, is the signature the type `to`
     /// inflates: the reference binds `to` as its inflated value.
-    fn inflates_to(&self, from: &Ty, to: &Ty) -> bool {
-        let Some(signature) = self.inflated_signature(self.asked(to)) else {
+    fn inflates_to(&self, from: AstType, to: AstType) -> bool {
+        let Some(signature) = self.inflated_signature(to) else {
             return false;
         };
-        let from = self.asked(from);
         from.callable(self.ctx).is_some()
             && (self.converts_by_origins(from, signature)
                 || from.same_generic_callable(self.ctx, signature))
-    }
-
-    /// [`Self::converts_by_origins`] of two types a caller still over a `Ty`
-    /// holds. A type no handle stands for coerces to itself alone.
-    pub(super) fn coerces_by_origins(&self, from: &Ty, to: &Ty) -> bool {
-        match (self.seam.handle(from), self.seam.handle(to)) {
-            (Ok(from), Ok(to)) => self.converts_by_origins(from, to),
-            _ => from == to,
-        }
     }
 
     /// Whether `from` coerces to `to` ([`AstType::coerces`]), or does once
@@ -2002,6 +1981,11 @@ impl<'c> Checker<'c> {
             let (from, to) = self.defer_bound_mutability(from, to);
             from.coerces(self.ctx, to)
         }
+    }
+
+    /// Whether `ty` converts to `Int` with no constructor.
+    fn converts_to_int(&self, ty: AstType) -> bool {
+        self.converts_by_origins(ty, self.asked(&Ty::int()))
     }
 
     /// `from` and `to` with each origin's `mut=` argument unsolved where
@@ -2089,26 +2073,19 @@ impl<'c> Checker<'c> {
     /// as it is, or, as upstream's `canZeroCostConvertImpl` refines both
     /// sides under the scope's assumptions, as the arms they select of a
     /// conditional type ([`Self::refined_conversion`]).
-    fn value_coerces(&self, from: &Ty, to: &Ty) -> bool {
+    fn value_coerces(&self, from: AstType, to: AstType) -> bool {
         self.unrefined_value_coerces(from, to)
             || self
                 .refined_conversion(from, to)
-                .is_some_and(|(from, to)| self.unrefined_value_coerces(&from, &to))
+                .is_some_and(|(from, to)| self.unrefined_value_coerces(from, to))
     }
 
     /// The arms the scope's assumptions select of `from` and `to`, each the
     /// type itself where it selects nothing, when either side refines.
-    fn refined_conversion(&self, from: &Ty, to: &Ty) -> Option<(Ty, Ty)> {
-        let selected = |ty: &Ty| {
-            let arm = self.select_conditional_arm(self.asked(ty))?;
-            self.held_type(arm).ok()
-        };
-        match (selected(from), selected(to)) {
-            (None, None) => None,
-            (from_arm, to_arm) => Some((
-                from_arm.unwrap_or_else(|| from.clone()),
-                to_arm.unwrap_or_else(|| to.clone()),
-            )),
+    fn refined_conversion(&self, from: AstType, to: AstType) -> Option<(AstType, AstType)> {
+        match [from, to].map(|ty| self.select_conditional_arm(ty)) {
+            [None, None] => None,
+            [from_arm, to_arm] => Some((from_arm.unwrap_or(from), to_arm.unwrap_or(to))),
         }
     }
 
@@ -2128,14 +2105,17 @@ impl<'c> Checker<'c> {
         to: &Ty,
         convert: impl FnOnce(&Expr, &Ty, &Ty) -> Result<bool, TypeError>,
     ) -> Result<Option<bool>, TypeError> {
-        let Some((from_arm, to_arm)) = self.refined_conversion(from, to) else {
+        let (held, expected) = (self.asked(from), self.asked(to));
+        let Some((from_arm, to_arm)) = self.refined_conversion(held, expected) else {
             return Ok(None);
         };
-        if self.unrefined_value_coerces(from, to) {
+        if self.unrefined_value_coerces(held, expected) {
             return Ok(None);
         }
-        let refined_from = from_arm != *from;
-        if self.unrefined_value_coerces(&from_arm, &to_arm) {
+        let refined_from = from_arm.0 != held.0;
+        let coerces = self.unrefined_value_coerces(from_arm, to_arm);
+        let to_arm = self.held_type(to_arm)?;
+        if coerces {
             if refined_from {
                 self.record_rebind(expression, from, to);
             } else {
@@ -2154,28 +2134,31 @@ impl<'c> Checker<'c> {
         Ok(Some(converted))
     }
 
-    fn unrefined_value_coerces(&self, from: &Ty, to: &Ty) -> bool {
-        if self.coerces_by_origins(from, to) || self.inflates_to(from, to) {
+    fn unrefined_value_coerces(&self, from: AstType, to: AstType) -> bool {
+        let ctx = self.ctx;
+        if self.converts_by_origins(from, to) || self.inflates_to(from, to) {
             return true;
         }
-        if self.coerces_by_origins(
-            &self.fold_origin_mut_casts(from),
-            &self.fold_origin_mut_casts(to),
+        let (Ok(from_ty), Ok(to_ty)) = (self.held_type(from), self.held_type(to)) else {
+            return false;
+        };
+        if self.converts_by_origins(
+            self.asked(&self.fold_origin_mut_casts(&from_ty)),
+            self.asked(&self.fold_origin_mut_casts(&to_ty)),
         ) {
             return true;
         }
-        let (held, expected) = (self.asked(from), self.asked(to));
-        if let Some(bounds) = expected.type_binder_bounds(self.ctx)
-            && bounds.iter().all(|bound| self.conforms_to(held, bound))
-            && expected.callable_bound(self.ctx).is_none_or(|contract| {
-                self.declared_callable_contract(held)
-                    .is_some_and(|declared| declared.callable_bound_accepts(self.ctx, contract))
+        if let Some(bounds) = to.type_binder_bounds(ctx)
+            && bounds.iter().all(|bound| self.conforms_to(from, bound))
+            && to.callable_bound(ctx).is_none_or(|contract| {
+                self.declared_callable_contract(from)
+                    .is_some_and(|declared| declared.callable_bound_accepts(ctx, contract))
             })
         {
             return true;
         }
-        if from.is_generic_function() && to.is_generic_function() {
-            return held.callable_bound_accepts(self.ctx, expected);
+        if from.generic_func(ctx).is_some() && to.generic_func(ctx).is_some() {
+            return from.callable_bound_accepts(ctx, to);
         }
         let (
             Some(FuncGeneratorTy { decls, func }),
@@ -2184,7 +2167,7 @@ impl<'c> Checker<'c> {
                 ret: expected_ret,
                 ..
             }),
-        ) = (from.as_generic_func(), to.as_func())
+        ) = (from_ty.as_generic_func(), to_ty.as_func())
         else {
             return false;
         };
@@ -2206,14 +2189,20 @@ impl<'c> Checker<'c> {
             defaults: None,
             ..func.map_types(|ty| subst.rebound(&self.seam, ty))
         });
-        self.coerces_by_origins(&instantiated, to)
+        self.converts_by_origins(self.asked(&instantiated), to)
+    }
+
+    /// Whether `ty` is the synthesized storage struct of a closure, a closure
+    /// value's own type.
+    fn is_closure_storage(&self, ty: AstType) -> bool {
+        ty.non_pointer_struct(self.ctx)
+            .is_some_and(|applied| mojito_symbol::symbol::is_closure_storage_name(&applied.symbol))
     }
 
     /// The closure trait of a closure's own value `ty`, its storage struct,
     /// with the closure's full signature; `None` for any other type.
     fn closure_contract(&self, ty: AstType) -> Option<AstType> {
-        ty.non_pointer_struct(self.ctx)
-            .is_some_and(|applied| mojito_symbol::symbol::is_closure_storage_name(&applied.symbol))
+        self.is_closure_storage(ty)
             .then(|| self.declared_callable_contract(ty))
             .flatten()
     }
@@ -2411,7 +2400,7 @@ impl<'c> Checker<'c> {
         let Some(expected) = expected else {
             return false;
         };
-        if self.value_coerces(found, expected) {
+        if self.value_coerces(self.asked(found), self.asked(expected)) {
             return false;
         }
         matches!(
@@ -2487,7 +2476,7 @@ impl<'c> Checker<'c> {
                 by_address: !selected.consumes_source
                     && selected
                         .declared_by_address
-                        .unwrap_or_else(|| self.memory_only(&target)),
+                        .unwrap_or_else(|| self.memory_only(self.asked(&target))),
                 ty: target,
                 instantiated_args,
                 reads: !selected.consumes_source,
@@ -2870,7 +2859,7 @@ impl<'c> Checker<'c> {
                 if from.is_generic_function() && parameter.is_generic_function() {
                     parametric_parameter.set(true);
                 }
-                (self.coerces_by_origins(from, &parameter)
+                (self.converts_by_origins(self.asked(from), self.asked(&parameter))
                     && literal_admits_parameter(from, &parameter)
                     && literal_conversion_reaches(from, to))
                 .then_some((sig, parameter, own))
@@ -2952,7 +2941,7 @@ impl<'c> Checker<'c> {
                 let declared_by_address = sig.params.first().map(|declared| {
                     self.declared_by_address(
                         sig.conventions.first().copied().flatten(),
-                        declared.ty(),
+                        declared.handle(),
                     )
                 });
                 Ok(Some(SelectedConversion {
@@ -3074,7 +3063,7 @@ impl<'c> Checker<'c> {
             conversion.materialization = materialization;
         } else if !consumes_source
             && source_borrow.is_none()
-            && declared_by_address.unwrap_or_else(|| self.memory_only(from))
+            && declared_by_address.unwrap_or_else(|| self.memory_only(self.asked(from)))
         {
             conversion.source = mojito_checked::checked::ConversionSource::Read;
         }
@@ -3112,7 +3101,7 @@ impl<'c> Checker<'c> {
         }
         // A function's reference at the type it inflated to where it bound
         // a `def(...)` bound ([`Self::inflate_function_argument`]).
-        if self.inflates_to(from, to)
+        if self.inflates_to(self.asked(from), self.asked(to))
             && let Some(signature) = self.inflated_signature(self.asked(to))
         {
             let signature = self.held_type(signature)?;
@@ -3139,7 +3128,7 @@ impl<'c> Checker<'c> {
         {
             return Ok(converted);
         }
-        if self.unrefined_value_coerces(from, to) {
+        if self.unrefined_value_coerces(self.asked(from), self.asked(to)) {
             self.record_literal_materializations(expression, from, to)?;
             return Ok(true);
         }
@@ -3328,7 +3317,7 @@ impl<'c> Checker<'c> {
     /// Sugar the checker spells as a construction (`Self()`) passes as
     /// that construction, which the seal wraps in the sugar's passing.
     fn record_result_conventions(&self) {
-        let memory_only = |ty: &Ty| self.memory_only(ty);
+        let memory_only = |ty: &Ty| self.memory_only(self.asked(ty));
         // An initializer's declared result is its `out self`, the struct at
         // its own parameters, so a conditional `RegisterPassable`
         // conformance is not proven there.
@@ -3372,7 +3361,7 @@ impl<'c> Checker<'c> {
                         memory_only(&ty)
                             || (raises
                                 && !self.asked(&ty).is_none_type(self.ctx)
-                                && !self.is_never(&ty))
+                                && !self.is_never(self.asked(&ty)))
                     });
                     let converted = conversion.as_ref().is_some_and(|ty| {
                         memory_only(ty)
@@ -3493,7 +3482,7 @@ impl<'c> Checker<'c> {
                 )),
             });
         }
-        if self.type_contains_reference(&element) {
+        if self.type_contains_reference(self.asked(&element)) {
             return Err(TypeError::Unsupported(format!(
                 "{context} cannot contain references until keyword collectors carry origin metadata"
             )));
@@ -4284,7 +4273,12 @@ fn run_explicit_destroy(
         crate::explicit_destroy::SpanFacts {
             diverging: emitter
                 .iter()
-                .filter(|(_, facts)| facts.ty.as_ref().is_some_and(|ty| checker.is_never(ty)))
+                .filter(|(_, facts)| {
+                    facts
+                        .ty
+                        .as_ref()
+                        .is_some_and(|ty| checker.is_never(checker.asked(ty)))
+                })
                 .map(|(span, _)| span.clone())
                 .collect(),
             lent: emitter

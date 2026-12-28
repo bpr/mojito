@@ -2836,7 +2836,7 @@ impl Checker<'_> {
         }
         let found = compiled.meta().as_value()?;
         // A compile-time string is the `String` it materializes to.
-        if self.coerces_by_origins(found, ty)
+        if self.converts_by_origins(self.asked(found), self.asked(ty))
             || self.asked(ty).is_nominal_string(self.ctx)
                 && matches!(compiled.as_constant(), Some(CtValue::Str(_)))
         {
@@ -4981,7 +4981,7 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.coerces_by_origins(&self.held_type(found)?, expected.ty())
+        if self.converts_by_origins(found, expected.handle())
             || self.param_list_converts(found, expected.handle())
         {
             return Ok(Some(expected.handle()));
@@ -5011,7 +5011,7 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.coerces_by_origins(&found, expected.ty()) {
+        if self.converts_by_origins(self.asked(&found), expected.handle()) {
             return Ok(());
         }
         Err(TypeError::TypeMismatch {
@@ -5721,7 +5721,7 @@ impl Checker<'_> {
         };
         let pack_ty = self.asked(&pack_ty);
         Some(self.pack_element_type(pack_ty, index).and_then(|element| {
-            if self.default_constructs(&element) {
+            if self.default_constructs(self.asked(&element)) {
                 // A symbolic element is the template's construction,
                 // which the elaborator resolves per instance; a closed
                 // one is an ordinary construction of its type.
@@ -6698,45 +6698,6 @@ impl Checker<'_> {
         )
     }
 
-    /// Close the pack elements a callee's type names (`Self.Ts[index]`)
-    /// under a use's arguments: a value argument binds its parameter, a
-    /// concrete pack its list, and a pack forwarded as a spread the caller's
-    /// own pack. A type with no pack element is returned as it is. `scopes`
-    /// pair declaration lists with their arguments; a later scope's binder
-    /// shadows an earlier one's of the same spelling, the key the dependent
-    /// type's value environment reads.
-    pub(super) fn close_pack_elements(&self, ty: Ty, scopes: &[(&[ParamDecl], &[TyArg])]) -> Ty {
-        let ctx = self.ctx;
-        let names_element =
-            |ty: AstType| ty.pack_element(ctx).is_some() || ty.list_spread(ctx).is_some();
-        if !self.asked(&ty).mentions(ctx, &names_element) {
-            return ty;
-        }
-        let values: HashMap<String, ParamExpr> = scopes
-            .iter()
-            .flat_map(|(decls, arguments)| decls.iter().zip(arguments.iter()))
-            .filter(|(decl, _)| !decl.is_type_pack())
-            .filter_map(|(decl, argument)| {
-                let name = decl.spelling().to_string();
-                match argument {
-                    TyArg::Val(value) => Some((name, value.clone())),
-                    TyArg::Ty(ty) => {
-                        let bound = self.asked(ty);
-                        let list = match bound.pack_binder(ctx) {
-                            Some(binder) => self.pack_reference(&binder.name)?,
-                            // A pack bound to a list computed from other packs.
-                            None => self.seam.param(bound.list_spread(ctx)?).ok()?,
-                        };
-                        Some((name, self.param_context.argument_node(list)))
-                    }
-                    TyArg::Origin(..) => None,
-                }
-            })
-            .collect();
-        self.resolve_dependent_ty(&ty, &DependentValues::named(&values))
-            .unwrap_or(ty)
-    }
-
     /// The bounded type parameter an element of an unbound variadic pack, of
     /// a bound's raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`),
     /// a reflected field type of a symbolic subject, a type generator's
@@ -7239,16 +7200,6 @@ pub(super) fn positional_pack_arguments<'a>(
     }
 }
 
-/// The arguments of a struct whose pack a member type still names once its
-/// instance's arguments are in it ([`Checker::substitute_at_instance`]): those
-/// of a variadic struct applied element by element, as its declarations bind
-/// them, and none of any other. A pack bound to a list is in the type already.
-pub(super) fn elementwise_pack_arguments(decls: &[ParamDecl], arguments: &[TyArg]) -> Vec<TyArg> {
-    positional_pack_binding(decls, arguments).map_or_else(Vec::new, |_| {
-        positional_pack_arguments(decls, arguments).into_owned()
-    })
-}
-
 /// The pack binding of a variadic struct applied element by element
 /// (`Tuple[Int, String]`, whose arguments are its element types): the pack's
 /// list binder and the list of those types. A pack bound whole — a list value, or a
@@ -7257,6 +7208,15 @@ pub(super) fn positional_pack_binding(
     decls: &[ParamDecl],
     arguments: &[TyArg],
 ) -> Option<(ParamId, TyArg)> {
+    positional_pack_types(decls, arguments)
+        .map(|(list, types)| (list.clone(), TyArg::type_list(types)))
+}
+
+/// [`positional_pack_binding`]'s list binder and the types of its list.
+pub(super) fn positional_pack_types<'d>(
+    decls: &'d [ParamDecl],
+    arguments: &[TyArg],
+) -> Option<(&'d ParamId, Vec<Ty>)> {
     let list = ParamDecl::sole_type_pack(decls)?;
     if mojito_types::types::pack_spread_argument(arguments).is_some()
         || mojito_types::types::list_spread_argument(arguments).is_some()
@@ -7270,7 +7230,7 @@ pub(super) fn positional_pack_binding(
             TyArg::Val(_) | TyArg::Origin(..) => None,
         })
         .collect::<Option<Vec<_>>>()
-        .map(|types| (list.id().clone(), TyArg::type_list(types)))
+        .map(|types| (list.id(), types))
 }
 
 /// The owner of a `comptime for`'s own binder, named by the loop's

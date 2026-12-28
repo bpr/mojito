@@ -1305,7 +1305,7 @@ package's checked syntax.
 | W7.13 | R3578 (landed 2026-12-28) | Statements and expressions are typed over `Ty`. Landed with every question a rule asks of a type's shape over its handle. The types an expression and a call hold are still `Ty`s (W7.13a to W7.13e). What was found is below. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
 | W7.13a | R3751 (landed 2026-12-28) | An expression that names an overload set has a type. Landed with the kind gone, `Checker::lookup` answering a typed value alone, and a set selected by the type of its destination. What was found is below. | `Ty::overload_set` is gone. | W7.12a |
 | W7.13b | R3752 (landed 2026-12-28) | What a call's inference solves is a `Ty`. Landed with a solution a map to handles (`SolvedTypes`), put into a type by the dialects' `ParameterEvaluator`, in the resolver's two files as well. What was found is below. | No file of `mojito-checker` names `TySubst`. | W7.12a |
-| W7.13c | R3753 | A rule that takes any expression's type takes a `Ty`. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
+| W7.13c | R3753 (landed 2026-12-28) | A rule that takes any expression's type takes a `Ty`. Landed with each such rule over handles, and the pack of a struct applied element by element bound to its list, as upstream binds it. What was found is below. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
 | W7.13d | R3754 | A resolved call holds its types as `Ty`s. | None of the four rows holds a `Ty`. | W7.13c |
 | W7.13e | R3755 | Inferring an expression gives a `Ty`. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13e |
@@ -2353,7 +2353,7 @@ package's checked syntax.
     step is over handles now (`Checker::converts_by_origins`), and reads which
     parameters are origins from the struct's generator (`DeclaredParams`).
   - Its 45 callers hold an expression's type, so `Checker::coerces_by_origins`
-    still takes two `Ty`s for them. R3753 ends it.
+    took two `Ty`s for them until R3753.
   - `callable_bound_accepts`, `same_generic_callable`, and
     `defer_origin_decided_mutability` over a `Ty` had no reader left and are
     deleted. `coerces` and `generator_converts` are the conversions that still
@@ -2414,10 +2414,31 @@ package's checked syntax.
   - Two passes over the result had made up for that, and put the list in once
     more: `reverse` of a `Tuple` read its elements unreversed. A pack bound to a
     list is in the type once the solution is, so one pass is gone
-    (`forwarded_pack_lists`), and `Checker::close_pack_elements` closes only the
-    packs of a struct applied element by element (R3753).
+    (`forwarded_pack_lists`), and the other closed only the packs of a struct
+    applied element by element until R3753.
   - Values and origins are still put in apart from the types. One evaluator for
     all three, as `InferenceState` holds, waits for R3580, R3581, and R3583.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
+    programs.
+- What R3753 (W7.13c) found, on 2026-12-28:
+  - Two questions about a struct's fields want two applications. What a closure
+    captures reads the fields with the instance's origins in them. What a type's
+    storage holds reads them as declared, or a field typed by one of the struct's
+    origin parameters counts as holding whatever the instance names.
+    `DeclaredParams::application` answers both, with the origin arguments or
+    without them.
+  - A walk over a type's fields must remember the types it has seen. The one over
+    `Ty`s did not, so a closure over a struct holding a pointer to its own type
+    overflowed the stack.
+  - `Tuple[Int]` binds its pack to a list of one now, so `Ts[i]` closes when the
+    arguments go in. `Checker::close_pack_elements` and its callers' passes
+    are gone.
+  - An annotated tuple's solve had typed every argument at the pack's first
+    element. Each is typed at its own now, so `(9, [])` runs at `Tuple[Int,
+    List[Int]]`. An explicit bracket still gives no context (R3756).
+  - `Checker::unrefined_value_coerces` makes `Ty`s for one step, the origins'
+    `mut=` values, until R3580. `declared_by_address_slots` reads a call's rows
+    (R3754).
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
 - Not yet known of W6 to W10, and the entry that asks:

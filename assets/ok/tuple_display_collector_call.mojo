@@ -52,3 +52,10 @@ def main():
     print(copies[0], copies[1], c)
     var natural = ([1, 2, 3], 8)
     print(len(natural[0]), natural[1])
+    # Each display takes the element at its own position as its context.
+    var last: Tuple[Int, List[Int]] = (9, [])
+    print(last[0], len(last[1]))
+    var mixed: Tuple[Int, Dict[String, Int], List[Float64]] = (1, {}, [2])
+    print(mixed[0], len(mixed[1]), mixed[2][0])
+    var tail: Tuple[List[Int], Color] = ([], .blue)
+    print(len(tail[0]), tail[1].v)

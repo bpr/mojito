@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A rule asked of any expression's type takes the dialects' type (R3753):
+  whether it converts, is consumed, is passed by address, is default
+  constructed, or carries a loan. The pack of a struct applied element by
+  element (`Tuple[Int]`) is bound to its list, as upstream binds it, so the
+  pass that closed `Ts[i]` afterward is gone. Two kinds of program now run.
+  An annotated tuple types each element at its own type, so `var t: Tuple[Int,
+  List[Int]] = (9, [])` runs. A closure that captures a struct holding a
+  pointer to its own type no longer overflows the compiler's stack.
+
 - What a call's inference solves its type parameters to is held in the dialects'
   types (R3752), and goes into a declared type through the evaluator the
   elaborator uses, as upstream's `InferenceState` puts it. The patterns and

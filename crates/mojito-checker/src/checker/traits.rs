@@ -2692,8 +2692,9 @@ impl Checker<'_> {
                 let actual = self.param_expr_ty(value, self.asked(self_ty));
                 actual.is_some_and(|actual| {
                     actual.generator_converts(self.ctx, expected.handle())
-                        || (self.seam.ty(actual))
-                            .is_ok_and(|actual| self.coerces_by_origins(&actual, expected.ty()))
+                        || (self.seam.ty(actual)).is_ok_and(|actual| {
+                            self.converts_by_origins(self.asked(&actual), expected.handle())
+                        })
                 }) || value
                     .as_constant()
                     .cloned()
@@ -2948,7 +2949,9 @@ impl Checker<'_> {
                 let element = self.seam.ty(*first).ok()?;
                 rest.iter()
                     .all(|ty| {
-                        (self.seam.ty(*ty)).is_ok_and(|ty| self.coerces_by_origins(&ty, &element))
+                        (self.seam.ty(*ty)).is_ok_and(|ty| {
+                            self.converts_by_origins(self.asked(&ty), self.asked(&element))
+                        })
                     })
                     .then(|| {
                         let element = PayloadTyArg::Ty(first.0);
@@ -3606,7 +3609,7 @@ impl Checker<'_> {
         &self,
         ty: &Ty,
     ) -> Option<mojito_checked::checked::CheckedInitializer> {
-        self.refined_bound(self.default_constructed(ty))
+        self.refined_bound(self.default_constructed(self.asked(ty)))
             .unwrap_or_default()
             .iter()
             .find_map(|bound| self.nullary_initializer(bound))
@@ -3625,7 +3628,7 @@ impl Checker<'_> {
     /// `__init__` ([`Self::bound_default_constructs`]), and any type through
     /// its conformance to the library's `Defaultable`, which the pin asks
     /// of a type it cannot see into.
-    pub(super) fn default_constructs(&self, ty: &Ty) -> bool {
+    pub(super) fn default_constructs(&self, ty: AstType) -> bool {
         let view = self.default_constructed(ty);
         self.refined_bound(view).is_some_and(|bounds| {
             bounds
@@ -3636,8 +3639,7 @@ impl Checker<'_> {
 
     /// What a default construction of `ty` reads its bounds from: `ty`, or its
     /// bounded view when it is an element still a parameter.
-    fn default_constructed(&self, ty: &Ty) -> AstType {
-        let ty = self.asked(ty);
+    fn default_constructed(&self, ty: AstType) -> AstType {
         self.opaque_element(ty).unwrap_or(ty)
     }
 
@@ -3694,7 +3696,7 @@ impl Checker<'_> {
     /// parameter `param`, that [`Self::default_constructs`] refutes.
     pub(super) fn not_default_constructible(&self, param: &str, ty: &Ty) -> TypeError {
         let defaultable = LangItem::Defaultable.linked();
-        let view = self.default_constructed(ty);
+        let view = self.default_constructed(self.asked(ty));
         TypeError::TraitNotSatisfied {
             param: param.to_string(),
             ty: ty.to_string(),
@@ -3828,12 +3830,9 @@ impl Checker<'_> {
     /// copies. The call loads such an argument, with no copy initializer,
     /// before the callee runs, so it reaches no storage a sibling argument
     /// may write.
-    pub(super) fn borrowed_in_register(&self, declared: &Ty) -> bool {
+    pub(super) fn borrowed_in_register(&self, declared: AstType) -> bool {
         !self.memory_only(declared)
-            && self.is_trivially(
-                mojito_types::types::TrivialLifecycle::Deinitable,
-                self.asked(declared),
-            )
+            && self.is_trivially(mojito_types::types::TrivialLifecycle::Deinitable, declared)
     }
 
     /// Every initialized value of a concrete type is movable by default; only
@@ -4353,7 +4352,7 @@ impl Checker<'_> {
     pub(super) fn check_consuming(
         &self,
         expr: &Expr,
-        ty: &Ty,
+        ty: AstType,
         context: &str,
     ) -> Result<(), TypeError> {
         self.check_consuming_as(expr, ty, context, ConsumeKind::Move)
@@ -4378,14 +4377,18 @@ impl Checker<'_> {
             })
             .try_for_each(|argument| {
                 let ty = self.infer(argument)?;
-                self.check_consuming(argument, &ty, &format!("variadic argument to {callee}"))
+                self.check_consuming(
+                    argument,
+                    self.asked(&ty),
+                    &format!("variadic argument to {callee}"),
+                )
             })
     }
 
     pub(super) fn check_consuming_as(
         &self,
         expr: &Expr,
-        ty: &Ty,
+        ty: AstType,
         context: &str,
         kind: ConsumeKind,
     ) -> Result<(), TypeError> {
@@ -4397,33 +4400,32 @@ impl Checker<'_> {
         while let ExprKind::Named { value, .. } = &source.kind {
             source = value;
         }
-        let held = self.asked(ty);
         if kind == ConsumeKind::Move
             && matches!(source.kind, ExprKind::Transfer(_))
-            && !self.is_movable(held)
+            && !self.is_movable(ty)
         {
-            let reason = if held.type_binder(self.ctx).is_some() {
+            let reason = if ty.type_binder(self.ctx).is_some() {
                 "a value of a parameter type transfers only where a bound proves 'Movable'"
             } else {
                 "its 'Movable' conformance condition is false"
             };
             return Err(TypeError::TraitNotSatisfied {
                 param: context.to_string(),
-                ty: ty.to_string(),
+                ty: ty.display(self.printer()).to_string(),
                 trait_name: "Movable".to_string(),
                 reason: self
-                    .trait_failure_reason(held, "Movable")
+                    .trait_failure_reason(ty, "Movable")
                     .or_else(|| Some(reason.to_string())),
             });
         }
         // A lambda's value is its storage variable, as upstream's
         // `emitClosure` returns it, so taking it copies the storage.
         if matches!(source.kind, ExprKind::Lambda { .. })
-            && super::is_closure_storage(ty)
-            && !self.is_implicitly_copyable(held)
+            && self.is_closure_storage(ty)
+            && !self.is_implicitly_copyable(ty)
         {
             return Err(TypeError::ImplicitCopy {
-                ty: ty.to_string(),
+                ty: ty.display(self.printer()).to_string(),
                 context: context.to_string(),
                 transferable: true,
                 copyable: false,
@@ -4434,18 +4436,18 @@ impl Checker<'_> {
         // A place an implicit conversion borrows or reads is no consumed
         // value: the position takes the temporary the conversion builds.
         if self.designates_place(expr) && !self.converted_without_consuming(expr) {
-            if !self.is_copyable(held) {
+            if !self.is_copyable(ty) {
                 return Err(TypeError::NonCopyable {
-                    ty: self.printed_type(ty),
+                    ty: (ty.display(self.printer().eliding_infer_only())).to_string(),
                     context: context.to_string(),
                 });
             }
-            if !self.is_implicitly_copyable(held) {
-                let transferable = self.is_movable(held)
+            if !self.is_implicitly_copyable(ty) {
+                let transferable = self.is_movable(ty)
                     && super::places::place_path(expr)
                         .is_some_and(|(root, _)| self.is_binding_mutable(root));
                 return Err(TypeError::ImplicitCopy {
-                    ty: ty.to_string(),
+                    ty: ty.display(self.printer()).to_string(),
                     context: context.to_string(),
                     transferable,
                     copyable: true,

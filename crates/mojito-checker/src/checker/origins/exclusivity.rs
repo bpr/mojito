@@ -629,7 +629,8 @@ impl Checker<'_> {
                 return Vec::new();
             }
             Some(ArgConvention::Imm) | None
-                if declared.is_some_and(|declared| self.borrowed_in_register(declared)) =>
+                if declared
+                    .is_some_and(|declared| self.borrowed_in_register(self.asked(declared))) =>
             {
                 return Vec::new();
             }

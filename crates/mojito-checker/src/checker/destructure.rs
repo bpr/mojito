@@ -693,7 +693,7 @@ impl Checker<'_> {
         }
         let target_ty = self.check_place(place)?;
         self.record_place_write_invalidation(place.source_span(), place);
-        if !self.coerces_by_origins(elem, &target_ty) {
+        if !self.converts_by_origins(self.asked(elem), self.asked(&target_ty)) {
             if let Some(mismatch) = self.struct_origin_mismatch(elem, &target_ty) {
                 return Err(mismatch);
             }
@@ -723,7 +723,7 @@ impl Checker<'_> {
         element: &Ty,
         value_name: &str,
     ) -> Result<(), TypeError> {
-        if !self.coerces_by_origins(elem, element) {
+        if !self.converts_by_origins(self.asked(elem), self.asked(element)) {
             return Err(TypeError::TypeMismatch {
                 expected: element.to_string(),
                 found: elem.to_string(),
@@ -764,7 +764,7 @@ impl Checker<'_> {
         let target = reference
             .as_ref()
             .map_or(&existing, |reference| &reference.referent);
-        if !self.coerces_by_origins(elem, target) {
+        if !self.converts_by_origins(self.asked(elem), self.asked(target)) {
             return Err(TypeError::TypeMismatch {
                 expected: target.to_string(),
                 found: elem.to_string(),

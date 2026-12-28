@@ -190,7 +190,7 @@ impl Checker<'_> {
                     .clone();
                 for argument in args {
                     let actual = self.infer(argument)?;
-                    if !self.coerces_by_origins(&actual, &element) {
+                    if !self.converts_by_origins(self.asked(&actual), self.asked(&element)) {
                         return Err(TypeError::TypeMismatch {
                             expected: element.to_string(),
                             found: actual.to_string(),
@@ -198,7 +198,11 @@ impl Checker<'_> {
                         });
                     }
                     self.record_literal_materializations(argument, &actual, &element)?;
-                    self.check_consuming(argument, &actual, "Set construction element")?;
+                    self.check_consuming(
+                        argument,
+                        self.asked(&actual),
+                        "Set construction element",
+                    )?;
                 }
                 Ok(self.nominal_set(element))
             }
@@ -283,7 +287,7 @@ impl Checker<'_> {
         // is the instance's.
         if ty.is_pointer(ctx) {
             let constructed = construct(LangItem::Pointer.linked())?;
-            return if self.coerces_by_origins(&constructed, instance) {
+            return if self.converts_by_origins(self.asked(&constructed), self.asked(instance)) {
                 Ok(instance.clone())
             } else {
                 Err(TypeError::TypeMismatch {
@@ -596,7 +600,7 @@ impl Checker<'_> {
             &span,
             mojito_checked::checked::CheckedCallArgumentSource::Keyword(0),
             None,
-            self.memory_only(ty),
+            self.memory_only(self.asked(ty)),
         );
         self.record_construction(
             span,
@@ -641,7 +645,7 @@ impl Checker<'_> {
     ) -> Option<Result<Ty, TypeError>> {
         self.binding_scope(name)?;
         let ty = self.lookup(name)?;
-        if super::is_closure_storage(ty)
+        if self.is_closure_storage(self.asked(ty))
             && self
                 .lookup_owner(name)
                 .is_some_and(|owner| self.nested_function_owners.contains(&owner))
@@ -1414,7 +1418,7 @@ impl Checker<'_> {
     fn record_view_result_borrow(&self, span: &SourceSpan, ret: &Ty) {
         // Reference fields and origin-bearing pointer fields (upstream's
         // `Pointer[T, Self.o]` iterator storage) both borrow.
-        if ret.kind().is_non_pointer_struct() && self.type_carries_loans(ret) {
+        if ret.kind().is_non_pointer_struct() && self.type_carries_loans(self.asked(ret)) {
             self.record_at(span.clone())
                 .view_result
                 .get_or_insert_default();
@@ -1677,7 +1681,7 @@ impl Checker<'_> {
             if let Some(Some(ArgConvention::Var | ArgConvention::Deinit)) = conventions.get(i) {
                 self.check_consuming_as(
                     arg,
-                    &arg_ty,
+                    self.asked(&arg_ty),
                     &format!("argument '{}' to '{}'", names[i], name),
                     super::traits::ConsumeKind::Forward,
                 )?;
@@ -1709,7 +1713,7 @@ impl Checker<'_> {
                 }
                 self.check_consuming(
                     expression,
-                    &found,
+                    self.asked(&found),
                     &format!("keyword '{}' collected by '{name}'", kwargs[index].name),
                 )?;
                 score += self.conversions(&found, &elem);
@@ -2056,7 +2060,7 @@ impl Checker<'_> {
                 let ty = self.infer_with_expected(arg, &expected, true)?;
                 self.check_consuming_as(
                     arg,
-                    &ty,
+                    self.asked(&ty),
                     &format!("argument '{}' to '{}'", names[i], name),
                     super::traits::ConsumeKind::Forward,
                 )?;
@@ -2723,7 +2727,7 @@ impl Checker<'_> {
         }
         self.probe(|| {
             let found = self.infer_in_context(default, expected, true).ok()?;
-            if self.coerces_by_origins(&found, expected)
+            if self.converts_by_origins(self.asked(&found), self.asked(expected))
                 || self
                     .implicit_conversion_constructor(&found, expected)
                     .ok()?
@@ -3101,7 +3105,7 @@ impl Checker<'_> {
             }
             self.check_consuming(
                 expression,
-                &actual,
+                self.asked(&actual),
                 &format!("keyword '{}' collected by '{name}'", kwargs[index].name),
             )?;
             conversions += self.conversions(&actual, expected);

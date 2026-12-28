@@ -322,7 +322,7 @@ impl Checker<'_> {
                     }
                     if let Some((key, value)) = dict_elements(&obj_ty) {
                         let idx_ty = self.infer(index)?;
-                        if !self.coerces_by_origins(&idx_ty, key) {
+                        if !self.converts_by_origins(self.asked(&idx_ty), self.asked(key)) {
                             return Err(TypeError::TypeMismatch {
                                 expected: key.to_string(),
                                 found: idx_ty.to_string(),
@@ -451,7 +451,7 @@ impl Checker<'_> {
         let operands = [lower.as_deref(), upper.as_deref(), step.as_deref()];
         let target = if self.asked(expected).is_type_parameter(self.ctx) {
             let default = self.slice_literal_default_type(operands[2])?;
-            if !self.value_coerces(&default, expected) {
+            if !self.value_coerces(self.asked(&default), self.asked(expected)) {
                 return Ok(None);
             }
             default
@@ -610,7 +610,7 @@ impl Checker<'_> {
             });
         }
         if !self.storage_conversion_borrows_source(&found, Some(&element)) {
-            self.check_consuming(value, &found, "index assignment")?;
+            self.check_consuming(value, self.asked(&found), "index assignment")?;
         }
         let converted = self.synthetic_store_value(target, &element);
         let mut setter = self.store_through_subscript(target, &value_name, &converted)?;
@@ -894,7 +894,7 @@ impl Checker<'_> {
                 context: format!("index assignment on '{object_ty}'"),
             });
         }
-        self.check_consuming(value, &found, "index assignment")?;
+        self.check_consuming(value, self.asked(&found), "index assignment")?;
         self.record_at(site.clone()).ty = Some(element.clone());
         self.record_at(site.clone()).place_ty = Some(element.clone());
         // The occurrence is the accessor pair, whose getter's contract
@@ -1126,7 +1126,7 @@ impl Checker<'_> {
             }
             if let Some((key, value)) = dict_elements(&obj_ty) {
                 let idx_ty = self.infer(index)?;
-                if !self.coerces_by_origins(&idx_ty, key) {
+                if !self.converts_by_origins(self.asked(&idx_ty), self.asked(key)) {
                     return Err(TypeError::TypeMismatch {
                         expected: key.to_string(),
                         found: idx_ty.to_string(),
@@ -1236,7 +1236,7 @@ impl Checker<'_> {
         let element = self
             .fact(&span, |facts| facts.selected_call.as_deref())
             .is_some_and(|getter| getter.reference_result.is_some());
-        if !element && self.type_carries_loans(&result) {
+        if !element && self.type_carries_loans(self.asked(&result)) {
             self.record_borrowed_view_result(&span, &result);
             return Ok(result);
         }
@@ -1296,7 +1296,7 @@ impl Checker<'_> {
     /// struct supplies `__mlir_index__() -> __mlir_type.index`, which
     /// upstream's `index()` casts to `Int`.
     pub(super) fn is_index_type(&self, ty: &Ty) -> bool {
-        self.coerces_by_origins(ty, &Ty::int())
+        self.converts_to_int(self.asked(ty))
             || self.declares_or_binds_methods(ty)
                 && self.conforms_to(self.asked(ty), LangItem::Indexer.linked())
     }
@@ -1375,7 +1375,7 @@ impl Checker<'_> {
         expression: &Expr,
     ) -> Result<(), TypeError> {
         let actual = self.infer(expression)?;
-        if self.coerces_by_origins(&actual, &Ty::int()) {
+        if self.converts_to_int(self.asked(&actual)) {
             return Ok(());
         }
         let Some(target) = self.index_normalization_target(&actual) else {
@@ -1592,7 +1592,7 @@ impl Checker<'_> {
                 .fields
                 .iter()
                 .find(|(n, _)| n == field)
-                .filter(|_| !super::is_closure_storage(&obj_ty))
+                .filter(|_| !self.is_closure_storage(self.asked(&obj_ty)))
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
@@ -2057,7 +2057,7 @@ impl Checker<'_> {
         let returns_reference = self
             .fact(span, |facts| facts.selected_call.as_deref())
             .is_some_and(|getter| getter.reference_result.is_some());
-        if returns_reference || !self.type_carries_loans(result) {
+        if returns_reference || !self.type_carries_loans(self.asked(result)) {
             return;
         }
         self.record_at(span.clone()).view_result = Some(Vec::new());
@@ -2252,7 +2252,7 @@ impl Checker<'_> {
                     Some(operand) => self.infer_with_expected(operand, parameter, false)?,
                     None => Ty::none(),
                 };
-                let converts = self.value_coerces(&found, parameter)
+                let converts = self.value_coerces(self.asked(&found), self.asked(parameter))
                     || self
                         .implicit_conversion_target((&found, *operand), parameter)?
                         .is_some();

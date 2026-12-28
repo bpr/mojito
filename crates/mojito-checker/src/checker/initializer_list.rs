@@ -658,7 +658,7 @@ impl Checker<'_> {
         actual: &Ty,
         expected: &Ty,
     ) -> Result<Option<Expr>, TypeError> {
-        if !self.value_coerces(actual, expected)
+        if !self.value_coerces(self.asked(actual), self.asked(expected))
             && self
                 .implicit_conversion_constructor(actual, expected)?
                 .is_none()

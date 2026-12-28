@@ -157,14 +157,18 @@ impl Checker<'_> {
             }
             self.register_named_bindings(value)?;
             let value_ty = self.recorded_element_ty(value)?;
-            self.check_consuming(value, &value_ty, "collection comprehension element")?;
+            self.check_consuming(
+                value,
+                self.asked(&value_ty),
+                "collection comprehension element",
+            )?;
             let result_ty = match kind {
                 mojito_ast::ast::CollectionKind::List => list_type(value_ty),
                 mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty),
                 mojito_ast::ast::CollectionKind::Dict => {
                     let key = key.as_ref().expect("dictionary comprehension has a key");
                     let key_ty = self.recorded_element_ty(key)?;
-                    self.check_consuming(key, &key_ty, "dictionary comprehension key")?;
+                    self.check_consuming(key, self.asked(&key_ty), "dictionary comprehension key")?;
                     self.nominal_dict(key_ty, value_ty)
                 }
             };
@@ -318,7 +322,7 @@ impl Checker<'_> {
             if !self.is_binding_mutable(name) {
                 return Err(TypeError::ImmutableBinding(name.clone()));
             }
-            if !self.value_coerces(&found, &existing) {
+            if !self.value_coerces(self.asked(&found), self.asked(&existing)) {
                 return Err(TypeError::TypeMismatch {
                     expected: existing.to_string(),
                     found: found.to_string(),
@@ -926,7 +930,7 @@ impl Checker<'_> {
                 if let Some(target) = target {
                     self.record_at(expr.source_span()).overload_target = Some(target);
                 }
-                if let Some(error) = error.filter(|ty| !self.is_never(ty)) {
+                if let Some(error) = error.filter(|ty| !self.is_never(self.asked(ty))) {
                     self.require_call_error(
                         expr.source_span(),
                         "call through a raising callable",
@@ -1794,7 +1798,7 @@ impl Checker<'_> {
             // the collector's call, which binds the converted values.
             for (value, element) in values.iter().zip(&expected_elements) {
                 let actual = self.infer_with_expected(value, element, false)?;
-                if !self.value_coerces(&actual, element)
+                if !self.value_coerces(self.asked(&actual), self.asked(element))
                     && self
                         .implicit_conversion_target((&actual, Some(value)), element)?
                         .is_none()
@@ -2174,7 +2178,7 @@ impl Checker<'_> {
                 .expect("List type construction has one type argument")
                 .clone();
             for (i, arg) in args.iter().enumerate() {
-                let aty = if self.type_contains_reference(&elem) {
+                let aty = if self.type_contains_reference(self.asked(&elem)) {
                     self.infer_storage_value(arg, &elem)?
                 } else {
                     self.infer(arg)?
@@ -2235,7 +2239,7 @@ impl Checker<'_> {
             });
         }
         for (index, (argument, expected)) in args.iter().zip(&elements).enumerate() {
-            let actual = if self.type_contains_reference(expected) {
+            let actual = if self.type_contains_reference(self.asked(expected)) {
                 self.infer_storage_value(argument, expected)?
             } else {
                 self.infer(argument)?
@@ -2355,7 +2359,7 @@ impl Checker<'_> {
                 context: "enum case payload".to_string(),
             });
         }
-        self.check_consuming(&args[0], &actual, "enum case payload")?;
+        self.check_consuming(&args[0], self.asked(&actual), "enum case payload")?;
         self.record_variant_op(
             span,
             mojito_checked::checked::VariantOp::Make {
@@ -2393,7 +2397,7 @@ impl Checker<'_> {
             let factory = self.infer(&kwarg.value)?;
             let selected = self.placement_factory_result(&factory).and_then(|ret| {
                 self.variant_index(&alternatives, &ret, |alternative| {
-                    self.coerces_by_origins(&ret, alternative)
+                    self.converts_by_origins(self.asked(&ret), self.asked(alternative))
                 })
                 .map(|index| (index, ret))
             });
@@ -2478,7 +2482,7 @@ impl Checker<'_> {
                 .iter()
                 .enumerate()
                 .filter(|(_, alternative)| {
-                    self.value_coerces(&actual, alternative)
+                    self.value_coerces(self.asked(&actual), self.asked(alternative))
                         || self
                             .implicit_conversion_target((&actual, None), alternative)
                             .ok()

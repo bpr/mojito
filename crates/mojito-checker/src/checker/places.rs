@@ -493,7 +493,7 @@ impl Checker<'_> {
             TransferRoot::Binding(root) => root,
         };
         // A closure's declaration owns its storage, which moves out of it.
-        if super::is_closure_storage(ty) || self.is_compile_time_binding(root) {
+        if self.is_closure_storage(self.asked(ty)) || self.is_compile_time_binding(root) {
             return Ok(TransferVerdict::PlaceMove);
         }
         if !self.binds(root) {
@@ -522,7 +522,7 @@ impl Checker<'_> {
         let Some(ty) = self.lookup(name) else {
             return Ok(());
         };
-        if super::is_closure_storage(ty) {
+        if self.is_closure_storage(self.asked(ty)) {
             return Ok(());
         }
         let (mutable, indirect) = self.binding_access(name);

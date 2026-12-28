@@ -320,7 +320,7 @@ impl Checker<'_> {
                 diverges: facts
                     .get(&expr.source_span())
                     .and_then(|facts| facts.ty.as_ref())
-                    .is_some_and(|ty| self.is_never(ty)),
+                    .is_some_and(|ty| self.is_never(self.asked(ty))),
                 ..StmtReach::default()
             };
         }

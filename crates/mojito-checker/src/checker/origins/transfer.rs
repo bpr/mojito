@@ -434,7 +434,7 @@ impl Checker<'_> {
                     };
                     let origins = named_place_origins(&stored);
                     if mojito_types::types::is_symbolic(&stored)
-                        && self.type_may_carry_loans(&stored)
+                        && self.type_may_carry_loans(self.asked(&stored))
                     {
                         symbolic_value = Some(stored);
                     }
@@ -452,8 +452,8 @@ impl Checker<'_> {
                             .or_else(|| self.infer(src_expr).ok())
                             .filter(|ty| {
                                 mojito_types::types::is_symbolic(ty)
-                                    && !self.type_carries_loans(ty)
-                                    && self.type_may_carry_loans(ty)
+                                    && !self.type_carries_loans(self.asked(ty))
+                                    && self.type_may_carry_loans(self.asked(ty))
                             });
                     }
                     exclusive &= effect.src_is_place

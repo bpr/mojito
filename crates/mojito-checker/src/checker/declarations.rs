@@ -744,7 +744,9 @@ impl Checker<'_> {
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, p)| p.convention).collect(),
             ret,
-            raises: error.as_ref().is_some_and(|ty| !self.is_never(ty)),
+            raises: error
+                .as_ref()
+                .is_some_and(|ty| !self.is_never(self.asked(ty))),
             error: self.table_option(error)?,
             self_convention: method.self_convention,
             refined_self: self.refined_receiver(method)?,
@@ -1961,7 +1963,7 @@ impl Checker<'_> {
                 .iter()
                 .find(|declaration| declaration.name() == name)
         {
-            if !self.value_coerces(ty, expected) {
+            if !self.value_coerces(self.asked(ty), self.asked(expected)) {
                 return Err(TypeError::TypeMismatch {
                     expected: expected.to_string(),
                     found: ty.to_string(),
@@ -1992,7 +1994,7 @@ impl Checker<'_> {
         // its own binders left open.
         let unbound = self.asked(expected).isa::<FuncType>(self.ctx)
             && super::is_unbound_parametric_function(&actual);
-        if unbound || !self.value_coerces(&actual, expected) {
+        if unbound || !self.value_coerces(self.asked(&actual), self.asked(expected)) {
             return Err(TypeError::TypeMismatch {
                 expected: expected.to_string(),
                 found: actual.to_string(),
@@ -2723,7 +2725,7 @@ impl Checker<'_> {
     /// its value carries at its own place.
     pub(super) fn bind_receiver(&mut self, self_ty: &Ty, writable: bool) -> Result<(), TypeError> {
         self.declare_with_mutability("self", self_ty.clone(), writable)?;
-        if self.type_carries_loans(self_ty)
+        if self.type_carries_loans(self.asked(self_ty))
             && let Some(owner) = self.lookup_owner("self")
         {
             self.set_aggregate_origins(
@@ -2767,7 +2769,7 @@ impl Checker<'_> {
         if matches!(convention, Some(mojito_ast::ast::ArgConvention::Ref)) {
             self.register_reference_parameter(name, pty.clone(), writable, binder);
         }
-        if self.type_may_carry_loans(pty)
+        if self.type_may_carry_loans(self.asked(pty))
             && let Some(owner) = self.lookup_owner(name)
         {
             self.set_aggregate_origins(
@@ -3100,7 +3102,7 @@ impl Checker<'_> {
         }
         if binding.raises
             && let error = binding.error.cloned().unwrap_or_else(Ty::error)
-            && !self.is_never(&error)
+            && !self.is_never(self.asked(&error))
         {
             self.require_call_error(
                 span.clone(),
@@ -4268,7 +4270,7 @@ impl Checker<'_> {
                     };
                     self.check_consuming_as(
                         argument,
-                        &ty,
+                        self.asked(&ty),
                         &format!("argument {} to '{name}'", index + 1),
                         super::traits::ConsumeKind::Forward,
                     )?;
@@ -4442,7 +4444,7 @@ impl Checker<'_> {
                                 ),
                             }
                         })?;
-                    if self.coerces_by_origins(&actual, &expected) {
+                    if self.converts_by_origins(self.asked(&actual), self.asked(&expected)) {
                         // A literal argument materializes to the solved
                         // parameter type exactly as it does for a non-generic
                         // constructor (`Box[Float64](2.5)` stores a Float64,
@@ -4460,7 +4462,7 @@ impl Checker<'_> {
                     {
                         self.check_consuming_as(
                             &args[i],
-                            &actual,
+                            self.asked(&actual),
                             &format!("argument {} to '{}'", i + 1, name),
                             super::traits::ConsumeKind::Forward,
                         )?;
@@ -4604,11 +4606,19 @@ impl Checker<'_> {
                 let mut solved = Vec::with_capacity(bound.len());
                 let mut earlier = Vec::with_capacity(bound.len());
                 for (index, ((expression, ..), pattern)) in bound.iter().zip(&solving).enumerate() {
+                    // A pack the constructed instance binds has an element for
+                    // each argument collected past the slots.
+                    let element = index.checked_sub(bound_slots.len()).and_then(|collected| {
+                        (argument_subst.rebound_type(self.ctx, *pattern))
+                            .runtime_pack_elements(self.ctx)?
+                            .get(collected)
+                            .copied()
+                    });
                     let ty = match forwarded {
                         Some(actual) if Some(index) == forwarded_index => self.held_type(actual)?,
                         _ => self.solving_argument_ty(
                             expression,
-                            *pattern,
+                            element.unwrap_or(*pattern),
                             &decls,
                             &argument_subst,
                             (&solving, &earlier),
@@ -5022,7 +5032,7 @@ impl Checker<'_> {
                         continue;
                     };
                     let actual = self.infer_with_expected(expression, expected, true)?;
-                    if self.coerces_by_origins(&actual, expected) {
+                    if self.converts_by_origins(self.asked(&actual), self.asked(expected)) {
                         self.record_literal_materializations(expression, &actual, expected)?;
                     } else if !self.record_implicit_conversion(expression, &actual, expected)? {
                         return Err(TypeError::TypeMismatch {
@@ -5034,7 +5044,7 @@ impl Checker<'_> {
                     if let Some(ArgConvention::Var | ArgConvention::Deinit) = convention {
                         self.check_consuming_as(
                             expression,
-                            &actual,
+                            self.asked(&actual),
                             &format!("{argument} to '{name}'"),
                             super::traits::ConsumeKind::Forward,
                         )?;
@@ -5201,7 +5211,7 @@ impl Checker<'_> {
             .map(|((argument, (field, pattern)), conversion)| {
                 if let Some((source, _)) = conversion {
                     Ok(source.clone())
-                } else if self.type_contains_reference(field) {
+                } else if self.type_contains_reference(self.asked(field)) {
                     self.infer_storage_value(argument, field)
                 } else if field.is_function() {
                     // Callable fields keep uncontextualized inference: the
@@ -5294,7 +5304,7 @@ impl Checker<'_> {
             ));
             let contextual;
             let aty = if !mojito_types::types::is_symbolic(fty)
-                || self.type_contains_reference(fty)
+                || self.type_contains_reference(self.asked(fty))
                 || fty.is_function()
             {
                 aty
@@ -5314,7 +5324,11 @@ impl Checker<'_> {
             bound.push(expected);
             // A constructor stores each argument in a field by value — a consuming
             // position.
-            self.check_consuming(&args[i], aty, &format!("field {} of '{}'", i + 1, name))?;
+            self.check_consuming(
+                &args[i],
+                self.asked(aty),
+                &format!("field {} of '{}'", i + 1, name),
+            )?;
         }
         let constructed = self.constructed_type(name, tyargs, &bracket, &origin_bindings)?;
         let conventions = self.fieldwise_conventions(info);
@@ -6399,12 +6413,12 @@ impl Checker<'_> {
                     span,
                     mojito_checked::checked::CheckedCallArgumentSource::Keyword(0),
                     None,
-                    self.memory_only(&instance),
+                    self.memory_only(self.asked(&instance)),
                 );
                 // A source already of the instance keeps its origin tail.
                 let source = self.asked(&found);
                 return Ok(
-                    if self.coerces_by_origins(&found, &instance)
+                    if self.converts_by_origins(self.asked(&found), self.asked(&instance))
                         && source.isa::<StructType>(self.ctx)
                         && !source.is_pointer(self.ctx)
                         && !source.is_numeric_literal(self.ctx)
@@ -6421,7 +6435,7 @@ impl Checker<'_> {
                 span,
                 mojito_checked::checked::CheckedCallArgumentSource::Keyword(0),
                 None,
-                self.memory_only(&arg_ty),
+                self.memory_only(self.asked(&arg_ty)),
             );
             return match nominal_parts(&arg_ty) {
                 Some((actual, _)) if actual == name => Ok(arg_ty),
@@ -6441,7 +6455,7 @@ impl Checker<'_> {
             span,
             mojito_checked::checked::CheckedCallArgumentSource::Keyword(0),
             None,
-            self.memory_only(&arg_ty),
+            self.memory_only(self.asked(&arg_ty)),
         );
         let BoundParameters {
             subst,
@@ -6488,7 +6502,7 @@ impl Checker<'_> {
             ),
         )?;
         let expected = own.apply(self, &expected)?;
-        if !self.coerces_by_origins(&arg_ty, &expected) {
+        if !self.converts_by_origins(self.asked(&arg_ty), self.asked(&expected)) {
             return Err(TypeError::TypeMismatch {
                 expected: expected.to_string(),
                 found: arg_ty.to_string(),
@@ -6676,19 +6690,20 @@ impl Checker<'_> {
     ) -> Result<Option<usize>, TypeError> {
         // A conditional type the scope's assumptions refine costs what its
         // selected arm does, the rebind to it being free.
-        if !self.coerces_by_origins(actual, expected)
-            && let Some((actual, expected)) = self.refined_conversion(actual, expected)
-        {
+        let (held, wanted) = (self.asked(actual), self.asked(expected));
+        let converts = self.converts_by_origins(held, wanted);
+        if !converts && let Some((held, wanted)) = self.refined_conversion(held, wanted) {
+            let (actual, expected) = (self.held_type(held)?, self.held_type(wanted)?);
             return self.construction_argument_cost((&actual, argument), &expected);
         }
-        if self.coerces_by_origins(actual, expected) {
+        if converts {
             return Ok(Some(if actual == expected {
                 0
             } else {
                 CONVERSION_UNIT
             }));
         }
-        if self.inflates_to(actual, expected) {
+        if self.inflates_to(held, wanted) {
             return Ok(Some(0));
         }
         Ok(self
@@ -6706,7 +6721,7 @@ impl Checker<'_> {
         actual: &Ty,
         expected: &Ty,
     ) -> Result<bool, TypeError> {
-        if self.inflates_to(actual, expected) {
+        if self.inflates_to(self.asked(actual), self.asked(expected)) {
             return self.record_implicit_conversion(argument, actual, expected);
         }
         self.record_constructor_conversion(argument, actual, expected)

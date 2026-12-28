@@ -731,7 +731,7 @@ impl Checker<'_> {
                 || matches!(binder.kind(), ParamKind::BindParams { .. }))
             && let Some(actual) = binder.meta().as_value()
         {
-            if !self.value_coerces(actual, ty) {
+            if !self.value_coerces(self.asked(actual), self.asked(ty)) {
                 return Err(TypeError::TypeMismatch {
                     expected: ty.to_string(),
                     found: actual.to_string(),
@@ -746,14 +746,14 @@ impl Checker<'_> {
         // `capturing[]` only because it gives a generic lambda no thin type.
         if ty.is_generic_function()
             && matches!(expr.kind, ExprKind::Lambda { .. })
-            && !super::is_closure_storage(&actual)
+            && !self.is_closure_storage(self.asked(&actual))
             && let Some(symbol) = self.nested_callable_symbol(expr)
         {
             let thin = super::with_callable_environment(
                 actual,
                 mojito_types::origin::CallableEnvironment::Thin,
             );
-            if !self.value_coerces(&thin, ty) {
+            if !self.value_coerces(self.asked(&thin), self.asked(ty)) {
                 return Err(TypeError::TypeMismatch {
                     expected: ty.to_string(),
                     found: thin.to_string(),
@@ -764,7 +764,7 @@ impl Checker<'_> {
         }
         // A closure's storage is a run-time value, and so is a capturing
         // lambda's closure, as at the pin.
-        let captures = super::is_closure_storage(&actual)
+        let captures = self.is_closure_storage(self.asked(&actual))
             || actual
                 .callable()
                 .and_then(|f| f.environment.captures())
@@ -772,7 +772,7 @@ impl Checker<'_> {
         if matches!(expr.kind, ExprKind::Lambda { .. }) && captures {
             return Err(TypeError::CapturingLambdaParameter);
         }
-        if super::is_closure_storage(&actual) {
+        if self.is_closure_storage(self.asked(&actual)) {
             return Err(TypeError::DynamicParameterValue);
         }
         // A parametric function binds none of its parameters, so it is no
@@ -786,7 +786,7 @@ impl Checker<'_> {
                 found: actual.to_string(),
             });
         }
-        if !self.value_coerces(&actual, ty) {
+        if !self.value_coerces(self.asked(&actual), self.asked(ty)) {
             return Err(TypeError::TypeMismatch {
                 expected: ty.to_string(),
                 found: actual.to_string(),
@@ -3871,14 +3871,14 @@ impl Checker<'_> {
                             |lanes| TyArg::value(CtValue::Int(lanes)),
                         );
                         return Ok(BoundArgument::attribute(lanes));
-                    } else if !self.coerces_by_origins(&actual, ty)
+                    } else if !self.converts_by_origins(self.asked(&actual), self.asked(ty))
                         // The origins a call binds from a compile-time
                         // argument are its checked type's
                         // ([`Self::bracket_origin_places`]), which a folded
                         // value's type need not spell.
                         && !self
                             .probe(|| self.compile_time_argument_ty(arg))
-                            .is_some_and(|checked| self.coerces_by_origins(&checked, ty))
+                            .is_some_and(|checked| self.converts_by_origins(self.asked(&checked), self.asked(ty)))
                     {
                         // A struct parameter converts its argument through
                         // the `@implicit` constructor a run-time argument's
@@ -3887,7 +3887,12 @@ impl Checker<'_> {
                         // "x"`) whose value folds to a literal converts from
                         // that literal, as its binding did.
                         let source = match self.argument_source_type(expr, &value, &actual) {
-                            declared if self.coerces_by_origins(&declared, ty) => actual.clone(),
+                            declared
+                                if self
+                                    .converts_by_origins(self.asked(&declared), self.asked(ty)) =>
+                            {
+                                actual.clone()
+                            }
                             declared => declared,
                         };
                         let mut slot = None;

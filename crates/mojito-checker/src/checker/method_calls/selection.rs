@@ -585,7 +585,7 @@ impl Checker<'_> {
                     .is_some()
             } else {
                 self.has_index_normalization(expression, &params[index])
-                    || self.value_coerces(&actual, &params[index])
+                    || self.value_coerces(self.asked(&actual), self.asked(&params[index]))
             };
             if !binds
                 && (literal
@@ -655,7 +655,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let actual = self.infer_with_expected(&args[position], expected, false)?;
-                if !self.coerces_by_origins(&actual, expected)
+                if !self.converts_by_origins(self.asked(&actual), self.asked(expected))
                     && self
                         .implicit_conversion_target((&actual, Some(&args[position])), expected)?
                         .is_none()
@@ -677,7 +677,7 @@ impl Checker<'_> {
             for &position in &keyword_overflow {
                 let expression = &kwargs[position].value;
                 let actual = self.infer(expression)?;
-                if !self.value_coerces(&actual, element)
+                if !self.value_coerces(self.asked(&actual), self.asked(element))
                     && self
                         .implicit_conversion_target((&actual, Some(expression)), element)?
                         .is_none()
@@ -690,7 +690,7 @@ impl Checker<'_> {
                 }
                 self.check_consuming(
                     expression,
-                    &actual,
+                    self.asked(&actual),
                     &format!("keyword '{}' collected by method", kwargs[position].name),
                 )?;
                 score += self.conversions(&actual, element);

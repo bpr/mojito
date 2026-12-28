@@ -194,8 +194,10 @@ impl Checker<'_> {
     fn access_argument(&self, name: &str, signature: &AccessSignature<'_>) -> Option<AccessPath> {
         let argument = signature.argument(name)?;
         let held_in_register = match argument.convention {
-            None | Some(ArgConvention::Imm) => self.borrowed_in_register(argument.ty),
-            Some(ArgConvention::Var | ArgConvention::Deinit) => !self.memory_only(argument.ty),
+            None | Some(ArgConvention::Imm) => self.borrowed_in_register(self.asked(argument.ty)),
+            Some(ArgConvention::Var | ArgConvention::Deinit) => {
+                !self.memory_only(self.asked(argument.ty))
+            }
             Some(ArgConvention::Mut | ArgConvention::Ref | ArgConvention::Out) => false,
         };
         let held_in_register = held_in_register && !argument.collected;
@@ -277,7 +279,8 @@ impl Checker<'_> {
         signature.arguments().any(|argument| {
             argument.storage == SigOrigin::Bound(named.clone())
                 || self.names_origin(argument.ty, named)
-        }) || (self.names_origin(signature.result, named) && self.memory_only(signature.result))
+        }) || (self.names_origin(signature.result, named)
+            && self.memory_only(self.asked(signature.result)))
     }
 
     /// Whether `ty` names `origin` or a projection of it.

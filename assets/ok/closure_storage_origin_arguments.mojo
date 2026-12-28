@@ -56,8 +56,30 @@ def beside_copied_argument():
     print(run(f, k))
 
 
+struct Node(Copyable):
+    """A struct whose field points to its own type."""
+
+    var value: Int
+    var next: Pointer[Node, MutUntrackedOrigin]
+
+    def __init__(out self, value: Int, next: Int):
+        self.value = value
+        self.next = Pointer[Node, MutUntrackedOrigin](unsafe_from_address=next)
+
+
+def owning_a_linked_struct():
+    var x = 3
+    var n = Node(6, Int(Pointer(to=x)))
+
+    def f() {var n^} -> Int:
+        return n.value
+
+    print(use(f))
+
+
 def main():
     observed()
     generic_calls()
     passed_twice()
     beside_copied_argument()
+    owning_a_linked_struct()

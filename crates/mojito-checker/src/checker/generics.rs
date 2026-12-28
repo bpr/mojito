@@ -969,7 +969,7 @@ impl Checker<'_> {
         // stateless nested function as a value but rejects materializing one
         // that has a capture environment.
         if !arguments.is_empty()
-            && (super::is_closure_storage(&callable)
+            && (self.is_closure_storage(self.asked(&callable))
                 || callable
                     .callable()
                     .is_some_and(|FuncTy { environment, .. }| environment.captures().is_some()))
@@ -1249,7 +1249,10 @@ impl Checker<'_> {
                                 let unbound = super::is_unbound_parametric_function(specialized);
                                 expected.map_or(!unbound, |expected| {
                                     !(expected.as_func().is_some() && unbound)
-                                        && self.value_coerces(specialized, expected)
+                                        && self.value_coerces(
+                                            self.asked(specialized),
+                                            self.asked(expected),
+                                        )
                                 })
                             })
                     })
@@ -1743,32 +1746,6 @@ impl Checker<'_> {
         info: &StructInfo,
         targs: &[TyArg],
     ) -> Result<Option<MethodSig>, TypeError> {
-        struct CloseElements<'a> {
-            checker: &'a Checker<'a>,
-            decls: &'a [ParamDecl],
-            pack: &'a [TyArg],
-            closed: bool,
-        }
-
-        impl mojito_types::types::TyRewrite for CloseElements<'_> {
-            fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-                let element = self.checker.seam.handle(ty).ok()?;
-                element.pack_element(self.checker.ctx)?;
-                let closed = self
-                    .checker
-                    .close_pack_elements(ty.clone(), &[(self.decls, self.pack)]);
-                self.closed |= closed != *ty;
-                Some(closed)
-            }
-
-            fn expr(
-                &mut self,
-                expr: &ParamExpr,
-            ) -> Result<ParamExpr, mojito_types::param_expr::ParamError> {
-                Ok(expr.clone())
-            }
-        }
-
         if targs.is_empty()
             || !signature.declared.decls().iter().any(|decl| {
                 matches!(
@@ -1797,24 +1774,15 @@ impl Checker<'_> {
         }
         let view = info.view_arguments(targs);
         let owner_values = owner_value_bindings(&info.decls(), &view);
-        let pack = elementwise_pack_arguments(&info.decls(), &view);
-        let mut rewrite = CloseElements {
-            checker: self,
-            decls: &info.decls(),
-            pack: &pack,
-            closed: false,
-        };
         let mut declared = signature.declared.decls().to_vec();
         let mut retyped = false;
         for decl in &mut declared {
             match decl {
                 ParamDecl::Value { ty, default, .. } => {
-                    let rewritten = mojito_types::types::rewrite_ty(ty, &mut rewrite)
-                        .unwrap_or_else(|_| (*ty).clone());
                     // A value parameter typed by the struct's own type binder
                     // (`[v: Self.T]`) takes the receiver's argument for it.
-                    let at_receiver = self.substitute_at(&rewritten, info, targs);
-                    retyped |= at_receiver != rewritten;
+                    let at_receiver = self.substitute_at(ty, info, targs);
+                    retyped |= at_receiver != *ty;
                     *ty = at_receiver;
                     // A default reading the struct's own binder
                     // (`[n: Int = Self.k]`) reads the receiver's argument.
@@ -1851,9 +1819,7 @@ impl Checker<'_> {
                         retyped = true;
                     }
                     for ty in callable_bound.iter_mut().chain(default.iter_mut()) {
-                        let rewritten = mojito_types::types::rewrite_ty(ty, &mut rewrite)
-                            .unwrap_or_else(|_| (*ty).clone());
-                        let at_receiver = self.substitute_at(&rewritten, info, targs);
+                        let at_receiver = self.substitute_at(ty, info, targs);
                         let at_receiver = mojito_types::types::replace_parameters(
                             &mojito_types::param_expr::ParamContext::shared(),
                             &at_receiver,
@@ -1893,7 +1859,7 @@ impl Checker<'_> {
                 }
             }
         }
-        (rewrite.closed || retyped)
+        retyped
             .then(|| {
                 Ok(MethodSig {
                     declared: self.table_params(declared)?,
@@ -2010,7 +1976,10 @@ impl Checker<'_> {
     /// callable (a callable parameter, a `comptime` binding) rather than a
     /// runtime value holding one.
     fn binds_bracket_parameters(&self, name: &str) -> bool {
-        (self.names_function(name) || self.lookup(name).is_some_and(super::is_closure_storage))
+        (self.names_function(name)
+            || self
+                .lookup(name)
+                .is_some_and(|ty| self.is_closure_storage(self.asked(ty))))
             && (self.lookup_callable_origins(name).is_some()
                 || self.is_compile_time_binding(name)
                 || self.is_value_parameter(name))
@@ -2034,7 +2003,9 @@ impl Checker<'_> {
             CallableValueSource::Binding(name) => {
                 let callable = match (self.lookup_overloads(name), self.lookup(name)) {
                     (Some(candidates), _) => ReadCallable::Overloads(candidates),
-                    (None, Some(ty)) if ty.is_function() || super::is_closure_storage(ty) => {
+                    (None, Some(ty))
+                        if ty.is_function() || self.is_closure_storage(self.asked(ty)) =>
+                    {
                         ReadCallable::One(ty.clone())
                     }
                     _ => return Ok(None),

@@ -734,7 +734,7 @@ impl Checker<'_> {
         let (actual, target) = (self.asked(found), self.asked(declared));
         let accepted = actual.isa::<ParamListType>(self.ctx)
             || target.isa::<ParamListType>(self.ctx)
-            || self.coerces_by_origins(found, declared)
+            || self.converts_by_origins(self.asked(found), self.asked(declared))
             || actual.generator_converts(self.ctx, target)
             || target.is_nominal_string(self.ctx)
                 && matches!(value.as_constant(), Some(CtValue::Str(_)));
@@ -982,7 +982,9 @@ impl Checker<'_> {
             return Err(mismatch);
         }
         match compiled.meta().as_value() {
-            Some(actual) if self.coerces_by_origins(actual, ty) => Ok(compiled),
+            Some(actual) if self.converts_by_origins(self.asked(actual), self.asked(ty)) => {
+                Ok(compiled)
+            }
             Some(actual) => Err(mismatch(actual.to_string())),
             None => Err(mismatch(compiled.meta().to_string())),
         }
@@ -3521,7 +3523,7 @@ impl Checker<'_> {
                         return symbol;
                     };
                     if super::is_unbound_parametric_function(&actual)
-                        || !self.value_coerces(&actual, expected.ty())
+                        || !self.value_coerces(self.asked(&actual), expected.handle())
                     {
                         return Err(TypeError::TypeMismatch {
                             expected: expected.handle().display(self.printer()).to_string(),
