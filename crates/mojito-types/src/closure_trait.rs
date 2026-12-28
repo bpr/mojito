@@ -8,7 +8,7 @@
 //! trait here, for the thread it runs on, while it runs
 //! ([`ClosureTraits::install`]).
 
-use crate::types::Ty;
+use crate::types::{Ty, TyArg, TyKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -48,6 +48,17 @@ pub fn declare_closure_trait(storage: &str, contract: &Ty) {
 /// The closure trait the storage struct `storage` was declared to print as.
 pub fn closure_trait(storage: &str) -> Option<Ty> {
     TRAITS.with(|traits| traits.borrow().as_ref()?.get(storage).cloned())
+}
+
+/// The closure trait `ty` prints as, when it is a closure's storage struct.
+pub fn storage_closure_trait(ty: &TyKind) -> Option<Ty> {
+    let TyKind::Struct(name, args) = ty else {
+        return None;
+    };
+    args.iter()
+        .all(|argument| matches!(argument, TyArg::Origin(..)))
+        .then(|| closure_trait(name))
+        .flatten()
 }
 
 thread_local! {

@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A dialect's type prints in a diagnostic as the check's own does (R3569), as
+  upstream's `ASTPrinter` prints an `ASTType`: `AstType::display` and
+  `unqualified_name`. The dialects' printer takes a context, as upstream's
+  does, by which a diagnostic shows a closure's storage as its closure trait
+  and a pass shows its symbol. A mismatch of two structs' origins now names a
+  closure argument, `P[def(x: Int) -> Int, origin_of(a)]`, which it left blank.
+
 - The checker has a wrapper over a dialect's type (R3568), as upstream's parser
   has `ASTType`: `mojito_checked::ast_type::AstType`, a type's handle with the
   queries the check asks of a type alone. Each calls the rule the passes read,

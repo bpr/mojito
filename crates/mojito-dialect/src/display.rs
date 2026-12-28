@@ -65,14 +65,58 @@ use crate::{mojito, pop::types as pop};
 
 /// `part`, of `ctx`, as source spells it.
 pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
-    Source { ctx, part }
+    PrinterContext::new(ctx).source(part)
+}
+
+/// What a printer reads beside the part it prints, upstream's
+/// `ASTTypePrinterContext`.
+#[derive(Clone, Copy)]
+pub struct PrinterContext<'c> {
+    pub(crate) ctx: &'c Context,
+    /// Upstream's `shared`, which the parser's printer alone has.
+    closure_trait: Option<&'c ClosureTraitOf<'c>>,
+}
+
+/// What answers for the closure trait the struct of a linked name conforms to,
+/// when the struct is a closure's storage.
+pub type ClosureTraitOf<'a> = dyn Fn(&Context, &str) -> Option<TypeHandle> + 'a;
+
+impl<'c> PrinterContext<'c> {
+    /// The context a pass prints with, which holds no declaration: a closure's
+    /// storage struct shows as its own symbol.
+    pub const fn new(ctx: &'c Context) -> Self {
+        Self {
+            ctx,
+            closure_trait: None,
+        }
+    }
+
+    /// The context a diagnostic prints with: a closure's storage struct shows
+    /// as the closure trait `closure_trait` answers.
+    pub const fn with_closure_traits(
+        ctx: &'c Context,
+        closure_trait: &'c ClosureTraitOf<'c>,
+    ) -> Self {
+        Self {
+            ctx,
+            closure_trait: Some(closure_trait),
+        }
+    }
+
+    /// `part` as source spells it.
+    pub const fn source<T>(self, part: T) -> Source<'c, T> {
+        Source {
+            printer: self,
+            part,
+        }
+    }
 }
 
 /// A part of a type or an attribute with its context, displayed as source
 /// spells it.
 #[derive(Clone, Copy)]
 pub struct Source<'c, T> {
-    ctx: &'c Context,
+    printer: PrinterContext<'c>,
     part: T,
 }
 
@@ -112,25 +156,41 @@ pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
     }
 }
 
+/// The closure trait of the struct `applied`, when it is a closure's storage
+/// and the printer has the declarations that say so.
+pub(crate) fn storage_closure_trait(
+    printer: PrinterContext<'_>,
+    applied: &lit::StructType,
+) -> Option<TypeHandle> {
+    let closure_trait = printer.closure_trait?;
+    applied
+        .args
+        .iter()
+        .all(|argument| matches!(argument, PayloadTyArg::Origin { .. }))
+        .then(|| closure_trait(printer.ctx, &applied.symbol))
+        .flatten()
+}
+
 impl Display for Source<'_, TypeHandle> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let (ctx, ty) = (self.ctx, self.part);
-        let show = |ty: TypeHandle| source(ctx, ty);
+        let (printer, ty) = (self.printer, self.part);
+        let ctx = printer.ctx;
+        let show = |ty: TypeHandle| printer.source(ty);
         if let Some(applied) = dyn_cast::<lit::StructType>(ctx, ty) {
-            write_struct(f, ctx, ty, &applied)
+            write_struct(f, printer, ty, &applied)
         } else if let Some(parameter) = dyn_cast::<kgen::ParamType>(ctx, ty) {
-            write_parameter_type(f, ctx, &parameter.0)
+            write_parameter_type(f, printer, &parameter.0)
         } else if let Some(spelling) = dataless_spelling(ctx, ty) {
             f.write_str(spelling)
         } else if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, ty) {
-            write_callable(f, ctx, None, &func)
+            write_callable(f, printer, None, &func, false)
         } else if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, ty) {
             if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, generator.body) {
-                return write_callable(f, ctx, Some(&generator), &func);
+                return write_callable(f, printer, Some(&generator), &func, false);
             }
             f.write_str("__generator_type")?;
             if !generator.inputs.is_empty() {
-                write_declarations(f, ctx, &generator)?;
+                write_declarations(f, printer, &generator)?;
             }
             write!(f, " {}", show(generator.body))
         } else if let Some(pointer) = dyn_cast::<kgen::PointerType>(ctx, ty) {
@@ -138,27 +198,27 @@ impl Display for Source<'_, TypeHandle> {
             match known_space(ctx, &pointer.address_space) {
                 Some(0) => {}
                 Some(space) => write!(f, ", {space}")?,
-                None => write!(f, ", {}", source(ctx, &pointer.address_space))?,
+                None => write!(f, ", {}", printer.source(&pointer.address_space))?,
             }
             f.write_str(">`")
         } else if let Some(reference) = dyn_cast::<lit::RefType>(ctx, ty) {
             f.write_str("ref[")?;
-            write_held_origin(f, ctx, &reference.origin)?;
+            write_held_origin(f, printer, &reference.origin)?;
             if known_space(ctx, &reference.address_space) != Some(0) {
-                write!(f, ", {}", source(ctx, &reference.address_space))?;
+                write!(f, ", {}", printer.source(&reference.address_space))?;
             }
             write!(f, "] {}", show(reference.referent))
         } else if let Some(pack) = dyn_cast::<lit::RefPackType>(ctx, ty) {
             f.write_str("__mlir_type.`!lit.ref.pack<[")?;
-            write_types(f, ctx, &pack.elements)?;
+            write_types(f, printer, &pack.elements)?;
             f.write_str("], ")?;
-            write_held_origin(f, ctx, &pack.origin)?;
+            write_held_origin(f, printer, &pack.origin)?;
             f.write_str(">`")
         } else if let Some(vector) = dyn_cast::<kgen::SimdType>(ctx, ty) {
             let dtype = match &vector.dtype {
                 SimdDtypeSlot::Known(dtype) => dtype.0.kgen_mnemonic().to_string(),
                 SimdDtypeSlot::Address => "address".to_string(),
-                SimdDtypeSlot::Expr(key) => source(ctx, *key).to_string(),
+                SimdDtypeSlot::Expr(key) => printer.source(*key).to_string(),
             };
             let address = vector.dtype == SimdDtypeSlot::Address;
             match &vector.width {
@@ -166,7 +226,7 @@ impl Display for Source<'_, TypeHandle> {
                     write!(f, "__mlir_type.`!kgen.scalar<{dtype}>`")
                 }
                 width => {
-                    let width = source(ctx, width);
+                    let width = printer.source(width);
                     write!(f, "__mlir_type.`!kgen.simd<{width}, {dtype}>`")
                 }
             }
@@ -174,15 +234,15 @@ impl Display for Source<'_, TypeHandle> {
             f.write_str("!pop.array<")?;
             match &array.size {
                 pop::ArraySizeSlot::Known(size) => write!(f, "{size}")?,
-                pop::ArraySizeSlot::Expr(size) => write!(f, "{}", source(ctx, *size))?,
+                pop::ArraySizeSlot::Expr(size) => write!(f, "{}", printer.source(*size))?,
             }
             write!(f, ", {}>", show(array.element))
         } else if let Some(elements) = dyn_cast::<kgen::StructType>(ctx, ty) {
-            write_applied(f, ctx, LangItem::Tuple.name(), &elements.0)
+            write_applied(f, printer, LangItem::Tuple.name(), &elements.0)
         } else if let Some(alternatives) = dyn_cast::<kgen::VariantType>(ctx, ty) {
-            write_applied(f, ctx, LangItem::Variant.name(), &alternatives.0)
+            write_applied(f, printer, LangItem::Variant.name(), &alternatives.0)
         } else if let Some(elements) = dyn_cast::<mojito::RuntimePackType>(ctx, ty) {
-            write_applied(f, ctx, "$pack", &elements.0)
+            write_applied(f, printer, "$pack", &elements.0)
         } else if let Some(element) = dyn_cast::<mojito::VariadicPackType>(ctx, ty) {
             write!(f, "$variadic[{}]", show(element.0))
         } else if let Some(element) = dyn_cast::<mojito::ComptimeListType>(ctx, ty) {
@@ -199,7 +259,7 @@ impl Display for Source<'_, TypeHandle> {
         } else if let Some(origin) = dyn_cast::<OriginType>(ctx, ty) {
             match &origin.0 {
                 OriginMutSlot::Known(mutable) => f.write_str(raw_origin_spelling(*mutable)),
-                OriginMutSlot::Expr(key) => write!(f, "LITOrigin[{}]", source(ctx, *key)),
+                OriginMutSlot::Expr(key) => write!(f, "LITOrigin[{}]", printer.source(*key)),
             }
         } else {
             write!(f, "{}", ty.disp(ctx))
@@ -209,8 +269,9 @@ impl Display for Source<'_, TypeHandle> {
 
 impl Display for Source<'_, ParameterType> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let (ctx, ParameterType(ty)) = (self.ctx, self.part);
-        let show = |ty: TypeHandle| source(ctx, ParameterType(ty));
+        let (printer, ParameterType(ty)) = (self.printer, self.part);
+        let ctx = printer.ctx;
+        let show = |ty: TypeHandle| printer.source(ParameterType(ty));
         let applied = |f: &mut Formatter<'_>, name: &str, members: &[TypeHandle]| {
             write!(f, "{name}[")?;
             write_list(f, members.iter().map(|member| show(*member)))?;
@@ -225,7 +286,7 @@ impl Display for Source<'_, ParameterType> {
         } else if let Some(members) = dyn_cast::<mojito::MetaListType>(ctx, ty) {
             applied(f, "ComptimeList", &members.0)
         } else {
-            write!(f, "{}", source(ctx, ty))
+            write!(f, "{}", printer.source(ty))
         }
     }
 }
@@ -235,7 +296,7 @@ impl Display for Source<'_, ParameterType> {
 /// `SIMD[dtype, width]`.
 impl Display for Source<'_, &kgen::SimdType> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let (ctx, vector) = (self.ctx, self.part);
+        let (printer, vector) = (self.printer, self.part);
         let dtype = match &vector.dtype {
             SimdDtypeSlot::Known(dtype) => {
                 if vector.width == SimdWidthSlot::Known(1) {
@@ -247,12 +308,12 @@ impl Display for Source<'_, &kgen::SimdType> {
                 Member(dtype.0).to_string()
             }
             SimdDtypeSlot::Address => "address".to_string(),
-            SimdDtypeSlot::Expr(key) => source(ctx, *key).to_string(),
+            SimdDtypeSlot::Expr(key) => printer.source(*key).to_string(),
         };
         match &vector.width {
             SimdWidthSlot::Known(1) => write!(f, "{}[{dtype}]", LangItem::Scalar.name()),
             width => {
-                let width = source(ctx, width);
+                let width = printer.source(width);
                 write!(f, "{}[{dtype}, {width}]", LangItem::Simd.name())
             }
         }
@@ -262,21 +323,22 @@ impl Display for Source<'_, &kgen::SimdType> {
 /// An open list of types shows its elements, as the closed one does.
 impl Display for Source<'_, &PayloadTyArg> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let ctx = self.ctx;
+        let printer = self.printer;
+        let ctx = printer.ctx;
         match self.part {
-            PayloadTyArg::Ty(ty) => write!(f, "{}", source(ctx, *ty)),
+            PayloadTyArg::Ty(ty) => write!(f, "{}", printer.source(*ty)),
             PayloadTyArg::Val(key) => match key.get(ctx).node.as_constant() {
-                Some(value) => write!(f, "{}", source(ctx, value)),
+                Some(value) => write!(f, "{}", printer.source(value)),
                 None => match known_types(ctx, *key, None) {
                     Some(types) => {
                         f.write_str("(")?;
-                        write_types(f, ctx, &types)?;
+                        write_types(f, printer, &types)?;
                         f.write_str(")")
                     }
-                    None => write!(f, "{}", source(ctx, *key)),
+                    None => write!(f, "{}", printer.source(*key)),
                 },
             },
-            PayloadTyArg::Origin { origin, .. } => write!(f, "{}", source(ctx, *origin)),
+            PayloadTyArg::Origin { origin, .. } => write!(f, "{}", printer.source(*origin)),
         }
     }
 }
@@ -284,11 +346,11 @@ impl Display for Source<'_, &PayloadTyArg> {
 impl Display for Source<'_, &PayloadAddressSpace> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let owner = LangItem::AddressSpace.name();
-        let space = match (known_space(self.ctx, self.part), self.part) {
+        let space = match (known_space(self.printer.ctx, self.part), self.part) {
             (Some(space), _) => space,
             (None, PayloadAddressSpace::Known(space)) => *space,
             (None, PayloadAddressSpace::Expr(key)) => {
-                return write!(f, "{}", source(self.ctx, *key));
+                return write!(f, "{}", self.printer.source(*key));
             }
         };
         let name = match space {
@@ -310,8 +372,8 @@ impl Display for Source<'_, &SimdWidthSlot> {
         match self.part {
             SimdWidthSlot::Known(width) => write!(f, "{width}"),
             SimdWidthSlot::Expr(length) => {
-                let lanes = lane_count(self.ctx, *length).unwrap_or(*length);
-                write!(f, "{}", source(self.ctx, lanes))
+                let lanes = lane_count(self.printer.ctx, *length).unwrap_or(*length);
+                write!(f, "{}", self.printer.source(lanes))
             }
         }
     }
@@ -319,11 +381,12 @@ impl Display for Source<'_, &SimdWidthSlot> {
 
 impl Display for Source<'_, &PayloadValue> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let ctx = self.ctx;
+        let printer = self.printer;
+        let ctx = printer.ctx;
         let delimited =
             |f: &mut Formatter<'_>, open: &str, values: &[PayloadValue], close: &str| {
                 f.write_str(open)?;
-                write_list(f, values.iter().map(|value| source(ctx, value)))?;
+                write_list(f, values.iter().map(|value| printer.source(value)))?;
                 f.write_str(close)
             };
         match self.part {
@@ -357,7 +420,7 @@ impl Display for Source<'_, &PayloadValue> {
             }
             PayloadValue::Struct { name, fields } => {
                 write!(f, "{name}(")?;
-                write_list(f, fields.iter().map(|field| source(ctx, &field.value)))?;
+                write_list(f, fields.iter().map(|field| printer.source(&field.value)))?;
                 f.write_str(")")
             }
             PayloadValue::Variant { index, payload, .. } => {
@@ -373,25 +436,25 @@ impl Display for Source<'_, &PayloadValue> {
                     PayloadMemory::Dangling => f.write_str("dangling")?,
                     PayloadMemory::Slots(cells) => {
                         f.write_str("[")?;
-                        write_list(f, cells.iter().map(|cell| source(ctx, cell)))?;
+                        write_list(f, cells.iter().map(|cell| printer.source(cell)))?;
                         f.write_str("]")?;
                     }
                 }
                 f.write_str(")")
             }
-            PayloadValue::Type(ty) => write!(f, "{}", source(ctx, *ty)),
+            PayloadValue::Type(ty) => write!(f, "{}", printer.source(*ty)),
             PayloadValue::Trait(traits) => f.write_str(&traits.join(" & ")),
             PayloadValue::KgenTarget(target) => write!(f, "{}", target.target()),
             PayloadValue::Generator { ty, body } => {
                 f.write_str("__gen")?;
                 if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, *ty) {
-                    write_declarations(f, ctx, &generator)?;
+                    write_declarations(f, printer, &generator)?;
                 }
-                write!(f, " {}", source(ctx, *body))
+                write!(f, " {}", printer.source(*body))
             }
             PayloadValue::FuncSymbol { symbol, arguments } => {
                 f.write_str(symbol)?;
-                write_brackets(f, arguments.iter().map(|argument| source(ctx, argument)))
+                write_brackets(f, arguments.iter().map(|argument| printer.source(argument)))
             }
             PayloadValue::RemovedArg => f.write_str("_REMOVED_ARG"),
         }
@@ -401,7 +464,7 @@ impl Display for Source<'_, &PayloadValue> {
 impl Display for Source<'_, &PayloadCell> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.part {
-            PayloadCell::Written(value) => write!(f, "{}", source(self.ctx, value)),
+            PayloadCell::Written(value) => write!(f, "{}", self.printer.source(value)),
             PayloadCell::Empty => f.write_str("_"),
         }
     }
@@ -409,13 +472,14 @@ impl Display for Source<'_, &PayloadCell> {
 
 impl Display for Source<'_, ParamKey> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write_parameter(f, self.ctx, self.part, 0)
+        write_parameter(f, self.printer, self.part, 0)
     }
 }
 
 impl Display for Source<'_, OriginKey> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let ctx = self.ctx;
+        let printer = self.printer;
+        let ctx = printer.ctx;
         let (root, path) = root_and_path(ctx, self.part);
         if let OriginPayload::Local(owner) = root.get(ctx) {
             write!(f, "origin_of(#{owner}")?;
@@ -423,21 +487,21 @@ impl Display for Source<'_, OriginKey> {
                 match segment {
                     PayloadSeg::Field(name) => write!(f, ".{name}")?,
                     PayloadSeg::AnyIndex => f.write_str("[_]")?,
-                    PayloadSeg::Interior(tag) => write!(f, ".<{}>", source(ctx, tag))?,
-                    PayloadSeg::Element(index) => write!(f, ".[{}]", source(ctx, index))?,
+                    PayloadSeg::Interior(tag) => write!(f, ".<{}>", printer.source(tag))?,
+                    PayloadSeg::Element(index) => write!(f, ".[{}]", printer.source(index))?,
                     PayloadSeg::Subtree => f.write_str("~")?,
                 }
             }
             return f.write_str(")");
         }
         if !path.is_empty() {
-            write!(f, "{}", source(ctx, root))?;
+            write!(f, "{}", printer.source(root))?;
             for segment in &path {
                 match segment {
                     PayloadSeg::Interior(PayloadTag::Known(tag)) => {
                         write!(f, "._get_owned_interior[\"{tag}\"]")?;
                     }
-                    segment => write_projection(f, ctx, segment)?,
+                    segment => write_projection(f, printer, segment)?,
                 }
             }
             return Ok(());
@@ -451,13 +515,15 @@ impl Display for Source<'_, OriginKey> {
             OriginPayload::OriginOf(id) => write!(f, "origin_of(origin#{id})"),
             OriginPayload::SelfRef => f.write_str("origin_of(self)"),
             OriginPayload::Unbound => f.write_str("_"),
-            OriginPayload::Union(members) => {
-                write_separated(f, " | ", members.iter().map(|member| source(ctx, *member)))
-            }
+            OriginPayload::Union(members) => write_separated(
+                f,
+                " | ",
+                members.iter().map(|member| printer.source(*member)),
+            ),
             OriginPayload::Untracked(ty) => write!(f, "{}UntrackedOrigin", access(*ty)),
             OriginPayload::Any(ty) => write!(f, "{}UnsafeAnyOrigin", access(*ty)),
             OriginPayload::MutCast { operand, ty } => {
-                let operand = source(ctx, *operand);
+                let operand = printer.source(*operand);
                 match origin_mutability(ctx, *ty) {
                     Some(OriginMutSlot::Known(false)) => {
                         write!(f, "{}({operand})", LangItem::ImmOrigin.name())
@@ -466,7 +532,7 @@ impl Display for Source<'_, OriginKey> {
                         write!(f, "{operand}.unsafe_mut_cast[True]()")
                     }
                     Some(OriginMutSlot::Expr(key)) => {
-                        write!(f, "{operand}.unsafe_mut_cast[{}]()", source(ctx, key))
+                        write!(f, "{operand}.unsafe_mut_cast[{}]()", printer.source(key))
                     }
                     None => write!(f, "{operand}"),
                 }
@@ -481,7 +547,7 @@ impl Display for Source<'_, &PayloadIndex> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.part {
             PayloadIndex::Known(index) => write!(f, "{index}"),
-            PayloadIndex::Expr(key) => write!(f, "{}", source(self.ctx, *key)),
+            PayloadIndex::Expr(key) => write!(f, "{}", self.printer.source(*key)),
             PayloadIndex::Binder(slot) => write!(f, "param#{slot}"),
         }
     }
@@ -491,7 +557,7 @@ impl Display for Source<'_, &PayloadTag> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.part {
             PayloadTag::Known(tag) => f.write_str(tag),
-            PayloadTag::Expr(key) => write!(f, "{}", source(self.ctx, *key)),
+            PayloadTag::Expr(key) => write!(f, "{}", self.printer.source(*key)),
             PayloadTag::Binder(slot) => write!(f, "param#{slot}"),
         }
     }
@@ -499,10 +565,11 @@ impl Display for Source<'_, &PayloadTag> {
 
 impl Display for Source<'_, ConstraintKey> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let ctx = self.ctx;
-        let child = |key: &ConstraintKey| source(ctx, *key);
+        let printer = self.printer;
+        let ctx = printer.ctx;
+        let child = |key: &ConstraintKey| printer.source(*key);
         let compared = |f: &mut Formatter<'_>, left, op: &str, right| {
-            write!(f, "{} {op} {}", source(ctx, left), source(ctx, right))
+            write!(f, "{} {op} {}", printer.source(left), printer.source(right))
         };
         match self.part.get(ctx) {
             ConstraintPayload::WithMessage { condition, message } => {
@@ -511,24 +578,24 @@ impl Display for Source<'_, ConstraintKey> {
             ConstraintPayload::Conforms {
                 operand,
                 trait_name,
-            } => write!(f, "conforms_to({}, {trait_name})", source(ctx, operand)),
+            } => write!(f, "conforms_to({}, {trait_name})", printer.source(operand)),
             ConstraintPayload::PackPredicate {
                 operand,
                 predicate,
                 all,
             } => {
                 let list = LangItem::TypeList.name();
-                write!(f, "{list}[{}.values]()", source(ctx, operand))?;
+                write!(f, "{list}[{}.values]()", printer.source(operand))?;
                 write_reduction(f, predicate, *all)
             }
             ConstraintPayload::PackContains { operand, element } => {
                 let list = LangItem::TypeList.name();
-                let (operand, element) = (source(ctx, operand), source(ctx, element));
+                let (operand, element) = (printer.source(operand), printer.source(element));
                 write!(f, "{list}[{operand}.values]().contains[{element}]()")
             }
             ConstraintPayload::Trivial { lifecycle, operand } => {
                 let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
-                write!(f, "{predicate}[{}]", source(ctx, operand))
+                write!(f, "{predicate}[{}]", printer.source(operand))
             }
             ConstraintPayload::Eq(left, right) => compared(f, left, "==", right),
             ConstraintPayload::Ne(left, right) => compared(f, left, "!=", right),
@@ -548,14 +615,14 @@ impl Display for Source<'_, ConstraintKey> {
 
 impl Display for Source<'_, &PayloadOperand> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let ctx = self.ctx;
+        let printer = self.printer;
         let nested = |f: &mut Formatter<'_>, operands: &[PayloadOperand]| {
-            write_list(f, operands.iter().map(|operand| source(ctx, operand)))
+            write_list(f, operands.iter().map(|operand| printer.source(operand)))
         };
         match self.part {
             PayloadOperand::Param(binder) => f.write_str(&binder.name),
-            PayloadOperand::Value(value) => write!(f, "{}", source(ctx, value)),
-            PayloadOperand::Type(ty) => write!(f, "{}", source(ctx, *ty)),
+            PayloadOperand::Value(value) => write!(f, "{}", printer.source(value)),
+            PayloadOperand::Type(ty) => write!(f, "{}", printer.source(*ty)),
             PayloadOperand::PackLength(list) => {
                 write!(f, "{}[", LangItem::TypeList.name())?;
                 nested(f, list)?;
@@ -565,7 +632,7 @@ impl Display for Source<'_, &PayloadOperand> {
                 nested(f, list)?;
                 f.write_str(".values")
             }
-            PayloadOperand::Expr(key) => write!(f, "{}", source(ctx, *key)),
+            PayloadOperand::Expr(key) => write!(f, "{}", printer.source(*key)),
         }
     }
 }
@@ -594,11 +661,11 @@ impl Display for Member {
 
 /// A pack query's pack as upstream spells its list: a binder's `Ts.values`,
 /// or a bound list's elements.
-struct PackList<'c>(&'c Context, ParamKey);
+struct PackList<'c>(PrinterContext<'c>, ParamKey);
 
 impl Display for PackList<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match &self.1.get(self.0).node {
+        match &self.1.get(self.0.ctx).node {
             PayloadNode::DeclRef(binder) => write!(f, "{}.values", binder.name),
             _ => write_pack_elements(f, self.0, self.1),
         }
@@ -623,12 +690,20 @@ fn write_list(f: &mut Formatter<'_>, items: impl IntoIterator<Item = impl Displa
     write_separated(f, ", ", items)
 }
 
-fn write_types(f: &mut Formatter<'_>, ctx: &Context, types: &[TypeHandle]) -> fmt::Result {
-    write_list(f, types.iter().map(|ty| source(ctx, *ty)))
+fn write_types(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    types: &[TypeHandle],
+) -> fmt::Result {
+    write_list(f, types.iter().map(|ty| printer.source(*ty)))
 }
 
-fn write_parameters(f: &mut Formatter<'_>, ctx: &Context, keys: &[ParamKey]) -> fmt::Result {
-    write_list(f, keys.iter().map(|key| source(ctx, *key)))
+fn write_parameters(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    keys: &[ParamKey],
+) -> fmt::Result {
+    write_list(f, keys.iter().map(|key| printer.source(*key)))
 }
 
 /// `items` in brackets, or nothing for none.
@@ -648,12 +723,12 @@ fn write_brackets(
 /// `name[…]` over `types`, its brackets there for none.
 fn write_applied(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     name: &str,
     types: &[TypeHandle],
 ) -> fmt::Result {
     write!(f, "{name}[")?;
-    write_types(f, ctx, types)?;
+    write_types(f, printer, types)?;
     f.write_str("]")
 }
 
@@ -719,12 +794,13 @@ fn dataless_spelling(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
 /// spelling.
 fn write_struct(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     ty: TypeHandle,
     applied: &lit::StructType,
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     if let Some(vector) = vector(ctx, ty) {
-        return write!(f, "{}", source(ctx, &vector));
+        return write!(f, "{}", printer.source(&vector));
     }
     if let Some((LiteralKind::Float, slot)) = literal_slot(ctx, ty)
         && let Some(PayloadValue::PopFloatLiteral(text)) = slot.get(ctx).node.as_constant()
@@ -734,14 +810,17 @@ fn write_struct(
         return write!(f, "{name}[{}]", value.pop_attribute_spelling());
     }
     if let Some(reference) = pointer_struct(ctx, ty).and_then(|pointer| pointer.reference(ctx)) {
-        let referent = source(ctx, reference.referent);
+        let referent = printer.source(reference.referent);
         write!(f, "{}[{referent}, ", LangItem::Pointer.name())?;
-        write_held_origin(f, ctx, &reference.origin)?;
+        write_held_origin(f, printer, &reference.origin)?;
         if known_space(ctx, &reference.address_space) != Some(0) {
-            let space = source(ctx, &reference.address_space);
+            let space = printer.source(&reference.address_space);
             write!(f, ", address_space={space}")?;
         }
         return f.write_str("]");
+    }
+    if let Some(contract) = storage_closure_trait(printer, applied) {
+        return write_closure_trait(f, printer, contract);
     }
     if is_string(ctx, ty) {
         return f.write_str(LangItem::String.name());
@@ -750,7 +829,7 @@ fn write_struct(
     let shown = displayed_arguments(ctx, &applied.args)
         .into_iter()
         .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
-    write_brackets(f, shown.map(|argument| source(ctx, argument)))
+    write_brackets(f, shown.map(|argument| printer.source(argument)))
 }
 
 /// A struct's arguments as its source spells them: a pack's list in the place
@@ -777,35 +856,56 @@ fn displayed_arguments<'a>(ctx: &Context, arguments: &'a [PayloadTyArg]) -> Vec<
 
 fn write_parameter_type(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     body: &kgen::ParamTypeBody,
 ) -> fmt::Result {
     match body {
         kgen::ParamTypeBody::Binder { binder, .. } => f.write_str(&binder.name),
         kgen::ParamTypeBody::SelfType => f.write_str("Self"),
         kgen::ParamTypeBody::Assoc { base, name, args } => {
-            write!(f, "{}.{name}", source(ctx, *base))?;
-            write_brackets(f, args.iter().map(|argument| source(ctx, argument)))
+            write!(f, "{}.{name}", printer.source(*base))?;
+            write_brackets(f, args.iter().map(|argument| printer.source(argument)))
         }
-        kgen::ParamTypeBody::Expr(key) => write!(f, "{}", source(ctx, *key)),
+        kgen::ParamTypeBody::Expr(key) => write!(f, "{}", printer.source(*key)),
     }
 }
 
+/// The closure trait `contract`, a function type, as a closure's type shows.
+fn write_closure_trait(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    contract: TypeHandle,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, contract) {
+        return write_callable(f, printer, None, &func, true);
+    }
+    if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, contract)
+        && let Some(func) = dyn_cast::<kgen::FuncType>(ctx, generator.body)
+    {
+        return write_callable(f, printer, Some(&generator), &func, true);
+    }
+    write!(f, "{}", printer.source(contract))
+}
+
 /// A callable's signature, a generic one's with its parameters and its
-/// `where` constraints.
+/// `where` constraints. A closure trait's, for `closure`, names its arguments
+/// and no environment.
 fn write_callable(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     generator: Option<&kgen::GeneratorType>,
     func: &kgen::FuncType,
+    closure: bool,
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     let (inputs, results) = dyn_cast::<FunctionType>(ctx, func.values)
         .map_or_else(Default::default, |values| {
             (values.arg_types(), values.res_types())
         });
     f.write_str("def")?;
     if let Some(generator) = generator {
-        write_declarations(f, ctx, generator)?;
+        write_declarations(f, printer, generator)?;
     }
     f.write_str("(")?;
     let arguments = inputs
@@ -817,8 +917,9 @@ fn write_callable(
         if position > 0 {
             f.write_str(", ")?;
         }
-        let ty = source(ctx, *ty);
+        let ty = printer.source(*ty);
         match pog.variadic {
+            VariadicKind::NotVararg if closure => write!(f, "{}: {ty}", pog.name)?,
             VariadicKind::NotVararg => write!(f, "{ty}")?,
             VariadicKind::PosVararg | VariadicKind::PackVararg => {
                 if *convention == PayloadConvention::OwnedInMem {
@@ -833,6 +934,7 @@ fn write_callable(
     }
     f.write_str(")")?;
     match &func.metadata.origins.environment {
+        _ if closure => {}
         PayloadEnvironment::Default => {}
         PayloadEnvironment::Thin => f.write_str(" thin")?,
         PayloadEnvironment::Capturing(captures) => {
@@ -844,7 +946,7 @@ fn write_callable(
                 if capture.write {
                     f.write_str("mut ")?;
                 }
-                write_captured_origin(f, ctx, capture.origin)?;
+                write_captured_origin(f, printer, capture.origin)?;
             }
             f.write_str("]")?;
         }
@@ -853,19 +955,24 @@ fn write_callable(
         f.write_str(" raises")?;
     }
     f.write_str(" -> ")?;
-    write_types(f, ctx, &results)?;
+    write_types(f, printer, &results)?;
     for constraint in generator
         .iter()
         .flat_map(|generator| &generator.params.body_constraints)
         .filter(|constraint| matches!(constraint.decl, ConstraintOwner::Decl(_)))
     {
-        write!(f, " where {}", source(ctx, constraint.constraint))?;
+        write!(f, " where {}", printer.source(constraint.constraint))?;
     }
     Ok(())
 }
 
 /// A captured origin, named by its root alone.
-fn write_captured_origin(f: &mut Formatter<'_>, ctx: &Context, origin: OriginKey) -> fmt::Result {
+fn write_captured_origin(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    origin: OriginKey,
+) -> fmt::Result {
+    let ctx = printer.ctx;
     let (root, path) = root_and_path(ctx, origin);
     let mutable =
         |ty| origin_mutability(ctx, ty).and_then(|mutability| mutability.known()) == Some(true);
@@ -881,7 +988,7 @@ fn write_captured_origin(f: &mut Formatter<'_>, ctx: &Context, origin: OriginKey
             f.write_str(if immutable { "imm-cast" } else { "mut-cast" })
         }
         _ if is_static(ctx, root) => f.write_str("static"),
-        _ => write!(f, "{}", source(ctx, root)),
+        _ => write!(f, "{}", printer.source(root)),
     }
 }
 
@@ -889,9 +996,10 @@ fn write_captured_origin(f: &mut Formatter<'_>, ctx: &Context, origin: OriginKey
 /// Copyable]`, a pack's list aside.
 fn write_declarations(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     generator: &kgen::GeneratorType,
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     let declared = DeclaredParams::new(ctx, generator);
     let shown = declared
         .params()
@@ -902,17 +1010,18 @@ fn write_declarations(
         if position > 0 {
             f.write_str(", ")?;
         }
-        write_declaration(f, ctx, &declared, param)?;
+        write_declaration(f, printer, &declared, param)?;
     }
     f.write_str("]")
 }
 
 fn write_declaration(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     declared: &DeclaredParams<'_>,
     param: &DeclaredParam<'_>,
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     f.write_str(&param.pog.name)?;
     // A type pack's bounds are its list's.
     let list = param.pack_list(ctx).and_then(|list| {
@@ -932,7 +1041,7 @@ fn write_declaration(
         };
     }
     let DeclExtra::Origin { lit, .. } = param.decl else {
-        return write!(f, ": {}", source(ctx, declared_value_type(ctx, param)));
+        return write!(f, ": {}", printer.source(declared_value_type(ctx, param)));
     };
     let origin = LangItem::Origin.name();
     match (origin_mutability(ctx, param.input), lit) {
@@ -975,7 +1084,12 @@ fn declared_value_type(ctx: &Context, param: &DeclaredParam<'_>) -> TypeHandle {
 /// A pointer's or a reference's origin, spelled through its canonical parts
 /// ([`pointer_parts`]) when a pointer holds them other than as a union, and
 /// otherwise as the bare origin.
-fn write_held_origin(f: &mut Formatter<'_>, ctx: &Context, held: &TypedOrigin) -> fmt::Result {
+fn write_held_origin(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    held: &TypedOrigin,
+) -> fmt::Result {
+    let ctx = printer.ctx;
     let mutability = held.mutability(ctx);
     let immutable = Some(OriginMutSlot::Known(false));
     let imm = LangItem::ImmOrigin.name();
@@ -984,7 +1098,7 @@ fn write_held_origin(f: &mut Formatter<'_>, ctx: &Context, held: &TypedOrigin) -
         .and_then(|mutability| pointer_parts(ctx, held.origin, mutability))
         .filter(|(origin, _)| !matches!(origin.get(ctx), OriginPayload::Union(_)));
     let Some((origin, canonical)) = parts else {
-        let origin = source(ctx, held.origin);
+        let origin = printer.source(held.origin);
         return if mutability == immutable {
             write!(f, "{imm}({origin})")
         } else {
@@ -1003,9 +1117,9 @@ fn write_held_origin(f: &mut Formatter<'_>, ctx: &Context, held: &TypedOrigin) -
     if let OriginPayload::Local(owner) = root.get(ctx) {
         write!(f, "origin@{owner}")?;
     } else {
-        write!(f, "{}", source(ctx, root))?;
+        write!(f, "{}", printer.source(root))?;
         for segment in &path {
-            write_projection(f, ctx, segment)?;
+            write_projection(f, printer, segment)?;
         }
     }
     if cast {
@@ -1015,10 +1129,14 @@ fn write_held_origin(f: &mut Formatter<'_>, ctx: &Context, held: &TypedOrigin) -
 }
 
 /// One projection of an origin that is no place.
-fn write_projection(f: &mut Formatter<'_>, ctx: &Context, segment: &PayloadSeg) -> fmt::Result {
+fn write_projection(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    segment: &PayloadSeg,
+) -> fmt::Result {
     match segment {
-        PayloadSeg::Interior(tag) => write!(f, "._get_owned_interior[{}]", source(ctx, tag)),
-        PayloadSeg::Element(index) => write!(f, "._get_element[{}]", source(ctx, index)),
+        PayloadSeg::Interior(tag) => write!(f, "._get_owned_interior[{}]", printer.source(tag)),
+        PayloadSeg::Element(index) => write!(f, "._get_element[{}]", printer.source(index)),
         PayloadSeg::Subtree => f.write_str("._subtree"),
         PayloadSeg::Field(name) => write!(f, ".{name}"),
         PayloadSeg::AnyIndex => f.write_str("[_]"),
@@ -1042,21 +1160,31 @@ fn write_reduction(
 }
 
 /// The parameter `key` where an operator of precedence `parent` holds it.
-fn write_parameter(f: &mut Formatter<'_>, ctx: &Context, key: ParamKey, parent: u8) -> fmt::Result {
+fn write_parameter(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    key: ParamKey,
+    parent: u8,
+) -> fmt::Result {
+    let ctx = printer.ctx;
     let payload = key.get(ctx);
-    let show = |key: &ParamKey| source(ctx, *key);
+    let show = |key: &ParamKey| printer.source(*key);
     match &payload.node {
         PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
         PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
-            write_list(f, referent.iter().map(|value| source(ctx, value)))
+            write_list(f, referent.iter().map(|value| printer.source(value)))
         }
-        PayloadNode::Constant(value) => write!(f, "{}", source(ctx, value)),
+        PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
         PayloadNode::DeclRef(binder) => f.write_str(&binder.name),
         PayloadNode::IndexRef { depth, index } => write!(f, "${depth}.{index}"),
         // A `SIMDLength`'s lane count shows as the length, as the pin spells a
         // width (`SIMD[DType.int32, w]`).
-        _ if let Some(length) = counted_length(ctx, key) => write_parameter(f, ctx, length, parent),
-        PayloadNode::Op { op, operands } => write_operator(f, ctx, key, (op.0, operands), parent),
+        _ if let Some(length) = counted_length(ctx, key) => {
+            write_parameter(f, printer, length, parent)
+        }
+        PayloadNode::Op { op, operands } => {
+            write_operator(f, printer, key, (op.0, operands), parent)
+        }
         PayloadNode::Identical(left, right) => write!(f, "{} == {}", show(left), show(right)),
         PayloadNode::Conforms {
             subject,
@@ -1066,10 +1194,10 @@ fn write_parameter(f: &mut Formatter<'_>, ctx: &Context, key: ParamKey, parent: 
             let predicate = trivial_predicate_spelling(lifecycle.lifecycle());
             write!(f, "{predicate}[{}]", show(subject))
         }
-        PayloadNode::TypeShape(ty) => write!(f, "{}", source(ctx, *ty)),
-        PayloadNode::Origin(origin) => write!(f, "{}", source(ctx, *origin)),
+        PayloadNode::TypeShape(ty) => write!(f, "{}", printer.source(*ty)),
+        PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
         PayloadNode::Select { elements, index } => {
-            write_applied(f, ctx, "type_sequence", elements)?;
+            write_applied(f, printer, "type_sequence", elements)?;
             write!(f, "[{}]", show(index))
         }
         PayloadNode::ListGet { list, index } => write!(f, "{}[{}]", show(list), show(index)),
@@ -1085,8 +1213,8 @@ fn write_parameter(f: &mut Formatter<'_>, ctx: &Context, key: ParamKey, parent: 
             write!(f, "{}.{name}", show(subject))?;
             write_brackets(f, args.iter().map(show))
         }
-        PayloadNode::PackQuery { pack, query } => write_pack_query(f, ctx, *pack, query),
-        PayloadNode::Apply { function, args } => write_application(f, ctx, function, args),
+        PayloadNode::PackQuery { pack, query } => write_pack_query(f, printer, *pack, query),
+        PayloadNode::Apply { function, args } => write_application(f, printer, function, args),
         // A scalar created from a storage atom shows as the `__init__` that
         // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
         PayloadNode::StructValue { fields, spelling } => {
@@ -1105,7 +1233,7 @@ fn write_parameter(f: &mut Formatter<'_>, ctx: &Context, key: ParamKey, parent: 
                 }
                 _ => storage,
             };
-            let ty = source(ctx, ParameterType(payload.ty));
+            let ty = printer.source(ParameterType(payload.ty));
             write!(f, "{ty}(mlir_value={})", show(&read))
         }
         PayloadNode::Unsolved => f.write_str("?"),
@@ -1119,13 +1247,13 @@ fn write_parameter(f: &mut Formatter<'_>, ctx: &Context, key: ParamKey, parent: 
         }
         PayloadNode::ListConcat { lists } => {
             f.write_str("param_list.concat(")?;
-            write_parameters(f, ctx, lists)?;
+            write_parameters(f, printer, lists)?;
             f.write_str(")")
         }
         // A list shows as the tuple of its elements, as a constant one does.
         PayloadNode::ListLiteral { elements } => {
             f.write_str("(")?;
-            write_parameters(f, ctx, elements)?;
+            write_parameters(f, printer, elements)?;
             f.write_str(")")
         }
         PayloadNode::BindParams { generator, args } => {
@@ -1171,11 +1299,12 @@ fn stored(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
 /// The operator `op` over `operands`, which `key` is.
 fn write_operator(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     key: ParamKey,
     (op, operands): (ParamOp, &[ParamKey]),
     parent: u8,
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     // A short-circuit selection shows as the `and` or `or` it folded from, as
     // the pin spells it: `Cond [x, y, x]` is `x and y`, and `Cond [x, x, y]`
     // is `x or y`.
@@ -1196,11 +1325,11 @@ fn write_operator(
         f.write_str("(")?;
     }
     if let Some((left, connective, right)) = short_circuit {
-        write_parameter(f, ctx, left, level)?;
+        write_parameter(f, printer, left, level)?;
         write!(f, " {} ", connective.source_operator())?;
-        write_parameter(f, ctx, right, level + 1)?;
+        write_parameter(f, printer, right, level + 1)?;
     } else {
-        write_operands(f, ctx, key, (op, operands), (level, parent))?;
+        write_operands(f, printer, key, (op, operands), (level, parent))?;
     }
     if level < parent {
         f.write_str(")")?;
@@ -1212,25 +1341,26 @@ fn write_operator(
 /// them.
 fn write_operands(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     key: ParamKey,
     (op, operands): (ParamOp, &[ParamKey]),
     (level, parent): (u8, u8),
 ) -> fmt::Result {
-    let show = |key: ParamKey| source(ctx, key);
+    let ctx = printer.ctx;
+    let show = |key: ParamKey| printer.source(key);
     let ty = |key: ParamKey| key.get(ctx).ty;
     let owner = |key: ParamKey| stored(ctx, key).unwrap_or(key);
     match (op, operands) {
         (ParamOp::Neg, [operand]) => {
             f.write_str("-")?;
-            write_parameter(f, ctx, *operand, level)
+            write_parameter(f, printer, *operand, level)
         }
         (ParamOp::CastToBuiltin, [operand])
             if bool_domain(ctx, ty(*operand)) == Some(BoolDomain::Storage) =>
         {
             let read = stored(ctx, *operand)
                 .filter(|base| bool_domain(ctx, ty(*base)) == Some(BoolDomain::Bool));
-            write_parameter(f, ctx, read.unwrap_or(*operand), level)?;
+            write_parameter(f, printer, read.unwrap_or(*operand), level)?;
             f.write_str(".__mlir_i1__()")
         }
         // A `ui8` cast has no sugar: it shows as the op.
@@ -1253,7 +1383,7 @@ fn write_operands(
                     Some(IntDomain::Int | IntDomain::UInt)
                 )
             });
-            write_parameter(f, ctx, read.unwrap_or(*operand), level)?;
+            write_parameter(f, printer, read.unwrap_or(*operand), level)?;
             f.write_str(".__mlir_index__()")
         }
         (ParamOp::CastFromBuiltin, [operand]) => {
@@ -1267,7 +1397,7 @@ fn write_operands(
             write!(f, "{scalar}({keyword}={})._mlir_value", show(*operand))
         }
         (ParamOp::DtypeToUi8, [operand]) => {
-            write_parameter(f, ctx, *operand, level)?;
+            write_parameter(f, printer, *operand, level)?;
             f.write_str("._as_ui8()")
         }
         (ParamOp::DtypeFromUi8, [operand]) => {
@@ -1280,12 +1410,12 @@ fn write_operands(
         }
         // A reference shows as its referent, as the pin spells the call that
         // passes it (`bc(String("ab"))`).
-        (ParamOp::StoreToMem, [operand]) => write_parameter(f, ctx, *operand, parent),
+        (ParamOp::StoreToMem, [operand]) => write_parameter(f, printer, *operand, parent),
         (ParamOp::LoadFromMem, [operand]) => write!(f, "(load_from_mem {})", show(*operand)),
         // An `index` sum or product of casts shows the cast pulled outward, as
         // the pin does: `(k + 1).__mlir_index__()`.
         (ParamOp::Add | ParamOp::Mul, _) if let Some(pulled) = pulled_cast(ctx, key) => {
-            write_parameter(f, ctx, pulled, ParamOp::CastToBuiltin.precedence())?;
+            write_parameter(f, printer, pulled, ParamOp::CastToBuiltin.precedence())?;
             f.write_str(".__mlir_index__()")
         }
         // `x ^ True` is the canonical negation.
@@ -1296,14 +1426,14 @@ fn write_operands(
             ) =>
         {
             f.write_str("not ")?;
-            write_parameter(f, ctx, *operand, level + 1)
+            write_parameter(f, printer, *operand, level + 1)
         }
         // A lane compare shows as the `SIMD` member computing it (`v.lt(w)`).
         (
             ParamOp::SimdCmpEq | ParamOp::SimdCmpNe | ParamOp::SimdCmpLt | ParamOp::SimdCmpLe,
             [left, right],
         ) => {
-            write_parameter(f, ctx, owner(*left), level)?;
+            write_parameter(f, printer, owner(*left), level)?;
             write!(f, ".{}({})", op.source_operator(), show(owner(*right)))
         }
         // A mask reduction shows as a call (`reduce_and(v.eq(w))`), and a
@@ -1316,18 +1446,18 @@ fn write_operands(
             write!(f, "{}[{result}]({value})", op.source_operator())
         }
         (ParamOp::Cond, [condition, then_value, else_value]) => {
-            write_parameter(f, ctx, *then_value, level + 1)?;
+            write_parameter(f, printer, *then_value, level + 1)?;
             f.write_str(" if ")?;
-            write_parameter(f, ctx, *condition, level + 1)?;
+            write_parameter(f, printer, *condition, level + 1)?;
             f.write_str(" else ")?;
-            write_parameter(f, ctx, *else_value, level)
+            write_parameter(f, printer, *else_value, level)
         }
         _ => {
             for (position, operand) in operands.iter().enumerate() {
                 if position > 0 {
                     write!(f, " {} ", op.source_operator())?;
                 }
-                write_parameter(f, ctx, *operand, level + u8::from(position > 0))?;
+                write_parameter(f, printer, *operand, level + u8::from(position > 0))?;
             }
             Ok(())
         }
@@ -1366,12 +1496,13 @@ fn pulled_cast(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
 
 fn write_pack_query(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     pack: ParamKey,
     query: &PayloadPackQuery,
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     let name = LangItem::TypeList.name();
-    let list = PackList(ctx, pack);
+    let list = PackList(printer, pack);
     match query {
         PayloadPackQuery::Length => write!(f, "{name}[{list}]().length"),
         PayloadPackQuery::Conforms(trait_name) => write!(f, "conforms_to({list}, {trait_name})"),
@@ -1380,13 +1511,17 @@ fn write_pack_query(
             write_reduction(f, predicate, *all)
         }
         PayloadPackQuery::Contains(element) => {
-            write!(f, "{name}[{list}]().contains[{}]()", source(ctx, *element))
+            write!(
+                f,
+                "{name}[{list}]().contains[{}]()",
+                printer.source(*element)
+            )
         }
         PayloadPackQuery::IndexOf(element) => {
-            write!(f, "_get_type_index[{}, ", source(ctx, *element))?;
+            write!(f, "_get_type_index[{}, ", printer.source(*element))?;
             match &pack.get(ctx).node {
                 PayloadNode::DeclRef(binder) => write!(f, "*{}", binder.name)?,
-                _ => write_pack_elements(f, ctx, pack)?,
+                _ => write_pack_elements(f, printer, pack)?,
             }
             f.write_str("]()")
         }
@@ -1395,15 +1530,20 @@ fn write_pack_query(
 
 /// A list operand's elements, or the operand itself when it is no constant
 /// list.
-fn write_pack_elements(f: &mut Formatter<'_>, ctx: &Context, pack: ParamKey) -> fmt::Result {
+fn write_pack_elements(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    pack: ParamKey,
+) -> fmt::Result {
+    let ctx = printer.ctx;
     match pack
         .get(ctx)
         .node
         .as_constant()
         .and_then(PayloadValue::iteration_elements)
     {
-        Some(elements) => write_list(f, elements.into_iter().map(|value| source(ctx, value))),
-        None => write!(f, "{}", source(ctx, pack)),
+        Some(elements) => write_list(f, elements.into_iter().map(|value| printer.source(value))),
+        None => write!(f, "{}", printer.source(pack)),
     }
 }
 
@@ -1415,23 +1555,24 @@ fn write_pack_elements(f: &mut Formatter<'_>, ctx: &Context, pack: ParamKey) -> 
 /// from a constructor (`$comptime$S.__init__$c0`) constructs nothing.
 fn write_application(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     function: &str,
     args: &[ParamKey],
 ) -> fmt::Result {
+    let ctx = printer.ctx;
     // A pack's visible parameter is its zero-sized `ParameterList` or
     // `TypeList`, which its list beside it spells.
     let (types, values): (Vec<ParamKey>, Vec<ParamKey>) = args
         .iter()
         .filter(|arg| !is_pack_value(ctx, &PayloadTyArg::Val(**arg)))
         .partition(|arg| is_type(ctx, arg.get(ctx).ty));
-    if write_operator_application(f, ctx, function, &values)? {
+    if write_operator_application(f, printer, function, &values)? {
         return Ok(());
     }
     let constructed = member_owner(function, "__init__").filter(|_| !function.starts_with('$'));
     let types = match (constructed, types.split_first()) {
         (Some(_), Some((constructed, rest))) => {
-            write!(f, "{}", source(ctx, *constructed))?;
+            write!(f, "{}", printer.source(*constructed))?;
             rest
         }
         (constructed, _) => {
@@ -1439,9 +1580,9 @@ fn write_application(
             &types
         }
     };
-    write_brackets(f, types.iter().map(|key| source(ctx, *key)))?;
+    write_brackets(f, types.iter().map(|key| printer.source(*key)))?;
     f.write_str("(")?;
-    write_parameters(f, ctx, &values)?;
+    write_parameters(f, printer, &values)?;
     f.write_str(")")
 }
 
@@ -1453,10 +1594,11 @@ fn write_application(
 /// any other application.
 fn write_operator_application(
     f: &mut Formatter<'_>,
-    ctx: &Context,
+    printer: PrinterContext<'_>,
     function: &str,
     values: &[ParamKey],
 ) -> Result<bool, fmt::Error> {
+    let ctx = printer.ctx;
     let Some((_, method)) = function
         .split('$')
         .next()
@@ -1475,16 +1617,16 @@ fn write_operator_application(
     }
     match (method, subscript) {
         ("__getitem__", [receiver, indices @ ..]) if !indices.is_empty() => {
-            write_parameter(f, ctx, *receiver, postfix)?;
+            write_parameter(f, printer, *receiver, postfix)?;
             f.write_str("[")?;
-            write_parameters(f, ctx, indices)?;
+            write_parameters(f, printer, indices)?;
             f.write_str("]")?;
             return Ok(true);
         }
         ("__getitem_param__", [indices @ .., receiver]) if !indices.is_empty() => {
-            write_parameter(f, ctx, *receiver, postfix)?;
+            write_parameter(f, printer, *receiver, postfix)?;
             f.write_str(".__getitem_param__[")?;
-            write_parameters(f, ctx, indices)?;
+            write_parameters(f, printer, indices)?;
             f.write_str("]()")?;
             return Ok(true);
         }
@@ -1497,7 +1639,7 @@ fn write_operator_application(
             } else {
                 (first, second)
             };
-            let (left, right) = (source(ctx, *left), source(ctx, *right));
+            let (left, right) = (printer.source(*left), printer.source(*right));
             write!(f, "({left} {} {right})", op.symbol())?;
             Ok(true)
         }
@@ -1509,7 +1651,7 @@ fn write_operator_application(
                 return Ok(false);
             };
             f.write_str(op.symbol())?;
-            write_parameter(f, ctx, *operand, ParamOp::Neg.precedence())?;
+            write_parameter(f, printer, *operand, ParamOp::Neg.precedence())?;
             Ok(true)
         }
         _ => Ok(false),

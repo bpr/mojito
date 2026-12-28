@@ -8315,6 +8315,21 @@ fn storage_annotations_require_bound_origin_slots() {
 }
 
 #[test]
+fn an_origin_mismatch_names_a_closure_argument_by_its_closure_trait() {
+    // Upstream: `cannot implicitly convert 'P[def(x: Int) -> Int,
+    // origin_of(a)]' value to 'P[def(x: Int) -> Int, origin_of(b)]'`.
+    let error = err(
+        "@fieldwise_init\nstruct P[F: Movable & Deinitable, o: Origin[mut=True]](Movable):\n    var f: Self.F\n    var p: Pointer[Int, Self.o]\n\ndef main():\n    var n = 3\n    var a = 1\n    var b = 2\n    def add(x: Int) {imm n} -> Int:\n        return x + n\n    var p = P(add, Pointer(to=a))\n    var q = P(add, Pointer(to=b))\n    q = p^\n",
+    );
+    assert!(
+        matches!(&error, TypeError::OriginIdentityMismatch { found, expected }
+            if found == "P[def(x: Int) -> Int, origin_of(a)]"
+                && expected == "P[def(x: Int) -> Int, origin_of(b)]"),
+        "got {error:?}"
+    );
+}
+
+#[test]
 fn struct_origin_arguments_are_part_of_checked_identity() {
     // A view local bound over one origin cannot be rebound to a view over
     // another (upstream: `cannot implicitly convert 'P[origin_of(ys)]' value

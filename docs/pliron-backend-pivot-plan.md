@@ -1291,7 +1291,7 @@ package's checked syntax.
 | W7.2 | R3567 (landed 2026-12-27) | The checked facts sit below the dialects, so none can hold a dialect's type. Landed with the declarations and a package's records of its own in `mojito-dialect`, and a call's checked form still in `mojito-checked`. What was found is below. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
 | W7.3 | R3568 (landed 2026-12-27) | The checker has no wrapper over a dialect type. Landed as `mojito_checked::ast_type::AstType`, with the queries on a type alone. What was found is below. | Each query answers as `Ty`'s does over the types of the corpus's checked programs, but for the cases below. | W7.2 |
 | W7.3a | R3736 | A function type's handle does not say whose defaults its arguments take. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
-| W7.4 | R3569 | A type is spelled in a diagnostic from its `Ty`. | Both spell every type of the corpus's checked programs alike. | W7.3 |
+| W7.4 | R3569 (landed 2026-12-27) | A type is spelled in a diagnostic from its `Ty`. Landed as `AstType::display` and `unqualified_name`, over the dialects' one printer. What was found is below. | Both spell every type of the corpus's checked programs alike. | W7.3 |
 | W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
 | W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3a |
 | W7.7 | R3572 | The checker's declaration tables hold `Ty`. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
@@ -2145,6 +2145,20 @@ package's checked syntax.
     R3575).
   - `AstType` has no `==` and no hash. A handle's own keep sugar.
   - An overload set has no handle, as upstream has no type for one.
+- What R3569 (W7.4) found, on 2026-12-27:
+  - The dialects' printer (R3556) already spelled all but one kind of type as
+    `Ty`'s `Display` does. The one is a closure's storage struct, which a
+    diagnostic shows as its closure trait (`def(x: Int) -> Int`) and a pass by
+    its symbol. Upstream's printer has both answers, and takes the first when
+    its `ASTTypePrinterContext` has a `shared`. `PrinterContext` is that.
+  - Both spellings agree over 6.35 million types: every type each check of the
+    corpus's 3,811 fixtures built, live at its end or not, the 1,229 checks
+    that refuse their program among them.
+  - `Ty`'s unqualified spelling gave a closure's storage no name at all, so an
+    origin mismatch read `P[[origin_of(n)], origin_of(a)]`. It reads
+    `P[def(x: Int) -> Int, origin_of(a)]` now, as the pin's does.
+  - The checker's printers that read a declaration, to name an origin or leave
+    out an infer-only argument, wait for the tables (R3572).
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

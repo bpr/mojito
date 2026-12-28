@@ -12,6 +12,7 @@ use std::cell::Ref;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_dialect::display::{PrinterContext, Source};
 use mojito_dialect::instantiation;
 use mojito_dialect::kgen::declared_params::{computed_spread, type_arguments};
 use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
@@ -31,9 +32,13 @@ use mojito_dialect::lit::types::{MetaType, RefType, StructType, TraitType};
 use mojito_dialect::mangling;
 use mojito_dialect::mojito::{InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::memory;
+use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
-use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
+use mojito_dialect::types::{
+    PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, import_type, isa,
+};
 use mojito_dialect::variadic_list;
+use mojito_types::closure_trait::closure_trait;
 use mojito_types::param_expr::{ParamId, ParamOp};
 use mojito_types::types::SCALAR_RANGE_FAMILY;
 use pliron::context::Context;
@@ -90,6 +95,26 @@ impl AstType {
     #[must_use]
     pub fn mentions(self, ctx: &Context, holds: &dyn Fn(Self) -> bool) -> bool {
         utils::mentions(ctx, self.0, &|ty| holds(Self(ty)))
+    }
+}
+
+/// What a diagnostic shows of the type, upstream's `ASTPrinter`.
+///
+/// The text is spelled where the diagnostic is raised, since a handle needs
+/// its context to be read. A closure's storage struct shows as the closure
+/// trait the running check declared for it.
+impl AstType {
+    /// The type as source spells it, for `format!`: upstream's `getAsString`.
+    #[must_use]
+    pub fn display(self, ctx: &Context) -> Source<'_, TypeHandle> {
+        printer(ctx).source(self.0)
+    }
+
+    /// The type's name with its parameters, each struct unqualified by its
+    /// module and its origins left out.
+    #[must_use]
+    pub fn unqualified_name(self, ctx: &Context) -> String {
+        unqualified_type_name(printer(ctx), self.0)
     }
 }
 
@@ -698,6 +723,13 @@ impl AstType {
     pub fn binder_read_takes_slot(self, ctx: &Context) -> bool {
         self.isa::<VariadicPackType>(ctx) || self.isa::<ParamListType>(ctx)
     }
+}
+
+/// The context a diagnostic prints a type with.
+fn printer(ctx: &Context) -> PrinterContext<'_> {
+    PrinterContext::with_closure_traits(ctx, &|ctx, storage| {
+        import_type(ctx, &closure_trait(storage)?).ok()
+    })
 }
 
 /// Whether `symbol` is the library struct `item`, by its bare or

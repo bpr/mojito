@@ -2947,6 +2947,15 @@ pub fn unqualified_value_argument(value: &CtValue) -> String {
     }
 }
 
+/// The name the struct of the linked name `linked` is declared by, without its
+/// module or a specialization suffix (`Name$...`).
+pub fn unqualified_struct_name(linked: &str) -> &str {
+    let base = linked
+        .strip_prefix("__module$")
+        .map_or(linked, |rest| rest.rsplit('$').next().unwrap_or(rest));
+    base.split('$').next().unwrap_or(base)
+}
+
 /// Current Mojo's unqualified type-name spelling (`_unqualified_type_name`)
 /// for the proof subset.
 ///
@@ -2956,7 +2965,8 @@ pub fn unqualified_value_argument(value: &CtValue) -> String {
 ///
 /// A minted value specialization reached here spells its symbol's base name
 /// only; `mojito_symbol::symbol::unqualified_instance_name` is the spelling
-/// that decodes the baked arguments at every nesting level.
+/// that decodes the baked arguments at every nesting level. A closure's
+/// storage struct spells as its closure trait, as its `Display` does.
 pub fn unqualified_type_name(ty: &Ty) -> String {
     match ty.kind() {
         kind if kind.is_int_literal() => scalar_spelling(Dtype::Int),
@@ -2965,7 +2975,11 @@ pub fn unqualified_type_name(ty: &Ty) -> String {
             format!("{}[{dtype}, {width}]", LangItem::Simd.name())
         }
         kind if kind.is_string_literal() => LangItem::StringLiteral.name().to_string(),
-        kind if kind.is_pointer() => kind.to_string(),
+        kind if kind.is_pointer()
+            || crate::closure_trait::storage_closure_trait(kind).is_some() =>
+        {
+            kind.to_string()
+        }
         TyKind::None => "None".to_string(),
         TyKind::Struct(name, args) => {
             // A public tuple's specialization symbol encodes its elements;
@@ -2978,13 +2992,7 @@ pub fn unqualified_type_name(ty: &Ty) -> String {
                     .join(", ");
                 return format!("{}[{elements}]", LangItem::Tuple.name());
             }
-            let base = name
-                .strip_prefix("__module$")
-                .map_or(name.as_str(), |rest| {
-                    rest.rsplit('$').next().unwrap_or(rest)
-                });
-            // A specialization suffix (`Name$...`) is never part of the name.
-            let base = base.split('$').next().unwrap_or(base);
+            let base = unqualified_struct_name(name);
             // The origin tail erases from the runtime ABI, so it is no part
             // of an instance name (diagnostics that show origins render
             // them separately).
@@ -5786,9 +5794,7 @@ impl fmt::Display for TyKind {
                 write!(f, "]")
             }
             Self::Struct(name, args) => {
-                if args.iter().all(|arg| matches!(arg, TyArg::Origin(..)))
-                    && let Some(contract) = crate::closure_trait::closure_trait(name)
-                {
+                if let Some(contract) = crate::closure_trait::storage_closure_trait(self) {
                     return match contract.kind() {
                         Self::Func(func) => write_callable(f, None, func, true),
                         Self::GenericFunc(generic) => {

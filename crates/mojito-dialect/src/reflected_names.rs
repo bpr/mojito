@@ -5,6 +5,9 @@
 //!
 //! `mojito_symbol::symbol::{reflected_type_name, unqualified_instance_name}`
 //! are the check's copies, and a change to one goes in both.
+//!
+//! [`unqualified_type_name`] is the one a diagnostic shows, which differs from
+//! reflection's in what it leaves out.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -12,9 +15,11 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{demangle_specialization, specialization_template};
-use mojito_types::types::{SimdDtype, is_nominal_instance, struct_template};
+use mojito_types::types::{
+    SimdDtype, is_nominal_instance, struct_template, unqualified_struct_name,
+};
 
-use crate::display::source;
+use crate::display::{PrinterContext, source, storage_closure_trait};
 use crate::kgen::declared_params::type_arguments;
 use crate::kgen::param::domain::{
     LiteralKind, dtype_value, is_struct, known_dtype, literal_slot, vector,
@@ -53,8 +58,25 @@ pub fn reflected_type_name(
         }
         .name(ty),
         PayloadTypeName::Base => base_name(ctx, ty),
-        PayloadTypeName::Unqualified => unqualified_name(ctx, ty),
+        PayloadTypeName::Unqualified => UnqualifiedSpeller {
+            printer: PrinterContext::new(ctx),
+            whole_instance: true,
+        }
+        .name(ty),
     }
+}
+
+/// The unqualified name of `ty` as a diagnostic shows it: reflection's without
+/// the origins, and without the values an elaborated instance's symbol bakes.
+///
+/// `mojito_types::types::unqualified_type_name` is the check's copy, and a
+/// change to one goes in both.
+pub fn unqualified_type_name(printer: PrinterContext<'_>, ty: TypeHandle) -> String {
+    UnqualifiedSpeller {
+        printer,
+        whole_instance: false,
+    }
+    .name(ty)
 }
 
 /// What a type is to its name.
@@ -268,76 +290,97 @@ fn base_name(ctx: &Context, ty: TypeHandle) -> String {
     }
 }
 
-/// `_unqualified_type_name`: the name of `ty` with its parameters, each struct
-/// unqualified by its module.
-fn unqualified_name(ctx: &Context, ty: TypeHandle) -> String {
-    let names = |types: &[TypeHandle]| {
-        types
-            .iter()
-            .map(|ty| unqualified_name(ctx, *ty))
-            .collect::<Vec<_>>()
-    };
-    match Named::of(ctx, ty) {
-        Named::Simd(dtype, width) => format!("{}[{dtype}, {width}]", LangItem::Simd.name()),
-        Named::Item(item) => item.name().to_string(),
-        Named::Variant(alternatives) => {
-            format!(
-                "{}[{}]",
-                LangItem::Variant.name(),
-                names(&alternatives).join(", ")
-            )
-        }
-        Named::Tuple(elements) => {
-            format!(
-                "{}[{}]",
-                LangItem::Tuple.name(),
-                names(&elements).join(", ")
-            )
-        }
-        Named::Struct(symbol, arguments) => {
-            // An elaborated instance keeps its arguments and spells its
-            // template's name.
-            let (template, mut spelled) = baked_arguments(ctx, struct_template(&symbol), |value| {
-                unqualified_value(ctx, value)
-            });
-            spelled.extend(arguments.iter().map(|argument| match argument {
-                PayloadTyArg::Ty(ty) => unqualified_name(ctx, *ty),
-                // A bound type pack spells its element types.
-                PayloadTyArg::Val(key) => match known_types(ctx, *key, None) {
-                    Some(types) => names(&types).join(", "),
-                    None => spelled_value(ctx, *key).map_or_else(
-                        || source(ctx, *key).to_string(),
-                        |value| unqualified_value(ctx, &value),
-                    ),
-                },
-                origin @ PayloadTyArg::Origin { .. } => source(ctx, origin).to_string(),
-            }));
-            let base = declared_name(template);
-            bracketed(base.split('$').next().unwrap_or(base), &spelled)
-        }
-        Named::Other if isa::<NoneType>(ctx, ty) => "None".to_string(),
-        Named::Other => source(ctx, ty).to_string(),
-    }
+/// The printer of a name with its parameters, each struct unqualified by its
+/// module.
+#[derive(Clone, Copy)]
+struct UnqualifiedSpeller<'a> {
+    printer: PrinterContext<'a>,
+    /// Whether an instance names its origins and the values its symbol bakes,
+    /// as reflection does and a diagnostic does not.
+    whole_instance: bool,
 }
 
-/// A value argument inside an unqualified name: a scalar `value : Type`, a
-/// `Bool` bare, and a type its own name.
-fn unqualified_value(ctx: &Context, value: &PayloadValue) -> String {
-    let scalar = |value: &dyn std::fmt::Display, dtype| {
-        let dtype = SimdDtype::Known(dtype);
-        format!("{value} : {}[{dtype}, 1]", LangItem::Simd.name())
-    };
-    match value {
-        PayloadValue::Bool(value) => bool_text(*value),
-        PayloadValue::Int(value) => scalar(value, Dtype::Int),
-        PayloadValue::IntLiteral(digits) => scalar(digits, Dtype::Int),
-        PayloadValue::UInt(value) => scalar(value, Dtype::UInt),
-        PayloadValue::Float(bits) => {
-            scalar(&format!("{:?}", f64::from_bits(*bits)), Dtype::Float64)
+impl UnqualifiedSpeller<'_> {
+    fn name(self, ty: TypeHandle) -> String {
+        let ctx = self.printer.ctx;
+        match Named::of(ctx, ty) {
+            Named::Simd(dtype, width) => format!("{}[{dtype}, {width}]", LangItem::Simd.name()),
+            Named::Item(item) => item.name().to_string(),
+            Named::Variant(alternatives) => {
+                format!(
+                    "{}[{}]",
+                    LangItem::Variant.name(),
+                    self.names(&alternatives)
+                )
+            }
+            Named::Tuple(elements) => {
+                format!("{}[{}]", LangItem::Tuple.name(), self.names(&elements))
+            }
+            Named::Struct(..) if self.is_closure(ty) => self.printer.source(ty).to_string(),
+            Named::Struct(symbol, arguments) => self.structure(&symbol, &arguments),
+            Named::Other if isa::<NoneType>(ctx, ty) => "None".to_string(),
+            Named::Other => self.printer.source(ty).to_string(),
         }
-        PayloadValue::FloatLiteral(_) => scalar(&source(ctx, value), Dtype::Float64),
-        PayloadValue::Type(ty) => unqualified_name(ctx, *ty),
-        other => source(ctx, other).to_string(),
+    }
+
+    fn names(self, types: &[TypeHandle]) -> String {
+        let names: Vec<_> = types.iter().map(|ty| self.name(*ty)).collect();
+        names.join(", ")
+    }
+
+    /// Whether `ty` is a closure's storage, which shows as its closure trait.
+    fn is_closure(self, ty: TypeHandle) -> bool {
+        dyn_cast::<StructType>(self.printer.ctx, ty)
+            .is_some_and(|applied| storage_closure_trait(self.printer, &applied).is_some())
+    }
+
+    /// The struct `symbol` applied to `arguments`. An elaborated instance
+    /// keeps its arguments and spells its template's name.
+    fn structure(self, symbol: &str, arguments: &[PayloadTyArg]) -> String {
+        let ctx = self.printer.ctx;
+        let (template, mut spelled) =
+            baked_arguments(ctx, struct_template(symbol), |value| self.value(value));
+        if !self.whole_instance {
+            spelled.clear();
+        }
+        spelled.extend(arguments.iter().filter_map(|argument| {
+            match argument {
+                PayloadTyArg::Ty(ty) => Some(self.name(*ty)),
+                // A bound type pack spells its element types.
+                PayloadTyArg::Val(key) => Some(match known_types(ctx, *key, None) {
+                    Some(types) => self.names(&types),
+                    None => spelled_value(ctx, *key).map_or_else(
+                        || self.printer.source(*key).to_string(),
+                        |value| self.value(&value),
+                    ),
+                }),
+                origin @ PayloadTyArg::Origin { .. } => self
+                    .whole_instance
+                    .then(|| self.printer.source(origin).to_string()),
+            }
+        }));
+        bracketed(unqualified_struct_name(template), &spelled)
+    }
+
+    /// A value argument inside a name: a scalar `value : Type`, a `Bool` bare,
+    /// and a type its own name.
+    fn value(self, value: &PayloadValue) -> String {
+        let scalar = |value: &dyn std::fmt::Display, dtype| {
+            let dtype = SimdDtype::Known(dtype);
+            format!("{value} : {}[{dtype}, 1]", LangItem::Simd.name())
+        };
+        match value {
+            PayloadValue::Bool(value) => bool_text(*value),
+            PayloadValue::Int(value) => scalar(value, Dtype::Int),
+            PayloadValue::IntLiteral(digits) => scalar(digits, Dtype::Int),
+            PayloadValue::UInt(value) => scalar(value, Dtype::UInt),
+            PayloadValue::Float(bits) => {
+                scalar(&format!("{:?}", f64::from_bits(*bits)), Dtype::Float64)
+            }
+            PayloadValue::FloatLiteral(_) => scalar(&self.printer.source(value), Dtype::Float64),
+            PayloadValue::Type(ty) => self.name(*ty),
+            other => self.printer.source(other).to_string(),
+        }
     }
 }
 

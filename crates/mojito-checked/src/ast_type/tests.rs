@@ -4,6 +4,7 @@
 use super::*;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
+use mojito_types::closure_trait::{ClosureTraits, declare_closure_trait};
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamRef};
@@ -526,6 +527,53 @@ fn each_value_is_the_one_ty_answers() {
         assert_eq!(
             held.named_origins(&ctx).len(),
             types::named_origins(&ty).len(),
+            "`{ty}`"
+        );
+    }
+}
+
+/// The diagnostic spellings are `Ty`'s, a closure's storage struct's among
+/// them, which spells as the closure trait the check declared for it.
+#[test]
+fn each_type_shows_as_its_ty_does() {
+    let _installed = ClosureTraits::install();
+    let ctx = registered_context();
+    let contract = |environment| {
+        let mut contract = func(vec![Ty::int()], None);
+        contract.names = vec!["x".to_string()];
+        contract.environment = environment;
+        contract
+    };
+    let plain: Ty = TyKind::Func(Box::new(contract(CallableEnvironment::Thin))).into();
+    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: Vec::new(),
+        func: contract(CallableEnvironment::Default),
+    }))
+    .into();
+    declare_closure_trait("$closure$1$__storage", &plain);
+    declare_closure_trait("$closure$2$__storage", &generic);
+    let origin = || TyArg::Origin(Origin::Static, OriginKind::Origin);
+    let storages = [
+        applied("$closure$1$__storage", vec![]),
+        applied("$closure$1$__storage", vec![origin()]),
+        applied("$closure$2$__storage", vec![origin()]),
+    ];
+    for storage in &storages {
+        let shown = handle(&ctx, storage).display(&ctx).to_string();
+        assert!(shown.starts_with("def"), "{shown}");
+        assert!(shown.contains("(x: Int) -> "), "{shown}");
+    }
+    let nested = storages.iter().map(|ty| types::list_type(ty.clone()));
+    for ty in samples()
+        .into_iter()
+        .chain(storages.iter().cloned())
+        .chain(nested)
+    {
+        let held = handle(&ctx, &ty);
+        assert_eq!(held.display(&ctx).to_string(), ty.to_string());
+        assert_eq!(
+            held.unqualified_name(&ctx),
+            types::unqualified_type_name(&ty),
             "`{ty}`"
         );
     }

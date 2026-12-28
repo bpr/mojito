@@ -1505,7 +1505,9 @@ pub fn canonical_specialization_type(ty: &Ty) -> Ty {
 /// (`Dict[String, SIMD[DType.int, 1], AHasher[...]]`); every other type
 /// spells as `unqualified_type_name`.
 pub fn unqualified_instance_name(ty: &Ty) -> String {
-    use mojito_types::types::{unqualified_type_name, unqualified_value_argument};
+    use mojito_types::types::{
+        unqualified_struct_name, unqualified_type_name, unqualified_value_argument,
+    };
 
     let spell_value = |value: &CtValue| match value {
         CtValue::Type(ty) => unqualified_instance_name(ty),
@@ -1525,20 +1527,8 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
             // and spells its template's name.
             let name = mojito_types::types::struct_template(name);
             let (base, baked) = match demangle_specialization(name) {
-                Some((template, values)) => (
-                    unqualified_type_name(&Ty::new(TyKind::Struct(
-                        SymbolRef::new(template),
-                        Vec::new(),
-                    ))),
-                    values,
-                ),
-                None => (
-                    unqualified_type_name(&Ty::new(TyKind::Struct(
-                        SymbolRef::new(name),
-                        Vec::new(),
-                    ))),
-                    Vec::new(),
-                ),
+                Some((template, values)) => (unqualified_struct_name(template), values),
+                None => (unqualified_struct_name(name), Vec::new()),
             };
             let mut spelled: Vec<String> = baked.iter().map(spell_value).collect();
             spelled.extend(arguments.iter().map(|argument| {
@@ -1558,7 +1548,7 @@ pub fn unqualified_instance_name(ty: &Ty) -> String {
                 }
             }));
             if spelled.is_empty() {
-                base
+                base.to_string()
             } else {
                 format!("{base}[{}]", spelled.join(", "))
             }

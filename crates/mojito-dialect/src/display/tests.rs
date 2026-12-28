@@ -1,6 +1,7 @@
 use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
+use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     AddressSpaceSlot, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
     address_space_ty, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
@@ -322,6 +323,29 @@ fn every_origin_shows_as_the_check_shows_it() {
             }
         }
     }
+}
+
+/// A pass has no declaration to read a closure's trait from, so its printer
+/// shows the storage struct's own symbol. A struct applied to a type is no
+/// closure's storage.
+#[test]
+fn a_closures_storage_shows_as_its_trait_to_a_diagnostic_alone() {
+    let ctx = context();
+    let contract: TypeHandle = kgen::NeverType::get(&ctx).into();
+    let closure_trait = |_: &Context, symbol: &str| (symbol == "storage").then_some(contract);
+    let diagnostic = PrinterContext::with_closure_traits(&ctx, &closure_trait);
+    let shown = |symbol: &str, arguments: Vec<TyArg>| {
+        let ty = TyKind::Struct(SymbolRef::new(symbol), arguments).into();
+        let handle = import_type(&ctx, &ty).expect("imports");
+        [
+            source(&ctx, handle).to_string(),
+            diagnostic.source(handle).to_string(),
+        ]
+    };
+    assert_eq!(shown("storage", vec![]), ["storage", "Never"]);
+    assert_eq!(shown("other", vec![]), ["other"; 2]);
+    let applied = shown("storage", vec![TyArg::Ty(Ty::int())]);
+    assert_eq!(applied, ["storage[Int]"; 2]);
 }
 
 /// A node the check has no text for shows as Pliron prints it.

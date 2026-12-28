@@ -5038,12 +5038,10 @@ impl Checker<'_> {
         match ty.kind() {
             struct_ty
                 if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                    && !args.is_empty() =>
+                    && !args.is_empty()
+                    && mojito_types::closure_trait::storage_closure_trait(struct_ty).is_none() =>
             {
-                let base = mojito_types::types::unqualified_type_name(&Ty::new(TyKind::Struct(
-                    name.clone(),
-                    Vec::new(),
-                )));
+                let base = mojito_types::types::unqualified_struct_name(name);
                 // An infer-only argument (an origin's `mut=` and its implicit
                 // `_mlir_origin` binder) is left out, as upstream prints the
                 // type.

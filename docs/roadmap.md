@@ -1442,17 +1442,6 @@ copies.
   - Depends on R3568 (W7.3).
   - Model: Opus, Planned.
 
-- [ ] **R3569 A type is spelled in a diagnostic from its `Ty`**
-
-  Slice W7.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Print an `AstType` as `Ty`'s `Display` does, as upstream's `ASTPrinter`
-    prints one.
-  - It prints with a `&Context`, so a diagnostic is spelled where it is
-    raised. `TypeError` holds text already.
-  - Done when both spell every type of the corpus's checked programs alike.
-  - Depends on R3568 (W7.3).
-  - Model: Opus, Not Planned.
-
 - [ ] **R3570 Coercions and callable contracts are decided over `Ty`**
 
   Slice W7.5 of `docs/pliron-backend-pivot-plan.md`.
@@ -1532,6 +1521,14 @@ intro holds the stage's rules.
     answers no. Check that no caller here relies on it:
     `solve_binders_from_values`, `bind_constructor_pointer_params`, and
     `bind_bracket_params`.
+  - The closure traits a diagnostic prints a closure's storage as
+    (`mojito_types::closure_trait`) are a table of `Ty` too, which
+    `AstType::display` imports at each print. Hold handles, and hand them to
+    the printer through its `PrinterContext`.
+  - The checker's printers that read a declaration
+    (`display_ty_with_origin_names`, `display_ty_without_infer_only`,
+    `display_origin_with_names`) print a `Ty`. Upstream has one printer, which
+    reads the declarations through its context's `shared`.
   - Done when each table holds `AstType`.
   - Depends on R3569 (W7.4), R3570 (W7.5), R3571 (W7.6).
   - Model: Opus, Planned.
