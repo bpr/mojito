@@ -32,7 +32,8 @@ use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::TableType;
 use mojito_checked::fact_store::{FactMap, FactSet};
-use mojito_dialect::display::{ClosureTraits, PrinterContext};
+use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
+use mojito_dialect::lit::origin::import_origin;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
     FuncGeneratorTy, FuncTy, GenericFuncTy, VariantIndex, same_generic_callable,
@@ -1084,7 +1085,40 @@ impl<'c> Checker<'c> {
     /// The context a diagnostic prints a handle with, upstream's
     /// `ASTTypePrinterContext` over the parser's declarations.
     fn printer(&self) -> PrinterContext<'_> {
-        PrinterContext::with_closure_traits(self.ctx, self)
+        PrinterContext::with_declarations(self.ctx, self)
+    }
+
+    /// `ty` as a diagnostic that leaves infer-only arguments out shows it
+    /// (`Span[Int]`). An overload set, which no handle stands for, shows as its
+    /// `Ty` does.
+    fn printed_type(&self, ty: &Ty) -> String {
+        self.table_type(ty.clone()).map_or_else(
+            |_| ty.to_string(),
+            |row| {
+                let printer = self.printer().eliding_infer_only();
+                row.handle().display(printer).to_string()
+            },
+        )
+    }
+
+    /// `ty` as a diagnostic about its origins shows it, each by the names in
+    /// scope (`P[origin_of(xs)]`).
+    fn printed_type_with_origins(&self, ty: &Ty) -> String {
+        self.table_type(ty.clone()).map_or_else(
+            |_| ty.to_string(),
+            |row| {
+                let printer = self.printer().naming_origins();
+                row.handle().unqualified_name(printer)
+            },
+        )
+    }
+
+    /// `origin` as a diagnostic shows it, by the names in scope.
+    fn printed_origin(&self, origin: &mojito_types::origin::Origin) -> String {
+        import_origin(self.ctx, origin).map_or_else(
+            |_| origin.to_string(),
+            |origin| self.printer().naming_origins().source(origin).to_string(),
+        )
     }
 
     /// [`table_type`] in the check's context.
@@ -1710,7 +1744,7 @@ impl<'c> Checker<'c> {
             return Ok(None);
         }
         Ok(Some(match raises_type {
-            Some(error) => self.ty_from_anno(error)?,
+            Some(error) => self.ty_from_anno(error)?.into_ty(),
             None => Ty::error(),
         }))
     }
@@ -3314,7 +3348,7 @@ impl<'c> Checker<'c> {
             let context = "ordinary value read through a reference result".to_string();
             if !self.is_copyable(&referent) {
                 return Err(TypeError::NonCopyable {
-                    ty: self.display_ty_without_infer_only(&referent),
+                    ty: self.printed_type(&referent),
                     context,
                 });
             }
@@ -3497,7 +3531,7 @@ impl<'c> Checker<'c> {
     }
 }
 
-impl ClosureTraits for Checker<'_> {
+impl PrinterDeclarations for Checker<'_> {
     fn closure_trait(&self, _: &Context, symbol: &str) -> Option<TypeHandle> {
         use mojito_symbol::symbol::{is_closure_storage_name, is_inflated_function_name};
         if !is_closure_storage_name(symbol) && !is_inflated_function_name(symbol) {
@@ -3505,6 +3539,39 @@ impl ClosureTraits for Checker<'_> {
         }
         let info = self.structs.get(symbol)?;
         Some(info.callable_conformance.as_ref()?.handle().0)
+    }
+
+    fn infer_only_parameters(&self, symbol: &str) -> Option<Vec<bool>> {
+        use mojito_ast::call::CompileTimeParam;
+        let params = &self.structs.get(symbol)?.params;
+        (!params.iter().any(CompileTimeParam::variadic))
+            .then(|| params.iter().map(CompileTimeParam::infer_only).collect())
+    }
+
+    fn place_name(&self, owner: u32) -> Option<String> {
+        self.owner_name(mojito_types::origin::OwnerId(owner))
+            .map(str::to_string)
+    }
+
+    /// A `ref` argument's implicit binder shows as the argument's origin
+    /// (`origin_of(self)`), and the enclosing struct's own binder as its name.
+    fn origin_binder(&self, binder: u32) -> Option<OriginBinderName> {
+        let argument = self
+            .enclosing_param_decls
+            .iter()
+            .find_map(|decl| match decl {
+                ParamDecl::Origin { origin, name, .. } if origin.0 == binder => {
+                    mojito_ast::ast::ref_binder_owner(name)
+                }
+                _ => None,
+            });
+        if let Some(argument) = argument {
+            return Some(OriginBinderName::Argument(argument.to_string()));
+        }
+        let (owner, _) = self.self_type()?.kind().as_non_pointer_struct()?;
+        let info = self.structs.get(owner)?;
+        let decl = info.origin_decl(mojito_types::origin::OriginParamId(binder))?;
+        Some(OriginBinderName::Declared(decl.name().to_string()))
     }
 }
 

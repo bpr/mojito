@@ -190,7 +190,7 @@ impl Checker<'_> {
     fn except_filter(&self, head: &ExceptHead) -> Result<Option<Ty>, TypeError> {
         match head {
             ExceptHead::CatchAll(_) => Ok(None),
-            ExceptHead::Typed { ty, .. } => self.annotation_type(ty).map(Some),
+            ExceptHead::Typed { ty, .. } => self.annotation_type(ty).map(|ty| Some(ty.into_ty())),
             ExceptHead::Name(name) => {
                 let names_struct = self.lookup(name).is_none()
                     && self.local_comptime_value(name).is_none()
@@ -200,7 +200,8 @@ impl Checker<'_> {
                     return Ok(None);
                 }
                 let reference = Expr::new(ExprKind::Identifier(name.clone()), (0, 0));
-                self.annotation_type(&reference).map(Some)
+                self.annotation_type(&reference)
+                    .map(|ty| Some(ty.into_ty()))
             }
         }
     }

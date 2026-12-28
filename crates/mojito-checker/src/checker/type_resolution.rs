@@ -1,4 +1,5 @@
-//! Resolution of source type annotations into checked `Ty` values:
+//! Resolution of source type annotations into checked types, each a dialect's
+//! handle beside its `Ty` ([`TableType`]):
 //! type-argument-bearing builtins (List/Set/Dict/Pointer/Tuple/SIMD/Variant),
 //! dependent/associated type projection, and type-parameter lookup.
 //! Extracted from `checker.rs`; see `docs/symbol-map.md`.
@@ -569,9 +570,9 @@ impl Checker<'_> {
     /// the none type, at the annotation's nesting level
     /// ([`Self::at_annotation_depth`]), so only the outermost application
     /// may leave its origin slots to inference.
-    pub(super) fn emit_expr_type(&self, annotation: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn emit_expr_type(&self, annotation: &Expr) -> Result<TableType, TypeError> {
         if matches!(annotation.kind, ExprKind::None) {
-            return Ok(Ty::none());
+            return self.table_type(Ty::none());
         }
         self.at_annotation_depth(annotation, || self.annotation_type(annotation))
     }
@@ -593,7 +594,7 @@ impl Checker<'_> {
     }
 
     /// The type an annotation slot's expression denotes ([`Self::emit_expr_type`]).
-    pub(super) fn ty_from_anno(&self, annotation: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn ty_from_anno(&self, annotation: &Expr) -> Result<TableType, TypeError> {
         self.emit_expr_type(annotation)
     }
 
@@ -641,27 +642,27 @@ impl Checker<'_> {
             .collect();
         let parameter_types = regular
             .iter()
-            .map(|parameter| self.ty_from_anno(&parameter.ty))
+            .map(|parameter| self.ty_from_anno(&parameter.ty).map(TableType::into_ty))
             .collect::<Result<Vec<_>, _>>()?;
         let collector = function_params
             .iter()
             .find(|parameter| parameter.kind == mojito_ast::ast::ParamKind::Variadic);
         let variadic = collector
-            .map(|parameter| self.ty_from_anno(&parameter.ty))
+            .map(|parameter| self.ty_from_anno(&parameter.ty).map(TableType::into_ty))
             .transpose()?;
         let kw_variadic = function_params
             .iter()
             .find(|parameter| parameter.kind == mojito_ast::ast::ParamKind::KwVariadic)
-            .map(|parameter| self.ty_from_anno(&parameter.ty))
+            .map(|parameter| self.ty_from_anno(&parameter.ty).map(TableType::into_ty))
             .transpose()?;
         let (return_type, ref_return) = match ret_reference {
             Some(origin) => (
-                self.emit_expr_type(ret)?,
+                self.emit_expr_type(ret)?.into_ty(),
                 Some(Box::new(
                     self.lower_callable_ref_sig(origin, decls, &regular)?,
                 )),
             ),
-            None => (self.ty_from_anno(ret)?, None),
+            None => (self.ty_from_anno(ret)?.into_ty(), None),
         };
         Ok(TyKind::Func(Box::new(FuncTy {
             environment,
@@ -681,7 +682,7 @@ impl Checker<'_> {
             raises: *raises,
             error: if *raises {
                 Some(match raises_type {
-                    Some(error) => self.ty_from_anno(error)?,
+                    Some(error) => self.ty_from_anno(error)?.into_ty(),
                     None => Ty::error(),
                 })
             } else {
@@ -926,7 +927,7 @@ impl Checker<'_> {
             // used as a type, as upstream's `AnyTrait` value of `&` is.
             _ => match self.trait_value(result) {
                 Some(value) => value.map(|value| TyKind::Trait(value.traits).into()),
-                None => self.emit_expr_type(result),
+                None => self.emit_expr_type(result).map(TableType::into_ty),
             },
         };
         self.pop_param_scope();
@@ -955,12 +956,12 @@ impl Checker<'_> {
         &self,
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<TableType, TypeError> {
         match self.applied_type(name, args) {
             Err(TypeError::UnknownType(unknown)) if unknown == name => {
                 self.value_headed_type(name, args)
             }
-            resolved => resolved.map(|(ty, _)| ty),
+            resolved => self.table_type(resolved?.0),
         }
     }
 
@@ -975,7 +976,7 @@ impl Checker<'_> {
         &self,
         name: &str,
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<TableType, TypeError> {
         use mojito_ast::ast::{ParamArg, SubscriptArg};
         let unknown = || TypeError::UnknownType(name.to_string());
         let operand = |arg: &ParamArg| match arg {
@@ -1531,6 +1532,7 @@ impl Checker<'_> {
             return self.compile_time_value_type(base).map(|ty| (ty, None));
         }
         self.emit_expr_type(base)
+            .map(TableType::into_ty)
             .or_else(|error| self.value_base_type(base).ok_or(error))
             .map(|ty| (ty, None))
     }
@@ -1724,8 +1726,10 @@ impl Checker<'_> {
         // name that is no binding (`M.KGENTypeType`) names a type;
         // otherwise the argument must evaluate to a compile-time type value.
         let ty = match &arg.kind {
-            ExprKind::Identifier(_) => self.emit_expr_type(arg)?,
-            ExprKind::Member { .. } if self.may_denote_type(arg) => self.emit_expr_type(arg)?,
+            ExprKind::Identifier(_) => self.emit_expr_type(arg)?.into_ty(),
+            ExprKind::Member { .. } if self.may_denote_type(arg) => {
+                self.emit_expr_type(arg)?.into_ty()
+            }
             _ => match self.fold_ct_expr(arg)?.as_type() {
                 Some(ty) => ty.clone(),
                 None => {
@@ -2105,14 +2109,16 @@ impl Checker<'_> {
                     kind: ExprKind::Identifier(_),
                     ..
                 },
-            ) => self.emit_expr_type(operand),
+            ) => self.emit_expr_type(operand).map(TableType::into_ty),
             ParamArg::Value(Expr {
                 kind: ExprKind::Member { object, field },
                 ..
             }) if matches!(&object.kind, ExprKind::Identifier(base) if base == "__mlir_type") => {
                 mojito_types::types::mlir_type_named(field).ok_or_else(unsupported_mlir_type)
             }
-            ParamArg::Value(expr) if self.may_denote_type(expr) => self.emit_expr_type(expr),
+            ParamArg::Value(expr) if self.may_denote_type(expr) => {
+                self.emit_expr_type(expr).map(TableType::into_ty)
+            }
             _ => Err(unsupported_mlir_type()),
         }
     }
@@ -2541,7 +2547,10 @@ impl Checker<'_> {
     /// pin-attested), while an applied origin expression naming places only
     /// the body can resolve (`origin_of(self.entries)`) is accepted
     /// syntactically and erased.
-    pub(super) fn resolve_return_annotation(&self, annotation: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn resolve_return_annotation(
+        &self,
+        annotation: &Expr,
+    ) -> Result<TableType, TypeError> {
         let saved = self.signature_origin_leniency.replace(true);
         let result = self.resolve_storage_annotation(annotation, super::StorageStrictness::Full);
         self.signature_origin_leniency.set(saved);
@@ -2557,7 +2566,7 @@ impl Checker<'_> {
     pub(super) fn resolve_generated_return_annotation(
         &self,
         annotation: &Expr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<TableType, TypeError> {
         let saved = self.signature_origin_leniency.replace(true);
         let generated = self.generated_declaration.replace(true);
         let result = self.resolve_storage_annotation(annotation, super::StorageStrictness::Off);
@@ -2575,7 +2584,7 @@ impl Checker<'_> {
         &self,
         annotation: &Expr,
         strictness: super::StorageStrictness,
-    ) -> Result<(Ty, Vec<(String, mojito_types::origin::Origin)>), TypeError> {
+    ) -> Result<(TableType, Vec<(String, mojito_types::origin::Origin)>), TypeError> {
         let saved = self.storage_origin_demands.replace(Some(Vec::new()));
         let result = self.resolve_storage_annotation(annotation, strictness);
         let demands = self
@@ -2592,7 +2601,7 @@ impl Checker<'_> {
         &self,
         annotation: &Expr,
         strictness: super::StorageStrictness,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<TableType, TypeError> {
         let saved = self.strict_storage_annotation.replace(strictness);
         let result = self.emit_expr_type(annotation);
         self.strict_storage_annotation.set(saved);
@@ -2737,8 +2746,8 @@ impl Checker<'_> {
             ExprKind::Identifier(binding) => self
                 .lookup(binding)
                 .cloned()
-                .map_or_else(|| self.emit_expr_type(object), Ok)?,
-            _ => self.emit_expr_type(object)?,
+                .map_or_else(|| self.emit_expr_type(object).map(TableType::into_ty), Ok)?,
+            _ => self.emit_expr_type(object)?.into_ty(),
         };
 
         // Public Tuple exposes its concrete element pack as `Ts`. Use the
@@ -3664,9 +3673,9 @@ impl Checker<'_> {
                             .denoted_typed_type(expression, &format!("type parameter '{name}'"))?;
                         if let Some(traits) = meta.type_traits() {
                             self.check_trait_typed_argument(decl, bounds, traits)?;
-                            return Ok(TyArg::Ty(ty).into());
+                            return Ok(TyArg::Ty(ty.into_ty()).into());
                         }
-                        ty
+                        ty.into_ty()
                     }
                     ParamArg::Named { value, .. } => {
                         return self.resolve_param_arg(decl, value);
@@ -3829,7 +3838,7 @@ impl Checker<'_> {
                                 .and_then(|value| self.argument_value_ty(value, ty))
                         })
                         .ok_or_else(|| TypeError::TypeMismatch {
-                            expected: self.display_ty_without_infer_only(ty),
+                            expected: self.printed_type(ty),
                             found: "a non-materializable compile-time value".to_string(),
                             context: format!("value parameter '{name}'"),
                         })?;
@@ -3894,8 +3903,8 @@ impl Checker<'_> {
                             })?;
                         let (Some(application), Some(slot)) = (converted, slot) else {
                             return Err(TypeError::TypeMismatch {
-                                expected: self.display_ty_without_infer_only(ty),
-                                found: self.display_ty_without_infer_only(&actual),
+                                expected: self.printed_type(ty),
+                                found: self.printed_type(&actual),
                                 context: format!("value parameter '{name}'"),
                             });
                         };
@@ -3933,7 +3942,7 @@ impl Checker<'_> {
                     })?
                     .map(|application| bound(TyArg::expr(application)))
                     .ok_or_else(|| TypeError::TypeMismatch {
-                        expected: self.display_ty_without_infer_only(ty),
+                        expected: self.printed_type(ty),
                         found: rendered,
                         context: format!("value parameter '{name}'"),
                     })
@@ -3993,9 +4002,9 @@ impl Checker<'_> {
 
     /// Resolve the type in value position `expr`, recording the type
     /// at it ([`mojito_checked::checked::NodeFacts::type_operand`]).
-    pub(super) fn type_value(&self, expr: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn type_value(&self, expr: &Expr) -> Result<TableType, TypeError> {
         let resolved = self.emit_expr_type(expr)?;
-        self.record_at(expr.source_span()).type_operand = Some(resolved.clone());
+        self.record_at(expr.source_span()).type_operand = Some(resolved.ty().clone());
         Ok(resolved)
     }
 
@@ -4061,8 +4070,8 @@ impl Checker<'_> {
                 context: format!("{collection} type argument"),
             }),
         }?;
-        reject_stored_callable_type(&resolved, &format!("the '{collection}' element type"))?;
-        Ok(resolved)
+        reject_stored_callable_type(resolved.ty(), &format!("the '{collection}' element type"))?;
+        Ok(resolved.into_ty())
     }
 
     pub(super) fn set_type(
@@ -4432,8 +4441,10 @@ impl Checker<'_> {
                     kind: ExprKind::Identifier(_),
                     ..
                 },
-            ) => self.emit_expr_type(element),
-            ParamArg::Value(element) => self.denoted_type(element, &format!("{name} element type")),
+            ) => self.emit_expr_type(element).map(TableType::into_ty),
+            ParamArg::Value(element) => self
+                .denoted_type(element, &format!("{name} element type"))
+                .map(TableType::into_ty),
             ParamArg::Named { value, .. } => self.pointer_element_arg(name, value),
         }
     }
@@ -4665,9 +4676,9 @@ impl Checker<'_> {
                         kind: ExprKind::Identifier(_),
                         ..
                     },
-                ) => self.emit_expr_type(element)?,
+                ) => self.emit_expr_type(element)?.into_ty(),
                 mojito_ast::ast::ParamArg::Value(element) => {
-                    self.denoted_type(element, "Tuple element type")?
+                    self.denoted_type(element, "Tuple element type")?.into_ty()
                 }
                 mojito_ast::ast::ParamArg::Named { .. } => {
                     return Err(TypeError::Unsupported(
@@ -4858,7 +4869,9 @@ impl Checker<'_> {
                     Ok(value) => value,
                     Err(error) => {
                         let source = match &expr.kind {
-                            ExprKind::Identifier(_) => self.emit_expr_type(expr),
+                            ExprKind::Identifier(_) => {
+                                self.emit_expr_type(expr).map(TableType::into_ty)
+                            }
                             _ if let Some((name, args)) = self.parameter_application(expr) => {
                                 self.applied_type(name, &args).map(|(ty, _)| ty)
                             }
@@ -4955,124 +4968,6 @@ impl Checker<'_> {
         }
         let attributes = DeclaredAttributes::of_builtin("Tuple", PACK_PARAMS, args, attributes)?;
         Ok((mojito_types::types::tuple_type(elements), attributes))
-    }
-
-    /// Upstream's spelling of an origin in a diagnostic: a place as
-    /// `origin_of(<place>)` through the names in scope, the enclosing
-    /// struct's own binder by its name.
-    pub(super) fn display_origin_with_names(
-        &self,
-        origin: &mojito_types::origin::Origin,
-    ) -> String {
-        use mojito_types::origin::{Origin, OriginSeg};
-        match origin.uncast() {
-            Origin::Place(place) => {
-                let mut text = self
-                    .owner_name(place.root)
-                    .map_or_else(|| format!("#{}", place.root.0), str::to_string);
-                for segment in &place.path {
-                    match segment {
-                        OriginSeg::Field(name) => {
-                            text.push('.');
-                            text.push_str(name);
-                        }
-                        OriginSeg::AnyIndex => text.push_str("[_]"),
-                        OriginSeg::Interior(tag) => {
-                            text.push_str("._get_owned_interior[");
-                            text.push_str(&tag.subscript());
-                            text.push(']');
-                        }
-                        OriginSeg::Element(index) => {
-                            text.push_str("._get_element[");
-                            text.push_str(&index.subscript());
-                            text.push(']');
-                        }
-                        OriginSeg::Subtree => {}
-                    }
-                }
-                format!("origin_of({text})")
-            }
-            // A `ref` argument's implicit origin spells as the argument's
-            // (`origin_of(self)`), as upstream prints it.
-            Origin::Param(id)
-                if let Some(owner) =
-                    self.enclosing_param_decls
-                        .iter()
-                        .find_map(|decl| match decl {
-                            ParamDecl::Origin { origin, name, .. } if origin == id => {
-                                mojito_ast::ast::ref_binder_owner(name)
-                            }
-                            _ => None,
-                        }) =>
-            {
-                format!("origin_of({owner})")
-            }
-            Origin::Of(id) => format!(
-                "origin_of({})",
-                self.display_origin_with_names(&Origin::Param(*id))
-            ),
-            // The enclosing struct's own binder spells as its name
-            // (`RefBox[origin]`), as upstream prints it.
-            Origin::Param(id) => self
-                .self_ty
-                .as_ref()
-                .and_then(|ty| match ty.ty().kind() {
-                    struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-                        self.structs.get(name)
-                    }
-                    _ => None,
-                })
-                .and_then(|info| info.origin_decl(*id))
-                .map_or_else(|| origin.to_string(), |decl| decl.name().to_string()),
-            other => other.to_string(),
-        }
-    }
-
-    /// Upstream's spelling of a checked type in a diagnostic, with each struct
-    /// origin argument rendered as `origin_of(<place>)` through the names in
-    /// scope (`P[origin_of(xs)]`), `Self.o`-style binders as `origin#N`, and an
-    /// unbound slot as `_`. An `ImmOrigin(o)` cast spells as `o`, as
-    /// upstream prints the cast's provenance.
-    pub(super) fn display_ty_with_origin_names(&self, ty: &Ty) -> String {
-        let origin_text =
-            |origin: &mojito_types::origin::Origin| self.display_origin_with_names(origin);
-        match ty.kind() {
-            struct_ty
-                if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                    && !args.is_empty()
-                    && mojito_types::closure_trait::storage_closure_trait(struct_ty).is_none() =>
-            {
-                let base = mojito_types::types::unqualified_struct_name(name);
-                // An infer-only argument (an origin's `mut=` and its implicit
-                // `_mlir_origin` binder) is left out, as upstream prints the
-                // type.
-                let params = self.struct_params(name);
-                let arguments = args
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| {
-                        params.len() != args.len()
-                            || !mojito_ast::call::CompileTimeParam::infer_only(&params[*index])
-                    })
-                    .map(|(_, argument)| match argument {
-                        TyArg::Ty(ty) => self.display_ty_with_origin_names(ty),
-                        TyArg::Val(_) => argument.to_string(),
-                        TyArg::Origin(origin, ..) => origin_text(origin),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{base}[{arguments}]")
-            }
-            _ => mojito_types::types::unqualified_type_name(ty),
-        }
-    }
-
-    /// `ty` spelled for a diagnostic as upstream prints it: each struct
-    /// application, at any depth of type arguments, leaves out its
-    /// infer-only arguments (`Span[Int]`, `VariadicList[Int, false]`). A
-    /// pointer or vector keeps the spelling its own display gives it.
-    pub(super) fn display_ty_without_infer_only(&self, ty: &Ty) -> String {
-        self.without_infer_only_arguments(ty).to_string()
     }
 
     /// The annotated type of an initialized local with the origin slots its
@@ -5174,8 +5069,8 @@ impl Checker<'_> {
             },
         );
         only_tails_differ.then(|| TypeError::OriginIdentityMismatch {
-            found: self.display_ty_with_origin_names(found),
-            expected: self.display_ty_with_origin_names(expected),
+            found: self.printed_type_with_origins(found),
+            expected: self.printed_type_with_origins(expected),
         })
     }
 
@@ -5321,8 +5216,10 @@ impl Checker<'_> {
                     kind: ExprKind::Identifier(_),
                     ..
                 },
-            ) => self.emit_expr_type(expression),
-            mojito_ast::ast::ParamArg::Value(expression) => self.denoted_type(expression, context),
+            ) => self.emit_expr_type(expression).map(TableType::into_ty),
+            mojito_ast::ast::ParamArg::Value(expression) => self
+                .denoted_type(expression, context)
+                .map(TableType::into_ty),
             mojito_ast::ast::ParamArg::Named { .. } => Err(TypeError::Unsupported(format!(
                 "named arguments are not supported in {context}"
             ))),
@@ -5553,35 +5450,6 @@ impl Checker<'_> {
             return self.compile_time_value_type(bound).ok();
         }
         self.member_subject(expr)
-    }
-
-    /// `ty` with each struct application's infer-only arguments removed
-    /// ([`Self::display_ty_without_infer_only`]); a pointer, a vector, a
-    /// struct over a pack, or a struct whose arguments do not line up with
-    /// its declared list is kept as it is.
-    fn without_infer_only_arguments(&self, ty: &Ty) -> Ty {
-        use mojito_ast::call::CompileTimeParam;
-        let TyKind::Struct(name, args) = ty.kind() else {
-            return ty.clone();
-        };
-        let params = self.struct_params(name);
-        if ty.is_pointer()
-            || ty.is_simd()
-            || params.len() != args.len()
-            || params.iter().any(CompileTimeParam::variadic)
-        {
-            return ty.clone();
-        }
-        let shown = params
-            .iter()
-            .zip(args)
-            .filter(|(param, _)| !param.infer_only())
-            .map(|(_, argument)| match argument {
-                TyArg::Ty(inner) => TyArg::Ty(self.without_infer_only_arguments(inner)),
-                other => other.clone(),
-            })
-            .collect();
-        ty.reusing(TyKind::Struct(name.clone(), shown))
     }
 }
 

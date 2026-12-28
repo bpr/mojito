@@ -631,7 +631,7 @@ fn each_type_shows_as_its_ty_does() {
     let declared = |ctx: &Context, storage: &str| {
         import_type(ctx, &closure_trait::closure_trait(storage)?).ok()
     };
-    let printer = PrinterContext::with_closure_traits(&ctx, &declared);
+    let printer = PrinterContext::with_declarations(&ctx, &declared);
     let origin = || TyArg::Origin(Origin::Static, OriginKind::Origin);
     let storages = [
         applied("$closure$1$__storage", vec![]),

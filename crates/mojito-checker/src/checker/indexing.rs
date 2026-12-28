@@ -1973,10 +1973,12 @@ impl Checker<'_> {
             }
             // A type operand is evaluated to its type alone: its bracket
             // arguments are the application's attributes, not ops.
-            ExprKind::Identifier(name) => self.evaluating(|| self.named_type(name, &[])),
-            _ if let Some((name, args)) = object.bracket_application() => {
-                self.evaluating(|| self.named_type(name, &args))
-            }
+            ExprKind::Identifier(name) => self
+                .evaluating(|| self.named_type(name, &[]))
+                .map(TableType::into_ty),
+            _ if let Some((name, args)) = object.bracket_application() => self
+                .evaluating(|| self.named_type(name, &args))
+                .map(TableType::into_ty),
             // A member application (`M.Pair[A, B]`, `S[Int].Of[Bool]`) or an
             // index into a member (`M.Buf[n]`).
             ExprKind::Index {

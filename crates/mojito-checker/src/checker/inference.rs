@@ -1280,7 +1280,7 @@ impl Checker<'_> {
                     && (self.structs.contains_key(name) || self.denotes_type_value(expr)) =>
             {
                 self.denoted_type(expr, "a type read as a value")
-                    .map(|ty| self.metatype_of(ty))
+                    .map(|ty| self.metatype_of(ty.into_ty()))
             }
             ExprKind::Index { object, index } => {
                 // A subscript base that is itself a reference result
@@ -2592,7 +2592,7 @@ impl Checker<'_> {
         // A read of `_` is of the discard pattern, never the inference hole.
         (name != "_" && self.denotes_type_value(expr))
             .then(|| self.denoted_type(expr, "a type read as a value"))
-            .map(|ty| ty.map(|ty| self.metatype_of(ty)))
+            .map(|ty| ty.map(|ty| self.metatype_of(ty.into_ty())))
     }
 
     /// The type of a read of `name`, a value binder of the declaration

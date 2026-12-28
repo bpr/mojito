@@ -1,13 +1,16 @@
 use mojito_types::ct::CtValue;
-use mojito_types::origin::{Mutability, RefTy};
+use mojito_types::origin::{
+    Mutability, Origin, OriginParamId, OriginPlace, OriginSeg, OwnerId, RefTy,
+};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamId, ParamKind, ParamRef};
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
-    AddressSpaceSlot, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+    AddressSpaceSlot, LitOriginMut, OriginKind, ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, TyKind,
     address_space_ty, kgen_simd_ty, simd_length_ty, simd_ty_from_slots,
 };
 
 use super::*;
+use crate::reflected_names::unqualified_type_name;
 use crate::types::{import_ty_args, import_type};
 
 fn context() -> Context {
@@ -333,7 +336,7 @@ fn a_closures_storage_shows_as_its_trait_to_a_diagnostic_alone() {
     let ctx = context();
     let contract: TypeHandle = kgen::NeverType::get(&ctx).into();
     let closure_trait = |_: &Context, symbol: &str| (symbol == "storage").then_some(contract);
-    let diagnostic = PrinterContext::with_closure_traits(&ctx, &closure_trait);
+    let diagnostic = PrinterContext::with_declarations(&ctx, &closure_trait);
     let shown = |symbol: &str, arguments: Vec<TyArg>| {
         let ty = TyKind::Struct(SymbolRef::new(symbol), arguments).into();
         let handle = import_type(&ctx, &ty).expect("imports");
@@ -357,4 +360,91 @@ fn a_type_outside_the_vocabulary_shows_as_pliron_prints_it() {
         source(&ctx, foreign).to_string(),
         foreign.disp(&ctx).to_string()
     );
+}
+
+/// Declarations of `Box[mut, //, T, origin]` and of a struct over a pack, with
+/// the place 3 bound by `xs`, the binder 0 a struct's `o`, and the binder 1 the
+/// origin of a `ref` argument `y`.
+struct Declarations;
+
+impl PrinterDeclarations for Declarations {
+    fn closure_trait(&self, _: &Context, _: &str) -> Option<TypeHandle> {
+        None
+    }
+
+    fn infer_only_parameters(&self, symbol: &str) -> Option<Vec<bool>> {
+        (symbol == "Box").then(|| vec![true, false, false])
+    }
+
+    fn place_name(&self, owner: u32) -> Option<String> {
+        (owner == 3).then(|| "xs".to_string())
+    }
+
+    fn origin_binder(&self, binder: u32) -> Option<OriginBinderName> {
+        match binder {
+            0 => Some(OriginBinderName::Declared("o".to_string())),
+            1 => Some(OriginBinderName::Argument("y".to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// `symbol[True, Bool, origin]`.
+fn applied(ctx: &Context, symbol: &str, origin: Origin) -> TypeHandle {
+    let arguments = vec![
+        TyArg::Val(ParamContext::shared().boolean(true)),
+        TyArg::Ty(Ty::bool()),
+        TyArg::Origin(origin, OriginKind::Origin),
+    ];
+    import_type(
+        ctx,
+        &TyKind::Struct(SymbolRef::new(symbol), arguments).into(),
+    )
+    .expect("imports")
+}
+
+/// A struct whose arguments do not stand one to a parameter keeps them all.
+#[test]
+fn a_diagnostic_elides_the_infer_only_arguments() {
+    let ctx = context();
+    let printer = PrinterContext::with_declarations(&ctx, &Declarations);
+    let shown = |symbol: &str| {
+        let ty = applied(&ctx, symbol, Origin::Static);
+        [printer, printer.eliding_infer_only()].map(|printer| printer.source(ty).to_string())
+    };
+    assert_eq!(shown("Box"), ["Box[true, Bool]", "Box[Bool]"]);
+    assert_eq!(shown("Pack"), ["Pack[true, Bool]"; 2]);
+}
+
+/// An origin shows by the names in scope. A cast shows as the origin it casts
+/// only when that origin has a name, so a nameless one and its cast differ.
+#[test]
+fn a_diagnostic_names_the_origins_in_scope() {
+    let ctx = context();
+    let place = |root, path| {
+        Origin::Place(OriginPlace {
+            root: OwnerId(root),
+            path,
+        })
+    };
+    let cast = |origin| Origin::MutCast(Box::new(origin), LitOriginMut::Known(false));
+    let binder = |id| Origin::Param(OriginParamId(id));
+    let interior = vec![OriginSeg::Interior("element".into())];
+    let printer = PrinterContext::with_declarations(&ctx, &Declarations).naming_origins();
+    let shown = |origin: Origin| unqualified_type_name(printer, applied(&ctx, "Box", origin));
+    assert_eq!(shown(place(3, Vec::new())), "Box[Bool, origin_of(xs)]");
+    assert_eq!(shown(place(4, Vec::new())), "Box[Bool, origin_of(#4)]");
+    assert_eq!(
+        shown(place(3, interior.clone())),
+        "Box[Bool, origin_of(xs._get_owned_interior[\"element\"])]"
+    );
+    assert_eq!(
+        shown(Origin::Projected(Box::new(binder(1)), interior)),
+        "Box[Bool, origin_of(y)._get_owned_interior[\"element\"]]"
+    );
+    assert_eq!(shown(binder(0)), "Box[Bool, o]");
+    assert_eq!(shown(cast(binder(0))), "Box[Bool, o]");
+    assert_eq!(shown(binder(1)), "Box[Bool, origin_of(y)]");
+    assert_eq!(shown(binder(2)), "Box[Bool, origin#2]");
+    assert_eq!(shown(cast(binder(2))), "Box[Bool, ImmOrigin(origin#2)]");
 }

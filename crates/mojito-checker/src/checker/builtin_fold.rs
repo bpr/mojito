@@ -793,7 +793,7 @@ impl Checker<'_> {
         let slots = self.registered_slots(declaration, self.self_type())?;
         let result = match declaration.function.result() {
             result if result.is_self_annotation() => self.self_type().cloned(),
-            result => self.ty_from_anno(result).ok(),
+            result => self.ty_from_anno(result).ok().map(TableType::into_ty),
         };
         let runtime = declaration
             .params
@@ -1142,7 +1142,7 @@ impl Checker<'_> {
             }
             let result = match declaration.function.result() {
                 result if result.is_self_annotation() => self_ty?,
-                result => checker.ty_from_anno(result).ok()?,
+                result => checker.ty_from_anno(result).ok()?.into_ty(),
             };
             checker
                 .folded_statements(declaration.body, level, &result)
@@ -1203,7 +1203,7 @@ impl Checker<'_> {
         let Some(refined) = declaration.function.refined_self() else {
             return Some((self.self_type()?.clone(), declared));
         };
-        let refined = self.ty_from_anno(refined).ok()?;
+        let refined = self.ty_from_anno(refined).ok()?.into_ty();
         if let Some(storage) = mojito_types::types::simd_storage(&refined) {
             let fields = declared
                 .into_iter()
@@ -1232,7 +1232,10 @@ impl Checker<'_> {
         };
         fields
             .iter()
-            .map(|field| Some((field.name.clone(), self.ty_from_anno(&field.ty).ok()?)))
+            .map(|field| {
+                let ty = self.ty_from_anno(&field.ty).ok()?;
+                Some((field.name.clone(), ty.into_ty()))
+            })
             .collect()
     }
 

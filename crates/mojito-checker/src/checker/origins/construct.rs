@@ -937,10 +937,7 @@ impl Checker<'_> {
                             "a reference whose origin is the supplied '{}' argument",
                             slot.name()
                         ),
-                        found: format!(
-                            "a reference of origin {}",
-                            self.display_origin_with_names(&actual)
-                        ),
+                        found: format!("a reference of origin {}", self.printed_origin(&actual)),
                         context: context(),
                     });
                 }

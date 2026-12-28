@@ -335,9 +335,9 @@ impl Checker<'_> {
         value: &mojito_ast::ast::ParamArg,
     ) -> Result<Ty, TypeError> {
         match value {
-            mojito_ast::ast::ParamArg::Value(expression) => {
-                self.denoted_type(expression, "attribute '_type'")
-            }
+            mojito_ast::ast::ParamArg::Value(expression) => self
+                .denoted_type(expression, "attribute '_type'")
+                .map(TableType::into_ty),
             mojito_ast::ast::ParamArg::Named { value, .. } => self.mlir_result_type(value),
         }
     }

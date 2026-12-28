@@ -258,8 +258,9 @@ Every type in a row of the checker's declaration tables is a
 `TableType`: the type's `AstType` in the compile's context, made when the row
 is, with the `Ty` that the rules still over a `Ty` read. No rule makes a `Ty`
 of a handle, so a row keeps both until stage W7 of
-`docs/pliron-backend-pivot-plan.md` moves the last such rule. A declaration's
-parameter list is `ParamDecl`s alone until R3747.
+`docs/pliron-backend-pivot-plan.md` moves the last such rule. An annotation
+resolves to a `TableType` as well, which the row it declares keeps. A
+declaration's parameter list is `ParamDecl`s alone until R3747.
 
 ## Big Picture
 

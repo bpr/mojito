@@ -500,7 +500,9 @@ impl Checker<'_> {
         {
             return Some(
                 self.denoted_type(callee, "a construction through 'type_of'")
-                    .and_then(|ty| self.alias_construction(expression, &ty, callee, args, kwargs))
+                    .and_then(|ty| {
+                        self.alias_construction(expression, ty.ty(), callee, args, kwargs)
+                    })
                     .and_then(|construction| self.infer_spelled(expression, construction)),
             );
         }
@@ -512,7 +514,7 @@ impl Checker<'_> {
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
-        let receiver = derived_receiver(expression, &self.binder_spelling(&ty, head.span)?);
+        let receiver = derived_receiver(expression, &self.binder_spelling(ty.ty(), head.span)?);
         Some(
             over_receiver(expression, |object| {
                 std::ptr::eq(object, head).then(|| receiver.clone())
@@ -528,7 +530,10 @@ impl Checker<'_> {
     /// bound to the type value itself, on which upstream looks a member up.
     /// `None` for any other expression.
     pub(super) fn type_of_receiver(&self, object: &Expr) -> Option<Result<Ty, TypeError>> {
-        is_type_of(object).then(|| self.denoted_type(object, "the receiver 'type_of'"))
+        is_type_of(object).then(|| {
+            self.denoted_type(object, "the receiver 'type_of'")
+                .map(TableType::into_ty)
+        })
     }
 
     /// The construction a call through `type_of(operand)` spells (`type_of(
@@ -552,7 +557,7 @@ impl Checker<'_> {
         let ty = self
             .denoted_type(callee, "a construction through 'type_of'")
             .ok()?;
-        self.alias_construction(expression, &ty, callee, args, kwargs)
+        self.alias_construction(expression, ty.ty(), callee, args, kwargs)
             .ok()
     }
 
@@ -734,7 +739,7 @@ impl Checker<'_> {
         }
         match self.value_headed_type(name, param_args) {
             Err(TypeError::TypeMismatch { expected, .. }) if expected == "a type" => None,
-            denoted => Some(denoted),
+            denoted => Some(denoted.map(TableType::into_ty)),
         }
     }
 
@@ -923,7 +928,7 @@ impl Checker<'_> {
             return type_spelling_at(member?, object.span);
         }
         let ty = self.emit_expr_type(object).ok()?;
-        if let Some(spelled) = mojito_types::ct::source_expr(&ty, object.span) {
+        if let Some(spelled) = mojito_types::ct::source_expr(ty.ty(), object.span) {
             return Some(self.keyword_spelling(spelled));
         }
         // A type with no closed spelling — an argument applying a function
@@ -977,7 +982,7 @@ impl Checker<'_> {
         );
         self.type_member_read(&read)?;
         Some((
-            self.emit_expr_type(&read).ok()?,
+            self.emit_expr_type(&read).ok()?.into_ty(),
             self.type_member_spelling(&read)?,
         ))
     }

@@ -102,7 +102,7 @@ impl Checker<'_> {
                 };
                 (
                     SigOrigin::Param(index),
-                    self.ty_from_anno(&params[index].ty)?,
+                    self.ty_from_anno(&params[index].ty)?.into_ty(),
                 )
             }
             _ => {

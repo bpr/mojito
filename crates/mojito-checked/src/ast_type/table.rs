@@ -1,7 +1,7 @@
-//! A type as a declaration table holds it: the dialects' handle, beside the
-//! `Ty` it was imported from.
+//! A type as a declaration table holds it, and as an annotation resolves to
+//! it: the dialects' handle, beside the `Ty` it was imported from.
 //!
-//! No rule makes a `Ty` of a handle, so a row keeps both until its last
+//! No rule makes a `Ty` of a handle, so it keeps both until its last
 //! reader asks the handle. A reader still on the `Ty` says so with
 //! [`TableType::ty`]; there is no `Deref` that would hide one.
 
@@ -12,7 +12,8 @@ use pliron::printable::Printable;
 
 use super::AstType;
 
-/// A declaration table's type, a node of the check's context.
+/// A declaration table's or an annotation's type, a node of the check's
+/// context.
 ///
 /// Two are equal when their `Ty`s are. In a package's records the handle is
 /// its entry in the dialects' section, as [`AstType`] encodes.

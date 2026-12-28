@@ -8,6 +8,7 @@ use super::*;
 use mojito_ast::ast::{ParamArg, multi_subscript_param_args, subscript_param_args};
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::types::{FuncType, TypeType};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::Conformance;
 use mojito_types::param_expr::fold::comparison_holds;
@@ -138,8 +139,9 @@ impl Checker<'_> {
         let ty = self
             .emit_expr_type(annotation)
             .ok()
-            .filter(|ty| !mojito_types::types::has_host_scalar_value(ty.kind()))?;
-        let (dtype, width) = mojito_types::types::simd_shape(ty.kind())?;
+            .map(|ty| ty.handle())
+            .filter(|ty| !ty.has_host_scalar_value(self.ctx))?;
+        let (dtype, width) = ty.simd_shape(self.ctx)?;
         let width = usize::try_from(width).ok()?;
         mojito_types::ct::simd_construction_lanes(dtype, width, std::slice::from_ref(scalar))
             .ok()
@@ -150,14 +152,14 @@ impl Checker<'_> {
     pub(super) fn annotates_int(&self, annotation: Option<&Expr>) -> bool {
         annotation
             .and_then(|annotation| self.emit_expr_type(annotation).ok())
-            .is_some_and(|declared| declared.is_int())
+            .is_some_and(|declared| declared.handle().is_int(self.ctx))
     }
 
     /// Whether `annotation` declares a constant `String`.
     pub(super) fn annotates_string(&self, annotation: Option<&Expr>) -> bool {
         annotation
             .and_then(|annotation| self.emit_expr_type(annotation).ok())
-            .is_some_and(|declared| mojito_types::types::is_nominal_string(&declared))
+            .is_some_and(|declared| declared.handle().is_nominal_string(self.ctx))
     }
 
     /// The dtype and width of `annotation` when it names a vector of more
@@ -166,8 +168,8 @@ impl Checker<'_> {
         &self,
         annotation: &Expr,
     ) -> Option<(mojito_ast::ast::Dtype, usize)> {
-        let ty = self.emit_expr_type(annotation).ok()?;
-        let (dtype, width) = mojito_types::types::simd_shape(ty.kind())?;
+        let ty = self.emit_expr_type(annotation).ok()?.handle();
+        let (dtype, width) = ty.simd_shape(self.ctx)?;
         usize::try_from(width)
             .ok()
             .filter(|width| *width > 1)
@@ -215,13 +217,13 @@ impl Checker<'_> {
         // Upstream's `!kgen.type` admits every type, so it declares a type
         // member bounded by the type of all types, which implies no trait.
         let declared = self.emit_expr_type(annotation)?;
-        if matches!(declared.kind(), TyKind::TypeType) {
+        if declared.handle().isa::<TypeType>(self.ctx) {
             return Ok(CtMemberReq::Type {
                 bounds: vec![mojito_types::types::TYPE_OF_ALL_TYPES.to_string()],
                 params: params.to_vec(),
             });
         }
-        Ok(CtMemberReq::Value(self.table_type(declared)?))
+        Ok(CtMemberReq::Value(declared))
     }
 
     /// The `comptime` members a struct registers, each with whether it is
@@ -386,14 +388,10 @@ impl Checker<'_> {
                         &member.params,
                         &member.value,
                     )
-                    .and_then(|template| {
-                        let template =
-                            self.table_type(template).map_err(MemberBodyError::Failed)?;
-                        Ok(MemberTemplate::Type {
-                            decls,
-                            declared,
-                            template,
-                        })
+                    .map(|template| MemberTemplate::Type {
+                        decls,
+                        declared,
+                        template,
                     })
                 });
                 let template = match as_type {
@@ -844,7 +842,7 @@ impl Checker<'_> {
         scope: HashMap<String, Ty>,
         params: &[mojito_ast::ast::TypeParam],
         body: &Expr,
-    ) -> Result<Ty, MemberBodyError> {
+    ) -> Result<TableType, MemberBodyError> {
         // Member type parameters resolve as `TyKind::Param` (via the `tparams` scope
         // the caller built, like a generic def's parameters); origin parameters
         // resolve to `Origin::Param` via `enclosing_type_params`; value
@@ -872,9 +870,9 @@ impl Checker<'_> {
                         self.body_template(body)
                     }
                     applied => applied
-                        .map(|(template, attributes)| {
+                        .and_then(|(template, attributes)| {
                             self.record_declared_attributes(body.source_span(), &attributes);
-                            template
+                            self.table_type(template)
                         })
                         .map_err(MemberBodyError::Failed),
                 }
@@ -884,13 +882,14 @@ impl Checker<'_> {
             // parametric function type a callable bound's is.
             ExprKind::FunctionType(callable) if !callable.type_params.is_empty() => self
                 .lower_anonymous_callable_type(&format!("$callable:{owner}"), callable, params)
+                .and_then(|template| self.table_type(template))
                 .map_err(MemberBodyError::Failed),
             _ => self.body_template(body),
         };
         if let Ok(template) = &template
             && body.is_type_expression()
         {
-            self.record_at(body.source_span()).type_operand = Some(template.clone());
+            self.record_at(body.source_span()).type_operand = Some(template.ty().clone());
         }
         self.enclosing_type_params.truncate(saved);
         self.enclosing_param_decls.truncate(saved_decls);
@@ -1365,7 +1364,7 @@ impl Checker<'_> {
     /// upstream's `emitExprType` emits the expression and `emitType` rejects
     /// a value ("expected a type, not a value"). Builds silently: the caller
     /// records once the type is accepted.
-    pub(super) fn denoted_type(&self, expr: &Expr, context: &str) -> Result<Ty, TypeError> {
+    pub(super) fn denoted_type(&self, expr: &Expr, context: &str) -> Result<TableType, TypeError> {
         self.denotation(expr)?.ok_or_else(|| not_a_type(context))
     }
 
@@ -1377,7 +1376,7 @@ impl Checker<'_> {
         &self,
         expr: &Expr,
         context: &str,
-    ) -> Result<(Ty, MetaTy), TypeError> {
+    ) -> Result<(TableType, MetaTy), TypeError> {
         self.typed_denotation(expr)?
             .ok_or_else(|| not_a_type(context))
     }
@@ -1391,7 +1390,7 @@ impl Checker<'_> {
     /// `__and__` call, `M.f()` over an undeclared `M` an unknown
     /// declaration), and one that types is a value, which `emitType`
     /// rejects (`P(1)`, `TypeList[Ts.values]()`).
-    pub(super) fn annotation_type(&self, expr: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn annotation_type(&self, expr: &Expr) -> Result<TableType, TypeError> {
         const CONTEXT: &str = "type annotation";
         self.denotation(expr)
             .map_err(|error| match self.annotation_failure(expr, error) {
@@ -1849,7 +1848,7 @@ impl Checker<'_> {
                     return None;
                 }
                 let result = self.module_def_results.get(name)?;
-                let meta = MetaTy::value(self.ty_from_anno(result).ok()?);
+                let meta = MetaTy::value(self.ty_from_anno(result).ok()?.into_ty());
                 let args = args
                     .iter()
                     .map(|argument| self.applied_constant_expr(argument))
@@ -3199,7 +3198,7 @@ impl Checker<'_> {
         }) = attribute
             && field == "_mlir_type"
             && let Ok(ty) = self.denoted_type(object, "attribute '_type'")
-            && let Some(storage) = mojito_types::types::simd_storage(&ty)
+            && let Some(storage) = mojito_types::types::simd_storage(ty.ty())
         {
             return Some(storage);
         }
@@ -3472,27 +3471,27 @@ impl Checker<'_> {
         let symbol = self.function_value(value)?;
         let Some(expected) = annotation
             .and_then(|annotation| self.emit_expr_type(annotation).ok())
-            .filter(|expected| matches!(expected.kind(), TyKind::Func(_)))
+            .filter(|expected| expected.handle().isa::<FuncType>(self.ctx))
         else {
             return Some(symbol);
         };
         Some(
-            self.callable_value_symbol(value, &expected)
+            self.callable_value_symbol(value, expected.ty())
                 .and_then(|selected| {
                     let Some((actual, symbol)) = selected else {
                         return symbol;
                     };
                     if super::is_unbound_parametric_function(&actual)
-                        || !self.value_coerces(&actual, &expected)
+                        || !self.value_coerces(&actual, expected.ty())
                     {
                         return Err(TypeError::TypeMismatch {
-                            expected: expected.to_string(),
+                            expected: expected.handle().display(self.printer()).to_string(),
                             found: actual.to_string(),
                             context: "comptime initializer".to_string(),
                         });
                     }
                     self.param_context
-                        .constant_as(CtValue::FuncSymbol(symbol), &expected)
+                        .constant_as(CtValue::FuncSymbol(symbol), expected.ty())
                         .map_err(param_error)
                 }),
         )
@@ -3828,12 +3827,12 @@ impl Checker<'_> {
     /// caller records once the type is accepted. A value that reads a type's
     /// member the type lacks, or an alias left holed, answers as
     /// [`Self::denoted_type`] reports it.
-    fn denotation(&self, expr: &Expr) -> Result<Option<Ty>, TypeError> {
+    fn denotation(&self, expr: &Expr) -> Result<Option<TableType>, TypeError> {
         Ok(self.typed_denotation(expr)?.map(|(ty, _)| ty))
     }
 
     /// [`Self::denotation`] with the built type's meta-type.
-    fn typed_denotation(&self, expr: &Expr) -> Result<Option<(Ty, MetaTy)>, TypeError> {
+    fn typed_denotation(&self, expr: &Expr) -> Result<Option<(TableType, MetaTy)>, TypeError> {
         let built = self
             .evaluating(|| self.build_ct(expr, Recording::Silent))
             .map_err(|error| self.missing_type_member(expr).unwrap_or(error))?;
@@ -3847,10 +3846,10 @@ impl Checker<'_> {
                 }
                 _ => built.meta().clone(),
             };
-            return Ok(Some((ty, meta)));
+            return Ok(Some((self.table_type(ty)?, meta)));
         }
         if let Some(ty) = self.holed_alias_type(expr)? {
-            return Ok(Some((ty, MetaTy::Type)));
+            return Ok(Some((self.table_type(ty)?, MetaTy::Type)));
         }
         self.missing_type_member(expr).map_or(Ok(None), Err)
     }
@@ -3858,7 +3857,7 @@ impl Checker<'_> {
     /// A parameterized declaration's body as a type template
     /// ([`Self::body_type`]), or [`MemberBodyError::NotAType`] when it
     /// evaluates to a value.
-    fn body_template(&self, body: &Expr) -> Result<Ty, MemberBodyError> {
+    fn body_template(&self, body: &Expr) -> Result<TableType, MemberBodyError> {
         match self.body_type(body) {
             Ok(Some(template)) => Ok(template),
             Ok(None) => Err(MemberBodyError::NotAType),
@@ -3871,7 +3870,7 @@ impl Checker<'_> {
     /// keeps a type result. Unlike an annotation's ([`Self::annotation_type`]),
     /// a body the builder cannot read for a declared name keeps the
     /// builder's failure: a value binder is no runtime variable.
-    fn body_type(&self, body: &Expr) -> Result<Option<Ty>, TypeError> {
+    fn body_type(&self, body: &Expr) -> Result<Option<TableType>, TypeError> {
         self.at_annotation_depth(body, || {
             self.denotation(body)
                 .map_err(|error| match self.annotation_failure(body, error) {
@@ -4591,7 +4590,7 @@ impl Checker<'_> {
         let field_tys = if info.fields_resolved() {
             info.fields
                 .iter()
-                .map(|(field, ty)| (field.clone(), ty.ty().clone()))
+                .map(|(field, ty)| (field.clone(), ty.clone()))
                 .collect()
         } else {
             info.declared_field_names
@@ -4614,8 +4613,12 @@ impl Checker<'_> {
                         ),
                     })?;
                 let (_, value) = spelled.remove(at);
-                lit_struct_field(value, field_ty, &format!("field '{field}' of '{name}'"))
-                    .map(|value| (field.clone(), value))
+                lit_struct_field(
+                    value,
+                    field_ty.ty(),
+                    &format!("field '{field}' of '{name}'"),
+                )
+                .map(|value| (field.clone(), value))
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
         self.param_context
@@ -4949,7 +4952,7 @@ impl Checker<'_> {
                     if value.is_unsolved() {
                         return Err(TypeError::UnboundParameterRead {
                             member: field.to_string(),
-                            subject: self.display_ty_with_origin_names(&subject),
+                            subject: self.printed_type_with_origins(&subject),
                         });
                     }
                     self.reject_generator_dependence(object, field, &value)

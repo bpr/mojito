@@ -67,7 +67,8 @@ pub fn reflected_type_name(
 }
 
 /// The unqualified name of `ty` as a diagnostic shows it: reflection's without
-/// the origins, and without the values an elaborated instance's symbol bakes.
+/// the values an elaborated instance's symbol bakes, and without the origins
+/// but where `printer` names them.
 ///
 /// `mojito_types::types::unqualified_type_name` is the check's copy, and a
 /// change to one goes in both.
@@ -303,6 +304,10 @@ struct UnqualifiedSpeller<'a> {
 impl UnqualifiedSpeller<'_> {
     fn name(self, ty: TypeHandle) -> String {
         let ctx = self.printer.ctx;
+        // A literal's value is part of what an origin mismatch shows.
+        if self.printer.names_origins() && literal_slot(ctx, ty).is_some() {
+            return self.printer.source(ty).to_string();
+        }
         match Named::of(ctx, ty) {
             Named::Simd(dtype, width) => format!("{}[{dtype}, {width}]", LangItem::Simd.name()),
             Named::Item(item) => item.name().to_string(),
@@ -335,9 +340,26 @@ impl UnqualifiedSpeller<'_> {
     }
 
     /// The struct `symbol` applied to `arguments`. An elaborated instance
-    /// keeps its arguments and spells its template's name.
+    /// keeps its arguments and spells its template's name. A printer that
+    /// names origins shows them among the arguments, each value as source
+    /// spells it.
     fn structure(self, symbol: &str, arguments: &[PayloadTyArg]) -> String {
         let ctx = self.printer.ctx;
+        if self.printer.names_origins() {
+            let shown = self.printer.displayed_arguments(symbol, arguments);
+            let spelled: Vec<_> = shown
+                .into_iter()
+                .map(|argument| match argument {
+                    PayloadTyArg::Ty(ty) => self.name(*ty),
+                    PayloadTyArg::Val(key) => known_types(ctx, *key, None).map_or_else(
+                        || self.printer.source(argument).to_string(),
+                        |types| self.names(&types),
+                    ),
+                    PayloadTyArg::Origin { .. } => self.printer.source(argument).to_string(),
+                })
+                .collect();
+            return bracketed(unqualified_struct_name(symbol), &spelled);
+        }
         let (template, mut spelled) =
             baked_arguments(ctx, struct_template(symbol), |value| self.value(value));
         if !self.whole_instance {

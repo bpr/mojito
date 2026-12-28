@@ -4721,10 +4721,10 @@ impl Checker<'_> {
                 let found = generator.meta().to_string();
                 if !generator
                     .meta()
-                    .is_generator_of(&MetaTy::value(expected.clone()))
+                    .is_generator_of(&MetaTy::value(expected.ty().clone()))
                 {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
+                        expected: expected.handle().display(self.printer()).to_string(),
                         found,
                         context: format!("comptime '{name}'"),
                     });
@@ -4816,7 +4816,8 @@ impl Checker<'_> {
             // conversion applies to one.
             if let (Some(annotation), Some(found)) = (annotation, expression.meta().as_value()) {
                 let expected = self
-                    .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
+                    .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?
+                    .into_ty();
                 // A `SIMDLength` in an `Int` binding binds its lane count,
                 // as an `Int` parameter slot does, and every read
                 // materializes that count.
@@ -4916,7 +4917,7 @@ impl Checker<'_> {
                         .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
                         .ok()?;
                     let held = self
-                        .applied_closed(closed.as_constant()?.clone(), &expected)
+                        .applied_closed(closed.as_constant()?.clone(), expected.ty())
                         .filter(|held| held.as_constant().is_some())?;
                     self.lifted_expressions
                         .borrow_mut()
@@ -4948,9 +4949,9 @@ impl Checker<'_> {
         let expected = self
             .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
             .ok()
-            .filter(|expected| expected.kind().is_non_pointer_struct())?;
+            .filter(|expected| expected.handle().non_pointer_struct(self.ctx).is_some())?;
         let compiled = self.compile_dependent_ct_expr(value).ok()?;
-        self.converted_parameter_value(value, &compiled, &expected)
+        self.converted_parameter_value(value, &compiled, expected.ty())
     }
 
     /// The conversion of a value of type `found` to the metatype of types
@@ -4977,11 +4978,13 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.coerces_by_origins(found, &expected) || self.param_list_converts(found, &expected) {
-            return Ok(Some(expected));
+        if self.coerces_by_origins(found, expected.ty())
+            || self.param_list_converts(found, expected.ty())
+        {
+            return Ok(Some(expected.into_ty()));
         }
         Err(TypeError::TypeMismatch {
-            expected: expected.to_string(),
+            expected: expected.handle().display(self.printer()).to_string(),
             found: found.to_string(),
             context: format!("comptime '{name}'"),
         })
@@ -5005,11 +5008,11 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.coerces_by_origins(&found, &expected) {
+        if self.coerces_by_origins(&found, expected.ty()) {
             return Ok(());
         }
         Err(TypeError::TypeMismatch {
-            expected: expected.to_string(),
+            expected: expected.handle().display(self.printer()).to_string(),
             found: found.to_string(),
             context: format!("comptime '{name}'"),
         })
@@ -5119,7 +5122,7 @@ impl Checker<'_> {
         let (ty, raised) = self.observing_raises(|| {
             let _position = self.comptime_position();
             match &expected {
-                Some(expected) => self.infer_with_expected(value, expected, true),
+                Some(expected) => self.infer_with_expected(value, expected.ty(), true),
                 None => self.infer(value),
             }
         });
@@ -5359,11 +5362,13 @@ impl Checker<'_> {
             ExprKind::BraceLit(_) => {
                 annotation.is_some()
                     && annotated().is_none_or(|ty| {
-                        mojito_types::types::set_element(&ty).is_none()
-                            && mojito_types::types::dict_elements(&ty).is_none()
+                        ty.handle().set_element(self.ctx).is_none()
+                            && ty.handle().dict_elements(self.ctx).is_none()
                     })
             }
-            ExprKind::ListLit(_) => annotated().is_some_and(|ty| self.list_literal_constructs(&ty)),
+            ExprKind::ListLit(_) => {
+                annotated().is_some_and(|ty| self.list_literal_constructs(ty.ty()))
+            }
             _ => false,
         };
         if constructs {

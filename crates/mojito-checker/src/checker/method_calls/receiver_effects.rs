@@ -218,7 +218,7 @@ impl Checker<'_> {
                 let context = format!("consuming receiver of method '{method}'");
                 if !self.is_copyable(obj_ty) {
                     return Err(TypeError::NonCopyable {
-                        ty: self.display_ty_without_infer_only(obj_ty),
+                        ty: self.printed_type(obj_ty),
                         context,
                     });
                 }

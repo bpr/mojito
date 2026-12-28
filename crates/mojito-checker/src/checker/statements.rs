@@ -454,9 +454,9 @@ impl Checker<'_> {
             Err(error) => return Err(error),
         };
         let declared = match ty {
-            Some(annotation) => {
-                self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
-            }
+            Some(annotation) => self
+                .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
+                .map(TableType::into_ty),
             None => self
                 .infer(value)
                 .and_then(|found| self.comptime_binding_ty(&found, name)),
@@ -581,7 +581,8 @@ impl Checker<'_> {
         let vector = ty
             .as_ref()
             .filter(|_| matches!(self.module_values.get(name), Some(CtValue::Simd { .. })))
-            .and_then(|annotation| self.emit_expr_type(annotation).ok());
+            .and_then(|annotation| self.emit_expr_type(annotation).ok())
+            .map(TableType::into_ty);
         // An annotation converting the value through its struct's
         // `@implicit` constructor binds the conversion's application
         // (`comptime W: L = 4` is `L(4)`), never the folded literal.
@@ -615,6 +616,7 @@ impl Checker<'_> {
             self.comptime_literals.remove(name);
             ty.as_ref()
                 .and_then(|annotation| self.emit_expr_type(annotation).ok())
+                .map(TableType::into_ty)
         } else if super::traits::literal_default(value) {
             self.comptime_literals.insert(name.clone(), value.clone());
             self.infer(value).ok()
@@ -798,7 +800,7 @@ impl Checker<'_> {
         let snapshot = self.lift_snapshot();
         let _position = self.comptime_position();
         let typed = self.evaluating(|| match annotation {
-            Some(annotation) => self.emit_expr_type(annotation),
+            Some(annotation) => self.emit_expr_type(annotation).map(TableType::into_ty),
             None => self.infer_as_expression(value),
         });
         self.restore_lifts(snapshot);
@@ -1358,7 +1360,8 @@ impl Checker<'_> {
                         ));
                     };
                     let declared = self
-                        .resolve_storage_annotation(annotation, super::StorageStrictness::Full)?;
+                        .resolve_storage_annotation(annotation, super::StorageStrictness::Full)?
+                        .into_ty();
                     self.record_at(stmt.source_span()).binding_ty = Some(declared.clone());
                     self.declare(name, declared)?;
                     self.record_statement_binding(stmt, name);
@@ -1398,7 +1401,7 @@ impl Checker<'_> {
                             annotation,
                             super::StorageStrictness::AllowBare,
                         )?;
-                        (Some(contextual), demands)
+                        (Some(contextual.into_ty()), demands)
                     }
                     None => (None, Vec::new()),
                 };
@@ -1428,10 +1431,11 @@ impl Checker<'_> {
                 let declared = match &ty {
                     // Annotated: the value must coerce to the annotation.
                     Some(anno) => {
-                        let expected = contextual.unwrap_or(self.resolve_storage_annotation(
+                        let resolved = self.resolve_storage_annotation(
                             anno,
                             super::StorageStrictness::AllowBare,
-                        )?);
+                        )?;
+                        let expected = contextual.unwrap_or_else(|| resolved.into_ty());
                         // A parametric function type (`var f: _B = add` over
                         // `comptime _B = def[dtype: DType, //](…) thin -> …`)
                         // has no runtime value, as the pin reports.
@@ -2189,6 +2193,7 @@ impl Checker<'_> {
                             annotation,
                             super::StorageStrictness::AllowBare,
                         )
+                        .map(TableType::into_ty)
                     })
                     .transpose()?;
                 // `comptime M: Int = 4` is an `Int`, a bare literal binding
@@ -2565,7 +2570,7 @@ impl Checker<'_> {
                         self.reconcile_return_origins(
                             &self.infer_in_context(
                                 e,
-                                contextual.as_ref().unwrap_or(expected),
+                                contextual.as_ref().map_or(expected, TableType::ty),
                                 true,
                             )?,
                             expected,
@@ -4240,8 +4245,9 @@ impl Checker<'_> {
                 }
                 (Some(t), _) => this.resolve_return_annotation(t)?,
                 (None, Some(result)) => this.ty_from_anno(&result.ty)?,
-                (None, None) => Ty::none(),
-            };
+                (None, None) => this.table_type(Ty::none())?,
+            }
+            .into_ty();
             if !name.contains('$') {
                 this.check_result_origins(
                     ret_anno.as_ref(),
@@ -4811,7 +4817,7 @@ impl Checker<'_> {
                     self.resolving_parameter_annotation.set(false);
                     resolved
                 };
-                let resolved = declare_existential(resolved?, owner, decls)?;
+                let resolved = declare_existential(resolved?.into_ty(), owner, decls)?;
                 // A runtime value of a parametric function type is the
                 // closure a reference materializes, so its open parameters
                 // are origins alone, each call inferring them.
@@ -4971,7 +4977,7 @@ impl Checker<'_> {
                 type_params,
                 value,
             ) {
-                Ok(template) => return Ok(AliasBody::Type(self.table_type(template)?)),
+                Ok(template) => return Ok(AliasBody::Type(template)),
                 Err(MemberBodyError::NotAType) => None,
                 Err(MemberBodyError::Failed(type_error)) => Some(type_error),
             };

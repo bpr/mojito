@@ -24,7 +24,7 @@ impl Checker<'_> {
     /// field), the type a returned initializer list constructs as upstream
     /// spells it in the body. `None` outside a body or where the annotation
     /// does not resolve so.
-    pub(in crate::checker) fn body_return_type(&self) -> Option<Ty> {
+    pub(in crate::checker) fn body_return_type(&self) -> Option<TableType> {
         let Some(Some((annotation, generated))) = self.return_annotations.last() else {
             return None;
         };
@@ -115,11 +115,11 @@ impl Checker<'_> {
         };
         let mut mismatch = false;
         let reconciled =
-            reconcile_origins(found, declared, &bound, &fits, &converts, &mut mismatch);
+            reconcile_origins(found, declared, bound.ty(), &fits, &converts, &mut mismatch);
         if mismatch {
             return Err(TypeError::OriginIdentityMismatch {
-                found: self.display_ty_with_origin_names(found),
-                expected: self.display_ty_with_origin_names(&bound),
+                found: self.printed_type_with_origins(found),
+                expected: self.printed_type_with_origins(bound.ty()),
             });
         }
         Ok(reconciled)
@@ -285,7 +285,7 @@ impl Checker<'_> {
                 origin_is_declared(&mojito_types::origin::Origin::SelfParam, &allowed)
             });
             if !lent && !origin_is_declared(&actual.origin, &allowed) {
-                return Err(origin_mismatch(self.display_origin_with_names(&allowed)));
+                return Err(origin_mismatch(self.printed_origin(&allowed)));
             }
         }
         Ok(())
@@ -492,9 +492,9 @@ impl Checker<'_> {
                     return Err(TypeError::RefOriginMismatch {
                         slot: index,
                         ty: self.infer(expression)?.to_string(),
-                        expected: self.display_origin_with_names(&allowed),
+                        expected: self.printed_origin(&allowed),
                         actual: spelled_origin(expression)
-                            .unwrap_or_else(|| self.display_origin_with_names(actual)),
+                            .unwrap_or_else(|| self.printed_origin(actual)),
                     });
                 }
             }

@@ -197,17 +197,20 @@ impl Checker<'_> {
         let found = found?;
         let declared = match annotation {
             None => found.ty,
-            Some(annotation) => match self.emit_expr_type(annotation)?.kind() {
-                TyKind::AnyTrait(declared) if self.traits_satisfy(&found.ty, declared) => {
-                    declared.clone()
+            Some(annotation) => {
+                let expected = self.emit_expr_type(annotation)?;
+                match expected.ty().kind() {
+                    TyKind::AnyTrait(declared) if self.traits_satisfy(&found.ty, declared) => {
+                        declared.clone()
+                    }
+                    _ => {
+                        return Err(TypeError::MetatypeConversion {
+                            found: TyKind::AnyTrait(found.ty).to_string(),
+                            expected: expected.handle().display(self.printer()).to_string(),
+                        });
+                    }
                 }
-                expected => {
-                    return Err(TypeError::MetatypeConversion {
-                        found: TyKind::AnyTrait(found.ty).to_string(),
-                        expected: expected.to_string(),
-                    });
-                }
-            },
+            }
         };
         let constant = self
             .param_context
@@ -681,9 +684,10 @@ impl Checker<'_> {
             this.declare_signature_arguments(Some((m.self_convention, m.self_origin.as_deref())), &m.params);
             if let Some(annotation) = &m.self_type {
                 let ty = this.ty_from_anno(annotation)?;
-                if ty != Ty::self_type() {
+                if ty.ty() != &Ty::self_type() {
                     return Err(TypeError::InvalidReceiver(format!(
-                        "'self' argument must have type 'Self' in trait method declaration, but actually has type '{ty}'"
+                        "'self' argument must have type 'Self' in trait method declaration, but actually has type '{}'",
+                        ty.handle().display(this.printer())
                     )));
                 }
             }
@@ -709,7 +713,7 @@ impl Checker<'_> {
                 .collect::<Vec<_>>();
             let ret = match &m.ret {
                 Some(t) => this.emit_expr_type(t)?,
-                None => Ty::none(),
+                None => this.table_type(Ty::none())?,
             };
             let error = this.declared_error(m.raises, m.raises_type.as_ref())?;
             // The pin rejects a requirement's `where` clause.
@@ -804,7 +808,7 @@ impl Checker<'_> {
             positional_only: m.positional_only,
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, param)| param.convention).collect(),
-            ret: self.table_type(ret)?,
+            ret,
             raises: error.as_ref().is_some_and(|ty| *ty != TyKind::Never),
             error: self.table_option(error)?,
             self_convention: m.self_convention,
@@ -1351,19 +1355,12 @@ impl Checker<'_> {
             self.resolve_struct_fields(declaration)?;
         if callable_conformance
             .as_ref()
-            .is_some_and(|ty| !ty.is_function())
+            .is_some_and(|ty| ty.handle().callable(self.ctx).is_none())
         {
             return Err(TypeError::Unsupported(
                 "callable conformance must be a def(...) function type".to_string(),
             ));
         }
-        let fields = fields
-            .into_iter()
-            .map(|(field, ty)| Ok((field, self.table_type(ty)?)))
-            .collect::<Result<_, TypeError>>()?;
-        let callable_conformance = callable_conformance
-            .map(|contract| self.table_type(contract))
-            .transpose()?;
         let info = self
             .structs
             .get_mut(declaration.name)
@@ -1393,7 +1390,6 @@ impl Checker<'_> {
         }
         match self.denoted_type(target, "@__nonmaterializable") {
             Ok(target) => {
-                let target = self.table_type(target)?;
                 if let Some(info) = self.structs.get_mut(declaration.name) {
                     info.materializes_to = Some(target);
                 }
@@ -1429,7 +1425,7 @@ impl Checker<'_> {
         // field may reference a struct declared later in the module (by-value
         // self-containment is rejected separately at completion); duplicate
         // field names are a redeclaration.
-        let mut field_tys: Vec<(String, Ty)> = Vec::new();
+        let mut field_tys: Vec<(String, TableType)> = Vec::new();
         let mut field_origin_arguments = HashMap::new();
         let self_display = self.self_type().map(std::string::ToString::to_string);
         // A generated specialization's annotations rebind checked types, so
@@ -1448,7 +1444,7 @@ impl Checker<'_> {
             // in compiler-generated specializations (`$`-mangled names),
             // whose annotations reconstruct already-checked types with the
             // origin identity legitimately erased.
-            let ty = if declaration.name.contains('$') {
+            let row = if declaration.name.contains('$') {
                 self.emit_expr_type(&f.ty)
             } else {
                 self.resolve_storage_annotation(&f.ty, super::StorageStrictness::Full)
@@ -1462,14 +1458,15 @@ impl Checker<'_> {
                 }
                 other => other,
             })?;
-            if Self::type_contains_unsafe_any_pointer(&ty) {
+            let ty = row.ty();
+            if Self::type_contains_unsafe_any_pointer(ty) {
                 return Err(TypeError::Unsupported(format!(
                     "field '{}' cannot hide a MutUnsafeAnyOrigin or ImmUnsafeAnyOrigin pointer",
                     f.name
                 )));
             }
             super::type_resolution::reject_stored_callable_type(
-                &ty,
+                ty,
                 &format!("the type of struct field '{}'", f.name),
             )?;
             // A field typed by a bare struct type parameter needs a
@@ -1527,7 +1524,7 @@ impl Checker<'_> {
             {
                 field_origin_arguments.insert(f.name.clone(), bindings);
             }
-            field_tys.push((f.name.clone(), ty));
+            field_tys.push((f.name.clone(), row));
         }
         // A contract with its own `def[...]` binders lowers as a parameter's
         // callable bound does, keeping them, so its `__call__` must declare
@@ -1541,7 +1538,8 @@ impl Checker<'_> {
                         &format!("$callable:{name}"),
                         callable,
                         declaration.type_params,
-                    ),
+                    )
+                    .and_then(|contract| self.table_type(contract)),
                 _ => self.ty_from_anno(annotation),
             })
             .transpose()?;
@@ -4344,7 +4342,7 @@ impl Checker<'_> {
         if self.designates_place(expr) && !self.converted_without_consuming(expr) {
             if !self.is_copyable(ty) {
                 return Err(TypeError::NonCopyable {
-                    ty: self.display_ty_without_infer_only(ty),
+                    ty: self.printed_type(ty),
                     context: context.to_string(),
                 });
             }
@@ -4876,7 +4874,7 @@ impl Checker<'_> {
     /// evaluation gives, or the type it names, which is no trait.
     fn non_trait_entry_error(&self, entry: &Expr) -> TypeError {
         match self.ty_from_anno(entry) {
-            Ok(ty) => TypeError::UnknownTrait(ty.to_string()),
+            Ok(ty) => TypeError::UnknownTrait(ty.handle().display(self.printer()).to_string()),
             Err(error) => error,
         }
     }
@@ -5087,9 +5085,9 @@ fn method_groups<'a>(declaration: &StructDeclaration<'a>) -> Vec<&'a str> {
 /// The resolved field types of one struct declaration: its fields, their
 /// origin-binder arguments, and the callable conformance.
 type StructFieldTypes = (
-    Vec<(String, Ty)>,
+    Vec<(String, TableType)>,
     HashMap<String, Vec<(u32, u32)>>,
-    Option<Ty>,
+    Option<TableType>,
 );
 
 /// Whether a default is a literal, or a negated numeric one: an expression

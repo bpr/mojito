@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3749**.
+Next free ID: **R3750**.
 
 ## Ordered Work
 
@@ -1442,21 +1442,9 @@ Track: `waist-w7b`.
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
 checker's 967 mentions of `TyKind`, by file. The `waist-w7a` track's
 intro holds the stage's rules. A table's row holds each type as a `TableType`,
-the type's `AstType` beside its `Ty`. A slice moves its files' readers from
-`.ty()` to `.handle()`. The stage's next three entries are in `waist-w7b2`.
-
-- [ ] **R3573 An annotation resolves to a `Ty`**
-
-  Slice W7.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `type_resolution.rs` (132 matches) and `annotations.rs` (9).
-  - Its three printers that read a declaration (`display_ty_with_origin_names`,
-    `display_ty_without_infer_only`, `display_origin_with_names`) print a `Ty`.
-    Upstream has one printer, which reads the declarations through its
-    context's `shared`. `Checker::printer` gives one `PrinterContext` over the
-    closures' declarations, and what the three read goes there too.
-  - Done when resolving an annotation gives an `AstType`.
-  - Depends on R3572 (W7.7).
-  - Model: Opus, Not Planned.
+the type's `AstType` beside its `Ty`, and an annotation resolves to one. A
+slice moves its files' readers from `.ty()` to `.handle()`. The stage's next
+four entries are in `waist-w7b2`.
 
 - [ ] **R3747 A declaration's parameter list in the checker is a list of
   `ParamDecl`s**
@@ -1548,7 +1536,8 @@ table's row holds.
     `iteration.rs` (11), and every checker file with ten or fewer.
   - An expression that names an overload set is a `ScopeValue::Overloads`
     (`scopes.rs`), not a type.
-  - Done when no file of `mojito-checker` names `TyKind`.
+  - Done when no file of `mojito-checker` names `TyKind` but the resolver's two
+    (R3749).
   - Depends on R3748 (W7.12a).
   - Model: Opus, Not Planned.
 
@@ -1570,6 +1559,23 @@ table's row holds.
     program is emitted in).
   - Model: Opus, Planned.
 
+- [ ] **R3749 A type expression is built as a `Ty` and then imported**
+
+  Slice W7.14a of `docs/pliron-backend-pivot-plan.md`.
+  - An annotation resolves to a `TableType`, but the functions below that
+    result build `Ty`s: a struct's application, an associated type, a
+    dependent type's resolution, and an MLIR type's operands.
+  - They cannot build a handle alone while a caller reads `.ty()`, since no
+    rule makes a `Ty` of a handle.
+  - Sites: `type_resolution.rs` (129 matches), `annotations.rs` (8), and what
+    `constraints.rs` passes them (`denoted_type`, `body_template`).
+  - Build each type with the dialects' constructors, as upstream's `ASTType`
+    does. An origin and a parameter are imported where they enter one until
+    R3582 and R3583.
+  - Done when neither `type_resolution.rs` nor `annotations.rs` names `TyKind`.
+  - Depends on R3579 (W7.14).
+  - Model: Opus, Planned.
+
 ### The Check Types With The Dialects' Types: Origins And Parameters
 
 Track: `waist-w7c`.
@@ -1585,7 +1591,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
     `origins/sig.rs` (74).
   - Hold each origin as `lit/origin.rs`'s attribute, as upstream does.
   - Done when the three files name no `mojito_types::origin` type.
-  - Depends on R3579 (W7.14), R589 (a method's reference contract is its
+  - Depends on R3749 (W7.14a), R589 (a method's reference contract is its
     argument types).
   - Model: Opus, Planned.
 
@@ -1617,7 +1623,7 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   - Most are in `constraints.rs`, `comptime_validation.rs`, `generics.rs`, and
     `type_resolution.rs`.
   - Done when no file of `mojito-checker` names either type.
-  - Depends on R3579 (W7.14).
+  - Depends on R3749 (W7.14a).
   - Model: Opus, Planned.
 
 - [ ] **R3584 The checker holds a compile-time value as a `CtValue`**
@@ -14147,6 +14153,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `ParamDecl::list_reference`), so the `TypeList` probe above reads
     `TypeList[Movable, Ts]` where the pin's `Ts.values` is the list
     binder's own name.
+  - The dialects' printer has upstream's rule for an infer-only parameter
+    (`PrinterContext::eliding_infer_only`), which only some diagnostics ask
+    for (`Checker::printed_type`). A struct over a pack keeps every argument
+    there, and so do the messages that print a `Ty`.
   - Found while landing R1169 (2026-10-27).
   - Depends on nothing.
   - Model: Opus, Not Planned.

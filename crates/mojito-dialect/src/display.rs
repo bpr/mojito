@@ -54,7 +54,7 @@ use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::lit::application::address_space_slot;
 use crate::lit::origin::{
     OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin, is_static,
-    pointer_parts, root_and_path,
+    pointer_parts, root_and_path, uncast,
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types as lit;
@@ -74,17 +74,60 @@ pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
 pub struct PrinterContext<'c> {
     pub(crate) ctx: &'c Context,
     /// Upstream's `shared`, which the parser's printer alone has.
-    declarations: Option<&'c dyn ClosureTraits>,
+    declarations: Option<&'c dyn PrinterDeclarations>,
+    /// Whether a struct shows without the arguments of its infer-only
+    /// parameters.
+    elides_infer_only: bool,
+    /// Whether an origin shows by the names in scope, a struct's own among its
+    /// arguments.
+    names_origins: bool,
 }
 
-/// The declarations a diagnostic's printer reads.
-pub trait ClosureTraits {
+/// The declarations a diagnostic's printer reads. One that holds none of a
+/// kind answers `None`, and what it names shows as a pass shows it.
+pub trait PrinterDeclarations {
     /// The closure trait the struct of linked name `symbol` conforms to, when
     /// the struct is a closure's storage.
     fn closure_trait(&self, ctx: &Context, symbol: &str) -> Option<TypeHandle>;
+
+    /// Whether each parameter the struct of linked name `symbol` declares is
+    /// infer-only. `None` for a struct over a pack, whose arguments do not
+    /// stand one to a parameter.
+    fn infer_only_parameters(&self, _symbol: &str) -> Option<Vec<bool>> {
+        None
+    }
+
+    /// The name of the local value `owner` binds.
+    fn place_name(&self, _owner: u32) -> Option<String> {
+        None
+    }
+
+    /// What the origin binder `binder` shows as.
+    fn origin_binder(&self, _binder: u32) -> Option<OriginBinderName> {
+        None
+    }
 }
 
-impl<F: Fn(&Context, &str) -> Option<TypeHandle>> ClosureTraits for F {
+/// What an origin binder in scope shows as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OriginBinderName {
+    /// The implicit origin of the `ref` argument of this name, spelled
+    /// `origin_of(name)`.
+    Argument(String),
+    /// A binder a declaration spells by this name.
+    Declared(String),
+}
+
+impl Display for OriginBinderName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Argument(name) => write!(f, "origin_of({name})"),
+            Self::Declared(name) => f.write_str(name),
+        }
+    }
+}
+
+impl<F: Fn(&Context, &str) -> Option<TypeHandle>> PrinterDeclarations for F {
     fn closure_trait(&self, ctx: &Context, symbol: &str) -> Option<TypeHandle> {
         self(ctx, symbol)
     }
@@ -97,19 +140,115 @@ impl<'c> PrinterContext<'c> {
         Self {
             ctx,
             declarations: None,
+            elides_infer_only: false,
+            names_origins: false,
         }
     }
 
     /// The context a diagnostic prints with: a closure's storage struct shows
     /// as the closure trait `declarations` answers.
-    pub const fn with_closure_traits(
+    pub const fn with_declarations(
         ctx: &'c Context,
-        declarations: &'c dyn ClosureTraits,
+        declarations: &'c dyn PrinterDeclarations,
     ) -> Self {
         Self {
-            ctx,
             declarations: Some(declarations),
+            ..Self::new(ctx)
         }
+    }
+
+    /// The context that shows each struct without the arguments its
+    /// declaration infers (`Span[Int]`), as upstream's `printParamList` does.
+    #[must_use]
+    pub const fn eliding_infer_only(self) -> Self {
+        Self {
+            elides_infer_only: true,
+            ..self
+        }
+    }
+
+    /// [`Self::eliding_infer_only`] that also shows each origin by the names
+    /// in scope (`P[origin_of(xs)]`), a struct's among its arguments, and a
+    /// cast as the origin it casts.
+    #[must_use]
+    pub const fn naming_origins(self) -> Self {
+        Self {
+            names_origins: true,
+            ..self.eliding_infer_only()
+        }
+    }
+
+    /// Whether the context is [`Self::naming_origins`]'s.
+    pub(crate) const fn names_origins(self) -> bool {
+        self.names_origins
+    }
+
+    /// The arguments of the struct `symbol` its source spells, of
+    /// `arguments`: a pack's list in the place of its visible parameter's
+    /// value and the list's own slot dropped, and no argument of an infer-only
+    /// parameter where the context elides them.
+    pub(crate) fn displayed_arguments<'a>(
+        self,
+        symbol: &str,
+        arguments: &'a [PayloadTyArg],
+    ) -> Vec<&'a PayloadTyArg> {
+        let ctx = self.ctx;
+        let infer_only = self
+            .declarations
+            .filter(|_| self.elides_infer_only)
+            .and_then(|declarations| declarations.infer_only_parameters(symbol))
+            .filter(|parameters| parameters.len() == arguments.len());
+        let elided = |index: usize| infer_only.as_ref().is_some_and(|params| params[index]);
+        let pack = arguments
+            .iter()
+            .position(|argument| is_pack_value(ctx, argument));
+        let list = pack.and_then(|_| {
+            arguments
+                .iter()
+                .position(|argument| is_list_argument(ctx, argument))
+        });
+        arguments
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != list && !elided(*index))
+            .map(|(index, argument)| match list {
+                Some(list) if Some(index) == pack => &arguments[list],
+                _ => argument,
+            })
+            .collect()
+    }
+
+    /// The name of the local value `owner` binds, when the context names
+    /// origins.
+    fn place_name(self, owner: u32) -> Option<String> {
+        self.declarations
+            .filter(|_| self.names_origins)?
+            .place_name(owner)
+    }
+
+    /// What the origin binder `binder` shows as, when the context names
+    /// origins.
+    fn origin_binder(self, binder: u32) -> Option<OriginBinderName> {
+        self.declarations
+            .filter(|_| self.names_origins)?
+            .origin_binder(binder)
+    }
+
+    /// The origin a diagnostic shows for `origin`: what a cast casts, when the
+    /// context names origins and that one has a name. A cast of an unnamed
+    /// origin stays, so the two never read alike.
+    fn shown_origin(self, origin: OriginKey) -> OriginKey {
+        if !self.names_origins {
+            return origin;
+        }
+        let bare = uncast(self.ctx, origin);
+        let (root, _) = root_and_path(self.ctx, bare);
+        let has_name = match root.get(self.ctx) {
+            OriginPayload::Local(_) | OriginPayload::OriginOf(_) => true,
+            OriginPayload::Binder(id) => self.origin_binder(*id).is_some(),
+            _ => false,
+        };
+        if has_name { bare } else { origin }
     }
 
     /// `part` as source spells it.
@@ -489,11 +628,20 @@ impl Display for Source<'_, OriginKey> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let printer = self.printer;
         let ctx = printer.ctx;
-        let (root, path) = root_and_path(ctx, self.part);
+        let named = printer.names_origins;
+        let (root, path) = root_and_path(ctx, printer.shown_origin(self.part));
         if let OriginPayload::Local(owner) = root.get(ctx) {
-            write!(f, "origin_of(#{owner}")?;
+            match printer.place_name(*owner) {
+                Some(name) => write!(f, "origin_of({name}")?,
+                None => write!(f, "origin_of(#{owner}")?,
+            }
             for segment in &path {
                 match segment {
+                    PayloadSeg::Interior(PayloadTag::Known(tag)) if named => {
+                        write!(f, "._get_owned_interior[\"{tag}\"]")?;
+                    }
+                    PayloadSeg::Subtree if named => {}
+                    segment if named => write_projection(f, printer, segment)?,
                     PayloadSeg::Field(name) => write!(f, ".{name}")?,
                     PayloadSeg::AnyIndex => f.write_str("[_]")?,
                     PayloadSeg::Interior(tag) => write!(f, ".<{}>", printer.source(tag))?,
@@ -520,8 +668,14 @@ impl Display for Source<'_, OriginKey> {
             _ => "Imm",
         };
         match root.get(ctx) {
-            OriginPayload::Binder(id) => write!(f, "origin#{id}"),
-            OriginPayload::OriginOf(id) => write!(f, "origin_of(origin#{id})"),
+            OriginPayload::Binder(id) => match printer.origin_binder(*id) {
+                Some(name) => write!(f, "{name}"),
+                None => write!(f, "origin#{id}"),
+            },
+            OriginPayload::OriginOf(id) => match printer.origin_binder(*id) {
+                Some(name) => write!(f, "origin_of({name})"),
+                None => write!(f, "origin_of(origin#{id})"),
+            },
             OriginPayload::SelfRef => f.write_str("origin_of(self)"),
             OriginPayload::Unbound => f.write_str("_"),
             OriginPayload::Union(members) => write_separated(
@@ -836,32 +990,11 @@ fn write_struct(
         return f.write_str(LangItem::String.name());
     }
     f.write_str(&applied.symbol)?;
-    let shown = displayed_arguments(ctx, &applied.args)
+    let shown = printer
+        .displayed_arguments(&applied.symbol, &applied.args)
         .into_iter()
         .filter(|argument| !matches!(argument, PayloadTyArg::Origin { .. }));
     write_brackets(f, shown.map(|argument| printer.source(argument)))
-}
-
-/// A struct's arguments as its source spells them: a pack's list in the place
-/// of its visible parameter's value, and the list's own slot dropped.
-fn displayed_arguments<'a>(ctx: &Context, arguments: &'a [PayloadTyArg]) -> Vec<&'a PayloadTyArg> {
-    let pack = arguments
-        .iter()
-        .position(|argument| is_pack_value(ctx, argument));
-    let list = pack.and_then(|_| {
-        arguments
-            .iter()
-            .position(|argument| is_list_argument(ctx, argument))
-    });
-    arguments
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| Some(*index) != list)
-        .map(|(index, argument)| match list {
-            Some(list) if Some(index) == pack => &arguments[list],
-            _ => argument,
-        })
-        .collect()
 }
 
 fn write_parameter_type(
@@ -1093,13 +1226,17 @@ fn declared_value_type(ctx: &Context, param: &DeclaredParam<'_>) -> TypeHandle {
 
 /// A pointer's or a reference's origin, spelled through its canonical parts
 /// ([`pointer_parts`]) when a pointer holds them other than as a union, and
-/// otherwise as the bare origin.
+/// otherwise as the bare origin, which a printer that names origins always
+/// shows.
 fn write_held_origin(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
     held: &TypedOrigin,
 ) -> fmt::Result {
     let ctx = printer.ctx;
+    if printer.names_origins {
+        return write!(f, "{}", printer.source(held.origin));
+    }
     let mutability = held.mutability(ctx);
     let immutable = Some(OriginMutSlot::Known(false));
     let imm = LangItem::ImmOrigin.name();

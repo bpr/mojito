@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An annotation resolves to a type as the dialects hold it (R3573), as
+  upstream's gives an `ASTType`, with its `Ty` beside it until the rules that
+  read one move. A diagnostic's one printer now reads which arguments are
+  infer-only and what an origin is named, as upstream's does. A mismatch at
+  the interior of a `ref` argument names the argument:
+  `origin_of(xs)._get_owned_interior["element"]`, where it read
+  `origin#1._get_owned_interior["element"]`.
+
 - The checker's declaration tables hold each type as the dialects do (R3572),
   as upstream's declarations hold an `ASTType`: a struct's rows, a method's
   signature, an alias's type, and what a scope binds. Each keeps the type's

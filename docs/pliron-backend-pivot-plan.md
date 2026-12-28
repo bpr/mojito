@@ -1296,18 +1296,19 @@ package's checked syntax.
 | W7.6 | R3571 (landed 2026-12-28) | A package's types decode to `Ty`, which each use then copies. Landed as `mojito_dialect::bytecode`, a section of the dialects' own beside the one of `Ty`s, which the package's ops are made from. What was found is below. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` or `waist-w7c` has yet to move. | W7.3a |
 | W7.7 | R3572 (landed 2026-12-28) | The checker's declaration tables hold `Ty`. Landed as `mojito_checked::ast_type::TableType`, a type's handle beside its `Ty`, in every row but a parameter list (W7.7a), and an overload set as a scope's own value. What was found is below. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
 | W7.7a | R3747 | A declaration's parameter list in the checker is a list of `ParamDecl`s. | No table holds a `ParamDecl` without its handle. | W7.7 |
-| W7.8 | R3573 | An annotation resolves to a `Ty`. | Resolving an annotation gives an `AstType`. | W7.7 |
+| W7.8 | R3573 (landed 2026-12-28) | An annotation resolves to a `Ty`. Landed with `TableType` as what an annotation resolves to, its `Ty` still what the resolver builds (W7.14a), and the checker's three printers over a declaration in the dialects' one. What was found is below. | Resolving an annotation gives an `AstType`. | W7.7 |
 | W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.7a, W7.8 |
 | W7.10 | R3575 | Trait conformance is decided over `Ty`. | The three files name no `TyKind`. | W7.9 |
 | W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
 | W7.12a | R3748 | Registering a declaration matches on `TyKind`. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
-| W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind`. | W7.12a |
+| W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
 | W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13 |
-| W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14, R589 (a method's reference contract is its argument types) |
+| W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
+| W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
-| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14 |
+| W7.18 | R3583 | The checker builds and folds `ParamExpr`s. | No file of `mojito-checker` names either type. | W7.14a |
 | W7.19 | R3584 | The checker holds a compile-time value as a `CtValue`. | Neither crate names `CtValue`. | W7.18 |
 | W7.20 | R3585 | The emitter imports the parameters, values, and origins the check hands it. | No `import_*` of a type or an attribute has a caller. | W7.17, W7.19 |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.20 |
@@ -2233,6 +2234,24 @@ package's checked syntax.
   - The parameter lists are a slice of their own (W7.7a): 341 readers in 28
     files. So is what registration matches on (W7.12a), which no slice listed.
   - The package is 6.00 MB, from 5.99 MB, and two builds write the same bytes.
+- What R3573 (W7.8) found, on 2026-12-28:
+  - Resolving an annotation gives the pair a table's row holds, for the reason
+    R3572 gives: a caller that still reads a `Ty` cannot get one from a handle.
+    The resolver's own 137 matches build that `Ty`, so they go after the last
+    reader does, in a slice of their own (W7.14a).
+  - A row made from an annotation took the type apart and imported it again.
+    It keeps the handle the annotation resolved to now.
+  - Upstream's printer reads which parameters are infer-only, and what an
+    origin is named, from its `shared`. `PrinterDeclarations` answers both
+    here, and a closure's trait, from the checker's tables and scope.
+  - Two rules of the old printers are easy to lose. A struct over a pack keeps
+    every argument, since they do not stand one to a parameter. A cast of an
+    origin that has no name stays, or `S[o]` and `S[ImmOrigin(o)]` would read
+    alike.
+  - Over the 3,811 fixtures `check` prints what it did but for two messages,
+    each now naming the argument of an interior origin
+    (`origin_of(xs)._get_owned_interior["element"]`, not `origin#1`). The
+    lowered text of 454 programs is unchanged.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

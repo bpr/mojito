@@ -700,7 +700,7 @@ impl Checker<'_> {
             Some(ret) => self.resolve_return_annotation(ret)?,
             None => match named_result {
                 Some(result) => self.ty_from_anno(&result.ty)?,
-                None => Ty::none(),
+                None => self.table_type(Ty::none())?,
             },
         };
         let receiver = self.signature_receiver(method)?;
@@ -715,7 +715,7 @@ impl Checker<'_> {
                     .map(|ty| (method.self_convention, method.self_origin.as_ref(), ty)),
                 params: &method.params,
                 types: all_types,
-                result: &ret,
+                result: ret.ty(),
             },
         )?;
         let sig = MethodSig {
@@ -746,12 +746,12 @@ impl Checker<'_> {
             positional_only: regular_marker_index(&method.params, method.positional_only),
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, p)| p.convention).collect(),
-            ret: self.table_type(ret)?,
+            ret,
             raises: error.as_ref().is_some_and(|ty| *ty != TyKind::Never),
             error: self.table_option(error)?,
             self_convention: method.self_convention,
-            refined_self: self.table_option(self.refined_receiver(method)?)?,
-            custom_self: self.table_option(self.custom_receiver(method)?)?,
+            refined_self: self.refined_receiver(method)?,
+            custom_self: self.custom_receiver(method)?,
             ref_params: lower_ref_param_sigs(
                 &self.enclosing_param_decls,
                 &regular_params,
@@ -811,7 +811,7 @@ impl Checker<'_> {
     /// rules: an instance of the enclosing struct whose argument at each
     /// position is that position's own binder or names none of the struct's.
     /// `None` when the receiver is unannotated or spelled at `Self`.
-    fn refined_receiver(&self, method: &Method) -> Result<Option<Ty>, TypeError> {
+    fn refined_receiver(&self, method: &Method) -> Result<Option<TableType>, TypeError> {
         let (Some(annotation), Some(self_ty)) = (&method.self_type, self.self_type()) else {
             return Ok(None);
         };
@@ -826,7 +826,7 @@ impl Checker<'_> {
         let refined = self.ty_from_anno(annotation);
         self.signature_origin_leniency.set(saved);
         let refined = refined?;
-        if refined == *self_ty {
+        if refined.ty() == self_ty {
             return Ok(None);
         }
         if method.self_convention != Some(ArgConvention::Out) {
@@ -838,12 +838,13 @@ impl Checker<'_> {
         }
         let not_an_instance = || {
             TypeError::InvalidReceiver(format!(
-                "'self' argument must have type '{self_ty}', but actually has type '{refined}'"
+                "'self' argument must have type '{self_ty}', but actually has type '{}'",
+                refined.handle().display(self.printer())
             ))
         };
         let (Some((name, own)), Some((refined_name, arguments))) = (
             mojito_types::types::nominal_parts(self_ty),
-            mojito_types::types::nominal_parts(&refined),
+            mojito_types::types::nominal_parts(refined.ty()),
         ) else {
             return Err(not_an_instance());
         };
@@ -878,7 +879,7 @@ impl Checker<'_> {
     /// 0, resolved as a parameter's annotation is, which must apply the
     /// enclosing struct (after alias resolution). `None` without the
     /// decorator, on an `out self`, and for an annotation spelling `Self`.
-    pub(super) fn custom_receiver(&self, method: &Method) -> Result<Option<Ty>, TypeError> {
+    pub(super) fn custom_receiver(&self, method: &Method) -> Result<Option<TableType>, TypeError> {
         let (Some(annotation), Some(self_ty)) = (&method.self_type, self.self_type()) else {
             return Ok(None);
         };
@@ -893,15 +894,16 @@ impl Checker<'_> {
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare);
         self.resolving_parameter_annotation.set(false);
         let resolved = resolved?;
-        if resolved == *self_ty {
+        if resolved.ty() == self_ty {
             return Ok(None);
         }
         let applies_self = nominal_parts(self_ty)
-            .zip(nominal_parts(&resolved))
+            .zip(nominal_parts(resolved.ty()))
             .is_some_and(|((name, _), (custom, _))| name == custom);
         if !applies_self {
             return Err(TypeError::InvalidReceiver(format!(
-                "'self' argument must have type '{self_ty}', but actually has type '{resolved}'"
+                "'self' argument must have type '{self_ty}', but actually has type '{}'",
+                resolved.handle().display(self.printer())
             )));
         }
         Ok(Some(resolved))
@@ -916,6 +918,7 @@ impl Checker<'_> {
         }
         Ok(self
             .custom_receiver(method)?
+            .map(TableType::into_ty)
             .or_else(|| self.self_type().cloned()))
     }
 
@@ -1036,7 +1039,7 @@ impl Checker<'_> {
                 let outer = self.classifying_param_decls.replace(decls.clone());
                 let ty = self.ty_from_anno(value_type);
                 self.classifying_param_decls.replace(outer);
-                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty?)?;
+                let decl = self.value_param_decl(tp, binder_id(decls.len()), ty?.into_ty())?;
                 self.push_value_param(&mut decls, decl);
                 continue;
             }
@@ -1327,7 +1330,7 @@ impl Checker<'_> {
     fn composition_member_error(&self, before: &[Expr], member: &Expr) -> TypeError {
         let left = if before.is_empty() {
             match self.ty_from_anno(member) {
-                Ok(ty) => format!("AnyStruct[{ty}]"),
+                Ok(ty) => format!("AnyStruct[{}]", ty.handle().display(self.printer())),
                 Err(error) => return error,
             }
         } else {
@@ -1372,6 +1375,7 @@ impl Checker<'_> {
         }
         self.emit_expr_type(tp.bounds.first()?)
             .ok()
+            .map(TableType::into_ty)
             .filter(|ty| !matches!(ty.kind(), TyKind::Trait(_) | TyKind::AnyTrait(_)))
     }
 
@@ -1446,7 +1450,7 @@ impl Checker<'_> {
         };
         let (mutability, mlir_origin) = match resolved {
             Ok(ty) => {
-                let (name, args) = match ty.kind() {
+                let (name, args) = match ty.ty().kind() {
                     TyKind::Struct(name, args) => (name, args),
                     TyKind::LitOrigin(LitOriginMut::Known(fixed)) => {
                         return Ok(Some(OriginBinderType::Lit(OriginMutability::Fixed(*fixed))));
@@ -1536,7 +1540,7 @@ impl Checker<'_> {
     fn binder_annotation_type(
         &self,
         tp: &mojito_ast::ast::TypeParam,
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<TableType, TypeError>> {
         if let Some(value_type) = &tp.value_type {
             return Some(self.emit_expr_type(value_type));
         }
@@ -1837,10 +1841,12 @@ impl Checker<'_> {
                 if let Some(ty) = scalar_type_name(name) {
                     Ok(ty)
                 } else {
-                    self.emit_expr_type(value)
+                    self.emit_expr_type(value).map(TableType::into_ty)
                 }
             }
-            ExprKind::FunctionType(_) | ExprKind::GeneratorType { .. } => self.type_value(value),
+            ExprKind::FunctionType(_) | ExprKind::GeneratorType { .. } => {
+                self.type_value(value).map(TableType::into_ty)
+            }
             _ if let Some((name, args)) = self.parameter_application(value) => {
                 let (ty, attributes) = self.applied_type(name, &args)?;
                 self.record_declared_attributes(value.source_span(), &attributes);
@@ -2419,8 +2425,10 @@ impl Checker<'_> {
                 // annotations with origins legitimately erased.
                 Some(t) if m.name.contains('$') => this.resolve_generated_return_annotation(t),
                 Some(t) => this.resolve_return_annotation(t),
-                None => named_result
-                    .map_or_else(|| Ok(Ty::none()), |result| this.ty_from_anno(&result.ty)),
+                None => named_result.map_or_else(
+                    || this.table_type(Ty::none()),
+                    |result| this.ty_from_anno(&result.ty),
+                ),
             }
         })?;
         let regular: Vec<&FnParam> = m
@@ -2525,7 +2533,7 @@ impl Checker<'_> {
                 .collect();
             self.enter_nested_scope(Some(effect_key.clone()), Some(binders), &m.body);
             let checked =
-                self.bind_and_check_method(self_ty, m, owner, &ret_ty, ref_return, effect_key);
+                self.bind_and_check_method(self_ty, m, owner, ret_ty.ty(), ref_return, effect_key);
             self.leave_nested_scope();
             self.lifting_owner = enclosing;
             if let (Some((key, display)), Some(start)) = (site, start) {
@@ -2586,7 +2594,7 @@ impl Checker<'_> {
             };
             self.generated_declaration.set(generated);
             self.resolving_parameter_annotation.set(false);
-            let mut pty = declare_existential(resolved?, owner, &mut declared)?;
+            let mut pty = declare_existential(resolved?.into_ty(), owner, &mut declared)?;
             pty = match p.kind {
                 mojito_ast::ast::ParamKind::Variadic => {
                     self.variadic_collector_ty(pty, p.convention)
@@ -2963,9 +2971,11 @@ impl Checker<'_> {
         }
         let receiver = match &m.self_type {
             Some(annotation) if m.self_convention == Some(ArgConvention::Out) => {
-                self.ty_from_anno(annotation)?
+                self.ty_from_anno(annotation)?.into_ty()
             }
-            _ => self.custom_receiver(m)?.unwrap_or_else(|| self_ty.clone()),
+            _ => self
+                .custom_receiver(m)?
+                .map_or_else(|| self_ty.clone(), TableType::into_ty),
         };
         self.bind_receiver(&receiver, writable)?;
         if m.self_convention == Some(ArgConvention::Ref) {
@@ -3160,7 +3170,7 @@ impl Checker<'_> {
                 param.default.as_ref().map_or(Ok(None), |default| {
                     self.check_parameter_default(
                         (&param.name, default),
-                        &self.ty_from_anno(&param.ty)?,
+                        self.ty_from_anno(&param.ty)?.ty(),
                         declared,
                     )
                 })
