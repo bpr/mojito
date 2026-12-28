@@ -25,9 +25,9 @@ impl Checker<'_> {
     pub(in crate::checker) fn infer_assigned(
         &self,
         value: &Expr,
-        expected: &Ty,
+        expected: AstType,
         places: impl FnOnce() -> Vec<OriginPlace>,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.with_result_slot(value, expected, places, || {
             self.infer_in_context(value, expected, true)
         })
@@ -39,11 +39,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn with_result_slot(
         &self,
         value: &Expr,
-        assigned: &Ty,
+        assigned: AstType,
         places: impl FnOnce() -> Vec<OriginPlace>,
-        infer: impl FnOnce() -> Result<Ty, TypeError>,
-    ) -> Result<Ty, TypeError> {
-        let slot = (!self.is_movable(self.asked(assigned))).then(|| ResultSlot {
+        infer: impl FnOnce() -> Result<AstType, TypeError>,
+    ) -> Result<AstType, TypeError> {
+        let slot = (!self.is_movable(assigned)).then(|| ResultSlot {
             call: value.source_span(),
             places: places(),
         });

@@ -132,7 +132,7 @@ impl Checker<'_> {
         };
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         let subset_error = |error| match error {
             PopTypeError::Verifier(reason) => invalid(reason),
@@ -227,7 +227,7 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         let result = self.mlir_result_type(result_type)?;
         shuffle_result(&operands, &result, mask.known().unwrap_or_default(), count)

@@ -506,7 +506,7 @@ impl Checker<'_> {
                 let reference = instantiated.bound_ref_tags(sig, info.params.decls(), reference);
                 instantiated.bound_ref_return(self, &reference)
             });
-            let declared_ret = instantiated.bound_result(self, sig.ret.clone().ty());
+            let declared_ret = instantiated.bound_result(self, sig.ret.ty());
             let accesses = instantiated.bound_accesses(&sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
                 params,
@@ -532,28 +532,16 @@ impl Checker<'_> {
                 if single_candidate
                     && availability_failure.is_none()
                     && self
-                        .score_method_call(
-                            sig,
-                            &params,
-                            variadic.as_ref(),
-                            kw_variadic.as_ref(),
-                            args,
-                            kwargs,
-                        )
+                        .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
                         .is_ok()
                 {
                     availability_failure = Some(failure.reason());
                 }
                 continue;
             }
-            if let Ok(scored) = self.score_method_call(
-                sig,
-                &params,
-                variadic.as_ref(),
-                kw_variadic.as_ref(),
-                args,
-                kwargs,
-            ) {
+            if let Ok(scored) =
+                self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+            {
                 let return_type = self.close_method_values(
                     &method_subst.rebound(
                         &self.seam,
@@ -577,10 +565,10 @@ impl Checker<'_> {
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: self.optional_handle(variadic.as_ref())?,
+                    variadic_element: variadic,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: self.optional_handle(kw_variadic.as_ref())?,
+                    keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     return_type: self.type_handle(&return_type)?,
@@ -605,7 +593,7 @@ impl Checker<'_> {
                     declared_self_ref: None,
                     ref_params: sig.ref_params.clone(),
                     ref_return,
-                    param_types: self.type_handles(&params)?,
+                    param_types: params,
                     param_decls: sig.declared.clone(),
                     instantiation: self.optional_argument_handles(instantiation.as_deref())?,
                     declared_instantiation: self

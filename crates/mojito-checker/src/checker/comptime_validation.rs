@@ -1567,9 +1567,9 @@ impl Checker<'_> {
             let written = spelled.as_ref().unwrap_or(message);
             let ty = self.infer(written)?;
             if let Some(construction) = &spelled {
-                self.record_spelled_construction(message, construction.clone(), &ty)?;
+                self.record_spelled_construction(message, construction.clone(), ty)?;
             }
-            let (ctx, given) = (self.ctx, self.asked(&ty));
+            let (ctx, given) = (self.ctx, ty);
             let stringish = given.is_string_literal(ctx)
                 || given.isa::<StringType>(ctx)
                 || given.is_nominal_string(ctx)
@@ -1578,13 +1578,14 @@ impl Checker<'_> {
                 });
             if !stringish {
                 return Err(TypeError::Unsupported(format!(
-                    "cannot implicitly convert '{ty}' to a `StringSpan`"
+                    "cannot implicitly convert '{ty}' to a `StringSpan`",
+                    ty = ty.display(self.printer())
                 )));
             }
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(written).or_else(|error| {
                 self.lifted_application(written)
-                    .or_else(|| self.requested_message(written, ty))
+                    .or_else(|| self.requested_message(written, self.held_type(ty).ok()?))
                     .ok_or(error)
             })?
         };
@@ -1970,7 +1971,7 @@ impl Checker<'_> {
                 |binder| ConstraintOperand::Param(binder.clone()),
             ),
         };
-        let tested = self.asked(&ty);
+        let tested = ty;
         let integer =
             tested.is_int(self.ctx) || tested.is_uint(self.ctx) || tested.is_int_literal(self.ctx);
         let truth = |expression: ParamExpr| CompiledCondition {
@@ -2416,7 +2417,7 @@ impl Checker<'_> {
         if raised {
             return None;
         }
-        let (ctx, ty) = (self.ctx, self.asked(&ty.ok()?));
+        let (ctx, ty) = (self.ctx, ty.ok()?);
         let scalar = ty.is_numeric_literal(ctx)
             || ty.is_int(ctx)
             || ty.is_uint(ctx)
@@ -2642,18 +2643,18 @@ impl Checker<'_> {
     /// rejects.
     pub(super) fn implicit_parameter_application(
         &self,
-        source: &Ty,
+        source: AstType,
         ty: &Ty,
         argument: impl FnOnce(&Ty) -> Option<ParamExpr>,
     ) -> Result<Option<ParamExpr>, TypeError> {
-        let slot = self.asked(ty);
+        let slot = self.type_handle(ty)?;
         let applied = slot.non_pointer_struct(self.ctx);
         let owner = match &applied {
             Some(applied) => applied.symbol.as_str(),
             None if slot.is_simd(self.ctx) => LangItem::Simd.linked(),
             None => return Ok(None),
         };
-        let Some(conversion) = self.implicit_conversion_constructor(source, ty)? else {
+        let Some(conversion) = self.implicit_conversion_constructor(source, slot)? else {
             return Ok(None);
         };
         let Some(function) = self
@@ -2692,7 +2693,8 @@ impl Checker<'_> {
                 .ok(),
             None => Some(declared.clone()),
         };
-        let Some(argument) = resolve(&conversion.parameter).as_ref().and_then(argument) else {
+        let parameter = self.held_type(conversion.parameter)?;
+        let Some(argument) = resolve(&parameter).as_ref().and_then(argument) else {
             return Ok(None);
         };
         // A `ref` source is passed as the compile-time memory holding it.
@@ -2713,12 +2715,12 @@ impl Checker<'_> {
                 Some(info) => {
                     let origin = mojito_types::origin::Origin::Static;
                     let immutable = mojito_types::origin::Mutability::Immutable;
-                    self.instance_with_origin(
+                    self.held_type(self.instance_with_origin(
                         info.params.decls(),
-                        &conversion.constructed,
+                        conversion.constructed,
                         (id, &origin),
                         |decl| self.origin_mutability_slot(decl, &origin, Some(&immutable)),
-                    )?
+                    )?)?
                 }
                 None => ty.clone(),
             },
@@ -2847,9 +2849,9 @@ impl Checker<'_> {
         }
         let source = {
             let _position = self.comptime_position();
-            self.infer(expr).unwrap_or_else(|_| found.clone())
+            self.infer(expr).or_else(|_| self.type_handle(found)).ok()?
         };
-        self.implicit_parameter_application(&source, ty, |slot| self.applied_argument(expr, slot))
+        self.implicit_parameter_application(source, ty, |slot| self.applied_argument(expr, slot))
             .ok()
             .flatten()
     }
@@ -3473,7 +3475,7 @@ impl Checker<'_> {
             };
             self.lifting_positions.set(lifting);
             Ok(RunTimeTyping {
-                ty: typed?,
+                ty: self.held_type(typed?)?,
                 contract: self.recorded_contract(expr),
                 reflected: self.is_reflected_operator(&expr.source_span()),
             })
@@ -3501,7 +3503,7 @@ impl Checker<'_> {
         let name = applied.symbol.as_str();
         let instance_args = &self.seam.arguments(&applied.args).ok()?;
         let symbol = if list {
-            self.literal_constructor(ty, mojito_symbol::symbol::is_list_literal_constructor)?
+            self.literal_constructor(instance, mojito_symbol::symbol::is_list_literal_constructor)?
                 .0
         } else {
             instance.tuple_elements(self.ctx)?;
@@ -3663,7 +3665,9 @@ impl Checker<'_> {
             .ok_or_else(mismatch)?;
         match target {
             Some(target) if target != natural => self
-                .implicit_parameter_application(natural, target, |_| Some(applied))?
+                .implicit_parameter_application(self.type_handle(natural)?, target, |_| {
+                    Some(applied)
+                })?
                 .ok_or_else(mismatch),
             _ => Ok(applied),
         }
@@ -3675,7 +3679,7 @@ impl Checker<'_> {
     fn aggregate_type(&self, value: &CtValue) -> Option<Ty> {
         let element = |value: &CtValue| {
             self.aggregate_type(value).or_else(|| {
-                self.ct_value_ty(value, self.asked(&Ty::none()))
+                self.ct_value_ty(value, AstType::none(self.ctx))
                     .and_then(|ty| self.seam.ty(ty.default_literal(self.ctx)).ok())
             })
         };
@@ -4151,9 +4155,8 @@ impl Checker<'_> {
         }
         let source = self
             .ct_value_ty(&value, self.asked(ty))
-            .and_then(|source| self.seam.ty(source).ok())
-            .filter(|source| source != ty)?;
-        self.implicit_parameter_application(&source, ty, |slot| self.applied_closed(value, slot))
+            .filter(|source| !source.is_equal_canon(self.ctx, self.asked(ty)))?;
+        self.implicit_parameter_application(source, ty, |slot| self.applied_closed(value, slot))
             .ok()
             .flatten()
     }
@@ -4179,9 +4182,10 @@ impl Checker<'_> {
         let source = argument
             .meta()
             .value_ty()
-            .or_else(|| self.held_type(self.type_pack_list_ty(&argument)?).ok())
-            .filter(|source| source != ty)?;
-        self.implicit_parameter_application(&source, ty, |slot| {
+            .and_then(|source| self.seam.handle(&source).ok())
+            .or_else(|| self.type_pack_list_ty(&argument))
+            .filter(|source| !source.is_equal_canon(self.ctx, self.asked(ty)))?;
+        self.implicit_parameter_application(source, ty, |slot| {
             self.applied_residual(argument.clone(), slot)
         })
         .ok()
@@ -4867,7 +4871,6 @@ impl Checker<'_> {
                     let _position = self.comptime_position();
                     self.evaluating(|| self.infer(value)).ok()
                 }
-                .map(|ty| self.asked(&ty))
                 .filter(|ty| ty.isa::<ParamListType>(self.ctx));
                 self.check_raw_list_annotation(name, annotation, found)?
                     .map(|ty| self.held_type(ty).and_then(|ty| self.table_type(ty)))
@@ -5011,12 +5014,12 @@ impl Checker<'_> {
         };
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
-        if self.converts_by_origins(self.asked(&found), expected.handle()) {
+        if self.converts_by_origins(found, expected.handle()) {
             return Ok(());
         }
         Err(TypeError::TypeMismatch {
             expected: expected.handle().display(self.printer()).to_string(),
-            found: found.to_string(),
+            found: found.display(self.printer()).to_string(),
             context: format!("comptime '{name}'"),
         })
     }
@@ -5125,14 +5128,14 @@ impl Checker<'_> {
         let (ty, raised) = self.observing_raises(|| {
             let _position = self.comptime_position();
             match &expected {
-                Some(expected) => self.infer_with_expected(value, expected.ty(), true),
+                Some(expected) => self.infer_with_expected(value, expected.handle(), true),
                 None => self.infer(value),
             }
         });
         if raised || matches!(ty, Err(TypeError::UnhandledRaise(_))) {
             return Err(raising_initializer());
         }
-        let ty = mojito_types::types::default_literal(&ty?);
+        let ty = self.held_type(ty?.default_literal(self.ctx))?;
         let application = self.named_application(value, &names_read(value), ty.clone());
         if let Some(application) = &application {
             self.lifted_expressions
@@ -5370,7 +5373,7 @@ impl Checker<'_> {
                     })
             }
             ExprKind::ListLit(_) => {
-                annotated().is_some_and(|ty| self.list_literal_constructs(ty.ty()))
+                annotated().is_some_and(|ty| self.list_literal_constructs(ty.handle()))
             }
             _ => false,
         };
@@ -5382,7 +5385,7 @@ impl Checker<'_> {
             return None;
         }
         let element = self.held_type(element).ok()?;
-        let ty = self.infer(value).ok()?;
+        let ty = self.held_type(self.infer(value).ok()?).ok()?;
         self.has_fact(&value.source_span(), |facts| {
             facts.has_operation_record()
                 || facts.construction.is_some()
@@ -5579,7 +5582,9 @@ impl Checker<'_> {
         // A value parameter read whole (a receiver, a subscript's base, an
         // argument) materializes its implicit copy, as the pin does.
         if self.is_value_parameter(name)
-            && let Some(ty) = self.lookup(name).and_then(|ty| self.uncrossed(ty))
+            && let Some(ty) = self
+                .lookup(name)
+                .and_then(|ty| self.uncrossed(self.asked(ty)))
         {
             return Err(TypeError::ComptimeCrossing(
                 self.materialized_collection_spelling(ty),
@@ -5626,7 +5631,7 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        self.uncrossed(ty).map_or(Ok(()), |ty| {
+        self.uncrossed(self.asked(ty)).map_or(Ok(()), |ty| {
             Err(TypeError::ComptimeCrossing(
                 self.materialized_collection_spelling(ty),
             ))
@@ -5636,8 +5641,8 @@ impl Checker<'_> {
     /// The type a compile-time value of the type `ty` would materialize to,
     /// when no implicit copy crosses it to run time. `None` for a type an
     /// instantiation has yet to close.
-    fn uncrossed(&self, ty: &Ty) -> Option<AstType> {
-        let resolved = self.asked(ty).default_literal(self.ctx);
+    fn uncrossed(&self, ty: AstType) -> Option<AstType> {
+        let resolved = ty.default_literal(self.ctx);
         (!resolved.is_symbolic(self.ctx) && !self.is_implicitly_copyable(resolved))
             .then_some(resolved)
     }
@@ -5759,7 +5764,7 @@ impl Checker<'_> {
         }
         self.record_crossing_operand(operand);
         let _position = self.comptime_position();
-        self.infer(operand)
+        self.held_type(self.infer(operand)?)
     }
 
     /// Record the parameter expression a crossing's compile-time operand
@@ -5812,13 +5817,13 @@ impl Checker<'_> {
         // as the pin materializes one: a collection or a struct that is
         // not `ImplicitlyCopyable` does not cross.
         if self.crosses_to_runtime()
-            && let Some(ty) = self.uncrossed(&ty)
+            && let Some(ty) = self.uncrossed(ty)
         {
             return Err(TypeError::ComptimeCrossing(
                 self.materialized_collection_spelling(ty),
             ));
         }
-        Ok(ty)
+        self.held_type(ty)
     }
 
     /// The parameter-list reference of the variadic pack a spread names: a
@@ -6039,8 +6044,8 @@ impl Checker<'_> {
             call.span,
         );
         Some(self.infer(&invocation).and_then(|ty| {
-            self.record_spelled_construction(call, invocation, &ty)
-                .map(|()| ty)
+            self.record_spelled_construction(call, invocation, ty)?;
+            self.held_type(ty)
         }))
     }
 
@@ -6081,8 +6086,8 @@ impl Checker<'_> {
             &mut spelled,
         );
         Some(self.infer(&spelled).and_then(|ty| {
-            self.record_spelled_construction(expression, spelled, &ty)
-                .map(|()| ty)
+            self.record_spelled_construction(expression, spelled, ty)?;
+            self.held_type(ty)
         }))
     }
 
@@ -6782,10 +6787,8 @@ impl Checker<'_> {
 
     /// `ty` as its capabilities are read: a pack's element through its bounded
     /// view ([`Self::opaque_element`]), and any other type itself.
-    pub(super) fn capable_type(&self, ty: Ty) -> Ty {
-        self.opaque_element(self.asked(&ty))
-            .and_then(|view| self.held_type(view).ok())
-            .unwrap_or(ty)
+    pub(super) fn capable_type(&self, ty: AstType) -> AstType {
+        self.opaque_element(ty).unwrap_or(ty)
     }
 
     /// Reject a type-argument list that spreads a pack beside other
@@ -6926,7 +6929,7 @@ impl Checker<'_> {
     /// for any other value.
     fn display_listed_element(&self, value: &Expr) -> Option<AstType> {
         let ctx = self.ctx;
-        let display = self.asked(&self.infer(value).ok()?);
+        let display = self.infer(value).ok()?;
         display
             .dict_elements(ctx)
             .map(|(key, _)| key)

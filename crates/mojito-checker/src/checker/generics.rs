@@ -245,19 +245,17 @@ fn solve_applied_args(
 /// `identical` clauses: a placeholder pointer origin (`Pointer[U, _]`)
 /// accepts any origin and mutability.
 fn check_custom_receiver(
-    seam: &Seam<'_>,
+    ctx: &Context,
+    printer: PrinterContext<'_>,
     func: &str,
-    declared: &Ty,
-    actual: &Ty,
+    (declared, actual): (AstType, AstType),
 ) -> Result<(), TypeError> {
-    let ctx = seam.ctx();
-    let (expected, found) = (held(seam.handle(declared))?, held(seam.handle(actual))?);
     let same_but_origins = |expected: AstType, found: AstType| {
         expected
             .erase_origins(ctx)
             .is_equal_canon(ctx, found.erase_origins(ctx))
     };
-    let matches = match (expected.pointer_lit_ref(ctx), found.pointer_lit_ref(ctx)) {
+    let matches = match (declared.pointer_lit_ref(ctx), actual.pointer_lit_ref(ctx)) {
         (Some(expected), Some(found))
             if matches!(
                 uncast(ctx, expected.origin.origin).get(ctx),
@@ -267,7 +265,7 @@ fn check_custom_receiver(
             same_space(ctx, &expected.address_space, &found.address_space)
                 && same_but_origins(AstType(expected.referent), AstType(found.referent))
         }
-        _ => same_but_origins(expected, found),
+        _ => same_but_origins(declared, actual),
     };
     if matches {
         return Ok(());
@@ -275,7 +273,9 @@ fn check_custom_receiver(
     Err(TypeError::BadCall {
         func: func.to_string(),
         reason: format!(
-            "value passed to 'self' cannot be converted from '{actual}' to '{declared}'"
+            "value passed to 'self' cannot be converted from '{}' to '{}'",
+            actual.display(printer),
+            declared.display(printer)
         ),
     })
 }
@@ -1339,7 +1339,7 @@ impl Checker<'_> {
         decls: &[ParamDecl],
         explicit: &SolvedTypes,
         earlier: (&[AstType], &[AstType]),
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let pattern = explicit.rebound_type(self.ctx, pattern);
         let names_own = |ty: AstType| {
             decls
@@ -1357,7 +1357,7 @@ impl Checker<'_> {
             return if names_own(pattern) {
                 Err(TypeError::OverloadedReference(name.clone()))
             } else {
-                self.infer_with_expected(expression, &self.held_type(pattern)?, false)
+                self.infer_with_expected(expression, pattern, false)
             };
         }
         let contextual = matches!(
@@ -1366,7 +1366,7 @@ impl Checker<'_> {
         ) || super::inference::contextual_root_span(expression).is_some();
         if contextual && !names_own(pattern) {
             return self
-                .infer_with_expected(expression, &self.held_type(pattern)?, false)
+                .infer_with_expected(expression, pattern, false)
                 .or_else(|_| self.infer(expression));
         }
         let holes = match &expression.kind {
@@ -1413,7 +1413,7 @@ impl Checker<'_> {
         }
         // A display the hole rule cannot type is left to the solved
         // parameter's check, which reports it.
-        self.infer_with_expected(expression, &self.held_type(holed)?, false)
+        self.infer_with_expected(expression, holed, false)
             .or_else(|_| self.infer(expression))
     }
 
@@ -1464,7 +1464,12 @@ impl Checker<'_> {
         });
         if signature.declared.decls().is_empty() {
             if let Some((declared, actual)) = &custom_receiver {
-                check_custom_receiver(&self.seam, name, declared, actual)?;
+                check_custom_receiver(
+                    self.ctx,
+                    self.printer(),
+                    name,
+                    (self.type_handle(declared)?, self.type_handle(actual)?),
+                )?;
             }
             let BoundParameters { attributes, .. } = self.resolve_explicit_use_params(
                 name,
@@ -1474,9 +1479,9 @@ impl Checker<'_> {
                 &[],
             )?;
             return Ok(MethodInstantiation {
-                params: params.to_vec(),
-                variadic: variadic.cloned(),
-                kw_variadic: kw_variadic.cloned(),
+                params: self.type_handles(params)?,
+                variadic: self.optional_handle(variadic)?,
+                kw_variadic: self.optional_handle(kw_variadic)?,
                 subst: SolvedTypes::default(),
                 arguments: Vec::new(),
                 declared: Vec::new(),
@@ -1586,11 +1591,11 @@ impl Checker<'_> {
                 &signature.names[index],
                 expression,
                 actual,
-                &params[index],
+                parameter,
             )?;
             let (pattern, actual) = self.reference_solve_pair(
                 signature.ref_params.get(index).and_then(Option::as_ref),
-                (parameter, self.type_handle(&actual)?),
+                (parameter, actual),
                 expression,
                 signature.declared.decls(),
             )?;
@@ -1615,13 +1620,13 @@ impl Checker<'_> {
                             Some(ArgConvention::Var)
                         )),
                     )?,
-                    None => self.type_handle(&self.solving_argument_ty(
+                    None => self.solving_argument_ty(
                         &args[position],
                         element,
                         &signature.decls(),
                         &explicit.subst,
                         (&patterns[..patterns.len() - 1], &actuals),
-                    )?)?,
+                    )?,
                 };
                 actuals.push(actual);
             }
@@ -1632,13 +1637,13 @@ impl Checker<'_> {
                 patterns.push(element);
                 pattern_arguments.push(Some(&kwargs[position].value));
                 pattern_names.push(kwargs[position].name.clone());
-                actuals.push(self.type_handle(&self.infer(&kwargs[position].value)?)?);
+                actuals.push(self.infer(&kwargs[position].value)?);
             }
             if let Some(actual) = forwarded_element {
                 patterns.push(element);
                 pattern_arguments.push(None);
                 pattern_names.push("kwargs".to_string());
-                actuals.push(self.type_handle(&actual)?);
+                actuals.push(actual);
             }
         }
         let super::call_inference::SolvedCall {
@@ -1682,7 +1687,12 @@ impl Checker<'_> {
         // `Self`'s binders to the annotation's argument by an implicit
         // `identical` clause, so no receiver conversion exists.
         if let Some((declared, actual)) = &custom_receiver {
-            check_custom_receiver(&self.seam, name, &resolve(&bound(declared))?, actual)?;
+            check_custom_receiver(
+                self.ctx,
+                self.printer(),
+                name,
+                (resolve(&bound(declared))?, self.type_handle(actual)?),
+            )?;
         }
         // A method-level type pack (`*args: *Ts`) inferred from the overflow
         // arguments resolves to the heterogeneous element list, so each
@@ -1698,7 +1708,7 @@ impl Checker<'_> {
                 tyargs.get(index)?.type_list_elements()
             });
         let resolved_variadic = match pack {
-            Some(types) => Some(held(self.seam.runtime_pack(&types))?),
+            Some(types) => Some(self.type_handle(&held(self.seam.runtime_pack(&types))?)?),
             None => variadic.map(resolve).transpose()?,
         };
         Ok(MethodInstantiation {
@@ -1726,10 +1736,10 @@ impl Checker<'_> {
         signature: &MethodSig,
         (tyargs, subst, values): (&[TyArg], &SolvedTypes, &super::origins::CallValues),
         ty: &Ty,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let expanded = expand_solved_packs(ty, &signature.decls(), tyargs);
         let substituted = self.resolve_assoc_ty(&subst.rebound(&self.seam, &expanded));
-        self.resolve_call_dependent_ty(&substituted, values)
+        self.type_handle(&self.resolve_call_dependent_ty(&substituted, values)?)
     }
 
     /// `signature` with each own value parameter's type closed under the

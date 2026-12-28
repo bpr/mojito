@@ -905,6 +905,36 @@ fn a_derived_record_holds_its_types_by_entry() {
     );
 }
 
+/// Each type the language names is the node its `Ty` imports as.
+#[test]
+fn a_type_the_language_names_is_the_node_of_its_ty() {
+    let ctx = registered_context();
+    let integer = CtValue::IntLiteral(7.into());
+    let float = CtValue::FloatLiteral(1.5.into());
+    let named = [
+        (AstType::int(&ctx), Ty::int()),
+        (AstType::scalar(&ctx, Dtype::Float64), Ty::float64()),
+        (AstType::bool(&ctx), Ty::bool()),
+        (AstType::none(&ctx), Ty::none()),
+        (AstType::error(&ctx), Ty::error()),
+        (AstType::never(&ctx), Ty::never()),
+        (
+            AstType::list_of(&ctx, AstType::int(&ctx)),
+            types::list_type(Ty::int()),
+        ),
+    ];
+    let literals = [integer, float].map(|value| {
+        (
+            AstType::of_literal_value(&ctx, &value).expect("a literal's type"),
+            Ty::of_literal_value(&value).expect("a literal's type"),
+        )
+    });
+    for (built, ty) in named.into_iter().chain(literals) {
+        assert_eq!(built.0, handle(&ctx, &ty).0, "{ty}");
+    }
+    assert!(AstType::of_literal_value(&ctx, &CtValue::Bool(true)).is_none());
+}
+
 /// A row's pair shows as its `Ty` does, reads back whole into another
 /// context, and holds no type the dialects have none for.
 #[test]

@@ -255,16 +255,16 @@ impl Checker<'_> {
     pub(super) fn copy_selected_place(
         &self,
         operand: &Expr,
-        ty: &Ty,
+        ty: AstType,
         context: &str,
     ) -> Result<(), TypeError> {
         if !self.designates_place(operand) {
             return Ok(());
         }
-        let copyable = self.is_copyable(self.asked(ty));
-        if !(copyable && self.is_implicitly_copyable(self.asked(ty))) {
+        let copyable = self.is_copyable(ty);
+        if !(copyable && self.is_implicitly_copyable(ty)) {
             return Err(TypeError::ImplicitCopy {
-                ty: ty.to_string(),
+                ty: ty.display(self.printer()).to_string(),
                 context: context.to_string(),
                 transferable: true,
                 copyable,
@@ -277,7 +277,7 @@ impl Checker<'_> {
     /// The type of `value`, which its statement discards: a transfer it
     /// spells consumes nothing, so one of storage held by reference is
     /// allowed.
-    pub(super) fn infer_discarded(&self, value: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn infer_discarded(&self, value: &Expr) -> Result<AstType, TypeError> {
         let mut transfers = Vec::new();
         let mut used = value;
         while let ExprKind::Transfer(inner) = &used.kind {
@@ -355,7 +355,7 @@ impl Checker<'_> {
     /// Record a temporary the enclosing body owns but cannot destroy — a
     /// reference result is none: a call result or display whose type's
     /// [`Self::destruction_verdict`] denies its implicit destruction.
-    pub(super) fn record_linear_temporary(&self, expr: &Expr, ty: &Ty) {
+    pub(super) fn record_linear_temporary(&self, expr: &Expr, ty: AstType) {
         if !matches!(
             expr.kind,
             ExprKind::Call { .. }
@@ -369,7 +369,7 @@ impl Checker<'_> {
         // A variant's `unsafe_get[T]()` projects its payload in place, as
         // upstream's `ref [self] T` result does.
         if !self.is_variant_projection(expr)
-            && let Some(linear) = self.destruction_verdict(self.asked(ty))
+            && let Some(linear) = self.destruction_verdict(ty)
             && self.infer_reference_value(expr).is_none()
         {
             self.linear_temporaries
@@ -441,9 +441,9 @@ impl Checker<'_> {
     pub(super) fn check_overwritten_referent(
         &self,
         target: &str,
-        referent: &Ty,
+        referent: AstType,
     ) -> Result<(), TypeError> {
-        let Some(linear) = self.destruction_verdict(self.asked(referent)) else {
+        let Some(linear) = self.destruction_verdict(referent) else {
             return Ok(());
         };
         let (var, message) = (target.to_string(), linear.message);
@@ -465,14 +465,14 @@ impl Checker<'_> {
     pub(super) fn transfer_verdict(
         &self,
         source: &Expr,
-        ty: &Ty,
+        ty: AstType,
     ) -> Result<TransferVerdict, TypeError> {
         if self.is_parameter_read(source) {
             return Err(TypeError::ParameterTransfer);
         }
         // A call's reference result is an lvalue no tracked root holds; a
         // trivial register value read through it is still copied.
-        let trivial = self.is_trivial_register_passable(self.asked(ty));
+        let trivial = self.is_trivial_register_passable(ty);
         if !trivial
             && self
                 .emitter
@@ -493,7 +493,7 @@ impl Checker<'_> {
             TransferRoot::Binding(root) => root,
         };
         // A closure's declaration owns its storage, which moves out of it.
-        if self.is_closure_storage(self.asked(ty)) || self.is_compile_time_binding(root) {
+        if self.is_closure_storage(ty) || self.is_compile_time_binding(root) {
             return Ok(TransferVerdict::PlaceMove);
         }
         if !self.binds(root) {

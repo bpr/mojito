@@ -21,9 +21,10 @@
 
 use super::Checker;
 use mojito_ast::ast::{Expr, ExprKind};
+use mojito_checked::ast_type::AstType;
 use mojito_common::error::TypeError;
 use mojito_common::token::SourceSpan;
-use mojito_types::types::Ty;
+use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 
 /// The context-free types of the expressions typed while an overload set
@@ -32,7 +33,7 @@ use std::collections::HashMap;
 pub(super) struct ArgumentMemo {
     /// How many rankings are open; the memo is empty at zero.
     depth: usize,
-    entries: HashMap<MemoKey, Result<Ty, TypeError>>,
+    entries: HashMap<MemoKey, Result<AstType, TypeError>>,
     /// The keys in the order they were typed, so a probe forgets the
     /// entries typed under it along with the facts it undoes.
     log: Vec<MemoKey>,
@@ -58,8 +59,8 @@ impl Checker<'_> {
     pub(super) fn memoized_infer(
         &self,
         expr: &Expr,
-        infer: impl FnOnce() -> Result<Ty, TypeError>,
-    ) -> Result<Ty, TypeError> {
+        infer: impl FnOnce() -> Result<AstType, TypeError>,
+    ) -> Result<AstType, TypeError> {
         if self.argument_memo.borrow().depth == 0 {
             return infer();
         }
@@ -104,7 +105,10 @@ impl Checker<'_> {
         let spelled = match &expr.kind {
             ExprKind::Call { name, .. } if expr.syntax_id.derivation().is_some() => Some((
                 name.clone(),
-                self.spelled_instances.borrow().get(&span).cloned(),
+                self.spelled_instances
+                    .borrow()
+                    .get(&span)
+                    .map(|instance| instance.0),
             )),
             _ => None,
         };
@@ -125,7 +129,7 @@ struct MemoKey {
     span: SourceSpan,
     /// The callee a construction spelled for a sugar names, and the
     /// instance it is bound to.
-    spelled: Option<(String, Option<Ty>)>,
+    spelled: Option<(String, Option<TypeHandle>)>,
     comptime_positions: usize,
     lifting_positions: usize,
     probing_literal: bool,

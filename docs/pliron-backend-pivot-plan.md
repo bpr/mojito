@@ -1302,13 +1302,14 @@ package's checked syntax.
 | W7.11 | R3576 (landed 2026-12-28) | A `where` clause is solved over `Ty`. Landed with every question the solver and overload ranking ask of a type over a handle, and the predicates over a compiled operand the `Checker`'s own. What was found is below. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 (landed 2026-12-28) | Compile-time code is checked over `Ty`. Landed with a reflection query over a closed type answered by the dialects' one rule, as the elaborator answers it, and the check's copies deleted. What was found is below. | The five files name no `TyKind`. | W7.9 |
 | W7.12a | R3748 (landed 2026-12-28) | Registering a declaration matches on `TyKind`. Landed with what registration asks of a type over its handle, and three more rules' copies over `Ty` deleted. What was found is below. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
-| W7.13 | R3578 (landed 2026-12-28) | Statements and expressions are typed over `Ty`. Landed with every question a rule asks of a type's shape over its handle. The types an expression and a call hold are still `Ty`s (W7.13a to W7.13e). What was found is below. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
+| W7.13 | R3578 (landed 2026-12-28) | Statements and expressions are typed over `Ty`. Landed with every question a rule asks of a type's shape over its handle. The types an expression and a call hold are still `Ty`s (W7.13a to W7.13f). What was found is below. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
 | W7.13a | R3751 (landed 2026-12-28) | An expression that names an overload set has a type. Landed with the kind gone, `Checker::lookup` answering a typed value alone, and a set selected by the type of its destination. What was found is below. | `Ty::overload_set` is gone. | W7.12a |
 | W7.13b | R3752 (landed 2026-12-28) | What a call's inference solves is a `Ty`. Landed with a solution a map to handles (`SolvedTypes`), put into a type by the dialects' `ParameterEvaluator`, in the resolver's two files as well. What was found is below. | No file of `mojito-checker` names `TySubst`. | W7.12a |
 | W7.13c | R3753 (landed 2026-12-28) | A rule that takes any expression's type takes a `Ty`. Landed with each such rule over handles, and the pack of a struct applied element by element bound to its list, as upstream binds it. What was found is below. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
 | W7.13d | R3754 (landed 2026-12-28) | A resolved call holds its types as `Ty`s. Landed with a call's types made handles once, when it is resolved, and a static called by the signature selected. What was found is below. | None of the four rows holds a `Ty`. | W7.13c |
-| W7.13e | R3755 | Inferring an expression gives a `Ty`. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
-| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13e |
+| W7.13e | R3755 (landed 2026-12-28) | Inferring an expression gives a `Ty`. Landed as an `AstType` from `infer` and every function that types an argument by its expected type, with the rule of each expression kind still over a `Ty` (W7.13f). What was found is below. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
+| W7.13f | R3760 | The rule of each expression kind gives a `Ty`, which `infer` converts. | No `infer_*` function names `Ty` in its signature, and `Checker::lookup` gives an `AstType`. | W7.13e |
+| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13f |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
@@ -2454,6 +2455,24 @@ package's checked syntax.
     `OverloadSet` gives the candidate it chose.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs. The static above was in no fixture.
+- What R3755 (W7.13e) found, on 2026-12-28:
+  - `infer` and the functions that take an expected type are one layer, and
+    the rule of each expression kind is another. `infer_unmemoized` and
+    `infer_impl` are where the two meet, so each kind's result is converted
+    once (W7.13f).
+  - A conversion's selection, a raise site's type, a common type, a candidate
+    method's parameters, and the instance `MemoKey` holds for a spelled
+    construction are handles too.
+  - Three rules stay over a `Ty`: an origin's solve (R3580), an MLIR op's
+    verifier, and the chain that binds a method's result
+    (`MethodInstantiation::bound_result`, `close_method_values`), whose
+    links are origin and `TyArg` rules.
+  - `AstType::non_pointer_struct` leaves out `SIMD`, as
+    `TyKind::as_non_pointer_struct` does, and `nominal_parts` does not. A
+    slice that replaces `nominal_parts` asks for the `StructType` itself.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over
+    2,182 programs. Checking the bundled library from source takes about 5%
+    longer, a type being converted where an old rule meets a moved one.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

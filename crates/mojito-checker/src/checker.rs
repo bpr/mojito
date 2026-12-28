@@ -35,12 +35,14 @@ use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::domain::known_dtype;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::types::{NeverType, ParamType, ParamTypeBody};
+use mojito_dialect::kgen::types::{NeverType, ParamType, ParamTypeBody, SimdWidthSlot};
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::{OriginPayload, import_origin};
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::ComptimeListType;
+use mojito_dialect::type_facts::casts_to_scalar;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::ScalarKind;
@@ -77,10 +79,9 @@ use mojito_types::param_expr::{
 };
 use mojito_types::types::{
     CallableDefault, ConstraintOperand, DependentType, GenericConstraint, OriginMutability,
-    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, array_element, array_parts, array_type,
-    contains_infer, dict_elements, dict_type, is_scalar_simd, list_element, list_type,
-    scalar_simd_dtype, set_element, set_type, simd_slots, tuple_elements,
-    tuple_type as nominal_tuple_type,
+    ParamDecl, SimdDtype, SimdWidth, Ty, TyArg, array_element, array_type, contains_infer,
+    dict_elements, dict_type, is_scalar_simd, list_element, list_type, set_element, set_type,
+    simd_slots, tuple_elements, tuple_type as nominal_tuple_type,
 };
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -978,7 +979,7 @@ pub struct Checker<'c> {
     /// ([`Self::infer_in_context`]): a conditional's arms convert to it
     /// when every arm does, and a tuple display's elements convert to its
     /// element types.
-    storage_contexts: RefCell<FactMap<SourceSpan, Ty>>,
+    storage_contexts: RefCell<FactMap<SourceSpan, AstType>>,
     /// Reference results a statement discards (`f.params(1)` as a
     /// statement, `_ = f.params(1)`): no value is read, so no copy is
     /// required (upstream only warns that the value is unused).
@@ -995,7 +996,7 @@ pub struct Checker<'c> {
     /// initializer list or a `type_of` call constructs, by the spelled call,
     /// when no source spelling names it (`It[T]`, `Scalar[dt]`, a raw list's
     /// `TypeList`): the call binds the struct's parameters against it.
-    spelled_instances: RefCell<HashMap<SourceSpan, Ty>>,
+    spelled_instances: RefCell<HashMap<SourceSpan, AstType>>,
     /// The initializer's own parameter list of each explicit
     /// `T.__init__[ks](…)` the checker spelled as the construction `T(…)`,
     /// by the spelled call: the construction binds it to the selected
@@ -1037,7 +1038,7 @@ pub struct Checker<'c> {
     /// Whether each enclosing body returns upstream's `!kgen.deferred`, so
     /// runs only at compile time and reads untyped attributes as values.
     deferred_result_bodies: Vec<bool>,
-    raising_context: Vec<Option<Ty>>,
+    raising_context: Vec<Option<AstType>>,
     handled_raise_depth: usize,
     /// One frame per enclosing handling `try` body, innermost last: every
     /// raise site checked in it, in first-raise order, as upstream's lazy
@@ -1193,8 +1194,8 @@ impl<'c> Checker<'c> {
 
     /// The type a raising callee that declares `error` raises: the library's
     /// `Error` when it names none.
-    fn raised_type(&self, error: Option<AstType>) -> Result<AstType, TypeError> {
-        error.map_or_else(|| self.type_handle(&Ty::error()), Ok)
+    fn raised_type(&self, error: Option<AstType>) -> AstType {
+        error.unwrap_or_else(|| AstType::error(self.ctx))
     }
 
     /// [`Self::held_type`] of each of `types`.
@@ -1204,15 +1205,13 @@ impl<'c> Checker<'c> {
 
     /// The reference `ty` is the type of, as the check's rules still over a
     /// `RefTy` read it ([`Seam::held_reference`]).
-    fn held_reference(&self, ty: &Ty) -> Option<mojito_types::origin::RefTy> {
-        self.seam.held_reference(self.asked(ty))
+    fn held_reference(&self, ty: AstType) -> Option<mojito_types::origin::RefTy> {
+        self.seam.held_reference(ty)
     }
 
     /// The type a read of a value of `ty` has: a reference is read through.
-    fn read_through(&self, ty: &Ty) -> Result<Ty, TypeError> {
-        self.asked(ty)
-            .referent(self.ctx)
-            .map_or_else(|| Ok(ty.clone()), |referent| self.held_type(referent))
+    fn read_through(&self, ty: AstType) -> AstType {
+        ty.referent(self.ctx).unwrap_or(ty)
     }
 
     /// The type a collector of `element`s binds its argument `index` at: a
@@ -1524,14 +1523,13 @@ impl<'c> Checker<'c> {
 
     fn raising_allowed(&self) -> bool {
         self.handled_raise_depth > 0
-            || self.raising_context.last().is_some_and(|error| {
-                error
-                    .as_ref()
-                    .is_some_and(|ty| !self.is_never(self.asked(ty)))
-            })
+            || self
+                .raising_context
+                .last()
+                .is_some_and(|error| error.is_some_and(|ty| !self.is_never(ty)))
     }
 
-    fn require_error(&self, operation: impl Into<String>, error: Ty) -> Result<(), TypeError> {
+    fn require_error(&self, operation: impl Into<String>, error: AstType) -> Result<(), TypeError> {
         self.require_error_at(RaiseSiteKind::Fixed, operation, error)
     }
 
@@ -1544,9 +1542,9 @@ impl<'c> Checker<'c> {
         &self,
         span: SourceSpan,
         operation: impl Into<String>,
-        error: Ty,
+        error: AstType,
     ) -> Result<(), TypeError> {
-        self.record_call_effect(span.clone(), error.clone());
+        self.record_call_effect(span.clone(), self.held_type(error)?);
         self.require_error_at(RaiseSiteKind::Call(span), operation, error)
     }
 
@@ -1554,7 +1552,12 @@ impl<'c> Checker<'c> {
     /// type the value raises: inside a handling `try` the site joins the
     /// body's unification ([`Self::unify_try_errors`]), which converts the
     /// value where its type is not the unified one.
-    fn require_raise_value(&self, value: &Expr, source: Ty, error: Ty) -> Result<(), TypeError> {
+    fn require_raise_value(
+        &self,
+        value: &Expr,
+        source: AstType,
+        error: AstType,
+    ) -> Result<(), TypeError> {
         self.require_error_at(
             RaiseSiteKind::Value {
                 expr: value.clone(),
@@ -1567,11 +1570,11 @@ impl<'c> Checker<'c> {
 
     /// The error type a `raise` here propagates out of the function: the
     /// declared one, outside every `try` body that handles it.
-    fn propagated_error(&self) -> Option<&Ty> {
+    fn propagated_error(&self) -> Option<AstType> {
         (self.handled_raise_depth == 0)
-            .then(|| self.raising_context.last())
+            .then(|| self.raising_context.last().copied())
             .flatten()
-            .and_then(Option::as_ref)
+            .flatten()
     }
 
     /// Open a handling `try` body's raise-site frame.
@@ -1599,20 +1602,24 @@ impl<'c> Checker<'c> {
     /// fails on an ambiguous merge too), else `Error` when every raised
     /// type converts to it implicitly. Each site raising another type
     /// converts to the unified one at its raise.
-    fn unify_try_errors(&self, sites: &[RaiseSite]) -> Result<Ty, TypeError> {
-        let mut distinct: Vec<&Ty> = Vec::new();
+    fn unify_try_errors(&self, sites: &[RaiseSite]) -> Result<AstType, TypeError> {
+        let mut distinct: Vec<AstType> = Vec::new();
         for site in sites {
-            if !distinct.contains(&&site.ty) {
-                distinct.push(&site.ty);
+            if !distinct
+                .iter()
+                .any(|known| known.is_equal_canon(self.ctx, site.ty))
+            {
+                distinct.push(site.ty);
             }
         }
+        let error = AstType::error(self.ctx);
         let Some((first, rest)) = distinct.split_first() else {
-            return Ok(Ty::error());
+            return Ok(error);
         };
-        let mut merged = Some((*first).clone());
+        let mut merged = Some(*first);
         for next in rest {
             let Some(ty) = merged else { break };
-            merged = match self.common_type(&ty, next, None)? {
+            merged = match self.common_type(ty, *next, None)? {
                 operators::CommonType::Common(common) => Some(common),
                 operators::CommonType::Ambiguous | operators::CommonType::Incompatible => None,
             };
@@ -1620,18 +1627,20 @@ impl<'c> Checker<'c> {
         let unified = if let Some(ty) = merged {
             ty
         } else {
-            let error = Ty::error();
             for ty in &distinct {
-                if !self.converts_implicitly(ty, &error)? {
+                if !self.converts_implicitly(*ty, error)? {
                     return Err(TypeError::TryErrorUnification {
-                        types: distinct.iter().map(ToString::to_string).collect(),
+                        types: distinct
+                            .iter()
+                            .map(|ty| ty.display(self.printer()).to_string())
+                            .collect(),
                     });
                 }
             }
             error
         };
         for site in sites {
-            self.convert_raise_site(site, &unified)?;
+            self.convert_raise_site(site, unified)?;
         }
         Ok(unified)
     }
@@ -1642,20 +1651,22 @@ impl<'c> Checker<'c> {
     /// call's or a re-raising `try`'s error through the recorded
     /// `raise_conversion`; a site without a conversion seam must raise
     /// `to` already.
-    fn convert_raise_site(&self, site: &RaiseSite, to: &Ty) -> Result<(), TypeError> {
+    fn convert_raise_site(&self, site: &RaiseSite, to: AstType) -> Result<(), TypeError> {
         let mismatch = || TypeError::RaiseTypeMismatch {
-            expected: to.to_string(),
-            found: site.ty.to_string(),
+            expected: to.display(self.printer()).to_string(),
+            found: site.ty.display(self.printer()).to_string(),
         };
         match &site.at {
             RaiseSiteKind::Value { expr, source } => {
-                if source != to && !self.record_implicit_conversion(expr, source, to)? {
+                if !source.is_equal_canon(self.ctx, to)
+                    && !self.record_implicit_conversion(expr, *source, to)?
+                {
                     return Err(mismatch());
                 }
             }
-            _ if site.ty == *to => {}
+            _ if site.ty.is_equal_canon(self.ctx, to) => {}
             RaiseSiteKind::Call(span) | RaiseSiteKind::Reraise(span) => {
-                let conversion = self.raise_conversion(&site.ty, to)?.ok_or_else(mismatch)?;
+                let conversion = self.raise_conversion(site.ty, to)?.ok_or_else(mismatch)?;
                 self.record_at(span.clone()).raise_conversion = Some(Box::new(conversion));
             }
             RaiseSiteKind::Fixed => return Err(mismatch()),
@@ -1667,7 +1678,7 @@ impl<'c> Checker<'c> {
         &self,
         site: RaiseSiteKind,
         operation: impl Into<String>,
-        error: Ty,
+        error: AstType,
     ) -> Result<(), TypeError> {
         if self.resolving_accessor_only.get() {
             return Ok(());
@@ -1695,19 +1706,19 @@ impl<'c> Checker<'c> {
             }
             return Ok(());
         }
-        if let Some(Some(expected)) = self.raising_context.last() {
-            if *expected == error {
+        if let Some(Some(expected)) = self.raising_context.last().copied() {
+            if expected.is_equal_canon(self.ctx, error) {
                 return Ok(());
             }
             if let RaiseSiteKind::Call(span) | RaiseSiteKind::Reraise(span) = site
-                && let Some(conversion) = self.raise_conversion(&error, expected)?
+                && let Some(conversion) = self.raise_conversion(error, expected)?
             {
                 self.record_at(span).raise_conversion = Some(Box::new(conversion));
                 return Ok(());
             }
             return Err(TypeError::RaiseTypeMismatch {
-                expected: expected.to_string(),
-                found: error.to_string(),
+                expected: expected.display(self.printer()).to_string(),
+                found: error.display(self.printer()).to_string(),
             });
         }
         if self.raising_allowed() {
@@ -1722,8 +1733,8 @@ impl<'c> Checker<'c> {
     /// neither raises nor borrows its source.
     fn raise_conversion(
         &self,
-        from: &Ty,
-        to: &Ty,
+        from: AstType,
+        to: AstType,
     ) -> Result<Option<mojito_checked::checked::ConversionMaterialization>, TypeError> {
         let Some(selected) = self
             .implicit_conversion_constructor(from, to)?
@@ -1738,10 +1749,10 @@ impl<'c> Checker<'c> {
         Ok(Some(mojito_checked::checked::ConversionMaterialization {
             instantiated_args: self.conversion_instantiation(&selected, None)?,
             constructor: selected.target,
-            ty: to.clone(),
+            ty: self.held_type(to)?,
             reads: !selected.consumes_source,
             by_address: !selected.consumes_source
-                && (selected.declared_by_address.is_none() || self.memory_only(self.asked(from))),
+                && (selected.declared_by_address.is_none() || self.memory_only(from)),
         }))
     }
 
@@ -1828,7 +1839,7 @@ impl<'c> Checker<'c> {
             let checked = { self.fact(&expression.source_span(), |facts| facts.ty.as_ref()) };
             match checked {
                 Some(ty) => Ok(ty),
-                None => self.infer(expression),
+                None => self.infer(expression).and_then(|ty| self.held_type(ty)),
             }
         };
         let mut types = Vec::with_capacity(1 + param_args.len() + args.len() + kwargs.len());
@@ -2032,7 +2043,7 @@ impl<'c> Checker<'c> {
 
     /// Whether `ty` converts to `Int` with no constructor.
     fn converts_to_int(&self, ty: AstType) -> bool {
-        self.converts_by_origins(ty, self.asked(&Ty::int()))
+        self.converts_by_origins(ty, AstType::int(self.ctx))
     }
 
     /// `from` and `to` with each origin's `mut=` argument unsolved where
@@ -2148,35 +2159,32 @@ impl<'c> Checker<'c> {
     fn record_refined_conversion(
         &self,
         expression: &Expr,
-        from: &Ty,
-        to: &Ty,
-        convert: impl FnOnce(&Expr, &Ty, &Ty) -> Result<bool, TypeError>,
+        from: AstType,
+        to: AstType,
+        convert: impl FnOnce(&Expr, AstType, AstType) -> Result<bool, TypeError>,
     ) -> Result<Option<bool>, TypeError> {
-        let (held, expected) = (self.asked(from), self.asked(to));
-        let Some((from_arm, to_arm)) = self.refined_conversion(held, expected) else {
+        let Some((from_arm, to_arm)) = self.refined_conversion(from, to) else {
             return Ok(None);
         };
-        if self.unrefined_value_coerces(held, expected) {
+        if self.unrefined_value_coerces(from, to) {
             return Ok(None);
         }
-        let refined_from = from_arm.0 != held.0;
-        let coerces = self.unrefined_value_coerces(from_arm, to_arm);
-        let to_arm = self.held_type(to_arm)?;
-        if coerces {
+        let refined_from = from_arm.0 != from.0;
+        if self.unrefined_value_coerces(from_arm, to_arm) {
             if refined_from {
-                self.record_rebind(expression, from, to);
+                self.record_rebind(expression, &self.held_type(from)?, &self.held_type(to)?);
             } else {
-                self.record_literal_materializations(expression, from, &to_arm)?;
-                self.record_conversion_rebind(expression, &to_arm, to);
+                self.record_literal_materializations(expression, from, to_arm)?;
+                self.record_conversion_rebind(expression, to_arm, to)?;
             }
             return Ok(Some(true));
         }
         if refined_from {
             return Ok(None);
         }
-        let converted = convert(expression, from, &to_arm)?;
+        let converted = convert(expression, from, to_arm)?;
         if converted {
-            self.record_conversion_rebind(expression, &to_arm, to);
+            self.record_conversion_rebind(expression, to_arm, to)?;
         }
         Ok(Some(converted))
     }
@@ -2426,8 +2434,8 @@ impl<'c> Checker<'c> {
     /// (temporary-origin inference).
     fn implicit_conversion_target(
         &self,
-        source: (&Ty, Option<&Expr>),
-        to: &Ty,
+        source: (AstType, Option<&Expr>),
+        to: AstType,
     ) -> Result<Option<(String, Option<bool>)>, TypeError> {
         Ok(self
             .probe(|| self.source_conversion_constructor(source, to))?
@@ -2441,13 +2449,13 @@ impl<'c> Checker<'c> {
     /// source place is not implicitly copied.
     pub(super) fn storage_conversion_borrows_source(
         &self,
-        found: &Ty,
-        expected: Option<&Ty>,
+        found: AstType,
+        expected: Option<AstType>,
     ) -> bool {
         let Some(expected) = expected else {
             return false;
         };
-        if self.value_coerces(self.asked(found), self.asked(expected)) {
+        if self.value_coerces(found, expected) {
             return false;
         }
         matches!(
@@ -2466,8 +2474,8 @@ impl<'c> Checker<'c> {
     /// before converting it.
     fn implicit_conversion_constructor(
         &self,
-        from: &Ty,
-        to: &Ty,
+        from: AstType,
+        to: AstType,
     ) -> Result<Option<SelectedConversion>, TypeError> {
         self.source_conversion_constructor((from, None), to)
     }
@@ -2479,8 +2487,8 @@ impl<'c> Checker<'c> {
     /// ([`Self::conversion_constructor_parameter`]).
     fn source_conversion_constructor(
         &self,
-        (from, source): (&Ty, Option<&Expr>),
-        to: &Ty,
+        (from, source): (AstType, Option<&Expr>),
+        to: AstType,
     ) -> Result<Option<SelectedConversion>, TypeError> {
         if let Some(selected) = self.direct_conversion_constructor((from, source), to)? {
             return Ok(Some(selected));
@@ -2495,23 +2503,22 @@ impl<'c> Checker<'c> {
     /// materialized temporary, select nothing here.
     fn materializing_conversion_constructor(
         &self,
-        from: &Ty,
-        to: &Ty,
+        from: AstType,
+        to: AstType,
     ) -> Result<Option<SelectedConversion>, TypeError> {
-        let Some(target) = self
-            .materialization_target(from)
-            .filter(|target| target != to && self.materializes_by_construction(from))
-        else {
+        let Some(target) = self.materialization_target(from).filter(|target| {
+            !target.is_equal_canon(self.ctx, to) && self.materializes_by_construction(from)
+        }) else {
             return Ok(None);
         };
         let Some(materialize) = self
-            .direct_conversion_constructor((from, None), &target)?
+            .direct_conversion_constructor((from, None), target)?
             .filter(|selected| selected.error.is_none() && selected.source_borrow.is_none())
         else {
             return Ok(None);
         };
         let Some(selected) = self
-            .direct_conversion_constructor((&target, None), to)?
+            .direct_conversion_constructor((target, None), to)?
             .filter(|selected| selected.source_borrow.is_none())
         else {
             return Ok(None);
@@ -2523,8 +2530,8 @@ impl<'c> Checker<'c> {
                 by_address: !selected.consumes_source
                     && selected
                         .declared_by_address
-                        .unwrap_or_else(|| self.memory_only(self.asked(&target))),
-                ty: target,
+                        .unwrap_or_else(|| self.memory_only(target)),
+                ty: self.held_type(target)?,
                 instantiated_args,
                 reads: !selected.consumes_source,
             }),
@@ -2544,10 +2551,9 @@ impl<'c> Checker<'c> {
         selected: &SelectedConversion,
         source: Option<&Expr>,
     ) -> Result<Vec<TyArg>, TypeError> {
-        let constructed = &selected.constructed;
-        let instance = self.asked(constructed);
-        let Some(applied) =
-            (instance.dyn_cast::<StructType>(self.ctx)).filter(|_| !instance.is_pointer(self.ctx))
+        let constructed = selected.constructed;
+        let Some(applied) = (constructed.dyn_cast::<StructType>(self.ctx))
+            .filter(|_| !constructed.is_pointer(self.ctx))
         else {
             return Ok(Vec::new());
         };
@@ -2565,10 +2571,11 @@ impl<'c> Checker<'c> {
                     (id, &origin),
                     |decl| self.origin_mutability_slot(decl, &origin, lent.as_ref()),
                 )?,
-                None => constructed.clone(),
+                None => constructed,
             },
-            _ => constructed.clone(),
+            _ => constructed,
         };
+        let constructed = self.held_type(constructed)?;
         let Some((name, arguments)) = mojito_types::types::nominal_parts(&constructed) else {
             return Ok(Vec::new());
         };
@@ -2612,18 +2619,19 @@ impl<'c> Checker<'c> {
     fn instance_with_origin(
         &self,
         params: &[ParamDecl],
-        instance: &Ty,
+        instance: AstType,
         (id, origin): (
             mojito_types::origin::OriginParamId,
             &mojito_types::origin::Origin,
         ),
         mutability: impl Fn(&ParamDecl) -> ParamExpr,
-    ) -> Result<Ty, TypeError> {
-        let Some((name, arguments)) = mojito_types::types::nominal_parts(instance) else {
-            return Ok(instance.clone());
+    ) -> Result<AstType, TypeError> {
+        let ty = self.held_type(instance)?;
+        let Some((name, arguments)) = mojito_types::types::nominal_parts(&ty) else {
+            return Ok(instance);
         };
         if arguments.len() != params.len() {
-            return Ok(instance.clone());
+            return Ok(instance);
         }
         let governing = match struct_origin_decl(params, id) {
             Some(ParamDecl::Origin {
@@ -2649,7 +2657,7 @@ impl<'c> Checker<'c> {
         // A raw `_mlir_origin` binder holds the origin its sibling now does.
         let mut arguments = arguments;
         ParamDecl::place_raw_origins(params, &mut arguments);
-        self.instance_of(name, &arguments)
+        held(self.seam.applied(name, &arguments))
     }
 
     /// The instance the converting constructor `sig` of `name` builds
@@ -2664,21 +2672,22 @@ impl<'c> Checker<'c> {
         name: &str,
         sig: &MethodSig,
         origins: &crate::checker::origins::ConstructorOriginBindings,
-        to: &Ty,
-    ) -> Result<Ty, TypeError> {
+        to: AstType,
+    ) -> Result<AstType, TypeError> {
         let (Some(refined), Some(instance)) = (&sig.refined_self, self.self_instance_ty(name))
         else {
-            return Ok(to.clone());
+            return Ok(to);
         };
+        let target = self.held_type(to)?;
         let (Some((_, refinement)), Some((_, binders)), Some((_, target))) = (
             mojito_types::types::nominal_parts(refined.ty()),
             mojito_types::types::nominal_parts(&instance),
-            mojito_types::types::nominal_parts(to),
+            mojito_types::types::nominal_parts(&target),
         ) else {
-            return Ok(to.clone());
+            return Ok(to);
         };
         if refinement.len() != target.len() || binders.len() != target.len() {
-            return Ok(to.clone());
+            return Ok(to);
         }
         let mut arguments: Vec<TyArg> = refinement
             .iter()
@@ -2713,7 +2722,7 @@ impl<'c> Checker<'c> {
                 }
             }
         }
-        self.instance_of(name, &arguments)
+        held(self.seam.applied(name, &arguments))
     }
 
     /// Whether `sig`'s refined `out self`, with the own origin binders
@@ -2786,13 +2795,14 @@ impl<'c> Checker<'c> {
     /// called on `source` when the site has it.
     fn direct_conversion_constructor(
         &self,
-        (from, source): (&Ty, Option<&Expr>),
-        to: &Ty,
+        (from, source): (AstType, Option<&Expr>),
+        to: AstType,
     ) -> Result<Option<SelectedConversion>, TypeError> {
         // `SIMD`'s declared `@implicit` initializers take every dtype; an
         // instance their body rejects fails its own assert.
-        let Some((name, args)) = mojito_types::types::nominal_parts(to)
-            .filter(|_| !to.is_pointer() && !to.is_string_literal())
+        let target = self.held_type(to)?;
+        let Some((name, args)) = mojito_types::types::nominal_parts(&target)
+            .filter(|_| !to.is_pointer(self.ctx) && !to.is_string_literal(self.ctx))
         else {
             return Ok(None);
         };
@@ -2838,7 +2848,7 @@ impl<'c> Checker<'c> {
                                 sig.declared.decls(),
                                 &origins::declared_origin_binders(sig.declared.decls())
                                     .collect::<Vec<_>>(),
-                                to,
+                                &target,
                             )
                         })
                     })
@@ -2860,19 +2870,19 @@ impl<'c> Checker<'c> {
                         .bind_callee_origins(
                             name,
                             &sig.names,
-                            std::slice::from_ref(&parameter),
-                            &[(0, from)],
+                            &[self.held_type(parameter).ok()?],
+                            &[(0, &self.held_type(from).ok()?)],
                             origins::CalleeBinders::Declared(
                                 origins::declared_origin_binders(sig.declared.decls()).collect(),
                             ),
                         )
                         .ok()?,
                 };
-                let parameter = origins.substitute(&self.seam, &parameter);
+                let parameter = origins.bind(&self.seam, parameter);
                 // Selected from the type alone, the source lends no place an
                 // own binder's refinement could be judged at.
                 let judged = source.is_some() || declarations::own_reference_binder(sig).is_none();
-                if judged && !self.solved_refinement_is(name, sig, &origins, to) {
+                if judged && !self.solved_refinement_is(name, sig, &origins, &target) {
                     return None;
                 }
                 let own_mutabilities = self.own_origin_mutabilities(sig.declared.decls(), &origins);
@@ -2903,17 +2913,20 @@ impl<'c> Checker<'c> {
                     constructed,
                     lent_mutable,
                 );
-                if from.is_generic_function() && parameter.is_generic_function() {
+                if [from, parameter]
+                    .iter()
+                    .all(|ty| ty.generic_func(self.ctx).is_some())
+                {
                     parametric_parameter.set(true);
                 }
-                (self.converts_by_origins(self.asked(from), self.asked(&parameter))
-                    && literal_admits_parameter(from, &parameter)
-                    && literal_conversion_reaches(from, to))
+                (self.converts_by_origins(from, parameter)
+                    && literal_admits_parameter(self.ctx, from, parameter)
+                    && literal_conversion_reaches(self.ctx, from, to))
                 .then_some((sig, parameter, own))
             })
             .collect::<Vec<_>>();
         if matches.is_empty() && parametric_parameter.get() {
-            return Err(parametric_runtime_closure(from));
+            return Err(parametric_runtime_closure(&self.held_type(from)?));
         }
         // A candidate binding the source to a regular parameter beats one
         // collecting it, as a call prefers a non-variadic overload.
@@ -2930,15 +2943,16 @@ impl<'c> Checker<'c> {
         // Within each tier a constructor without parameters of its own beats
         // a generic one, as an equal-cost overload with fewer parameters
         // does.
-        let exactly = |source: Option<&Ty>| {
+        let exactly = |source: Option<AstType>| {
             matches
                 .iter()
-                .filter(|(_, parameter, _)| source.is_none_or(|source| parameter == source))
+                .filter(|(_, parameter, _)| {
+                    source.is_none_or(|source| parameter.is_equal_canon(self.ctx, source))
+                })
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        let default_literal = mojito_types::types::default_literal(from);
-        let tiers = [Some(from), Some(&default_literal), None].map(exactly);
+        let tiers = [Some(from), Some(from.default_literal(self.ctx)), None].map(exactly);
         let matches = tiers
             .iter()
             .flat_map(|tier| {
@@ -2984,7 +2998,7 @@ impl<'c> Checker<'c> {
                 );
                 let error = sig
                     .raises
-                    .then(|| sig.error.clone().map_or_else(Ty::error, TableType::into_ty));
+                    .then(|| self.raised_type(sig.error.as_ref().map(TableType::handle)));
                 let declared_by_address = sig.params.first().map(|declared| {
                     self.declared_by_address(
                         sig.conventions.first().copied().flatten(),
@@ -2996,13 +3010,13 @@ impl<'c> Checker<'c> {
                     source_borrow,
                     consumes_source,
                     error,
-                    parameter: parameter.clone(),
+                    parameter: *parameter,
                     declared_by_address,
                     own_arguments: own_arguments.clone(),
                     own_decls: sig.declared.decls().to_vec(),
                     own_mutabilities: own_mutabilities.clone(),
                     own_origins: own_origins.clone(),
-                    constructed: constructed.clone(),
+                    constructed: *constructed,
                     borrowed_origin: source_borrow
                         .and_then(|_| sig.origin_binders.first())
                         .and_then(Option::as_ref)
@@ -3013,7 +3027,11 @@ impl<'c> Checker<'c> {
             }
             _ => Err(TypeError::BadCall {
                 func: name.clone(),
-                reason: format!("ambiguous implicit conversion from '{from}' to '{to}'"),
+                reason: format!(
+                    "ambiguous implicit conversion from '{from}' to '{to}'",
+                    from = from.display(self.printer()),
+                    to = to.display(self.printer())
+                ),
             }),
         }
     }
@@ -3026,8 +3044,8 @@ impl<'c> Checker<'c> {
     fn record_constructor_conversion(
         &self,
         expression: &Expr,
-        from: &Ty,
-        to: &Ty,
+        from: AstType,
+        to: AstType,
     ) -> Result<bool, TypeError> {
         if let Some(converted) =
             self.record_refined_conversion(expression, from, to, |expression, from, to| {
@@ -3055,9 +3073,9 @@ impl<'c> Checker<'c> {
     fn record_selected_conversion(
         &self,
         expression: &Expr,
-        from: &Ty,
+        from: AstType,
         selected: SelectedConversion,
-        to: &Ty,
+        to: AstType,
     ) -> Result<(), TypeError> {
         // A constructor restates its struct's parameters, so the conversion
         // passes the constructed instance's binder prefix, then the
@@ -3076,9 +3094,9 @@ impl<'c> Checker<'c> {
         let span = expression.source_span();
         let mut conversion = mojito_checked::checked::ImplicitConstruct {
             constructor: SymbolRef::new(target.as_str()),
-            ty: to.clone(),
+            ty: self.held_type(to)?,
             instantiated_args: instantiation,
-            raises: error.clone(),
+            raises: error.map(|error| self.held_type(error)).transpose()?,
             source_literal: None,
             materialization: None,
             source: mojito_checked::checked::ConversionSource::Owned,
@@ -3086,31 +3104,24 @@ impl<'c> Checker<'c> {
         };
         // Upstream converts a literal source to the constructor's parameter
         // (`#pop.int_literal_convert`) before the `@implicit` call.
-        if from.kind().is_numeric_literal()
-            && (parameter.is_int()
-                || parameter.is_uint()
-                || parameter.is_float64()
-                || parameter
-                    .as_simd()
-                    .is_some_and(|(_, width)| !width.is_inferred()))
-        {
+        if from.is_numeric_literal(self.ctx) && parameter.is_sized_vector(self.ctx) {
             if let Some(value) = self.exact_literal_value(expression)
-                && !self.literal_value_fits_target(&value, &parameter)
+                && !self.literal_value_fits_target(&value, parameter)
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: parameter.to_string(),
-                    found: from.to_string(),
+                    expected: parameter.display(self.printer()).to_string(),
+                    found: from.display(self.printer()).to_string(),
                     context: format!("numeric literal materialization of '{value}'"),
                 });
             }
-            conversion.source_literal = Some(parameter);
+            conversion.source_literal = Some(self.held_type(parameter)?);
         }
         // A materialized source is the conversion's own temporary.
         if materialization.is_some() {
             conversion.materialization = materialization;
         } else if !consumes_source
             && source_borrow.is_none()
-            && declared_by_address.unwrap_or_else(|| self.memory_only(self.asked(from)))
+            && declared_by_address.unwrap_or_else(|| self.memory_only(from))
         {
             conversion.source = mojito_checked::checked::ConversionSource::Read;
         }
@@ -3137,8 +3148,8 @@ impl<'c> Checker<'c> {
     fn record_implicit_conversion(
         &self,
         expression: &Expr,
-        from: &Ty,
-        to: &Ty,
+        from: AstType,
+        to: AstType,
     ) -> Result<bool, TypeError> {
         // A spelled sugar (`type_of(x)()`) is its construction in place:
         // the conversion is the construction's, beside the adjustment
@@ -3148,22 +3159,23 @@ impl<'c> Checker<'c> {
         }
         // A function's reference at the type it inflated to where it bound
         // a `def(...)` bound ([`Self::inflate_function_argument`]).
-        if self.inflates_to(self.asked(from), self.asked(to))
-            && let Some(signature) = self.inflated_signature(self.asked(to))
+        if self.inflates_to(from, to)
+            && let Some(signature) = self.inflated_signature(to)
         {
-            let signature = self.held_type(signature)?;
+            let (ty, signature) = (self.held_type(to)?, self.held_type(signature)?);
             // The inflation is the reference's one operation record.
             let mut record = self.record_at(expression.source_span());
             record.clear_operation_record();
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Inflate {
-                    ty: to.clone(),
+                    ty,
                     signature,
                 }));
             return Ok(true);
         }
-        if let Some((dtype, SimdWidth::Known(1))) = to.as_simd()
-            && splats_to(from, &dtype)
+        if let Some(vector) = to.simd(self.ctx)
+            && vector.width == SimdWidthSlot::Known(1)
+            && from.splats_to(self.ctx, &vector.dtype)
         {
             self.record_literal_materializations(expression, from, to)?;
             return Ok(true);
@@ -3175,7 +3187,7 @@ impl<'c> Checker<'c> {
         {
             return Ok(converted);
         }
-        if self.unrefined_value_coerces(self.asked(from), self.asked(to)) {
+        if self.unrefined_value_coerces(from, to) {
             self.record_literal_materializations(expression, from, to)?;
             return Ok(true);
         }
@@ -3201,16 +3213,16 @@ impl<'c> Checker<'c> {
     fn record_literal_materializations(
         &self,
         expression: &Expr,
-        from: &Ty,
-        to: &Ty,
+        from: AstType,
+        to: AstType,
     ) -> Result<(), TypeError> {
         if let Some(construction) = self.spelled_construction(expression) {
             return self.record_literal_materializations(&construction, from, to);
         }
         // Upstream's implicit `Bool` to `SIMD[DType.bool, n]` constructor,
         // which asserts one lane: the conversion is that constructor's call.
-        if from.is_bool()
-            && let Some((_, width)) = to.as_simd()
+        if from.is_bool(self.ctx)
+            && let Some((_, width)) = self.held_type(to)?.as_simd()
         {
             self.record_instance_assertion(
                 &expression.source_span(),
@@ -3222,19 +3234,14 @@ impl<'c> Checker<'c> {
                 None => Ok(()),
             };
         }
-        let scalar_boundary = from.kind().is_numeric_literal()
-            && (to.is_int()
-                || to.is_uint()
-                || to.is_float64()
-                || to.as_simd().is_some_and(|(_, width)| !width.is_inferred()));
-
-        if scalar_boundary {
+        if from.is_numeric_literal(self.ctx) && to.is_sized_vector(self.ctx) {
+            let target = self.held_type(to)?;
             if let Some(value) = self.exact_literal_value(expression)
                 && !self.literal_value_fits_target(&value, to)
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: to.to_string(),
-                    found: from.to_string(),
+                    expected: to.display(self.printer()).to_string(),
+                    found: from.display(self.printer()).to_string(),
                     context: format!("numeric literal materialization of '{value}'"),
                 });
             }
@@ -3242,7 +3249,7 @@ impl<'c> Checker<'c> {
             // stays the literal, converted where it is used.
             let mut record = self.record_at(expression.source_span());
             if let Some((_, literal_target)) = record.param_constant_mut() {
-                *literal_target = Some(to.clone());
+                *literal_target = Some(target);
                 return Ok(());
             }
             // Upstream's `@implicit SIMD.__init__(FloatLiteral)` is no
@@ -3253,7 +3260,7 @@ impl<'c> Checker<'c> {
             let literal_typed = record.ty.as_ref().is_some_and(Ty::is_float_literal);
             drop(record);
             if literal_typed
-                && from.kind().is_float_literal()
+                && from.is_float_literal(self.ctx)
                 && self
                     .structs
                     .get(LangItem::Simd.linked())
@@ -3273,7 +3280,7 @@ impl<'c> Checker<'c> {
             }
             record.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Materialize {
-                    target: to.clone(),
+                    target,
                 }));
             if let Some(temporary) = &mut record.materialized_temporary {
                 temporary.mutable = true;
@@ -3281,9 +3288,9 @@ impl<'c> Checker<'c> {
             return Ok(());
         }
 
-        let list = |ty: &Ty| {
-            let list = self.asked(ty).dyn_cast::<ComptimeListType>(self.ctx)?.0;
-            self.held_type(list).ok()
+        let list = |ty: AstType| {
+            ty.dyn_cast::<ComptimeListType>(self.ctx)
+                .map(|list| AstType(list.0))
         };
         if let (Some(actual), Some(expected)) = (list(from), list(to)) {
             let values = match &expression.kind {
@@ -3294,7 +3301,7 @@ impl<'c> Checker<'c> {
                 _ => None,
             };
             for value in values.into_iter().flatten() {
-                self.record_literal_materializations(value, &actual, &expected)?;
+                self.record_literal_materializations(value, actual, expected)?;
             }
         }
         Ok(())
@@ -3314,34 +3321,19 @@ impl<'c> Checker<'c> {
             .cloned()
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "TODO: make an associated function or use the receiver"
-    )]
-    fn literal_value_fits_target(&self, value: &CtValue, target: &Ty) -> bool {
-        // An integer literal converts at any lane (a `bool` one to whether it
-        // is nonzero), as upstream's unconstrained `SIMD.__init__(IntLiteral)`
-        // does. A literal's fit into a symbolic lane is the instantiation's
-        // to check.
-        match (value, target.kind()) {
-            (CtValue::IntLiteral(_), kind)
-                if kind
-                    .as_simd()
-                    .is_some_and(|(_, width)| !width.is_inferred()) =>
-            {
-                true
-            }
-            (CtValue::FloatLiteral(_), kind)
-                if let Some((dtype, width)) = kind.as_simd()
-                    && !width.is_inferred() =>
-            {
-                dtype.licenses(Dtype::is_float)
-            }
-            (value, kind) if kind.is_int() || kind.is_uint() || kind.is_float64() => {
-                value.clone().materialize_as(target).is_some()
-            }
-            _ => false,
-        }
+    /// Whether the numeric literal `value` converts to `target`. An integer
+    /// one does at any lane (a `bool` one to whether it is nonzero), as
+    /// upstream's unconstrained `SIMD.__init__(IntLiteral)` does. A literal's
+    /// fit into a symbolic lane is the instantiation's to check.
+    fn literal_value_fits_target(&self, value: &CtValue, target: AstType) -> bool {
+        target.is_sized_vector(self.ctx)
+            && target.simd(self.ctx).is_some_and(|vector| match value {
+                CtValue::IntLiteral(_) => true,
+                CtValue::FloatLiteral(_) => {
+                    known_dtype(self.ctx, &vector).is_none_or(Dtype::is_float)
+                }
+                _ => false,
+            })
     }
 
     /// Record each result's convention, as upstream's signature decides
@@ -3543,12 +3535,12 @@ impl<'c> Checker<'c> {
     /// one ([`Self::record_truthiness`]).
     fn expect_bool(&self, expr: &Expr, context: &str) -> Result<(), TypeError> {
         let ty = self.infer(expr)?;
-        let tested = self.condition_truthiness(&ty, context)?;
+        let tested = self.condition_truthiness(ty, context)?;
         if self.record_constant_condition(expr) {
             return Ok(());
         }
         if tested {
-            self.record_truthiness(expr, &ty)?;
+            self.record_truthiness(expr, ty)?;
         }
         Ok(())
     }
@@ -3576,12 +3568,12 @@ impl<'c> Checker<'c> {
     /// named struct, parameter, or pack-element value, or an element an
     /// accessor returns by reference, is borrowed in place and a temporary
     /// is read in its call-result slot, so nothing is copied.
-    fn record_truthiness(&self, operand: &Expr, ty: &Ty) -> Result<(), TypeError> {
+    fn record_truthiness(&self, operand: &Expr, ty: AstType) -> Result<(), TypeError> {
         self.record_at(operand.source_span()).truthiness_condition = true;
-        if mojito_types::ct::ScalarConversion::Bool.casts_from(ty) {
+        if casts_to_scalar(self.ctx, ty.0) {
             return Ok(());
         }
-        let receiver_ty = self.capable_type(ty.clone());
+        let receiver_ty = self.held_type(self.capable_type(ty))?;
         let call_span = SourceSpan::syntax(
             operand.source.clone(),
             operand.span,
@@ -3592,14 +3584,16 @@ impl<'c> Checker<'c> {
         let facts = self.emitter.borrow_mut().remove(&call_span);
         let Some(result) = result? else {
             return Err(TypeError::MatchPattern(format!(
-                "'{ty}' does not implement the '__bool__' method"
+                "'{ty}' does not implement the '__bool__' method",
+                ty = ty.display(self.printer())
             )));
         };
         require_dunder_ret(result, &Ty::bool(), "__bool__")?;
         let facts = facts.unwrap_or_default();
         let call = facts.selected_call.ok_or_else(|| {
             TypeError::Unsupported(format!(
-                "a truthiness test of '{ty}' whose '__bool__' selected no method"
+                "a truthiness test of '{ty}' whose '__bool__' selected no method",
+                ty = ty.display(self.printer())
             ))
         })?;
         if matches!(
@@ -3631,28 +3625,29 @@ impl<'c> Checker<'c> {
     /// `Boolable` type parameter or pack element, or a struct whose
     /// `__bool__` supplies its truth value (`if collection:`), and an error
     /// for anything else, an MLIR type (`i1`) among them.
-    fn condition_truthiness(&self, ty: &Ty, context: &str) -> Result<bool, TypeError> {
-        let bounded = self.capable_type(ty.clone());
-        if ty.is_bool() {
+    fn condition_truthiness(&self, ty: AstType, context: &str) -> Result<bool, TypeError> {
+        let bounded = self.capable_type(ty);
+        if ty.is_bool(self.ctx) {
             Ok(false)
-        } else if is_numeric(ty)
-            || is_scalar_simd(ty)
-            || self.param_has_bound(&bounded, LangItem::Boolable.linked())
+        } else if ty.is_numeric(self.ctx)
+            || ty.is_scalar_simd(self.ctx)
+            || self.param_has_bound(bounded, LangItem::Boolable.linked())
         {
             Ok(true)
-        } else if let Some(result) = self.struct_dunder(ty, "__bool__", &[]) {
+        } else if let Some(result) = self.struct_dunder(&self.held_type(ty)?, "__bool__", &[]) {
             require_dunder_ret(result?, &Ty::bool(), "__bool__")?;
             Ok(true)
-        } else if self.asked(ty).reflects_no_conformance(self.ctx) {
+        } else if ty.reflects_no_conformance(self.ctx) {
             // An MLIR type (`i1`, `index`) declares no `__bool__`, and the
             // pin's condition names the missing method.
             Err(TypeError::MatchPattern(format!(
-                "'{ty}' does not implement the '__bool__' method"
+                "'{ty}' does not implement the '__bool__' method",
+                ty = ty.display(self.printer())
             )))
         } else {
             Err(TypeError::TypeMismatch {
                 expected: ScalarKind::Bool.name().to_string(),
-                found: ty.to_string(),
+                found: ty.display(self.printer()).to_string(),
                 context: context.to_string(),
             })
         }
@@ -4379,12 +4374,11 @@ fn run_explicit_destroy(
 /// literal kind or the type it materializes to (`Int`, `Float64`): upstream
 /// converts the literal to that default type before the call, and a further
 /// conversion (`IntLiteral` to `Float64` or `UInt8`) would be a second one.
-fn literal_admits_parameter(from: &Ty, parameter: &Ty) -> bool {
-    let (from_kind, parameter_kind) = (from.kind(), parameter.kind());
-    !from_kind.is_numeric_literal()
-        || (from_kind.is_int_literal() && parameter_kind.is_int_literal())
-        || (from_kind.is_float_literal() && parameter_kind.is_float_literal())
-        || *parameter == mojito_types::types::default_literal(from)
+fn literal_admits_parameter(ctx: &Context, from: AstType, parameter: AstType) -> bool {
+    !from.is_numeric_literal(ctx)
+        || (from.is_int_literal(ctx) && parameter.is_int_literal(ctx))
+        || (from.is_float_literal(ctx) && parameter.is_float_literal(ctx))
+        || parameter.is_equal_canon(ctx, from.default_literal(ctx))
 }
 
 /// Whether converting a literal `from` can construct `to`: an
@@ -4392,12 +4386,9 @@ fn literal_admits_parameter(from: &Ty, parameter: &Ty) -> bool {
 /// `#pop<int_to_float_literal>` result names, as upstream's result
 /// initializer `FloatLiteral.__init__(IntLiteral[_])` constructs that one
 /// type (`IntLiteral[1]` converts to no `FloatLiteral[2.5]`).
-fn literal_conversion_reaches(from: &Ty, to: &Ty) -> bool {
-    match (
-        from.kind().int_literal_value(),
-        to.kind().float_literal_value(),
-    ) {
-        (Some(int), Some(float)) => mojito_common::literal::FloatLiteral::from_int(int) == *float,
+fn literal_conversion_reaches(ctx: &Context, from: AstType, to: AstType) -> bool {
+    match (from.int_literal_value(ctx), to.float_literal_value(ctx)) {
+        (Some(int), Some(float)) => mojito_common::literal::FloatLiteral::from_int(&int) == float,
         _ => true,
     }
 }
@@ -4627,9 +4618,9 @@ struct SelectedConversion {
     /// parameter).
     consumes_source: bool,
     /// The error type the constructor raises, if it raises.
-    error: Option<Ty>,
+    error: Option<AstType>,
     /// The constructor's parameter, at the converted-to type's arguments.
-    parameter: Ty,
+    parameter: AstType,
     /// Whether the constructor reads its source by address, judged on its
     /// declared parameter ([`Checker::declared_by_address`]) as upstream's
     /// `lit.call` takes a `!lit.ref` wherever the signature does; `None`
@@ -4648,7 +4639,7 @@ struct SelectedConversion {
     own_origins: HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     /// The instance the constructor builds
     /// ([`Checker::conversion_constructed`]).
-    constructed: Ty,
+    constructed: AstType,
     /// The struct origin binder the source's `ref [Self.origin]` clause
     /// binds to the source's place, for a view constructor.
     borrowed_origin: Option<mojito_types::origin::OriginParamId>,
@@ -5238,9 +5229,9 @@ struct StructDeclaration<'a> {
 /// A method's own parameters instantiated at one call.
 struct MethodInstantiation {
     /// The parameter types, every own binder bound and solved.
-    params: Vec<Ty>,
-    variadic: Option<Ty>,
-    kw_variadic: Option<Ty>,
+    params: Vec<AstType>,
+    variadic: Option<AstType>,
+    kw_variadic: Option<AstType>,
     subst: SolvedTypes,
     /// The method's own type and value arguments.
     arguments: Vec<TyArg>,
@@ -5268,17 +5259,13 @@ impl MethodInstantiation {
     /// `origin_of` of the receiver's origin
     /// ([`origins::mark_implicit_origin_of`]).
     fn bound_result(&self, checker: &Checker, ty: &Ty) -> Ty {
-        let ty = origins::mark_implicit_origin_of(&checker.seam, ty, &self.implicit_origins);
-        let ty = generics::bind_struct_origins(
-            &checker.seam,
-            &ty,
-            &self.bracket_origins,
-            &|_, origin| checker.bound_origin_mutability(origin),
-        );
+        let seam = &checker.seam;
+        let mutability =
+            |_, origin: &mojito_types::origin::Origin| checker.bound_origin_mutability(origin);
+        let ty = origins::mark_implicit_origin_of(seam, ty, &self.implicit_origins);
+        let ty = generics::bind_struct_origins(seam, &ty, &self.bracket_origins, &mutability);
         match &self.origin_bindings {
-            Some(bindings) => bindings.substitute_result(&checker.seam, &ty, &|_, origin| {
-                checker.bound_origin_mutability(origin)
-            }),
+            Some(bindings) => bindings.substitute_result(seam, &ty, &mutability),
             None => ty,
         }
     }
@@ -5387,7 +5374,7 @@ struct ValueAdjustmentSnapshot {
 /// upstream's `RaiseSite` names the raise terminator whose error slot
 /// converts to the unified one.
 struct RaiseSite {
-    ty: Ty,
+    ty: AstType,
     at: RaiseSiteKind,
 }
 
@@ -5403,7 +5390,7 @@ enum RaiseSiteKind {
     Reraise(SourceSpan),
     /// A `raise` statement's operand of type `source`, converted as an
     /// implicit conversion of the operand.
-    Value { expr: Expr, source: Ty },
+    Value { expr: Expr, source: AstType },
     /// A raising iteration or implicit conversion, which has no
     /// conversion seam: its type must be the unified one.
     Fixed,

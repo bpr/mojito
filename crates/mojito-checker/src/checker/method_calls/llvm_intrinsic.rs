@@ -85,7 +85,7 @@ impl Checker<'_> {
         };
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         let spreads: Vec<usize> = operands
             .iter()

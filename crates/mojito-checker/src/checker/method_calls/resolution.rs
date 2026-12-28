@@ -370,14 +370,7 @@ impl Checker<'_> {
                 // where-gated `set` pair of `Variant`).
                 if availability_failure.is_none()
                     && self
-                        .score_method_call(
-                            sig,
-                            &params,
-                            variadic.as_ref(),
-                            kw_variadic.as_ref(),
-                            args,
-                            kwargs,
-                        )
+                        .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
                         .is_ok()
                 {
                     *availability_failure = Some(failure.reason());
@@ -391,14 +384,9 @@ impl Checker<'_> {
                     &call_values,
                 )
             };
-            if let Ok(scored) = self.score_method_call(
-                sig,
-                &params,
-                variadic.as_ref(),
-                kw_variadic.as_ref(),
-                args,
-                kwargs,
-            ) {
+            if let Ok(scored) =
+                self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+            {
                 let return_type = self.close_method_values(
                     &method_subst.rebound(
                         &self.seam,
@@ -419,10 +407,10 @@ impl Checker<'_> {
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: self.optional_handle(variadic.as_ref())?,
+                    variadic_element: variadic,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: self.optional_handle(kw_variadic.as_ref())?,
+                    keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     return_type: self.type_handle(&return_type)?,
@@ -476,7 +464,7 @@ impl Checker<'_> {
                     accesses,
                     bracket_attributes,
                     refined_bound: None,
-                    param_types: self.type_handles(&params)?,
+                    param_types: params,
                     param_decls: sig.declared.clone(),
                 });
                 matched.push(instantiate);
@@ -600,28 +588,16 @@ impl Checker<'_> {
                 if single_candidate
                     && availability_failure.is_none()
                     && self
-                        .score_method_call(
-                            &sig,
-                            &params,
-                            variadic.as_ref(),
-                            kw_variadic.as_ref(),
-                            args,
-                            kwargs,
-                        )
+                        .score_method_call(&sig, &params, variadic, kw_variadic, args, kwargs)
                         .is_ok()
                 {
                     *availability_failure = Some(failure.reason());
                 }
                 continue;
             }
-            let Ok(scored) = self.score_method_call(
-                &sig,
-                &params,
-                variadic.as_ref(),
-                kw_variadic.as_ref(),
-                args,
-                kwargs,
-            ) else {
+            let Ok(scored) =
+                self.score_method_call(&sig, &params, variadic, kw_variadic, args, kwargs)
+            else {
                 continue;
             };
             let return_type = self.close_method_values(
@@ -660,10 +636,10 @@ impl Checker<'_> {
                 slots: scored.slots,
                 positional_overflow: scored.positional_overflow,
                 keyword_overflow: scored.keyword_overflow,
-                variadic_element: self.optional_handle(variadic.as_ref())?,
+                variadic_element: variadic,
                 variadic_convention: sig.variadic_convention,
                 variadic_name: sig.variadic_name.clone(),
-                keyword_element: self.optional_handle(kw_variadic.as_ref())?,
+                keyword_element: kw_variadic,
                 conventions: sig.conventions.clone(),
                 self_convention: sig.self_convention,
                 return_type: self.type_handle(&return_type)?,
@@ -697,7 +673,7 @@ impl Checker<'_> {
                 ref_return: ref_return.map(|signature| {
                     super::super::call_inference::close_ref_space(signature, &close_space)
                 }),
-                param_types: self.type_handles(&params)?,
+                param_types: params,
                 param_decls: sig.declared.clone(),
                 instantiation: self.optional_argument_handles(instantiation.as_deref())?,
                 declared_instantiation: self

@@ -99,10 +99,11 @@ impl Checker<'_> {
             && args.is_empty()
             && kwargs.is_empty()
             && param_args.is_empty()
-            && obj_ty.is_int_literal()
+            && obj_ty.is_int_literal(self.ctx)
         {
             return Ok(Ty::index());
         }
+        let obj_ty = self.held_type(obj_ty)?;
         self.borrow_reference_receiver(object);
         let site = MethodCallSite {
             span,
@@ -193,13 +194,12 @@ impl Checker<'_> {
         let call_error = resolved
             .raises
             .then(|| self.raised_type(resolved.error))
-            .transpose()?
             .filter(|error| !self.is_never(*error));
         if let Some(error) = call_error {
             self.require_call_error(
                 span.clone(),
                 format!("call to raising method '{method}'"),
-                self.held_type(error)?,
+                error,
             )?;
         }
         let selected_target = resolved

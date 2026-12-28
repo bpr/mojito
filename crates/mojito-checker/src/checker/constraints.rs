@@ -1505,18 +1505,17 @@ impl Checker<'_> {
         {
             return Ok(ty);
         }
-        let typed = self.infer_as_expression(operand);
         // A literal's type carries its value: `type_of("ab")` is
         // `StringLiteral["ab"]`, `type_of(N + 2.5)` over `comptime N = 4`
         // `FloatLiteral[6.5]`, and `type_of(M)` over `comptime M: Int = 4`
         // the `Int` it materialized as.
-        typed
+        self.held_type(self.infer_as_expression(operand)?)
     }
 
     /// `expr` typed as an ordinary expression without being evaluated,
     /// inside a probe and outside any annotation, as upstream emits an
     /// operand into a block it then erases.
-    pub(super) fn infer_as_expression(&self, expr: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn infer_as_expression(&self, expr: &Expr) -> Result<AstType, TypeError> {
         let depth = self.annotation_depth.replace(0);
         let typed = self.probe(|| self.infer(expr));
         self.annotation_depth.set(depth);
@@ -2609,10 +2608,11 @@ impl Checker<'_> {
                 let then_value = build(then_branch)?;
                 let else_value = build(else_branch)?;
                 let common = match (then_value.meta().as_value(), else_value.meta().as_value()) {
-                    (Some(left), Some(right)) => Some(
-                        self.common_type(left, right, None)?
-                            .into_result(left, right)?,
-                    ),
+                    (Some(left), Some(right)) => {
+                        let (left, right) = (self.type_handle(left)?, self.type_handle(right)?);
+                        let common = self.common_type(left, right, None)?;
+                        Some(self.held_type(common.into_result(self.printer(), left, right)?)?)
+                    }
                     _ => None,
                 };
                 let arm = |value: ParamExpr| -> Result<ParamExpr, TypeError> {
@@ -2877,8 +2877,12 @@ impl Checker<'_> {
         // operator types them; operands with no common type each become
         // their `Bool`.
         let common = match (left.meta().as_value(), right.meta().as_value()) {
-            (Some(left_ty), Some(right_ty)) => match self.common_type(left_ty, right_ty, None)? {
-                super::operators::CommonType::Common(ty) => Some(ty),
+            (Some(left_ty), Some(right_ty)) => match self.common_type(
+                self.type_handle(left_ty)?,
+                self.type_handle(right_ty)?,
+                None,
+            )? {
+                super::operators::CommonType::Common(ty) => Some(self.held_type(ty)?),
                 _ => None,
             },
             _ => None,
@@ -3380,24 +3384,24 @@ impl Checker<'_> {
         func: &str,
         parameter: &str,
         argument: &Expr,
-        found: Ty,
-        expected: &Ty,
-    ) -> Result<Ty, TypeError> {
-        if let Some(inflated) = self.inflate_function_argument(argument, &found, expected)? {
+        found: AstType,
+        expected: AstType,
+    ) -> Result<AstType, TypeError> {
+        if let Some(inflated) = self.inflate_function_argument(argument, found, expected)? {
             return Ok(inflated);
         }
-        let Some(contract) = self.asked(expected).callable_bound(self.ctx) else {
+        let Some(contract) = expected.callable_bound(self.ctx) else {
             return Ok(found);
         };
-        let conforms_by_declaration = self.seam.handle(&found).is_ok_and(|found| {
-            found.callable(self.ctx).is_some() || found.isa::<StructType>(self.ctx)
-        });
-        if conforms_by_declaration
-            && self
-                .declared_callable_contract(self.asked(&found))
-                .is_none()
-        {
-            let contract = self.held_type(contract)?;
+        let conforms_by_declaration =
+            found.callable(self.ctx).is_some() || found.isa::<StructType>(self.ctx);
+        if conforms_by_declaration && self.declared_callable_contract(found).is_none() {
+            let printer = self.printer();
+            let (contract, found, expected) = (
+                contract.display(printer),
+                found.display(printer),
+                expected.display(printer),
+            );
             return Err(TypeError::BadCall {
                 func: func.to_string(),
                 reason: format!(
@@ -3422,13 +3426,13 @@ impl Checker<'_> {
     pub(super) fn inflate_function_argument(
         &self,
         argument: &Expr,
-        found: &Ty,
-        expected: &Ty,
-    ) -> Result<Option<Ty>, TypeError> {
-        let Some(contract) = self.asked(expected).callable_bound(self.ctx) else {
+        found: AstType,
+        expected: AstType,
+    ) -> Result<Option<AstType>, TypeError> {
+        let Some(contract) = expected.callable_bound(self.ctx) else {
             return Ok(None);
         };
-        if !found.is_function() {
+        if found.callable(self.ctx).is_none() {
             return Ok(None);
         }
         // A capture-free nested `def` or lambda is its generator applied
@@ -3439,7 +3443,7 @@ impl Checker<'_> {
                 Err(_) => return Ok(None),
                 Ok(Some((signature, callee))) => (signature, callee, false),
                 Ok(None) => match self.nested_callable_symbol(argument) {
-                    Some(callee) => (found.clone(), callee, true),
+                    Some(callee) => (self.held_type(found)?, callee, true),
                     None => return Ok(None),
                 },
             };
@@ -3454,7 +3458,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         self.register_inflated_function(&signature)?;
-        self.held_type(inflated).map(Some)
+        Ok(Some(inflated))
     }
 
     /// The module function `name` read as a compile-time value: its symbol,
@@ -7418,9 +7422,10 @@ impl Checker<'_> {
             ExprKind::Identifier(name) if let Some(ty) = self.origin_binder_subject(name) => {
                 Some(ty)
             }
-            ExprKind::Identifier(name) if self.binds(name) => {
-                self.probe(|| self.infer(object)).ok()
-            }
+            ExprKind::Identifier(name) if self.binds(name) => self
+                .probe(|| self.infer(object))
+                .and_then(|ty| self.held_type(ty))
+                .ok(),
             ExprKind::Identifier(name) if let Some(parameter) = self.lookup_tparam(name) => {
                 Some(parameter)
             }

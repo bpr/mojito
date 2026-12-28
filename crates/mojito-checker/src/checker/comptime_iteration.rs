@@ -59,7 +59,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 TypeError::InvariantViolation("a comptime for iterator names no function".into())
             })?;
-        self.record_spelled_construction(source, call, &iterator_ty)?;
+        self.record_spelled_construction(source, call, self.type_handle(&iterator_ty)?)?;
         self.record_at(source.source_span()).comptime_iteration =
             Some(Box::new(mojito_checked::checked::ComptimeIteration {
                 binder: reference.clone(),
@@ -120,7 +120,7 @@ impl Checker<'_> {
         iter: &Expr,
     ) -> Result<(Expr, Ty, Ty), TypeError> {
         let ty = self.infer(iter)?;
-        let iterable = self.asked(&ty);
+        let iterable = ty;
         // A homogeneous variadic is upstream's `VariadicList`, which
         // iterates; read at run time, it is dynamic.
         let has_iter = iterable.isa::<VariadicPackType>(self.ctx)
@@ -164,12 +164,11 @@ impl Checker<'_> {
         // The iterator borrows the compile-time value, whose storage is
         // static: no binding of the body it is checked in holds it.
         let iterator_ty =
-            mojito_types::types::map_origins(&self.infer(&call)?, &|origin| match origin
-                .uncast()
-                .projection_base()
-            {
-                mojito_types::origin::Origin::Place(_) => mojito_types::origin::Origin::Static,
-                _ => origin.clone(),
+            mojito_types::types::map_origins(&self.held_type(self.infer(&call)?)?, &|origin| {
+                match origin.uncast().projection_base() {
+                    mojito_types::origin::Origin::Place(_) => mojito_types::origin::Origin::Static,
+                    _ => origin.clone(),
+                }
             });
         let iterator = held(self.seam.handle(&iterator_ty))?;
         let known = self
@@ -183,7 +182,8 @@ impl Checker<'_> {
         let entry = LangItem::ParamforNextValue;
         if !self.binds(entry.linked()) {
             return Err(TypeError::Unsupported(format!(
-                "a 'comptime for' over '{ty}' needs the bundled '{}' module",
+                "a 'comptime for' over '{}' needs the bundled '{}' module",
+                ty.display(self.printer()),
                 entry.module()
             )));
         }
@@ -217,8 +217,8 @@ impl Checker<'_> {
             .ok_or_else(|| TypeError::InvariantViolation("no paramfor stub was typed".into()))?;
         self.comptime_iterator_elements
             .borrow_mut()
-            .insert(iterator.0, held(self.seam.handle(&element_ty))?);
-        Ok((call, iterator_ty, element_ty))
+            .insert(iterator.0, element_ty);
+        Ok((call, iterator_ty, self.held_type(element_ty)?))
     }
 
     /// The iterable a not-iterable rejection names: a compile-time tuple

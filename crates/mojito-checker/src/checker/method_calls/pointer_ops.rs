@@ -85,7 +85,7 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         let operand_must = |index: usize, expected: &str| {
             invalid(format!(
@@ -269,12 +269,15 @@ impl Checker<'_> {
             });
         };
         let found = self.infer(expression)?;
-        if self.asked(&found).isa::<StringType>(self.ctx) {
+        if found.isa::<StringType>(self.ctx) {
             return Ok(());
         }
         Err(TypeError::BadCall {
             func: name.to_string(),
-            reason: format!("attribute 'name' takes a '!kgen.string', but got '{found}'"),
+            reason: format!(
+                "attribute 'name' takes a '!kgen.string', but got '{found}'",
+                found = found.display(self.printer())
+            ),
         })
     }
 

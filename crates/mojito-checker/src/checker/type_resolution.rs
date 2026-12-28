@@ -9,6 +9,7 @@ use super::*;
 use mojito_ast::ast::FunctionTypeExpr;
 use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::BracketBound as BoundAttribute;
+use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_types::origin::CallableEnvironment;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{FuncTy, GenericFuncTy};
@@ -740,17 +741,17 @@ impl Checker<'_> {
             }
             return Ok(TyArg::expr(binder));
         }
-        let actual = self.infer_toward(expr, Some(ty))?;
+        let actual = self.infer_toward(expr, Some(self.type_handle(ty)?))?;
         // A capture-free generic lambda is its generator's symbol with its
         // own binders open, a thin value as at the pin; the check types it
         // `capturing[]` only because it gives a generic lambda no thin type.
         if ty.is_generic_function()
             && matches!(expr.kind, ExprKind::Lambda { .. })
-            && !self.is_closure_storage(self.asked(&actual))
+            && !self.is_closure_storage(actual)
             && let Some(symbol) = self.nested_callable_symbol(expr)
         {
             let thin = super::with_callable_environment(
-                actual,
+                self.held_type(actual)?,
                 mojito_types::origin::CallableEnvironment::Thin,
             );
             if !self.value_coerces(self.asked(&thin), self.asked(ty)) {
@@ -764,32 +765,36 @@ impl Checker<'_> {
         }
         // A closure's storage is a run-time value, and so is a capturing
         // lambda's closure, as at the pin.
-        let captures = self.is_closure_storage(self.asked(&actual))
-            || actual
-                .callable()
-                .and_then(|f| f.environment.captures())
-                .is_some();
+        let captures = self.is_closure_storage(actual)
+            || actual.callable(self.ctx).is_some_and(|func| {
+                matches!(
+                    func.metadata.origins.environment,
+                    PayloadEnvironment::Capturing(_)
+                )
+            });
         if matches!(expr.kind, ExprKind::Lambda { .. }) && captures {
             return Err(TypeError::CapturingLambdaParameter);
         }
-        if self.is_closure_storage(self.asked(&actual)) {
+        if self.is_closure_storage(actual) {
             return Err(TypeError::DynamicParameterValue);
         }
         // A parametric function binds none of its parameters, so it is no
         // value of a non-parametric function type: upstream infers no
         // specialization from the slot.
-        if matches!(ty.kind(), TyKind::Func(_)) && super::is_unbound_parametric_function(&actual) {
+        if matches!(ty.kind(), TyKind::Func(_))
+            && super::is_unbound_parametric_function(&self.held_type(actual)?)
+        {
             return Err(TypeError::ParamValueType {
                 callee: super::generics::binder_callee(decl.id()),
                 param: name.to_string(),
                 expected: ty.to_string(),
-                found: actual.to_string(),
+                found: actual.display(self.printer()).to_string(),
             });
         }
-        if !self.value_coerces(self.asked(&actual), self.asked(ty)) {
+        if !self.value_coerces(actual, self.asked(ty)) {
             return Err(TypeError::TypeMismatch {
                 expected: ty.to_string(),
-                found: actual.to_string(),
+                found: actual.display(self.printer()).to_string(),
                 context: format!("callable-value parameter '{name}'"),
             });
         }
@@ -3697,7 +3702,7 @@ impl Checker<'_> {
                 // The argument's own nodes are typed against the parameter,
                 // so a later read of the bracket takes the resolved base.
                 let _position = self.comptime_position();
-                self.infer_with_expected(expr, ty, true)?;
+                self.infer_with_expected(expr, self.type_handle(ty)?, true)?;
                 Ok(resolved)
             }
             // A list or set display at a type that takes it, or a brace at
@@ -3707,11 +3712,11 @@ impl Checker<'_> {
             // `T(a, b)`): the argument is that construction's value.
             ParamDecl::Value { ty, .. }
                 if let ParamArg::Value(expr) = arg
-                    && let Some(construction) = self.display_construction(expr, ty) =>
+                    && let Some(construction) = self.display_construction(expr, self.asked(ty)) =>
             {
                 let resolved = self.resolve_param_arg(decl, &ParamArg::Value(construction?))?;
                 let _position = self.comptime_position();
-                self.infer_with_expected(expr, ty, true)?;
+                self.infer_with_expected(expr, self.type_handle(ty)?, true)?;
                 Ok(resolved)
             }
             ParamDecl::Value { name, ty, .. } => match arg {
@@ -3886,18 +3891,14 @@ impl Checker<'_> {
                         // An annotated constant (`comptime T: StaticString =
                         // "x"`) whose value folds to a literal converts from
                         // that literal, as its binding did.
-                        let source = match self.argument_source_type(expr, &value, &actual) {
-                            declared
-                                if self
-                                    .converts_by_origins(self.asked(&declared), self.asked(ty)) =>
-                            {
-                                actual.clone()
-                            }
+                        let given = self.type_handle(&actual)?;
+                        let source = match self.argument_source_type(expr, &value, given) {
+                            declared if self.converts_by_origins(declared, self.asked(ty)) => given,
                             declared => declared,
                         };
                         let mut slot = None;
                         let converted =
-                            self.implicit_parameter_application(&source, ty, |slot_ty| {
+                            self.implicit_parameter_application(source, ty, |slot_ty| {
                                 slot = Some(slot_ty.clone());
                                 self.applied_argument(expr, slot_ty)
                             })?;
@@ -3908,12 +3909,20 @@ impl Checker<'_> {
                                 context: format!("value parameter '{name}'"),
                             });
                         };
-                        self.record_literal_materializations(expr, &source, &slot)?;
+                        self.record_literal_materializations(
+                            expr,
+                            source,
+                            self.type_handle(&slot)?,
+                        )?;
                         // The converted value is the constructor's call node,
                         // never the argument expression's run-time value.
                         return Ok(BoundArgument::attribute(TyArg::expr(application)));
                     }
-                    self.record_literal_materializations(expr, &actual, ty)?;
+                    self.record_literal_materializations(
+                        expr,
+                        self.type_handle(&actual)?,
+                        self.type_handle(ty)?,
+                    )?;
                     // A type list (`Ts.values`), a closed raw list of
                     // values, or a KGEN string has no run-time form.
                     let closed_value_list = matches!(value.as_value(), Some(CtValue::Tuple(elements))
@@ -3937,7 +3946,7 @@ impl Checker<'_> {
                     // A literal at a vector whose dtype is still symbolic
                     // (`Scalar[dtype]`) is its declared literal initializer's
                     // application.
-                    self.implicit_parameter_application(&actual, ty, |slot| {
+                    self.implicit_parameter_application(self.type_handle(&actual)?, ty, |slot| {
                         self.applied_argument(expr, slot)
                     })?
                     .map(|application| bound(TyArg::expr(application)))
@@ -4886,7 +4895,7 @@ impl Checker<'_> {
                 },
             },
         };
-        match self.param_expr_ty(&value, self.asked(&Ty::error())) {
+        match self.param_expr_ty(&value, AstType::error(self.ctx)) {
             Some(ty) if let Some(traits) = ty.metatype_traits(self.ctx) => {
                 if self.traits_satisfy(&traits, bound) {
                     Ok(TyArg::expr(value))
@@ -5338,10 +5347,12 @@ impl Checker<'_> {
         }
         // A field type resolved before the bundled `SIMDLength`'s
         // initializers are checked applies the same constructor by symbol.
-        self.implicit_parameter_application(&Ty::int(), &length, |_| Some(lanes.clone()))
-            .ok()
-            .flatten()
-            .or_else(by_symbol)
+        self.implicit_parameter_application(AstType::int(self.ctx), &length, |_| {
+            Some(lanes.clone())
+        })
+        .ok()
+        .flatten()
+        .or_else(by_symbol)
     }
 
     /// The error a value argument `expr` that did not evaluate reports: a
@@ -5421,18 +5432,17 @@ impl Checker<'_> {
     /// constructor its run-time type selects (a literal its `IntLiteral`
     /// one), and a binder a signature reads is no variable there, of the
     /// type it binds whatever a module declaration shares its name.
-    fn argument_source_type(&self, expr: &Expr, value: &TyArg, actual: &Ty) -> Ty {
+    fn argument_source_type(&self, expr: &Expr, value: &TyArg, actual: AstType) -> AstType {
         if value
             .as_residual()
             .is_some_and(|read| read.as_decl_ref().is_some())
         {
-            return actual.clone();
+            return actual;
         }
         // The argument is typed only to read its type off: the call's
         // binding converts the value, not the syntax.
         let _position = self.comptime_position();
-        self.evaluating(|| self.infer(expr))
-            .unwrap_or_else(|_| actual.clone())
+        self.evaluating(|| self.infer(expr)).unwrap_or(actual)
     }
 
     /// The type of the compile-time value a member read's base spells when

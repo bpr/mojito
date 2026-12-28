@@ -91,7 +91,7 @@ impl Checker<'_> {
         let result = self.mlir_result_type(result_type)?;
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         let element_mismatch =
             || invalid("op failed to verify that value type matches array element type");
@@ -176,7 +176,7 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         let element = operands.first().and_then(|operand| {
             let pointee = self.asked(operand).kgen_pointee(self.ctx)?;

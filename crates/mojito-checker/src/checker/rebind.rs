@@ -44,19 +44,27 @@ impl Checker<'_> {
     /// rebound to `to`, as upstream's `emitZeroCostConvert` emits the
     /// `kgen.rebind`. An assertion already on the node keeps its operand,
     /// the two composing into one; an identity records nothing.
-    pub(super) fn record_conversion_rebind(&self, expr: &Expr, refined: &Ty, to: &Ty) {
+    pub(super) fn record_conversion_rebind(
+        &self,
+        expr: &Expr,
+        refined: AstType,
+        to: AstType,
+    ) -> Result<(), TypeError> {
+        let (refined, to) = (self.held_type(refined)?, self.held_type(to)?);
         let mut facts = self.record_at(expr.source_span());
         let operand = facts
             .rebind_assertion
             .as_ref()
-            .filter(|assertion| assertion.dest == *refined)
-            .map_or_else(|| refined.clone(), |assertion| assertion.operand.clone());
+            .filter(|assertion| assertion.dest == refined)
+            .map_or_else(|| refined, |assertion| assertion.operand.clone());
         facts.rebind_assertion =
-            (operand != *to).then(|| mojito_checked::checked::RebindAssertion {
+            (operand != to).then(|| mojito_checked::checked::RebindAssertion {
                 by_value: self.rebinds_by_value(&operand),
                 operand,
-                dest: to.clone(),
+                dest: to,
             });
+        drop(facts);
+        Ok(())
     }
 
     /// Whether a refinement rebind of a value of type `operand` is by

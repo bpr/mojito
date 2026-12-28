@@ -53,6 +53,18 @@ pub fn application(ctx: &Context, symbol: &str, args: Vec<PayloadTyArg>) -> Type
     StructType::get(ctx, symbol.to_string(), canonical.unwrap_or(args)).into()
 }
 
+/// `Scalar[dtype]`, the vector of one lane.
+///
+/// # Panics
+///
+/// When a known dtype or lane count is no constant, which each is.
+pub fn scalar(ctx: &Context, dtype: Dtype) -> TypeHandle {
+    let slots = [dtype_value(dtype), simd_length_value(1)].map(|slot| {
+        PayloadTyArg::Val(closed(ctx, &slot).expect("a known slot of a vector is a constant"))
+    });
+    StructType::get(ctx, LangItem::Simd.linked().to_string(), slots.to_vec()).into()
+}
+
 /// The slot holding the `DType` value `dtype`, known once it is constant.
 pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, ParamError> {
     let payload = dtype.get(ctx);

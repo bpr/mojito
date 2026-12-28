@@ -276,7 +276,13 @@ have none, and nothing below the check asks for one.
 A resolved call holds its types as handles: the selected method, the parameter
 types an argument is bound at, the result, and the error
 (`checker::{MethodCallResolution, SelectedMethodCall, BoundCall}`). Each is made
-a `Ty` again only to type an argument and to record the call's fact.
+a `Ty` again only to record the call's fact.
+
+Inferring an expression gives a handle, as upstream's emitted value has an
+`ASTType`, and takes the type its context expects as one
+(`Checker::{infer, infer_with_expected}`). Conversions, raise sites, and the
+argument memo hold those handles. The rule of each expression kind below
+`infer_impl` still builds a `Ty`, made a handle once.
 
 What a type conforms to is decided over handles too
 (`checker/traits.rs`): by its declaration's row, by a parameter's bounds and

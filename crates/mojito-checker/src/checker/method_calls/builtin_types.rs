@@ -126,13 +126,13 @@ impl Checker<'_> {
             });
         }
         // Require the argument at position `i` to coerce to the element type.
-        let expect_elem = |tys: &[Ty], i: usize| -> Result<(), TypeError> {
-            if self.converts_by_origins(self.asked(&tys[i]), self.asked(elem)) {
+        let expect_elem = |tys: &[AstType], i: usize| -> Result<(), TypeError> {
+            if self.converts_by_origins(tys[i], self.asked(elem)) {
                 Ok(())
             } else {
                 Err(TypeError::TypeMismatch {
                     expected: elem.to_string(),
-                    found: tys[i].to_string(),
+                    found: tys[i].display(self.printer()).to_string(),
                     context: format!("argument to '{method}'"),
                 })
             }
@@ -145,10 +145,10 @@ impl Checker<'_> {
             }
             "insert" => {
                 let tys = self.builtin_args("insert", 2, args)?;
-                if !self.converts_to_int(self.asked(&tys[0])) {
+                if !self.converts_to_int(tys[0]) {
                     return Err(TypeError::TypeMismatch {
                         expected: ScalarKind::Int.name().to_string(),
-                        found: tys[0].to_string(),
+                        found: tys[0].display(self.printer()).to_string(),
                         context: "insert index".to_string(),
                     });
                 }
@@ -171,10 +171,10 @@ impl Checker<'_> {
                 }
                 if let Some(a) = args.first() {
                     let ity = self.infer(a)?;
-                    if !self.converts_to_int(self.asked(&ity)) {
+                    if !self.converts_to_int(ity) {
                         return Err(TypeError::TypeMismatch {
                             expected: ScalarKind::Int.name().to_string(),
-                            found: ity.to_string(),
+                            found: ity.display(self.printer()).to_string(),
                             context: "pop index".to_string(),
                         });
                     }
@@ -188,10 +188,10 @@ impl Checker<'_> {
             "extend" => {
                 let tys = self.builtin_args("extend", 1, args)?;
                 let expected = list_type(elem.clone());
-                if tys[0] != expected {
+                if !tys[0].is_equal_canon(self.ctx, self.type_handle(&expected)?) {
                     return Err(TypeError::TypeMismatch {
                         expected: expected.to_string(),
-                        found: tys[0].to_string(),
+                        found: tys[0].display(self.printer()).to_string(),
                         context: "argument to 'extend'".to_string(),
                     });
                 }
@@ -231,7 +231,11 @@ impl Checker<'_> {
         }
         self.record_at(span.clone()).field_invocation = Some(callable.clone());
         if let Some(error) = error.filter(|ty| !self.is_never(self.asked(ty))) {
-            self.require_call_error(span, "call through a stored callable field", error)?;
+            self.require_call_error(
+                span,
+                "call through a stored callable field",
+                self.type_handle(&error)?,
+            )?;
         }
         Ok(ret)
     }

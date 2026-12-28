@@ -1300,8 +1300,9 @@ impl Checker<'_> {
         };
         match &value.kind {
             ExprKind::BraceLit(_) | ExprKind::InitializerList { .. } => {
-                let construction = self.display_construction(value, result)?.ok()?;
-                self.infer_initializer_list(value, construction.clone(), result, true)
+                let instance = self.type_handle(result).ok()?;
+                let construction = self.display_construction(value, instance)?.ok()?;
+                self.infer_initializer_list(value, construction.clone(), instance, true)
                     .ok()?;
                 self.applied_call(&construction)
                     .filter(|value| value.meta().is_value_of(result))
@@ -1446,7 +1447,9 @@ impl Checker<'_> {
                 .ok()?,
             None => match value.meta().as_value() {
                 Some(found) if found != ty => self
-                    .implicit_parameter_application(&found.clone(), ty, |_| Some(value.clone()))
+                    .implicit_parameter_application(self.seam.handle(found).ok()?, ty, |_| {
+                        Some(value.clone())
+                    })
                     .ok()
                     .flatten()
                     .filter(|converted| !matches!(converted.kind(), ParamKind::Apply { .. }))?,

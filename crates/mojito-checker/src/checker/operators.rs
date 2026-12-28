@@ -13,7 +13,7 @@ use mojito_dialect::lit::types::RefType;
 /// The type two merging values share, as upstream's `findCommonType`
 /// reports it.
 pub(super) enum CommonType {
-    Common(Ty),
+    Common(AstType),
     /// Each value converts to the other's type, or the two convert to
     /// different materialization targets.
     Ambiguous,
@@ -24,16 +24,21 @@ pub(super) enum CommonType {
 impl CommonType {
     /// The common type, or the merge's error over the `left` and `right`
     /// value types.
-    pub(super) fn into_result(self, left: &Ty, right: &Ty) -> Result<Ty, TypeError> {
+    pub(super) fn into_result(
+        self,
+        printer: PrinterContext<'_>,
+        left: AstType,
+        right: AstType,
+    ) -> Result<AstType, TypeError> {
         match self {
             Self::Common(ty) => Ok(ty),
             Self::Ambiguous => Err(TypeError::AmbiguousMerge {
-                left: left.to_string(),
-                right: right.to_string(),
+                left: left.display(printer).to_string(),
+                right: right.display(printer).to_string(),
             }),
             Self::Incompatible => Err(TypeError::IncompatibleMerge {
-                left: left.to_string(),
-                right: right.to_string(),
+                left: left.display(printer).to_string(),
+                right: right.display(printer).to_string(),
             }),
         }
     }
@@ -54,7 +59,8 @@ impl Checker<'_> {
         op: PrefixOp,
         operand: &Expr,
     ) -> Result<Ty, TypeError> {
-        let t = self.infer(operand)?;
+        let operand_ty = self.infer(operand)?;
+        let t = self.held_type(operand_ty)?;
         // `-x`, `~x`, and `+x` over a `SIMD` or a `Bool` are its declared
         // `x.__neg__()`, `x.__invert__()`, and `x.__pos__()`, as upstream's
         // `UnaryOpNode::emitArith` emits them.
@@ -73,7 +79,7 @@ impl Checker<'_> {
             // A numeric scalar is `Boolable`: `not n` over an `Int`, or
             // `not (a == b)` over `UInt64`s.
             (PrefixOp::Not, _) if is_numeric(&t) || is_scalar_simd(&t) => {
-                self.record_truthiness(operand, &t)?;
+                self.record_truthiness(operand, operand_ty)?;
                 return Ok(Ty::bool());
             }
             _ => {}
@@ -101,10 +107,10 @@ impl Checker<'_> {
         // `not x` is `not x.__bool__()`, its operand's truthiness test,
         // raising what `__bool__` raises.
         if op == PrefixOp::Not
-            && (self.param_has_bound(&t, LangItem::Boolable.linked())
+            && (self.param_has_bound(operand_ty, LangItem::Boolable.linked())
                 || self.struct_dunder(&t, op.dunder(), &[]).is_some())
         {
-            self.record_truthiness(operand, &t)?;
+            self.record_truthiness(operand, operand_ty)?;
             return Ok(Ty::bool());
         }
         Err(TypeError::BadOperator {
@@ -134,8 +140,7 @@ impl Checker<'_> {
             return self.infer_short_circuit(span, op, left, right);
         }
         // An element of an unbound pack takes its operators from its bounds.
-        let lt = self.infer(left)?;
-        let lt = self.capable_type(lt);
+        let lt = self.held_type(self.chain_operand_ty(left)?)?;
         // A leading-dot right operand has no type of its own, so only the
         // left operand's dunder can take it, its parameter typing it, as
         // upstream tries no reflected dunder for an untyped operand.
@@ -150,8 +155,7 @@ impl Checker<'_> {
                     operands: format!("{lt} and a leading-dot operand"),
                 });
         }
-        let rt = self.infer(right)?;
-        let rt = self.capable_type(rt);
+        let rt = self.held_type(self.chain_operand_ty(right)?)?;
         let rt = self.simd_length_operand(right, &lt, rt)?;
         let rt = self.literal_beside_simd_length(right, op, &lt, rt)?;
         // A trait or a type binder read as a value calls the operator's
@@ -203,7 +207,11 @@ impl Checker<'_> {
                     .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
             }
             let before = self.record_at(left.source_span()).operation.clone();
-            self.record_literal_materializations(left, &lt, &receiver)?;
+            self.record_literal_materializations(
+                left,
+                self.type_handle(&lt)?,
+                self.type_handle(&receiver)?,
+            )?;
             if let Some(dunder) = op.dunder()
                 && let Some(ty) = self.infer_operator_method_call(
                     span,
@@ -280,15 +288,13 @@ impl Checker<'_> {
 
         // `common` is the unified numeric type when both operands are numeric
         // (literals coerced as needed), else None.
-        let common = common_numeric(self.ctx, self.asked(&lt), self.asked(&rt))
-            .map(|common| self.held_type(common))
-            .transpose()?;
-        if let Some(target) = common.as_ref()
-            && is_scalar_simd(target)
-        {
-            self.record_literal_materializations(left, &lt, target)?;
-            self.record_literal_materializations(right, &rt, target)?;
+        let (left_handle, right_handle) = (self.type_handle(&lt)?, self.type_handle(&rt)?);
+        let common = common_numeric(self.ctx, left_handle, right_handle);
+        if let Some(target) = common.filter(|target| target.is_scalar_simd(self.ctx)) {
+            self.record_literal_materializations(left, left_handle, target)?;
+            self.record_literal_materializations(right, right_handle, target)?;
         }
+        let common = common.map(|common| self.held_type(common)).transpose()?;
         // A literal beside a scalar whose lane dtype is still a parameter
         // (`a + 1.5` over `a: Scalar[dt]`) materializes to that scalar, as it
         // does beside a closed one: the instance's lane decides the value.
@@ -300,7 +306,11 @@ impl Checker<'_> {
                     && literal_ty.kind().is_numeric_literal()
                     && splats_to(literal_ty, &dtype)
                 {
-                    self.record_literal_materializations(literal, literal_ty, lane)?;
+                    self.record_literal_materializations(
+                        literal,
+                        self.type_handle(literal_ty)?,
+                        self.type_handle(lane)?,
+                    )?;
                 }
             }
         }
@@ -313,7 +323,11 @@ impl Checker<'_> {
             && self.declares_lang_struct(LangItem::Simd)
         {
             let receiver = mojito_types::types::default_literal(&lt);
-            self.record_literal_materializations(left, &lt, &receiver)?;
+            self.record_literal_materializations(
+                left,
+                self.type_handle(&lt)?,
+                self.type_handle(&receiver)?,
+            )?;
             return self
                 .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
                 .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
@@ -328,7 +342,11 @@ impl Checker<'_> {
             && self.declares_lang_struct(LangItem::Simd)
         {
             let receiver = mojito_types::types::default_literal(&lt);
-            self.record_literal_materializations(left, &lt, &receiver)?;
+            self.record_literal_materializations(
+                left,
+                self.type_handle(&lt)?,
+                self.type_handle(&receiver)?,
+            )?;
             return self
                 .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
                 .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
@@ -386,41 +404,41 @@ impl Checker<'_> {
     /// `__merge_with__`.
     pub(super) fn common_type(
         &self,
-        lt: &Ty,
-        rt: &Ty,
-        contextual: Option<&Ty>,
+        lt: AstType,
+        rt: AstType,
+        contextual: Option<AstType>,
     ) -> Result<CommonType, TypeError> {
-        if lt == rt {
-            return Ok(CommonType::Common(lt.clone()));
+        if lt.is_equal_canon(self.ctx, rt) {
+            return Ok(CommonType::Common(lt));
         }
         if let Some(expected) = contextual
             && self.converts_implicitly(lt, expected)?
             && self.converts_implicitly(rt, expected)?
         {
-            return Ok(CommonType::Common(expected.clone()));
+            return Ok(CommonType::Common(expected));
         }
         match (
             self.converts_implicitly(lt, rt)?,
             self.converts_implicitly(rt, lt)?,
         ) {
             (true, true) => return Ok(CommonType::Ambiguous),
-            (true, false) => return Ok(CommonType::Common(rt.clone())),
-            (false, true) => return Ok(CommonType::Common(lt.clone())),
+            (true, false) => return Ok(CommonType::Common(rt)),
+            (false, true) => return Ok(CommonType::Common(lt)),
             (false, false) => {}
         }
         let left_target = self.merge_target(lt);
         let right_target = self.merge_target(rt);
-        let right_converts = match &left_target {
+        let right_converts = match left_target {
             Some(target) => self.converts_implicitly(rt, target)?,
             None => false,
         };
-        let left_converts = match &right_target {
+        let left_converts = match right_target {
             Some(target) => self.converts_implicitly(lt, target)?,
             None => false,
         };
         Ok(match (left_target, right_target) {
             (Some(left), Some(right)) if right_converts && left_converts => {
-                if left == right {
+                if left.is_equal_canon(self.ctx, right) {
                     CommonType::Common(left)
                 } else {
                     CommonType::Ambiguous
@@ -441,22 +459,22 @@ impl Checker<'_> {
     pub(super) fn coerce_to_each_other(
         &self,
         left: &Expr,
-        lt: &Ty,
+        lt: AstType,
         right: &Expr,
-        rt: &Ty,
-        contextual: Option<&Ty>,
+        rt: AstType,
+        contextual: Option<AstType>,
     ) -> Result<CommonType, TypeError> {
         let common = match self.common_type(lt, rt, contextual)? {
             CommonType::Common(common) => common,
             failed => return Ok(failed),
         };
-        let ty = match self.merge_target(&common) {
+        let ty = match self.merge_target(common) {
             Some(target) if self.crosses_to_runtime() => target,
             _ => common,
         };
         for (value, value_ty) in [(left, lt), (right, rt)] {
-            if *value_ty != ty {
-                self.record_implicit_conversion(value, value_ty, &ty)?;
+            if !value_ty.is_equal_canon(self.ctx, ty) {
+                self.record_implicit_conversion(value, value_ty, ty)?;
             }
         }
         Ok(CommonType::Common(ty))
@@ -466,22 +484,25 @@ impl Checker<'_> {
     /// merge asks it: by coercion or a declared `@implicit` constructor. A
     /// type parameter is rigid in its body, so a value converts to it only
     /// by being of it.
-    pub(super) fn converts_implicitly(&self, from: &Ty, to: &Ty) -> Result<bool, TypeError> {
-        if self.asked(to).is_type_parameter(self.ctx) {
-            return Ok(from == to);
+    pub(super) fn converts_implicitly(
+        &self,
+        from: AstType,
+        to: AstType,
+    ) -> Result<bool, TypeError> {
+        if to.is_type_parameter(self.ctx) {
+            return Ok(from.is_equal_canon(self.ctx, to));
         }
-        Ok(self.value_coerces(self.asked(from), self.asked(to))
+        Ok(self.value_coerces(from, to)
             || self.implicit_conversion_target((from, None), to)?.is_some())
     }
 
     /// The type a merged value of `ty` materializes to: its
     /// `@__nonmaterializable` target, a numeric literal's default type on
     /// a seam that links no literal struct.
-    pub(super) fn merge_target(&self, ty: &Ty) -> Option<Ty> {
+    pub(super) fn merge_target(&self, ty: AstType) -> Option<AstType> {
         self.materialization_target(ty).or_else(|| {
-            ty.kind()
-                .is_numeric_literal()
-                .then(|| mojito_types::types::default_literal(ty))
+            ty.is_numeric_literal(self.ctx)
+                .then(|| ty.default_literal(self.ctx))
         })
     }
 
@@ -504,37 +525,37 @@ impl Checker<'_> {
     ) -> Result<Ty, TypeError> {
         let lt = self.infer(left)?;
         let rt = self.infer(right)?;
-        if lt.is_bool() && rt.is_bool() {
+        if lt.is_bool(self.ctx) && rt.is_bool(self.ctx) {
             self.record_constant_condition(left);
             return Ok(Ty::bool());
         }
         let Some(span) = span else {
-            return Err(self.bad_infix_operator(op, &lt, &rt));
+            return Err(self.bad_infix_operator(op, &self.held_type(lt)?, &self.held_type(rt)?));
         };
         let context = format!("operand of '{}'", op.symbol());
-        let CommonType::Common(ty) = self.coerce_to_each_other(left, &lt, right, &rt, None)? else {
+        let CommonType::Common(ty) = self.coerce_to_each_other(left, lt, right, rt, None)? else {
             self.expect_bool(left, &context)?;
             self.expect_bool(right, &context)?;
             return Ok(Ty::bool());
         };
-        if self.condition_truthiness(&lt, &context)? {
-            self.record_truthiness(left, &lt)?;
+        if self.condition_truthiness(lt, &context)? {
+            self.record_truthiness(left, lt)?;
         }
-        self.record_folded_literal(left, &lt);
-        for (operand, operand_ty) in [(left, &lt), (right, &rt)] {
+        self.record_folded_literal(left, lt);
+        for (operand, operand_ty) in [(left, lt), (right, rt)] {
             self.copy_selected_place(operand, operand_ty, &context)?;
         }
-        if self.register_passability(self.asked(&ty)) == RegisterPassability::Proven {
+        if self.register_passability(ty) == RegisterPassability::Proven {
             self.record_at(span).register_passable_result = true;
         }
-        Ok(ty)
+        self.held_type(ty)
     }
 
     /// Record operand `operand` as the literal its arithmetic folds to
     /// (`c - 3` of a `comptime c = 3`), as upstream's parser folds one, so its
     /// truth is a constant's.
-    fn record_folded_literal(&self, operand: &Expr, ty: &Ty) {
-        if !ty.is_int_literal()
+    fn record_folded_literal(&self, operand: &Expr, ty: AstType) {
+        if !ty.is_int_literal(self.ctx)
             || !matches!(operand.kind, ExprKind::Infix(..) | ExprKind::Prefix(..))
             || !self.crosses_to_runtime()
         {
@@ -561,7 +582,8 @@ impl Checker<'_> {
             kind if kind.is_int_literal() => Ty::int(),
             _ => return Ok(rt),
         };
-        Ok(if self.record_implicit_conversion(right, &rt, &target)? {
+        let (from, to) = (self.type_handle(&rt)?, self.type_handle(&target)?);
+        Ok(if self.record_implicit_conversion(right, from, to)? {
             target
         } else {
             rt
@@ -589,7 +611,11 @@ impl Checker<'_> {
         {
             return Ok(rt);
         }
-        self.record_literal_materializations(right, &rt, &Ty::int())?;
+        self.record_literal_materializations(
+            right,
+            self.type_handle(&rt)?,
+            AstType::int(self.ctx),
+        )?;
         Ok(Ty::int())
     }
 
@@ -686,8 +712,8 @@ impl Checker<'_> {
             {
                 let receiver = if reflected { right } else { left };
                 let receiver_ty = self.chain_operand_ty(receiver)?;
-                self.borrow_operator_operand(receiver, &receiver_ty);
-                !self.memory_only(self.asked(&receiver_ty))
+                self.borrow_operator_operand(receiver, receiver_ty);
+                !self.memory_only(receiver_ty)
             } else {
                 false
             };
@@ -776,7 +802,11 @@ impl Checker<'_> {
             && lt.kind().is_numeric_literal()
         {
             let before = self.record_at(left.source_span()).operation.clone();
-            self.record_literal_materializations(left, lt, &materialized)?;
+            self.record_literal_materializations(
+                left,
+                self.type_handle(lt)?,
+                self.type_handle(&materialized)?,
+            )?;
             if let Some(ty) = self.infer_operator_method_call(
                 span,
                 left,
@@ -1135,7 +1165,7 @@ impl Checker<'_> {
         &self,
         place: &Expr,
         value: &Expr,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let ExprKind::Call {
             name,
             param_args,
@@ -1148,30 +1178,27 @@ impl Checker<'_> {
         if name != UNINIT_LVALUE || self.binds(name) {
             return Ok(None);
         }
-        let (_, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
-        let element =
-            found.kind().kgen_pointee().cloned().ok_or_else(|| {
-                TypeError::InvariantViolation(format!("'{found}' has no pointee"))
-            })?;
+        let (_, element) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
+        let held = self.held_type(element)?;
         self.record_address_op(
             place.source_span(),
             AddressOp::UninitLvalue {
-                element: element.clone(),
+                element: held.clone(),
             },
         );
-        self.record_at(place.source_span()).ty = Some(element.clone());
-        let value_ty = self.infer_in_context(value, &element, true)?;
-        if !self.record_implicit_conversion(value, &value_ty, &element)? {
+        self.record_at(place.source_span()).ty = Some(held);
+        let value_ty = self.infer_in_context(value, element, true)?;
+        if !self.record_implicit_conversion(value, value_ty, element)? {
             return Err(TypeError::TypeMismatch {
-                expected: element.to_string(),
-                found: value_ty.to_string(),
+                expected: element.display(self.printer()).to_string(),
+                found: value_ty.display(self.printer()).to_string(),
                 context: "assignment target".to_string(),
             });
         }
-        if self.is_copyable(self.asked(&value_ty))
-            && !self.storage_conversion_borrows_source(&value_ty, Some(&element))
+        if self.is_copyable(value_ty)
+            && !self.storage_conversion_borrows_source(value_ty, Some(element))
         {
-            self.check_consuming(value, self.asked(&value_ty), "assignment target")?;
+            self.check_consuming(value, value_ty, "assignment target")?;
         }
         Ok(Some(element))
     }
@@ -1270,6 +1297,7 @@ impl Checker<'_> {
         if matches!(value.kind, ExprKind::Identifier(_)) {
             self.infer(value)?;
         }
+        let infer = || self.infer(value).and_then(|ty| self.held_type(ty));
         // A `ref[o]` binding's origin is the binder its clause names, the
         // enclosing struct's (`ref[Self.o] xs`) or the signature's own
         // (`ref[o] self`), as upstream types the binding `!lit.ref<T, o>`:
@@ -1282,12 +1310,12 @@ impl Checker<'_> {
         {
             let referent = self
                 .lookup_reference_parameter(name)
-                .map_or_else(|| self.infer(value), |reference| Ok(reference.referent))?;
+                .map_or_else(&infer, |reference| Ok(reference.referent))?;
             return address(referent, Origin::Param(binder), mutability);
         }
         // A lent receiver's origin is its own, `origin_of(self)`.
         if let Some(mutability) = self.lent_receiver(value) {
-            return address(self.infer(value)?, Origin::SelfParam, mutability);
+            return address(infer()?, Origin::SelfParam, mutability);
         }
         if let ExprKind::Identifier(name) = &value.kind
             && (self.lookup_ref_binding(name).is_some()
@@ -1334,14 +1362,14 @@ impl Checker<'_> {
                 | ExprKind::Invoke { .. }
                 | ExprKind::Index { .. }
         );
-        let inferred = call.then(|| self.infer(value)).transpose()?;
+        let inferred = call.then(&infer).transpose()?;
         let origin = self.place_origin(value).map_err(|error| match error {
             TypeError::UndefinedVariable(_) => error,
             _ => TypeError::Unsupported(
                 "__get_mvalue_as_litref requires a place expression".to_string(),
             ),
         })?;
-        let element = inferred.map_or_else(|| self.infer(value), Ok)?;
+        let element = inferred.map_or_else(infer, Ok)?;
         // A place an accessor returns by reference (`t[0]` on a `Tuple`) is
         // the pointer's referent: the handle is retained, never read out.
         let reference = self.infer_reference_value(value);
@@ -1379,10 +1407,8 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
         if !litref {
-            let (_, found) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
-            let element = found.kind().kgen_pointee().cloned().ok_or_else(|| {
-                TypeError::InvariantViolation(format!("'{found}' has no pointee"))
-            })?;
+            let (_, element) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
+            let element = self.held_type(element)?;
             self.record_address_op(
                 call.source_span(),
                 AddressOp::OwnedValue {
@@ -1393,13 +1419,14 @@ impl Checker<'_> {
         }
         let operand = single_address_operand(name, param_args, args, kwargs)?;
         let found = self.infer(operand)?;
-        if !self.asked(&found).isa::<RefType>(self.ctx) {
+        let spelled = found.display(self.printer());
+        if !found.isa::<RefType>(self.ctx) {
             return Err(TypeError::InvalidAddressOperand(format!(
-                "operand isn't a '!lit.ref' type '{found}'"
+                "operand isn't a '!lit.ref' type '{spelled}'"
             )));
         }
-        let reference = self.litref_reference(operand, &found).ok_or_else(|| {
-            TypeError::InvariantViolation(format!("'{found}' refers to no place"))
+        let reference = self.litref_reference(operand, found).ok_or_else(|| {
+            TypeError::InvariantViolation(format!("'{spelled}' refers to no place"))
         })?;
         let element = reference.referent.clone();
         self.record_address_op(call.source_span(), AddressOp::LitRefAsMvalue);
@@ -1408,22 +1435,23 @@ impl Checker<'_> {
     }
 
     /// The one operand of the `!kgen.pointer` address builtin `name` and
-    /// its type, rejecting any other operand with the pin's message.
+    /// the type it points to, rejecting any other operand with the pin's message.
     fn kgen_pointer_operand<'e>(
         &self,
         name: &str,
         param_args: &[mojito_ast::ast::ParamArg],
         args: &'e [Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<(&'e Expr, Ty), TypeError> {
+    ) -> Result<(&'e Expr, AstType), TypeError> {
         let operand = single_address_operand(name, param_args, args, kwargs)?;
         let found = self.infer(operand)?;
-        if self.asked(&found).kgen_pointee(self.ctx).is_none() {
-            return Err(TypeError::InvalidAddressOperand(format!(
-                "operand must have '!kgen.pointer<T>' type, not '{found}'"
-            )));
-        }
-        Ok((operand, found))
+        let element = found.kgen_pointee(self.ctx).ok_or_else(|| {
+            TypeError::InvalidAddressOperand(format!(
+                "operand must have '!kgen.pointer<T>' type, not '{}'",
+                found.display(self.printer())
+            ))
+        })?;
+        Ok((operand, element))
     }
 
     /// The error an infix operator its operands do not define reports. A KGEN
@@ -1447,14 +1475,13 @@ impl Checker<'_> {
     /// argument: a named struct place, or a struct element an accessor
     /// returns by reference (`xs[0]` through `List.__getitem__`), is read
     /// where it lies rather than copied out.
-    fn borrow_operator_operand(&self, operand: &Expr, ty: &Ty) {
+    fn borrow_operator_operand(&self, operand: &Expr, ty: AstType) {
         self.borrow_nominal_place_argument(operand, ty);
         self.borrow_parameter_place_argument(operand, ty);
         if matches!(operand.kind, ExprKind::Index { .. })
             && ty
-                .kind()
-                .as_non_pointer_struct()
-                .is_some_and(|(name, _)| self.structs.contains_key(name))
+                .non_pointer_struct(self.ctx)
+                .is_some_and(|applied| self.structs.contains_key(applied.symbol.as_str()))
             && self.infer_reference_value(operand).is_some()
         {
             self.record_at(operand.source_span())
@@ -1479,7 +1506,7 @@ impl Checker<'_> {
 
     /// The type an inferred chain operand takes at its link, as
     /// [`Self::infer_infix`] sees it.
-    fn chain_operand_ty(&self, operand: &Expr) -> Result<Ty, TypeError> {
+    fn chain_operand_ty(&self, operand: &Expr) -> Result<AstType, TypeError> {
         let ty = self.infer(operand)?;
         Ok(self.capable_type(ty))
     }
@@ -1490,21 +1517,21 @@ impl Checker<'_> {
     /// rejects it.
     fn demand_chain_middle_destroyable(&self, operand: &Expr) -> Result<(), TypeError> {
         let ty = self.infer(operand)?;
-        self.check_overwritten_referent("(expression temporary)", &ty)
+        self.check_overwritten_referent("(expression temporary)", ty)
     }
 
     /// A chain's first middle place is copied into the temporary its
     /// second link reads, as upstream copies it.
     fn demand_chain_middle_copy(&self, operand: &Expr) -> Result<(), TypeError> {
         let ty = self.chain_operand_ty(operand)?;
-        if self.is_implicitly_copyable(self.asked(&ty)) {
+        if self.is_implicitly_copyable(ty) {
             return Ok(());
         }
         Err(TypeError::ImplicitCopy {
             context: "middle operand of a chained comparison".to_string(),
-            transferable: self.is_movable(self.asked(&ty)),
-            copyable: self.is_copyable(self.asked(&ty)),
-            ty: ty.to_string(),
+            transferable: self.is_movable(ty),
+            copyable: self.is_copyable(ty),
+            ty: ty.display(self.printer()).to_string(),
         })
     }
 }

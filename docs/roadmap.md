@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3760**.
+Next free ID: **R3761**.
 
 ## Ordered Work
 
@@ -1452,19 +1452,24 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, and reads
 one's answer through `Checker::held_type`.
 
-- [ ] **R3755 Inferring an expression gives a `Ty`**
+- [ ] **R3760 The rule of each expression kind gives a `Ty`**
 
-  Slice W7.13e of `docs/pliron-backend-pivot-plan.md`.
-  - `Checker::infer` and `infer_with_expected` have 241 calls, most in
-    `indexing.rs` (39) and `inference.rs` (33). Each caller passes the type on
-    through `Checker::asked`, and a rule's answer comes back through
-    `Checker::held_type`.
-  - `MemoKey` (`argument_memo.rs`) hashes the expected type as a `Ty`.
-  - `MethodInstantiation` and `score_method_call` hold a method candidate's
-    parameter types as `Ty`s, since each is an argument's expected type.
-  - A checked fact is recorded through `Checker::held_type` until R3579.
-  - Done when `Checker::infer` and `infer_with_expected` give an `AstType`.
-  - Depends on R3754 (W7.13d).
+  Slice W7.13f of `docs/pliron-backend-pivot-plan.md`.
+  - `Checker::infer` gives an `AstType`, but `infer_impl` and the functions it
+    calls (`infer_infix`, `infer_member`, `infer_call`, `infer_method_call`,
+    `infer_construction`) build a `Ty`, which `infer_unmemoized` converts.
+  - Upstream's `emitExpr` of each node gives a value whose type is an
+    `ASTType`.
+  - 90 `infer_*` signatures name a `Ty`, most in `call_inference.rs` (13),
+    `operators.rs` (11), and `method_calls/` (35). `MethodCallSite` holds its
+    receiver's type as one.
+  - `Checker::lookup` (41 calls), `declare`, `check_place`,
+    `place_storage_ty`, and `index_storage_ty` name a `Ty` too.
+  - An origin is settled over a `Ty` until R3580, and a fact recorded as one
+    until R3579.
+  - Done when no `infer_*` function of `mojito-checker` names `Ty` in its
+    signature, and `Checker::lookup` gives an `AstType`.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
@@ -1484,7 +1489,7 @@ one's answer through `Checker::held_type`.
     `DeclaredAttributes` (`type_resolution.rs`) holds the fact's
     `BracketBound`s.
   - Done when `import_type` is called by no file of `mojito-emit`.
-  - Depends on R3755 (W7.13e), R3735 (a fact is a node of the one context its
+  - Depends on R3760 (W7.13f), R3735 (a fact is a node of the one context its
     program is emitted in).
   - Model: Opus, Planned.
 

@@ -176,8 +176,7 @@ impl AstType {
     /// Whether a value of the type fills the vector `vector` through one of the
     /// `@implicit` initializers `SIMD` declares.
     fn coerces_to_simd(self, ctx: &Context, vector: &SimdType) -> bool {
-        let inferred = matches!(&vector.width, SimdWidthSlot::Expr(width)
-            if matches!(width.get(ctx).node, PayloadNode::Hole { .. }));
+        let inferred = infers_width(ctx, vector);
         if vector.width == SimdWidthSlot::Known(1) && self.splats_to(ctx, &vector.dtype) {
             return true;
         }
@@ -283,6 +282,12 @@ impl AstType {
         let generic = self.generic_func(ctx)?.clone();
         Some(contract_identity(ctx, generic))
     }
+}
+
+/// Whether `vector` leaves its width for its value to infer.
+pub(super) fn infers_width(ctx: &Context, vector: &SimdType) -> bool {
+    matches!(&vector.width, SimdWidthSlot::Expr(width)
+        if matches!(width.get(ctx).node, PayloadNode::Hole { .. }))
 }
 
 /// A function type's inputs by what each is.

@@ -101,15 +101,15 @@ impl Checker<'_> {
             let kind = row.param(index).expect("arity checked above");
             let ty = self.infer(arg)?;
             if kind.is_integer() {
-                let runtime_ty = default_literal(&ty);
-                if runtime_ty != ty {
-                    self.record_literal_materializations(arg, &ty, &runtime_ty)?;
+                let runtime_ty = ty.default_literal(self.ctx);
+                if !runtime_ty.is_equal_canon(self.ctx, ty) {
+                    self.record_literal_materializations(arg, ty, runtime_ty)?;
                 }
             }
-            if !ffi::accepts_arg(kind, &ty) {
+            if !ffi::accepts_arg(kind, &self.held_type(ty)?) {
                 return Err(TypeError::TypeMismatch {
                     expected: kind.describe(),
-                    found: ty.to_string(),
+                    found: ty.display(self.printer()).to_string(),
                     context: format!("argument {} to external_call[\"{callee_name}\"]", index + 1),
                 });
             }

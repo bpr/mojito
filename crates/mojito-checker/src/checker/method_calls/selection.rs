@@ -278,19 +278,18 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            if let Some(declared) = resolved.param_types.get(index) {
-                let expected = &self.held_type(*declared)?;
+            if let Some(&expected) = resolved.param_types.get(index) {
                 let actual = self.infer_with_expected(expression, expected, true)?;
                 let binds = if expression.is_slice_literal() {
                     self.slice_literal_binding(expression, expected)?.is_some()
                 } else {
                     self.has_index_normalization(expression, expected)
-                        || self.record_implicit_conversion(expression, &actual, expected)?
+                        || self.record_implicit_conversion(expression, actual, expected)?
                 };
                 if !binds {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: actual.to_string(),
+                        expected: expected.display(self.printer()).to_string(),
+                        found: actual.display(self.printer()).to_string(),
                         context: format!("argument {} to method '{method}'", index + 1),
                     });
                 }
@@ -311,31 +310,33 @@ impl Checker<'_> {
                 // materialized type, its segment's element.
                 if element.list_spread(self.ctx).is_some() {
                     let actual = self.infer(expression)?;
-                    let materialized = self.materialize_pack_element(self.type_handle(&actual)?)?;
-                    self.record_implicit_conversion(expression, &actual, &materialized)?;
+                    let materialized = self.materialize_pack_element(actual)?;
+                    self.record_implicit_conversion(
+                        expression,
+                        actual,
+                        self.type_handle(&materialized)?,
+                    )?;
                     continue;
                 }
-                let bound = self.collected_type(element, pack_index).unwrap_or(element);
-                let expected = &self.held_type(bound)?;
+                let expected = self.collected_type(element, pack_index).unwrap_or(element);
                 let actual = self.infer_with_expected(expression, expected, true)?;
-                if !self.record_implicit_conversion(expression, &actual, expected)? {
+                if !self.record_implicit_conversion(expression, actual, expected)? {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: actual.to_string(),
+                        expected: expected.display(self.printer()).to_string(),
+                        found: actual.display(self.printer()).to_string(),
                         context: format!("variadic argument to method '{method}'"),
                     });
                 }
             }
         }
         if let Some(element) = resolved.keyword_element {
-            let expected = &self.held_type(element)?;
             for &position in &resolved.keyword_overflow {
                 let expression = &kwargs[position].value;
                 let actual = self.infer(expression)?;
-                if !self.record_implicit_conversion(expression, &actual, expected)? {
+                if !self.record_implicit_conversion(expression, actual, element)? {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: actual.to_string(),
+                        expected: element.display(self.printer()).to_string(),
+                        found: actual.display(self.printer()).to_string(),
                         context: format!(
                             "keyword '{}' collected by method '{method}'",
                             kwargs[position].name
@@ -531,9 +532,9 @@ impl Checker<'_> {
     pub(in crate::checker) fn score_method_call(
         &self,
         signature: &MethodSig,
-        params: &[Ty],
-        variadic: Option<&Ty>,
-        kw_variadic: Option<&Ty>,
+        params: &[AstType],
+        variadic: Option<AstType>,
+        kw_variadic: Option<AstType>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<MethodCallScore, TypeError> {
@@ -575,41 +576,40 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            let actual = self.infer_with_expected(expression, &params[index], false)?;
+            let actual = self.infer_with_expected(expression, params[index], false)?;
             // A slice literal binds through its parameter type's
             // `__slice_literal__` constructor, at one cost whichever type
             // that is.
             let literal = expression.is_slice_literal();
             let binds = if literal {
-                self.slice_literal_binding(expression, &params[index])?
+                self.slice_literal_binding(expression, params[index])?
                     .is_some()
             } else {
-                self.has_index_normalization(expression, &params[index])
-                    || self.value_coerces(self.asked(&actual), self.asked(&params[index]))
+                self.has_index_normalization(expression, params[index])
+                    || self.value_coerces(actual, params[index])
             };
             if !binds
                 && (literal
                     || self
-                        .implicit_conversion_target((&actual, Some(expression)), &params[index])?
+                        .implicit_conversion_target((actual, Some(expression)), params[index])?
                         .is_none())
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: params[index].to_string(),
-                    found: actual.to_string(),
+                    expected: params[index].display(self.printer()).to_string(),
+                    found: actual.display(self.printer()).to_string(),
                     context: "method overload candidate".to_string(),
                 });
             }
             if !literal {
-                score += self.conversions(&actual, &params[index]);
+                score += self.conversions(actual, params[index]);
             }
             simd_erasures += usize::from(
                 (signature.params.get(index))
                     .is_some_and(|ty| ty.handle().is_type_parameter(self.ctx))
-                    && mojito_types::types::simd_shape(&actual).is_some(),
+                    && actual.simd_shape(self.ctx).is_some(),
             );
         }
         if let Some(element) = variadic {
-            let element = self.type_handle(element)?;
             let bound = element.runtime_pack_elements(self.ctx);
             if spread_binding == Some(SpreadBinding::Concatenated)
                 && let Some(bound) = &bound
@@ -635,8 +635,8 @@ impl Checker<'_> {
                 if element.list_spread(self.ctx).is_some() {
                     if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
                         let actual = self.infer(&args[position])?;
-                        let element = self.materialize_pack_element(self.type_handle(&actual)?)?;
-                        score += self.conversions(&actual, &element);
+                        let element = self.materialize_pack_element(actual)?;
+                        score += self.conversions(actual, self.type_handle(&element)?);
                     }
                     continue;
                 }
@@ -656,20 +656,19 @@ impl Checker<'_> {
                     )?;
                     continue;
                 }
-                let expected = &self.held_type(collected)?;
-                let actual = self.infer_with_expected(&args[position], expected, false)?;
-                if !self.converts_by_origins(self.asked(&actual), collected)
+                let actual = self.infer_with_expected(&args[position], collected, false)?;
+                if !self.converts_by_origins(actual, collected)
                     && self
-                        .implicit_conversion_target((&actual, Some(&args[position])), expected)?
+                        .implicit_conversion_target((actual, Some(&args[position])), collected)?
                         .is_none()
                 {
                     return Err(TypeError::TypeMismatch {
-                        expected: expected.to_string(),
-                        found: actual.to_string(),
+                        expected: collected.display(self.printer()).to_string(),
+                        found: actual.display(self.printer()).to_string(),
                         context: "variadic method argument".to_string(),
                     });
                 }
-                score += self.conversions(&actual, expected);
+                score += self.conversions(actual, collected);
             }
             if let Some(bound) = bound.filter(|bound| bound.len() != overflow.len()) {
                 return Err(bound_arity(&bound));
@@ -680,30 +679,30 @@ impl Checker<'_> {
             for &position in &keyword_overflow {
                 let expression = &kwargs[position].value;
                 let actual = self.infer(expression)?;
-                if !self.value_coerces(self.asked(&actual), self.asked(element))
+                if !self.value_coerces(actual, element)
                     && self
-                        .implicit_conversion_target((&actual, Some(expression)), element)?
+                        .implicit_conversion_target((actual, Some(expression)), element)?
                         .is_none()
                 {
                     return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
-                        found: actual.to_string(),
+                        expected: element.display(self.printer()).to_string(),
+                        found: actual.display(self.printer()).to_string(),
                         context: "keyword variadic method argument".to_string(),
                     });
                 }
                 self.check_consuming(
                     expression,
-                    self.asked(&actual),
+                    actual,
                     &format!("keyword '{}' collected by method", kwargs[position].name),
                 )?;
-                score += self.conversions(&actual, element);
+                score += self.conversions(actual, element);
             }
             if let Some(actual) = forwarded_element
-                && actual != *element
+                && !actual.is_equal_canon(self.ctx, element)
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: format!("{}[{element}]", LangItem::StringDict.name()),
-                    found: format!("{}[{actual}]", LangItem::StringDict.name()),
+                    expected: self.string_dict_of(element),
+                    found: self.string_dict_of(actual),
                     context: "forwarded keyword arguments to method".to_string(),
                 });
             }

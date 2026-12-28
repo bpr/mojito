@@ -113,12 +113,13 @@ impl Checker<'_> {
         })?;
         let actual = self.infer(receiver)?;
         let expected = if let Some(instance) = instance {
-            Some(instance.clone())
+            Some(self.type_handle(instance)?)
         } else if struct_targs.is_empty() {
             // A bare parametric struct's arguments are the receiver's own.
             info.decls()
                 .is_empty()
-                .then(|| Self::struct_instance_type(sname, Vec::new()))
+                .then(|| self.type_handle(&Self::struct_instance_type(sname, Vec::new())))
+                .transpose()?
         } else {
             let bracket = self.struct_bracket(sname, struct_targs)?;
             self.resolve_explicit_use_params(
@@ -133,29 +134,33 @@ impl Checker<'_> {
                 if let Some(application) = application {
                     self.record_declared_attributes(application, &bound.attributes);
                 }
-                Self::struct_instance_type(
+                self.type_handle(&Self::struct_instance_type(
                     sname,
                     self.place_struct_bracket(info, bound.arguments, None, &bracket),
-                )
+                ))
             })
+            .transpose()?
         };
-        let compatible = match &expected {
-            None => {
-                mojito_types::types::nominal_parts(&actual).is_some_and(|(name, _)| name == sname)
+        let compatible = match expected {
+            None => actual
+                .dyn_cast::<StructType>(self.ctx)
+                .is_some_and(|applied| applied.symbol.as_str() == sname),
+            Some(expected) if expected.is_simd(self.ctx) => {
+                expected.is_equal_canon(self.ctx, actual)
             }
-            Some(expected) if expected.is_simd() => *expected == actual,
-            Some(expected) => self.serves_as_receiver(self.asked(&actual), self.asked(expected)),
+            Some(expected) => self.serves_as_receiver(actual, expected),
         };
-        let converted = match &expected {
-            Some(expected) if !compatible => {
-                self.converted_receiver(receiver, &actual, expected)?
-            }
+        let converted = match expected {
+            Some(expected) if !compatible => self.converted_receiver(receiver, actual, expected)?,
             _ => None,
         };
         if !compatible && converted.is_none() {
             return Err(TypeError::TypeMismatch {
-                expected: expected.map_or_else(|| sname.to_string(), |ty| ty.to_string()),
-                found: actual.to_string(),
+                expected: expected.map_or_else(
+                    || sname.to_string(),
+                    |ty| ty.display(self.printer()).to_string(),
+                ),
+                found: actual.display(self.printer()).to_string(),
                 context: format!("value passed to 'self' of '{sname}.{method}'"),
             });
         }
@@ -439,28 +444,16 @@ impl Checker<'_> {
                 if single_candidate
                     && availability_failure.is_none()
                     && self
-                        .score_method_call(
-                            sig,
-                            &params,
-                            variadic.as_ref(),
-                            kw_variadic.as_ref(),
-                            args,
-                            kwargs,
-                        )
+                        .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
                         .is_ok()
                 {
                     availability_failure = Some(failure.reason());
                 }
                 continue;
             }
-            if let Ok(scored) = self.score_method_call(
-                sig,
-                &params,
-                variadic.as_ref(),
-                kw_variadic.as_ref(),
-                args,
-                kwargs,
-            ) {
+            if let Ok(scored) =
+                self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+            {
                 let return_type = self.close_method_values(
                     &method_subst.rebound(
                         &self.seam,
@@ -482,10 +475,10 @@ impl Checker<'_> {
                     slots: scored.slots,
                     positional_overflow: scored.positional_overflow,
                     keyword_overflow: scored.keyword_overflow,
-                    variadic_element: self.optional_handle(variadic.as_ref())?,
+                    variadic_element: variadic,
                     variadic_convention: sig.variadic_convention,
                     variadic_name: sig.variadic_name.clone(),
-                    keyword_element: self.optional_handle(kw_variadic.as_ref())?,
+                    keyword_element: kw_variadic,
                     conventions: sig.conventions.clone(),
                     self_convention: sig.self_convention,
                     return_type: self.type_handle(&return_type)?,
@@ -510,7 +503,7 @@ impl Checker<'_> {
                     declared_self_ref: None,
                     ref_params: sig.ref_params.clone(),
                     ref_return,
-                    param_types: self.type_handles(&params)?,
+                    param_types: params,
                     param_decls: sig.declared.clone(),
                     instantiation: self.optional_argument_handles(instantiation.as_deref())?,
                     declared_instantiation: self
@@ -705,16 +698,16 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            let Some(parameter) = param_types.get(index) else {
+            let Some(parameter) = selected.param_types.get(index) else {
                 continue;
             };
-            let ty = self.infer_with_expected(expression, parameter, true)?;
+            let ty = self.infer_with_expected(expression, *parameter, true)?;
             if let Some(ArgConvention::Var | ArgConvention::Deinit) =
                 selected.conventions.get(index).copied().flatten()
             {
                 self.check_consuming_as(
                     expression,
-                    self.asked(&ty),
+                    ty,
                     &format!("argument {} to method '{}'", index + 1, method),
                     crate::checker::traits::ConsumeKind::Forward,
                 )?;
@@ -762,10 +755,7 @@ impl Checker<'_> {
         if let Some(target) = selected.lowered_name.clone() {
             self.record_at(span.clone()).overload_target = Some(target);
         }
-        let raises = selected
-            .raises
-            .then(|| self.raised_type(selected.error))
-            .transpose()?;
+        let raises = selected.raises.then(|| self.raised_type(selected.error));
         self.record_static_call_contract(
             &span,
             param_args,
@@ -786,7 +776,7 @@ impl Checker<'_> {
             self.require_call_error(
                 span,
                 format!("call to raising method '{sname}.{method}'"),
-                self.held_type(error)?,
+                error,
             )?;
         }
         Ok(return_type)
@@ -839,7 +829,7 @@ impl Checker<'_> {
                 ArgSlot::Default => continue,
             };
             patterns.push(sig.params[index].handle());
-            actuals.push(self.type_handle(&self.infer(expression)?)?);
+            actuals.push(self.infer(expression)?);
         }
         // A forwarded pack that is still a parameter (`*args`) solves no
         // struct parameter: the collector binds it whole.
@@ -849,13 +839,13 @@ impl Checker<'_> {
                     continue;
                 }
                 patterns.push(element.handle());
-                actuals.push(self.type_handle(&self.infer(&args[position])?)?);
+                actuals.push(self.infer(&args[position])?);
             }
         }
         if let Some(element) = sig.kw_variadic.as_ref() {
             for position in matched.keyword_overflow {
                 patterns.push(element.handle());
-                actuals.push(self.type_handle(&self.infer(&kwargs[position].value)?)?);
+                actuals.push(self.infer(&kwargs[position].value)?);
             }
         }
         if receiver.is_none() {

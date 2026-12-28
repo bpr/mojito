@@ -111,7 +111,7 @@ impl Checker<'_> {
         };
         if let Some(reference) = pointer_object
             .and_then(|object| self.infer(object).ok())
-            .and_then(|ty| ty.pointer_lit_ref())
+            .and_then(|ty| self.held_type(ty).ok()?.pointer_lit_ref())
             && matches!(
                 reference.origin.uncast(),
                 mojito_types::origin::Origin::Place(_) | mojito_types::origin::Origin::Union(_)
@@ -274,10 +274,10 @@ impl Checker<'_> {
         let Ok(inferred) = self.infer(expression) else {
             return HashMap::new();
         };
-        let Some((name, _)) = inferred.kind().as_non_pointer_struct() else {
+        let Some(applied) = inferred.non_pointer_struct(self.ctx) else {
             return HashMap::new();
         };
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
             return HashMap::new();
         };
         let mut result: HashMap<String, Vec<mojito_types::origin::Origin>> = HashMap::new();
@@ -309,7 +309,7 @@ impl Checker<'_> {
         holder: &Expr,
         id: mojito_types::origin::OriginParamId,
     ) -> bool {
-        let Ok(ty) = self.infer(holder) else {
+        let Ok(ty) = self.infer(holder).and_then(|ty| self.held_type(ty)) else {
             return false;
         };
         ty.kind()

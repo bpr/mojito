@@ -18,7 +18,7 @@ pub(super) enum SubscriptLValue {
     /// A getter and a setter (upstream's `SubscriptDLValue`).
     GetterSetter {
         /// The selected getter's result, a `ref` result looked through.
-        element: Ty,
+        element: AstType,
         /// Whether that getter returns a reference.
         getter_returns_ref: bool,
         /// The keyword a store passes its value under: the last argument
@@ -115,7 +115,7 @@ impl Checker<'_> {
             ExprKind::Member { .. } => None,
             _ => self
                 .place_storage_ty(place)
-                .and_then(|ty| self.held_reference(&ty)),
+                .and_then(|ty| self.held_reference(self.seam.handle(&ty).ok()?)),
         }
     }
 
@@ -130,6 +130,7 @@ impl Checker<'_> {
                 None
             }
             ExprKind::Member { object, field } => self.infer(object).ok().and_then(|base| {
+                let base = self.held_type(base).ok()?;
                 let (name, arguments) = base.kind().as_non_pointer_struct()?;
                 let info = self.structs.get(name)?;
                 let (_, field_ty) = info
@@ -148,22 +149,15 @@ impl Checker<'_> {
     /// while homogeneous list/pointer storage has one element type.
     pub(super) fn index_storage_ty(&self, object: &Expr, index: &Expr) -> Option<Ty> {
         let object_ty = self.infer(object).ok()?;
-        if let Some(elements) = tuple_elements(&object_ty) {
-            let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
-            return elements.get(index).map(|element| (*element).clone());
-        }
-        if let Some(element) = list_element(&object_ty) {
-            return Some(element.clone());
-        }
-        if let Some((_, value)) = dict_elements(&object_ty) {
-            return Some(value.clone());
-        }
-        let held = self.asked(&object_ty);
-        let element = if let Some(elements) = held.storage_elements(self.ctx) {
+        let element = if let Some(elements) =
+            (object_ty.tuple_elements(self.ctx)).or_else(|| object_ty.storage_elements(self.ctx))
+        {
             let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
             *elements.get(index)?
         } else {
-            held.pointer_element(self.ctx)?
+            (object_ty.list_element(self.ctx))
+                .or_else(|| object_ty.dict_elements(self.ctx).map(|(_, value)| value))
+                .or_else(|| object_ty.pointer_element(self.ctx))?
         };
         self.held_type(element).ok()
     }
@@ -248,7 +242,7 @@ impl Checker<'_> {
                         } else {
                             self.record_interior_invalidation(place.source_span(), object);
                         }
-                        Ok(referent)
+                        self.held_type(referent)
                     }
                     Some(reference) => Err(unwritable_reference(
                         &reference.mutability,
@@ -264,6 +258,7 @@ impl Checker<'_> {
                 // getter lvalue below.
                 if matches!(index.kind, ExprKind::EmptySubscript) {
                     let receiver = self.infer(object)?;
+                    let receiver = self.held_type(receiver)?;
                     if self.member_struct(&receiver, "__getitem__").is_none() {
                         return Err(TypeError::NotIndexable(receiver.to_string()));
                     }
@@ -273,9 +268,10 @@ impl Checker<'_> {
                 // mutable binding, so `def w(p: MutPointer[Int, _]): p[0] = 2`
                 // writes through the parameter as upstream does.
                 let inferred = self.infer(object)?;
-                let obj_ty = match inferred.kind() {
-                    pointer if pointer.is_pointer() => inferred,
-                    _ => self.check_place(object)?,
+                let obj_ty = if inferred.is_pointer(self.ctx) {
+                    self.held_type(inferred)?
+                } else {
+                    self.check_place(object)?
                 };
                 // A subscript-shaped Variant projection target (`storage[T] = x`
                 // on a Variant-typed field, `v[String] = x`).
@@ -311,21 +307,21 @@ impl Checker<'_> {
                 {
                     if let Some(element) = list_element(&obj_ty) {
                         let idx_ty = self.infer(index)?;
-                        if !self.is_index_type(&idx_ty) {
+                        if !self.is_index_type(idx_ty) {
                             return Err(TypeError::TypeMismatch {
                                 expected: LangItem::Indexer.name().to_string(),
-                                found: idx_ty.to_string(),
+                                found: idx_ty.display(self.printer()).to_string(),
                                 context: "index".to_string(),
                             });
                         }
-                        return self.read_through(element);
+                        return self.held_type(self.read_through(self.type_handle(element)?));
                     }
                     if let Some((key, value)) = dict_elements(&obj_ty) {
                         let idx_ty = self.infer(index)?;
-                        if !self.converts_by_origins(self.asked(&idx_ty), self.asked(key)) {
+                        if !self.converts_by_origins(idx_ty, self.asked(key)) {
                             return Err(TypeError::TypeMismatch {
                                 expected: key.to_string(),
-                                found: idx_ty.to_string(),
+                                found: idx_ty.display(self.printer()).to_string(),
                                 context: "dictionary key".to_string(),
                             });
                         }
@@ -336,7 +332,7 @@ impl Checker<'_> {
                         // Recorded at the written place's site, where the
                         // assignment lowering consumes invalidation facts.
                         self.record_interior_invalidation(place.source_span(), object);
-                        return self.read_through(value);
+                        return self.held_type(self.read_through(self.type_handle(value)?));
                     }
                     if tuple_elements(&obj_ty).is_some() {
                         return Err(TypeError::InvalidAssignTarget(
@@ -349,7 +345,7 @@ impl Checker<'_> {
                 // of its own inside the writable storage.
                 if self.asked(&obj_ty).storage_elements(self.ctx).is_some() {
                     self.check_place(object)?;
-                    return self.infer(place);
+                    return self.held_type(self.infer(place)?);
                 }
                 Err(TypeError::NotIndexable(obj_ty.to_string()))
             }
@@ -357,8 +353,8 @@ impl Checker<'_> {
                 // A pointer is a value, written through its getter's
                 // reference rather than as a place of its own.
                 let inferred = self.infer(object)?;
-                let object_type = if inferred.is_pointer() {
-                    inferred
+                let object_type = if inferred.is_pointer(self.ctx) {
+                    self.held_type(inferred)?
                 } else {
                     self.check_place(object)?
                 };
@@ -428,7 +424,7 @@ impl Checker<'_> {
     /// parameter type's `__slice_literal__` constructor
     /// ([`Self::slice_literal_binding`]), never through a user `@implicit`
     /// constructor of its default type, and no conversion is recorded on it.
-    pub(super) fn slice_literal_type(&self, expression: &Expr) -> Option<Ty> {
+    pub(super) fn slice_literal_type(&self, expression: &Expr) -> Option<AstType> {
         let ExprKind::SliceLiteral { step, .. } = &expression.kind else {
             return None;
         };
@@ -443,23 +439,23 @@ impl Checker<'_> {
     pub(super) fn slice_literal_binding(
         &self,
         literal: &Expr,
-        expected: &Ty,
-    ) -> Result<Option<Ty>, TypeError> {
+        expected: AstType,
+    ) -> Result<Option<AstType>, TypeError> {
         let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
             return Ok(None);
         };
         let operands = [lower.as_deref(), upper.as_deref(), step.as_deref()];
-        let target = if self.asked(expected).is_type_parameter(self.ctx) {
+        let target = if expected.is_type_parameter(self.ctx) {
             let default = self.slice_literal_default_type(operands[2])?;
-            if !self.value_coerces(self.asked(&default), self.asked(expected)) {
+            if !self.value_coerces(default, expected) {
                 return Ok(None);
             }
             default
         } else {
-            expected.clone()
+            expected
         };
         Ok(self
-            .slice_literal_constructs(&target, &operands)?
+            .slice_literal_constructs(target, &operands)?
             .then_some(target))
     }
 
@@ -518,7 +514,7 @@ impl Checker<'_> {
         {
             return Err(TypeError::ImmutableBinding(name.clone()));
         }
-        let receiver = self.infer(object)?;
+        let receiver = self.held_type(self.infer(object)?)?;
         let Some((name, _)) = self.member_struct(&receiver, "__getitem__") else {
             return Ok(None);
         };
@@ -579,7 +575,7 @@ impl Checker<'_> {
         &self,
         target: &Expr,
         value: &Expr,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let Some(lvalue) = self.subscript_lvalue(target)? else {
             return Ok(None);
         };
@@ -593,26 +589,26 @@ impl Checker<'_> {
                 .check_subscript_reference_assignment(target, value)
                 .map(Some);
         };
-        let found = self.infer_in_context(value, &element, true)?;
+        let found = self.infer_in_context(value, element, true)?;
         // A value already of the element type is the setter's argument
         // itself, read in place by a `read` parameter.
-        if found == element {
+        if found.is_equal_canon(self.ctx, element) {
             self.store_through_subscript(target, &value_name, value)?;
             return Ok(Some(element));
         }
         // Any other value is converted to the element type first, and the
         // converted value is what the setter is selected over and passed.
-        if !self.record_implicit_conversion(value, &found, &element)? {
+        if !self.record_implicit_conversion(value, found, element)? {
             return Err(TypeError::TypeMismatch {
-                expected: element.to_string(),
-                found: found.to_string(),
+                expected: element.display(self.printer()).to_string(),
+                found: found.display(self.printer()).to_string(),
                 context: "index assignment".to_string(),
             });
         }
-        if !self.storage_conversion_borrows_source(&found, Some(&element)) {
-            self.check_consuming(value, self.asked(&found), "index assignment")?;
+        if !self.storage_conversion_borrows_source(found, Some(element)) {
+            self.check_consuming(value, found, "index assignment")?;
         }
-        let converted = self.synthetic_store_value(target, &element);
+        let converted = self.synthetic_store_value(target, &self.held_type(element)?);
         let mut setter = self.store_through_subscript(target, &value_name, &converted)?;
         let site = target.source_span();
         self.release_synthetic_store_value(&site, &converted, &mut setter);
@@ -646,7 +642,7 @@ impl Checker<'_> {
                         .borrow_mut()
                         .insert(object.source_span());
                 }
-                self.prepare_index_argument(&object_ty, index)?;
+                self.prepare_index_argument(&self.held_type(object_ty)?, index)?;
                 self.infer(index)?;
                 (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
             }
@@ -656,7 +652,7 @@ impl Checker<'_> {
             } => {
                 let object_ty = self.infer(object)?;
                 let (arguments, keyword_arguments) =
-                    self.subscript_call_arguments(&object_ty, source)?;
+                    self.subscript_call_arguments(&self.held_type(object_ty)?, source)?;
                 (object.as_ref(), arguments, keyword_arguments)
             }
             _ => {
@@ -677,15 +673,19 @@ impl Checker<'_> {
         // List's `element` generation while still expiring interiors nested in
         // the replaced element. Slice assignment and arbitrary user setters
         // retain the conservative whole-receiver mutation effect.
-        let preserves_receiver_interiors =
-            matches!(&target.kind, ExprKind::Index { .. }) && list_element(&object_ty).is_some();
+        let preserves_receiver_interiors = matches!(&target.kind, ExprKind::Index { .. })
+            && object_ty.list_element(self.ctx).is_some();
         let call = if preserves_receiver_interiors {
             MethodCallArguments::interior_preserving(&arguments, &kwargs)
         } else {
             MethodCallArguments::ordinary(&arguments, &kwargs)
         };
         self.infer_method_call(&target.source_span(), object, "__setitem__", call)?;
-        self.refuse_keyword_collecting_accessor(&target.source_span(), &object_ty, "__setitem__")?;
+        self.refuse_keyword_collecting_accessor(
+            &target.source_span(),
+            &self.held_type(object_ty)?,
+            "__setitem__",
+        )?;
         let contract = self
             .fact(&target.source_span(), |facts| {
                 facts.selected_call.as_deref()
@@ -700,7 +700,7 @@ impl Checker<'_> {
         // it again without one would materialize it as an `Array`.
         let element = match self.fact(&value.source_span(), |facts| facts.ty.as_ref()) {
             Some(ty) => ty,
-            None => self.infer(value)?,
+            None => self.held_type(self.infer(value)?)?,
         };
         self.bind_selected_slice_literals(&target.source_span(), target)?;
         self.record_at(target.source_span()).setter_value_keyword = Some(value_name.to_string());
@@ -723,11 +723,12 @@ impl Checker<'_> {
     /// stands for: it has no source expression, so every inference of it,
     /// a generic setter's parameter solving among them, consumes the type
     /// installed for it.
-    pub(super) fn synthetic_store_value_ty(&self, value: &Expr) -> Option<Ty> {
+    pub(super) fn synthetic_store_value_ty(&self, value: &Expr) -> Option<AstType> {
         if !matches!(value.kind, ExprKind::None) {
             return None;
         }
         self.fact(&value.source_span(), |facts| facts.ty.as_ref())
+            .and_then(|ty| self.seam.handle(&ty).ok())
     }
 
     /// Forget the facts the setter call recorded on the synthetic `value`
@@ -784,7 +785,7 @@ impl Checker<'_> {
             value_name,
         } = lvalue
         {
-            return self.record_subscript_write_back(place, element, value_name);
+            return self.record_subscript_write_back(place, &self.held_type(*element)?, value_name);
         }
         let referent = self.infer(place)?;
         let span = place.source_span();
@@ -795,7 +796,7 @@ impl Checker<'_> {
         match mutability {
             Some(mutability) if Self::require_writable_reference(&mutability) => {
                 self.record_at(span).reference_value_use = Some(true);
-                Ok(referent)
+                self.held_type(referent)
             }
             Some(mutability) => Err(unwritable_reference(&mutability, "__getitem__")),
             None => Err(TypeError::ImmutableBinding(format!(
@@ -855,7 +856,7 @@ impl Checker<'_> {
         &self,
         target: &Expr,
         value: &Expr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         let (ExprKind::Index { object, .. } | ExprKind::MultiIndex { object, .. }) = &target.kind
         else {
             return Err(TypeError::InvariantViolation(
@@ -876,7 +877,8 @@ impl Checker<'_> {
             // A value-returning getter offers no write-through path; without a
             // setter its result is no place.
             return Err(TypeError::ImmutableBinding(format!(
-                "the value a subscript of '{object_ty}' returns"
+                "the value a subscript of '{object_ty}' returns",
+                object_ty = object_ty.display(self.printer())
             )));
         };
         // A provably immutable reference rejects here, as does one over an
@@ -884,19 +886,23 @@ impl Checker<'_> {
         if !Self::require_writable_reference(&reference.mutability) {
             return Err(unwritable_reference(&reference.mutability, "__getitem__"));
         }
-        let found = self.infer_assigned(value, &element, || {
+        let found = self.infer_assigned(value, element, || {
             reference.origin.places().cloned().collect()
         })?;
-        if !self.record_implicit_conversion(value, &found, &element)? {
+        if !self.record_implicit_conversion(value, found, element)? {
             return Err(TypeError::TypeMismatch {
-                expected: element.to_string(),
-                found: found.to_string(),
-                context: format!("index assignment on '{object_ty}'"),
+                expected: element.display(self.printer()).to_string(),
+                found: found.display(self.printer()).to_string(),
+                context: format!(
+                    "index assignment on '{object_ty}'",
+                    object_ty = object_ty.display(self.printer())
+                ),
             });
         }
-        self.check_consuming(value, self.asked(&found), "index assignment")?;
-        self.record_at(site.clone()).ty = Some(element.clone());
-        self.record_at(site.clone()).place_ty = Some(element.clone());
+        self.check_consuming(value, found, "index assignment")?;
+        let held = self.held_type(element)?;
+        self.record_at(site.clone()).ty = Some(held.clone());
+        self.record_at(site.clone()).place_ty = Some(held.clone());
         // The occurrence is the accessor pair, whose getter's contract
         // carries the reference it writes through: no value is read.
         let mut record = self.record_at(site);
@@ -904,8 +910,8 @@ impl Checker<'_> {
         record.subscript_store = Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
             getter,
             setter: None,
-            operand_ty: element.clone(),
-            result_ty: element.clone(),
+            operand_ty: held.clone(),
+            result_ty: held,
         }));
         Ok(element)
     }
@@ -920,42 +926,35 @@ impl Checker<'_> {
     ) -> Result<Ty, TypeError> {
         let span = subscript.source_span();
         let object_type = self.infer(object)?;
-        let result = match object_type.kind() {
-            // Positional slicing on a StringLiteral value is gone at the
-            // audited head along with nominal String positional slicing;
-            // only the keyword-unit spellings remain.
-            kind if kind.is_string_literal() => {
-                return Err(TypeError::Unsupported(
-                    "String positional slicing was removed in current Mojo; spell the \
-                     unit explicitly: 's[byte=a:b]' or 's[codepoint=a:b]'"
-                        .to_string(),
-                ));
-            }
-            // Positional String slicing was removed in current Mojo (like
-            // bare positional `s[i]`): the byte or codepoint unit is spelled
-            // explicitly through a keyword slice.
-            struct_ty
-                if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                    && arguments.is_empty()
-                    && mojito_symbol::symbol::is_stdlib_string_struct(name) =>
-            {
-                return Err(TypeError::Unsupported(
-                    "String positional slicing was removed in current Mojo; spell the \
-                     unit explicitly: 's[byte=a:b]' or 's[codepoint=a:b]'"
-                        .to_string(),
-                ));
-            }
-            _ if self.declares_or_binds_methods(&object_type) => {
-                self.infer(literal)?;
-                self.infer_method_call(
-                    &span,
-                    object,
-                    "__getitem__",
-                    MethodCallArguments::ordinary(std::slice::from_ref(literal), &[]),
-                )?
-            }
-            _ => return Err(TypeError::NotIndexable(object_type.to_string())),
-        };
+        let removed = object_type.is_string_literal(self.ctx)
+            || object_type
+                .non_pointer_struct(self.ctx)
+                .is_some_and(|applied| {
+                    applied.args.is_empty()
+                        && mojito_symbol::symbol::is_stdlib_string_struct(&applied.symbol)
+                });
+        if removed {
+            // Positional slicing of a String or a StringLiteral was removed
+            // in current Mojo (like bare positional `s[i]`): the byte or
+            // codepoint unit is spelled explicitly through a keyword slice.
+            return Err(TypeError::Unsupported(
+                "String positional slicing was removed in current Mojo; spell the \
+                 unit explicitly: 's[byte=a:b]' or 's[codepoint=a:b]'"
+                    .to_string(),
+            ));
+        }
+        if !self.declares_or_binds_methods(object_type) {
+            return Err(TypeError::NotIndexable(
+                object_type.display(self.printer()).to_string(),
+            ));
+        }
+        self.infer(literal)?;
+        let result = self.infer_method_call(
+            &span,
+            object,
+            "__getitem__",
+            MethodCallArguments::ordinary(std::slice::from_ref(literal), &[]),
+        )?;
         self.record_borrowed_view_result(&span, &result);
         self.bind_selected_slice_literals(&span, subscript)?;
         Ok(result)
@@ -969,9 +968,12 @@ impl Checker<'_> {
     ) -> Result<Ty, TypeError> {
         let span = subscript.source_span();
         let object_type = self.infer(object)?;
-        if !object_type.is_pointer() && !self.declares_or_binds_methods(&object_type) {
-            return Err(TypeError::NotIndexable(object_type.to_string()));
+        if !object_type.is_pointer(self.ctx) && !self.declares_or_binds_methods(object_type) {
+            return Err(TypeError::NotIndexable(
+                object_type.display(self.printer()).to_string(),
+            ));
         }
+        let object_type = self.held_type(object_type)?;
         let (actual_arguments, keyword_arguments) =
             self.subscript_call_arguments(&object_type, arguments)?;
         let result = self.infer_method_call(
@@ -1033,7 +1035,8 @@ impl Checker<'_> {
         object: &Expr,
         index: &Expr,
     ) -> Result<Ty, TypeError> {
-        let obj_ty = self.infer(object)?;
+        let held = self.infer(object)?;
+        let obj_ty = self.held_type(held)?;
         // The empty subscript `value[]` calls the receiver's zero-argument
         // `__getitem__` (`Pointer`'s dereference, current Optional's raising
         // extraction); the EmptySubscript node is syntax-only and is not
@@ -1067,7 +1070,6 @@ impl Checker<'_> {
         }
         // A tuple is heterogeneous, so its index must be a **compile-time** `Int`
         // constant — the result type is that element's type.
-        let held = self.asked(&obj_ty);
         // Compiler-private heterogeneous pack storage uses the same static
         // per-index typing rule as public Tuple, but never method dispatch.
         if let Some(elements) =
@@ -1085,10 +1087,10 @@ impl Checker<'_> {
                 return self.pack_element_type(element, index);
             }
             let idx_ty = self.infer(index)?;
-            if !self.is_index_type(&idx_ty) {
+            if !self.is_index_type(idx_ty) {
                 return Err(TypeError::TypeMismatch {
                     expected: LangItem::Indexer.name().to_string(),
-                    found: idx_ty.to_string(),
+                    found: idx_ty.display(self.printer()).to_string(),
                     context: "variadic-pack index".to_string(),
                 });
             }
@@ -1103,10 +1105,10 @@ impl Checker<'_> {
             // lowering consumes this shortcut.
             if let Some((_, dtype)) = mojito_types::types::scalar_range_parts(&obj_ty) {
                 let idx_ty = self.infer(index)?;
-                if !self.is_index_type(&idx_ty) {
+                if !self.is_index_type(idx_ty) {
                     return Err(TypeError::TypeMismatch {
                         expected: LangItem::Indexer.name().to_string(),
-                        found: idx_ty.to_string(),
+                        found: idx_ty.display(self.printer()).to_string(),
                         context: "index".to_string(),
                     });
                 }
@@ -1114,27 +1116,27 @@ impl Checker<'_> {
             }
             if let Some(element) = list_element(&obj_ty) {
                 let idx_ty = self.infer(index)?;
-                if !self.is_index_type(&idx_ty) {
+                if !self.is_index_type(idx_ty) {
                     return Err(TypeError::TypeMismatch {
                         expected: LangItem::Indexer.name().to_string(),
-                        found: idx_ty.to_string(),
+                        found: idx_ty.display(self.printer()).to_string(),
                         context: "index".to_string(),
                     });
                 }
                 self.record_interior_reference(span, object, "element");
-                return self.read_through(element);
+                return self.held_type(self.read_through(self.type_handle(element)?));
             }
             if let Some((key, value)) = dict_elements(&obj_ty) {
                 let idx_ty = self.infer(index)?;
-                if !self.converts_by_origins(self.asked(&idx_ty), self.asked(key)) {
+                if !self.converts_by_origins(idx_ty, self.asked(key)) {
                     return Err(TypeError::TypeMismatch {
                         expected: key.to_string(),
-                        found: idx_ty.to_string(),
+                        found: idx_ty.display(self.printer()).to_string(),
                         context: "dictionary key".to_string(),
                     });
                 }
                 self.record_interior_reference(span, object, "value");
-                return self.read_through(value);
+                return self.held_type(self.read_through(self.type_handle(value)?));
             }
         }
         // A user struct with `__getitem__` is subscriptable: `c[i]` →
@@ -1295,31 +1297,29 @@ impl Checker<'_> {
     /// literal or `Int` is one already; an `Indexer` type parameter or
     /// struct supplies `__mlir_index__() -> __mlir_type.index`, which
     /// upstream's `index()` casts to `Int`.
-    pub(super) fn is_index_type(&self, ty: &Ty) -> bool {
-        self.converts_to_int(self.asked(ty))
+    pub(super) fn is_index_type(&self, ty: AstType) -> bool {
+        self.converts_to_int(ty)
             || self.declares_or_binds_methods(ty)
-                && self.conforms_to(self.asked(ty), LangItem::Indexer.linked())
+                && self.conforms_to(ty, LangItem::Indexer.linked())
     }
 
     /// Whether the methods of a value of `ty` are a struct's, neither a
     /// `SIMD`'s nor a pointer's, or those a type parameter's bounds require.
-    pub(super) fn declares_or_binds_methods(&self, ty: &Ty) -> bool {
-        let ty = self.asked(ty);
+    pub(super) fn declares_or_binds_methods(&self, ty: AstType) -> bool {
         ty.non_pointer_struct(self.ctx).is_some() || ty.is_type_parameter(self.ctx)
     }
 
     /// Resolve the exact normalization method for a non-Int `Indexer`. The
     /// abstract trait symbol is retained for a bounded generic and retargeted by
     /// ordinary checked method dispatch once its runtime receiver is known.
-    pub(super) fn index_normalization_target(&self, ty: &Ty) -> Option<String> {
-        match ty.kind() {
-            struct_ty
-                if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                    && self.conforms_to(self.asked(ty), LangItem::Indexer.linked()) =>
-            {
+    pub(super) fn index_normalization_target(&self, ty: AstType) -> Option<String> {
+        match ty.non_pointer_struct(self.ctx) {
+            Some(applied) if self.conforms_to(ty, LangItem::Indexer.linked()) => {
+                let name = applied.symbol.as_str();
+                let arguments = self.seam.arguments(&applied.args).ok()?;
                 let info = self.structs.get(name)?;
                 let substitution =
-                    SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments).ok()?;
+                    SolvedTypes::of_instance(&self.seam, info.params.decls(), &arguments).ok()?;
                 let methods = info.methods.get("__mlir_index__")?;
                 let selected = methods.iter().find(|method| {
                     method.has_self
@@ -1339,9 +1339,8 @@ impl Checker<'_> {
                     )
                 })
             }
-            _ if self.asked(ty).is_type_parameter(self.ctx) => {
-                let methods = self
-                    .lookup_trait_methods(&self.refined_bound(self.asked(ty))?, "__mlir_index__");
+            _ if ty.is_type_parameter(self.ctx) => {
+                let methods = self.lookup_trait_methods(&self.refined_bound(ty)?, "__mlir_index__");
                 let selected = methods
                     .iter()
                     .find(|method| method.params.is_empty() && *method.ret.ty() == Ty::index())?;
@@ -1356,8 +1355,8 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn has_index_normalization(&self, expression: &Expr, expected: &Ty) -> bool {
-        expected.is_int()
+    pub(super) fn has_index_normalization(&self, expression: &Expr, expected: AstType) -> bool {
+        expected.is_int(self.ctx)
             && self
                 .emitter
                 .borrow()
@@ -1375,10 +1374,10 @@ impl Checker<'_> {
         expression: &Expr,
     ) -> Result<(), TypeError> {
         let actual = self.infer(expression)?;
-        if self.converts_to_int(self.asked(&actual)) {
+        if self.converts_to_int(actual) {
             return Ok(());
         }
-        let Some(target) = self.index_normalization_target(&actual) else {
+        let Some(target) = self.index_normalization_target(actual) else {
             return Ok(());
         };
         // A pointer's or a private pack's subscript takes an `Int`, which the
@@ -1499,7 +1498,7 @@ impl Checker<'_> {
         // (`struct_value_field`), so a chain folds through `G[Int]` as
         // through any struct.
         if self.comptime_positions.get() == 0
-            && (self.infer(object)?).kind().is_non_pointer_struct()
+            && (self.infer(object)?).non_pointer_struct(self.ctx).is_some()
             && (self.is_parameter_read(object) || self.is_parameter_value_read(object))
             && let Some(value) = self.struct_value_field(object, field)
         {
@@ -1537,16 +1536,18 @@ impl Checker<'_> {
         // A type name with no member of that name reads as its metatype
         // (`Int32.size`), which has no attribute of that name.
         let obj_ty = match self.infer(object) {
-            Ok(ty) if self.asked(&ty).metatype_instance(self.ctx).is_some() => {
+            Ok(ty) if ty.metatype_instance(self.ctx).is_some() => {
                 return Err(TypeError::NoTypeAttribute {
-                    type_name: self
-                        .member_type_operand(object)
-                        .map_or_else(|| ty.to_string(), |subject| subject.to_string()),
+                    type_name: self.member_type_operand(object).map_or_else(
+                        || ty.display(self.printer()).to_string(),
+                        |subject| subject.to_string(),
+                    ),
                     attribute: field.to_string(),
                 });
             }
             inferred => inferred?,
         };
+        let held = self.held_type(obj_ty)?;
         // Projecting a field through a reference-returning expression borrows
         // that referent for the projection; it does not first create an owned
         // copy of the whole value. Retain the handle exactly as method and
@@ -1560,13 +1561,13 @@ impl Checker<'_> {
                 Some(written || reference.mutability == mojito_types::origin::Mutability::Mutable);
         }
         if field == "length"
-            && let Some(read) = self.simd_length_read(span.clone(), &obj_ty)
+            && let Some(read) = self.simd_length_read(span.clone(), &held)
         {
             return Ok(read);
         }
         // `v.dtype` is upstream's lane-dtype parameter, the slot itself.
         if field == "dtype"
-            && let Some(dtype) = simd_dtype(&obj_ty)
+            && let Some(dtype) = simd_dtype(&held)
         {
             self.record_mlir_op(
                 span,
@@ -1577,10 +1578,10 @@ impl Checker<'_> {
         // A `SIMD` application is the declared struct, whose `_mlir_value`
         // field is its `!kgen.simd` storage, and a pointer is the declared
         // `Pointer`, whose `_mlir_value` is the `!kgen.pointer` it wraps.
-        let nominal = if obj_ty.is_pointer() {
-            self.member_struct(&obj_ty, field)
+        let nominal = if obj_ty.is_pointer(self.ctx) {
+            self.member_struct(&held, field)
         } else {
-            mojito_types::types::nominal_parts(&obj_ty)
+            mojito_types::types::nominal_parts(&held)
         };
         if let Some((sname, targs)) = nominal {
             let targs = targs.as_ref();
@@ -1592,7 +1593,7 @@ impl Checker<'_> {
                 .fields
                 .iter()
                 .find(|(n, _)| n == field)
-                .filter(|_| !self.is_closure_storage(self.asked(&obj_ty)))
+                .filter(|_| !self.is_closure_storage(obj_ty))
             {
                 // The receiver's arguments — origin tail included — bind the
                 // field's declared type (`Cell[Self.o]` on a `Wrap[origin_of(xs)]`).
@@ -1624,7 +1625,7 @@ impl Checker<'_> {
             }
         }
         Err(TypeError::NoSuchField {
-            object_type: obj_ty.to_string(),
+            object_type: obj_ty.display(self.printer()).to_string(),
             field: field.to_string(),
         })
     }
@@ -1647,9 +1648,9 @@ impl Checker<'_> {
         }
         let subject = self
             .member_subject(object)
+            .map(|subject| self.asked(&subject))
             .or_else(|| self.probe(|| self.infer(object)).ok())?;
-        let held = self.asked(&subject);
-        let held = held.metatype_instance(self.ctx).unwrap_or(held);
+        let held = subject.metatype_instance(self.ctx).unwrap_or(subject);
         let subject = self.held_type(held).ok()?;
         let hooked = if let Some(bounds) = held.type_binder_bounds(self.ctx) {
             let declared = bounds.iter().any(|bound| {
@@ -2036,7 +2037,7 @@ impl Checker<'_> {
                 base.kind,
                 ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. }
             )
-            .then(|| self.infer_as_expression(base).ok())
+            .then(|| self.held_type(self.infer_as_expression(base).ok()?).ok())
             .flatten()
         })?;
         let (name, _) = base_ty.kind().as_non_pointer_struct()?;
@@ -2137,18 +2138,20 @@ impl Checker<'_> {
                         .arguments
                         .iter()
                         .find(|argument| argument.source == source)
-                        .map(|argument| argument.parameter_ty.clone())
+                        .map(|argument| self.type_handle(&argument.parameter_ty))
                 })
+                .transpose()?
                 .unwrap_or(default);
             let target = self
-                .slice_literal_binding(literal, &parameter)?
+                .slice_literal_binding(literal, parameter)?
                 .ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
-                        "a slice literal does not bind its selected '{parameter}' parameter"
+                        "a slice literal does not bind its selected '{parameter}' parameter",
+                        parameter = parameter.display(self.printer())
                     ))
                 })?;
-            let construction = self.slice_literal_construction(literal, &target)?;
-            self.infer_initializer_list(literal, construction, &target, true)?;
+            let construction = self.slice_literal_construction(literal, target)?;
+            self.infer_initializer_list(literal, construction, target, true)?;
         }
         Ok(())
     }
@@ -2158,7 +2161,11 @@ impl Checker<'_> {
     /// upper, stride, __slice_literal__=None)`: a written operand keeps its
     /// identity, and each `None` passed for an omitted operand or as the
     /// marker takes one derived from the literal's.
-    fn slice_literal_construction(&self, literal: &Expr, target: &Ty) -> Result<Expr, TypeError> {
+    fn slice_literal_construction(
+        &self,
+        literal: &Expr,
+        target: AstType,
+    ) -> Result<Expr, TypeError> {
         let ExprKind::SliceLiteral { lower, upper, step } = &literal.kind else {
             return Err(TypeError::InvariantViolation(
                 "a slice literal's construction is spelled for a slice literal".to_string(),
@@ -2183,13 +2190,13 @@ impl Checker<'_> {
     /// no parameter type is in play, as upstream's `getDefaultType` picks
     /// it: `ContiguousSlice` when the stride is omitted or `None`, `Slice`
     /// otherwise.
-    fn slice_literal_default_type(&self, stride: Option<&Expr>) -> Result<Ty, TypeError> {
+    fn slice_literal_default_type(&self, stride: Option<&Expr>) -> Result<AstType, TypeError> {
         let item = if stride.is_none_or(|stride| matches!(stride.kind, ExprKind::None)) {
             LangItem::ContiguousSlice
         } else {
             LangItem::Slice
         };
-        self.instance_of(item.linked(), &[])
+        self.type_handle(&self.instance_of(item.linked(), &[])?)
     }
 
     /// Whether exactly one of `target`'s `__slice_literal__` constructors
@@ -2199,12 +2206,14 @@ impl Checker<'_> {
     /// construction then selects ([`Self::slice_literal_construction`]).
     fn slice_literal_constructs(
         &self,
-        target: &Ty,
+        target: AstType,
         operands: &[Option<&Expr>; 3],
     ) -> Result<bool, TypeError> {
-        let Some((name, arguments)) = target.kind().as_non_pointer_struct() else {
+        let Some(applied) = target.non_pointer_struct(self.ctx) else {
             return Ok(false);
         };
+        let name = applied.symbol.as_str();
+        let arguments = &held(self.seam.arguments(&applied.args))?;
         let Some(info) = self.structs.get(name) else {
             return Ok(false);
         };
@@ -2240,25 +2249,25 @@ impl Checker<'_> {
             }) {
                 continue;
             }
-            let parameters: Vec<Ty> = signature
+            let parameters: Vec<AstType> = signature
                 .params
                 .iter()
                 .take(3)
-                .map(|parameter| substitution.rebound(&self.seam, parameter.ty()))
+                .map(|parameter| substitution.rebound_type(self.ctx, parameter.handle()))
                 .collect();
             let mut cost = Some(0);
-            for (operand, parameter) in operands.iter().zip(&parameters) {
+            for (operand, parameter) in operands.iter().zip(parameters) {
                 let found = match operand {
                     Some(operand) => self.infer_with_expected(operand, parameter, false)?,
-                    None => Ty::none(),
+                    None => AstType::none(self.ctx),
                 };
-                let converts = self.value_coerces(self.asked(&found), self.asked(parameter))
+                let converts = self.value_coerces(found, parameter)
                     || self
-                        .implicit_conversion_target((&found, *operand), parameter)?
+                        .implicit_conversion_target((found, *operand), parameter)?
                         .is_some();
                 cost = cost
                     .filter(|_| converts)
-                    .map(|cost| cost + self.conversions(&found, parameter));
+                    .map(|cost| cost + self.conversions(found, parameter));
             }
             if let Some(cost) = cost {
                 viable.push((cost, signature));

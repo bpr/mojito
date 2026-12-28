@@ -470,7 +470,7 @@ impl Checker<'_> {
                 let ty = expression
                     .map(|expression| self.infer(expression))
                     .transpose()?
-                    .map_or_default(|ty| ty.to_string());
+                    .map_or_default(|ty| ty.display(self.printer()).to_string());
                 return Err(TypeError::RefOriginMismatch {
                     slot: index,
                     ty,
@@ -497,7 +497,7 @@ impl Checker<'_> {
                     };
                     return Err(TypeError::RefOriginMismatch {
                         slot: index,
-                        ty: self.infer(expression)?.to_string(),
+                        ty: self.infer(expression)?.display(self.printer()).to_string(),
                         expected: self.printed_origin(&allowed),
                         actual: spelled_origin(expression)
                             .unwrap_or_else(|| self.printed_origin(actual)),

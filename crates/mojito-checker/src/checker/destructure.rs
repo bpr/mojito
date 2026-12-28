@@ -82,9 +82,10 @@ impl Checker<'_> {
         // A tuple display is typed against the target's tuple type, so each
         // element converts to its place's type where it is built.
         let vt = match self.display_target_ty(items, value) {
-            Some(expected) => self.infer_in_context(value, &expected, true)?,
+            Some(expected) => self.infer_in_context(value, self.type_handle(&expected)?, true)?,
             None => self.infer(value)?,
         };
+        let vt = self.held_type(vt)?;
         // A place is read element by element through the reference it
         // yields; the Tuple's index accessor demands it.
         let place = is_place_expr(value);
@@ -148,8 +149,10 @@ impl Checker<'_> {
                 let element = match &item.kind {
                     DestructureTargetKind::Place(place) => {
                         Some(match self.subscript_lvalue(place).ok()? {
-                            Some(SubscriptLValue::GetterSetter { element, .. }) => element,
-                            _ => self.infer(place).ok()?,
+                            Some(SubscriptLValue::GetterSetter { element, .. }) => {
+                                self.held_type(element).ok()?
+                            }
+                            _ => self.infer(place).and_then(|ty| self.held_type(ty)).ok()?,
                         })
                     }
                     DestructureTargetKind::Tuple(inner) => self.display_target_ty(inner, value),
@@ -158,8 +161,8 @@ impl Checker<'_> {
                 placed |= element.is_some();
                 element.or_else(|| {
                     self.infer(value)
+                        .and_then(|ty| self.held_type(ty.default_literal(self.ctx)))
                         .ok()
-                        .map(|ty| mojito_types::types::default_literal(&ty))
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -441,9 +444,8 @@ impl Checker<'_> {
         if self.type_keyed_projection(object, index)
             || !self
                 .infer(object)?
-                .kind()
-                .as_non_pointer_struct()
-                .is_some_and(|(name, _)| self.structs.contains_key(name))
+                .non_pointer_struct(self.ctx)
+                .is_some_and(|applied| self.structs.contains_key(applied.symbol.as_str()))
         {
             return Ok(());
         }
@@ -689,6 +691,7 @@ impl Checker<'_> {
             ..
         }) = self.subscript_lvalue(place)?
         {
+            let element = self.held_type(element)?;
             return self.destructure_into_subscript(place, elem, &element, &value_name);
         }
         let target_ty = self.check_place(place)?;
@@ -708,7 +711,7 @@ impl Checker<'_> {
         // copyable elements and place targets type-match exactly), so this is
         // defensive coverage that keeps the boundary closed if those
         // restrictions loosen.
-        self.check_outward_store(place, element_value, elem, None)
+        self.check_outward_store(place, element_value, self.type_handle(elem)?, None)
     }
 
     /// Write element `elem` through the setter of the nominal subscript

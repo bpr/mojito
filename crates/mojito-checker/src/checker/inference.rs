@@ -74,6 +74,7 @@ impl Checker<'_> {
                         let binding = &binding;
                         self.register_named_bindings(iter)?;
                         let iter_ty = self.convert_literal_iterable(iter, self.infer(iter)?);
+                        let iter_ty = self.held_type(iter_ty)?;
                         let (source, source_mutable) = self.iteration_source(iter);
                         let (protocol, raises) = self.loop_site_protocol(
                             iter,
@@ -89,7 +90,7 @@ impl Checker<'_> {
                                 .insert(iter.source_span());
                         }
                         for (operation, error) in raises {
-                            self.require_error(operation, error)?;
+                            self.require_error(operation, self.type_handle(&error)?)?;
                         }
                         let binding_plan =
                             protocol.binding.as_deref().cloned().ok_or_else(|| {
@@ -157,19 +158,16 @@ impl Checker<'_> {
             }
             self.register_named_bindings(value)?;
             let value_ty = self.recorded_element_ty(value)?;
-            self.check_consuming(
-                value,
-                self.asked(&value_ty),
-                "collection comprehension element",
-            )?;
+            self.check_consuming(value, value_ty, "collection comprehension element")?;
+            let value_ty = self.held_type(value_ty)?;
             let result_ty = match kind {
                 mojito_ast::ast::CollectionKind::List => list_type(value_ty),
                 mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty),
                 mojito_ast::ast::CollectionKind::Dict => {
                     let key = key.as_ref().expect("dictionary comprehension has a key");
                     let key_ty = self.recorded_element_ty(key)?;
-                    self.check_consuming(key, self.asked(&key_ty), "dictionary comprehension key")?;
-                    self.nominal_dict(key_ty, value_ty)
+                    self.check_consuming(key, key_ty, "dictionary comprehension key")?;
+                    self.nominal_dict(self.held_type(key_ty)?, value_ty)
                 }
             };
             self.check_declared_application(&result_ty)?;
@@ -304,12 +302,15 @@ impl Checker<'_> {
                 .map(|reference| reference.referent.clone())
                 .or_else(|| existing.clone());
             let found = match &destination {
-                Some(assigned) => self.with_result_slot(
-                    value,
-                    assigned,
-                    || self.assigned_places(name),
-                    || self.infer_toward(value, Some(assigned)),
-                )?,
+                Some(assigned) => {
+                    let assigned = self.type_handle(assigned)?;
+                    self.with_result_slot(
+                        value,
+                        assigned,
+                        || self.assigned_places(name),
+                        || self.infer_toward(value, Some(assigned)),
+                    )?
+                }
                 None => self.infer(value)?,
             };
             let (Some(existing), Some(destination)) = (existing, destination) else {
@@ -322,10 +323,10 @@ impl Checker<'_> {
             if !self.is_binding_mutable(name) {
                 return Err(TypeError::ImmutableBinding(name.clone()));
             }
-            if !self.value_coerces(self.asked(&found), self.asked(&existing)) {
+            if !self.value_coerces(found, self.asked(&existing)) {
                 return Err(TypeError::TypeMismatch {
                     expected: existing.to_string(),
-                    found: found.to_string(),
+                    found: found.display(self.printer()).to_string(),
                     context: format!("walrus assignment to '{name}'"),
                 });
             }
@@ -460,7 +461,7 @@ impl Checker<'_> {
     /// and binding each ask for an argument's, so a chain `a.x.x…x` or a
     /// nest `wrap(wrap(…))` would otherwise retype its innermost operand a
     /// number of times exponential in its depth.
-    pub(super) fn infer(&self, expr: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn infer(&self, expr: &Expr) -> Result<AstType, TypeError> {
         let infer = || self.memoized_infer(expr, || self.infer_unmemoized(expr));
         if matches!(
             expr.kind,
@@ -475,7 +476,7 @@ impl Checker<'_> {
         }
     }
 
-    fn infer_unmemoized(&self, expr: &Expr) -> Result<Ty, TypeError> {
+    fn infer_unmemoized(&self, expr: &Expr) -> Result<AstType, TypeError> {
         // A slice literal types its operands; its own type is its
         // parameter's, which binding it records
         // (`bind_selected_slice_literals`), else its default type.
@@ -501,7 +502,7 @@ impl Checker<'_> {
                 member,
             });
         }
-        let result = self
+        let ty = self
             .infer_impl(expr)
             .map(|ty| match expr.kind {
                 ExprKind::Identifier(_)
@@ -519,28 +520,27 @@ impl Checker<'_> {
                 ExprKind::Call { .. } => self.settle_implicit_origin_of(ty),
                 _ => ty,
             })
-            .and_then(|ty| self.reject_runtime_deferred_call(expr, ty));
+            .and_then(|ty| self.reject_runtime_deferred_call(expr, ty))?;
+        let found = self.type_handle(&ty)?;
         // A struct read as a value is its metatype, which no run-time
         // position holds: a probe that types a type operand as an
         // expression records nothing, and a discard records its own
         // ([`Self::record_discarded_metatype`]).
-        if let Ok(ty) = &result
-            && self.asked(ty).metatype_instance(self.ctx).is_none()
-        {
+        if found.metatype_instance(self.ctx).is_none() {
             // A conditional's arms carry their own conversions.
-            if is_scalar_simd(ty)
+            if found.is_scalar_simd(self.ctx)
                 && !matches!(expr.kind, ExprKind::IfExpr { .. })
                 && let Some(literal_ty) = self
                     .exact_literal_value(expr)
                     .as_ref()
-                    .and_then(Ty::of_literal_value)
+                    .and_then(|value| AstType::of_literal_value(self.ctx, value))
             {
-                self.record_literal_materializations(expr, &literal_ty, ty)?;
+                self.record_literal_materializations(expr, literal_ty, found)?;
             }
             self.record_folded_builtin_call(expr);
             self.record_at(expr.source_span()).ty = Some(ty.clone());
-            self.record_linear_temporary(expr, ty);
-            self.materialize_parameter_read(expr, ty);
+            self.record_linear_temporary(expr, found);
+            self.materialize_parameter_read(expr, found);
             if let Some(reference) = self
                 .emitter
                 .borrow()
@@ -555,27 +555,27 @@ impl Checker<'_> {
             let place_ty = match &expr.kind {
                 ExprKind::Identifier(_) | ExprKind::Member { .. } => self.place_storage_ty(expr),
                 _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
-                    Some(ty.clone())
+                    Some(ty)
                 }
                 ExprKind::Index { index, .. } if index.is_slice_literal() => None,
-                ExprKind::Index { object, index } => self
-                    .index_storage_ty(object, index)
-                    .or_else(|| Some(ty.clone())),
+                ExprKind::Index { object, index } => {
+                    self.index_storage_ty(object, index).or(Some(ty))
+                }
                 _ => None,
             };
             if let Some(place_ty) = place_ty {
                 self.record_at(expr.source_span()).place_ty = Some(place_ty);
             }
         }
-        result
+        Ok(found)
     }
 
     /// Record the metatype `found` of a struct read as a discarded value
     /// (`_ = Int`, a statement `Int`), which [`Self::infer`] leaves
     /// unrecorded: the discard lowers to nothing.
-    pub(super) fn record_discarded_metatype(&self, expr: &Expr, found: &Ty) {
-        if self.asked(found).metatype_instance(self.ctx).is_some() {
-            self.record_at(expr.source_span()).ty = Some(found.clone());
+    pub(super) fn record_discarded_metatype(&self, expr: &Expr, found: AstType) {
+        if found.metatype_instance(self.ctx).is_some() {
+            self.record_at(expr.source_span()).ty = self.held_type(found).ok();
         }
     }
 
@@ -612,6 +612,7 @@ impl Checker<'_> {
                 })
                 .and_then(|origin| {
                     self.infer(expr)
+                        .and_then(|referent| self.held_type(referent))
                         .ok()
                         .map(|referent| mojito_types::origin::RefTy {
                             referent,
@@ -627,7 +628,7 @@ impl Checker<'_> {
             ExprKind::Index { index, .. } if index.is_slice_literal() => None,
             ExprKind::Index { object, index } => {
                 let referent = self.index_storage_ty(object, index)?;
-                self.held_reference(&referent).or_else(|| {
+                self.held_reference(self.asked(&referent)).or_else(|| {
                     self.fact(&expr.source_span(), |facts| {
                         facts.interior_reference.as_ref()
                     })
@@ -651,19 +652,28 @@ impl Checker<'_> {
     /// reference-bearing value. Keeping this contextual and recursive avoids
     /// changing ordinary expression semantics for tuples/lists which merely
     /// contain references.
-    pub(super) fn infer_storage_value(&self, expr: &Expr, expected: &Ty) -> Result<Ty, TypeError> {
-        match expected.kind() {
+    pub(super) fn infer_storage_value(
+        &self,
+        expr: &Expr,
+        expected: AstType,
+    ) -> Result<AstType, TypeError> {
+        match expr.kind {
             // A tuple display is its collector's call at `expected`.
-            _ if tuple_elements(expected).is_some() => match expr.kind {
-                ExprKind::TupleLit(_) => self.infer_in_context(expr, expected, true),
-                _ => self.infer(expr),
-            },
+            ExprKind::TupleLit(_) if expected.tuple_elements(self.ctx).is_some() => {
+                self.infer_in_context(expr, expected, true)
+            }
             // A list display is its literal constructor's call at `expected`.
-            _ if list_element(expected).is_some() || array_parts(expected).is_some() => {
-                match expr.kind {
-                    ExprKind::ListLit(_) => self.infer_with_expected(expr, expected, true),
-                    _ => self.infer(expr),
-                }
+            ExprKind::ListLit(_)
+                if expected.list_element(self.ctx).is_some()
+                    || expected.array_parts(self.ctx).is_some() =>
+            {
+                self.infer_with_expected(expr, expected, true)
+            }
+            _ if expected.tuple_elements(self.ctx).is_some()
+                || expected.list_element(self.ctx).is_some()
+                || expected.array_parts(self.ctx).is_some() =>
+            {
+                self.infer(expr)
             }
             _ => {
                 let actual = self.infer(expr)?;
@@ -671,10 +681,10 @@ impl Checker<'_> {
                 // implicitly (a string literal stored where the nominal
                 // String is expected); the recorded constructor wrap makes
                 // the element the stored type.
-                if !self.storage_value_coerces(&actual, expected)
-                    && self.record_constructor_conversion(expr, &actual, expected)?
+                if !self.storage_value_coerces(actual, expected)
+                    && self.record_constructor_conversion(expr, actual, expected)?
                 {
-                    return Ok(expected.clone());
+                    return Ok(expected);
                 }
                 Ok(actual)
             }
@@ -682,13 +692,9 @@ impl Checker<'_> {
     }
 
     /// Whether storage of type `to` takes a value of type `from`
-    /// ([`AstType::storage_coerces`]). A type no handle stands for is stored as
-    /// itself alone.
-    pub(super) fn storage_value_coerces(&self, from: &Ty, to: &Ty) -> bool {
-        match (self.seam.handle(from), self.seam.handle(to)) {
-            (Ok(from), Ok(to)) => from.storage_coerces(self.ctx, to),
-            _ => from == to,
-        }
+    /// ([`AstType::storage_coerces`]).
+    pub(super) fn storage_value_coerces(&self, from: AstType, to: AstType) -> bool {
+        from.storage_coerces(self.ctx, to)
     }
 
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
@@ -703,7 +709,7 @@ impl Checker<'_> {
             .infer_type_alias_read(expr)
             .or_else(|| self.infer_type_of_read(expr))
         {
-            return read;
+            return self.held_type(read?);
         }
         match &expr.kind {
             ExprKind::Int(value) => Ok(Ty::int_literal_of(value)),
@@ -767,7 +773,7 @@ impl Checker<'_> {
                         kwargs: kwargs.clone(),
                     },
                 );
-                self.infer_spelled(expr, spelled)
+                self.held_type(self.infer_spelled(expr, spelled)?)
             }
             ExprKind::Invoke {
                 callee,
@@ -801,7 +807,7 @@ impl Checker<'_> {
                 if let Some(construction) =
                     self.infer_type_member_construction(expr, callee, param_args, args, kwargs)
                 {
-                    return construction;
+                    return self.held_type(construction?);
                 }
                 // Parameterized method syntax is parsed as `Invoke(Member)` so
                 // that ordinary indexing remains unambiguous. Keep it a direct
@@ -824,7 +830,7 @@ impl Checker<'_> {
                         Err(error) => return Err(error),
                     }
                 }
-                let callable = self.infer(callee)?;
+                let callable = self.held_type(self.infer(callee)?)?;
                 if param_args.is_empty()
                     && let Some(typed) =
                         self.infer_call_method(expr, (**callee).clone(), &callable, args, kwargs)
@@ -934,7 +940,7 @@ impl Checker<'_> {
                     self.require_call_error(
                         expr.source_span(),
                         "call through a raising callable",
-                        error,
+                        self.type_handle(&error)?,
                     )?;
                 }
                 Ok(ret)
@@ -959,31 +965,38 @@ impl Checker<'_> {
                 }
                 if dictionary {
                     let result = self.nominal_dict(Ty::infer(), Ty::infer());
+                    let instance = self.type_handle(&result)?;
                     let construction =
-                        self.display_construction(expr, &result).ok_or_else(|| {
+                        self.display_construction(expr, instance).ok_or_else(|| {
                             TypeError::InvariantViolation(format!(
                                 "dictionary display at '{result}' spells no construction"
                             ))
                         })?;
-                    return self.infer_initializer_list(expr, construction?, &result, true);
+                    return self.held_type(self.infer_initializer_list(
+                        expr,
+                        construction?,
+                        instance,
+                        true,
+                    )?);
                 }
                 let keys = entries
                     .iter()
                     .map(|(key, _)| key.clone())
                     .collect::<Vec<_>>();
-                let key_ty = self.infer_list_elem(&keys)?;
+                let key_ty = self.held_type(self.infer_list_elem(&keys)?)?;
                 super::type_resolution::reject_stored_callable_type(
                     &key_ty,
                     "a collection display element",
                 )?;
                 let result = self.nominal_set(key_ty);
                 self.check_declared_application(&result)?;
-                let construction = self.display_construction(expr, &result).ok_or_else(|| {
+                let instance = self.type_handle(&result)?;
+                let construction = self.display_construction(expr, instance).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
                         "set display at '{result}' spells no construction"
                     ))
                 })?;
-                self.infer_initializer_list(expr, construction?, &result, true)
+                self.held_type(self.infer_initializer_list(expr, construction?, instance, true)?)
             }
             ExprKind::Comprehension { .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
@@ -1132,7 +1145,7 @@ impl Checker<'_> {
                     Err(_)
                         if let Some(spelled) = self.getattr_param_spelling(expr, object, field) =>
                     {
-                        return self.infer_spelled(expr, spelled);
+                        return self.held_type(self.infer_spelled(expr, spelled)?);
                     }
                     member => member?,
                 };
@@ -1149,7 +1162,7 @@ impl Checker<'_> {
                 && let Some(construction) =
                     self.infer_self_alias_construction(expr, method, args, kwargs) =>
             {
-                construction
+                self.held_type(construction?)
             }
             ExprKind::MethodCall {
                 object,
@@ -1168,21 +1181,24 @@ impl Checker<'_> {
                 kwargs,
             } => self
                 .infer_initializer_call(expr, (object, method), &[], args, kwargs)
-                .unwrap_or_else(|| {
-                    self.reject_direct_trait_member(object).and_then(|()| {
-                        match self.infer_method_call(
-                            &expr.source_span(),
-                            object,
-                            method,
-                            MethodCallArguments::ordinary(args, kwargs),
-                        ) {
-                            Err(error @ TypeError::NoSuchMethod { .. }) => self
-                                .infer_field_call_method(expr, object, method, args, kwargs)
-                                .unwrap_or(Err(error)),
-                            result => result,
-                        }
-                    })
-                }),
+                .map_or_else(
+                    || {
+                        self.reject_direct_trait_member(object).and_then(|()| {
+                            match self.infer_method_call(
+                                &expr.source_span(),
+                                object,
+                                method,
+                                MethodCallArguments::ordinary(args, kwargs),
+                            ) {
+                                Err(error @ TypeError::NoSuchMethod { .. }) => self
+                                    .infer_field_call_method(expr, object, method, args, kwargs)
+                                    .unwrap_or(Err(error)),
+                                result => result,
+                            }
+                        })
+                    },
+                    |constructed| self.held_type(constructed?),
+                ),
             // Upstream's bracketed attribute (`` __mlir_attr[`8`, ` : index`] ``),
             // unless a binding shadows the name.
             _ if let Some((name, args)) = expr.bracket_application()
@@ -1298,14 +1314,14 @@ impl Checker<'_> {
                     .discarded_transfers
                     .borrow()
                     .contains(&expr.source_span());
-                let verdict = match self.transfer_verdict(inner, &ty) {
+                let verdict = match self.transfer_verdict(inner, ty) {
                     Err(TypeError::IndirectTransfer) if discarded => {
                         mojito_checked::checked::TransferVerdict::PlaceMove
                     }
                     verdict => verdict?,
                 };
                 self.record_at(expr.source_span()).transfer_verdict = Some(verdict);
-                Ok(ty)
+                self.held_type(ty)
             }
             // An empty list literal needs a contextual element type; the
             // context-aware paths never reach this uncontextualized inference.
@@ -1317,15 +1333,16 @@ impl Checker<'_> {
             // the literal constructor's call at the fixed-size `Array[T, len]`,
             // `Array[T, len](a, b, __list_literal__=None)`, as at the pin.
             ExprKind::ListLit(elems) => {
-                let element = self.infer_list_elem(elems)?;
+                let element = self.held_type(self.infer_list_elem(elems)?)?;
                 Self::check_callable_display_element(&element)?;
                 let result = array_type(element, elems.len() as i64);
-                let construction = self.display_construction(expr, &result).ok_or_else(|| {
+                let instance = self.type_handle(&result)?;
+                let construction = self.display_construction(expr, instance).ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
                         "list display at '{result}' spells no construction"
                     ))
                 })?;
-                self.infer_initializer_list(expr, construction?, &result, true)
+                self.held_type(self.infer_initializer_list(expr, construction?, instance, true)?)
             }
             // A tuple display is the call of `Tuple`'s collector, `Tuple(a,
             // b)`, deducing `Ts` from its elements through ordinary overload
@@ -1345,14 +1362,14 @@ impl Checker<'_> {
                     .remove(&construction.source_span());
                 self.forget_respelled(&construction);
                 let ty = self.infer(&construction)?;
-                self.record_spelled_construction(expr, construction, &ty)?;
-                Ok(ty)
+                self.record_spelled_construction(expr, construction, ty)?;
+                self.held_type(ty)
             }
             // A walrus types as the destination or the store
             // `register_named_bindings` checked.
             ExprKind::Named { value, .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
-                .map_or_else(|| self.infer(value), Ok),
+                .map_or_else(|| self.held_type(self.infer(value)?), Ok),
             // Ternary `a if cond else b`: `cond` must be `Bool`; under a
             // contextual type each arm converts to it when every arm does,
             // else the branches must have a common type (the result type).
@@ -1440,7 +1457,7 @@ impl Checker<'_> {
     ) -> Result<Option<Ty>, TypeError> {
         let ty = match &object.kind {
             ExprKind::Identifier(name) => self.lookup(name).cloned(),
-            ExprKind::Member { .. } => Some(self.infer(object)?),
+            ExprKind::Member { .. } => Some(self.held_type(self.infer(object)?)?),
             _ => None,
         };
         Ok(ty.filter(|ty| self.asked(ty).variant_alternatives(self.ctx).is_some()))
@@ -1472,7 +1489,7 @@ impl Checker<'_> {
         if self.parameter_application(object).is_some() {
             return None;
         }
-        let object_ty = match self.infer(object) {
+        let object_ty = match self.infer(object).and_then(|ty| self.held_type(ty)) {
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
@@ -1659,9 +1676,9 @@ impl Checker<'_> {
     pub(super) fn infer_with_expected(
         &self,
         expression: &Expr,
-        expected: &Ty,
+        expected: AstType,
         record: bool,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         // A slice literal's binding is judged against each parameter type
         // (`slice_literal_binding`); here it has its default type.
         if expression.is_slice_literal() {
@@ -1676,23 +1693,24 @@ impl Checker<'_> {
         // construction spelled for it, as upstream emits a leading-dot member
         // on the base type's reference; the arena hands HIR the construction.
         if contextual_root_span(expression).is_some() {
-            let base = match expected.kind() {
-                struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-                    name.clone()
-                }
-                _ if self.asked(expected).is_type_parameter(self.ctx) => {
+            let member = || contextual_member_name(expression);
+            let base = match expected.non_pointer_struct(self.ctx) {
+                Some(applied) => applied.symbol.clone(),
+                None if expected.is_type_parameter(self.ctx) => {
                     return Err(TypeError::ContextualMember {
-                        member: contextual_member_name(expression),
+                        member: member(),
                         reason: format!(
-                            "the expected type '{expected}' is generic; spell the base type explicitly"
+                            "the expected type '{}' is generic; spell the base type explicitly",
+                            expected.display(self.printer())
                         ),
                     });
                 }
-                other => {
+                None => {
                     return Err(TypeError::ContextualMember {
-                        member: contextual_member_name(expression),
+                        member: member(),
                         reason: format!(
-                            "the expected type '{other}' does not supply struct members; write the base type explicitly"
+                            "the expected type '{}' does not supply struct members; write the base type explicitly",
+                            expected.display(self.printer())
                         ),
                     });
                 }
@@ -1700,11 +1718,12 @@ impl Checker<'_> {
             // An expected type that applies parameters (`Result[Int,
             // String]`) roots the chain at that application, so a static
             // member call binds them as the spelled form does.
-            let root = match expected.kind() {
-                struct_ty
-                    if let Some((_, arguments)) = struct_ty.as_non_pointer_struct()
-                        && !arguments.is_empty() =>
-                {
+            let root = self
+                .held_type(expected)?
+                .kind()
+                .as_non_pointer_struct()
+                .filter(|(_, arguments)| !arguments.is_empty())
+                .and_then(|(_, arguments)| {
                     arguments
                         .iter()
                         .map(|argument| match argument {
@@ -1713,18 +1732,16 @@ impl Checker<'_> {
                             _ => None,
                         })
                         .collect::<Option<Vec<_>>>()
-                        .and_then(|args| {
-                            mojito_ast::ast::named_subscript(&base, &args, expression.span)
-                        })
-                        .map(|applied| applied.kind)
-                }
-                _ => None,
-            }
-            .unwrap_or_else(|| ExprKind::Identifier(base.to_string()));
+                })
+                .and_then(|args| mojito_ast::ast::named_subscript(&base, &args, expression.span))
+                .map_or_else(
+                    || ExprKind::Identifier(base.clone()),
+                    |applied| applied.kind,
+                );
             let rewritten = with_contextual_root(expression, &root);
             let ty = self.infer_with_expected(&rewritten, expected, record)?;
             if record {
-                self.record_spelled_construction(expression, rewritten, &ty)?;
+                self.record_spelled_construction(expression, rewritten, ty)?;
             }
             return Ok(ty);
         }
@@ -1733,7 +1750,7 @@ impl Checker<'_> {
         }
         // A static read through its struct selects among its overloads by
         // the expected callable type, as a function name does.
-        let contextual_function = self.asked(expected).isa::<FuncType>(self.ctx);
+        let contextual_function = expected.isa::<FuncType>(self.ctx);
         if contextual_function {
             let read = match &expression.kind {
                 ExprKind::Member { object, field } => Some((&**object, field.as_str(), Vec::new())),
@@ -1746,11 +1763,11 @@ impl Checker<'_> {
                     expression.source_span(),
                     (receiver, method),
                     &arguments,
-                    Some(expected),
+                    Some(&self.held_type(expected)?),
                     record,
                 )?
             {
-                return Ok(value);
+                return self.type_handle(&value);
             }
         }
         if contextual_function
@@ -1761,7 +1778,10 @@ impl Checker<'_> {
             && let Some((name, args)) = self.bracket_callable(expression)
             && self.value_parameter_in_scope(&name).is_none()
         {
-            return self.bind_bracket_callable(expression, &name, &args, Some(expected), record);
+            let expected = self.held_type(expected)?;
+            let bound =
+                self.bind_bracket_callable(expression, &name, &args, Some(&expected), record)?;
+            return self.type_handle(&bound);
         }
         // A brace with a keyword entry is upstream's initializer list at any
         // expected type: the construction of that type from its entries.
@@ -1780,14 +1800,14 @@ impl Checker<'_> {
         // field of a variadic struct whose pack the display is about to
         // solve) has no element list yet, so the display infers plainly.
         if let (ExprKind::TupleLit(values), Some(expected_elements)) =
-            (&expression.kind, tuple_elements(expected))
+            (&expression.kind, expected.tuple_elements(self.ctx))
             && self
                 .storage_contexts
                 .borrow()
                 .contains_key(&expression.source_span())
-            && !expected_elements.iter().any(|element| {
-                mojito_types::types::pack_spread(std::slice::from_ref(*element)).is_some()
-            })
+            && !expected_elements
+                .iter()
+                .any(|element| element.is_pack_spread(self.ctx))
         {
             // A display of another arity is natural, the whole tuple then
             // converting at its consumer.
@@ -1796,16 +1816,16 @@ impl Checker<'_> {
             }
             // Each element is emitted converted to its element type before
             // the collector's call, which binds the converted values.
-            for (value, element) in values.iter().zip(&expected_elements) {
+            for (value, element) in values.iter().zip(expected_elements) {
                 let actual = self.infer_with_expected(value, element, false)?;
-                if !self.value_coerces(self.asked(&actual), self.asked(element))
+                if !self.value_coerces(actual, element)
                     && self
-                        .implicit_conversion_target((&actual, Some(value)), element)?
+                        .implicit_conversion_target((actual, Some(value)), element)?
                         .is_none()
                 {
                     return Err(TypeError::TypeMismatch {
-                        expected: element.to_string(),
-                        found: actual.to_string(),
+                        expected: element.display(self.printer()).to_string(),
+                        found: actual.display(self.printer()).to_string(),
                         context: "Tuple display element".to_string(),
                     });
                 }
@@ -1814,7 +1834,8 @@ impl Checker<'_> {
                 .instance_construction(expression, expected, values.clone(), Vec::new())
                 .ok_or_else(|| {
                     TypeError::InvariantViolation(format!(
-                        "tuple display at '{expected}' has no construction"
+                        "tuple display at '{expected}' has no construction",
+                        expected = expected.display(self.printer())
                     ))
                 })?;
             return self.infer_initializer_list(expression, construction, expected, record);
@@ -1840,9 +1861,9 @@ impl Checker<'_> {
     fn selected_overload(
         &self,
         expression: &Expr,
-        expected: &Ty,
+        expected: AstType,
         record: bool,
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let ExprKind::Identifier(name) = &expression.kind else {
             return Ok(None);
         };
@@ -1853,9 +1874,11 @@ impl Checker<'_> {
             expression.source_span(),
             CallableValueSource::Binding(name),
             &[],
-            Some(expected),
+            Some(&self.held_type(expected)?),
             record,
-        )
+        )?
+        .map(|selected| self.type_handle(&selected))
+        .transpose()
     }
 
     /// [`Self::infer`], where a name of an overload set selects one at the
@@ -1863,8 +1886,8 @@ impl Checker<'_> {
     pub(super) fn infer_toward(
         &self,
         expression: &Expr,
-        expected: Option<&Ty>,
-    ) -> Result<Ty, TypeError> {
+        expected: Option<AstType>,
+    ) -> Result<AstType, TypeError> {
         if let Some(expected) = expected
             && let Some(selected) = self.selected_overload(expression, expected, true)?
         {
@@ -1884,9 +1907,9 @@ impl Checker<'_> {
     pub(super) fn infer_in_context(
         &self,
         expression: &Expr,
-        expected: &Ty,
+        expected: AstType,
         record: bool,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.mark_storage_contexts(expression, expected);
         self.infer_with_expected(expression, expected, record)
     }
@@ -1897,12 +1920,12 @@ impl Checker<'_> {
     /// The stored type of one collection or tuple element or key: a literal
     /// default, or the target a `@__nonmaterializable` struct names, as
     /// upstream's deduction materializes one.
-    pub(super) fn materialized_element_ty(&self, element: &Expr) -> Result<Ty, TypeError> {
+    pub(super) fn materialized_element_ty(&self, element: &Expr) -> Result<AstType, TypeError> {
         let ty = self.infer(element)?;
-        if self.materializes_by_construction(&ty) {
-            self.materialize_at(&ty, element.source_span())
+        if self.materializes_by_construction(ty) {
+            self.materialize_at(ty, element.source_span())
         } else {
-            Ok(default_literal(&ty))
+            Ok(ty.default_literal(self.ctx))
         }
     }
 
@@ -1921,11 +1944,11 @@ impl Checker<'_> {
     /// literal's materialization recorded: the element is the argument of
     /// upstream's `Tuple.__init__(var *args: *Ts)` or
     /// `result.append(element)` at the deduced type, which converts it.
-    fn recorded_element_ty(&self, element: &Expr) -> Result<Ty, TypeError> {
+    fn recorded_element_ty(&self, element: &Expr) -> Result<AstType, TypeError> {
         let found = self.infer(element)?;
         let ty = self.materialized_element_ty(element)?;
-        if found.kind().is_numeric_literal() && ty != found {
-            self.record_literal_materializations(element, &found, &ty)?;
+        if found.is_numeric_literal(self.ctx) && !ty.is_equal_canon(self.ctx, found) {
+            self.record_literal_materializations(element, found, ty)?;
         }
         Ok(ty)
     }
@@ -1938,7 +1961,7 @@ impl Checker<'_> {
     /// that differ only in which elements are still literals merge in
     /// their materialized form, as upstream's tuple display materializes
     /// (`[(1, 2), (3, n)]` is a list of `Tuple[Int, Int]`).
-    pub(super) fn infer_list_elem(&self, elems: &[Expr]) -> Result<Ty, TypeError> {
+    pub(super) fn infer_list_elem(&self, elems: &[Expr]) -> Result<AstType, TypeError> {
         let element_tys = elems
             .iter()
             .map(|value| self.infer(value))
@@ -1946,46 +1969,54 @@ impl Checker<'_> {
         let (first, rest) = element_tys.split_first().ok_or_else(|| {
             TypeError::InvariantViolation("empty list reached non-empty inference".to_string())
         })?;
-        let mut element = first.clone();
+        let mut element = *first;
         // Two struct elements over literal arguments default them, as
         // deduction materializes a literal argument; a literal element is
         // itself a struct, which merges through `findCommonType` as a
         // conditional's arms do (`[1, 2.5]` is ambiguous).
-        let defaults_arguments =
-            |ty: &Ty| ty.kind().is_non_pointer_struct() && !ty.is_numeric_literal();
+        let defaults_arguments = |ty: AstType| {
+            ty.non_pointer_struct(self.ctx).is_some() && !ty.is_numeric_literal(self.ctx)
+        };
         for ty in rest {
-            let (left, right) =
-                if element != *ty && defaults_arguments(&element) && defaults_arguments(ty) {
-                    (default_literal(&element), default_literal(ty))
-                } else {
-                    (element, ty.clone())
-                };
-            element = self
-                .common_type(&left, &right, None)?
-                .into_result(&left, &right)?;
+            let (left, right) = if !element.is_equal_canon(self.ctx, *ty)
+                && defaults_arguments(element)
+                && defaults_arguments(*ty)
+            {
+                (
+                    element.default_literal(self.ctx),
+                    ty.default_literal(self.ctx),
+                )
+            } else {
+                (element, *ty)
+            };
+            element =
+                self.common_type(left, right, None)?
+                    .into_result(self.printer(), left, right)?;
             if self.crosses_to_runtime()
-                && let Some(target) = self.merge_target(&element)
+                && let Some(target) = self.merge_target(element)
             {
                 element = target;
             }
         }
         // A `@__nonmaterializable` element materializes in every display,
         // as upstream's `StringLiteral` does to `String`.
-        if self.materializes_by_construction(&element) {
+        if self.materializes_by_construction(element) {
             let mut materialized = element;
             for (value, ty) in elems.iter().zip(&element_tys) {
-                materialized = self.materialize_at(ty, value.source_span())?;
+                materialized = self.materialize_at(*ty, value.source_span())?;
             }
             return Ok(materialized);
         }
-        let element = default_literal(&element);
+        let element = element.default_literal(self.ctx);
         for (value, ty) in elems.iter().zip(&element_tys) {
-            if self.materializes_by_construction(ty)
-                && self.materialization_target(ty).as_ref() == Some(&element)
+            if self.materializes_by_construction(*ty)
+                && self
+                    .materialization_target(*ty)
+                    .is_some_and(|target| target.is_equal_canon(self.ctx, element))
             {
-                self.materialize_at(ty, value.source_span())?;
-            } else if *ty != element {
-                self.record_implicit_conversion(value, ty, &element)?;
+                self.materialize_at(*ty, value.source_span())?;
+            } else if !ty.is_equal_canon(self.ctx, element) {
+                self.record_implicit_conversion(value, *ty, element)?;
             }
         }
         Ok(element)
@@ -2037,19 +2068,21 @@ impl Checker<'_> {
     /// clause holds under `target`'s arguments.
     pub(super) fn literal_constructor(
         &self,
-        target: &Ty,
+        target: AstType,
         is_literal: fn(&[String], bool) -> bool,
     ) -> Option<(String, Result<(), TypeError>)> {
-        let (name, arguments) = target.kind().as_non_pointer_struct()?;
+        let applied = target.non_pointer_struct(self.ctx)?;
+        let name = applied.symbol.as_str();
         let info = self.structs.get(name)?;
         let sig = info
             .methods
             .get("__init__")?
             .iter()
             .find(|sig| is_literal(&sig.names, sig.variadic.is_some()))?;
+        let arguments = self.seam.arguments(&applied.args).ok()?;
         let struct_arguments = super::comptime_validation::positional_pack_arguments(
             &info.decls(),
-            &info.view_arguments(arguments),
+            &info.view_arguments(&arguments),
         )
         .into_owned();
         let mut environment = ConstraintEnvironment::declared(&sig.decls(), &[]);
@@ -2065,10 +2098,9 @@ impl Checker<'_> {
     /// Whether a set display at `ty` is the construction `ty(a, b,
     /// __set_literal__=None)` the checker spells: `ty`'s struct declares
     /// that initializer.
-    pub(super) fn set_literal_constructs(&self, ty: &Ty) -> bool {
-        ty.kind()
-            .as_non_pointer_struct()
-            .and_then(|(name, _)| self.structs.get(name))
+    pub(super) fn set_literal_constructs(&self, ty: AstType) -> bool {
+        ty.non_pointer_struct(self.ctx)
+            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
             .and_then(|info| info.methods.get("__init__"))
             .is_some_and(|sigs| {
                 sigs.iter().any(|sig| {
@@ -2084,7 +2116,7 @@ impl Checker<'_> {
     /// `ty([], [], __dict_literal__=None)`, upstream's first choice for an
     /// empty brace at an inferred type: `ty`'s struct declares that
     /// initializer and its `where` clause holds under `ty`'s arguments.
-    pub(super) fn dict_literal_constructs(&self, ty: &Ty) -> bool {
+    pub(super) fn dict_literal_constructs(&self, ty: AstType) -> bool {
         self.literal_constructor(ty, mojito_symbol::symbol::is_dict_literal_constructor)
             .is_some_and(|(_, available)| available.is_ok())
     }
@@ -2092,15 +2124,14 @@ impl Checker<'_> {
     /// Whether a list display at `ty` is the construction `ty(a, b,
     /// __list_literal__=None)` the checker spells: `ty`'s struct (`SIMD`
     /// for a vector) declares that initializer.
-    pub(super) fn list_literal_constructs(&self, ty: &Ty) -> bool {
-        let name = match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => name.as_str(),
-            kind if kind.is_simd() => LangItem::Simd.linked(),
-            _ => return false,
+    pub(super) fn list_literal_constructs(&self, ty: AstType) -> bool {
+        let info = if ty.is_simd(self.ctx) {
+            self.structs.get(LangItem::Simd.linked())
+        } else {
+            ty.non_pointer_struct(self.ctx)
+                .and_then(|applied| self.structs.get(applied.symbol.as_str()))
         };
-        self.structs
-            .get(name)
-            .and_then(|info| info.methods.get("__init__"))
+        info.and_then(|info| info.methods.get("__init__"))
             .is_some_and(|sigs| {
                 sigs.iter().any(|sig| {
                     mojito_symbol::symbol::is_list_literal_constructor(
@@ -2177,20 +2208,21 @@ impl Checker<'_> {
             let elem = list_element(&collection)
                 .expect("List type construction has one type argument")
                 .clone();
+            let element = self.type_handle(&elem)?;
             for (i, arg) in args.iter().enumerate() {
-                let aty = if self.type_contains_reference(self.asked(&elem)) {
-                    self.infer_storage_value(arg, &elem)?
+                let aty = if self.type_contains_reference(element) {
+                    self.infer_storage_value(arg, element)?
                 } else {
                     self.infer(arg)?
                 };
-                if !self.storage_value_coerces(&aty, &elem) {
+                if !self.storage_value_coerces(aty, element) {
                     return Err(TypeError::TypeMismatch {
                         expected: elem.to_string(),
-                        found: aty.to_string(),
+                        found: aty.display(self.printer()).to_string(),
                         context: format!("element {} of List", i + 1),
                     });
                 }
-                self.record_literal_materializations(arg, &aty, &elem)?;
+                self.record_literal_materializations(arg, aty, element)?;
             }
             return Ok(list_type(elem));
         }
@@ -2200,7 +2232,7 @@ impl Checker<'_> {
                 param: "T".to_string(),
             });
         }
-        Ok(list_type(self.infer_list_elem(args)?))
+        Ok(list_type(self.held_type(self.infer_list_elem(args)?)?))
     }
 
     /// Type `Tuple(args...)` (element types inferred) and
@@ -2214,7 +2246,7 @@ impl Checker<'_> {
         if param_args.is_empty() {
             return args
                 .iter()
-                .map(|arg| self.materialized_element_ty(arg))
+                .map(|arg| self.held_type(self.materialized_element_ty(arg)?))
                 .collect::<Result<Vec<_>, _>>()
                 .map(nominal_tuple_type);
         }
@@ -2238,8 +2270,9 @@ impl Checker<'_> {
                 got: args.len(),
             });
         }
-        for (index, (argument, expected)) in args.iter().zip(&elements).enumerate() {
-            let actual = if self.type_contains_reference(self.asked(expected)) {
+        for (index, (argument, declared)) in args.iter().zip(&elements).enumerate() {
+            let expected = self.type_handle(declared)?;
+            let actual = if self.type_contains_reference(expected) {
                 self.infer_storage_value(argument, expected)?
             } else {
                 self.infer(argument)?
@@ -2247,12 +2280,12 @@ impl Checker<'_> {
             // A literal element converts to the nominal element it spells
             // (`"two"` where a `String` is declared), as a stored display
             // element does.
-            if !self.storage_value_coerces(&actual, expected)
-                && !self.record_constructor_conversion(argument, &actual, expected)?
+            if !self.storage_value_coerces(actual, expected)
+                && !self.record_constructor_conversion(argument, actual, expected)?
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: expected.to_string(),
-                    found: actual.to_string(),
+                    expected: declared.to_string(),
+                    found: actual.display(self.printer()).to_string(),
                     context: format!("element {} of Tuple", index + 1),
                 });
             }
@@ -2352,14 +2385,14 @@ impl Checker<'_> {
             });
         };
         let actual = self.infer(&args[0])?;
-        if !self.record_implicit_conversion(&args[0], &actual, payload)? {
+        if !self.record_implicit_conversion(&args[0], actual, self.type_handle(payload)?)? {
             return Err(TypeError::TypeMismatch {
                 expected: payload.to_string(),
-                found: actual.to_string(),
+                found: actual.display(self.printer()).to_string(),
                 context: "enum case payload".to_string(),
             });
         }
-        self.check_consuming(&args[0], self.asked(&actual), "enum case payload")?;
+        self.check_consuming(&args[0], actual, "enum case payload")?;
         self.record_variant_op(
             span,
             mojito_checked::checked::VariantOp::Make {
@@ -2394,7 +2427,7 @@ impl Checker<'_> {
             let (variant, attributes) = self.variant_type(param_args)?;
             self.record_declared_attributes(span.clone(), &attributes);
             let alternatives = self.constructed_alternatives(&variant)?;
-            let factory = self.infer(&kwarg.value)?;
+            let factory = self.held_type(self.infer(&kwarg.value)?)?;
             let selected = self.placement_factory_result(&factory).and_then(|ret| {
                 self.variant_index(&alternatives, &ret, |alternative| {
                     self.converts_by_origins(self.asked(&ret), self.asked(alternative))
@@ -2435,11 +2468,12 @@ impl Checker<'_> {
         self.record_declared_attributes(span.clone(), &attributes);
         let alternatives = self.constructed_alternatives(&variant)?;
         let actual = self.infer(&args[0])?;
+        let payload_ty = self.held_type(actual)?;
         // Over a pack that is still a parameter, the payload's materialized
         // type selects the alternative, as the pin's `__init__[T]` does;
         // each instantiation closes which one it is.
         if mojito_types::types::pack_spread(&alternatives).is_some() {
-            let payload = default_literal(&actual);
+            let payload = default_literal(&payload_ty);
             let index = self
                 .variant_index(&alternatives, &payload, |_| false)
                 .ok_or_else(|| {
@@ -2459,12 +2493,12 @@ impl Checker<'_> {
         let exact: Vec<_> = alternatives
             .iter()
             .enumerate()
-            .filter(|(_, alternative)| **alternative == actual)
+            .filter(|(_, alternative)| **alternative == payload_ty)
             .collect();
         // A bare literal first materializes to its ordinary scalar type. Current
         // Mojo therefore chooses `Int` for `Variant[Int, UInt](1)` instead of
         // treating both numeric conversions as equally good.
-        let materialized = default_literal(&actual);
+        let materialized = default_literal(&payload_ty);
         let materialized_exact: Vec<_> = alternatives
             .iter()
             .enumerate()
@@ -2482,9 +2516,10 @@ impl Checker<'_> {
                 .iter()
                 .enumerate()
                 .filter(|(_, alternative)| {
-                    self.value_coerces(self.asked(&actual), self.asked(alternative))
+                    let alternative = self.asked(alternative);
+                    self.value_coerces(actual, alternative)
                         || self
-                            .implicit_conversion_target((&actual, None), alternative)
+                            .implicit_conversion_target((actual, None), alternative)
                             .ok()
                             .flatten()
                             .is_some()
@@ -2495,16 +2530,22 @@ impl Checker<'_> {
             return Err(TypeError::BadCall {
                 func: LangItem::Variant.name().to_string(),
                 reason: if candidates.is_empty() {
-                    format!("'{actual}' is not one of its declared alternatives")
+                    format!(
+                        "'{actual}' is not one of its declared alternatives",
+                        actual = actual.display(self.printer())
+                    )
                 } else {
-                    format!("'{actual}' matches more than one declared alternative")
+                    format!(
+                        "'{actual}' matches more than one declared alternative",
+                        actual = actual.display(self.printer())
+                    )
                 },
             });
         };
-        if !self.record_implicit_conversion(&args[0], &actual, selected)? {
+        if !self.record_implicit_conversion(&args[0], actual, self.type_handle(selected)?)? {
             return Err(TypeError::TypeMismatch {
                 expected: selected.to_string(),
-                found: actual.to_string(),
+                found: actual.display(self.printer()).to_string(),
                 context: "Variant payload".to_string(),
             });
         }
@@ -2623,18 +2664,18 @@ impl Checker<'_> {
     /// Mark each conditional expression and tuple display `expression`
     /// emits under `expected`: itself, and a tuple display's elements under
     /// a tuple type's.
-    fn mark_storage_contexts(&self, expression: &Expr, expected: &Ty) {
+    fn mark_storage_contexts(&self, expression: &Expr, expected: AstType) {
         match &expression.kind {
             ExprKind::IfExpr { .. } => {
                 self.storage_contexts
                     .borrow_mut()
-                    .insert(expression.source_span(), expected.clone());
+                    .insert(expression.source_span(), expected);
             }
             ExprKind::TupleLit(values) => {
                 self.storage_contexts
                     .borrow_mut()
-                    .insert(expression.source_span(), expected.clone());
-                if let Some(elements) = tuple_elements(expected)
+                    .insert(expression.source_span(), expected);
+                if let Some(elements) = expected.tuple_elements(self.ctx)
                     && elements.len() == values.len()
                 {
                     for (value, element) in values.iter().zip(elements) {
@@ -2667,44 +2708,44 @@ impl Checker<'_> {
             .storage_contexts
             .borrow()
             .get(&expr.source_span())
-            .cloned();
+            .copied();
         let (tt, et) = if self.parameter_valued_condition(cond) {
             let condition = self.check_comptime_condition(cond, ComptimeTest::If)?;
             self.record_at(expr.source_span()).comptime_conditional = true;
             self.assume_condition(cond, &condition)?;
-            let tt = self.infer_toward(then_branch, contextual.as_ref());
+            let tt = self.infer_toward(then_branch, contextual);
             self.pop_assumptions();
             let tt = tt?;
             self.assume_arm(None, &[(cond.clone(), condition)])?;
-            let et = self.infer_toward(else_branch, contextual.as_ref());
+            let et = self.infer_toward(else_branch, contextual);
             self.pop_assumptions();
             (tt, et?)
         } else {
             self.expect_bool(cond, "conditional-expression condition")?;
             (
-                self.infer_toward(then_branch, contextual.as_ref())?,
-                self.infer_toward(else_branch, contextual.as_ref())?,
+                self.infer_toward(then_branch, contextual)?,
+                self.infer_toward(else_branch, contextual)?,
             )
         };
-        if tt == et
+        if tt.is_equal_canon(self.ctx, et)
             && let Some(reference) = self.selected_reference(then_branch, else_branch)
         {
             self.record_at(expr.source_span()).reference_result = Some(reference);
-            return Ok(tt);
+            return self.held_type(tt);
         }
-        for (arm, ty) in [(then_branch, &tt), (else_branch, &et)] {
+        for (arm, ty) in [(then_branch, tt), (else_branch, et)] {
             self.copy_selected_place(arm, ty, "conditional-expression arm")?;
         }
         let ty = self
-            .coerce_to_each_other(then_branch, &tt, else_branch, &et, contextual.as_ref())?
-            .into_result(&tt, &et)?;
+            .coerce_to_each_other(then_branch, tt, else_branch, et, contextual)?
+            .into_result(self.printer(), tt, et)?;
         // A result only possibly register-passable (a parameter, a
         // conditional conformance) is stored, as upstream's
         // parse-time `isRegisterPassable` does in a generator.
-        if self.register_passability(self.asked(&ty)) == RegisterPassability::Proven {
+        if self.register_passability(ty) == RegisterPassability::Proven {
             self.record_at(expr.source_span()).register_passable_result = true;
         }
-        Ok(ty)
+        self.held_type(ty)
     }
 }
 

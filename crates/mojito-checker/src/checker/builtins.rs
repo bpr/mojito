@@ -3,6 +3,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::types::SimdDtypeSlot;
+use mojito_dialect::types::PayloadDtype;
 
 pub(super) use mojito_types::conformance::{is_numeric, is_scalar};
 pub(super) use mojito_types::types::default_literal;
@@ -54,8 +56,7 @@ impl Checker<'_> {
     /// `Intable`/`Floatable`/`Boolable`/`DivModable`) gate a corresponding
     /// built-in or operator on an opaque `T` this way: the concrete type's
     /// implementation runs after type erasure.
-    pub(super) fn param_has_bound(&self, ty: &Ty, bound: &str) -> bool {
-        let ty = self.asked(ty);
+    pub(super) fn param_has_bound(&self, ty: AstType, bound: &str) -> bool {
         (ty.is_type_parameter(self.ctx) || ty.is_conditional(self.ctx))
             && self.conforms_to(ty, bound)
     }
@@ -95,7 +96,7 @@ impl Checker<'_> {
         name: &str,
         n: usize,
         args: &[Expr],
-    ) -> Result<Vec<Ty>, TypeError> {
+    ) -> Result<Vec<AstType>, TypeError> {
         if args.len() != n {
             return Err(TypeError::ArityMismatch {
                 name: name.to_string(),
@@ -128,11 +129,10 @@ impl Checker<'_> {
     /// nominal place reads it in place, as a `read` parameter would, rather
     /// than taking the lifecycle copy: it never copies an `Error`,
     /// upstream's library struct.
-    pub(super) fn borrow_nominal_place_argument(&self, argument: &Expr, ty: &Ty) {
+    pub(super) fn borrow_nominal_place_argument(&self, argument: &Expr, ty: AstType) {
         let nominal = ty
-            .kind()
-            .as_non_pointer_struct()
-            .is_some_and(|(name, _)| self.structs.contains_key(name));
+            .non_pointer_struct(self.ctx)
+            .is_some_and(|applied| self.structs.contains_key(applied.symbol.as_str()));
         if matches!(argument.kind, ExprKind::Identifier(_)) && nominal {
             self.record_at(argument.source_span())
                 .borrowed_read_call_place = true;
@@ -145,11 +145,10 @@ impl Checker<'_> {
     /// instance's dunder takes it by `read`. An element an accessor returns
     /// by reference (`bag.storage[i]`) is read through that reference
     /// likewise.
-    pub(super) fn borrow_parameter_place_argument(&self, argument: &Expr, ty: &Ty) {
+    pub(super) fn borrow_parameter_place_argument(&self, argument: &Expr, ty: AstType) {
         let named = matches!(argument.kind, ExprKind::Identifier(_));
         let element = matches!(argument.kind, ExprKind::Index { .. })
             && self.infer_reference_value(argument).is_some();
-        let ty = self.asked(ty);
         let open = ty.is_type_parameter(self.ctx) || ty.expression(self.ctx).is_some();
         if (named || element) && open {
             self.record_at(argument.source_span())
@@ -171,7 +170,7 @@ impl Checker<'_> {
         &self,
         span: &mojito_common::token::SourceSpan,
         args: &[Expr],
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         if args.is_empty() || args.len() > 3 {
             return Ok(None);
         }
@@ -182,23 +181,15 @@ impl Checker<'_> {
         let mut dtype: Option<Dtype> = None;
         let mut triggered = false;
         for ty in &tys {
-            let this = match ty.kind() {
-                kind if kind.is_float64() => {
-                    triggered = true;
-                    Some(Dtype::Float64)
+            let this = match ty.scalar_simd_dtype(self.ctx) {
+                Some(dtype) => {
+                    triggered |= !matches!(dtype, Dtype::Int | Dtype::UInt);
+                    Some(dtype)
                 }
-                kind if kind.is_int() => Some(Dtype::Int),
-                kind if kind.is_uint() => Some(Dtype::UInt),
-                kind if kind.is_numeric_literal() => None,
+                None if ty.is_numeric_literal(self.ctx) => None,
                 // Not a scalar-range shape at all (a symbolic lane included);
                 // the ordinary no-matching-overload diagnostic stands.
-                _ => match scalar_simd_dtype(ty) {
-                    Some(dtype) => {
-                        triggered = true;
-                        Some(dtype)
-                    }
-                    None => return Ok(None),
-                },
+                None => return Ok(None),
             };
             if let (Some(current), Some(this)) = (&dtype, this)
                 && *current != this
@@ -210,7 +201,7 @@ impl Checker<'_> {
                         LangItem::DType.name(),
                         current.name()
                     ),
-                    found: ty.to_string(),
+                    found: ty.display(self.printer()).to_string(),
                     context: "range arguments must share one dtype".to_string(),
                 });
             }
@@ -231,12 +222,13 @@ impl Checker<'_> {
                     .to_string(),
             ));
         }
-        let lane = simd_ty(dtype, 1);
         for ty in &tys {
-            if !splats_to(ty, &SimdDtype::Known(dtype)) {
+            if !ty.splats_to(self.ctx, &SimdDtypeSlot::Known(PayloadDtype(dtype))) {
                 return Err(TypeError::TypeMismatch {
-                    expected: lane.to_string(),
-                    found: ty.to_string(),
+                    expected: AstType::scalar(self.ctx, dtype)
+                        .display(self.printer())
+                        .to_string(),
+                    found: ty.display(self.printer()).to_string(),
                     context: "range argument".to_string(),
                 });
             }
@@ -292,7 +284,7 @@ impl Checker<'_> {
             },
         );
         let ty = self.infer(&construction)?;
-        self.record_spelled_construction(&sugar, construction, &ty)?;
+        self.record_spelled_construction(&sugar, construction, ty)?;
         Ok(Some(ty))
     }
 }

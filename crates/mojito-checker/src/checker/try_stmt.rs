@@ -80,7 +80,7 @@ impl Checker<'_> {
             } else {
                 let matched = std::mem::take(&mut pending);
                 let unified = self.unify_try_errors(&matched)?;
-                (matched, unified)
+                (matched, self.held_type(unified)?)
             };
             if matched.is_empty() && (filter.is_some() || several) {
                 warnings.push(Warning {
@@ -92,11 +92,9 @@ impl Checker<'_> {
                 TypeError::Unsupported("a 'try' with more 'except' clauses than fit".into())
             })?;
             for site in &matched {
-                if !handling.routes.iter().any(|route| route.raised == site.ty) {
-                    handling.routes.push(CheckedRaiseRoute {
-                        raised: site.ty.clone(),
-                        handler,
-                    });
+                let raised = self.held_type(site.ty)?;
+                if !handling.routes.iter().any(|route| route.raised == raised) {
+                    handling.routes.push(CheckedRaiseRoute { raised, handler });
                 }
             }
             let name = match &clause.head {
@@ -134,7 +132,7 @@ impl Checker<'_> {
         if !pending.is_empty() {
             let mut types: Vec<String> = Vec::new();
             for site in &pending {
-                let ty = site.ty.to_string();
+                let ty = site.ty.display(self.printer()).to_string();
                 if !types.contains(&ty) {
                     types.push(ty);
                 }
@@ -178,7 +176,7 @@ impl Checker<'_> {
             return Ok(());
         }
         let unified = self.unify_try_errors(sites)?;
-        self.record_at(stmt.source_span()).binding_ty = Some(unified.clone());
+        self.record_at(stmt.source_span()).binding_ty = Some(self.held_type(unified)?);
         self.require_error_at(RaiseSiteKind::Reraise(stmt.source_span()), "'try'", unified)
     }
 
@@ -215,10 +213,11 @@ impl Checker<'_> {
         pending: Vec<RaiseSite>,
         ty: &Ty,
     ) -> Result<(Vec<RaiseSite>, Vec<RaiseSite>), TypeError> {
+        let ty = self.type_handle(ty)?;
         let mut matched = Vec::new();
         let mut rest = Vec::new();
         for site in pending {
-            if site.ty == *ty || self.converts_implicitly(&site.ty, ty)? {
+            if site.ty.is_equal_canon(self.ctx, ty) || self.converts_implicitly(site.ty, ty)? {
                 self.convert_raise_site(&site, ty)?;
                 matched.push(site);
             } else {

@@ -306,7 +306,7 @@ impl Checker<'_> {
             return;
         }
         if protocol.borrowed_origin.is_none()
-            && self.declares_or_binds_methods(iter_ty)
+            && self.declares_or_binds_methods(self.asked(iter_ty))
             && let Some(source) = source
         {
             let yielded = protocol
@@ -400,11 +400,11 @@ impl Checker<'_> {
     /// takes the same owned-temporary path as any other unplaced String
     /// source. Seams without the linked stdlib struct keep the literal (and
     /// reject downstream).
-    pub(super) fn convert_literal_iterable(&self, iter: &Expr, iter_ty: Ty) -> Ty {
-        if !iter_ty.is_string_literal() {
+    pub(super) fn convert_literal_iterable(&self, iter: &Expr, iter_ty: AstType) -> AstType {
+        if !iter_ty.is_string_literal(self.ctx) {
             return iter_ty;
         }
-        self.materialize_at(&iter_ty, iter.source_span())
+        self.materialize_at(iter_ty, iter.source_span())
             .unwrap_or(iter_ty)
     }
 

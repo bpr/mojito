@@ -464,7 +464,7 @@ impl Checker<'_> {
             // materialization.
             let declared = self.parameter_value_ty(subject).cloned();
             let ty = declared
-                .or_else(|| self.infer(subject).ok())
+                .or_else(|| self.infer(subject).and_then(|ty| self.held_type(ty)).ok())
                 .unwrap_or_else(Ty::error);
             let mut root = MatchSubject::root(synth, paths, &name, ty, Anchored::Place);
             root.reading = Reading::Comptime(Some(subject.clone()));
@@ -1014,12 +1014,13 @@ impl Checker<'_> {
                     continue;
                 };
                 let found = self.evaluating(|| self.infer(&value.value))?;
-                if found != declared {
+                if !found.is_equal_canon(self.ctx, declared) {
                     return Err(TypeError::MatchPattern(format!(
                         "or-pattern binding '{}' has incompatible types across alternatives: \
-                         first alternative has type '{declared}', this alternative has type \
-                         '{found}'",
-                        binding.name
+                         first alternative has type '{}', this alternative has type '{}'",
+                        binding.name,
+                        declared.display(self.printer()),
+                        found.display(self.printer())
                     )));
                 }
                 values.push((condition, &value.value));
@@ -1185,7 +1186,7 @@ impl Checker<'_> {
         );
         child.ty = self.evaluating(|| {
             let _position = child.comptime().then(|| self.comptime_position());
-            self.infer(&child.value())
+            self.infer(&child.value()).and_then(|ty| self.held_type(ty))
         })?;
         child.valued = true;
         Ok(child)
@@ -1727,7 +1728,7 @@ impl Checker<'_> {
             // The field's checked type; an unknown field is the selection's
             // own rejection. The projection is typed only to read its type:
             // each command spells its own.
-            let ty = self.evaluating(|| self.infer(&child.value()))?;
+            let ty = self.held_type(self.evaluating(|| self.infer(&child.value()))?)?;
             let child = MatchSubject { ty, ..child };
             self.compile_pattern(pattern, &child, join.reborrow(), commands)?;
         }
@@ -1798,11 +1799,12 @@ impl Checker<'_> {
                 };
                 let value = subject.bound_value();
                 let found = self.infer(&value)?;
-                if found != declared {
+                if !found.is_equal_canon(self.ctx, self.type_handle(&declared)?) {
                     return Err(TypeError::MatchPattern(format!(
                         "or-pattern binding '{name}' has incompatible types across \
                          alternatives: first alternative has type '{declared}', this \
-                         alternative has type '{found}'"
+                         alternative has type '{found}'",
+                        found = found.display(self.printer())
                     )));
                 }
                 let assignment = subject.synth.stmt(StmtKind::Assign {

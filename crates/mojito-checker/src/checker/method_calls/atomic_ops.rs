@@ -129,7 +129,7 @@ impl Checker<'_> {
         }
         let operands = args
             .iter()
-            .map(|argument| self.infer(argument))
+            .map(|argument| self.held_type(self.infer(argument)?))
             .collect::<Result<Vec<_>, _>>()?;
         if op == AtomicOp::Fence {
             if let Some(value) = attribute("_type")

@@ -21,6 +21,7 @@
 use super::Checker;
 use super::emit::{EmitMark, Emitter};
 use crate::explicit_destroy::CheckedDeletability;
+use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
     AnnotationSite, CheckedDefaultWrapper, CheckedProgram, CheckedTraitMember, ConformanceFacts,
     DeclarationEffect, DeclarationSites, DeclarationTables, GenericSite, OccurrenceIndex,
@@ -141,7 +142,7 @@ pub struct InternalStores {
     statement_desugars: FactMap<SourceSpan, super::desugar::StatementDesugar>,
     lifted_expressions: FactMap<SourceSpan, mojito_types::param_expr::ParamExpr>,
     copyable_reference_result_reads: FactSet<SourceSpan>,
-    storage_contexts: FactMap<SourceSpan, Ty>,
+    storage_contexts: FactMap<SourceSpan, AstType>,
     discarded_reference_results: FactSet<SourceSpan>,
     borrowed_reference_receivers: FactSet<SourceSpan>,
     unconsumed_temporaries: FactSet<SourceSpan>,

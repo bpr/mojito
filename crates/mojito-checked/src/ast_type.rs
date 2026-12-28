@@ -25,10 +25,12 @@ use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, PayloadO
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{
-    FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
-    SimdType, SimdWidthSlot, StructType as LiteralStructType, TypeType, VariantType,
+    FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType, ParamTypeBody,
+    PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StructType as LiteralStructType, TypeType,
+    VariantType,
 };
 use mojito_dialect::kgen::utils;
+use mojito_dialect::lit::application::{application, scalar};
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::type_decl_info;
 use mojito_dialect::lit::types::{MetaType, RefType, StructType, TraitType};
@@ -39,6 +41,7 @@ use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::variadic_list;
+use mojito_types::ct::CtValue;
 use mojito_types::param_expr::{ParamId, ParamOp};
 use mojito_types::types::SCALAR_RANGE_FAMILY;
 use pliron::builtin::types::{IntegerType, Signedness};
@@ -152,6 +155,76 @@ impl AstType {
 }
 
 /// Structs, and the library structs the language names.
+/// The types the language names, as the accessors of upstream's shared state
+/// give them (`getNoneType`).
+impl AstType {
+    /// `Scalar[dtype]`.
+    #[must_use]
+    pub fn scalar(ctx: &Context, dtype: Dtype) -> Self {
+        Self(scalar(ctx, dtype))
+    }
+
+    /// `Int`.
+    #[must_use]
+    pub fn int(ctx: &Context) -> Self {
+        Self::scalar(ctx, Dtype::Int)
+    }
+
+    /// `Bool`.
+    #[must_use]
+    pub fn bool(ctx: &Context) -> Self {
+        Self::item(ctx, LangItem::Bool, Vec::new())
+    }
+
+    /// `None`.
+    #[must_use]
+    pub fn none(ctx: &Context) -> Self {
+        Self(NoneType::get(ctx).into())
+    }
+
+    /// The library's `Error`.
+    #[must_use]
+    pub fn error(ctx: &Context) -> Self {
+        Self::item(ctx, LangItem::Error, Vec::new())
+    }
+
+    /// `Never`.
+    #[must_use]
+    pub fn never(ctx: &Context) -> Self {
+        Self(NeverType::get(ctx).into())
+    }
+
+    /// `List[element]`.
+    #[must_use]
+    pub fn list_of(ctx: &Context, element: Self) -> Self {
+        Self::item(ctx, LangItem::List, vec![PayloadTyArg::Ty(element.0)])
+    }
+
+    /// The type of the numeric literal `value`. `None` for a value that is no
+    /// literal's.
+    #[must_use]
+    pub fn of_literal_value(ctx: &Context, value: &CtValue) -> Option<Self> {
+        let (item, slot) = match value {
+            CtValue::IntLiteral(value) => (
+                LangItem::IntLiteral,
+                PayloadValue::PopIntLiteral(value.to_string()),
+            ),
+            CtValue::FloatLiteral(value) => (
+                LangItem::FloatLiteral,
+                PayloadValue::PopFloatLiteral(value.to_string()),
+            ),
+            _ => return None,
+        };
+        let slot = value::constant_of(ctx, slot).ok()?;
+        Some(Self::item(ctx, item, vec![PayloadTyArg::Val(slot)]))
+    }
+
+    /// The struct `item` applied to `arguments`.
+    fn item(ctx: &Context, item: LangItem, arguments: Vec<PayloadTyArg>) -> Self {
+        Self(application(ctx, item.linked(), arguments))
+    }
+}
+
 impl AstType {
     /// The struct application the type is, any but a `SIMD`'s.
     #[must_use]
@@ -322,6 +395,14 @@ impl AstType {
     #[must_use]
     pub fn is_simd(self, ctx: &Context) -> bool {
         self.simd(ctx).is_some()
+    }
+
+    /// Whether the type is a `SIMD` of a bound width, known or symbolic: any
+    /// but the hole `SIMD[dtype, _]` leaves for its value to infer.
+    #[must_use]
+    pub fn is_sized_vector(self, ctx: &Context) -> bool {
+        self.simd(ctx)
+            .is_some_and(|vector| !conversions::infers_width(ctx, &vector))
     }
 
     /// The dtype and the lane count of a `SIMD` that knows both.

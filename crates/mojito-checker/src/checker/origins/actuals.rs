@@ -204,7 +204,7 @@ impl Checker<'_> {
             .fact(&expr.source_span(), |facts| facts.reference_result.as_ref())
             .or_else(|| {
                 self.fact(&object.source_span(), |facts| facts.ty.as_ref())
-                    .or_else(|| self.infer(object).ok())?
+                    .or_else(|| self.held_type(self.infer(object).ok()?).ok())?
                     .pointer_lit_ref()
             })?;
         reference.origin = self.origin_in_body(reference.origin);
@@ -276,7 +276,7 @@ impl Checker<'_> {
         }
         let origin = self.place_origin(expr)?;
         Ok(RefTy {
-            referent: self.infer(expr)?,
+            referent: self.held_type(self.infer(expr)?)?,
             mutability: self.place_mutability(expr, &origin),
             origin,
             address_space: self.place_address_space(expr),
@@ -434,7 +434,7 @@ impl Checker<'_> {
     /// local requested binding read in a compile-time position (`len(xs)`
     /// in a query's thunk) borrows such a slot too, since the thunk has no
     /// storage of the binding to borrow.
-    pub(in crate::checker) fn materialize_parameter_read(&self, expr: &Expr, ty: &Ty) {
+    pub(in crate::checker) fn materialize_parameter_read(&self, expr: &Expr, ty: AstType) {
         let runtime = self.comptime_positions.get() == 0;
         let read = if runtime {
             self.is_parameter_read(expr) || self.is_parameter_value_read(expr)
@@ -442,13 +442,13 @@ impl Checker<'_> {
             self.is_requested_binding_read(expr)
         };
         if read
-            && ty.kind().is_non_pointer_struct()
+            && ty.non_pointer_struct(self.ctx).is_some()
             && self.is_materialized_parameter_read(expr)
             && !self
                 .consumed_parameter_reads
                 .borrow()
                 .contains(&expr.source_span())
-            && !self.is_trivial_register_passable(self.asked(ty))
+            && !self.is_trivial_register_passable(ty)
             && !self.has_fact(&expr.source_span(), |facts| facts.copy_place_value_use)
         {
             let _ = self.materialize_borrow_owner(expr, false);
@@ -888,7 +888,7 @@ impl Checker<'_> {
                 if let Some(origin) = recorded.filter(is_abstract) {
                     return Some(origin);
                 }
-                let inferred = self.infer(object).ok()?;
+                let inferred = self.held_type(self.infer(object).ok()?).ok()?;
                 let (name, arguments) = inferred.kind().as_non_pointer_struct()?;
                 let info = self.structs.get(name)?;
                 let signature = info
@@ -1021,7 +1021,7 @@ impl Checker<'_> {
     pub(in crate::checker) fn litref_reference(
         &self,
         operand: &Expr,
-        litref: &Ty,
+        litref: AstType,
     ) -> Option<mojito_types::origin::RefTy> {
         use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
         let reference = self.held_reference(litref)?;
@@ -1073,7 +1073,7 @@ impl Checker<'_> {
         origin: mojito_types::origin::Origin,
         object: &Expr,
     ) -> mojito_types::origin::Origin {
-        let Ok(inferred) = self.infer(object) else {
+        let Ok(inferred) = self.infer(object).and_then(|ty| self.held_type(ty)) else {
             return origin;
         };
         let Some((name, arguments)) = self.nominal_struct(&inferred) else {
@@ -1223,7 +1223,7 @@ impl Checker<'_> {
         if !self.is_compile_time_value_read(expr) {
             return None;
         }
-        let referent = match self.infer(expr) {
+        let referent = match self.infer(expr).and_then(|ty| self.held_type(ty)) {
             Ok(referent) => referent,
             Err(error) => return Some(Err(error)),
         };
@@ -1261,7 +1261,8 @@ impl Checker<'_> {
         if self.comptime_positions.get() == 0 || !self.is_compile_time_value_read(expr) {
             return None;
         }
-        Some(self.infer(expr).map(|referent| RefTy {
+        let referent = self.infer(expr).and_then(|ty| self.held_type(ty));
+        Some(referent.map(|referent| RefTy {
             referent,
             origin: Origin::Static,
             mutability: Mutability::Immutable,
@@ -1304,7 +1305,7 @@ impl Checker<'_> {
             Err(TypeError::Unsupported(message))
                 if message.contains("reference binding to a non-place expression") =>
             {
-                let referent = self.infer(expr)?;
+                let referent = self.held_type(self.infer(expr)?)?;
                 Ok(RefTy {
                     referent,
                     origin: Origin::Place(self.materialize_borrow_place(expr, lend_mutably)?),
@@ -1349,7 +1350,7 @@ impl Checker<'_> {
         let ExprKind::Index { object, .. } = &expr.kind else {
             return None;
         };
-        if !self.infer(object).ok()?.is_pointer() {
+        if !self.infer(object).ok()?.is_pointer(self.ctx) {
             return None;
         }
         self.fact(&expr.source_span(), |facts| facts.selected_call.as_deref())
@@ -1368,7 +1369,8 @@ impl Checker<'_> {
         target: &str,
     ) -> Option<mojito_types::origin::Origin> {
         let inferred = self.infer(object).ok()?;
-        let (name, _) = inferred.kind().as_non_pointer_struct()?;
+        let applied = inferred.non_pointer_struct(self.ctx)?;
+        let name = applied.symbol.as_str();
         let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(name, target)?;
         let declared = self
             .structs

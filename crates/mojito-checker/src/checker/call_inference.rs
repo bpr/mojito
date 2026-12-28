@@ -189,19 +189,19 @@ impl Checker<'_> {
                     .clone();
                 for argument in args {
                     let actual = self.infer(argument)?;
-                    if !self.converts_by_origins(self.asked(&actual), self.asked(&element)) {
+                    if !self.converts_by_origins(actual, self.asked(&element)) {
                         return Err(TypeError::TypeMismatch {
                             expected: element.to_string(),
-                            found: actual.to_string(),
+                            found: actual.display(self.printer()).to_string(),
                             context: "Set construction element".to_string(),
                         });
                     }
-                    self.record_literal_materializations(argument, &actual, &element)?;
-                    self.check_consuming(
+                    self.record_literal_materializations(
                         argument,
-                        self.asked(&actual),
-                        "Set construction element",
+                        actual,
+                        self.type_handle(&element)?,
                     )?;
+                    self.check_consuming(argument, actual, "Set construction element")?;
                 }
                 Ok(self.nominal_set(element))
             }
@@ -241,12 +241,12 @@ impl Checker<'_> {
     fn infer_instance_construction(
         &self,
         span: &SourceSpan,
-        instance: &Ty,
+        ty: AstType,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
         let ctx = self.ctx;
-        let ty = held(self.seam.handle(instance))?;
+        let instance = &self.held_type(ty)?;
         let construct =
             |name: &str| self.infer_construction_of(span, name, Some(instance), &[], args, kwargs);
         // A numeric literal's construction is its declared struct's.
@@ -456,9 +456,8 @@ impl Checker<'_> {
     /// `@__nonmaterializable(T)` names, as upstream's materialization reads
     /// the attribute. `None` for a materializable type, and on a seam that
     /// links no declaration of the literal's struct.
-    pub(super) fn materialization_target(&self, ty: &Ty) -> Option<Ty> {
-        self.materializes_to(self.seam.handle(ty).ok()?)
-            .map(|target| target.ty().clone())
+    pub(super) fn materialization_target(&self, ty: AstType) -> Option<AstType> {
+        self.materializes_to(ty).map(TableType::handle)
     }
 
     /// The type a type parameter deduced from an argument of type `actual`
@@ -479,31 +478,34 @@ impl Checker<'_> {
             .get(&applied.symbol)?
             .materializes_to
             .as_ref()?;
-        let held = self.seam.ty(ty).ok()?;
-        (self.register_passability(self.asked(&held)) == super::traits::RegisterPassability::Proven)
+        (self.register_passability(ty) == super::traits::RegisterPassability::Proven)
             .then_some(target)
     }
 
     /// Whether a value of `ty` materializes through its target's implicit
     /// constructor (a `StringLiteral`, a user struct), rather than by the
     /// compiler's literal folding (`IntLiteral`, `FloatLiteral`).
-    pub(super) fn materializes_by_construction(&self, ty: &Ty) -> bool {
-        !ty.is_numeric_literal() && self.materialization_target(ty).is_some()
+    pub(super) fn materializes_by_construction(&self, ty: AstType) -> bool {
+        !ty.is_numeric_literal(self.ctx) && self.materialization_target(ty).is_some()
     }
 
     /// Materialize the value of type `ty` at `span` as a run-time value (an
     /// inferred binding, a display element): record its target's implicit
     /// constructor at `span` and report the target, or keep `ty` when it
     /// does not materialize or the target declares no such constructor.
-    pub(super) fn materialize_at(&self, ty: &Ty, span: SourceSpan) -> Result<Ty, TypeError> {
+    pub(super) fn materialize_at(
+        &self,
+        ty: AstType,
+        span: SourceSpan,
+    ) -> Result<AstType, TypeError> {
         let Some(target) = self
             .materialization_target(ty)
             .filter(|_| self.materializes_by_construction(ty))
         else {
-            return Ok(ty.clone());
+            return Ok(ty);
         };
-        let Some(selected) = self.implicit_conversion_constructor(ty, &target)? else {
-            return Ok(ty.clone());
+        let Some(selected) = self.implicit_conversion_constructor(ty, target)? else {
+            return Ok(ty);
         };
         // The constructor's own parameters solved from the value (`String`'s
         // `__init__(data: StringLiteral)` binds the literal's `value`) are
@@ -586,10 +588,10 @@ impl Checker<'_> {
             });
         }
         let found = self.infer(&source.value)?;
-        if !self.asked(&found).coerces(self.ctx, self.asked(ty)) {
+        if !found.coerces(self.ctx, self.asked(ty)) {
             return Err(TypeError::TypeMismatch {
                 expected: ty.to_string(),
-                found: found.to_string(),
+                found: found.display(self.printer()).to_string(),
                 context: format!("argument 'copy' of '{name}'"),
             });
         }
@@ -617,12 +619,13 @@ impl Checker<'_> {
         name: &str,
         ty: &Ty,
         source: &mojito_ast::ast::KwArg,
-    ) -> Result<Ty, TypeError> {
-        let found = self.infer_with_expected(&source.value, ty, true)?;
-        if !self.record_implicit_conversion(&source.value, &found, ty)? {
+    ) -> Result<AstType, TypeError> {
+        let expected = self.type_handle(ty)?;
+        let found = self.infer_with_expected(&source.value, expected, true)?;
+        if !self.record_implicit_conversion(&source.value, found, expected)? {
             return Err(TypeError::TypeMismatch {
                 expected: ty.to_string(),
-                found: found.to_string(),
+                found: found.display(self.printer()).to_string(),
                 context: format!("argument 'copy' of '{name}'"),
             });
         }
@@ -710,7 +713,10 @@ impl Checker<'_> {
             },
             call.span,
         );
-        Some(self.infer_spelled(call, spelled))
+        Some(
+            self.infer_spelled(call, spelled)
+                .and_then(|ty| self.held_type(ty)),
+        )
     }
 
     /// Type the call `base[i, …](args)` of a subscripted struct value as
@@ -763,7 +769,13 @@ impl Checker<'_> {
         // the receiver it spells, and an element declaring no `__call__` is
         // the element call's.
         let element_ty = self.evaluating(|| self.infer(&element)).ok()?;
-        self.infer_call_method(call, element, &element_ty, args, kwargs)
+        self.infer_call_method(
+            call,
+            element,
+            &self.held_type(element_ty).ok()?,
+            args,
+            kwargs,
+        )
     }
 
     /// Whether `object.name` reads a struct's callable value parameter:
@@ -830,8 +842,8 @@ impl Checker<'_> {
             call.span,
         );
         Some(self.infer(&spelled).and_then(|ty| {
-            self.record_spelled_construction(call, spelled, &ty)
-                .map(|()| ty)
+            self.record_spelled_construction(call, spelled, ty)?;
+            self.held_type(ty)
         }))
     }
 
@@ -847,10 +859,11 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<Ty, TypeError>> {
         let object_ty = self.infer(object).ok()?;
-        let (struct_name, arguments) = object_ty.kind().as_non_pointer_struct()?;
-        let info = self.structs.get(struct_name)?;
+        let applied = object_ty.non_pointer_struct(self.ctx)?;
+        let info = self.structs.get(applied.symbol.as_str())?;
         let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
-        let field_ty = self.substitute_at(field_ty.ty(), info, arguments);
+        let arguments = self.seam.arguments(&applied.args).ok()?;
+        let field_ty = self.substitute_at(field_ty.ty(), info, &arguments);
         let receiver = super::initializer_list::spelled_node(
             call,
             1,
@@ -906,8 +919,8 @@ impl Checker<'_> {
                 None
             }
             result => Some(result.and_then(|ty| {
-                self.record_spelled_construction(call, spelled, &ty)
-                    .map(|()| ty)
+                self.record_spelled_construction(call, spelled, ty)?;
+                self.held_type(ty)
             })),
         }
     }
@@ -921,9 +934,9 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
-        let spelled = self.spelled_instances.borrow().get(&span).cloned();
+        let spelled = self.spelled_instances.borrow().get(&span).copied();
         if let Some(instance) = spelled {
-            return self.infer_instance_construction(&span, &instance, args, kwargs);
+            return self.infer_instance_construction(&span, instance, args, kwargs);
         }
         if name == "__RuntimeTuple"
             && (self.bundled_stdlib_declaration
@@ -931,11 +944,11 @@ impl Checker<'_> {
             && param_args.is_empty()
             && kwargs.is_empty()
         {
-            return args
+            let elements = args
                 .iter()
                 .map(|argument| self.infer(argument))
-                .collect::<Result<Vec<_>, _>>()
-                .and_then(|elements| held(self.seam.tuple_storage(&elements)));
+                .collect::<Result<Vec<_>, _>>()?;
+            return held(self.seam.tuple_storage(&self.held_types(elements)?));
         }
         if let Some(element) = self.infer_pack_element_construction(
             span.clone(),
@@ -1103,7 +1116,7 @@ impl Checker<'_> {
                                     "call to raising function '{}'",
                                     mojito_common::error::declared_spelling(name)
                                 ),
-                                error,
+                                self.type_handle(&error)?,
                             )?;
                         }
                         self.record_view_result_borrow(&span, &ret);
@@ -1130,7 +1143,7 @@ impl Checker<'_> {
                             })
                             && let Some(ty) = self.infer_scalar_range(&span, args)?
                         {
-                            return Ok(ty);
+                            return self.held_type(ty);
                         }
                         if let Some(failure) = argument_failure {
                             return Err(failure);
@@ -1344,7 +1357,7 @@ impl Checker<'_> {
                 "call to raising function '{}'",
                 mojito_common::error::declared_spelling(name)
             );
-            self.require_call_error(span, message, error)?;
+            self.require_call_error(span, message, self.type_handle(&error)?)?;
         }
         Ok(ret)
     }
@@ -1521,8 +1534,8 @@ impl Checker<'_> {
             call.span,
         );
         let ty = self.infer(&spelled)?;
-        self.record_spelled_construction(call, spelled, &ty)?;
-        Ok(ty)
+        self.record_spelled_construction(call, spelled, ty)?;
+        self.held_type(ty)
     }
 
     /// Record on the call at `span` of a value of type `ty` the function whose
@@ -1659,6 +1672,7 @@ impl Checker<'_> {
             .filter(|folded| folded.len() == params.len())
             .unwrap_or_else(|| params.clone());
         let addressed = self.type_handles(&addressed)?;
+        let expecteds = self.type_handles(&params)?;
         let mut score = 0;
         for (i, slot) in slots.iter().enumerate() {
             let arg = match slot {
@@ -1666,19 +1680,20 @@ impl Checker<'_> {
                 ArgSlot::Keyword(k) => &kwargs[*k].value,
                 ArgSlot::Default => continue,
             };
-            let arg_ty = self.infer_with_expected(arg, &params[i], true)?;
-            reject_generic_function_value(name, &names[i], arg, &arg_ty, &params[i])?;
-            if !self.record_implicit_conversion(arg, &arg_ty, &params[i])? {
-                return Err(argument_mismatch(name, &names[i], &params[i], &arg_ty));
+            let expected = expecteds[i];
+            let arg_ty = self.infer_with_expected(arg, expected, true)?;
+            self.reject_generic_function_value(name, &names[i], arg, arg_ty, expected)?;
+            if !self.record_implicit_conversion(arg, arg_ty, expected)? {
+                return Err(self.argument_mismatch(name, &names[i], expected, arg_ty));
             }
-            score += self.conversions(&arg_ty, &params[i]);
+            score += self.conversions(arg_ty, expected);
             // Only a `var`/`deinit` parameter *consumes* its argument (moving the
             // value in). `read` (the default), `mut`, and `ref` all **borrow** — no
             // copy — so passing a non-Copyable value to them is fine.
             if let Some(Some(ArgConvention::Var | ArgConvention::Deinit)) = conventions.get(i) {
                 self.check_consuming_as(
                     arg,
-                    self.asked(&arg_ty),
+                    arg_ty,
                     &format!("argument '{}' to '{}'", names[i], name),
                     super::traits::ConsumeKind::Forward,
                 )?;
@@ -1695,13 +1710,14 @@ impl Checker<'_> {
         };
         self.check_owned_collector((name, variadic_convention), &overflow, args)?;
         if let Some(elem) = kw_collector {
+            let expected = self.type_handle(&elem)?;
             for index in kw_overflow {
                 let expression = &kwargs[index].value;
-                let found = self.infer_with_expected(expression, &elem, true)?;
-                if !self.record_implicit_conversion(expression, &found, &elem)? {
+                let found = self.infer_with_expected(expression, expected, true)?;
+                if !self.record_implicit_conversion(expression, found, expected)? {
                     return Err(TypeError::TypeMismatch {
                         expected: elem.to_string(),
-                        found: found.to_string(),
+                        found: found.display(self.printer()).to_string(),
                         context: format!(
                             "keyword '{}' collected by '{}'",
                             kwargs[index].name, name
@@ -1710,17 +1726,17 @@ impl Checker<'_> {
                 }
                 self.check_consuming(
                     expression,
-                    self.asked(&found),
+                    found,
                     &format!("keyword '{}' collected by '{name}'", kwargs[index].name),
                 )?;
-                score += self.conversions(&found, &elem);
+                score += self.conversions(found, expected);
             }
             if let Some(found) = forwarded_element
-                && found != elem
+                && !found.is_equal_canon(self.ctx, expected)
             {
                 return Err(TypeError::TypeMismatch {
-                    expected: format!("{}[{elem}]", LangItem::StringDict.name()),
-                    found: format!("{}[{found}]", LangItem::StringDict.name()),
+                    expected: self.string_dict_of(expected),
+                    found: self.string_dict_of(found),
                     context: format!("forwarded keyword arguments to '{name}'"),
                 });
             }
@@ -1813,7 +1829,7 @@ impl Checker<'_> {
                     variadic.as_ref().map(|_| overflow.len()),
                     &slots,
                     &conventions,
-                    &params,
+                    &expecteds,
                     args,
                     kwargs,
                 )
@@ -1923,10 +1939,10 @@ impl Checker<'_> {
             use_names.push(names[i].clone());
             let pattern = self.type_handle(parameter)?;
             let actual = solving(arg, pattern, (&solve_params, &solve_actuals))?;
-            let actual = self.callable_bound_argument(name, &names[i], arg, actual, parameter)?;
+            let actual = self.callable_bound_argument(name, &names[i], arg, actual, pattern)?;
             let (solve_param, solve_actual) = self.reference_solve_pair(
                 ref_params.get(i).and_then(Option::as_ref),
-                (pattern, self.type_handle(&actual)?),
+                (pattern, actual),
                 arg,
                 binders,
             )?;
@@ -1941,13 +1957,13 @@ impl Checker<'_> {
                 use_params.push(elem.clone());
                 use_names.push(self.collector_name(name).to_string());
                 let actual = match Self::unpacked_at(&forwards, spread_binding, p) {
-                    Some(unpacked) => self.held_type(self.bind_unpacked_pack(
+                    Some(unpacked) => self.bind_unpacked_pack(
                         name,
                         &args[p],
                         unpacked,
                         pattern,
                         Some(*variadic_convention == Some(ArgConvention::Var)),
-                    )?)?,
+                    )?,
                     None => solving(&args[p], pattern, (&solve_params, &solve_actuals))?,
                 };
                 arg_tys.push(actual);
@@ -1960,13 +1976,13 @@ impl Checker<'_> {
                 let actual = self.infer(&kwargs[index].value)?;
                 use_params.push(element.clone());
                 use_names.push(kwargs[index].name.clone());
-                arg_tys.push(actual.clone());
+                arg_tys.push(actual);
                 keyword_actuals.push((index, actual));
             }
-            if let Some(actual) = &forwarded_element {
+            if let Some(actual) = forwarded_element {
                 use_params.push(element.clone());
                 use_names.push("kwargs".to_string());
-                arg_tys.push(actual.clone());
+                arg_tys.push(actual);
             }
         }
         // One solve binds the declared list: its origin binders from the
@@ -2017,32 +2033,32 @@ impl Checker<'_> {
                 // Each pack element was checked independently against the pack's
                 // bounds during inference; there is intentionally no single
                 // substituted element type to coerce every argument into.
-                conversions += pack_element_conversion_count(self.ctx, self.asked(aty));
+                conversions += pack_element_conversion_count(self.ctx, *aty);
                 continue;
             }
-            simd_erasures += usize::from(
-                self.is_type_binder(pty) && mojito_types::types::simd_shape(aty).is_some(),
-            );
+            simd_erasures +=
+                usize::from(self.is_type_binder(pty) && aty.simd_shape(self.ctx).is_some());
             let expected = resolve(pty)?;
             // Re-inferred against the solved parameter: a display argument
             // constructs that parameter's collection.
-            let actual = self.infer_with_expected(expression, &expected, true)?;
-            if !self.record_implicit_conversion(expression, &actual, &expected)? {
+            let expected = self.type_handle(&expected)?;
+            let actual = self.infer_with_expected(expression, expected, true)?;
+            if !self.record_implicit_conversion(expression, actual, expected)? {
                 return Err(TypeError::TypeMismatch {
-                    expected: expected.to_string(),
-                    found: actual.to_string(),
+                    expected: expected.display(self.printer()).to_string(),
+                    found: actual.display(self.printer()).to_string(),
                     context: format!(
                         "argument to '{}'",
                         mojito_common::error::declared_spelling(name)
                     ),
                 });
             }
-            conversions += self.conversions(&actual, &expected);
+            conversions += self.conversions(actual, expected);
         }
         if let Some(element) = kw_variadic.as_ref() {
             conversions += self.check_collected_keywords(
                 name,
-                &resolve(element)?,
+                self.type_handle(&resolve(element)?)?,
                 (keyword_actuals, forwarded_element),
                 kwargs,
             )?;
@@ -2055,10 +2071,10 @@ impl Checker<'_> {
                     ArgSlot::Default => continue,
                 };
                 let expected = resolve(&params[i])?;
-                let ty = self.infer_with_expected(arg, &expected, true)?;
+                let ty = self.infer_with_expected(arg, self.type_handle(&expected)?, true)?;
                 self.check_consuming_as(
                     arg,
-                    self.asked(&ty),
+                    ty,
                     &format!("argument '{}' to '{}'", names[i], name),
                     super::traits::ConsumeKind::Forward,
                 )?;
@@ -2143,7 +2159,7 @@ impl Checker<'_> {
                     variadic.as_ref().map(|_| overflow.len()),
                     &slots,
                     conventions,
-                    params,
+                    &declared_types,
                     args,
                     kwargs,
                 )
@@ -2383,11 +2399,20 @@ impl Checker<'_> {
             .then_some(clone)
     }
 
+    /// The keyword dictionary holding `element`s, as a diagnostic spells it.
+    pub(super) fn string_dict_of(&self, element: AstType) -> String {
+        format!(
+            "{}[{}]",
+            LangItem::StringDict.name(),
+            element.display(self.printer())
+        )
+    }
+
     pub(super) fn forwarded_kwargs_element(
         &self,
         callee: &str,
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Option<Ty>, TypeError> {
+    ) -> Result<Option<AstType>, TypeError> {
         let mut forwarded = kwargs.iter().filter(|argument| argument.is_forwarded());
         let Some(argument) = forwarded.next() else {
             return Ok(None);
@@ -2405,24 +2430,22 @@ impl Checker<'_> {
             });
         }
         let found = self.infer(&argument.value)?;
-        match found.kind() {
-            struct_ty
-                if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                    && name == LangItem::StringDict.linked() =>
-            {
-                match args.as_slice() {
-                    [TyArg::Ty(element)] => Ok(Some(element.clone())),
-                    _ => Err(TypeError::InvariantViolation(format!(
-                        "{} must carry one value type",
-                        LangItem::StringDict.name()
-                    ))),
-                }
-            }
-            other => Err(TypeError::TypeMismatch {
+        let Some(dictionary) = found
+            .non_pointer_struct(self.ctx)
+            .filter(|applied| applied.symbol.as_str() == LangItem::StringDict.linked())
+        else {
+            return Err(TypeError::TypeMismatch {
                 expected: format!("{}[T]", LangItem::StringDict.name()),
-                found: other.to_string(),
+                found: found.display(self.printer()).to_string(),
                 context: format!("forwarded keyword arguments to '{callee}'"),
-            }),
+            });
+        };
+        match dictionary.args.as_slice() {
+            [PayloadTyArg::Ty(element)] => Ok(Some(AstType(*element))),
+            _ => Err(TypeError::InvariantViolation(format!(
+                "{} must carry one value type",
+                LangItem::StringDict.name()
+            ))),
         }
     }
 
@@ -2437,7 +2460,7 @@ impl Checker<'_> {
         collector: Option<usize>,
         slots: &[ArgSlot],
         conventions: &[Option<ArgConvention>],
-        params: &[Ty],
+        params: &[AstType],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> ArgumentBinding {
@@ -2453,7 +2476,7 @@ impl Checker<'_> {
                 collector.is_some()
                     && params
                         .get(index)
-                        .is_some_and(|param| self.is_trivial_register_passable(self.asked(param))),
+                        .is_some_and(|param| self.is_trivial_register_passable(*param)),
                 argument,
             );
         }
@@ -2727,17 +2750,18 @@ impl Checker<'_> {
         {
             return None;
         }
+        let parameter = self.type_handle(expected).ok()?;
         self.probe(|| {
-            let found = self.infer_in_context(default, expected, true).ok()?;
-            if self.converts_by_origins(self.asked(&found), self.asked(expected))
+            let found = self.infer_in_context(default, parameter, true).ok()?;
+            if self.converts_by_origins(found, parameter)
                 || self
-                    .implicit_conversion_constructor(&found, expected)
+                    .implicit_conversion_constructor(found, parameter)
                     .ok()?
                     .is_some()
             {
                 return None;
             }
-            self.solved_default_parameter((name, default), decls, expected, &found)
+            self.solved_default_parameter((name, default), decls, expected, found)
         })
     }
 
@@ -2752,7 +2776,7 @@ impl Checker<'_> {
         (name, default): (&str, &Expr),
         decls: &[ParamDecl],
         pattern: &Ty,
-        found: &Ty,
+        found: AstType,
     ) -> Option<Ty> {
         let binders: Vec<ParamDecl> = decls
             .iter()
@@ -2762,10 +2786,7 @@ impl Checker<'_> {
         if binders.is_empty() {
             return None;
         }
-        let pair = (
-            self.seam.handle(pattern).ok()?,
-            self.seam.handle(found).ok()?,
-        );
+        let pair = (self.seam.handle(pattern).ok()?, found);
         let (solve_pattern, actual) =
             (self.reference_solve_pair(None, pair, default, &binders)).ok()?;
         let SolvedCall {
@@ -2822,7 +2843,7 @@ impl Checker<'_> {
         let mut patterns = solve_params.to_vec();
         patterns.extend(self.type_handles(&use_params[solve_params.len()..])?);
         let mut actuals = solve_actuals.to_vec();
-        actuals.extend(self.type_handles(&arg_tys[solve_actuals.len()..])?);
+        actuals.extend_from_slice(&arg_tys[solve_actuals.len()..]);
         for (index, slot) in slots.iter().enumerate() {
             if let (ArgSlot::Default, Some(Some(solved))) = (slot, default_solves.get(index)) {
                 solve_names.push(names[index].clone());
@@ -2910,7 +2931,7 @@ impl Checker<'_> {
         decls: &[ParamDecl],
         tyargs: &[TyArg],
         use_params: &[Ty],
-        arg_tys: &[Ty],
+        arg_tys: &[AstType],
         arg_exprs: &[&Expr],
     ) -> Result<(), TypeError> {
         let mut solved = None;
@@ -2930,10 +2951,14 @@ impl Checker<'_> {
         // A plain operand concatenated with unpacked packs binds its
         // materialized type, its segment's element.
         if concatenated {
-            for ((_, found), expression) in pack_arguments {
-                if mojito_types::types::pack_spread(std::slice::from_ref(found)).is_none() {
-                    let element = self.materialize_pack_element(self.type_handle(found)?)?;
-                    self.record_implicit_conversion(expression, found, &element)?;
+            for ((_, &found), expression) in pack_arguments {
+                if !found.is_pack_spread(self.ctx) {
+                    let element = self.materialize_pack_element(found)?;
+                    self.record_implicit_conversion(
+                        expression,
+                        found,
+                        self.type_handle(&element)?,
+                    )?;
                 }
             }
             return Ok(());
@@ -2941,8 +2966,8 @@ impl Checker<'_> {
         let Some(elements) = solved else {
             return Ok(());
         };
-        for (((_, found), expression), element) in pack_arguments.zip(&elements) {
-            self.record_implicit_conversion(expression, found, element)?;
+        for (((_, &found), expression), element) in pack_arguments.zip(&elements) {
+            self.record_implicit_conversion(expression, found, self.type_handle(element)?)?;
         }
         Ok(())
     }
@@ -2986,19 +3011,19 @@ impl Checker<'_> {
                 .ok_or_else(|| arity_mismatch(pack.as_ref().map_or(0, Vec::len)))?;
             let expected = &self.held_type(bound)?;
             let argument = &args[position];
-            let found = self.infer_with_expected(argument, expected, true)?;
+            let found = self.infer_with_expected(argument, self.type_handle(expected)?, true)?;
             // A checker-minted pack clone materializes a literal element
             // as its nominal type (`"lit"` → `String`): the element
             // converts exactly as a regular argument does.
-            if !self.record_implicit_conversion(argument, &found, expected)? {
+            if !self.record_implicit_conversion(argument, found, self.type_handle(expected)?)? {
                 return Err(TypeError::TypeMismatch {
                     expected: expected.to_string(),
-                    found: found.to_string(),
+                    found: found.display(self.printer()).to_string(),
                     context: format!("variadic argument to '{name}'"),
                 });
             }
-            score += self.conversions(&found, expected);
-            collected.push((argument, vec![bound, self.type_handle(&found)?]));
+            score += self.conversions(found, self.type_handle(expected)?);
+            collected.push((argument, vec![bound, found]));
         }
         match pack {
             Some(elements) if elements.len() != overflow.len() => {
@@ -3095,37 +3120,98 @@ impl Checker<'_> {
     fn check_collected_keywords(
         &self,
         name: &str,
-        expected: &Ty,
-        (keyword_actuals, forwarded): (Vec<(usize, Ty)>, Option<Ty>),
+        expected: AstType,
+        (keyword_actuals, forwarded): (Vec<(usize, AstType)>, Option<AstType>),
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<usize, TypeError> {
         let mut conversions = 0;
         for (index, actual) in keyword_actuals {
             let expression = &kwargs[index].value;
-            if !self.record_implicit_conversion(expression, &actual, expected)? {
+            if !self.record_implicit_conversion(expression, actual, expected)? {
                 return Err(TypeError::TypeMismatch {
-                    expected: expected.to_string(),
-                    found: actual.to_string(),
+                    expected: expected.display(self.printer()).to_string(),
+                    found: actual.display(self.printer()).to_string(),
                     context: format!("keyword '{}' collected by '{}'", kwargs[index].name, name),
                 });
             }
             self.check_consuming(
                 expression,
-                self.asked(&actual),
+                actual,
                 &format!("keyword '{}' collected by '{name}'", kwargs[index].name),
             )?;
-            conversions += self.conversions(&actual, expected);
+            conversions += self.conversions(actual, expected);
         }
         if let Some(actual) = forwarded
-            && actual != *expected
+            && !actual.is_equal_canon(self.ctx, expected)
         {
             return Err(TypeError::TypeMismatch {
-                expected: format!("{}[{expected}]", LangItem::StringDict.name()),
-                found: format!("{}[{actual}]", LangItem::StringDict.name()),
+                expected: self.string_dict_of(expected),
+                found: self.string_dict_of(actual),
                 context: format!("forwarded keyword arguments to '{name}'"),
             });
         }
         Ok(conversions)
+    }
+
+    /// Current Mojo does not infer a generic function's specialization from the
+    /// parameter it is passed to, as it does not from a local annotation: only an
+    /// explicit specialization (`f[...]`) is a non-generic function value.
+    fn reject_generic_function_value(
+        &self,
+        func: &str,
+        parameter: &str,
+        argument: &Expr,
+        found: AstType,
+        expected: AstType,
+    ) -> Result<(), TypeError> {
+        let ctx = self.ctx;
+        if found.generic_func(ctx).is_some()
+            && expected.callable(ctx).is_some()
+            && expected.generic_func(ctx).is_none()
+            && (matches!(argument.kind, ExprKind::Identifier(_))
+                || argument.bracket_application().is_some())
+        {
+            return Err(TypeError::BadCall {
+                func: func.to_string(),
+                reason: format!(
+                    "value passed to '{parameter}' cannot be converted from the generic function \
+                     '{}' to '{}'; specialize it explicitly",
+                    found.display(self.printer()),
+                    expected.display(self.printer())
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// The rejection of an argument of type `found` bound to the parameter
+    /// `param` of `callee`, declared `expected`: a type passed as a value is
+    /// upstream's metatype conversion failure.
+    fn argument_mismatch(
+        &self,
+        callee: &str,
+        param: &str,
+        expected: AstType,
+        found: AstType,
+    ) -> TypeError {
+        let callee = mojito_common::error::declared_spelling(callee);
+        let (expected, shown) = (
+            expected.display(self.printer()).to_string(),
+            found.display(self.printer()).to_string(),
+        );
+        if found.is_metatype(self.ctx) {
+            return TypeError::MetatypeArgument {
+                callee: callee.to_string(),
+                param: param.to_string(),
+                found: shown,
+                expected,
+            };
+        }
+        TypeError::TypeMismatch {
+            expected,
+            found: shown,
+            context: format!("argument '{param}' to '{callee}'"),
+        }
     }
 
     /// The `(pattern, actual)` the call's one solve reads for `argument`:
@@ -3285,29 +3371,29 @@ impl Checker<'_> {
         actual: AstType,
         argument: &Expr,
     ) -> Option<AstType> {
-        use mojito_types::origin::Origin;
         let view = target.non_pointer_struct(self.ctx)?;
         let params = self.structs.get(view.symbol.as_str())?.params.decls();
-        let (target, actual) = (self.held_type(target).ok()?, self.held_type(actual).ok()?);
         let selected = self
-            .probe(|| self.source_conversion_constructor((&actual, Some(argument)), &target))
+            .probe(|| self.source_conversion_constructor((actual, Some(argument)), target))
             .ok()??;
+        let constructed = selected.constructed;
         let Some(id) = selected.borrowed_origin else {
-            return Some(selected.constructed)
-                .filter(|constructed| {
-                    mojito_types::types::nominal_parts(constructed).is_some_and(|(_, arguments)| {
-                        !arguments
-                            .iter()
-                            .any(|argument| matches!(argument, TyArg::Origin(Origin::Unbound, ..)))
+            return constructed
+                .dyn_cast::<StructType>(self.ctx)
+                .is_some_and(|applied| {
+                    !applied.args.iter().any(|argument| {
+                        matches!(argument, PayloadTyArg::Origin { origin, .. }
+                            if *origin.get(self.ctx) == OriginPayload::Unbound)
                     })
                 })
-                .and_then(|constructed| self.seam.handle(&constructed).ok());
+                .then_some(constructed);
         };
         let (origin, lent) = self.probe(|| self.reference_argument(argument))?;
         // The instance unifies with `target`: one fixing the borrowed
         // origin's `mut=` slot at `True` (`Span[Byte, o]` over `o:
         // MutOrigin`) meets no place lending less than a mutable reference.
-        if super::governing_mutability_argument(params, &selected.constructed, id)
+        let instance = self.held_type(constructed).ok()?;
+        if super::governing_mutability_argument(params, &instance, id)
             .and_then(|slot| slot.as_bool())
             == Some(true)
             && self
@@ -3316,10 +3402,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        self.instance_with_origin(params, &selected.constructed, (id, &origin), |decl| {
+        self.instance_with_origin(params, constructed, (id, &origin), |decl| {
             self.origin_mutability_slot(decl, &origin, lent.as_ref())
         })
-        .and_then(|instance| self.type_handle(&instance))
         .ok()
     }
 
@@ -3707,52 +3792,6 @@ fn bracket_argument_slots(
     )
 }
 
-/// Current Mojo does not infer a generic function's specialization from the
-/// parameter it is passed to, as it does not from a local annotation: only an
-/// explicit specialization (`f[...]`) is a non-generic function value.
-fn reject_generic_function_value(
-    func: &str,
-    parameter: &str,
-    argument: &Expr,
-    found: &Ty,
-    expected: &Ty,
-) -> Result<(), TypeError> {
-    if found.is_generic_function()
-        && expected.as_func().is_some()
-        && (matches!(argument.kind, ExprKind::Identifier(_))
-            || argument.bracket_application().is_some())
-    {
-        return Err(TypeError::BadCall {
-            func: func.to_string(),
-            reason: format!(
-                "value passed to '{parameter}' cannot be converted from the generic function \
-                 '{found}' to '{expected}'; specialize it explicitly"
-            ),
-        });
-    }
-    Ok(())
-}
-
-/// The rejection of an argument of type `found` bound to the parameter
-/// `param` of `callee`, declared `expected`: a type passed as a value is
-/// upstream's metatype conversion failure.
-fn argument_mismatch(callee: &str, param: &str, expected: &Ty, found: &Ty) -> TypeError {
-    let callee = mojito_common::error::declared_spelling(callee);
-    if mojito_types::types::is_metatype(found) {
-        return TypeError::MetatypeArgument {
-            callee: callee.to_string(),
-            param: param.to_string(),
-            found: found.to_string(),
-            expected: expected.to_string(),
-        };
-    }
-    TypeError::TypeMismatch {
-        expected: expected.to_string(),
-        found: found.to_string(),
-        context: format!("argument '{param}' to '{callee}'"),
-    }
-}
-
 /// `call` with `callee` as the callee it checked: a call through a
 /// callable bound or a struct's `__call__` contract keeps the callee it
 /// named.
@@ -3938,7 +3977,7 @@ fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
 type SuppliedSolve<'a> = (
     &'a [String],
     (&'a [AstType], &'a [Ty]),
-    (&'a [AstType], &'a [Ty], &'a [&'a Expr]),
+    (&'a [AstType], &'a [AstType], &'a [&'a Expr]),
 );
 
 /// A generic call's slots, with its callee's parameter names, types, and

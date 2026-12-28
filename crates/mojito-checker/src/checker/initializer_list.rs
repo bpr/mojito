@@ -8,7 +8,6 @@ use super::*;
 use mojito_ast::ast::KwArg;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadNode;
-use mojito_types::types::dict_elements;
 
 impl Checker<'_> {
     /// Type an initializer list or a display against the type its context
@@ -32,18 +31,18 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         construction: Expr,
-        expected: &Ty,
+        expected: AstType,
         record: bool,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         self.forget_respelled(&construction);
         let ty = self.infer_with_expected(&construction, expected, record)?;
         if let (ExprKind::BraceLit(entries), Some(components)) =
-            (&expression.kind, dict_elements(&ty))
+            (&expression.kind, ty.dict_elements(self.ctx))
             && entries.iter().any(|(_, value)| value.is_some())
         {
-            for component in <[&Ty; 2]>::from(components) {
+            for component in <[AstType; 2]>::from(components) {
                 super::type_resolution::reject_stored_callable_type(
-                    component,
+                    &self.held_type(component)?,
                     "a collection display element",
                 )?;
             }
@@ -55,7 +54,7 @@ impl Checker<'_> {
             self.record_at(construction.source_span())
                 .display_construction = true;
         }
-        self.record_spelled_construction(expression, construction, &ty)?;
+        self.record_spelled_construction(expression, construction, ty)?;
         Ok(ty)
     }
 
@@ -93,7 +92,7 @@ impl Checker<'_> {
     pub(super) fn display_construction(
         &self,
         expression: &Expr,
-        expected: &Ty,
+        expected: AstType,
     ) -> Option<Result<Expr, TypeError>> {
         let marker = |name: &str| KwArg {
             name: name.to_string(),
@@ -106,7 +105,8 @@ impl Checker<'_> {
         };
         let (args, kwargs) = match &expression.kind {
             ExprKind::ListLit(values)
-                if list_element(expected).is_some() || array_parts(expected).is_some() =>
+                if expected.list_element(self.ctx).is_some()
+                    || expected.array_parts(self.ctx).is_some() =>
             {
                 return Some(
                     self.instance_construction(
@@ -117,7 +117,8 @@ impl Checker<'_> {
                     )
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
-                            "list display at '{expected}' has no construction"
+                            "list display at '{}' has no construction",
+                            expected.display(self.printer())
                         ))
                     }),
                 );
@@ -127,7 +128,7 @@ impl Checker<'_> {
             }
             ExprKind::InitializerList { args, kwargs } => (args.clone(), kwargs.clone()),
             ExprKind::BraceLit(entries)
-                if expected.kind().as_non_pointer_struct().is_some()
+                if expected.non_pointer_struct(self.ctx).is_some()
                     && entries.iter().all(|(_, value)| value.is_some())
                     && (!entries.is_empty() || self.dict_literal_constructs(expected)) =>
             {
@@ -156,7 +157,8 @@ impl Checker<'_> {
                     )
                     .ok_or_else(|| {
                         TypeError::InvariantViolation(format!(
-                            "dictionary display at '{expected}' has no construction"
+                            "dictionary display at '{}' has no construction",
+                            expected.display(self.printer())
                         ))
                     }),
                 );
@@ -179,7 +181,8 @@ impl Checker<'_> {
                         self.instance_construction(expression, expected, keys, kwargs)
                             .ok_or_else(|| {
                                 TypeError::InvariantViolation(format!(
-                                    "set display at '{expected}' has no construction"
+                                    "set display at '{}' has no construction",
+                                    expected.display(self.printer())
                                 ))
                             }),
                     );
@@ -199,7 +202,8 @@ impl Checker<'_> {
                         self.instance_construction(expression, expected, Vec::new(), Vec::new())
                             .ok_or_else(|| {
                                 TypeError::InvariantViolation(format!(
-                                    "empty brace at '{expected}' has no construction"
+                                    "empty brace at '{}' has no construction",
+                                    expected.display(self.printer())
                                 ))
                             }),
                     );
@@ -226,22 +230,22 @@ impl Checker<'_> {
         expression: &Expr,
         args: Vec<Expr>,
         kwargs: Vec<KwArg>,
-        expected: &Ty,
+        expected: AstType,
     ) -> Result<Expr, TypeError> {
         let unspellable = || {
             TypeError::Unsupported(format!(
-                "cannot emit initializer list for '{expected}': the type has no construction \
-                 to spell"
+                "cannot emit initializer list for '{}': the type has no construction to spell",
+                expected.display(self.printer())
             ))
         };
-        let kind = match expected.kind() {
-            _ if let Some(binder) = self.asked(expected).type_binder(self.ctx) => ExprKind::Call {
+        let kind = match expected {
+            _ if let Some(binder) = expected.type_binder(self.ctx) => ExprKind::Call {
                 name: binder.name,
                 param_args: Vec::new(),
                 args,
                 kwargs,
             },
-            _ if let Some((list, index)) = self.asked(expected).pack_element(self.ctx)
+            _ if let Some((list, index)) = expected.pack_element(self.ctx)
                 && let PayloadNode::DeclRef(reference) = &list.get(self.ctx).node =>
             {
                 let pack = reference.name.trim_start_matches('*').to_string();
@@ -284,17 +288,20 @@ impl Checker<'_> {
             }
             // An origin argument has no source spelling of its own: the
             // construction binds it against the instance.
-            struct_ty
-                if let Some((_, arguments)) = struct_ty.as_non_pointer_struct()
-                    && arguments
-                        .iter()
-                        .any(|argument| matches!(argument, TyArg::Origin(..))) =>
+            _ if let Some(applied) = expected.non_pointer_struct(self.ctx)
+                && applied
+                    .args
+                    .iter()
+                    .any(|argument| matches!(argument, PayloadTyArg::Origin { .. })) =>
             {
                 return self
                     .instance_construction(expression, expected, args, kwargs)
                     .ok_or_else(unspellable);
             }
-            _ => match mojito_types::ct::source_call_head(expected, expression.span) {
+            _ => match mojito_types::ct::source_call_head(
+                &self.held_type(expected)?,
+                expression.span,
+            ) {
                 Some((name, param_args)) => ExprKind::Call {
                     name,
                     param_args,
@@ -349,7 +356,10 @@ impl Checker<'_> {
     /// member (`T[4].other.answer()`, `T[4].other(10)`). The checked arena
     /// hands HIR the spelling in the expression's place. `None` when no
     /// type alias heads `expression`.
-    pub(super) fn infer_type_alias_read(&self, expression: &Expr) -> Option<Result<Ty, TypeError>> {
+    pub(super) fn infer_type_alias_read(
+        &self,
+        expression: &Expr,
+    ) -> Option<Result<AstType, TypeError>> {
         match &expression.kind {
             // `Self(...)`: the construction of the instance `Self` is bound
             // to, the struct over its own parameters.
@@ -361,8 +371,12 @@ impl Checker<'_> {
             } if name == "Self" && param_args.is_empty() && !self.binds(name) => {
                 self.self_struct_owner()?;
                 let self_ty = self.self_type()?;
-                let construction =
-                    self.instance_construction(expression, self_ty, args.clone(), kwargs.clone())?;
+                let construction = self.instance_construction(
+                    expression,
+                    self.asked(self_ty),
+                    args.clone(),
+                    kwargs.clone(),
+                )?;
                 Some(self.infer_spelled(expression, construction))
             }
             // `Self` is bound already: a bracket on it is the pin's
@@ -489,7 +503,10 @@ impl Checker<'_> {
     /// expression's place. Any other receiver is the type itself
     /// ([`Self::type_of_receiver`]). `None` when no `type_of` heads
     /// `expression`.
-    pub(super) fn infer_type_of_read(&self, expression: &Expr) -> Option<Result<Ty, TypeError>> {
+    pub(super) fn infer_type_of_read(
+        &self,
+        expression: &Expr,
+    ) -> Option<Result<AstType, TypeError>> {
         if let ExprKind::Invoke {
             callee,
             param_args,
@@ -597,8 +614,9 @@ impl Checker<'_> {
         &self,
         expression: &Expr,
         construction: Expr,
-        ty: &Ty,
+        ty: AstType,
     ) -> Result<(), TypeError> {
+        let ty = self.held_type(ty)?;
         let node = self
             .emitter
             .borrow_mut()
@@ -608,7 +626,7 @@ impl Checker<'_> {
             })?;
         // The construction is the sugar's one operation record.
         let mut record = self.record_at(expression.source_span());
-        record.ty = Some(ty.clone());
+        record.ty = Some(ty);
         record.clear_operation_record();
         record.construction = None;
         record.spelled_construction = Some(node);
@@ -655,10 +673,10 @@ impl Checker<'_> {
     pub(super) fn converted_receiver(
         &self,
         receiver: &Expr,
-        actual: &Ty,
-        expected: &Ty,
+        actual: AstType,
+        expected: AstType,
     ) -> Result<Option<Expr>, TypeError> {
-        if !self.value_coerces(self.asked(actual), self.asked(expected))
+        if !self.value_coerces(actual, expected)
             && self
                 .implicit_conversion_constructor(actual, expected)?
                 .is_none()
@@ -889,8 +907,13 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[KwArg],
     ) -> Result<Expr, TypeError> {
-        self.instance_construction(expression, ty, args.to_vec(), kwargs.to_vec())
-            .ok_or_else(|| TypeError::InvariantViolation(format!("'{ty}' lost its construction")))
+        self.instance_construction(
+            expression,
+            self.type_handle(ty)?,
+            args.to_vec(),
+            kwargs.to_vec(),
+        )
+        .ok_or_else(|| TypeError::InvariantViolation(format!("'{ty}' lost its construction")))
     }
 
     /// The construction of `ty`, the type an application `applied` names,
@@ -922,7 +945,12 @@ impl Checker<'_> {
                 },
             ));
         }
-        self.initializer_list_construction(expression, args.to_vec(), kwargs.to_vec(), ty)
+        self.initializer_list_construction(
+            expression,
+            args.to_vec(),
+            kwargs.to_vec(),
+            self.type_handle(ty)?,
+        )
     }
 
     /// The spelling of the type `object` reads when it names a struct's
@@ -1076,7 +1104,7 @@ impl Checker<'_> {
                 expression,
                 args.to_vec(),
                 kwargs.to_vec(),
-                ty,
+                self.type_handle(ty)?,
             );
         };
         Ok(derived_construction(
@@ -1108,7 +1136,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let ExprKind::Member { object, field } = &callee.kind else {
             return None;
         };
@@ -1152,7 +1180,7 @@ impl Checker<'_> {
         alias: &str,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         let (owner, _) = mojito_types::types::nominal_parts(self.self_type()?)?;
         let info = self.structs.get(owner)?;
         if info.methods.contains_key(alias) {
@@ -1195,7 +1223,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         args: &[Expr],
         kwargs: &[KwArg],
-    ) -> Option<Result<Ty, TypeError>> {
+    ) -> Option<Result<AstType, TypeError>> {
         if member != "__init__" {
             return None;
         }
@@ -1309,7 +1337,11 @@ impl Checker<'_> {
     /// Type `spelled`, the expression the checker spelled for `expression`,
     /// and record it in `expression`'s place. An initializer's own list
     /// spelled for `expression` stays the re-spelled construction's.
-    pub(super) fn infer_spelled(&self, expression: &Expr, spelled: Expr) -> Result<Ty, TypeError> {
+    pub(super) fn infer_spelled(
+        &self,
+        expression: &Expr,
+        spelled: Expr,
+    ) -> Result<AstType, TypeError> {
         let initializer_args = self
             .spelled_initializer_args
             .borrow()
@@ -1321,7 +1353,7 @@ impl Checker<'_> {
                 .insert(spelled.source_span(), initializer_args);
         }
         let ty = self.infer(&spelled)?;
-        self.record_spelled_construction(expression, spelled, &ty)?;
+        self.record_spelled_construction(expression, spelled, ty)?;
         Ok(ty)
     }
 
@@ -1372,23 +1404,27 @@ impl Checker<'_> {
     pub(super) fn instance_construction(
         &self,
         expression: &Expr,
-        instance: &Ty,
+        instance: AstType,
         args: Vec<Expr>,
         kwargs: Vec<KwArg>,
     ) -> Option<Expr> {
-        let name = match instance.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
-                name.to_string()
-            }
-            kind if kind.is_simd() => LangItem::Simd.linked().to_string(),
-            kind if kind.string_literal_value().is_some() => {
-                LangItem::StringLiteral.linked().to_string()
-            }
-            kind if kind.is_int_literal() => LangItem::IntLiteral.linked().to_string(),
-            kind if kind.is_float_literal() => LangItem::FloatLiteral.linked().to_string(),
-            _ if self.asked(instance).expression(self.ctx).is_some() => instance.to_string(),
-            kind if kind.is_pointer() => LangItem::Pointer.linked().to_string(),
-            _ => return None,
+        let ctx = self.ctx;
+        let name = if let Some(applied) = instance.non_pointer_struct(ctx) {
+            applied.symbol.clone()
+        } else if instance.is_simd(ctx) {
+            LangItem::Simd.linked().to_string()
+        } else if instance.is_string_literal(ctx) {
+            LangItem::StringLiteral.linked().to_string()
+        } else if instance.is_int_literal(ctx) {
+            LangItem::IntLiteral.linked().to_string()
+        } else if instance.is_float_literal(ctx) {
+            LangItem::FloatLiteral.linked().to_string()
+        } else if instance.expression(ctx).is_some() {
+            instance.display(self.printer()).to_string()
+        } else if instance.is_pointer(ctx) {
+            LangItem::Pointer.linked().to_string()
+        } else {
+            return None;
         };
         let construction = derived_construction(
             expression,
@@ -1401,7 +1437,7 @@ impl Checker<'_> {
         );
         self.spelled_instances
             .borrow_mut()
-            .insert(construction.source_span(), instance.clone());
+            .insert(construction.source_span(), instance);
         Some(construction)
     }
 

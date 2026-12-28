@@ -4377,11 +4377,7 @@ impl Checker<'_> {
             })
             .try_for_each(|argument| {
                 let ty = self.infer(argument)?;
-                self.check_consuming(
-                    argument,
-                    self.asked(&ty),
-                    &format!("variadic argument to {callee}"),
-                )
+                self.check_consuming(argument, ty, &format!("variadic argument to {callee}"))
             })
     }
 

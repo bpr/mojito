@@ -892,7 +892,7 @@ impl Checker<'_> {
         params: &[ParamDecl],
         sig: &MethodSig,
         bound: &[(usize, &Expr, &Ty)],
-        arg_tys: &[Ty],
+        arg_tys: &[AstType],
         application: StructApplication<'_>,
     ) -> Result<ConstructorOriginBindings, TypeError> {
         let receiver = self.receiver_origin();
@@ -902,10 +902,10 @@ impl Checker<'_> {
             checker: self,
         };
         let mut bindings = ConstructorOriginBindings::default();
-        for ((index, expression, pattern), actual) in bound.iter().zip(arg_tys) {
+        for ((index, expression, pattern), &actual) in bound.iter().zip(arg_tys) {
             let parameter = sig.names.get(*index).map_or("?", String::as_str);
             let context = || format!("argument '{parameter}' to '{struct_name}.{callee}'");
-            let (pattern, actual) = (self.asked(pattern), self.asked(actual));
+            let pattern = self.asked(pattern);
             let converted = self.view_conversion_actual((pattern, actual), expression, params);
             Self::bind_origin_pattern(
                 struct_name,

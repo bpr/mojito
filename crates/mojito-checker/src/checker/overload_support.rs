@@ -868,12 +868,9 @@ pub(super) fn conversion_count(ctx: &Context, actual: AstType, expected: AstType
 }
 
 impl Checker<'_> {
-    /// [`conversion_count`] of an argument whose type is still a `Ty`. One no
-    /// handle stands for converts to any parameter's.
-    pub(super) fn conversions(&self, actual: &Ty, expected: &Ty) -> usize {
-        self.seam.handle(actual).map_or(CONVERSION_UNIT, |actual| {
-            conversion_count(self.ctx, actual, self.asked(expected))
-        })
+    /// [`conversion_count`] in the program's context.
+    pub(super) fn conversions(&self, actual: AstType, expected: AstType) -> usize {
+        conversion_count(self.ctx, actual, expected)
     }
 }
 

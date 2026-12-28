@@ -277,12 +277,13 @@ impl Checker<'_> {
         let operand_ty = self.infer(operand)?;
         let not_pointers = || {
             invalid(format!(
-                "op operand must be a '!kgen.struct' of '!kgen.pointer's, but got '{operand_ty}'"
+                "op operand must be a '!kgen.struct' of '!kgen.pointer's, but got '{operand_ty}'",
+                operand_ty = operand_ty.display(self.printer())
             ))
         };
         let ctx = self.ctx;
         let elements = self
-            .literal_struct_elements(self.asked(&operand_ty))
+            .literal_struct_elements(operand_ty)
             .ok_or_else(not_pointers)?;
         let loaded = match elements.as_slice() {
             [spread] if let Some(list) = spread.list_spread(ctx) => {
@@ -396,11 +397,12 @@ impl Checker<'_> {
             )));
         };
         let operand_ty = self.infer(operand)?;
-        let extracted = self.asked(&operand_ty);
+        let extracted = operand_ty;
         let (elements, origin) = if name == "lit.ref.pack.extract" {
             let pack = extracted.dyn_cast::<RefPackType>(self.ctx).ok_or_else(|| {
                 invalid(&format!(
-                    "operand #0 must be a '!lit.ref.pack', but got '{operand_ty}'"
+                    "operand #0 must be a '!lit.ref.pack', but got '{operand_ty}'",
+                    operand_ty = operand_ty.display(self.printer())
                 ))
             })?;
             let elements = pack.elements.iter().copied().map(AstType).collect();
@@ -408,7 +410,8 @@ impl Checker<'_> {
         } else {
             let elements = self.literal_struct_elements(extracted).ok_or_else(|| {
                 invalid(&format!(
-                    "operand #0 must be a '!kgen.struct', but got '{operand_ty}'"
+                    "operand #0 must be a '!kgen.struct', but got '{operand_ty}'",
+                    operand_ty = operand_ty.display(self.printer())
                 ))
             })?;
             (elements, None)
@@ -708,10 +711,11 @@ impl Checker<'_> {
             )));
         };
         let operand_ty = self.infer(operand)?;
-        if !self.asked(&operand_ty).isa::<StringType>(self.ctx) {
+        if !operand_ty.isa::<StringType>(self.ctx) {
             return Err(invalid(format!(
-                "operand #0 must be a '{}', but got '{operand_ty}'",
-                mojito_types::types::KGEN_STRING_TYPE_SPELLING
+                "operand #0 must be a '{}', but got '{}'",
+                mojito_types::types::KGEN_STRING_TYPE_SPELLING,
+                operand_ty.display(self.printer())
             )));
         }
         match self.compile_dependent_ct_expr(operand) {

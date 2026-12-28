@@ -990,7 +990,7 @@ impl Checker<'_> {
         let method = wrapper.shape.method.as_str();
         self.push_scope();
         self.raising_context
-            .push(signature.error.clone().map(TableType::into_ty));
+            .push(signature.error.as_ref().map(TableType::handle));
         let result = (|| {
             self.declare_value_parameters(&signature.decls())?;
             let self_writable =

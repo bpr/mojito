@@ -654,7 +654,7 @@ impl Checker<'_> {
         if !access.holds_sets {
             return;
         }
-        if let Ok(own) = self.infer(argument).and_then(|own| self.type_handle(&own)) {
+        if let Ok(own) = self.infer(argument) {
             self.record_carried_places(access, own, CarriedSlots::Sets);
         }
     }
@@ -814,11 +814,11 @@ impl Checker<'_> {
             .map(|&position| {
                 let argument = &args[position];
                 let bound = if pack {
-                    let found = self
-                        .fact(&argument.source_span(), |facts| facts.ty.as_ref())
-                        .map_or_else(|| self.infer(argument), Ok)
-                        .ok();
-                    self.optional_handle(found.as_ref())?
+                    self.fact(&argument.source_span(), |facts| facts.ty.as_ref())
+                        .map_or_else(
+                            || self.infer(argument).ok(),
+                            |found| self.seam.handle(&found).ok(),
+                        )
                 } else {
                     Some(resolve(element)?)
                 };

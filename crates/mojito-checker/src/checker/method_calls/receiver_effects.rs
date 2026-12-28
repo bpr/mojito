@@ -303,13 +303,13 @@ impl Checker<'_> {
                 .param_types
                 .get(index)
                 .expect("selected method slot has a parameter type");
-            let ty = self.infer_with_expected(expression, &self.held_type(*expected)?, true)?;
+            let ty = self.infer_with_expected(expression, *expected, true)?;
             if let Some(ArgConvention::Var | ArgConvention::Deinit) =
                 resolved.conventions.get(index).copied().flatten()
             {
                 self.check_consuming_as(
                     expression,
-                    self.asked(&ty),
+                    ty,
                     &format!("argument {} to method '{}'", index + 1, method),
                     crate::checker::traits::ConsumeKind::Forward,
                 )?;
@@ -578,7 +578,7 @@ impl Checker<'_> {
     /// counts it (a pack's implicit list binder takes no slot), when the
     /// instance decides it.
     fn receiver_bool_argument(&self, object: &Expr, slot: usize) -> Option<bool> {
-        let receiver = self.infer(object).ok()?;
+        let receiver = self.held_type(self.infer(object).ok()?).ok()?;
         let (name, arguments) = self.nominal_struct(&receiver)?;
         let position = self
             .structs

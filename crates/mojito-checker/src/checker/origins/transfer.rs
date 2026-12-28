@@ -449,7 +449,7 @@ impl Checker<'_> {
                         symbolic_value = reference
                             .as_ref()
                             .map(|reference| reference.referent.clone())
-                            .or_else(|| self.infer(src_expr).ok())
+                            .or_else(|| self.held_type(self.infer(src_expr).ok()?).ok())
                             .filter(|ty| {
                                 mojito_types::types::is_symbolic(ty)
                                     && !self.type_carries_loans(self.asked(ty))
@@ -815,7 +815,7 @@ impl Checker<'_> {
         let receiver = self
             .infer_reference_value(receiver)
             .map(|reference| reference.referent)
-            .or_else(|| self.infer(receiver).ok())?;
+            .or_else(|| self.held_type(self.infer(receiver).ok()?).ok())?;
         let (name, arguments) = receiver.kind().as_non_pointer_struct()?;
         let info = self.structs.get(name)?;
         SolvedTypes::of_instance(&self.seam, info.params.decls(), arguments).ok()
