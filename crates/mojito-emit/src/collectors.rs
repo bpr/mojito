@@ -952,9 +952,13 @@ impl Emitter<'_> {
     }
 
     /// Erase `op`, an element's read its address has replaced, which may be
-    /// the op the awaited reference result's read begins after.
+    /// the op the awaited reference result's read begins after, or the one
+    /// a subscript's setup does ([`Emitter::appended_after`]).
     fn erase_read(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
         self.move_awaited_start(ctx, op);
+        if self.appended_after == Some(op) {
+            self.appended_after = op.deref(ctx).get_prev();
+        }
         Operation::erase(op, ctx);
     }
 

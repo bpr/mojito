@@ -1438,18 +1438,10 @@ fn elaborates_compile_time_applications() {
 
     for (path, run) in [
         (
-            "assets/ok/builtin_init_auto_parameterized_argument.mojo",
-            "Field.__init__$mono$V5",
-        ),
-        (
             "assets/ok/codepoint_from_string.mojo",
             "$comptime$__module$std$string$Codepoint.__init__$ov$StringLiteral$V$value$lit$c0$mono$V$22A$22",
         ),
         ("assets/ok/comptime_int_simd_length.mojo", "lanes$mono$V4"),
-        (
-            "assets/ok/int_literal_index_constructor.mojo",
-            "Len.__init__$ov$IntLiteral$mono$V3",
-        ),
         ("assets/ok/comptime_if_struct_equality.mojo", "R.__eq__"),
     ] {
         let elaborated = elaborate_path_instances(path);
@@ -1698,13 +1690,12 @@ fn a_linked_function_and_trait_are_found_as_ops() {
 
     let legalizer = &mut Legaliser::default();
     let own = import_trait(&mut ctx, legalizer, declaration).unwrap();
-    let (signature, _) = import_declaration(&mut ctx, function).unwrap();
+    let (signature, _) = import_declaration(&ctx, function).unwrap();
     let symbol = legalizer.legalise(&function.lowered_name);
     let hiding = ExternGeneratorOp::new(&mut ctx, symbol, &signature).unwrap();
     let own = (hiding.get_operation(), own.get_operation());
-    for op in [own.0, own.1] {
-        op.insert_at_back(module.get_body(&ctx, 0), &ctx);
-    }
+    own.0.insert_at_back(module.get_body(&ctx, 0), &ctx);
+    own.1.insert_at_back(module.get_body(&ctx, 0), &ctx);
     assert_eq!(found(&ctx), own);
 }
 

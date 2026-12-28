@@ -370,6 +370,9 @@ pub struct Emitter<'a> {
     /// as, at its consumer's setup: a direct call's from its call's setup
     /// on, an accessor's or a method's from after its slot's loans.
     pub awaited_setup: Option<AwaitedSetup>,
+    /// The op the setup of the subscript being called begins after, else the
+    /// block's head ([`Self::locate_appended`]).
+    pub appended_after: Option<Ptr<Operation>>,
     /// The value of each local display binding the walk reached, built in
     /// place where it crosses (`materialize[L]()`).
     pub display_values: HashMap<OwnerId, HirExpr>,
@@ -1201,6 +1204,7 @@ impl Frame {
                 anchors_allowed: false,
                 pending_anchors: Vec::new(),
                 awaited_setup: None,
+                appended_after: None,
                 display_values: HashMap::new(),
                 pending_write_backs: Vec::new(),
                 called: HashSet::new(),

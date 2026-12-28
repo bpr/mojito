@@ -151,7 +151,7 @@ assets/type_error/parametric_nested_function_value_binding.mojo	compile-reject	a
 assets/type_error/pointee_field_immutable_pointer_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/pointee_field_ref_argument_aliases.mojo	compile-reject	agree	error: aliasing values passed mutably to 'x' argument and passed mutably to 'y' argument in 'swap_add' call
 assets/type_error/pointer_deinit_pointee_not_deinitable_rejected.mojo	compile-reject	agree	error: invalid call to 'unsafe_deinit_pointee': violated constraint
-assets/type_error/pointer_dereference_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'appen
+assets/type_error/pointer_dereference_aliases_mut_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'append' call
 assets/type_error/pointer_placeholder_arguments_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'p' argument and passed mutably to 'q' argument in 'same' call
 assets/type_error/pointer_symbolic_origin_to_mut_binder.mojo	compile-reject	agree	error: invalid call to 'w': value passed to 'p' cannot be converted from 'Pointer[Int, o]' to 'Pointer[Int, o]'
 assets/type_error/pointer_take_pointee_immutable_rejected.mojo	compile-reject	agree	error: invalid call to 'unsafe_take_pointee': violated constraint
@@ -1562,12 +1562,12 @@ assets/type_error/unbound_origin_arguments_alias.mojo	compile-reject	agree	error
 assets/type_error/unbound_struct_member_dependent.mojo	compile-reject	agree	error: cannot access comptime member 'Y' with unbound parameter 'D.T'
 assets/type_error/unbound_struct_member_through_sibling.mojo	compile-reject	agree	error: cannot access comptime member 'b' with unbound parameter 'S.T'
 assets/type_error/unknown_applied_type_argument.mojo	compile-reject	agree	error: use of unknown declaration 'Foo'
-assets/type_error/unmovable_initializer_over_viewed_source.mojo	compile-reject	agree	error: aliasing values passed immutably to 'v' argument and constructed as a result in 'Buf' initial
-assets/type_error/unmovable_operator_result_over_operand.mojo	compile-reject	agree	error: aliasing values passed immutably to 'o' argument and constructed as a result in '__add__' cal
+assets/type_error/unmovable_initializer_over_viewed_source.mojo	compile-reject	agree	error: aliasing values passed immutably to 'v' argument and constructed as a result in 'Buf' initializer call
+assets/type_error/unmovable_operator_result_over_operand.mojo	compile-reject	agree	error: aliasing values passed immutably to 'o' argument and constructed as a result in '__add__' call
 assets/type_error/unmovable_result_over_moved_argument.mojo	compile-reject	agree	error: aliasing values passed mutably to 'b' argument and constructed as a result in 'eat' call
-assets/type_error/unmovable_result_over_pointee.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' cal
-assets/type_error/unmovable_result_over_read_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' cal
-assets/type_error/unmovable_walrus_over_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' cal
+assets/type_error/unmovable_result_over_pointee.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' call
+assets/type_error/unmovable_result_over_read_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' call
+assets/type_error/unmovable_walrus_over_argument.mojo	compile-reject	agree	error: aliasing values passed immutably to 'b' argument and constructed as a result in 'rebuild' call
 assets/type_error/unsafe_pointer_unknown.mojo	compile-reject	agree	error: use of unknown declaration 'UnsafePointer'
 assets/type_error/untaken_comptime_for_reflection_body.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["oops"]' value to 'Int'
 assets/type_error/untaken_comptime_if_fieldwise_pack_construction.mojo	compile-reject	agree	error: no matching function in initialization

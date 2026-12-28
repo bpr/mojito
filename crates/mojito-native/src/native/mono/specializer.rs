@@ -1724,7 +1724,9 @@ impl<'a> Specializer<'a> {
         (declared, method): (TypeHandle, bool),
         bindings: &Bindings,
     ) -> Result<TypeHandle, MonoError> {
-        let mut closed = close_signature(ctx, (declared, method), bindings)?;
+        let mut closed = close_signature(ctx, (declared, method), bindings, &|proposition| {
+            self.decides(ctx, proposition, bindings)
+        })?;
         let inputs = dyn_cast::<FunctionType>(ctx, closed.values)
             .map_or_else(Vec::new, |values| values.arg_types());
         for (pog, input) in closed.args.pogs.iter_mut().zip(inputs) {

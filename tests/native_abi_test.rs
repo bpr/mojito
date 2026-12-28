@@ -276,7 +276,7 @@ fn checked_types_with_specified_runtime_representations_agree() {
     let mut structs = StructFieldIndex::default();
     structs.insert(
         "String".to_string(),
-        vec![
+        [
             Ty::pointer(
                 Ty::uint(),
                 mojito::origin::Origin::Static,

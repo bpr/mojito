@@ -612,14 +612,16 @@ fn local_reference_loans_are_field_sensitive() {
 }
 
 #[test]
-fn callable_capture_effects_run_beside_live_view_loans() {
-    // A `Span` of a list names the list's own origin, as upstream's does, so
-    // a capture's write to the list, called directly or through an indirect
-    // downward funarg, runs beside the live view, as the pin runs both.
-    let direct = "def main():\n    var xs: List[Int] = [1, 2]\n    def grow() {mut xs}:\n        xs.append(3)\n    var view = Span(xs)\n    grow()\n    print(view[0])\n";
-    assert!(own_linked(direct).is_ok(), "{:?}", own_linked(direct));
+fn callable_capture_effects_invalidate_live_views() {
+    // A `Span` of a list names the list's interior origin, as upstream's
+    // does, so a call of an indirect downward funarg that writes the list
+    // invalidates the live view, as at the pin.
     let indirect = "def invoke[F: def() -> None](callback: F):\n    callback()\n\ndef main():\n    var xs: List[Int] = [1, 2]\n    def grow() {mut xs}:\n        xs.append(3)\n    var view = Span(xs)\n    invoke(grow)\n    print(view[0])\n";
-    assert!(own_linked(indirect).is_ok(), "{:?}", own_linked(indirect));
+    let error = own_linked(indirect).unwrap_err();
+    assert!(
+        matches!(&error, OwnershipError::InvalidatedInteriorReference { reference, .. } if reference == "view"),
+        "{error:?}"
+    );
 }
 
 #[test]

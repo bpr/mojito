@@ -1784,6 +1784,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A store through a subscript of several indexes no longer panics the compiler
+  when its last index is read just before it (`n[k, "b"] = "v"` over a
+  `__setitem__(mut self, *idx: String, value: String)`). The emitter marked
+  where the setter's operands begin by an op the index pack then erased.
+- With the pre-elaboration passes off, a function whose signature asks a
+  `conforms_to` elaborates again, and so does a `Float64`'s `_mlir_value` bound
+  to a `!kgen.scalar<f64>` parameter.
+
 - A native program no longer leaks the text of a compile-time `StaticString`
   at each read: it is one global, as at the pin, where each read allocated a
   copy nothing freed (R1647). `String(i)` leaked twice a call, so a program

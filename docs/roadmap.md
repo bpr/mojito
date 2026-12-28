@@ -2557,7 +2557,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     (`Checker::check_argument_origin_exclusivity`).
   - The same accesses invalidate at the pin, so `def grow() {mut l}:
     l.append(3)`, `ref r = l[1]`, `grow()`, `print(r)` is rejected there.
-    Here it stops in the VM with "use after Pointer deallocation".
+    Here it stops in the VM with "use after Pointer deallocation". A view
+    `Span(l)` read after `grow()` is the same.
   - Probe: `look()` over a closure capturing `{var p}`, a struct holding
     `Pointer(to=l)`, invalidates `r` at the pin and not here.
   - `run(grow)`, and a closure called through `var g = add`, are caught.

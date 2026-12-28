@@ -588,7 +588,7 @@ fn bound_origins_are_replaced_as_the_checks_are() {
     )
     .into();
     let meta = MetaTy::value(view.clone());
-    let origin = params.origin(binder.clone(), view.clone());
+    let origin = params.origin(binder, view.clone());
     let spelling = params.apply("View.__init__", &[], meta.clone());
     let field = |value| vec![("_mlir_origin".to_string(), value)];
     let exprs = vec![
@@ -847,7 +847,7 @@ fn a_types_slots_and_origins_are_replaced_as_the_checks_are() {
         .and_then(|field| params.op(ParamOp::CastToBuiltin, &[field]))
         .expect("an index");
     let length = MetaTy::value(simd_length_ty());
-    let spelling = params.apply("SIMDLength.__init__", &[n.clone()], length);
+    let spelling = params.apply("SIMDLength.__init__", std::slice::from_ref(&n), length);
     let length = params.struct_value(&[(MLIR_VALUE_FIELD.to_string(), index)], &spelling);
     let vector = TyKind::Struct(
         SymbolRef::from(LangItem::Simd),

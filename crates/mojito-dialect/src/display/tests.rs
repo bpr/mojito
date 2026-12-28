@@ -181,9 +181,9 @@ fn an_application_shows_the_source_that_spells_it() {
         vec![],
         vec![n.clone()],
         vec![n.clone(), k.clone()],
-        vec![mutable.clone(), n.clone(), k.clone()],
+        vec![mutable, n.clone(), k.clone()],
         vec![params.boolean(false), space, n.clone(), k.clone()],
-        vec![int, t, n.clone(), list, k],
+        vec![int, t, n, list, k],
     ];
     for function in functions {
         for arguments in &arguments {

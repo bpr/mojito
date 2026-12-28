@@ -1244,9 +1244,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// A projection step: an index or a tag that became constant is known.
     fn segment(&mut self, segment: &PayloadSeg) -> Result<PayloadSeg, ParamError> {
         let ctx = self.ctx;
-        let mismatch = |operand: &str, expected: &str, found| ParamError::TypeMismatch {
+        let mismatch = |operand: &str, expected: LangItem, found| ParamError::TypeMismatch {
             operation: format!("'{operand}' operand"),
-            expected: expected.to_string(),
+            expected: expected.name().to_string(),
             found: spelled_value(ctx, found),
         };
         Ok(match segment {
@@ -1256,7 +1256,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     None => PayloadIndex::Expr(replaced),
                     Some(value) => match element_index(value) {
                         Some(index) => PayloadIndex::Known(index),
-                        None => return Err(mismatch("_get_element", "Int", value)),
+                        None => return Err(mismatch("_get_element", LangItem::Int, value)),
                     },
                 })
             }
@@ -1266,7 +1266,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     None => PayloadTag::Expr(replaced),
                     Some(PayloadValue::Str(tag)) => PayloadTag::Known(tag.clone()),
                     Some(value) => {
-                        return Err(mismatch("_get_owned_interior", "StringLiteral", value));
+                        return Err(mismatch(
+                            "_get_owned_interior",
+                            LangItem::StringLiteral,
+                            value,
+                        ));
                     }
                 })
             }

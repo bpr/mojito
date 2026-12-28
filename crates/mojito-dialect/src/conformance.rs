@@ -161,7 +161,9 @@ fn is_register_value(ctx: &Context, ty: TypeHandle) -> bool {
 mod tests {
     use super::*;
     use crate::types::import_type;
-    use mojito_types::conformance::{COMPILER_TRAITS, leaf_conformance, modeled_conformance};
+    use mojito_types::conformance::{
+        COMPILER_TRAITS, Conformance, leaf_conformance, modeled_conformance,
+    };
     use mojito_types::param_expr::ParamContext;
     use mojito_types::types::{Ty, TyKind};
 
@@ -186,7 +188,7 @@ mod tests {
                 for name in COMPILER_TRAITS {
                     assert_eq!(
                         leaf_conforms(&ctx, handle, name, held),
-                        leaf_conformance(ty, name, checked).map(|answer| answer.is_proven()),
+                        leaf_conformance(ty, name, checked).map(Conformance::is_proven),
                         "`{ty}` is `{name}`, a component answering {answer}"
                     );
                 }

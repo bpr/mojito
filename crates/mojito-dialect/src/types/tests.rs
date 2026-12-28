@@ -11,7 +11,7 @@ use pliron::printable::Printable;
 
 /// At least one type of every kind, each slot both known and symbolic
 /// where it has both.
-pub(crate) fn samples(params: &ParamContext) -> Vec<Ty> {
+pub fn samples(params: &ParamContext) -> Vec<Ty> {
     let n = binder_expr(params, 0, "n", MetaTy::int());
     let dt = binder_expr(params, 1, "dt", MetaTy::value(Ty::kgen_dtype()));
     let size = binder_expr(params, 2, "size", MetaTy::value(Ty::index()));
@@ -295,7 +295,7 @@ fn a_struct_metatype_of_a_trait_is_refused() {
 fn a_cast_borrows_the_type() {
     let ctx = context();
     let element: Ty = TyKind::Trait(vec!["Copyable".to_string()]).into();
-    let outer: Ty = TyKind::Struct(SymbolRef::new("P"), vec![TyArg::Ty(element.clone())]).into();
+    let outer: Ty = TyKind::Struct(SymbolRef::new("P"), vec![TyArg::Ty(element)]).into();
     let handle = import_type(&ctx, &outer).expect("imports");
     let held = dyn_cast::<lit::StructType>(&ctx, handle).expect("a struct");
     let [PayloadTyArg::Ty(argument)] = held.args.as_slice() else {

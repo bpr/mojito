@@ -27,7 +27,7 @@ fn with_cx<R>(extra: &[(&str, Vec<Ty>)], run: impl FnOnce(Program<'_>) -> R) -> 
     let ctx = Context::new();
     let mut structs = StructFieldIndex::default();
     let bool_fields = vec![kgen_simd_ty(Dtype::Bool, 1)];
-    for (name, fields) in [("Bool", bool_fields)].iter().chain(extra) {
+    for (name, fields) in std::iter::once(&("Bool", bool_fields)).chain(extra) {
         let fields = import_types(&ctx, fields).expect("the fields have dialect types");
         structs.insert((*name).to_string(), fields);
     }

@@ -22,7 +22,7 @@ use crate::kgen::utils::function;
 use crate::lit::type_decl_info::is_parametric_function;
 use crate::types::{dyn_cast, import_type};
 
-pub(crate) fn samples(params: &ParamContext) -> Vec<Ty> {
+pub fn samples(params: &ParamContext) -> Vec<Ty> {
     let bare = |mutate: fn(&mut FuncTy)| -> Ty {
         let mut func = func(3);
         mutate(&mut func);

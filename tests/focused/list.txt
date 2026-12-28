@@ -15,6 +15,16 @@
 # nothing. Such an entry stays here commented out, prefixed with the roadmap
 # entry that owns it; restore it when that entry lands.
 
+# Gate failures (2026-12-27 full run)
+fixture assets/ok/float64_storage_parameter.mojo
+fixture assets/ok/parameter_cond_taken_arm.mojo
+fixture assets/ok/variadic_subscript_store_index_reads.mojo
+test checker_test explicit_origin_argument_binds_the_result_type_origin_slots
+test compiler_test a_package_body_calls_its_callees_clone
+test dialect_test elaborates_compile_time_applications
+test emit_test emits_variadic_subscripts
+test ownership_test callable_capture_effects_invalidate_live_views
+
 # Gate failures (2026-11-15 heavy lane run)
 fixture assets/ok/capturing_lambda_display_inlined.mojo
 fixture assets/ok/comptime_for_index_typed_local.mojo

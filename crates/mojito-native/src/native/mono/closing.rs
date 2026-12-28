@@ -104,7 +104,8 @@ pub(super) fn close_argument_answering(
 
 /// The function type of an instance, from the `!kgen.generator` `declared` of
 /// its template's declaration, a method's when `method`: each type it holds,
-/// and each a default's constructor names, at the instance.
+/// and each a default's constructor names, at the instance, each proposition
+/// one asks answered by `propositions`.
 ///
 /// An instance's receiver is `Self`, whatever its template declares: only the
 /// mutability and address space of its `!lit.ref` close.
@@ -112,6 +113,7 @@ pub(super) fn close_signature(
     ctx: &Context,
     (declared, method): (TypeHandle, bool),
     bindings: &Bindings,
+    propositions: &PropositionAnswer<'_>,
 ) -> Result<FuncType, MonoError> {
     let values = |func: &FuncType| {
         dyn_cast::<FunctionType>(ctx, func.values)
@@ -131,18 +133,18 @@ pub(super) fn close_signature(
             if method && at == 0 {
                 close_receiver(ctx, input, bindings)
             } else {
-                close_type(ctx, input, bindings)
+                close_type_answering(ctx, input, bindings, propositions)
             }
         })
         .collect::<Result<_, _>>()?;
     let results = results
         .into_iter()
-        .map(|result| close_type(ctx, result, bindings))
+        .map(|result| close_type_answering(ctx, result, bindings, propositions))
         .collect::<Result<_, _>>()?;
     func.values = FunctionType::get(ctx, inputs, results).into();
     for pog in &mut func.args.pogs {
         if let PogDefault::Argument(default) = &mut pog.default {
-            *default = close_default(ctx, *default, bindings)?;
+            *default = close_default(ctx, *default, bindings, propositions)?;
         }
     }
     Ok(func)
@@ -229,11 +231,13 @@ fn close_receiver(
 }
 
 /// The argument default `default`, the type a constructor builds and the
-/// arguments it was selected at closed at the instance.
+/// arguments it was selected at closed at the instance, each proposition one
+/// asks answered by `propositions`.
 fn close_default(
     ctx: &Context,
     default: ArgDefaultKey,
     bindings: &Bindings,
+    propositions: &PropositionAnswer<'_>,
 ) -> Result<ArgDefaultKey, MonoError> {
     let ArgDefaultPayload::Construct {
         target,
@@ -245,12 +249,14 @@ fn close_default(
         return Ok(default);
     };
     let parameter = match parameter {
-        OptionalType::Some(ty) => OptionalType::Some(close_type(ctx, *ty, bindings)?),
+        OptionalType::Some(ty) => {
+            OptionalType::Some(close_type_answering(ctx, *ty, bindings, propositions)?)
+        }
         OptionalType::Absent => OptionalType::Absent,
     };
     let arguments = arguments
         .iter()
-        .map(|argument| close_argument(ctx, argument, bindings))
+        .map(|argument| close_argument_answering(ctx, argument, bindings, propositions))
         .collect::<Result<_, _>>()?;
     let closed = ArgDefaultPayload::Construct {
         target: target.clone(),

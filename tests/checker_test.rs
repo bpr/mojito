@@ -5910,16 +5910,16 @@ fn struct_application_binds_erased_origin_parameters_by_keyword() {
 
 #[test]
 fn explicit_origin_argument_binds_the_result_type_origin_slots() {
-    // `slots[origin_of(xs)]` binds `o` inside the result's
-    // `Pointer[Span[Int, o], ...]`, so the pointee is a span of `xs` and a
-    // span of any other place is not. The lists are read parameters, so the
+    // `slots[s.origin]` binds `o` inside the result's
+    // `Pointer[Span[Int, o], ...]`, so the pointee is a span at the interior
+    // origin of `xs` and a span of any other list is not. The lists are read parameters, so the
     // pointer and the span written through it do not alias.
     let declarations = "from std.memory.alloc import unsafe_alloc\n\ndef slots[o: ImmOrigin](n: Int) -> Pointer[Span[Int, o], MutUntrackedOrigin]:\n    return unsafe_alloc[Span[Int, o]](n)\n\n";
     ok_std(&format!(
-        "{declarations}def run(xs: List[Int]):\n    var r = slots[origin_of(xs)](1)\n    r.unsafe_write(Span(xs))\n    r.unsafe_free()\n\ndef main():\n    run([4, 5, 6])\n"
+        "{declarations}def run(xs: List[Int]):\n    var s = Span(xs)\n    var r = slots[s.origin](1)\n    r.unsafe_write(s)\n    r.unsafe_free()\n\ndef main():\n    run([4, 5, 6])\n"
     ));
     let error = err_std(&format!(
-        "{declarations}def run(xs: List[Int], ys: List[Int]):\n    var r = slots[origin_of(xs)](1)\n    r.unsafe_write(Span(ys))\n    r.unsafe_free()\n\ndef main():\n    run([4, 5, 6], [7])\n"
+        "{declarations}def run(xs: List[Int], ys: List[Int]):\n    var s = Span(xs)\n    var r = slots[s.origin](1)\n    r.unsafe_write(Span(ys))\n    r.unsafe_free()\n\ndef main():\n    run([4, 5, 6], [7])\n"
     ));
     assert!(
         matches!(&error, TypeError::BadCall { func, reason } if func == "unsafe_write"

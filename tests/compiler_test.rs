@@ -4312,15 +4312,13 @@ fn a_package_body_calls_its_callees_clone() {
     }
     let clone = "IntLiteral.__neg__$REMOVED$ARG";
     assert!(bodies.contains(clone), "the package holds the clone");
-    assert!(bodies.header(clone).is_some() && bodies.findings(clone).is_empty());
+    assert_eq!(bodies.findings(clone), Vec::<String>::new());
     assert!(
-        !package
-            .declarations
-            .function(clone)
-            .expect("the clone is declared")
-            .has_receiver,
-        "the clone takes no receiver"
+        package.declarations.holds_clone(clone),
+        "the clone is declared"
     );
+    let header = bodies.header(clone).expect("the clone has a body");
+    assert_eq!(header.n_params, 0, "the clone takes no receiver");
 }
 
 #[test]

@@ -235,9 +235,17 @@ impl ParamContext {
             return Ok(self.make(MetaTy::value(ty.clone()), ParamKind::Constant(value)));
         }
         // A `!kgen.simd` lane attribute (`` `#kgen.simd<1> : !kgen.scalar<ui8>` ``)
-        // stays the storage type's constant its alias declares.
-        if let (TyKind::KgenSimd { .. }, CtValue::Simd { dtype, lanes }) = (ty.kind(), &value)
-            && crate::types::kgen_simd_ty(*dtype, lanes.len() as i64) == *ty
+        // stays the storage type's constant its alias declares, and so does
+        // the host scalar an `Int`, a `UInt`, or a `Float64` holds its lane as.
+        let lanes = match &value {
+            CtValue::Simd { dtype, lanes } => Some((*dtype, lanes.len() as i64)),
+            CtValue::Int(_) => Some((Dtype::Int, 1)),
+            CtValue::UInt(_) => Some((Dtype::UInt, 1)),
+            CtValue::Float(_) => Some((Dtype::Float64, 1)),
+            _ => None,
+        };
+        if matches!(ty.kind(), TyKind::KgenSimd { .. })
+            && lanes.is_some_and(|(dtype, width)| crate::types::kgen_simd_ty(dtype, width) == *ty)
         {
             return self.typed_constant(value, ty);
         }

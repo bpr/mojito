@@ -125,12 +125,12 @@ fn member(name: &str) -> StructMember {
     }
 }
 
-fn message() -> Option<ExplicitDestroyObligation> {
-    Some(ExplicitDestroyObligation {
+fn message() -> ExplicitDestroyObligation {
+    ExplicitDestroyObligation {
         message: "destroy it".to_string(),
         declared: true,
         fields: HashMap::new(),
-    })
+    }
 }
 
 fn refining(name: &str, parents: &[&str]) -> TraitDeclaration {
@@ -708,7 +708,7 @@ fn a_struct_s_drop_is_its_row_s_or_its_fields() {
             &[("held", bounded("S", 0, "T", &[]))],
         );
         declared.conformances = conditions.map(drop_row).into_iter().collect();
-        declared.explicit_destroy = linear.then(message).flatten();
+        declared.explicit_destroy = linear.then(message);
         declared.members = destroyed
             .then(|| member("__deinit__"))
             .into_iter()

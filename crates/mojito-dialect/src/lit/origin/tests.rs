@@ -10,7 +10,7 @@ use crate::types::import_type;
 
 /// At least one origin of every form, each projection step and operand
 /// kind included.
-pub(crate) fn samples(params: &ParamContext) -> Vec<Origin> {
+pub fn samples(params: &ParamContext) -> Vec<Origin> {
     let i = binder_expr(params, 0, "i", MetaTy::int());
     let name = binder_expr(params, 1, "name", MetaTy::value(TyKind::KgenString.into()));
     let mutable = binder_expr(params, 2, "m", MetaTy::bool());

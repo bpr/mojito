@@ -43,7 +43,8 @@ pub fn constant_as(
     ty: TypeHandle,
 ) -> Result<ParamKey, ParamError> {
     // A pack of callables' list holds each bound function's symbol, and a
-    // `!kgen.simd` its own vector's lanes.
+    // `!kgen.simd` its own vector's lanes, an `Int`'s, a `UInt`'s, and a
+    // `Float64`'s as the host scalar.
     let symbols = dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_function(ctx, list.0))
         && matches!(value, PayloadValue::Tuple(values)
             if values.iter().all(|value| matches!(value, PayloadValue::FuncSymbol { .. })));
@@ -52,6 +53,9 @@ pub fn constant_as(
     }
     let lanes = |value: &PayloadValue| match value {
         PayloadValue::Simd { dtype, lanes } => Some((dtype.0, lanes.len() as i64)),
+        PayloadValue::Int(_) => Some((Dtype::Int, 1)),
+        PayloadValue::UInt(_) => Some((Dtype::UInt, 1)),
+        PayloadValue::Float(_) => Some((Dtype::Float64, 1)),
         _ => None,
     };
     if let Some(held) = lanes(value)

@@ -259,7 +259,8 @@ impl Emitter<'_> {
         // A store's setter lies at the store, unless its raise flag, which
         // its call defines first, locates it at the subscript.
         let placed = (stored.is_none() || edge.is_some()).then(|| location.clone());
-        let mark = self.block().deref(ctx).get_tail();
+        let tail = self.block().deref(ctx).get_tail();
+        let enclosing = std::mem::replace(&mut self.appended_after, tail);
         let mut defaults = match &stored {
             Some(span) => self.filled_defaults_spanned(ctx, &filled.defaults, span)?,
             None => self.filled_defaults(ctx, &filled.defaults, &location)?,
@@ -283,6 +284,7 @@ impl Emitter<'_> {
             }
             _ => None,
         };
+        let mark = std::mem::replace(&mut self.appended_after, enclosing);
         if stored.is_some() {
             self.at(placed, |this| this.locate_appended(ctx, mark));
         }
