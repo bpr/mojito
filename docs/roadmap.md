@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3736**.
+Next free ID: **R3737**.
 
 ## Ordered Work
 
@@ -1405,20 +1405,41 @@ copies.
 - The checker borrows the compile's one Pliron context, `Checker`'s `ctx`,
   since R3566 (2026-12-27), and a checked fact may name a dialect's type since
   R3567, whose crate sits above the dialects.
+- The checker reads a dialect's type through `AstType`
+  (`crates/mojito-checked/src/ast_type.rs`), upstream's `ASTType`, since R3568
+  (2026-12-27).
 
-- [ ] **R3568 The checker has no wrapper over a dialect type**
+- [ ] **R3736 A function type's handle does not say whose defaults its
+  arguments take**
 
-  Slice W7.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Write `AstType` in `mojito-checked`, whose facts name it: a copyable
-    handle with upstream's `ASTType` queries, equality ignoring sugar as
-    `isEqualCanon` does.
-  - A query takes the `&Context` its type is a node of, which the checker
-    passes from its `ctx`.
-  - Give it the queries of `mojito-types`' `types.rs` that the checker calls,
-    as adapters over R3546 (W6.9)'s rules where one exists.
-  - Done when each query answers as `Ty`'s does over the types of the corpus's
-    checked programs.
-  - Depends on R3567 (W7.2).
+  Slice W7.3a of `docs/pliron-backend-pivot-plan.md`. Upstream's
+  `#kgen.pog_metadata` holds an argument's default in the function's type, so
+  two functions of different defaults have two types.
+  - `FuncTy::defaults` names the function that declares them, and is part of a
+    `Ty`'s identity. `import_func` (`kgen/func.rs`) writes `PogDefault::Elided`
+    for each, so two such types are one handle.
+  - Add `PogDefault::Declared { symbol, arguments }` (`kgen/pog.rs`), which
+    `import_func` writes where `FuncTy::defaults` is set. R3176 later puts the
+    default's value in its place.
+  - Sites that need an arm: `kgen/parameter_replacer.rs`,
+    `parameter_reads.rs` (`default_references`), and `func_term` in
+    `kgen/param/order.rs`.
+  - Sites to read, which match on `Elided` or on a default's presence:
+    `kgen/declared_signature.rs`, `transforms/verify_parameters.rs`,
+    `type_facts.rs`, `call_contract.rs`, and `mono/equiv.rs`.
+  - The emitted text of a program with such a value changes, toward upstream's,
+    unlike the track's other slices. Raise what versions the artifact and the
+    package.
+  - Probe: `AstType::is_equal_canon` and `is_same_template` answer yes of the
+    types of two functions of `assets/ok/function_value_declared_defaults.mojo`
+    where `Ty`'s equality answers no.
+  - Probe: `AstType::names_binder` misses a parameter only the declaring
+    function's arguments name (`pick[M + 1]`).
+  - Probe: that fixture and `assets/ok/instance_method_value.mojo` run on both
+    backends in a debug build, which verifies after each pass.
+  - Done when `AstType::is_equal_canon` answers as `Ty`'s equality for every
+    pair of the corpus's types.
+  - Depends on R3568 (W7.3).
   - Model: Opus, Planned.
 
 - [ ] **R3569 A type is spelled in a diagnostic from its `Ty`**
@@ -1440,7 +1461,11 @@ copies.
     `AstType`.
   - Done when each answers alike in both forms over the pairs the corpus's
     checks ask about.
-  - Depends on R3568 (W7.3), R2144 (one generator type).
+  - `declares_same_defaults` (`types.rs`) compares whose defaults two function
+    types take, which a handle holds once R3736 lands.
+  - `AstType::callable_contract`, `splats_to`, and `matching_pointer_parts` are
+    there already.
+  - Depends on R3568 (W7.3), R3736 (W7.3a), R2144 (one generator type).
   - Model: Opus, Not Planned.
 
 - [ ] **R3571 A package's types decode to `Ty`, which each use then copies**
@@ -1456,8 +1481,9 @@ copies.
     (`package_declarations.rs`).
   - An entry holds what the attribute holds, so the package version rises.
   - Done when a decoded type is a handle, and a `Ty` is made only for a reader
-    `waist-w7b` has yet to move.
-  - Depends on R3568 (W7.3).
+    `waist-w7b` has yet to move. No rule makes a `Ty` of a handle since R3565
+    deleted `export_type`, so that reader's comes from the entry's bytes.
+  - Depends on R3568 (W7.3), R3736 (W7.3a).
   - Model: Opus, Planned.
 
 - [ ] **R3735 A compiled program read twice is emitted again, into a second
@@ -1496,8 +1522,16 @@ intro holds the stage's rules.
   - Sites: `StructInfo` and `TraitInfo` (`checker.rs`, 45 matches),
     `declarations.rs` (64), `struct_types.rs`, `method_table.rs`,
     `declaration_table.rs`, `scopes.rs`, and `interface.rs`.
-  - A reader of a table that still wants a `Ty` asks for one there, so the
-    copy is in one place.
+  - No rule makes a `Ty` of a handle since R3565 deleted `export_type`. A table
+    keeps each handle's `Ty` beside it until its last reader moves.
+  - An overload set (`TyKind::Overload`) has no handle, since upstream resolves
+    a set where it is referenced. A scope that binds one needs a value of its
+    own for it.
+  - `Ty`'s `names_binder` answers yes of a generic function asked about its own
+    parameter, and `AstType`'s, as upstream's `collectParameterReferences`,
+    answers no. Check that no caller here relies on it:
+    `solve_binders_from_values`, `bind_constructor_pointer_params`, and
+    `bind_bracket_params`.
   - Done when each table holds `AstType`.
   - Depends on R3569 (W7.4), R3570 (W7.5), R3571 (W7.6).
   - Model: Opus, Planned.
@@ -1515,6 +1549,10 @@ intro holds the stage's rules.
   Slice W7.9 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `generics.rs` (127 matches), `call_inference.rs` (40), and
     `origins/subst.rs` (21).
+  - `MemoKey` (`argument_memo.rs`) hashes a `Ty`, and an `AstType` has no hash:
+    a handle's own keeps sugar, which `is_equal_canon` ignores.
+  - `names_declared_binder` and `solving_argument_ty` ask `names_binder`, which
+    reports free references alone (R3572).
   - Done when the three files name no `TyKind`.
   - Depends on R3573 (W7.8).
   - Model: Opus, Not Planned.
@@ -1542,6 +1580,9 @@ intro holds the stage's rules.
   - Sites: `comptime_validation.rs` (84 matches), `reflection.rs` (17),
     `method_calls/mlir_op.rs` (12), `builtin_fold.rs`, and
     `comptime_iteration.rs`.
+  - `Checker::comptime_iterator_elements` is a map keyed by `Ty` (R3574).
+  - `named_application` and `meta_names_binder` ask `names_binder`, which
+    reports free references alone (R3572).
   - Done when the five files name no `TyKind`.
   - Depends on R3574 (W7.9).
   - Model: Opus, Not Planned.
@@ -1553,6 +1594,8 @@ intro holds the stage's rules.
     (28), `origins/ref_params.rs` (24), `origins/solve.rs` (14),
     `origins/construct.rs` (13), `iteration.rs` (11), and every checker file
     with ten or fewer.
+  - An expression that names an overload set has R3572's value for it, not a
+    type.
   - Done when no file of `mojito-checker` names `TyKind`.
   - Depends on R3575 (W7.10), R3576 (W7.11), R3577 (W7.12).
   - Model: Opus, Not Planned.
@@ -15833,7 +15876,8 @@ follow-ups the landed producer stages filed come last.
   declaration keeps each default as MIR's `CheckedConst` and no collector
   name either.
   - Probe: a function type's optional argument crosses `kgen.func` as
-    `PogDefault::Elided` (`crates/mojito-dialect/src/kgen/func.rs`).
+    `PogDefault::Elided` (`crates/mojito-dialect/src/kgen/func.rs`), and once
+    R3736 lands as the name of the function declaring it, never its value.
   - Probe: a declaration's default crosses `mojito.fn_decl`'s pog as
     `PogDefault::Argument` over `ArgDefaultPayload`
     (`crates/mojito-dialect/src/kgen/pog.rs`), a Mojito half

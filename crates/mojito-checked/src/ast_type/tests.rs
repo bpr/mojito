@@ -1,0 +1,650 @@
+//! Each query over a type's handle answers as `Ty`'s does over the type, or as
+//! its case says where the handle's answer is upstream's and `Ty`'s is not.
+
+use super::*;
+use mojito_dialect::registered_context;
+use mojito_dialect::types::import_type;
+use mojito_types::ct::CtValue;
+use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
+use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamRef};
+use mojito_types::symbol_ref::SymbolRef;
+use mojito_types::types::{
+    self as types, AddressSpaceSlot, DependentType, FuncTy, GenericFuncTy, OriginKind, ParamDecl,
+    SimdDtype, SimdWidth, Ty, TyArg, TyKind,
+};
+
+/// A flag query's name, `Ty`'s answer, and the handle's.
+type Flag = (&'static str, fn(&Ty) -> bool, fn(AstType, &Context) -> bool);
+
+/// The name of a query answering a type, `Ty`'s answer, and the handle's.
+type Part = (
+    &'static str,
+    fn(&Ty) -> Option<Ty>,
+    fn(AstType, &Context) -> Option<AstType>,
+);
+
+const FLAGS: &[Flag] = &[
+    (
+        "non_simd_struct",
+        |ty| ty.kind().is_non_simd_struct(),
+        |ty, ctx| ty.non_simd_struct(ctx).is_some(),
+    ),
+    (
+        "non_pointer_struct",
+        |ty| ty.kind().is_non_pointer_struct(),
+        |ty, ctx| ty.non_pointer_struct(ctx).is_some(),
+    ),
+    ("is_bool", |ty| ty.is_bool(), AstType::is_bool),
+    (
+        "is_none_type",
+        |ty| ty.is_none_type(),
+        AstType::is_none_type,
+    ),
+    ("is_error", |ty| ty.is_error(), AstType::is_error),
+    ("is_dtype", types::is_dtype, AstType::is_dtype),
+    (
+        "is_simd_length",
+        types::is_simd_length,
+        AstType::is_simd_length,
+    ),
+    (
+        "is_address_space",
+        types::is_address_space,
+        AstType::is_address_space,
+    ),
+    (
+        "is_nominal_string",
+        |ty| types::is_nominal_string(ty),
+        AstType::is_nominal_string,
+    ),
+    ("is_simd", |ty| ty.kind().is_simd(), AstType::is_simd),
+    ("is_int", |ty| ty.is_int(), AstType::is_int),
+    ("is_uint", |ty| ty.is_uint(), AstType::is_uint),
+    ("is_float64", |ty| ty.is_float64(), AstType::is_float64),
+    (
+        "has_host_scalar_value",
+        |ty| types::has_host_scalar_value(ty),
+        AstType::has_host_scalar_value,
+    ),
+    (
+        "is_scalar_simd",
+        |ty| types::is_scalar_simd(ty),
+        AstType::is_scalar_simd,
+    ),
+    (
+        "storage_slots",
+        |ty| types::kgen_simd_slots(ty).is_some(),
+        |ty, ctx| ty.storage_slots(ctx).is_some(),
+    ),
+    (
+        "held_vector",
+        |ty| types::storage_value_ty(ty).kind().is_simd(),
+        |ty, ctx| ty.held_vector(ctx).is_some(),
+    ),
+    (
+        "simd_slots",
+        |ty| types::simd_slots(ty).is_some(),
+        |ty, ctx| ty.simd_slots(ctx).is_some(),
+    ),
+    (
+        "is_string_literal",
+        |ty| ty.is_string_literal(),
+        AstType::is_string_literal,
+    ),
+    (
+        "is_int_literal",
+        |ty| ty.is_int_literal(),
+        AstType::is_int_literal,
+    ),
+    (
+        "is_float_literal",
+        |ty| ty.is_float_literal(),
+        AstType::is_float_literal,
+    ),
+    (
+        "is_numeric_literal",
+        |ty| ty.kind().is_numeric_literal(),
+        AstType::is_numeric_literal,
+    ),
+    (
+        "splats_to",
+        |ty| types::splats_to(ty, &SimdDtype::Known(Dtype::Bool)),
+        |ty, ctx| ty.splats_to(ctx, &SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool))),
+    ),
+    ("is_pointer", |ty| ty.is_pointer(), AstType::is_pointer),
+    (
+        "callable",
+        |ty| ty.kind().callable().is_some(),
+        |ty, ctx| ty.callable(ctx).is_some(),
+    ),
+    (
+        "generic_func",
+        |ty| ty.as_generic_func().is_some(),
+        |ty, ctx| ty.generic_func(ctx).is_some(),
+    ),
+    (
+        "value_generator",
+        |ty| ty.as_generator().is_some(),
+        |ty, ctx| ty.value_generator(ctx).is_some(),
+    ),
+    (
+        "is_pack_spread",
+        |ty| types::pack_spread(std::slice::from_ref(ty)).is_some(),
+        AstType::is_pack_spread,
+    ),
+    (
+        "list_spread",
+        |ty| types::list_spread(ty).is_some(),
+        |ty, ctx| ty.list_spread(ctx).is_some(),
+    ),
+    (
+        "variadic_pack_owned",
+        |ty| types::variadic_pack_owned(ty) == Some(true),
+        |ty, ctx| ty.variadic_pack_owned(ctx) == Some(true),
+    ),
+    (
+        "is_heterogeneous_collector",
+        types::is_heterogeneous_collector,
+        AstType::is_heterogeneous_collector,
+    ),
+    ("is_metatype", types::is_metatype, AstType::is_metatype),
+    ("is_symbolic", types::is_symbolic, AstType::is_symbolic),
+    (
+        "contains_infer",
+        types::contains_infer,
+        AstType::contains_infer,
+    ),
+    (
+        "is_conditional",
+        |ty| ty.kind().is_conditional(),
+        AstType::is_conditional,
+    ),
+    (
+        "pack_element",
+        |ty| {
+            matches!(ty.kind(), TyKind::Dependent(dependent)
+                if dependent.pack_element().is_some())
+        },
+        |ty, ctx| ty.pack_element(ctx).is_some(),
+    ),
+    (
+        "builtin_copy_is_value_read",
+        |ty| types::builtin_copy_is_value_read(ty),
+        AstType::builtin_copy_is_value_read,
+    ),
+    (
+        "trivially_register_passable_leaf",
+        |ty| types::trivially_register_passable_leaf(ty),
+        AstType::trivially_register_passable_leaf,
+    ),
+    (
+        "binder_read_takes_slot",
+        |ty| types::binder_read_takes_slot(ty),
+        AstType::binder_read_takes_slot,
+    ),
+];
+
+const PARTS: &[Part] = &[
+    (
+        "list_element",
+        |ty| types::list_element(ty).cloned(),
+        AstType::list_element,
+    ),
+    (
+        "set_element",
+        |ty| types::set_element(ty).cloned(),
+        AstType::set_element,
+    ),
+    (
+        "optional_element",
+        |ty| types::optional_element(ty).cloned(),
+        AstType::optional_element,
+    ),
+    (
+        "owned_pointer_element",
+        |ty| types::owned_pointer_element(ty).cloned(),
+        AstType::owned_pointer_element,
+    ),
+    (
+        "dict_elements",
+        |ty| types::dict_elements(ty).map(|(_, value)| value.clone()),
+        |ty, ctx| ty.dict_elements(ctx).map(|(_, value)| value),
+    ),
+    (
+        "tuple_elements",
+        |ty| types::tuple_elements(ty)?.last().copied().cloned(),
+        |ty, ctx| ty.tuple_elements(ctx)?.last().copied(),
+    ),
+    (
+        "array_element",
+        |ty| types::array_element(ty).cloned(),
+        AstType::array_element,
+    ),
+    ("simd_storage", types::simd_storage, AstType::simd_storage),
+    (
+        "pointer_element",
+        |ty| ty.pointer_element().cloned(),
+        AstType::pointer_element,
+    ),
+    (
+        "address_parts",
+        |ty| {
+            ty.kind()
+                .address_parts()
+                .map(|(element, _)| element.clone())
+        },
+        |ty, ctx| ty.address_parts(ctx).map(|(element, _)| element),
+    ),
+    (
+        "kgen_pointee",
+        |ty| ty.kind().kgen_pointee().cloned(),
+        AstType::kgen_pointee,
+    ),
+    (
+        "pointer_or_lit_ref",
+        |ty| ty.kind().pointer_or_lit_ref().map(|held| held.referent),
+        |ty, ctx| {
+            ty.pointer_or_lit_ref(ctx)
+                .map(|held| AstType(held.referent))
+        },
+    ),
+    (
+        "callable_contract",
+        |ty| types::callable_contract_ty(ty).cloned(),
+        AstType::callable_contract,
+    ),
+    (
+        "collector_pack_spread",
+        |ty| types::collector_pack_spread(ty).cloned(),
+        AstType::collector_pack_spread,
+    ),
+    (
+        "conditional_parts",
+        |ty| match ty.kind() {
+            TyKind::Dependent(dependent) => {
+                dependent.conditional_parts().map(|(_, then_ty, _)| then_ty)
+            }
+            _ => None,
+        },
+        |ty, ctx| ty.conditional_parts(ctx).map(|(_, then_ty, _)| then_ty),
+    ),
+    (
+        "default_literal",
+        |ty| Some(types::default_literal(ty)).filter(|found| found != ty),
+        |ty, ctx| Some(ty.default_literal(ctx)).filter(|found| !found.is_equal_canon(ctx, ty)),
+    ),
+    (
+        "erase_origins",
+        |ty| Some(types::erase_origins(ty)).filter(|found| found != ty),
+        |ty, ctx| Some(ty.erase_origins(ctx)).filter(|found| !found.is_equal_canon(ctx, ty)),
+    ),
+];
+
+fn id(owner: &str, slot: usize) -> ParamId {
+    ParamId::new(owner, slot)
+}
+
+fn parameter(slot: usize, name: &str, callable_bound: Option<Ty>) -> Ty {
+    TyKind::Param {
+        binder: ParamRef {
+            id: id("f", slot),
+            name: name.into(),
+        },
+        bounds: vec!["Copyable".to_string()],
+        callable_bound,
+        trait_param: None,
+    }
+    .into()
+}
+
+fn func(params: Vec<Ty>, error: Option<Ty>) -> FuncTy {
+    let count = params.len();
+    FuncTy {
+        environment: CallableEnvironment::default(),
+        params,
+        names: (0..count).map(|at| format!("x{at}")).collect(),
+        ret: Ty::none(),
+        required: vec![true; count],
+        variadic: None,
+        variadic_convention: None,
+        kw_variadic: None,
+        positional_only: None,
+        keyword_only: None,
+        raises: error.is_some(),
+        error,
+        conventions: vec![None; count],
+        ref_params: vec![None; count],
+        ref_return: None,
+        defaults: None,
+    }
+}
+
+fn function(params: Vec<Ty>) -> Ty {
+    TyKind::Func(Box::new(func(params, None))).into()
+}
+
+fn read(slot: usize, name: &str, meta: MetaTy) -> ParamExpr {
+    ParamContext::shared().decl_ref(id("f", slot), name, meta)
+}
+
+fn dependent(expr: ParamExpr) -> Ty {
+    TyKind::Dependent(DependentType::Parameter(expr)).into()
+}
+
+fn applied(name: &str, arguments: Vec<TyArg>) -> Ty {
+    TyKind::Struct(SymbolRef::new(name), arguments).into()
+}
+
+fn vector(dtype: SimdDtype, lanes: i64) -> Ty {
+    types::simd_ty_from_slots(dtype, SimdWidth::Known(lanes)).expect("a vector")
+}
+
+fn pointer(origin: Origin) -> Ty {
+    Ty::pointer(
+        Ty::int(),
+        origin,
+        &Mutability::Immutable,
+        AddressSpaceSlot::GENERIC,
+    )
+}
+
+/// `Int if b else Float64` over an open `b`.
+fn conditional() -> Ty {
+    let params = ParamContext::shared();
+    let arms = [
+        read(5, "b", MetaTy::bool()),
+        params.type_expr(&Ty::int()),
+        params.type_expr(&Ty::float64()),
+    ];
+    dependent(params.op(ParamOp::Cond, &arms).expect("a conditional"))
+}
+
+/// Types on which each query answers yes at least once and no at least once.
+fn samples() -> Vec<Ty> {
+    let params = ParamContext::shared();
+    let n = read(1, "n", MetaTy::int());
+    let dtype = read(2, "dt", MetaTy::value(types::nominal_type("DType", vec![])));
+    let types_list = read(3, "Ts", MetaTy::ParamList(Box::new(MetaTy::Type)));
+    let pack = parameter(4, "*Ts", None);
+    let flag = |value| TyArg::value(CtValue::Bool(value));
+    vec![
+        Ty::none(),
+        types::nominal_type(LangItem::NoneType.linked(), vec![]),
+        Ty::infer(),
+        Ty::self_type(),
+        Ty::int(),
+        Ty::uint(),
+        Ty::float64(),
+        Ty::bool(),
+        Ty::error(),
+        Ty::index(),
+        types::nominal_type("DType", vec![]),
+        types::simd_length_ty(),
+        types::address_space_ty(),
+        types::nominal_type(LangItem::String.linked(), vec![]),
+        vector(SimdDtype::Known(Dtype::Bool), 1),
+        vector(SimdDtype::Known(Dtype::Float32), 4),
+        vector(SimdDtype::Expr(dtype), 1),
+        types::kgen_simd_ty(Dtype::Int, 1),
+        Ty::string_literal_of("text"),
+        Ty::int_literal_of(&IntLiteral::from(7)),
+        Ty::float_literal_of(&FloatLiteral::from_int(&IntLiteral::from(7))),
+        types::list_type(Ty::int_literal_of(&IntLiteral::from(7))),
+        types::nominal_type("std$collections$list$List", vec![Ty::bool()]),
+        types::set_type(Ty::int()),
+        types::set_type_with(Ty::int(), Ty::bool()),
+        types::dict_type(Ty::int(), Ty::bool()),
+        types::nominal_type(LangItem::Optional.linked(), vec![Ty::int()]),
+        types::nominal_type(LangItem::OwnedPointer.name(), vec![Ty::int()]),
+        types::tuple_type(vec![Ty::int(), Ty::bool()]),
+        types::array_type(Ty::bool(), 3),
+        types::array_type_of(Ty::bool(), TyArg::expr(n.clone())),
+        pointer(Origin::Static),
+        Ty::kgen_pointer(Ty::bool(), AddressSpaceSlot::GENERIC),
+        Ty::lit_ref(RefTy {
+            referent: Ty::int(),
+            origin: Origin::Static,
+            mutability: Mutability::Immutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        }),
+        applied(
+            "Holder",
+            vec![TyArg::Origin(Origin::Static, OriginKind::Origin)],
+        ),
+        function(vec![Ty::int()]),
+        TyKind::GenericFunc(Box::new(GenericFuncTy {
+            decls: Vec::new(),
+            func: func(vec![Ty::int()], None),
+        }))
+        .into(),
+        Ty::generator(Vec::new(), Ty::int()),
+        parameter(0, "T", None),
+        parameter(6, "F", Some(function(vec![Ty::int()]))),
+        pack.clone(),
+        TyKind::VariadicPack(pack.clone()).into(),
+        TyKind::RuntimePack(vec![Ty::int()]).into(),
+        TyKind::Tuple(vec![pack.clone()]).into(),
+        TyKind::Tuple(vec![Ty::int()]).into(),
+        applied(
+            LangItem::VariadicPack.linked(),
+            vec![flag(true), TyArg::Ty(pack)],
+        ),
+        applied(LangItem::VariadicPack.linked(), vec![flag(false)]),
+        dependent(types_list.clone()),
+        dependent(params.list_get(&types_list, &n).expect("an element")),
+        conditional(),
+        TyKind::ParamList(Ty::int()).into(),
+        TyKind::AnyTrait(vec!["Copyable".to_string()]).into(),
+        TyKind::AnyStruct(Ty::int()).into(),
+        TyKind::Trait(vec!["Copyable".to_string()]).into(),
+        TyKind::TypeType.into(),
+    ]
+}
+
+fn handle(ctx: &Context, ty: &Ty) -> AstType {
+    AstType(import_type(ctx, ty).unwrap_or_else(|error| panic!("`{ty}`: {error}")))
+}
+
+#[test]
+fn each_flag_answers_as_tys_does() {
+    let ctx = registered_context();
+    for (query, of_ty, of_handle) in FLAGS {
+        let mut answers = [false; 2];
+        for ty in samples() {
+            let expected = of_ty(&ty);
+            answers[usize::from(expected)] = true;
+            assert_eq!(
+                of_handle(handle(&ctx, &ty), &ctx),
+                expected,
+                "{query} of `{ty}`"
+            );
+        }
+        assert_eq!(answers, [true; 2], "`{query}` has a sample for each answer");
+    }
+}
+
+#[test]
+fn each_part_is_the_one_ty_answers() {
+    let ctx = registered_context();
+    for (query, of_ty, of_handle) in PARTS {
+        let mut answers = [false; 2];
+        for ty in samples() {
+            let expected = of_ty(&ty);
+            answers[usize::from(expected.is_some())] = true;
+            let agrees = match (&expected, of_handle(handle(&ctx, &ty), &ctx)) {
+                (None, None) => true,
+                (Some(expected), Some(found)) => found.is_equal_canon(&ctx, handle(&ctx, expected)),
+                _ => false,
+            };
+            assert!(agrees, "{query} of `{ty}` is {expected:?}");
+        }
+        assert_eq!(answers, [true; 2], "`{query}` has a sample for each answer");
+    }
+}
+
+#[test]
+fn each_value_is_the_one_ty_answers() {
+    let ctx = registered_context();
+    let range = applied(
+        LangItem::FloatStridedRange.name(),
+        vec![TyArg::value(CtValue::Dtype(Dtype::Float64))],
+    );
+    for ty in samples().into_iter().chain([range]) {
+        let held = handle(&ctx, &ty);
+        assert_eq!(held.known_simd(&ctx), ty.kind().known_simd(), "`{ty}`");
+        assert_eq!(held.simd_shape(&ctx), types::simd_shape(&ty), "`{ty}`");
+        assert_eq!(
+            held.scalar_simd_dtype(&ctx),
+            types::scalar_simd_dtype(&ty),
+            "`{ty}`"
+        );
+        assert_eq!(
+            held.int_literal_value(&ctx).as_ref(),
+            ty.kind().int_literal_value(),
+            "`{ty}`"
+        );
+        assert_eq!(
+            held.float_literal_value(&ctx).as_ref(),
+            ty.kind().float_literal_value(),
+            "`{ty}`"
+        );
+        assert_eq!(
+            held.array_parts(&ctx).map(|(_, length)| length),
+            types::array_parts(&ty).map(|(_, length)| length),
+            "`{ty}`"
+        );
+        assert_eq!(
+            held.scalar_range_parts(&ctx),
+            types::scalar_range_parts(&ty),
+            "`{ty}`"
+        );
+        assert_eq!(
+            held.trait_type_bound(&ctx).as_deref(),
+            types::trait_type_bound(&ty),
+            "`{ty}`"
+        );
+        assert_eq!(
+            held.named_origins(&ctx).len(),
+            types::named_origins(&ty).len(),
+            "`{ty}`"
+        );
+    }
+}
+
+/// Equality is `Ty`'s over every pair, and a pair of pointers or of references
+/// is one where `Ty`'s is.
+#[test]
+fn equality_answers_as_tys_does() {
+    let ctx = registered_context();
+    let held: Vec<(Ty, AstType)> = samples()
+        .into_iter()
+        .map(|ty| (ty.clone(), handle(&ctx, &ty)))
+        .collect();
+    for (left, of_left) in &held {
+        for (right, of_right) in &held {
+            assert_eq!(
+                of_left.is_equal_canon(&ctx, *of_right),
+                left == right,
+                "`{left}` and `{right}`"
+            );
+            assert_eq!(
+                of_left.is_same_template(&ctx, *of_right),
+                types::same_type(left, right),
+                "`{left}` and `{right}`"
+            );
+            assert_eq!(
+                of_left.matching_pointer_parts(&ctx, *of_right).is_some(),
+                left.kind().matching_pointer_parts(right.kind()).is_some(),
+                "`{left}` and `{right}`"
+            );
+        }
+    }
+}
+
+/// A binder's name is sugar, so its two spellings are two nodes and one type.
+#[test]
+fn two_spellings_are_one_type() {
+    let ctx = registered_context();
+    for (one, other) in [
+        (parameter(0, "T", None), parameter(0, "U", None)),
+        (
+            types::list_type(parameter(0, "T", None)),
+            types::list_type(parameter(0, "U", None)),
+        ),
+    ] {
+        let (one, other) = (handle(&ctx, &one), handle(&ctx, &other));
+        assert_ne!(one.0, other.0);
+        assert!(one.is_equal_canon(&ctx, other));
+    }
+}
+
+/// An instance's symbol is another type's than its template's, which a type
+/// comparison reads as one.
+#[test]
+fn an_instance_is_its_template_to_a_type_comparison_alone() {
+    let ctx = registered_context();
+    let template = handle(&ctx, &types::nominal_type("Box", vec![Ty::int()]));
+    let instance = handle(&ctx, &types::nominal_type("Box$mono$TInt", vec![Ty::int()]));
+    assert!(!template.is_equal_canon(&ctx, instance));
+    assert!(template.is_same_template(&ctx, instance));
+}
+
+/// A generic function's own parameter is bound in its type, so the type names
+/// it nowhere, as upstream's `collectParameterReferences` answers. `Ty`'s
+/// `names_binder` reports it.
+#[test]
+fn a_signatures_own_parameter_is_no_reference() {
+    let ctx = registered_context();
+    let own = parameter(0, "T", None);
+    let generic: Ty = TyKind::GenericFunc(Box::new(GenericFuncTy {
+        decls: vec![ParamDecl::Type {
+            id: id("f", 0),
+            name: "T".to_string(),
+            bounds: vec!["Copyable".to_string()],
+            callable_bound: None,
+            trait_param: None,
+            default: None,
+            infer_only: false,
+            keyword_only: false,
+            variadic: false,
+            constraints: Vec::new(),
+        }],
+        func: func(vec![own.clone(), parameter(1, "U", None)], None),
+    }))
+    .into();
+    assert!(handle(&ctx, &own).names_binder(&ctx, &id("f", 0)));
+    let generic = handle(&ctx, &generic);
+    assert!(!generic.names_binder(&ctx, &id("f", 0)));
+    assert!(generic.names_binder(&ctx, &id("f", 1)));
+}
+
+/// Mojo's `Pointer` is `TrivialRegisterPassable` whatever its `mut` and its
+/// origin are. `Ty`'s rule asks for arguments that decode to a reference.
+#[test]
+fn a_pointer_that_holds_no_reference_is_a_leaf() {
+    let ctx = registered_context();
+    let open = applied(
+        LangItem::Pointer.linked(),
+        vec![
+            TyArg::expr(read(7, "target_mut", MetaTy::bool())),
+            TyArg::Ty(Ty::int()),
+            TyArg::Origin(Origin::Unbound, OriginKind::Origin),
+            AddressSpaceSlot::GENERIC.argument(),
+        ],
+    );
+    for ty in [open, pointer(Origin::Unbound)] {
+        let held = handle(&ctx, &ty);
+        assert!(!held.is_pointer(&ctx), "`{ty}`");
+        assert!(!types::trivially_register_passable_leaf(&ty), "`{ty}`");
+        assert!(held.trivially_register_passable_leaf(&ctx), "`{ty}`");
+    }
+}
+
+/// A `raises E` names `E`, which `Ty`'s walk of a signature leaves out.
+#[test]
+fn a_signature_mentions_its_error() {
+    let ctx = registered_context();
+    let raising: Ty = TyKind::Func(Box::new(func(vec![], Some(Ty::bool())))).into();
+    assert!(!types::mentions(&raising, &|ty| ty.is_bool()));
+    assert!(handle(&ctx, &raising).mentions(&ctx, &|ty| ty.is_bool(&ctx)));
+}

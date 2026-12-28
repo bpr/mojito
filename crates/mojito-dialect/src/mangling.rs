@@ -98,6 +98,20 @@ pub fn requirement_target(ctx: &Context, ty: TypeHandle) -> Option<String> {
     })
 }
 
+/// The function type, generic or not, that `ty` is or is bounded by.
+pub fn callable_contract(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
+    if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
+        return match &parameter.0 {
+            ParamTypeBody::Binder { callable_bound, .. } => {
+                callable_bound.and_then(|bound| callable_contract(ctx, bound))
+            }
+            _ => None,
+        };
+    }
+    let generic = dyn_cast::<GeneratorType>(ctx, ty);
+    isa::<FuncType>(ctx, generic.map_or(ty, |generic| generic.body)).then_some(ty)
+}
+
 /// The dialects' types and parameter values.
 struct HandleForm<'c>(&'c Context);
 
@@ -304,20 +318,6 @@ impl ParameterReplacer for PackSlots {
         matches!(binder, ScopedBinder::Param { owner, slot }
             if self.0.contains_key(&(owner.clone(), *slot)))
     }
-}
-
-/// The function type, generic or not, that `ty` is or is bounded by.
-fn callable_contract(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    if let Some(parameter) = dyn_cast::<ParamType>(ctx, ty) {
-        return match &parameter.0 {
-            ParamTypeBody::Binder { callable_bound, .. } => {
-                callable_bound.and_then(|bound| callable_contract(ctx, bound))
-            }
-            _ => None,
-        };
-    }
-    let generic = dyn_cast::<GeneratorType>(ctx, ty);
-    isa::<FuncType>(ctx, generic.map_or(ty, |generic| generic.body)).then_some(ty)
 }
 
 /// The `__call__` of the arguments `func` takes: its regular ones, then a

@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker has a wrapper over a dialect's type (R3568), as upstream's parser
+  has `ASTType`: `mojito_checked::ast_type::AstType`, a type's handle with the
+  queries the check asks of a type alone. Each calls the rule the passes read,
+  and equality ignores sugar. The check still types a program over `Ty`, so no
+  output changes.
+
 - The checked program and its region tree sit above the dialects (R3567), as
   upstream's `MojoParser` sits on its own, so a checked fact may hold a
   dialect's type. The program's declarations and a package's declaration

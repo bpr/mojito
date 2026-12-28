@@ -1289,10 +1289,11 @@ package's checked syntax.
 | W7.1 | R3566 (landed 2026-12-27) | The checker sits below the dialects, where upstream's parser sits above them. Landed with the context made before the check and borrowed by the checker, and with `emit_mir` and the package build in it too. What was found is below. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores) |
 | W7.1b | R3735 | A compiled program read twice is emitted again, into a second context. | No compile emits its program into two contexts. | W7.1 |
 | W7.2 | R3567 (landed 2026-12-27) | The checked facts sit below the dialects, so none can hold a dialect's type. Landed with the declarations and a package's records of its own in `mojito-dialect`, and a call's checked form still in `mojito-checked`. What was found is below. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
-| W7.3 | R3568 | The checker has no wrapper over a dialect type. | Each query answers as `Ty`'s does over the types of the corpus's checked programs. | W7.2 |
+| W7.3 | R3568 (landed 2026-12-27) | The checker has no wrapper over a dialect type. Landed as `mojito_checked::ast_type::AstType`, with the queries on a type alone. What was found is below. | Each query answers as `Ty`'s does over the types of the corpus's checked programs, but for the cases below. | W7.2 |
+| W7.3a | R3736 | A function type's handle does not say whose defaults its arguments take. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
 | W7.4 | R3569 | A type is spelled in a diagnostic from its `Ty`. | Both spell every type of the corpus's checked programs alike. | W7.3 |
-| W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3, R2144 (one generator type) |
-| W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3 |
+| W7.5 | R3570 | Coercions and callable contracts are decided over `Ty`. | Each answers alike in both forms over the pairs the corpus's checks ask about. | W7.3a, R2144 (one generator type) |
+| W7.6 | R3571 | A package's types decode to `Ty`, which each use then copies. | A decoded type is a handle, and a `Ty` is made only for a reader `waist-w7b` has yet to move. | W7.3a |
 | W7.7 | R3572 | The checker's declaration tables hold `Ty`. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
 | W7.8 | R3573 | An annotation resolves to a `Ty`. | Resolving an annotation gives an `AstType`. | W7.7 |
 | W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.8 |
@@ -2123,6 +2124,27 @@ package's checked syntax.
   - An edit to a dialect now rebuilds `mojito-checked` and `mojito-hir` too, and
     an edit to `checked.rs` no longer rebuilds the dialects, the VM, or the
     elaborator.
+- What R3568 (W7.3) found, on 2026-12-27:
+  - A type's handle and its `Ty` answer alike over 4,094,581 types and
+    403 million pairs, those live at the end of the check of each of the
+    corpus's 2,574 programs that pass it, but for the cases below.
+  - Two function types that differ in whose defaults they take are one handle
+    (R3736): 30 pairs in three programs, and four of `names_binder`'s answers.
+  - Three answers are upstream's where `Ty`'s are not, and stay:
+    - `names_binder` reports free references alone, as upstream's
+      `collectParameterReferences` does, so a generic function does not name
+      its own parameter. The checker's callers are listed in R3572, R3574, and
+      R3577.
+    - `trivially_register_passable_leaf` holds of every `Pointer`, one whose
+      `mut` or origin decodes to no reference among them.
+    - `mentions` reads a function's `raises` type.
+  - `erase_origins` erases a value argument's own type too, where `Ty`'s
+    leaves a `StringSpan`'s. The two spell alike.
+  - The queries that read a declaration (`isCopyable`, `doesConformTo`,
+    `getDecl`) take upstream's `SharedState`. They wait for the tables (R3572,
+    R3575).
+  - `AstType` has no `==` and no hash. A handle's own keep sugar.
+  - An overload set has no handle, as upstream has no type for one.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

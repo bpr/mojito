@@ -247,7 +247,9 @@ importer read of a package: the file, whose units are checked programs, and the
 name lookups over the modules a link reached (`PackageScope`). An importer
 lends the package's context the emission of its units
 (`dialect::package::UnitEmission`), as upstream's `ModuleLoader` sits above
-the passes that run over what it loads.
+the passes that run over what it loads. `mojito-checked`'s `ast_type` holds
+`AstType`, upstream's `ASTType`: a dialect type's handle with the queries the
+check asks of a type alone, each of which calls the rule the passes read.
 
 ## Big Picture
 

@@ -1,0 +1,712 @@
+//! A dialect's type as the check reads one, upstream's `ASTType`
+//! (`MojoParser/ASTType.h`): the type's handle, with the queries the parser
+//! asks of a type alone.
+//!
+//! Each query takes the context the handle is a node of, and calls the rule
+//! of the dialects' that decides it wherever a pass asks the same question.
+//! A query that reads a declaration, whether a type is `Copyable` among them,
+//! is the checker's, which holds the declaration tables.
+
+use std::cell::Ref;
+
+use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
+use mojito_dialect::instantiation;
+use mojito_dialect::kgen::declared_params::{computed_spread, type_arguments};
+use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
+use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::value::{self, PayloadValue};
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode, PayloadOp, order};
+use mojito_dialect::kgen::parameter_evaluator::parameter_references;
+use mojito_dialect::kgen::parameter_replacer::spreads_pack;
+use mojito_dialect::kgen::types::{
+    FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
+    SimdType, SimdWidthSlot, StructType as LiteralStructType, TypeType,
+};
+use mojito_dialect::kgen::utils;
+use mojito_dialect::lit::origin::OriginKey;
+use mojito_dialect::lit::type_decl_info;
+use mojito_dialect::lit::types::{MetaType, RefType, StructType, TraitType};
+use mojito_dialect::mangling;
+use mojito_dialect::mojito::{InferType, RuntimePackType, VariadicPackType};
+use mojito_dialect::pop::memory;
+use mojito_dialect::type_facts;
+use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
+use mojito_dialect::variadic_list;
+use mojito_types::param_expr::{ParamId, ParamOp};
+use mojito_types::types::SCALAR_RANGE_FAMILY;
+use pliron::context::Context;
+use pliron::r#type::{Type, TypeHandle};
+
+/// A type of the program, a node of the compile's one context.
+///
+/// It has no `==`: a handle's own keeps the sugar a type is spelled with, and
+/// two types are compared by [`AstType::is_equal_canon`].
+#[derive(Clone, Copy, Debug)]
+pub struct AstType(pub TypeHandle);
+
+impl From<TypeHandle> for AstType {
+    fn from(ty: TypeHandle) -> Self {
+        Self(ty)
+    }
+}
+
+impl From<AstType> for TypeHandle {
+    fn from(ty: AstType) -> Self {
+        ty.0
+    }
+}
+
+/// The type itself, and its equality.
+impl AstType {
+    /// The type as a `T`, when it is one: upstream's `dyn_cast<T>`.
+    #[must_use]
+    pub fn dyn_cast<T: Type>(self, ctx: &Context) -> Option<Ref<'_, T>> {
+        dyn_cast(ctx, self.0)
+    }
+
+    /// Whether the type is a `T`: upstream's `isa<T>`.
+    #[must_use]
+    pub fn isa<T: Type>(self, ctx: &Context) -> bool {
+        isa::<T>(ctx, self.0)
+    }
+
+    /// Whether the two are one type, whatever sugar spells each: upstream's
+    /// `isEqualCanon`.
+    #[must_use]
+    pub fn is_equal_canon(self, ctx: &Context, other: Self) -> bool {
+        order::same_type(ctx, self.0, other.0)
+    }
+
+    /// Whether the two are one type as a type comparison (`T == Int`) decides
+    /// it, an instance of a struct being the struct it instantiates.
+    #[must_use]
+    pub fn is_same_template(self, ctx: &Context, other: Self) -> bool {
+        order::same_template(ctx, self.0, other.0)
+    }
+
+    /// Whether `holds` answers for the type or for any type nested in it.
+    #[must_use]
+    pub fn mentions(self, ctx: &Context, holds: &dyn Fn(Self) -> bool) -> bool {
+        utils::mentions(ctx, self.0, &|ty| holds(Self(ty)))
+    }
+}
+
+/// Structs, and the library structs the language names.
+impl AstType {
+    /// The struct application the type is, any but a `SIMD`'s.
+    #[must_use]
+    pub fn non_simd_struct(self, ctx: &Context) -> Option<Ref<'_, StructType>> {
+        domain::declared_struct(ctx, self.0)
+    }
+
+    /// The struct application the type is, any but a `SIMD`'s or a
+    /// `Pointer`'s.
+    #[must_use]
+    pub fn non_pointer_struct(self, ctx: &Context) -> Option<Ref<'_, StructType>> {
+        self.non_simd_struct(ctx).filter(|_| !self.is_pointer(ctx))
+    }
+
+    #[must_use]
+    pub fn is_bool(self, ctx: &Context) -> bool {
+        is_struct(ctx, self.0, LangItem::Bool)
+    }
+
+    /// Whether the type is `None`'s: upstream's `isNoneType`.
+    #[must_use]
+    pub fn is_none_type(self, ctx: &Context) -> bool {
+        is_struct(ctx, self.0, LangItem::NoneType)
+    }
+
+    #[must_use]
+    pub fn is_error(self, ctx: &Context) -> bool {
+        is_struct(ctx, self.0, LangItem::Error)
+    }
+
+    #[must_use]
+    pub fn is_dtype(self, ctx: &Context) -> bool {
+        is_struct(ctx, self.0, LangItem::DType)
+    }
+
+    #[must_use]
+    pub fn is_simd_length(self, ctx: &Context) -> bool {
+        domain::is_simd_length(ctx, self.0)
+    }
+
+    #[must_use]
+    pub fn is_address_space(self, ctx: &Context) -> bool {
+        is_struct(ctx, self.0, LangItem::AddressSpace)
+    }
+
+    /// Whether the type is the nominal `String`.
+    #[must_use]
+    pub fn is_nominal_string(self, ctx: &Context) -> bool {
+        domain::is_string(ctx, self.0)
+    }
+
+    /// The element of a `List`.
+    #[must_use]
+    pub fn list_element(self, ctx: &Context) -> Option<Self> {
+        self.sole_argument(ctx, LangItem::List.linked())
+    }
+
+    /// The element of a `Set`, its hasher spelled or not.
+    #[must_use]
+    pub fn set_element(self, ctx: &Context) -> Option<Self> {
+        match *self.type_arguments_of(ctx, LangItem::Set.linked())? {
+            [element] | [element, _] => Some(Self(element)),
+            _ => None,
+        }
+    }
+
+    /// The payload of an `Optional`.
+    #[must_use]
+    pub fn optional_element(self, ctx: &Context) -> Option<Self> {
+        self.sole_argument(ctx, LangItem::Optional.linked())
+    }
+
+    /// The pointee of an `OwnedPointer`.
+    #[must_use]
+    pub fn owned_pointer_element(self, ctx: &Context) -> Option<Self> {
+        self.sole_argument(ctx, LangItem::OwnedPointer.name())
+    }
+
+    /// The key and the value of a `Dict`, its hasher spelled or not.
+    #[must_use]
+    pub fn dict_elements(self, ctx: &Context) -> Option<(Self, Self)> {
+        match *self.type_arguments_of(ctx, LangItem::Dict.linked())? {
+            [key, value] | [key, value, _] => Some((Self(key), Self(value))),
+            _ => None,
+        }
+    }
+
+    /// The elements of a `Tuple` spelled element by element.
+    #[must_use]
+    pub fn tuple_elements(self, ctx: &Context) -> Option<Vec<Self>> {
+        let elements = type_facts::tuple_elements(ctx, self.0)?;
+        Some(elements.into_iter().map(Self).collect())
+    }
+
+    /// The element of an `Array`, its length known or not.
+    #[must_use]
+    pub fn array_element(self, ctx: &Context) -> Option<Self> {
+        self.array_arguments(ctx).map(|(element, _)| element)
+    }
+
+    /// The element and the length of an `Array` of a known length.
+    #[must_use]
+    pub fn array_parts(self, ctx: &Context) -> Option<(Self, i64)> {
+        let (element, length) = self.array_arguments(ctx)?;
+        match length.get(ctx).node.as_constant()? {
+            PayloadValue::Int(length) => Some((element, *length)),
+            _ => None,
+        }
+    }
+
+    /// The family and the dtype of a scalar range struct, by its bare or
+    /// module-qualified name, at one known dtype.
+    #[must_use]
+    pub fn scalar_range_parts(self, ctx: &Context) -> Option<(&'static str, Dtype)> {
+        let applied = self.dyn_cast::<StructType>(ctx)?;
+        let family = SCALAR_RANGE_FAMILY
+            .iter()
+            .chain(std::iter::once(&LangItem::FloatStridedRange))
+            .map(|family| family.name())
+            .find(|family| names(&applied.symbol, family))?;
+        match applied.args.as_slice() {
+            [PayloadTyArg::Val(dtype)] => {
+                domain::dtype_value(dtype.get(ctx).node.as_constant()?).map(|dtype| (family, dtype))
+            }
+            _ => None,
+        }
+    }
+
+    fn array_arguments(self, ctx: &Context) -> Option<(Self, ParamKey)> {
+        let applied = self.dyn_cast::<StructType>(ctx)?;
+        match applied.args.as_slice() {
+            [PayloadTyArg::Ty(element), PayloadTyArg::Val(length)]
+                if names(&applied.symbol, LangItem::Array.linked()) =>
+            {
+                Some((Self(*element), *length))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type arguments of an application of the library struct `item`,
+    /// each of whose arguments is a type.
+    fn type_arguments_of(self, ctx: &Context, item: &str) -> Option<Vec<TypeHandle>> {
+        let applied = self.dyn_cast::<StructType>(ctx)?;
+        names(&applied.symbol, item)
+            .then(|| type_arguments(&applied.args))
+            .flatten()
+    }
+
+    fn sole_argument(self, ctx: &Context, item: &str) -> Option<Self> {
+        match *self.type_arguments_of(ctx, item)? {
+            [element] => Some(Self(element)),
+            _ => None,
+        }
+    }
+}
+
+/// Vectors, their storage, and the literals that materialize to them.
+impl AstType {
+    /// The slots of a `SIMD`, known or not.
+    #[must_use]
+    pub fn simd(self, ctx: &Context) -> Option<SimdType> {
+        domain::vector(ctx, self.0)
+    }
+
+    #[must_use]
+    pub fn is_simd(self, ctx: &Context) -> bool {
+        self.simd(ctx).is_some()
+    }
+
+    /// The dtype and the lane count of a `SIMD` that knows both.
+    #[must_use]
+    pub fn known_simd(self, ctx: &Context) -> Option<(Dtype, i64)> {
+        domain::known(ctx, &self.simd(ctx)?)
+    }
+
+    #[must_use]
+    pub fn is_int(self, ctx: &Context) -> bool {
+        self.known_simd(ctx) == Some((Dtype::Int, 1))
+    }
+
+    #[must_use]
+    pub fn is_uint(self, ctx: &Context) -> bool {
+        self.known_simd(ctx) == Some((Dtype::UInt, 1))
+    }
+
+    #[must_use]
+    pub fn is_float64(self, ctx: &Context) -> bool {
+        self.known_simd(ctx) == Some((Dtype::Float64, 1))
+    }
+
+    /// Whether the type is `Int`, `UInt`, or `Float64`, whose operators the
+    /// check types on a path of their own. Unlike [`domain::is_host_scalar`]
+    /// it leaves out their storage, no type of a source operand.
+    #[must_use]
+    pub fn has_host_scalar_value(self, ctx: &Context) -> bool {
+        matches!(
+            self.known_simd(ctx),
+            Some((Dtype::Int | Dtype::UInt | Dtype::Float64, 1))
+        )
+    }
+
+    /// The dtype and the lane count of a `SIMD` that knows both, or of the
+    /// scalar a numeric literal materializes to.
+    #[must_use]
+    pub fn simd_shape(self, ctx: &Context) -> Option<(Dtype, i64)> {
+        self.literal_shape(ctx).or_else(|| self.known_simd(ctx))
+    }
+
+    /// The slots of a `SIMD`, known or not, or those of the scalar a numeric
+    /// literal materializes to.
+    #[must_use]
+    pub fn simd_slots(self, ctx: &Context) -> Option<SimdType> {
+        self.simd(ctx).or_else(|| {
+            let (dtype, width) = self.literal_shape(ctx)?;
+            Some(SimdType {
+                width: SimdWidthSlot::Known(width),
+                dtype: SimdDtypeSlot::Known(PayloadDtype(dtype)),
+            })
+        })
+    }
+
+    /// Whether the type is a `SIMD` of one lane, whatever its dtype.
+    #[must_use]
+    pub fn is_scalar_simd(self, ctx: &Context) -> bool {
+        self.simd(ctx)
+            .is_some_and(|held| held.width == SimdWidthSlot::Known(1))
+    }
+
+    /// The dtype of a `SIMD` of one lane, when it is known.
+    #[must_use]
+    pub fn scalar_simd_dtype(self, ctx: &Context) -> Option<Dtype> {
+        self.known_simd(ctx)
+            .and_then(|(dtype, lanes)| (lanes == 1).then_some(dtype))
+    }
+
+    /// The `!kgen.simd` a `SIMD` stores.
+    #[must_use]
+    pub fn simd_storage(self, ctx: &Context) -> Option<Self> {
+        type_facts::simd_storage(ctx, self.0).map(Self)
+    }
+
+    /// The slots of a `!kgen.simd`, but for a pointer's `address` lanes.
+    #[must_use]
+    pub fn storage_slots(self, ctx: &Context) -> Option<SimdType> {
+        domain::storage(ctx, self.0)
+    }
+
+    /// The slots of a `SIMD` or of its storage, whose constants and lanes are
+    /// the same.
+    #[must_use]
+    pub fn held_vector(self, ctx: &Context) -> Option<SimdType> {
+        domain::held_vector(ctx, self.0)
+    }
+
+    /// The `value` argument of a literal's type of the kind `kind`.
+    #[must_use]
+    pub fn literal_slot(self, ctx: &Context, kind: LiteralKind) -> Option<ParamKey> {
+        domain::literal_slot(ctx, self.0).and_then(|(found, slot)| (found == kind).then_some(slot))
+    }
+
+    #[must_use]
+    pub fn is_string_literal(self, ctx: &Context) -> bool {
+        type_decl_info::is_string_literal(ctx, self.0)
+    }
+
+    #[must_use]
+    pub fn is_int_literal(self, ctx: &Context) -> bool {
+        self.literal_slot(ctx, LiteralKind::Int).is_some()
+    }
+
+    #[must_use]
+    pub fn is_float_literal(self, ctx: &Context) -> bool {
+        self.literal_slot(ctx, LiteralKind::Float).is_some()
+    }
+
+    #[must_use]
+    pub fn is_numeric_literal(self, ctx: &Context) -> bool {
+        domain::is_numeric_literal(ctx, self.0)
+    }
+
+    /// The value of an integer literal whose type carries it.
+    #[must_use]
+    pub fn int_literal_value(self, ctx: &Context) -> Option<IntLiteral> {
+        let slot = self.literal_slot(ctx, LiteralKind::Int)?;
+        match slot.get(ctx).node.as_constant()? {
+            PayloadValue::PopIntLiteral(digits) => value::int_literal(digits).ok(),
+            _ => None,
+        }
+    }
+
+    /// The value of a float literal whose type carries it.
+    #[must_use]
+    pub fn float_literal_value(self, ctx: &Context) -> Option<FloatLiteral> {
+        let slot = self.literal_slot(ctx, LiteralKind::Float)?;
+        match slot.get(ctx).node.as_constant()? {
+            PayloadValue::PopFloatLiteral(text) => value::float_literal(text).ok(),
+            _ => None,
+        }
+    }
+
+    /// The type with each literal type in it the runtime type that literal
+    /// materializes to when no context selects another.
+    #[must_use]
+    pub fn default_literal(self, ctx: &Context) -> Self {
+        Self(instantiation::default_literal(ctx, self.0))
+    }
+
+    /// Whether a value of the type fills every lane of a vector of `dtype`.
+    ///
+    /// An integer literal fits any lane and a float literal a float or an
+    /// open one, whose fit the instantiation judges. A `Bool` fits a `bool`
+    /// lane, and any other value is a vector of one lane of the same dtype.
+    #[must_use]
+    pub fn splats_to(self, ctx: &Context, dtype: &SimdDtypeSlot) -> bool {
+        let known = match dtype {
+            SimdDtypeSlot::Known(dtype) => Some(dtype.0),
+            SimdDtypeSlot::Address | SimdDtypeSlot::Expr(_) => None,
+        };
+        match domain::literal_slot(ctx, self.0) {
+            Some((LiteralKind::Int, _)) => return true,
+            Some((LiteralKind::Float, _)) => return known.is_none_or(Dtype::is_float),
+            Some((LiteralKind::String, _)) | None => {}
+        }
+        if self.is_bool(ctx) {
+            return known == Some(Dtype::Bool);
+        }
+        self.simd(ctx).is_some_and(|held| {
+            held.width == SimdWidthSlot::Known(1)
+                && match (&held.dtype, dtype) {
+                    (SimdDtypeSlot::Expr(held), SimdDtypeSlot::Expr(dtype)) => {
+                        order::same(ctx, *held, *dtype)
+                    }
+                    (held, dtype) => held == dtype,
+                }
+        })
+    }
+
+    /// The scalar a numeric literal materializes to.
+    fn literal_shape(self, ctx: &Context) -> Option<(Dtype, i64)> {
+        match domain::literal_slot(ctx, self.0)?.0 {
+            LiteralKind::Int => Some((Dtype::Int, 1)),
+            LiteralKind::Float => Some((Dtype::Float64, 1)),
+            LiteralKind::String => None,
+        }
+    }
+}
+
+/// Pointers and references.
+impl AstType {
+    /// Whether the type is a `Pointer` whose arguments spell the reference it
+    /// holds.
+    #[must_use]
+    pub fn is_pointer(self, ctx: &Context) -> bool {
+        memory::holds_reference(ctx, self.0)
+    }
+
+    /// The `!lit.ref` a `Pointer` holds.
+    #[must_use]
+    pub fn pointer_lit_ref(self, ctx: &Context) -> Option<RefType> {
+        memory::pointer_struct(ctx, self.0)?.reference(ctx)
+    }
+
+    /// The `!lit.ref` a `Pointer` holds, or the one the type is, when a
+    /// pointer could hold it.
+    #[must_use]
+    pub fn pointer_or_lit_ref(self, ctx: &Context) -> Option<RefType> {
+        type_facts::pointer_or_lit_ref(ctx, self.0)
+    }
+
+    /// The `!lit.ref`s of two `Pointer`s, or of two references.
+    #[must_use]
+    pub fn matching_pointer_parts(self, ctx: &Context, other: Self) -> Option<(RefType, RefType)> {
+        (self.isa::<RefType>(ctx) == other.isa::<RefType>(ctx))
+            .then(|| {
+                self.pointer_or_lit_ref(ctx)
+                    .zip(other.pointer_or_lit_ref(ctx))
+            })
+            .flatten()
+    }
+
+    /// The pointee of a `Pointer`.
+    #[must_use]
+    pub fn pointer_element(self, ctx: &Context) -> Option<Self> {
+        self.pointer_lit_ref(ctx)
+            .map(|reference| Self(reference.referent))
+    }
+
+    /// The pointee and the address space of a `Pointer`, a `!kgen.pointer`,
+    /// or a `!lit.ref`.
+    #[must_use]
+    pub fn address_parts(self, ctx: &Context) -> Option<(Self, PayloadAddressSpace)> {
+        memory::address_parts(ctx, self.0).map(|(element, space)| (Self(element), space))
+    }
+
+    /// The address space of a `Pointer`, a `!kgen.pointer`, or a `!lit.ref`.
+    #[must_use]
+    pub fn pointer_address_space(self, ctx: &Context) -> Option<PayloadAddressSpace> {
+        memory::address_space(ctx, self.0)
+    }
+
+    /// The pointee of a `!kgen.pointer`.
+    #[must_use]
+    pub fn kgen_pointee(self, ctx: &Context) -> Option<Self> {
+        self.dyn_cast::<PointerType>(ctx)
+            .map(|pointer| Self(pointer.element))
+    }
+
+    /// The loan-tracked origins the type names.
+    #[must_use]
+    pub fn named_origins(self, ctx: &Context) -> Vec<OriginKey> {
+        type_facts::named_origins(ctx, self.0)
+    }
+
+    /// The type with its origins erased, as an instance's key holds it.
+    #[must_use]
+    pub fn erase_origins(self, ctx: &Context) -> Self {
+        Self(type_facts::erase_origins(ctx, self.0))
+    }
+}
+
+/// Function types and generators.
+impl AstType {
+    /// The signature of a function type, generic or not.
+    #[must_use]
+    pub fn callable(self, ctx: &Context) -> Option<FuncType> {
+        utils::function(ctx, self.0)
+    }
+
+    /// The generator a generic function's type is.
+    #[must_use]
+    pub fn generic_func(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
+        self.dyn_cast::<GeneratorType>(ctx)
+            .filter(|generator| isa::<FuncType>(ctx, generator.body))
+    }
+
+    /// The generator the type is, when applying it yields no function.
+    #[must_use]
+    pub fn value_generator(self, ctx: &Context) -> Option<Ref<'_, GeneratorType>> {
+        self.dyn_cast::<GeneratorType>(ctx)
+            .filter(|generator| !isa::<FuncType>(ctx, generator.body))
+    }
+
+    /// The function type, generic or not, the type is or, a type parameter,
+    /// is bounded by.
+    #[must_use]
+    pub fn callable_contract(self, ctx: &Context) -> Option<Self> {
+        mangling::callable_contract(ctx, self.0).map(Self)
+    }
+}
+
+/// Packs and the collectors that hold them.
+impl AstType {
+    /// Whether the type spreads a pack (`*Ts`).
+    #[must_use]
+    pub fn is_pack_spread(self, ctx: &Context) -> bool {
+        spreads_pack(ctx, self.0)
+    }
+
+    /// The list the type spreads, when it is one computed from packs still
+    /// open.
+    #[must_use]
+    pub fn list_spread(self, ctx: &Context) -> Option<ParamKey> {
+        computed_spread(ctx, self.0)
+    }
+
+    /// Whether a `VariadicPack` owns its elements; `None` for any other type.
+    #[must_use]
+    pub fn variadic_pack_owned(self, ctx: &Context) -> Option<bool> {
+        variadic_list::pack_owned(ctx, self.0)
+    }
+
+    /// The pack a collector's type spreads while the pack is a parameter.
+    #[must_use]
+    pub fn collector_pack_spread(self, ctx: &Context) -> Option<Self> {
+        if let Some(pack) = self.dyn_cast::<VariadicPackType>(ctx) {
+            return Some(Self(pack.0)).filter(|pack| pack.is_pack_spread(ctx));
+        }
+        variadic_list::pack_spread(ctx, self.0).map(Self)
+    }
+
+    /// Whether the type is a heterogeneous collector's: a `VariadicPack`, or
+    /// an owned collector's pack storage.
+    #[must_use]
+    pub fn is_heterogeneous_collector(self, ctx: &Context) -> bool {
+        if let Some(pack) = self.dyn_cast::<VariadicPackType>(ctx) {
+            return spreads_pack(ctx, pack.0);
+        }
+        if let Some(storage) = self.dyn_cast::<LiteralStructType>(ctx) {
+            return matches!(storage.0.as_slice(), [sole] if spreads_pack(ctx, *sole));
+        }
+        self.isa::<RuntimePackType>(ctx) || self.variadic_pack_owned(ctx).is_some()
+    }
+}
+
+/// Metatypes, and the parameters a type is or names.
+impl AstType {
+    /// Whether the type is that of a type or a trait read as a value, which no
+    /// run-time value has.
+    #[must_use]
+    pub fn is_metatype(self, ctx: &Context) -> bool {
+        self.isa::<MetaType>(ctx) || self.isa::<TraitType>(ctx) || self.isa::<TypeType>(ctx)
+    }
+
+    /// The traits every type of a trait type conforms to: the trait type's
+    /// own, or the bound of the trait-valued parameter the type reads.
+    #[must_use]
+    pub fn trait_type_bound(self, ctx: &Context) -> Option<Vec<String>> {
+        if let Some(held) = self.dyn_cast::<TraitType>(ctx) {
+            return Some(held.0.clone());
+        }
+        let bound = dyn_cast::<MetaType>(ctx, self.expression(ctx)?.get(ctx).ty)?.0;
+        dyn_cast::<TraitType>(ctx, bound).map(|held| held.0.clone())
+    }
+
+    /// Whether the type names something only an instantiation resolves.
+    #[must_use]
+    pub fn is_symbolic(self, ctx: &Context) -> bool {
+        utils::is_parametric(ctx, self.0)
+    }
+
+    /// Whether inference has yet to solve a type in the type.
+    #[must_use]
+    pub fn contains_infer(self, ctx: &Context) -> bool {
+        self.mentions(ctx, &|ty| ty.isa::<InferType>(ctx))
+    }
+
+    /// Whether the type names the parameter `binder` where no signature in it
+    /// declares it, as upstream's `collectParameterReferences` reports one.
+    #[must_use]
+    pub fn names_binder(self, ctx: &Context, binder: &ParamId) -> bool {
+        parameter_references(ctx, &PayloadTyArg::Ty(self.0)).is_ok_and(|references| {
+            references.iter().any(|reference| {
+                *reference.owner == *binder.owner && reference.slot == binder.slot as u64
+            })
+        })
+    }
+
+    /// The condition and the arms of a conditional type (`Int if n > 0 else
+    /// Float64`) whose condition is still open.
+    #[must_use]
+    pub fn conditional_parts(self, ctx: &Context) -> Option<(ParamKey, Self, Self)> {
+        match &self.expression(ctx)?.get(ctx).node {
+            PayloadNode::Op {
+                op: PayloadOp(ParamOp::Cond),
+                operands,
+            } => match operands.as_slice() {
+                [condition, then_ty, else_ty] => Some((
+                    *condition,
+                    Self(resolve(ctx, *then_ty)),
+                    Self(resolve(ctx, *else_ty)),
+                )),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_conditional(self, ctx: &Context) -> bool {
+        self.conditional_parts(ctx).is_some()
+    }
+
+    /// The pack and the index the type is an element of, while the pack is a
+    /// parameter.
+    #[must_use]
+    pub fn pack_element(self, ctx: &Context) -> Option<(ParamKey, ParamKey)> {
+        match &self.expression(ctx)?.get(ctx).node {
+            PayloadNode::ListGet { list, index } => Some((*list, *index)),
+            _ => None,
+        }
+    }
+
+    /// The expression a type denotes that is no type parameter, `Self`, or
+    /// associated type.
+    fn expression(self, ctx: &Context) -> Option<ParamKey> {
+        match &self.dyn_cast::<ParamType>(ctx)?.0 {
+            ParamTypeBody::Expr(key) => Some(*key),
+            _ => None,
+        }
+    }
+}
+
+/// How a value of the type is held.
+impl AstType {
+    /// Whether `Copyable.copy` on a value of the type has no callee.
+    #[must_use]
+    pub fn builtin_copy_is_value_read(self, ctx: &Context) -> bool {
+        type_decl_info::builtin_copy_is_value_read(ctx, self.0)
+    }
+
+    /// Whether the type is a compiler-known one upstream declares
+    /// `TrivialRegisterPassable`.
+    #[must_use]
+    pub fn trivially_register_passable_leaf(self, ctx: &Context) -> bool {
+        type_decl_info::is_trivially_register_passable_leaf(ctx, self.0)
+    }
+
+    /// Whether a body reads a value parameter of the type from a frame slot,
+    /// where it reads any other as a `kgen.param.constant`.
+    #[must_use]
+    pub fn binder_read_takes_slot(self, ctx: &Context) -> bool {
+        self.isa::<VariadicPackType>(ctx) || self.isa::<ParamListType>(ctx)
+    }
+}
+
+/// Whether `symbol` is the library struct `item`, by its bare or
+/// module-qualified name.
+fn names(symbol: &str, item: &str) -> bool {
+    symbol
+        .strip_suffix(item)
+        .is_some_and(|module| module.is_empty() || module.ends_with('$'))
+}
+
+#[cfg(test)]
+mod tests;
