@@ -2,8 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Infer a method call. An element of an unbound pack dispatches through
@@ -34,21 +32,17 @@ impl Checker<'_> {
         let mut conformers: Vec<String> = self
             .structs_declaring(method)
             .filter(|(name, info)| {
-                let implementation =
-                    Ty::new(TyKind::Struct(SymbolRef::new(*name), info.self_arguments()));
-                bounds
-                    .iter()
-                    .all(|bound| self.conforms_to(self.asked(&implementation), bound))
+                let implementation = self.seam.applied(name, &info.self_arguments());
+                implementation.is_ok_and(|implementation| {
+                    (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
+                })
             })
             .flat_map(|(name, info)| {
-                let self_ty = Ty::new(TyKind::Struct(
-                    SymbolRef::new(name.clone()),
-                    info.self_arguments(),
-                ));
+                let self_ty = self.instance_of(name, &info.self_arguments()).ok();
                 info.methods[method]
                     .iter()
                     .map(|signature| {
-                        selected_method_symbol(name, method, signature, Some(&self_ty))
+                        selected_method_symbol(name, method, signature, self_ty.as_ref())
                     })
                     .collect::<Vec<_>>()
             })
@@ -199,7 +193,7 @@ impl Checker<'_> {
         let call_error = resolved
             .raises
             .then(|| resolved.error.clone().unwrap_or_else(Ty::error))
-            .filter(|error| *error != TyKind::Never);
+            .filter(|error| !self.is_never(error));
         if let Some(error) = &call_error {
             self.require_call_error(
                 span.clone(),
@@ -244,7 +238,7 @@ impl Checker<'_> {
                     reference_result: reference_result.clone(),
                     boundary,
                 },
-            );
+            )?;
         }
         Ok(reference_result.map_or_else(
             || {

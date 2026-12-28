@@ -11,9 +11,11 @@ use super::indexing::SubscriptLValue;
 use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_common::timing;
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
+use mojito_dialect::lit::signature::PayloadEnvironment;
+use mojito_dialect::lit::types::TraitType;
 use mojito_symbol::symbol::OverloadLookup;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 
 impl Checker<'_> {
@@ -969,10 +971,10 @@ impl Checker<'_> {
     /// bound as the call `x.__iadd__(y)` would. A parameter whose bounds do
     /// not keeps the builtin operator path.
     pub(super) fn bound_inplace_operator(&self, ty: &Ty, op: InfixOp) -> bool {
-        let Some(bounds) = self
-            .refined_bound(self.asked(ty))
-            .filter(|_| matches!(ty.kind(), TyKind::Param { .. }) || ty.kind().is_conditional())
-        else {
+        let Some(bounds) = self.refined_bound(self.asked(ty)).filter(|_| {
+            let ty = self.asked(ty);
+            ty.is_type_parameter(self.ctx) || ty.is_conditional(self.ctx)
+        }) else {
             return false;
         };
         op.inplace_dunder()
@@ -1020,7 +1022,7 @@ impl Checker<'_> {
             dunder,
             MethodCallArguments::ordinary(args, &[]),
         )?;
-        if ret != TyKind::None {
+        if !self.asked(&ret).isa::<NoneType>(self.ctx) {
             return Err(TypeError::TypeMismatch {
                 expected: "None".to_string(),
                 found: ret.to_string(),
@@ -1231,13 +1233,12 @@ impl Checker<'_> {
                     &HashMap::new(),
                     receiver.as_ref(),
                 );
-                let reference = match element.ty.kind() {
-                    // A reference-valued element forwards its own handle.
-                    TyKind::Ref(reference) => reference.clone(),
-                    // Any other is at the element the accessor's result
-                    // names (`origin_of(self)._get_element[idx]`); an
-                    // untracked origin stands whole.
-                    _ => mojito_types::origin::RefTy {
+                // A reference-valued element forwards its own handle. Any
+                // other is at the element the accessor's result names
+                // (`origin_of(self)._get_element[idx]`); an untracked origin
+                // stands whole.
+                let reference = self.held_reference(&element.ty).unwrap_or_else(|| {
+                    mojito_types::origin::RefTy {
                         referent: element.ty.clone(),
                         origin: source
                             .origin
@@ -1245,8 +1246,8 @@ impl Checker<'_> {
                             .unwrap_or_else(|| source.origin.clone()),
                         mutability: source.mutability.clone(),
                         address_space: source.address_space.clone(),
-                    },
-                };
+                    }
+                });
                 element.ty = reference.referent.clone();
                 element.reference = Some(reference);
             }
@@ -1336,7 +1337,7 @@ impl Checker<'_> {
                 }
                 self.record_at(value.source_span()).reference_value_use = Some(mutable);
                 self.record_at(stmt.source_span()).binding_ty =
-                    Some(Ty::new(TyKind::Ref(reference.clone())));
+                    Some(Ty::lit_ref(reference.clone()));
                 self.declare_reference(name, reference, mutable)?;
                 self.record_statement_binding(stmt, name);
                 Ok(())
@@ -1454,7 +1455,7 @@ impl Checker<'_> {
                         // explicit specialization (`f[...]`) materializes a
                         // generic function as a stored callable value.
                         if super::is_unbound_parametric_function(&found)
-                            && matches!(expected.kind(), TyKind::Func(_))
+                            && self.asked(&expected).isa::<FuncType>(self.ctx)
                         {
                             return Err(TypeError::GeneratorConversion {
                                 found: found.to_string(),
@@ -1525,7 +1526,7 @@ impl Checker<'_> {
                     {
                         // Explicitly specializing an Origin parameter produces
                         // a first-class, non-capturing function value whose
-                        // checked `TyKind::Func` contains the bound origin. Plain
+                        // checked function type contains the bound origin. Plain
                         // inferred function/closure values remain non-escaping,
                         // as does a bracket that binds no parameter.
                         found.clone()
@@ -1538,7 +1539,7 @@ impl Checker<'_> {
                     }
                     // A bare overload set selects no candidate without a
                     // contextual type.
-                    None if matches!(found.kind(), TyKind::Overload(_))
+                    None if found.overloads().is_some()
                         && let ExprKind::Identifier(function) = &value.kind =>
                     {
                         return Err(TypeError::OverloadedReference(function.clone()));
@@ -1717,7 +1718,7 @@ impl Checker<'_> {
                                 expected: target.to_string(),
                             });
                         }
-                        if holds_closure(&found) {
+                        if self.holds_closure(&found) {
                             return Err(TypeError::ClosureEscape);
                         }
                         // Recorded before the origins are read, as at the
@@ -2720,7 +2721,7 @@ impl Checker<'_> {
                 // converts to no return type but a generator type.
                 if !returning_reference
                     && super::is_unbound_parametric_function(&found)
-                    && !matches!(expected.kind(), TyKind::Generator(_))
+                    && !self.asked(expected).isa::<GeneratorType>(self.ctx)
                 {
                     return Err(TypeError::GeneratorConversion {
                         found: found.to_string(),
@@ -2728,7 +2729,7 @@ impl Checker<'_> {
                     });
                 }
                 if !returning_reference
-                    && (found.is_function_or_overload() || holds_closure(&found))
+                    && (found.is_function_or_overload() || self.holds_closure(&found))
                 {
                     return Err(TypeError::ClosureEscape);
                 }
@@ -3497,35 +3498,23 @@ impl Checker<'_> {
             .iter()
             .zip(&param_tys)
             .map(|(param, ty)| {
-                (!name.contains('$')
-                    && param.kind == mojito_ast::ast::ParamKind::Regular
-                    && matches!(ty.kind(), TyKind::Dependent(dependent)
-                    if dependent.expr().meta().type_traits().is_none()
-                        && !dependent.pack_element().is_some_and(|(list, _)| {
-                        self.pack_in_scope(list)
-                            || matches!(
-                                list.kind(),
-                                mojito_types::param_expr::ParamKind::TypeMember { .. }
-                            )
-                    }) && !matches!(
-                        dependent.expr().kind(),
-                        mojito_types::param_expr::ParamKind::BindParams { .. }
-                            | mojito_types::param_expr::ParamKind::Op {
-                                op: ParamOp::Cond,
-                                ..
-                            }
-                    )))
-                .then(|| {
-                    TyKind::Param {
-                        binder: synthetic_binder(&dependent_projection_spelling(&param.ty)),
-                        bounds: vec!["Movable".to_string()],
-                        callable_bound: None,
-                        trait_param: None,
-                    }
-                    .into()
-                })
+                if name.contains('$')
+                    || param.kind != mojito_ast::ast::ParamKind::Regular
+                    || !self.is_opaque_projection(self.asked(ty))
+                {
+                    return Ok(None);
+                }
+                let opaque = ParamTypeBody::Binder {
+                    binder: PayloadBinder::from_ref(&synthetic_binder(
+                        &dependent_projection_spelling(&param.ty),
+                    )),
+                    bounds: vec!["Movable".to_string()],
+                    callable_bound: None,
+                    trait_param: None,
+                };
+                self.held_type(ParamType::get(self.ctx, opaque)).map(Some)
             })
-            .collect();
+            .collect::<Result<_, TypeError>>()?;
         for (param, (ty, opaque)) in param_tys.iter().zip(&opaque_params).enumerate() {
             let site = mojito_checked::checked::AnnotationSite::FunctionParam {
                 module: stmt.module.clone(),
@@ -3740,7 +3729,7 @@ impl Checker<'_> {
                     super::BodyResult::Returned
                 });
                 self.deferred_result_bodies
-                    .push(matches!(ret_ty.kind(), TyKind::KgenDeferred));
+                    .push(self.asked(&ret_ty).isa::<DeferredType>(self.ctx));
                 if module_level {
                     self.pack_element_views.borrow_mut().clear();
                 }
@@ -3793,7 +3782,7 @@ impl Checker<'_> {
         if result.is_ok()
             && unavailable.is_none()
             && named_result.is_none()
-            && ret_ty != TyKind::None
+            && !self.asked(&ret_ty).isa::<NoneType>(self.ctx)
             && !definitely_returns(body, &reach)
         {
             result = Err(TypeError::MissingReturn(name.clone()));
@@ -3852,7 +3841,7 @@ impl Checker<'_> {
                         mojito_types::origin::CallableEnvironment::Capturing(concrete),
                     ),
                     parameters_by_address,
-                );
+                )?;
                 self.record_at(stmt.source_span()).closure_storage = Some(Box::new(storage));
                 self.register_closure_storage(&stmt.source_span())?
                     .ok_or_else(|| {
@@ -3924,6 +3913,42 @@ impl Checker<'_> {
         result
     }
 
+    /// Whether a parameter of type `ty` is a value of an opaque element type
+    /// inside its body: a type expression of no known capabilities, an
+    /// element of a pack out of scope among them.
+    fn is_opaque_projection(&self, ty: AstType) -> bool {
+        let Some(key) = ty.expression(self.ctx) else {
+            return false;
+        };
+        let expression = key.get(self.ctx);
+        let of_known_list = || {
+            ty.pack_element(self.ctx).is_some_and(|(list, _)| {
+                matches!(list.get(self.ctx).node, PayloadNode::TypeMember { .. })
+                    || self
+                        .seam
+                        .param(list)
+                        .is_ok_and(|list| self.pack_in_scope(&list))
+            })
+        };
+        !AstType(expression.ty).isa::<TraitType>(self.ctx)
+            && !matches!(expression.node, PayloadNode::BindParams { .. })
+            && !ty.is_conditional(self.ctx)
+            && !of_known_list()
+    }
+
+    /// Whether a value of `ty` is, or stores, a closure ([`stores_closure`]).
+    /// An overload set holds one when one of its candidates is one.
+    fn holds_closure(&self, ty: &Ty) -> bool {
+        ty.overloads().map_or_else(
+            || stores_closure(self.ctx, self.asked(ty)),
+            |candidates| {
+                candidates
+                    .iter()
+                    .any(|candidate| self.holds_closure(candidate))
+            },
+        )
+    }
+
     /// The storage struct of a closure capturing `captures`, as upstream's
     /// `liftClosure` declares it: an owned field holding a `var` or moved
     /// capture's value, and a reference field to a reference capture's
@@ -3938,20 +3963,19 @@ impl Checker<'_> {
         collector: Option<mojito_checked::checked::CheckedCollector>,
         contract: Ty,
         parameters_by_address: Vec<bool>,
-    ) -> mojito_checked::checked::CheckedClosureStorage {
+    ) -> Result<mojito_checked::checked::CheckedClosureStorage, TypeError> {
         use mojito_ast::ast::CaptureKind;
         use mojito_checked::checked::{StoragePassability, StorageReference};
         use mojito_types::origin::{Mutability, Origin, OriginParamId, OriginPlace};
         let mut origin_arguments = Vec::new();
-        let fields: Vec<_> = captures
+        let fields = captures
             .iter()
             .map(|capture| {
                 // A capture of a `ref` binding holds its referent.
-                let ty = match capture.ty.kind() {
-                    TyKind::Ref(reference) if self.owner_binds_reference(capture.binding) => {
-                        reference.referent.clone()
-                    }
-                    _ => capture.ty.clone(),
+                let ty = if self.owner_binds_reference(capture.binding) {
+                    self.read_through(&capture.ty)?
+                } else {
+                    capture.ty.clone()
                 };
                 let reference = match capture.kind {
                     CaptureKind::Copy | CaptureKind::Move => None,
@@ -3974,15 +3998,15 @@ impl Checker<'_> {
                         })
                     }
                 };
-                mojito_checked::checked::CheckedStorageField {
+                Ok(mojito_checked::checked::CheckedStorageField {
                     name: capture.name.clone(),
                     by_address: capture.kind == CaptureKind::Copy && self.memory_only(&ty),
                     ty,
                     reference,
-                }
+                })
             })
-            .collect();
-        mojito_checked::checked::CheckedClosureStorage {
+            .collect::<Result<Vec<_>, TypeError>>()?;
+        Ok(mojito_checked::checked::CheckedClosureStorage {
             writes: fields.iter().any(|field| {
                 field
                     .reference
@@ -4012,7 +4036,7 @@ impl Checker<'_> {
             collector,
             uses: None,
             parameters_by_address,
-        }
+        })
     }
 
     /// The storage of the sibling closure `capture` captures: the
@@ -4335,9 +4359,7 @@ impl Checker<'_> {
             }
         }
         let declared_error = self.declared_error(*raises, raises_type.as_ref())?;
-        let effect_raises = declared_error
-            .as_ref()
-            .is_some_and(|ty| *ty != TyKind::Never);
+        let effect_raises = declared_error.as_ref().is_some_and(|ty| !self.is_never(ty));
         let referents: Vec<Ty> = caller_regular
             .iter()
             .map(|parameter| {
@@ -4411,7 +4433,12 @@ impl Checker<'_> {
             None,
             None,
         );
-        super::origins::check_member_view_return(&view_return, &ret_ty, false)?;
+        super::origins::check_member_view_return(
+            self.ctx,
+            &view_return,
+            self.asked(&ret_ty),
+            false,
+        )?;
         let accesses = self.access_contract(
             decorators,
             accesses.as_ref(),
@@ -4439,7 +4466,7 @@ impl Checker<'_> {
                 .collect::<Result<_, _>>()?,
         };
         let fn_ty = if decls.is_empty() {
-            TyKind::Func(Box::new(func)).into()
+            Ty::func(func)
         } else {
             Ty::func_generator(GenericFuncTy { decls, func })
         };
@@ -4653,13 +4680,12 @@ impl Checker<'_> {
                 let ty = field.reference.clone().map_or_else(
                     || field.ty.clone(),
                     |reference| {
-                        TyKind::Ref(mojito_types::origin::RefTy {
+                        Ty::lit_ref(mojito_types::origin::RefTy {
                             referent: field.ty.clone(),
                             origin: mojito_types::origin::Origin::Param(reference.origin),
                             mutability: reference.mutability,
                             address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
                         })
-                        .into()
                     },
                 );
                 Ok((field.name.clone(), self.table_type(ty)?))
@@ -4670,7 +4696,7 @@ impl Checker<'_> {
             .iter()
             .cloned()
             .map(TyArg::origin)
-            .collect();
+            .collect::<Vec<_>>();
         let mut methods = MethodTable::default();
         if let Some(call) = closure_call_method(self.ctx, &contract, storage.collector.as_ref())? {
             methods
@@ -4708,7 +4734,7 @@ impl Checker<'_> {
             },
         );
         self.closure_sites.insert(name.clone(), site.clone());
-        Ok(Some(TyKind::Struct(SymbolRef::new(name), arguments).into()))
+        self.instance_of(&name, &arguments).map(Some)
     }
 
     /// Register the type a function of type `signature` inflates to where
@@ -5107,7 +5133,7 @@ impl Checker<'_> {
             (source.origin.clone(), source.mutability.clone()),
             source.address_space.clone(),
         )?;
-        Self::bind_callee_origins(
+        self.bind_callee_origins(
             &format!("{tuple}.__getitem_param__"),
             &["self".to_string()],
             &[pattern],
@@ -5143,27 +5169,25 @@ pub(super) fn reject_default_lambdas(params: &[FnParam]) -> Result<(), TypeError
 /// `def` that captures nothing is thin exactly as a plain one is, so
 /// `(identity, offset)` stores no closure. A thin
 /// callable's signature is not searched, since the value captures nothing
-/// whatever contracts its parameters name. An overload set holds a closure
-/// when one of its candidates is one.
+/// whatever contracts its parameters name.
 ///
 /// This is the storage question alone. Whether a *named* generic or
 /// overloaded callable may be assigned or returned at all is the caller's
 /// rule, spelled at each site.
-fn holds_closure(ty: &Ty) -> bool {
-    match ty.kind() {
-        _ if let Some(func) = ty.callable() => !matches!(
-            func.environment,
-            mojito_types::origin::CallableEnvironment::Thin
-        ),
-        TyKind::Overload(candidates) => candidates.iter().any(holds_closure),
-        struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => arguments.iter().any(|argument| {
-            matches!(argument, mojito_types::types::TyArg::Ty(element) if holds_closure(element))
-        }),
-        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) | TyKind::Variant(elements) => {
-            elements.iter().any(holds_closure)
-        }
-        _ => false,
+fn stores_closure(ctx: &Context, ty: AstType) -> bool {
+    if let Some(func) = ty.callable(ctx) {
+        return func.metadata.origins.environment != PayloadEnvironment::Thin;
     }
+    let arguments = ty.non_pointer_struct(ctx).map(|applied| {
+        (applied.args.iter())
+            .filter_map(|argument| match argument {
+                PayloadTyArg::Ty(argument) => Some(AstType(*argument)),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+            })
+            .collect()
+    });
+    (arguments.or_else(|| ty.held_parts(ctx)))
+        .is_some_and(|parts| parts.into_iter().any(|part| stores_closure(ctx, part)))
 }
 
 /// The source spelling of a dependent pack projection annotation

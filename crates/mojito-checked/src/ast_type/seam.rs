@@ -168,6 +168,24 @@ impl<'c> Seam<'c> {
         ))
     }
 
+    /// The reference `ty` is the type of. `None` for a type that is no
+    /// `!lit.ref`.
+    #[must_use]
+    pub fn held_reference(&self, ty: AstType) -> Option<RefTy> {
+        let held = ty.dyn_cast::<lit::RefType>(self.ctx)?;
+        self.exported_reference(&held).ok()
+    }
+
+    /// The record of the reference `held` is.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn reference_record(&self, held: &lit::RefType) -> Result<RefTy, String> {
+        self.exported_reference(held)
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
     /// `argument` as the dialects hold it.
     ///
     /// # Errors
@@ -313,6 +331,16 @@ impl<'c> Seam<'c> {
         })
     }
 
+    fn exported_reference(&self, held: &lit::RefType) -> pliron::result::Result<RefTy> {
+        let (origin, mutability) = self.typed_origin(&held.origin)?;
+        Ok(RefTy {
+            referent: self.exported(held.referent)?,
+            origin,
+            mutability,
+            address_space: self.exported_space(&held.address_space)?,
+        })
+    }
+
     /// The variant `handle` stands for, as it was built.
     fn kind(&self, handle: TypeHandle) -> pliron::result::Result<TyKind> {
         let ctx = self.ctx;
@@ -359,13 +387,7 @@ impl<'c> Seam<'c> {
                 address_space: self.exported_space(&held.address_space)?,
             }
         } else if let Some(held) = dyn_cast::<lit::RefType>(ctx, handle) {
-            let (origin, mutability) = self.typed_origin(&held.origin)?;
-            TyKind::Ref(RefTy {
-                referent: ty(held.referent)?,
-                origin,
-                mutability,
-                address_space: self.exported_space(&held.address_space)?,
-            })
+            TyKind::Ref(self.exported_reference(&held)?)
         } else if let Some(held) = dyn_cast::<lit::RefPackType>(ctx, handle) {
             let (origin, mutability) = self.typed_origin(&held.origin)?;
             TyKind::LitRefPack {

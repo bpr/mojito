@@ -7,7 +7,8 @@ use super::*;
 use mojito_checked::checked::{
     AddressOp, CheckedCallArgumentSource, CheckedCallContract, CheckedCompareLink, DecidedOp,
 };
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::lit::types::RefType;
 
 /// The type two merging values share, as upstream's `findCommonType`
 /// reports it.
@@ -38,14 +39,15 @@ impl CommonType {
     }
 }
 
-/// Whether `ty` is an archetype whose methods its bounds' requirements
-/// declare ([`Checker::refined_bound`]): a type parameter, an associated
-/// projection of one, or a conditional type whose condition is still open.
-pub(super) fn is_bound_archetype(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. }) || ty.kind().is_conditional()
-}
-
 impl Checker<'_> {
+    /// Whether `ty` is an archetype whose methods its bounds' requirements
+    /// declare ([`Self::refined_bound`]): a type parameter, an associated
+    /// projection of one, or a conditional type whose condition is still open.
+    pub(super) fn is_bound_archetype(&self, ty: &Ty) -> bool {
+        let ty = self.asked(ty);
+        ty.is_type_parameter(self.ctx) || ty.is_associated(self.ctx) || ty.is_conditional(self.ctx)
+    }
+
     pub(super) fn infer_prefix(
         &self,
         span: &SourceSpan,
@@ -80,7 +82,7 @@ impl Checker<'_> {
         // `x.__neg__()` and `x.__invert__()` of the requirement its bounds
         // declare, as any method call through a bound is.
         if op != PrefixOp::Not
-            && is_bound_archetype(&t)
+            && self.is_bound_archetype(&t)
             && let Some(ty) =
                 self.infer_operator_method_call(span, operand, &t, op.dunder(), &[])?
         {
@@ -179,7 +181,7 @@ impl Checker<'_> {
         // value is that dunder folded (`infix_value`), which asserts nothing.
         // An unlinked program (a phase test's) declares no `SIMD`, so its
         // scalar comparisons stay the built-in ones below.
-        let pointer_or_archetype = |ty: &Ty| ty.is_pointer() || is_bound_archetype(ty);
+        let pointer_or_archetype = |ty: &Ty| ty.is_pointer() || self.is_bound_archetype(ty);
         let comparison = matches!(op, Eq | Ne | Lt | Gt | Le | Ge);
         if let Some(span) = &span
             && (matches!(
@@ -198,7 +200,7 @@ impl Checker<'_> {
             if receiver == lt {
                 return self
                     .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
-                    .ok_or_else(|| bad_infix_operator(op, &receiver, &rt));
+                    .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
             }
             let before = self.record_at(left.source_span()).operation.clone();
             self.record_literal_materializations(left, &lt, &receiver)?;
@@ -216,7 +218,7 @@ impl Checker<'_> {
             self.record_at(left.source_span()).operation = before;
             return self
                 .infer_reflected_operator_call(span, op, left, right, &rt)?
-                .ok_or_else(|| bad_infix_operator(op, &receiver, &rt));
+                .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
         }
         // An operator beside a `Bool` is `Bool`'s declared dunder,
         // `a.__and__(b)` else the reflected `b.__rand__(a)`, as upstream's
@@ -231,7 +233,7 @@ impl Checker<'_> {
         {
             return self
                 .infer_operator_call(span, op, left, right, &lt, Some(&rt))?
-                .ok_or_else(|| bad_infix_operator(op, &lt, &rt));
+                .ok_or_else(|| self.bad_infix_operator(op, &lt, &rt));
         }
         // An operator over two literals is the left literal's declared
         // dunder, `a.__add__(b)`, as upstream's `emitBinOpCall` resolves
@@ -262,7 +264,7 @@ impl Checker<'_> {
             return Err(self
                 .probe(|| self.infer(&call))
                 .err()
-                .unwrap_or_else(|| bad_infix_operator(op, &lt, &rt)));
+                .unwrap_or_else(|| self.bad_infix_operator(op, &lt, &rt)));
         }
         // An operator over a type parameter or a projection is the call of
         // the requirement its bounds (or an assumed conformance) declare,
@@ -270,7 +272,7 @@ impl Checker<'_> {
         // as upstream's `emitBinOpCall` resolves it through any method
         // call's lookup.
         if let Some(span) = &span
-            && (is_bound_archetype(&lt) || is_bound_archetype(&rt))
+            && (self.is_bound_archetype(&lt) || self.is_bound_archetype(&rt))
             && let Some(ty) = self.infer_operator_call(span, op, left, right, &lt, Some(&rt))?
         {
             return Ok(ty);
@@ -278,7 +280,9 @@ impl Checker<'_> {
 
         // `common` is the unified numeric type when both operands are numeric
         // (literals coerced as needed), else None.
-        let common = common_numeric(&lt, &rt);
+        let common = common_numeric(self.ctx, self.asked(&lt), self.asked(&rt))
+            .map(|common| self.held_type(common))
+            .transpose()?;
         if let Some(target) = common.as_ref()
             && is_scalar_simd(target)
         {
@@ -312,7 +316,7 @@ impl Checker<'_> {
             self.record_literal_materializations(left, &lt, &receiver)?;
             return self
                 .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
-                .ok_or_else(|| bad_infix_operator(op, &receiver, &rt));
+                .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
         }
         // A literal pair no dunder takes (`2 < 2.5`, `7 // 2.5`) materializes
         // its left operand to its default type and calls that type's dunder,
@@ -327,7 +331,7 @@ impl Checker<'_> {
             self.record_literal_materializations(left, &lt, &receiver)?;
             return self
                 .infer_operator_call(span, op, left, right, &receiver, Some(&rt))?
-                .ok_or_else(|| bad_infix_operator(op, &receiver, &rt));
+                .ok_or_else(|| self.bad_infix_operator(op, &receiver, &rt));
         }
         let result = match op {
             // Two literals concatenate through `StringLiteral.__add__`, except
@@ -363,12 +367,12 @@ impl Checker<'_> {
             return Ok(ty);
         }
         let Some(span) = span else {
-            return Err(bad_infix_operator(op, &lt, &rt));
+            return Err(self.bad_infix_operator(op, &lt, &rt));
         };
         if let Some(ty) = self.infer_operator_call(&span, op, left, right, &lt, Some(&rt))? {
             return Ok(ty);
         }
-        Err(bad_infix_operator(op, &lt, &rt))
+        Err(self.bad_infix_operator(op, &lt, &rt))
     }
 
     /// The common type of two values `lt` and `rt` merging into one result,
@@ -463,7 +467,7 @@ impl Checker<'_> {
     /// type parameter is rigid in its body, so a value converts to it only
     /// by being of it.
     pub(super) fn converts_implicitly(&self, from: &Ty, to: &Ty) -> Result<bool, TypeError> {
-        if matches!(to.kind(), TyKind::Param { .. }) {
+        if self.asked(to).is_type_parameter(self.ctx) {
             return Ok(from == to);
         }
         Ok(self.value_coerces(from, to)
@@ -505,7 +509,7 @@ impl Checker<'_> {
             return Ok(Ty::bool());
         }
         let Some(span) = span else {
-            return Err(bad_infix_operator(op, &lt, &rt));
+            return Err(self.bad_infix_operator(op, &lt, &rt));
         };
         let context = format!("operand of '{}'", op.symbol());
         let CommonType::Common(ty) = self.coerce_to_each_other(left, &lt, right, &rt, None)? else {
@@ -901,12 +905,14 @@ impl Checker<'_> {
                     && !self.structs.contains_key(name) =>
             {
                 if let Some(element) = list_element(rt).or_else(|| set_element(rt)) {
-                    self.coerces_by_origins(lt, element) && self.is_list_equatable(element)
+                    self.coerces_by_origins(lt, element)
+                        && self.is_list_equatable(self.asked(element))
                 } else if let Some((key, _)) = dict_elements(rt) {
-                    self.coerces_by_origins(lt, key) && self.is_list_equatable(key)
+                    self.coerces_by_origins(lt, key) && self.is_list_equatable(self.asked(key))
                 } else if let Some(elements) = tuple_elements(rt) {
                     elements.into_iter().any(|element| {
-                        self.coerces_by_origins(lt, element) && self.is_list_equatable(element)
+                        self.coerces_by_origins(lt, element)
+                            && self.is_list_equatable(self.asked(element))
                     })
                 } else {
                     false
@@ -915,13 +921,10 @@ impl Checker<'_> {
             _ => false,
         };
         let ok = nominal_ok
-            || match rt.kind() {
-                TyKind::Tuple(_) => match lt.kind() {
-                    TyKind::Tuple(elements) => self.tuple_elements_equatable(elements),
-                    _ => self.is_list_equatable(lt),
-                },
-                kind if kind.is_string_literal() => lt.is_string_literal(),
-                _ => false,
+            || if self.asked(rt).storage_elements(self.ctx).is_some() {
+                self.is_storage_equatable(self.asked(lt))
+            } else {
+                rt.is_string_literal() && lt.is_string_literal()
             };
         if ok {
             return Ok(Ty::bool());
@@ -1389,7 +1392,7 @@ impl Checker<'_> {
         }
         let operand = single_address_operand(name, param_args, args, kwargs)?;
         let found = self.infer(operand)?;
-        if !matches!(found.kind(), TyKind::Ref { .. }) {
+        if !self.asked(&found).isa::<RefType>(self.ctx) {
             return Err(TypeError::InvalidAddressOperand(format!(
                 "operand isn't a '!lit.ref' type '{found}'"
             )));
@@ -1414,12 +1417,29 @@ impl Checker<'_> {
     ) -> Result<(&'e Expr, Ty), TypeError> {
         let operand = single_address_operand(name, param_args, args, kwargs)?;
         let found = self.infer(operand)?;
-        if !matches!(found.kind(), TyKind::KgenPointer { .. }) {
+        if self.asked(&found).kgen_pointee(self.ctx).is_none() {
             return Err(TypeError::InvalidAddressOperand(format!(
                 "operand must have '!kgen.pointer<T>' type, not '{found}'"
             )));
         }
         Ok((operand, found))
+    }
+
+    /// The error an infix operator its operands do not define reports. A KGEN
+    /// string is an attribute that implements no operator method.
+    fn bad_infix_operator(&self, op: InfixOp, lt: &Ty, rt: &Ty) -> TypeError {
+        if self.asked(lt).isa::<StringType>(self.ctx)
+            && let Some(method) = op.dunder()
+        {
+            return TypeError::MatchPattern(format!(
+                "'{}' does not implement the '{method}' method",
+                mojito_types::types::KGEN_STRING_TYPE_SPELLING
+            ));
+        }
+        TypeError::BadOperator {
+            op: op.symbol().to_string(),
+            operands: format!("{lt} and {rt}"),
+        }
     }
 
     /// A read dunder binds its operand as a method call binds a read
@@ -1453,7 +1473,7 @@ impl Checker<'_> {
     /// declares, or a type parameter or projection whose bounds declare
     /// requirements.
     fn has_operator_methods(&self, ty: &Ty) -> bool {
-        self.is_checked_struct(ty) || is_bound_archetype(ty)
+        self.is_checked_struct(ty) || self.is_bound_archetype(ty)
     }
 
     /// The type an inferred chain operand takes at its link, as
@@ -1491,21 +1511,6 @@ impl Checker<'_> {
 /// Whether both operands are numeric literals.
 fn numeric_literals(lt: &Ty, rt: &Ty) -> bool {
     lt.kind().is_numeric_literal() && rt.kind().is_numeric_literal()
-}
-
-/// The error an infix operator its operands do not define reports. A KGEN
-/// string is an attribute that implements no operator method.
-fn bad_infix_operator(op: InfixOp, lt: &Ty, rt: &Ty) -> TypeError {
-    if let (TyKind::KgenString, Some(method)) = (lt.kind(), op.dunder()) {
-        return TypeError::MatchPattern(format!(
-            "'{}' does not implement the '{method}' method",
-            mojito_types::types::KGEN_STRING_TYPE_SPELLING
-        ));
-    }
-    TypeError::BadOperator {
-        op: op.symbol().to_string(),
-        operands: format!("{lt} and {rt}"),
-    }
 }
 
 /// Whether a dunder's convention for one operand reads it.

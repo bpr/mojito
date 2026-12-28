@@ -3,8 +3,10 @@
 //! (`MojoParser/ExprConversions.cpp`) over its `ASTType`.
 //!
 //! `mojito_types::types` holds the copies over a `Ty` of
-//! [`AstType::coerces`] and [`AstType::generator_converts`] that the check
-//! still asks, and a change to one goes in both.
+//! [`AstType::coerces`] and [`AstType::generator_converts`] that a parameter
+//! expression built over `Ty`s still asks
+//! (`mojito_types::param_expr::MetaTy::is_generator_of`), and a change to one
+//! goes in both.
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::kgen::func::PayloadConvention;
@@ -21,7 +23,7 @@ use mojito_dialect::kgen::types::{
     SimdDtypeSlot, SimdType, SimdWidthSlot, StructType as LiteralStructType, VariantType,
 };
 use mojito_dialect::kgen::utils::signature_types;
-use mojito_dialect::lit::origin::{self, OriginKey};
+use mojito_dialect::lit::origin::{self, OriginKey, OriginPayload};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
 use mojito_dialect::mojito::ComptimeListType;
@@ -98,6 +100,62 @@ impl AstType {
         }
         self.pair::<VariantType>(ctx, to)
             .is_some_and(|(from, to)| elements_coerce(ctx, &from.0, &to.0))
+    }
+
+    /// Whether storage of type `to` takes a value of the type.
+    ///
+    /// It takes what coerces to it, but for what a coercion would let slip out
+    /// of loan tracking:
+    ///
+    /// - A reference takes a tracked origin for a tracked one, and for an
+    ///   untracked one that origin alone. An immutable reference is stored as
+    ///   no mutable one.
+    /// - A pointer at a place binds a declared origin parameter, but only a
+    ///   mutable place serves a parameter spelled `mut=True`.
+    /// - A capturing function is stored as no plain `def(...)`. A call's
+    ///   downward funarg keeps that coercion.
+    #[must_use]
+    pub fn storage_coerces(self, ctx: &Context, to: Self) -> bool {
+        let untracked = |origin: OriginKey| {
+            matches!(
+                origin.get(ctx),
+                OriginPayload::Untracked(_) | OriginPayload::Any(_)
+            )
+        };
+        if let Some((from, to)) = self.pair::<RefType>(ctx, to) {
+            return Self(from.referent).coerces(ctx, Self(to.referent))
+                && (!to.is_mutable(ctx) || from.is_mutable(ctx))
+                && if untracked(to.origin.origin) {
+                    same_origin(ctx, from.origin.origin, to.origin.origin)
+                } else {
+                    !untracked(from.origin.origin)
+                };
+        }
+        if let Some((from, to)) = self.pointer_lit_ref(ctx).zip(to.pointer_lit_ref(ctx)) {
+            let binds_parameter = origin::place_owner(ctx, origin::uncast(ctx, from.origin.origin))
+                .is_some()
+                && origin::is_binder_projection(ctx, origin::uncast(ctx, to.origin.origin));
+            return Self(from.referent).coerces(ctx, Self(to.referent))
+                && if binds_parameter {
+                    from.is_mutable(ctx) || !to.is_mutable(ctx)
+                } else {
+                    origin::provenance_coerces(ctx, &from.origin, &to.origin)
+                };
+        }
+        if let Some((from, to)) = self.tuple_elements(ctx).zip(to.tuple_elements(ctx)) {
+            return from.len() == to.len()
+                && (from.iter().zip(to)).all(|(from, to)| from.storage_coerces(ctx, to));
+        }
+        if let Some((from, to)) = self.list_element(ctx).zip(to.list_element(ctx)) {
+            return from.storage_coerces(ctx, to);
+        }
+        if let Some((from, to)) = self.pair::<FuncType>(ctx, to)
+            && matches!(environment(&from), PayloadEnvironment::Capturing(_))
+            && *environment(&to) == PayloadEnvironment::Default
+        {
+            return false;
+        }
+        self.coerces(ctx, to)
     }
 
     /// Whether a generator argument of the type converts to the generator type
@@ -320,6 +378,10 @@ fn elements_coerce(ctx: &Context, from: &[TypeHandle], to: &[TypeHandle]) -> boo
             .all(|(from, to)| AstType(*from).coerces(ctx, AstType(*to)))
 }
 
+const fn environment(func: &FuncType) -> &PayloadEnvironment {
+    &func.metadata.origins.environment
+}
+
 fn reference_coerces(ctx: &Context, from: &RefType, to: &RefType) -> bool {
     same_space(ctx, &from.address_space, &to.address_space)
         && AstType(from.referent).coerces(ctx, AstType(to.referent))
@@ -396,14 +458,13 @@ fn arguments_coerce(
 /// Whether a function of the type `from` converts to one of the type `to`.
 fn function_coerces(ctx: &Context, from: &FuncType, to: &FuncType) -> bool {
     let (held, expected) = (Signature::of(ctx, from), Signature::of(ctx, to));
-    let environment = |func: &FuncType| func.metadata.origins.environment.clone();
     let (from_environment, to_environment) = (environment(from), environment(to));
     // An unqualified `def(...)` names a trait, which only a value of its own
     // type has.
-    let environments = if to_environment == PayloadEnvironment::Default {
-        from_environment == PayloadEnvironment::Default
+    let environments = if *to_environment == PayloadEnvironment::Default {
+        *from_environment == PayloadEnvironment::Default
     } else {
-        environment_coerces(ctx, &from_environment, &to_environment)
+        environment_coerces(ctx, from_environment, to_environment)
     };
     let collectors = match (&held.collector, &expected.collector) {
         (Some((at, held)), Some((expected_at, expected))) => {

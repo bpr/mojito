@@ -9,7 +9,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::MlirOpKind;
-use mojito_types::types::TyKind;
+use mojito_dialect::mojito::IndexType;
+use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 
 pub(super) const POP_ARRAY_REPEAT: &str = "pop.array.repeat";
 pub(super) const POP_ARRAY_GET: &str = "pop.array.get";
@@ -106,17 +107,19 @@ impl Checker<'_> {
                 (&result, &operands[0])
             }
         };
-        let TyKind::PopArray { size, element } = array.kind() else {
+        let Some((size, element)) = (self.asked(array).dyn_cast::<ArrayType>(self.ctx))
+            .map(|array| (array.size.clone(), AstType(array.element)))
+        else {
             return Err(invalid(&format!(
                 "op operand must be a '!pop.array', but got '{array}'"
             )));
         };
-        if value != element {
+        if *value != self.held_type(element)? {
             return Err(element_mismatch());
         }
         self.pop_array_element(name, element)?;
-        if let (Some(index), Some(size)) =
-            (index.as_ref().and_then(ParamExpr::as_i64), size.known())
+        if let (Some(index), ArraySizeSlot::Known(size)) =
+            (index.as_ref().and_then(ParamExpr::as_i64), size)
             && u64::try_from(index).map_or(true, |index| index >= size)
         {
             return Err(invalid(&format!("op array index out of bounds: {index}")));
@@ -175,15 +178,11 @@ impl Checker<'_> {
             .iter()
             .map(|argument| self.infer(argument))
             .collect::<Result<Vec<_>, _>>()?;
-        let element = operands.first().and_then(|pointer| match pointer.kind() {
-            TyKind::KgenPointer {
-                element: array,
-                address_space,
-            } => match array.kind() {
-                TyKind::PopArray { element, .. } => Some((element.clone(), address_space.clone())),
-                _ => None,
-            },
-            _ => None,
+        let element = operands.first().and_then(|operand| {
+            let pointee = self.asked(operand).kgen_pointee(self.ctx)?;
+            let element = AstType(pointee.dyn_cast::<ArrayType>(self.ctx)?.element);
+            let space = operand.kind().pointer_address_space()?;
+            Some((self.held_type(element).ok()?, space))
         });
         let Some(result) = element
             .clone()
@@ -253,7 +252,7 @@ impl Checker<'_> {
             },
             Err(_) => error,
         })?;
-        if !matches!(built.meta().as_value().map(Ty::kind), Some(TyKind::Index)) {
+        if !self.is_value_of::<IndexType>(&built) {
             return Err(not_index());
         }
         Ok(built)
@@ -264,10 +263,11 @@ impl Checker<'_> {
     /// element's bits and a `!pop.array` never destroys one, so the
     /// element's own copy and destruction never run. A type parameter
     /// bounded `RegisterPassable` is proven for every instance.
-    fn pop_array_element(&self, name: &str, element: &Ty) -> Result<(), TypeError> {
+    fn pop_array_element(&self, name: &str, element: AstType) -> Result<(), TypeError> {
         use super::super::traits::RegisterPassability::Proven;
-        if matches!(element.kind(), TyKind::Index | TyKind::I1)
-            || self.register_passability(self.asked(element)) == Proven
+        if element.isa::<IndexType>(self.ctx)
+            || element.is_i1(self.ctx)
+            || self.register_passability(element) == Proven
         {
             return Ok(());
         }

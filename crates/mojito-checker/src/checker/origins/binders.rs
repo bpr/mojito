@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::{LitOriginMut, TyKind};
+use mojito_types::types::{LitOriginMut, nominal_parts};
 
 impl Checker<'_> {
     /// See [`Checker::lower_ref_sig_resolved`]. `Ok(None)` when `member` is
@@ -333,9 +333,7 @@ impl Checker<'_> {
             ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
             _ => None,
         })?;
-        let TyKind::Struct(name, arguments) = value.meta().as_value()?.kind() else {
-            return None;
-        };
+        let (name, arguments) = nominal_parts(value.meta().as_value()?)?;
         if name != LangItem::Origin.linked() {
             return None;
         }
@@ -1379,15 +1377,9 @@ impl Checker<'_> {
         if sig.has_self || !sig.params.is_empty() {
             return None;
         }
-        let template = match sig.ret.ty().kind() {
-            TyKind::Struct(name, arguments) if name == LangItem::Origin.linked() => {
-                arguments.iter().find_map(|argument| match argument {
-                    TyArg::Origin(origin, ..) => Some(origin),
-                    _ => None,
-                })?
-            }
-            _ => return None,
-        };
+        let template = nominal_parts(sig.ret.ty())
+            .filter(|(name, _)| *name == LangItem::Origin.linked())
+            .and_then(|(_, arguments)| arguments.iter().find_map(TyArg::as_origin).cloned())?;
         let own = info.params.decls().iter().find_map(|decl| match decl {
             ParamDecl::Origin { origin, name, .. } if name == MLIR_ORIGIN_BINDER => Some(*origin),
             _ => None,
@@ -1433,7 +1425,7 @@ impl Checker<'_> {
                 ));
             }
             let origin =
-                instantiate_origin_method(template, &[own], &base, &bound).ok_or_else(|| {
+                instantiate_origin_method(&template, &[own], &base, &bound).ok_or_else(|| {
                     TypeError::Unsupported(format!(
                         "the origin '{template}' 'Origin.{field}' declares"
                     ))

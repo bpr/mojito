@@ -4,7 +4,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::TyKind;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
 /// `!lit.origin` attribute the `Origin` value `X` holds, spelled as a value
@@ -862,8 +861,9 @@ impl Checker<'_> {
 /// the library holds spells one, so each names a free-function spelling that
 /// runs (`docs/non-goals.md`).
 pub(in crate::checker) fn check_member_view_return(
+    ctx: &Context,
     contract: &[ViewReturnOrigin],
-    ret: &Ty,
+    ret: AstType,
     method: bool,
 ) -> Result<(), TypeError> {
     use mojito_types::origin::SigOrigin;
@@ -895,7 +895,7 @@ pub(in crate::checker) fn check_member_view_return(
                 (param || member_param, field || member_field)
             },
         );
-    let member = matches!(ret.kind(), TyKind::Assoc { .. });
+    let member = ret.is_associated(ctx);
     let message = if method && param {
         "a method result type that is an associated member over an argument's origin \
          (`-> C.IteratorType[origin_of(other)]`); declare a free function generic over the \

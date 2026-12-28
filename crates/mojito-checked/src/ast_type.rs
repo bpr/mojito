@@ -26,14 +26,14 @@ use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
-    SimdType, SimdWidthSlot, StructType as LiteralStructType, TypeType,
+    SimdType, SimdWidthSlot, StructType as LiteralStructType, TypeType, VariantType,
 };
 use mojito_dialect::kgen::utils;
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::type_decl_info;
 use mojito_dialect::lit::types::{MetaType, RefType, StructType, TraitType};
 use mojito_dialect::mangling;
-use mojito_dialect::mojito::{InferType, RuntimePackType, VariadicPackType};
+use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::memory;
 use mojito_dialect::reflected_names::unqualified_type_name;
 use mojito_dialect::type_facts;
@@ -556,6 +556,13 @@ impl AstType {
             .map(|pointer| Self(pointer.element))
     }
 
+    /// The type a reference (`!lit.ref`) refers to.
+    #[must_use]
+    pub fn referent(self, ctx: &Context) -> Option<Self> {
+        self.dyn_cast::<RefType>(ctx)
+            .map(|reference| Self(reference.referent))
+    }
+
     /// The loan-tracked origins the type names.
     #[must_use]
     pub fn named_origins(self, ctx: &Context) -> Vec<OriginKey> {
@@ -633,6 +640,14 @@ impl AstType {
             .map(|pack| pack.0.iter().copied().map(Self).collect())
     }
 
+    /// The element type a positional collector's storage repeats, a pack's
+    /// spread while the pack is a parameter.
+    #[must_use]
+    pub fn collected_element(self, ctx: &Context) -> Option<Self> {
+        self.dyn_cast::<VariadicPackType>(ctx)
+            .map(|pack| Self(pack.0))
+    }
+
     /// Whether a `VariadicPack` owns its elements; `None` for any other type.
     #[must_use]
     pub fn variadic_pack_owned(self, ctx: &Context) -> Option<bool> {
@@ -662,8 +677,59 @@ impl AstType {
     }
 }
 
+/// Compiler-private storage.
+impl AstType {
+    /// The elements of a tuple's storage (`!kgen.struct`).
+    #[must_use]
+    pub fn storage_elements(self, ctx: &Context) -> Option<Vec<Self>> {
+        self.dyn_cast::<LiteralStructType>(ctx)
+            .map(|storage| storage.0.iter().copied().map(Self).collect())
+    }
+
+    /// The alternatives of a variant's storage (`!kgen.variant`).
+    #[must_use]
+    pub fn variant_alternatives(self, ctx: &Context) -> Option<Vec<Self>> {
+        self.dyn_cast::<VariantType>(ctx)
+            .map(|storage| storage.0.iter().copied().map(Self).collect())
+    }
+
+    /// The parts of storage that holds several values, of a compile-time list,
+    /// or of the element types a collector is bound to. `None` for any other
+    /// type.
+    #[must_use]
+    pub fn held_parts(self, ctx: &Context) -> Option<Vec<Self>> {
+        self.storage_elements(ctx)
+            .or_else(|| self.variant_alternatives(ctx))
+            .or_else(|| self.runtime_pack_elements(ctx))
+            .or_else(|| {
+                self.dyn_cast::<ComptimeListType>(ctx)
+                    .map(|list| vec![Self(list.0)])
+            })
+    }
+}
+
 /// Metatypes, and the parameters a type is or names.
 impl AstType {
+    /// The type whose metatype `AnyStruct[...]` the type is.
+    #[must_use]
+    pub fn metatype_instance(self, ctx: &Context) -> Option<Self> {
+        let instance = self.dyn_cast::<MetaType>(ctx)?.0;
+        (!isa::<TraitType>(ctx, instance)).then_some(Self(instance))
+    }
+
+    /// Whether the type is a type parameter, a pack's spread among them.
+    #[must_use]
+    pub fn is_type_parameter(self, ctx: &Context) -> bool {
+        self.type_binder(ctx).is_some()
+    }
+
+    /// Whether the type is an associated type of an open one (`C.Element`).
+    #[must_use]
+    pub fn is_associated(self, ctx: &Context) -> bool {
+        self.dyn_cast::<ParamType>(ctx)
+            .is_some_and(|held| matches!(held.0, ParamTypeBody::Assoc { .. }))
+    }
+
     /// The metatype `AnyTrait[...]` of the composition of `traits`.
     #[must_use]
     pub fn trait_metatype(ctx: &Context, traits: Vec<String>) -> Self {

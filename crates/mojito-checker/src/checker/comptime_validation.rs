@@ -4624,7 +4624,7 @@ impl Checker<'_> {
 
     /// The trait type that is the metatype of a type binder bounded by
     /// `bounds`.
-    fn binder_trait_type(&self, bounds: &[String]) -> AstType {
+    pub(super) fn binder_trait_type(&self, bounds: &[String]) -> AstType {
         AstType(TraitType::get(self.ctx, self.binder_metatype_traits(bounds)).into())
     }
 

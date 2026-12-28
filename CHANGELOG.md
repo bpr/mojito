@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A statement and an expression are checked over the dialects' types (R3578):
+  what a rule asks of a type's shape is asked of its handle, in assignment,
+  indexing, iteration, method calls, `pop` and atomic operations, closures, and
+  the origins a construction or a `return` binds. What storage takes of a value
+  is one rule beside coercion (`AstType::storage_coerces`, crate
+  `mojito-checked`). The type an expression has is still held in its old form
+  (R3751 to R3755). `mojito_types::types::Ty::into_kind` is gone. No program's
+  output changes.
+
 - A declaration is registered over the dialects' types (R3748): its parameter
   list is read from its generator, and what a callable bound, a trait-bounded
   binder, or a refined `out self` accepts is asked of handles. Whether one type

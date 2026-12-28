@@ -3,8 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::TyKind;
-pub use mojito_types::types::{builtin_copy_is_value_read, coerces};
+pub use mojito_types::types::builtin_copy_is_value_read;
 
 pub(super) use mojito_types::conformance::{is_numeric, is_scalar};
 pub(super) use mojito_types::types::default_literal;
@@ -36,18 +35,13 @@ pub(super) fn require_dunder_ret(ret: Ty, expected: &Ty, name: &str) -> Result<T
 
 /// The common type of two numeric operands, coercing literals as needed, or
 /// `None` if they can't be unified (e.g. two different concrete types).
-pub(super) fn common_numeric(a: &Ty, b: &Ty) -> Option<Ty> {
-    if !is_numeric(a) || !is_numeric(b) {
-        return None;
-    }
-    if a == b {
-        Some(a.clone())
-    } else if coerces(a, b) {
-        Some(b.clone())
-    } else if coerces(b, a) {
-        Some(a.clone())
-    } else {
+pub(super) fn common_numeric(ctx: &Context, a: AstType, b: AstType) -> Option<AstType> {
+    if !a.is_numeric(ctx) || !b.is_numeric(ctx) {
         None
+    } else if !a.is_equal_canon(ctx, b) && a.coerces(ctx, b) {
+        Some(b)
+    } else {
+        b.coerces(ctx, a).then_some(a)
     }
 }
 
@@ -62,36 +56,37 @@ impl Checker<'_> {
     /// built-in or operator on an opaque `T` this way: the concrete type's
     /// implementation runs after type erasure.
     pub(super) fn param_has_bound(&self, ty: &Ty, bound: &str) -> bool {
-        (matches!(ty.kind(), TyKind::Param { .. }) || ty.kind().is_conditional())
-            && self.conforms_to(self.asked(ty), bound)
+        let ty = self.asked(ty);
+        (ty.is_type_parameter(self.ctx) || ty.is_conditional(self.ctx))
+            && self.conforms_to(ty, bound)
     }
 
     /// Whether the type parameter `ty` is `Equatable` by its bounds or an
     /// assumed conformance, so `==` and `!=` call its requirements.
-    pub(super) fn equatable_bound(&self, ty: &Ty) -> bool {
-        matches!(ty.kind(), TyKind::Param { .. })
-            && self.conforms_to(self.asked(ty), LangItem::Equatable.linked())
+    fn equatable_bound(&self, ty: AstType) -> bool {
+        ty.is_type_parameter(self.ctx) && self.conforms_to(ty, LangItem::Equatable.linked())
     }
 
     /// Whether list elements of type `ty` can be compared for equality
     /// (needed by `List.remove`/`count`/`index`) — the same scalar set
     /// `==`/`!=` accept.
-    pub(super) fn is_list_equatable(&self, ty: &Ty) -> bool {
-        is_numeric(ty)
-            || ty.is_bool()
-            || ty.is_string_literal()
-            || mojito_types::types::is_dtype(ty)
+    pub(super) fn is_list_equatable(&self, ty: AstType) -> bool {
+        ty.is_numeric(self.ctx)
+            || ty.is_bool(self.ctx)
+            || ty.is_string_literal(self.ctx)
+            || ty.is_dtype(self.ctx)
             || self.equatable_bound(ty)
     }
 
-    /// Whether every element in a tuple supports equality. Tuples recurse so
-    /// nested tuple comparisons and membership stay structural without making
-    /// `List` equality part of this compiler-known subset.
-    pub(super) fn tuple_elements_equatable(&self, elements: &[Ty]) -> bool {
-        elements.iter().all(|ty| match ty.kind() {
-            TyKind::Tuple(nested) => self.tuple_elements_equatable(nested),
-            _ => self.is_list_equatable(ty),
-        })
+    /// Whether a value of `ty` supports equality, a tuple's storage where
+    /// each element does. It recurses so nested tuple comparisons and
+    /// membership stay structural without making `List` equality part of this
+    /// compiler-known subset.
+    pub(super) fn is_storage_equatable(&self, ty: AstType) -> bool {
+        ty.storage_elements(self.ctx).map_or_else(
+            || self.is_list_equatable(ty),
+            |elements| elements.into_iter().all(|ty| self.is_storage_equatable(ty)),
+        )
     }
 
     /// Require a built-in call to have exactly `n` arguments, and return the
@@ -155,7 +150,9 @@ impl Checker<'_> {
         let named = matches!(argument.kind, ExprKind::Identifier(_));
         let element = matches!(argument.kind, ExprKind::Index { .. })
             && self.infer_reference_value(argument).is_some();
-        if (named || element) && matches!(ty.kind(), TyKind::Param { .. } | TyKind::Dependent(_)) {
+        let ty = self.asked(ty);
+        let open = ty.is_type_parameter(self.ctx) || ty.expression(self.ctx).is_some();
+        if (named || element) && open {
             self.record_at(argument.source_span())
                 .borrowed_read_call_place = true;
         }

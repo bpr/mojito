@@ -4769,7 +4769,7 @@ Top-level functions, methods, trait requirements, and constructors may form
 overload sets. The checker represents a repeated top-level `def` name as
 an `OverloadSet` (`checker/scopes.rs`), a value a scope binds beside a typed
 one (`ScopeValue`), as upstream's `OverloadSet` is no type; a rule still over a
-`Ty` reads it as `TyKind::Overload(Vec<Ty>)`. Struct and trait methods use a
+`Ty` reads it as a type (`Ty::overload_set`, R3751). Struct and trait methods use a
 per-name list of `MethodSig`s.
 
 Duplicate-equivalent signatures are rejected. Distinct arities are naturally

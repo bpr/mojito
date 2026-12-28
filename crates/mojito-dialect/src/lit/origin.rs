@@ -26,7 +26,8 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_types::origin::{
-    ElementIndex, InteriorTag, Mutability, Origin, OriginSeg, OwnerId, ProjectionOperand,
+    ElementIndex, InteriorTag, Mutability, Origin, OriginParamId, OriginSeg, OwnerId,
+    ProjectionOperand,
 };
 use mojito_types::types::LitOriginMut;
 
@@ -777,10 +778,15 @@ pub fn is_symbolic_cast(ctx: &Context, origin: OriginKey) -> bool {
 
 /// Whether `origin` is an origin binder, or a projection of one.
 pub fn is_binder_projection(ctx: &Context, origin: OriginKey) -> bool {
-    matches!(
-        root_and_path(ctx, origin).0.get(ctx),
-        OriginPayload::Binder(_)
-    )
+    projected_binder(ctx, origin).is_some()
+}
+
+/// The origin binder `origin` is, or is a projection of.
+pub fn projected_binder(ctx: &Context, origin: OriginKey) -> Option<OriginParamId> {
+    match root_and_path(ctx, origin).0.get(ctx) {
+        OriginPayload::Binder(id) => Some(OriginParamId(*id)),
+        _ => None,
+    }
 }
 
 /// `path` as a diagnostic names the storage below `root`:

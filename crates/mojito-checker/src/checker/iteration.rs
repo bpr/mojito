@@ -4,8 +4,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::lit::types::RefType;
 use mojito_symbol::symbol::TRAIT_DISPATCH;
-use mojito_types::types::TyKind;
 
 /// The implicit `__iter__` calls a protocol selection found raising: each
 /// operation's description and its error type.
@@ -110,8 +110,8 @@ impl Checker<'_> {
                 selected => selected?,
             };
         let mode = protocol.mode;
-        Self::attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
-        self.resolve_iterator_origin(source, &mut protocol);
+        self.attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
+        self.resolve_iterator_origin(source, &mut protocol)?;
         protocol.iterator_ty = self.settle_member_mutabilities(&protocol.iterator_ty);
         if let Some(resolved) =
             Self::resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)
@@ -198,7 +198,7 @@ impl Checker<'_> {
                         mode,
                         action: IterationBindingAction::BorrowReference,
                         yielded_ty: yielded_ty.clone(),
-                        binding_ty: TyKind::Ref(binding).into(),
+                        binding_ty: Ty::lit_ref(binding),
                         mutable: false,
                     })
                 }
@@ -294,6 +294,7 @@ impl Checker<'_> {
     /// during iteration). A temporary source has no place (`origin_place`
     /// errs) and keeps the owned value copy.
     pub(super) fn attach_borrowed_iteration_origin(
+        &self,
         source: Option<&mojito_types::origin::Origin>,
         iter_ty: &Ty,
         source_mode: mojito_checked::checked::IterationMode,
@@ -305,7 +306,7 @@ impl Checker<'_> {
             return;
         }
         if protocol.borrowed_origin.is_none()
-            && (iter_ty.is_non_pointer_struct() || matches!(iter_ty.kind(), TyKind::Param { .. }))
+            && self.declares_or_binds_methods(iter_ty)
             && let Some(source) = source
         {
             let yielded = protocol
@@ -387,7 +388,7 @@ impl Checker<'_> {
         if !resolved {
             return None;
         }
-        let yielded = Ty::new(TyKind::Ref(reference.clone()));
+        let yielded = Ty::lit_ref(reference.clone());
         next.result_ty = yielded.clone();
         Some(yielded)
     }
@@ -434,7 +435,7 @@ impl Checker<'_> {
             struct_ty if let Some(_) = struct_ty.as_non_pointer_struct() => {
                 self.struct_iteration_protocol(ty, receiver, mode, raises)
             }
-            TyKind::Param { .. } => {
+            _ if self.asked(ty).is_type_parameter(self.ctx) => {
                 let bounds = &self.refined_bound(self.asked(ty)).unwrap_or_default();
                 let owned = mode == IterationMode::Owned;
                 let required = if owned {
@@ -467,11 +468,12 @@ impl Checker<'_> {
                         ),
                     });
                 }
-                let element = Ty::new(TyKind::Assoc {
-                    base: ty.clone(),
+                let element = ParamTypeBody::Assoc {
+                    base: self.asked(ty).0,
                     name: "Element".to_string(),
                     args: Vec::new(),
-                });
+                };
+                let element = self.held_type(ParamType::get(self.ctx, element))?;
                 let exhaustion = self.generic_iterator_exhaustion(bounds)?;
                 let (iter, iter_bound) = self.generic_iter_requirement(ty, bounds, mode)?;
                 let (iterator_ty, iter_arguments) = self.generic_iterator_ty(ty, &iter, receiver);
@@ -488,7 +490,7 @@ impl Checker<'_> {
                         prepare_raises: None,
                         prepare_receiver: (!owned && self.memory_only(ty))
                             .then_some(mojito_types::origin::Mutability::Immutable),
-                        prepare_refined_bound: recorded_selecting_bound(ty, iter_bound),
+                        prepare_refined_bound: self.recorded_selecting_bound(ty, iter_bound),
                         prepare_param_decls: declared_call_list(&iter, &iter_arguments),
                         prepare_instantiated_args: iter_arguments,
                         next: Box::new(mojito_checked::checked::CheckedIteratorCall {
@@ -504,7 +506,7 @@ impl Checker<'_> {
                             result_adapter: Some(
                                 mojito_dialect::value::CheckedResultAdapter::CopyIteratorReference,
                             ),
-                            refined_bound: recorded_selecting_bound(&iterator_ty, next_bound),
+                            refined_bound: self.recorded_selecting_bound(&iterator_ty, next_bound),
                             param_decls: Vec::new(),
                             instantiated_args: Vec::new(),
                         }),
@@ -743,7 +745,8 @@ impl Checker<'_> {
                 binding: None,
                 borrowed_origin: None,
                 yield_interior,
-                source_retained: reference_result.is_some() || struct_may_refer_elsewhere(iinfo),
+                source_retained: reference_result.is_some()
+                    || struct_may_refer_elsewhere(self.ctx, iinfo),
                 prepare: prepare_symbol,
                 prepare_raises: iter_error.clone(),
                 prepare_receiver: match iter_sig.self_convention {
@@ -905,7 +908,7 @@ impl Checker<'_> {
         });
         let result = reference_result.as_ref().map_or_else(
             || referent.clone(),
-            |reference| TyKind::Ref(reference.clone()).into(),
+            |reference| Ty::lit_ref(reference.clone()),
         );
         Some(IterationMethod {
             result,
@@ -983,13 +986,13 @@ impl Checker<'_> {
         &self,
         source: Option<&mojito_types::origin::Origin>,
         protocol: &mut mojito_checked::checked::IterationProtocol,
-    ) {
+    ) -> Result<(), TypeError> {
         use mojito_types::origin::Origin;
 
         let (mojito_checked::checked::IterationMode::Borrowed, Some(source)) =
             (protocol.mode, source)
         else {
-            return;
+            return Ok(());
         };
         let place = source.clone();
         let bound = crate::checker::origins::bind_self_origin_arguments(
@@ -998,23 +1001,33 @@ impl Checker<'_> {
             &place,
             &place,
         );
-        let resolve = |argument: &TyArg| match argument {
-            TyArg::Origin(Origin::Param(_), kind) => TyArg::Origin(place.clone(), *kind),
-            TyArg::Origin(Origin::Projected(base, path), kind)
-                if matches!(**base, Origin::Param(_)) =>
-            {
-                TyArg::Origin(place.clone().reprojected(path), *kind)
+        let Some(ParamType(ParamTypeBody::Assoc { base, name, args })) = self
+            .asked(&bound)
+            .dyn_cast::<ParamType>(self.ctx)
+            .map(|held| held.clone())
+        else {
+            return Ok(());
+        };
+        let resolve = |argument| match argument {
+            PayloadTyArg::Origin { origin, kind } => {
+                let resolved = match self.seam.origin(origin)? {
+                    Origin::Param(_) => place.clone(),
+                    Origin::Projected(base, path) if matches!(*base, Origin::Param(_)) => {
+                        place.clone().reprojected(&path)
+                    }
+                    other => other,
+                };
+                Ok(PayloadTyArg::Origin {
+                    origin: self.seam.origin_key(&resolved)?,
+                    kind,
+                })
             }
-            other => other.clone(),
+            other => Ok(other),
         };
-        let TyKind::Assoc { base, name, args } = bound.kind() else {
-            return;
-        };
-        protocol.iterator_ty = Ty::new(TyKind::Assoc {
-            base: base.clone(),
-            name: name.clone(),
-            args: args.iter().map(resolve).collect(),
-        });
+        let args = held(args.into_iter().map(resolve).collect())?;
+        let resolved = ParamTypeBody::Assoc { base, name, args };
+        protocol.iterator_ty = self.held_type(ParamType::get(self.ctx, resolved))?;
+        Ok(())
     }
 
     /// Whether the struct `ty` declares a consuming `__iter__(var self)`.
@@ -1144,28 +1157,26 @@ impl Checker<'_> {
         };
         unique(bounds.to_vec()).or_else(|| unique(vec![standard.to_string()]))
     }
-}
 
-/// The bound an iteration-protocol call through a trait bound records it
-/// selected its requirement through, `bound`: none when it is what the
-/// receiver type parameter `receiver` spells, as
-/// `Checker::recorded_refined_bound` records a call's downcast receiver.
-fn recorded_selecting_bound(receiver: &Ty, bound: Vec<String>) -> Option<Vec<String>> {
-    match receiver.kind() {
-        TyKind::Param { bounds, .. } if *bounds == bound => None,
-        _ => Some(bound),
+    /// The bound an iteration-protocol call through a trait bound records it
+    /// selected its requirement through, `bound`: none when it is what the
+    /// receiver type parameter `receiver` spells, as
+    /// `Checker::recorded_refined_bound` records a call's downcast receiver.
+    fn recorded_selecting_bound(&self, receiver: &Ty, bound: Vec<String>) -> Option<Vec<String>> {
+        let spelled = self.asked(receiver).type_binder_bounds(self.ctx);
+        (spelled.as_ref() != Some(&bound)).then_some(bound)
     }
 }
 
 /// Whether a value of the declared struct may refer to another place. Origin
 /// arguments are erased from checked identity, so the declaration decides: an
 /// `Origin`/`OriginSet` parameter, or a reference or pointer field.
-fn struct_may_refer_elsewhere(info: &StructInfo) -> bool {
+fn struct_may_refer_elsewhere(ctx: &Context, info: &StructInfo) -> bool {
     info.params.decls().iter().any(ParamDecl::is_origin)
         || info
             .fields
             .iter()
-            .any(|(_, ty)| ty.ty().is_pointer() || matches!(ty.ty().kind(), TyKind::Ref(_)))
+            .any(|(_, ty)| ty.handle().is_pointer(ctx) || ty.handle().isa::<RefType>(ctx))
 }
 
 fn instantiate_iterator_reference(

@@ -3,8 +3,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 
 /// A bracket over a static read through its struct, as
 /// [`Checker::static_method_bracket`] finds it.
@@ -44,7 +42,7 @@ impl Checker<'_> {
                 .iter()
                 .filter(|declaration| declaration.name() == method)
                 .find_map(type_parameter)
-            && matches!(ty.kind(), TyKind::Param { .. })
+            && self.asked(&ty).is_type_parameter(self.ctx)
         {
             if !(param_args.is_empty() && args.is_empty() && kwargs.is_empty()) {
                 return self
@@ -190,10 +188,7 @@ impl Checker<'_> {
         if mojito_symbol::symbol::is_initializer_member(method)
             && arguments.is_empty()
             && expected.is_none_or(|expected| expected.callable().is_none())
-            && self.conforms_to(
-                self.asked(&TyKind::Struct(SymbolRef::new(owner.clone()), receiver.clone()).into()),
-                "Movable",
-            )
+            && self.conforms_to(held(self.seam.applied(&owner, &receiver))?, "Movable")
         {
             return Err(TypeError::BadCall {
                 func: format!("{owner}.{method}"),
@@ -387,8 +382,7 @@ impl Checker<'_> {
             )?;
             // Lowering names the static by, and hands the elaborator, the
             // instance the receiver denotes.
-            self.record_at(object.source_span()).ty =
-                Some(TyKind::Struct(SymbolRef::new(name), arguments.into_owned()).into());
+            self.record_at(object.source_span()).ty = Some(self.instance_of(name, &arguments)?);
             // A receiver spelled through an alias names no struct for
             // lowering to compose the symbol from.
             self.record_at(span.clone())

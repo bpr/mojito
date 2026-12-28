@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 /// What `infer_method_call` solved about a selected call beyond its
 /// resolution, recorded into the checked call contract.
@@ -103,9 +102,7 @@ impl Checker<'_> {
         mojito_checked::checked::CheckedCallContract {
             target,
             raises,
-            result_ty: reference_result
-                .clone()
-                .map_or(result, |reference| TyKind::Ref(reference).into()),
+            result_ty: reference_result.clone().map_or(result, Ty::lit_ref),
             result_adapter: None,
             receiver_requires_place: false,
             receiver_elided: false,
@@ -164,7 +161,7 @@ impl Checker<'_> {
                     referent: result.clone(),
                     ..reference.clone()
                 }),
-                raises: raises.filter(|ty| **ty != TyKind::Never).cloned(),
+                raises: raises.filter(|ty| !self.is_never(ty)).cloned(),
             },
         );
         self.bound_direct_calls
@@ -204,7 +201,7 @@ impl Checker<'_> {
         site: MethodCallSite<'_>,
         resolved: &MethodCallResolution,
         selected: SelectedMethodCall,
-    ) {
+    ) -> Result<(), TypeError> {
         let MethodCallSite {
             span,
             object,
@@ -232,7 +229,7 @@ impl Checker<'_> {
             &resolved.declared_params,
             &resolved.param_types,
         );
-        let arguments = checked_call_arguments(resolved, &conventions, &by_address);
+        let arguments = self.checked_call_arguments(resolved, &conventions, &by_address)?;
         // A capturing closure bound to a compile-time callable parameter
         // runs while the call is active, as a runtime callable argument does,
         // and a closure's own `__call__` runs it, as a call through it does.
@@ -280,10 +277,9 @@ impl Checker<'_> {
             Some(Box::new(mojito_checked::checked::CheckedCallContract {
                 target,
                 raises,
-                result_ty: reference_result.clone().map_or_else(
-                    || return_type.clone(),
-                    |reference| TyKind::Ref(reference).into(),
-                ),
+                result_ty: reference_result
+                    .clone()
+                    .map_or_else(|| return_type.clone(), Ty::lit_ref),
                 result_adapter: resolved.result_adapter,
                 receiver_requires_place: matches!(
                     resolved.self_convention,
@@ -304,6 +300,7 @@ impl Checker<'_> {
                 boundary,
                 refined_bound: resolved.refined_bound.clone(),
             }));
+        Ok(())
     }
 
     /// Record the contract a static call through its type (`P[3].twice(5)`,
@@ -319,9 +316,9 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         resolved: &MethodCallResolution,
         selected: SelectedMethodCall,
-    ) {
+    ) -> Result<(), TypeError> {
         if self.crosses_to_runtime() {
-            return;
+            return Ok(());
         }
         let SelectedMethodCall {
             target,
@@ -345,15 +342,14 @@ impl Checker<'_> {
             Some(Box::new(mojito_checked::checked::CheckedCallContract {
                 target,
                 raises,
-                result_ty: reference_result.clone().map_or_else(
-                    || resolved.return_type.clone(),
-                    |reference| TyKind::Ref(reference).into(),
-                ),
+                result_ty: reference_result
+                    .clone()
+                    .map_or_else(|| resolved.return_type.clone(), Ty::lit_ref),
                 result_adapter: None,
                 receiver_requires_place: false,
                 receiver_elided: false,
                 receiver_convention: None,
-                arguments: checked_call_arguments(resolved, &conventions, &by_address),
+                arguments: self.checked_call_arguments(resolved, &conventions, &by_address)?,
                 captures: Vec::new(),
                 reference_result,
                 parameter_arguments,
@@ -366,6 +362,7 @@ impl Checker<'_> {
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
                 refined_bound: None,
             }));
+        Ok(())
     }
 
     /// A `@staticmethod` reached through an instance takes no receiver: the
@@ -416,18 +413,18 @@ impl Checker<'_> {
         } = site;
         let MethodCallArguments { args, kwargs, .. } = call;
         let lends_receiver = !resolved.consumes_receiver
-            && match return_type.kind() {
-                struct_ty if let Some(_) = struct_ty.as_non_pointer_struct() => {
-                    self.type_carries_loans(return_type)
-                        && resolved
-                            .declared_return
-                            .as_ref()
-                            .is_none_or(|declared| self.type_carries_loans(declared))
-                }
-                TyKind::Assoc { args, .. } => args
-                    .iter()
-                    .any(|argument| matches!(argument, TyArg::Origin(..))),
-                _ => false,
+            && if return_type.is_non_pointer_struct() {
+                self.type_carries_loans(return_type)
+                    && resolved
+                        .declared_return
+                        .as_ref()
+                        .is_none_or(|declared| self.type_carries_loans(declared))
+            } else {
+                let held = self.asked(return_type).dyn_cast::<ParamType>(self.ctx);
+                held.is_some_and(|held| {
+                    matches!(&held.0, ParamTypeBody::Assoc { args, .. }
+                        if args.iter().any(|argument| matches!(argument, PayloadTyArg::Origin { .. })))
+                })
             };
         if !lends_receiver {
             return;
@@ -469,76 +466,73 @@ impl Checker<'_> {
             Some(object),
         );
     }
-}
 
-/// The selected signature's arguments in slot order, then the variadic and
-/// keyword overflow; `by_address` is each slot's verdict.
-fn checked_call_arguments(
-    resolved: &MethodCallResolution,
-    effective_conventions: &[Option<ArgConvention>],
-    by_address: &[bool],
-) -> Vec<mojito_checked::checked::CheckedCallArgument> {
-    use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
-    let mut arguments = resolved
-        .slots
-        .iter()
-        .enumerate()
-        .map(|(index, slot)| CheckedCallArgument {
-            source: match slot {
-                ArgSlot::Positional(position) => CheckedCallArgumentSource::Positional(*position),
-                ArgSlot::Keyword(position) => CheckedCallArgumentSource::Keyword(*position),
-                ArgSlot::Default => CheckedCallArgumentSource::Default,
-            },
-            parameter_ty: resolved
-                .param_types
-                .get(index)
-                .cloned()
-                .unwrap_or_else(Ty::error),
-            requires_place: matches!(
-                resolved.conventions.get(index).copied().flatten(),
-                Some(ArgConvention::Mut | ArgConvention::Ref)
-            ),
-            convention: effective_conventions.get(index).copied().flatten(),
-            by_address: by_address.get(index).copied().unwrap_or(false),
-        })
-        .collect::<Vec<_>>();
-    // An owning (`var`/`deinit`) collector takes each element it gathers.
-    let collector = resolved
-        .variadic_convention
-        .filter(|convention| matches!(convention, ArgConvention::Var | ArgConvention::Deinit));
-    if let Some(element) = &resolved.variadic_element {
-        arguments.extend(resolved.positional_overflow.iter().enumerate().map(
-            |(pack_index, position)| CheckedCallArgument {
-                source: CheckedCallArgumentSource::Positional(*position),
-                parameter_ty: match element.kind() {
-                    TyKind::RuntimePack(elements) => {
-                        elements.get(pack_index).cloned().unwrap_or_else(Ty::error)
+    /// The selected signature's arguments in slot order, then the variadic and
+    /// keyword overflow; `by_address` is each slot's verdict.
+    fn checked_call_arguments(
+        &self,
+        resolved: &MethodCallResolution,
+        effective_conventions: &[Option<ArgConvention>],
+        by_address: &[bool],
+    ) -> Result<Vec<mojito_checked::checked::CheckedCallArgument>, TypeError> {
+        use mojito_checked::checked::{CheckedCallArgument, CheckedCallArgumentSource};
+        let mut arguments = resolved
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| CheckedCallArgument {
+                source: match slot {
+                    ArgSlot::Positional(position) => {
+                        CheckedCallArgumentSource::Positional(*position)
                     }
-                    _ => element.clone(),
+                    ArgSlot::Keyword(position) => CheckedCallArgumentSource::Keyword(*position),
+                    ArgSlot::Default => CheckedCallArgumentSource::Default,
                 },
-                requires_place: false,
-                convention: collector,
-                by_address: false,
-            },
-        ));
-    }
-    // The keyword collector's dictionary takes each value it gathers, as its
-    // `_insert` takes an owned value.
-    if let Some(element) = &resolved.keyword_element {
-        arguments.extend(
-            resolved
-                .keyword_overflow
-                .iter()
-                .map(|position| CheckedCallArgument {
+                parameter_ty: resolved
+                    .param_types
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(Ty::error),
+                requires_place: matches!(
+                    resolved.conventions.get(index).copied().flatten(),
+                    Some(ArgConvention::Mut | ArgConvention::Ref)
+                ),
+                convention: effective_conventions.get(index).copied().flatten(),
+                by_address: by_address.get(index).copied().unwrap_or(false),
+            })
+            .collect::<Vec<_>>();
+        // An owning (`var`/`deinit`) collector takes each element it gathers.
+        let collector = resolved
+            .variadic_convention
+            .filter(|convention| matches!(convention, ArgConvention::Var | ArgConvention::Deinit));
+        if let Some(element) = &resolved.variadic_element {
+            for (pack_index, position) in resolved.positional_overflow.iter().enumerate() {
+                arguments.push(CheckedCallArgument {
+                    source: CheckedCallArgumentSource::Positional(*position),
+                    parameter_ty: self
+                        .collected_type(element, pack_index)?
+                        .unwrap_or_else(Ty::error),
+                    requires_place: false,
+                    convention: collector,
+                    by_address: false,
+                });
+            }
+        }
+        // The keyword collector's dictionary takes each value it gathers, as its
+        // `_insert` takes an owned value.
+        if let Some(element) = &resolved.keyword_element {
+            arguments.extend(resolved.keyword_overflow.iter().map(|position| {
+                CheckedCallArgument {
                     source: CheckedCallArgumentSource::Keyword(*position),
                     parameter_ty: element.clone(),
                     requires_place: false,
                     convention: Some(ArgConvention::Var),
                     by_address: false,
-                }),
-        );
+                }
+            }));
+        }
+        Ok(arguments)
     }
-    arguments
 }
 
 /// The call's explicit compile-time arguments, one parameter per declared

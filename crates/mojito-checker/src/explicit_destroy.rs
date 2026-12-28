@@ -67,6 +67,8 @@ pub struct SpanFacts {
     /// Occurrences that may raise: a raising call, operator, conversion, or
     /// `__iter__`. Each is a raise edge of its body.
     pub raise_points: HashSet<SourceSpan>,
+    /// Occurrences whose type is `Never`: none returns.
+    pub diverging: HashSet<SourceSpan>,
 }
 
 /// Check `statements`: each function, each struct method, and each trait
@@ -1063,11 +1065,7 @@ fn check_stmt(
             finish_statement(&mut env, types)?;
             // A call whose result is `Never` never returns: nothing past it
             // is abandoned.
-            if node_facts
-                .get(&expr.source_span())
-                .and_then(|facts| facts.ty.as_ref())
-                .is_some_and(|ty| *ty == mojito_types::types::TyKind::Never)
-            {
+            if env.spans.diverging.contains(&expr.source_span()) {
                 return Ok(None);
             }
         }

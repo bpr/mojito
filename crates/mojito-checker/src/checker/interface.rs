@@ -22,7 +22,6 @@ use mojito_dialect::package_declarations::{
     DeclarationRecord, DeclarationRecords, DeclaringModules, LoweredDeclaration,
     PackageDeclarations, PackagedModule,
 };
-use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1849,7 +1848,7 @@ impl ProjectedBinding {
                 func,
             })
         } else {
-            TyKind::Func(Box::new(func)).into()
+            Ty::func(func)
         }
     }
 }

@@ -10,8 +10,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ParamArg;
+use mojito_dialect::kgen::types::{PointerType, StringType};
+use mojito_dialect::lit::types::RefType;
 use mojito_types::mlir::PointerOp;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type ``__mlir_op.`name`[attributes](operands)`` for the pointer op
@@ -92,28 +93,28 @@ impl Checker<'_> {
                 operands[index]
             ))
         };
-        let pointer_element = |index: usize| match operands[index].kind() {
-            TyKind::KgenPointer { element, .. } => Ok(element.clone()),
-            _ => Err(operand_must(index, "a '!kgen.pointer'")),
+        let pointer_element = |index: usize| {
+            (self.asked(&operands[index]).kgen_pointee(self.ctx))
+                .ok_or_else(|| operand_must(index, "a '!kgen.pointer'"))
+                .and_then(|element| self.held_type(element))
         };
         let offset_ty = mojito_types::types::storage_ty(&Ty::int());
         let result = match op {
-            PointerOp::LitRefToPointer => match operands[0].kind() {
-                TyKind::Ref(reference) => {
-                    Ty::kgen_pointer(reference.referent.clone(), reference.address_space.clone())
-                }
-                _ => return Err(operand_must(0, "a '!lit.ref'")),
-            },
+            PointerOp::LitRefToPointer => {
+                let pointer = (self.asked(&operands[0]).dyn_cast::<RefType>(self.ctx))
+                    .map(|held| (held.referent, held.address_space.clone()))
+                    .ok_or_else(|| operand_must(0, "a '!lit.ref'"))?;
+                self.held_type(PointerType::get(self.ctx, pointer.0, pointer.1))?
+            }
             PointerOp::LitRefFromPointer => {
                 let element = pointer_element(0)?;
                 let result = self.mlir_result_type(attribute("_type").expect("required"))?;
-                let TyKind::Ref(mojito_types::origin::RefTy { referent, .. }) = result.kind()
-                else {
-                    return Err(invalid(format!(
+                let referent = self.asked(&result).referent(self.ctx).ok_or_else(|| {
+                    invalid(format!(
                         "result type must be a '!lit.ref', but got '{result}'"
-                    )));
-                };
-                if !same_element(referent, &element)
+                    ))
+                })?;
+                if !same_element(&self.held_type(referent)?, &element)
                     || result.kind().pointer_address_space()
                         != operands[0].kind().pointer_address_space()
                 {
@@ -128,7 +129,7 @@ impl Checker<'_> {
             PointerOp::Bitcast => {
                 pointer_element(0)?;
                 let result = self.mlir_result_type(attribute("_type").expect("required"))?;
-                if !matches!(result.kind(), TyKind::KgenPointer { .. }) {
+                if self.asked(&result).kgen_pointee(self.ctx).is_none() {
                     return Err(invalid(format!(
                         "result type must be a '!kgen.pointer', but got '{result}'"
                     )));
@@ -221,10 +222,10 @@ impl Checker<'_> {
         op: PointerOp,
         element: &Ty,
     ) -> Result<(), TypeError> {
-        let pointer = element.is_pointer() || matches!(element.kind(), TyKind::KgenPointer { .. });
-        if pointer
-            || self.register_passability(self.asked(element))
-                == super::traits::RegisterPassability::Proven
+        let held = self.asked(element);
+        if held.is_pointer(self.ctx)
+            || held.kgen_pointee(self.ctx).is_some()
+            || self.register_passability(held) == super::traits::RegisterPassability::Proven
         {
             return Ok(());
         }
@@ -268,7 +269,7 @@ impl Checker<'_> {
             });
         };
         let found = self.infer(expression)?;
-        if matches!(found.kind(), TyKind::KgenString) {
+        if self.asked(&found).isa::<StringType>(self.ctx) {
             return Ok(());
         }
         Err(TypeError::BadCall {

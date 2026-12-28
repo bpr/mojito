@@ -1142,6 +1142,43 @@ impl<'c> Checker<'c> {
         held(self.seam.ty(AstType(ty.into())))
     }
 
+    /// [`Self::held_type`] of each of `types`.
+    fn held_types(&self, types: Vec<AstType>) -> Result<Vec<Ty>, TypeError> {
+        types.into_iter().map(|ty| self.held_type(ty)).collect()
+    }
+
+    /// The reference `ty` is the type of, as the check's rules still over a
+    /// `RefTy` read it ([`Seam::held_reference`]).
+    fn held_reference(&self, ty: &Ty) -> Option<mojito_types::origin::RefTy> {
+        self.seam.held_reference(self.asked(ty))
+    }
+
+    /// The type a read of a value of `ty` has: a reference is read through.
+    fn read_through(&self, ty: &Ty) -> Result<Ty, TypeError> {
+        self.asked(ty)
+            .referent(self.ctx)
+            .map_or_else(|| Ok(ty.clone()), |referent| self.held_type(referent))
+    }
+
+    /// The type a collector of `element`s binds its argument `index` at: a
+    /// pack the instantiation bound has one for each. `None` past those.
+    fn collected_type(&self, element: &Ty, index: usize) -> Result<Option<Ty>, TypeError> {
+        match self.asked(element).runtime_pack_elements(self.ctx) {
+            Some(elements) => (elements.get(index))
+                .map(|element| self.held_type(*element))
+                .transpose(),
+            None => Ok(Some(element.clone())),
+        }
+    }
+
+    /// The alternatives of the variant storage `ty` is.
+    fn variant_alternatives(&self, ty: &Ty) -> Result<Option<Vec<Ty>>, TypeError> {
+        self.asked(ty)
+            .variant_alternatives(self.ctx)
+            .map(|alternatives| self.held_types(alternatives))
+            .transpose()
+    }
+
     /// The type of the compile-time value `value`. `None` for a type, a list,
     /// or a tuple, whose meta-type is no value's.
     fn value_type(&self, value: &ParamExpr) -> Option<AstType> {
@@ -1152,6 +1189,11 @@ impl<'c> Checker<'c> {
     fn is_value_of<T: pliron::r#type::Type>(&self, value: &ParamExpr) -> bool {
         self.value_type(value)
             .is_some_and(|ty| ty.isa::<T>(self.ctx))
+    }
+
+    /// The type that says a value is some type that conforms to `traits`.
+    fn trait_metatype(&self, traits: Vec<String>) -> Result<Ty, TypeError> {
+        self.held_type(AstType::trait_metatype(self.ctx, traits))
     }
 
     /// Whether `error`, the type a signature raises, is the one that never is.
@@ -2772,16 +2814,17 @@ impl<'c> Checker<'c> {
                 // naming them (`V[T, ImmOrigin(src)]`) must then be `to`.
                 let origins = match own_origins {
                     Some(origins) => origins,
-                    None => Self::bind_callee_origins(
-                        name,
-                        &sig.names,
-                        std::slice::from_ref(&parameter),
-                        &[(0, from)],
-                        origins::CalleeBinders::Declared(
-                            origins::declared_origin_binders(sig.declared.decls()).collect(),
-                        ),
-                    )
-                    .ok()?,
+                    None => self
+                        .bind_callee_origins(
+                            name,
+                            &sig.names,
+                            std::slice::from_ref(&parameter),
+                            &[(0, from)],
+                            origins::CalleeBinders::Declared(
+                                origins::declared_origin_binders(sig.declared.decls()).collect(),
+                            ),
+                        )
+                        .ok()?,
                 };
                 let parameter = origins.substitute(&self.seam, &parameter);
                 // Selected from the type alone, the source lends no place an
@@ -4261,6 +4304,11 @@ fn run_explicit_destroy(
         &deletability,
         &types,
         crate::explicit_destroy::SpanFacts {
+            diverging: emitter
+                .iter()
+                .filter(|(_, facts)| facts.ty.as_ref().is_some_and(|ty| checker.is_never(ty)))
+                .map(|(span, _)| span.clone())
+                .collect(),
             lent: emitter
                 .iter()
                 .filter(|(_, facts)| facts.borrowed_read_call_place)

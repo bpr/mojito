@@ -10,8 +10,10 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::origin::{Mutability, Origin, OriginParamId};
-use mojito_types::types::{OriginKind, TyKind};
+use mojito_dialect::lit::origin::{OriginKey, projected_binder, uncast};
+use mojito_dialect::lit::types::RefType;
+use mojito_types::origin::{Mutability, Origin, OriginParamId, OriginSeg, RefTy};
+use mojito_types::types::OriginKind;
 
 /// The struct origin binders one construction binds: each binder's one
 /// origin, and the `mut` a pointer argument bound it with.
@@ -903,8 +905,8 @@ impl Checker<'_> {
                 struct_name,
                 &context,
                 params,
-                pattern,
-                converted.as_ref().unwrap_or(actual),
+                self.asked(pattern),
+                self.asked(converted.as_ref().unwrap_or(actual)),
                 explicit,
                 &mut bindings,
             )?;
@@ -1136,8 +1138,8 @@ impl Checker<'_> {
                 struct_name,
                 &context,
                 params,
-                pattern.ty(),
-                actual,
+                pattern.handle(),
+                self.asked(actual),
                 explicit,
                 &mut bindings,
             )?;
@@ -1152,6 +1154,7 @@ impl Checker<'_> {
     /// called with a `List[RefBox[origin_of(view)]]`) from the actuals' tails.
     /// `bound` pairs a parameter index with the actual type.
     pub(in crate::checker) fn bind_callee_origins(
+        &self,
         callee: &str,
         names: &[String],
         params: &[Ty],
@@ -1176,10 +1179,18 @@ impl Checker<'_> {
                 continue;
             };
             let parameter = names.get(*index).map_or("?", String::as_str);
-            bind_callable_tail_pattern(pattern, actual, &mut bindings, &|| TypeError::BadCall {
-                func: callee.to_string(),
-                reason: format!("arguments bind conflicting origins for parameter '{parameter}'"),
-            })?;
+            bind_callable_tail_pattern(
+                &self.seam,
+                self.asked(pattern),
+                self.asked(actual),
+                &mut bindings,
+                &|| TypeError::BadCall {
+                    func: callee.to_string(),
+                    reason: format!(
+                        "arguments bind conflicting origins for parameter '{parameter}'"
+                    ),
+                },
+            )?;
         }
         Ok(bindings)
     }
@@ -1464,215 +1475,206 @@ impl Checker<'_> {
         struct_name: &str,
         context: &dyn Fn() -> String,
         params: &[ParamDecl],
-        pattern: &Ty,
-        actual: &Ty,
+        pattern: AstType,
+        actual: AstType,
         explicit: SuppliedOrigins<'_>,
         bindings: &mut ConstructorOriginBindings,
     ) -> Result<(), TypeError> {
+        let seam = &explicit.checker.seam;
+        let ctx = seam.ctx();
         let slot_of = |id: &OriginParamId| super::super::struct_origin_decl(params, *id);
-        match (pattern.kind(), actual.kind()) {
-            (pattern_kind, actual_kind)
-                if let Some((pattern, actual)) =
-                    pattern_kind.matching_pointer_parts(actual_kind)
-                    && let Some((pattern, _)) =
-                        pattern.origin.canonical_pointer_parts(&pattern.mutability)
-                    && let Some((id, projection)) = pattern.binder_projection()
-                    && let Some(actual_origin) =
-                        actual.origin.canonical_pointer_parts(&actual.mutability) =>
-            {
-                let Some(slot) = slot_of(&id) else {
-                    return Ok(());
+        if let Some((pattern, actual)) = matching_references(seam, pattern, actual)?
+            && let Some((id, projection, actual_origin)) =
+                projected_binder_provenance(&pattern, &actual)
+        {
+            let Some(slot) = slot_of(&id) else {
+                return Ok(());
+            };
+            let requires_mut = matches!(
+                slot,
+                ParamDecl::Origin {
+                    mutability: mojito_types::types::OriginMutability::Fixed(true),
+                    ..
+                }
+            );
+            if requires_mut && let Some(found) = not_statically_mutable(&actual_origin) {
+                return Err(TypeError::TypeMismatch {
+                    expected: format!(
+                        "a mutable-origin pointer for parameter '{}' of '{struct_name}'",
+                        slot.name()
+                    ),
+                    found,
+                    context: context(),
+                });
+            }
+            if let Some(supplied) = explicit.find(id) {
+                let actual = &actual_origin.0;
+                let within = if actual.pointer_loan_origin().is_some() {
+                    explicit.admits(actual, &supplied.origin)
+                } else {
+                    supplied.origin.is_untracked()
+                        || (*actual == Origin::Static && supplied.origin == Origin::Static)
                 };
-                let requires_mut = matches!(
-                    slot,
-                    ParamDecl::Origin {
-                        mutability: mojito_types::types::OriginMutability::Fixed(true),
-                        ..
-                    }
-                );
-                if requires_mut && let Some(found) = not_statically_mutable(&actual_origin) {
+                if !within {
                     return Err(TypeError::TypeMismatch {
                         expected: format!(
-                            "a mutable-origin pointer for parameter '{}' of '{struct_name}'",
+                            "a pointer whose origin is the supplied '{}' argument",
                             slot.name()
                         ),
-                        found,
+                        found: format!("a pointer of origin {actual}"),
                         context: context(),
                     });
                 }
-                if let Some(supplied) = explicit.find(id) {
-                    let actual = &actual_origin.0;
-                    let within = if actual.pointer_loan_origin().is_some() {
-                        explicit.admits(actual, &supplied.origin)
-                    } else {
-                        supplied.origin.is_untracked()
-                            || (*actual == Origin::Static && supplied.origin == Origin::Static)
-                    };
-                    if !within {
-                        return Err(TypeError::TypeMismatch {
-                            expected: format!(
-                                "a pointer whose origin is the supplied '{}' argument",
-                                slot.name()
-                            ),
-                            found: format!("a pointer of origin {actual}"),
-                            context: context(),
-                        });
-                    }
-                }
-                // A projected parameter origin (`Self.origin._subtree`)
-                // binds the provenance below the projection; one the actual
-                // does not end in is checked by coercion, not bound.
-                let (actual, mutability) = actual_origin;
-                actual
-                    .without_projection(projection)
-                    .map_or(Ok(()), |base| {
-                        bindings.bind_pointer(id, (base, mutability), || {
-                            conflicting_binding(struct_name, slot.name())
-                        })
+            }
+            // A projected parameter origin (`Self.origin._subtree`)
+            // binds the provenance below the projection; one the actual
+            // does not end in is checked by coercion, not bound.
+            let (actual, mutability) = actual_origin;
+            return actual
+                .without_projection(&projection)
+                .map_or(Ok(()), |base| {
+                    bindings.bind_pointer(id, (base, mutability), || {
+                        conflicting_binding(struct_name, slot.name())
                     })
-            }
-            (TyKind::Ref(declared), TyKind::Ref(reference)) => {
-                let Origin::Param(id) = &declared.origin else {
-                    return Ok(());
-                };
-                let Some(slot) = slot_of(id) else {
-                    return Ok(());
-                };
-                if let Some(supplied) = explicit.find(*id)
-                    && !explicit.admits(&reference.origin, &supplied.origin)
-                {
-                    return Err(TypeError::TypeMismatch {
-                        expected: format!(
-                            "a reference whose origin is the supplied '{}' argument",
-                            slot.name()
-                        ),
-                        found: format!("a reference of origin {}", reference.origin),
-                        context: context(),
-                    });
-                }
-                bindings.bind_origin(*id, &reference.origin, || {
-                    conflicting_binding(struct_name, slot.name())
-                })
-            }
-            (
-                TyKind::Struct(pattern_name, pattern_args),
-                TyKind::Struct(actual_name, actual_args),
-            ) if !pattern.is_simd()
-                && pattern_name == actual_name
-                && pattern_args.len() == actual_args.len() =>
+                });
+        }
+        if let (Some(declared), Some(reference)) =
+            (seam.held_reference(pattern), seam.held_reference(actual))
+        {
+            let Origin::Param(id) = &declared.origin else {
+                return Ok(());
+            };
+            let Some(slot) = slot_of(id) else {
+                return Ok(());
+            };
+            if let Some(supplied) = explicit.find(*id)
+                && !explicit.admits(&reference.origin, &supplied.origin)
             {
-                for (pattern, actual) in pattern_args.iter().zip(actual_args) {
-                    match (pattern, actual) {
-                        (TyArg::Ty(pattern), TyArg::Ty(actual)) => Self::bind_origin_pattern(
+                return Err(TypeError::TypeMismatch {
+                    expected: format!(
+                        "a reference whose origin is the supplied '{}' argument",
+                        slot.name()
+                    ),
+                    found: format!("a reference of origin {}", reference.origin),
+                    context: context(),
+                });
+            }
+            return bindings.bind_origin(*id, &reference.origin, || {
+                conflicting_binding(struct_name, slot.name())
+            });
+        }
+        if let Some((pattern, actual)) = matching_applications(ctx, pattern, actual) {
+            for (pattern, actual) in pattern.args.iter().zip(&actual.args) {
+                match (pattern, actual) {
+                    (PayloadTyArg::Ty(pattern), PayloadTyArg::Ty(actual)) => {
+                        Self::bind_origin_pattern(
                             struct_name,
                             context,
                             params,
-                            pattern,
-                            actual,
+                            AstType(*pattern),
+                            AstType(*actual),
                             explicit,
                             bindings,
-                        )?,
-                        (TyArg::Origin(Origin::Param(id), ..), TyArg::Origin(actual, kind)) => {
-                            // A binder past the struct's is the
-                            // constructor's own (`other: V[Self.T, src]`),
-                            // which the source's tail solves.
-                            let Some(slot) = slot_of(id) else {
-                                bindings.bind_origin_argument(*id, (actual, *kind), || {
-                                    TypeError::BadCall {
-                                        func: struct_name.to_string(),
-                                        reason: format!("{} binds conflicting origins", context()),
-                                    }
-                                })?;
-                                continue;
-                            };
-                            if let Some(supplied) = explicit.find(*id)
-                                && *kind == OriginKind::Origin
-                                && !matches!(actual, Origin::Unbound)
-                                && !explicit.admits(actual, &supplied.origin)
-                            {
-                                return Err(TypeError::TypeMismatch {
-                                    expected: format!(
-                                        "a value whose origin is the supplied '{}' argument",
-                                        slot.name()
-                                    ),
-                                    found: format!("a value of origin {actual}"),
-                                    context: context(),
-                                });
-                            }
-                            bindings.bind_origin_argument(*id, (actual, *kind), || {
-                                conflicting_binding(struct_name, slot.name())
-                            })?;
-                        }
-                        // The actual's closed `mut` binds the struct's
-                        // `mut=` binder the pattern's slot reads, with the
-                        // origin it governs, as upstream unifies the two
-                        // applications (`Span[Byte, Self.origin]` against
-                        // `Span[True, UInt8, o]` binds `Self.mut` to `True`).
-                        (TyArg::Val(_), TyArg::Val(_))
-                            if let (Some(read), Some(mutable)) =
-                                (pattern.as_residual(), actual.as_bool()) =>
-                        {
-                            if let Some(governed) = read
-                                .as_decl_ref()
-                                .and_then(|reference| {
-                                    ParamDecl::governing_origin(params, &reference.id)
-                                })
-                                .filter(|id| bindings.binders.binds(*id))
-                            {
-                                bindings
-                                    .bound
-                                    .mutabilities
-                                    .entry(governed)
-                                    .or_insert_with(|| ParamExpr::of_value(CtValue::Bool(mutable)));
-                            }
-                        }
-                        _ => {}
+                        )?;
                     }
+                    (PayloadTyArg::Origin { origin, .. }, PayloadTyArg::Origin { .. })
+                        if let OriginPayload::Binder(id) = origin.get(ctx) =>
+                    {
+                        let id = OriginParamId(*id);
+                        let (actual, kind) = origin_argument(seam, actual)?;
+                        // A binder past the struct's is the
+                        // constructor's own (`other: V[Self.T, src]`),
+                        // which the source's tail solves.
+                        let Some(slot) = slot_of(&id) else {
+                            bindings.bind_origin_argument(id, (&actual, kind), || {
+                                TypeError::BadCall {
+                                    func: struct_name.to_string(),
+                                    reason: format!("{} binds conflicting origins", context()),
+                                }
+                            })?;
+                            continue;
+                        };
+                        if let Some(supplied) = explicit.find(id)
+                            && kind == OriginKind::Origin
+                            && !matches!(actual, Origin::Unbound)
+                            && !explicit.admits(&actual, &supplied.origin)
+                        {
+                            return Err(TypeError::TypeMismatch {
+                                expected: format!(
+                                    "a value whose origin is the supplied '{}' argument",
+                                    slot.name()
+                                ),
+                                found: format!("a value of origin {actual}"),
+                                context: context(),
+                            });
+                        }
+                        bindings.bind_origin_argument(id, (&actual, kind), || {
+                            conflicting_binding(struct_name, slot.name())
+                        })?;
+                    }
+                    // The actual's closed `mut` binds the struct's
+                    // `mut=` binder the pattern's slot reads, with the
+                    // origin it governs, as upstream unifies the two
+                    // applications (`Span[Byte, Self.origin]` against
+                    // `Span[True, UInt8, o]` binds `Self.mut` to `True`).
+                    (PayloadTyArg::Val(read), PayloadTyArg::Val(value)) => {
+                        if let Some((read, mutable)) = closed_mutability(seam, *read, *value)?
+                            && let Some(governed) = ParamDecl::governing_origin(params, &read)
+                                .filter(|id| bindings.binders.binds(*id))
+                        {
+                            bindings
+                                .bound
+                                .mutabilities
+                                .entry(governed)
+                                .or_insert(mutable);
+                        }
+                    }
+                    _ => {}
                 }
-                Ok(())
             }
-            (TyKind::Tuple(patterns), TyKind::Tuple(actuals))
-                if patterns.len() == actuals.len() =>
-            {
-                for (pattern, actual) in patterns.iter().zip(actuals) {
-                    Self::bind_origin_pattern(
-                        struct_name,
-                        context,
-                        params,
-                        pattern,
-                        actual,
-                        explicit,
-                        bindings,
-                    )?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
+            return Ok(());
         }
+        for (pattern, actual) in matching_storage(ctx, pattern, actual) {
+            Self::bind_origin_pattern(
+                struct_name,
+                context,
+                params,
+                pattern,
+                actual,
+                explicit,
+                bindings,
+            )?;
+        }
+        Ok(())
     }
 }
 
 /// Whether a parameter type names a callee origin binder: a `Pointer[T, o]`,
 /// a `ref[o]` referent, or a struct carrying `o` in its origin tail.
-pub(in crate::checker) fn names_origin_binder(parameter: &Ty) -> bool {
-    names_origin_binder_in(parameter, &|_| true)
+pub(in crate::checker) fn names_origin_binder(seam: &Seam<'_>, parameter: &Ty) -> bool {
+    names_origin_binder_in(seam, parameter, &|_| true)
 }
 
 /// [`names_origin_binder`] for the binders `among` admits.
 pub(in crate::checker) fn names_origin_binder_in(
+    seam: &Seam<'_>,
     parameter: &Ty,
     among: &dyn Fn(OriginParamId) -> bool,
 ) -> bool {
-    mojito_types::types::mentions(parameter, &|candidate| match candidate.kind() {
-        handle if let Some(reference) = handle.pointer_or_lit_ref() => matches!(
-            reference.origin.uncast().projection_base(),
-            Origin::Param(id) if among(*id)
-        ),
-        TyKind::Ref(reference) => matches!(reference.origin, Origin::Param(id) if among(id)),
-        struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => arguments
-            .iter()
-            .any(|argument| matches!(argument, TyArg::Origin(Origin::Param(id), ..) if among(*id))),
-        _ => false,
+    let ctx = seam.ctx();
+    let binds = |origin: OriginKey| matches!(origin.get(ctx), OriginPayload::Binder(id) if among(OriginParamId(*id)));
+    seam.asked(parameter).mentions(ctx, &|candidate| {
+        if let Some(reference) = candidate.pointer_or_lit_ref(ctx) {
+            return projected_binder(ctx, uncast(ctx, reference.origin.origin)).is_some_and(among);
+        }
+        if let Some(reference) = candidate.dyn_cast::<RefType>(ctx) {
+            return binds(reference.origin.origin);
+        }
+        candidate.non_pointer_struct(ctx).is_some_and(|held| {
+            held.args.iter().any(
+                |argument| matches!(argument, PayloadTyArg::Origin { origin, .. } if binds(*origin)),
+            )
+        })
     })
 }
 
@@ -1680,89 +1682,175 @@ pub(in crate::checker) fn names_origin_binder_in(
 /// reference origins) name from the actual's, recursing through type
 /// arguments and tuples. Pointer binders are the pointer solver's.
 fn bind_callable_tail_pattern(
-    pattern: &Ty,
-    actual: &Ty,
+    seam: &Seam<'_>,
+    pattern: AstType,
+    actual: AstType,
     bindings: &mut ConstructorOriginBindings,
     conflict: &dyn Fn() -> TypeError,
 ) -> Result<(), TypeError> {
-    match (pattern.kind(), actual.kind()) {
-        // A pointer nested in a type argument (`Layout[Pointer[Int, o]]`)
-        // binds its binder from the actual's provenance; a projected binder
-        // (`o._get_owned_interior["element"]`) binds the provenance below
-        // the projection, and one the actual does not end in is checked by
-        // coercion, not bound.
-        (pattern_kind, actual_kind)
-            if let Some((declared, provenance)) =
-                pattern_kind.matching_pointer_parts(actual_kind) =>
+    let ctx = seam.ctx();
+    // A pointer nested in a type argument (`Layout[Pointer[Int, o]]`)
+    // binds its binder from the actual's provenance; a projected binder
+    // (`o._get_owned_interior["element"]`) binds the provenance below
+    // the projection, and one the actual does not end in is checked by
+    // coercion, not bound.
+    if let Some((declared, provenance)) = pattern.matching_pointer_parts(ctx, actual) {
+        let below = (AstType(declared.referent), AstType(provenance.referent));
+        let declared = held(seam.reference_record(&declared))?;
+        let provenance = held(seam.reference_record(&provenance))?;
+        if let Some((id, projection, (actual, mutability))) =
+            projected_binder_provenance(&declared, &provenance)
+            && let Some(base) = actual.without_projection(&projection)
         {
-            if let Some((pattern, _)) = declared
-                .origin
-                .canonical_pointer_parts(&declared.mutability)
-                && let Some((id, projection)) = pattern.binder_projection()
-                && let Some((actual, mutability)) = provenance
-                    .origin
-                    .canonical_pointer_parts(&provenance.mutability)
-                && let Some(base) = actual.without_projection(projection)
-            {
-                bindings.bind_pointer(id, (base, mutability), conflict)?;
-            }
-            bind_callable_tail_pattern(&declared.referent, &provenance.referent, bindings, conflict)
+            bindings.bind_pointer(id, (base, mutability), conflict)?;
         }
-        (TyKind::Struct(pattern_name, pattern_args), TyKind::Struct(actual_name, actual_args))
-            if !pattern.is_simd()
-                && pattern_name == actual_name
-                && pattern_args.len() == actual_args.len() =>
-        {
-            for (pattern, actual) in pattern_args.iter().zip(actual_args) {
-                match (pattern, actual) {
-                    (TyArg::Ty(pattern), TyArg::Ty(actual)) => {
-                        bind_callable_tail_pattern(pattern, actual, bindings, conflict)?;
-                    }
-                    (TyArg::Origin(Origin::Param(id), ..), TyArg::Origin(actual, kind)) => {
-                        bindings.bind_origin_argument(*id, (actual, *kind), conflict)?;
-                    }
-                    // The actual's closed `mut` binds the `mut=` binder the
-                    // pattern's slot reads, as upstream unifies the two
-                    // applications ([`OriginBindings::govern`]).
-                    (TyArg::Val(_), TyArg::Val(_))
-                        if let (Some(read), Some(mutable)) =
-                            (pattern.as_residual(), actual.as_bool()) =>
-                    {
-                        if let Some(reference) = read.as_decl_ref() {
-                            bindings
-                                .bound
-                                .read_mutabilities
-                                .entry(reference.id.clone())
-                                .or_insert_with(|| ParamExpr::of_value(CtValue::Bool(mutable)));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(())
-        }
-        (TyKind::Ref(declared), TyKind::Ref(reference)) => {
-            if let Origin::Param(id) = &declared.origin {
-                bindings.bind_origin(*id, &reference.origin, conflict)?;
-                // A `ref[o]` argument over `o: Origin[mut=m]` lends `m` its
-                // capability, as upstream's `!lit.ref` binds both.
-                if declared.mutability.binder().is_some() && bindings.binders.binds(*id) {
-                    bindings
-                        .references
-                        .entry(*id)
-                        .or_insert_with(|| reference.mutability.clone());
-                }
-            }
-            bind_callable_tail_pattern(&declared.referent, &reference.referent, bindings, conflict)
-        }
-        (TyKind::Tuple(patterns), TyKind::Tuple(actuals)) if patterns.len() == actuals.len() => {
-            for (pattern, actual) in patterns.iter().zip(actuals) {
-                bind_callable_tail_pattern(pattern, actual, bindings, conflict)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
+        return bind_callable_tail_pattern(seam, below.0, below.1, bindings, conflict);
     }
+    if let Some((pattern, actual)) = matching_applications(ctx, pattern, actual) {
+        for (pattern, actual) in pattern.args.iter().zip(&actual.args) {
+            match (pattern, actual) {
+                (PayloadTyArg::Ty(pattern), PayloadTyArg::Ty(actual)) => {
+                    bind_callable_tail_pattern(
+                        seam,
+                        AstType(*pattern),
+                        AstType(*actual),
+                        bindings,
+                        conflict,
+                    )?;
+                }
+                (PayloadTyArg::Origin { origin, .. }, PayloadTyArg::Origin { .. })
+                    if let OriginPayload::Binder(id) = origin.get(ctx) =>
+                {
+                    let (actual, kind) = origin_argument(seam, actual)?;
+                    bindings.bind_origin_argument(OriginParamId(*id), (&actual, kind), conflict)?;
+                }
+                // The actual's closed `mut` binds the `mut=` binder the
+                // pattern's slot reads, as upstream unifies the two
+                // applications ([`OriginBindings::govern`]).
+                (PayloadTyArg::Val(read), PayloadTyArg::Val(value)) => {
+                    if let Some((read, mutable)) = closed_mutability(seam, *read, *value)? {
+                        bindings
+                            .bound
+                            .read_mutabilities
+                            .entry(read)
+                            .or_insert(mutable);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return Ok(());
+    }
+    if let (Some(declared), Some(reference)) =
+        (seam.held_reference(pattern), seam.held_reference(actual))
+        && let Origin::Param(id) = &declared.origin
+    {
+        bindings.bind_origin(*id, &reference.origin, conflict)?;
+        // A `ref[o]` argument over `o: Origin[mut=m]` lends `m` its
+        // capability, as upstream's `!lit.ref` binds both.
+        if declared.mutability.binder().is_some() && bindings.binders.binds(*id) {
+            bindings
+                .references
+                .entry(*id)
+                .or_insert(reference.mutability);
+        }
+    }
+    let below = pattern
+        .referent(ctx)
+        .zip(actual.referent(ctx))
+        .into_iter()
+        .chain(matching_storage(ctx, pattern, actual));
+    for (pattern, actual) in below {
+        bind_callable_tail_pattern(seam, pattern, actual, bindings, conflict)?;
+    }
+    Ok(())
+}
+
+/// The records of the references a pattern and its actual hold, both as
+/// pointers or both as `!lit.ref`s.
+fn matching_references(
+    seam: &Seam<'_>,
+    pattern: AstType,
+    actual: AstType,
+) -> Result<Option<(RefTy, RefTy)>, TypeError> {
+    pattern
+        .matching_pointer_parts(seam.ctx(), actual)
+        .map(|(pattern, actual)| {
+            Ok((
+                held(seam.reference_record(&pattern))?,
+                held(seam.reference_record(&actual))?,
+            ))
+        })
+        .transpose()
+}
+
+/// The origin binder the reference `pattern` projects, its projection, and
+/// the provenance of the `actual` reference that binds it.
+fn projected_binder_provenance(
+    pattern: &RefTy,
+    actual: &RefTy,
+) -> Option<(OriginParamId, Vec<OriginSeg>, (Origin, Mutability))> {
+    let (origin, _) = pattern
+        .origin
+        .canonical_pointer_parts(&pattern.mutability)?;
+    let (id, projection) = origin.binder_projection()?;
+    let provenance = actual.origin.canonical_pointer_parts(&actual.mutability)?;
+    Some((id, projection.to_vec(), provenance))
+}
+
+/// The applications a pattern and its actual are, of one struct other than
+/// `SIMD` and of as many arguments.
+fn matching_applications(
+    ctx: &Context,
+    pattern: AstType,
+    actual: AstType,
+) -> Option<(StructType, StructType)> {
+    let pattern = pattern.non_simd_struct(ctx)?;
+    let actual = actual.dyn_cast::<StructType>(ctx)?;
+    (pattern.symbol == actual.symbol && pattern.args.len() == actual.args.len())
+        .then(|| (pattern.clone(), actual.clone()))
+}
+
+/// The elements of a pattern's and its actual's tuple storage, paired.
+fn matching_storage(
+    ctx: &Context,
+    pattern: AstType,
+    actual: AstType,
+) -> impl Iterator<Item = (AstType, AstType)> + use<> {
+    pattern
+        .storage_elements(ctx)
+        .zip(actual.storage_elements(ctx))
+        .filter(|(patterns, actuals)| patterns.len() == actuals.len())
+        .into_iter()
+        .flat_map(|(patterns, actuals)| patterns.into_iter().zip(actuals))
+}
+
+/// The origin and the kind of the origin argument `argument`.
+fn origin_argument(
+    seam: &Seam<'_>,
+    argument: &PayloadTyArg,
+) -> Result<(Origin, OriginKind), TypeError> {
+    match held(seam.arguments(std::slice::from_ref(argument)))?.pop() {
+        Some(TyArg::Origin(origin, kind)) => Ok((origin, kind)),
+        _ => Err(TypeError::InvariantViolation(
+            "an origin argument exports as one".to_string(),
+        )),
+    }
+}
+
+/// The `mut=` binder a pattern's value argument reads and the `Bool` its
+/// actual closes it to, when they are those.
+fn closed_mutability(
+    seam: &Seam<'_>,
+    read: ParamKey,
+    value: ParamKey,
+) -> Result<Option<(ParamId, ParamExpr)>, TypeError> {
+    let Some(mutable) = held(seam.param(value))?.as_bool() else {
+        return Ok(None);
+    };
+    Ok(held(seam.param(read))?
+        .as_decl_ref()
+        .map(|read| (read.id.clone(), ParamExpr::of_value(CtValue::Bool(mutable)))))
 }
 
 /// The origin a struct tail records for a bound slot: the storage identity,

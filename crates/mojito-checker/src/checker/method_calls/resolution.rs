@@ -4,8 +4,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Resolve the method to a concrete signature (params + return + whether
@@ -52,7 +50,7 @@ impl Checker<'_> {
             struct_ty if let Some((sname, targs)) = struct_ty.as_non_pointer_struct() => {
                 self.resolve_struct_method(site, sname, targs, availability_failure)
             }
-            _ if super::super::operators::is_bound_archetype(site.obj_ty) => {
+            _ if self.is_bound_archetype(site.obj_ty) => {
                 self.resolve_bound_method(site, availability_failure)
             }
             _ => match self.declared_receiver_member(site.obj_ty, site.method) {
@@ -145,9 +143,10 @@ impl Checker<'_> {
                 return self.infer_field_invocation(span.clone(), object, &field_ty, args, kwargs);
             }
         }
-        if let TyKind::AnyStruct(ty) = obj_ty.kind() {
-            if let Some((name, _)) = ty.kind().as_non_pointer_struct()
-                && let Some(info) = self.structs.get(name)
+        if let Some(ty) = self.asked(obj_ty).metatype_instance(self.ctx) {
+            let type_name = self.held_type(ty)?.to_string();
+            if let Some(applied) = ty.non_pointer_struct(self.ctx)
+                && let Some(info) = self.structs.get(applied.symbol.as_str())
                 && info
                     .conforms
                     .iter()
@@ -155,12 +154,12 @@ impl Checker<'_> {
                 && info.associated_value_types.contains_key(method)
             {
                 return Err(TypeError::EnumCaseCalled {
-                    enum_name: ty.to_string(),
+                    enum_name: type_name,
                     case: method.to_string(),
                 });
             }
             return Err(TypeError::NoTypeAttribute {
-                type_name: ty.to_string(),
+                type_name,
                 attribute: method.to_string(),
             });
         }
@@ -695,7 +694,7 @@ impl Checker<'_> {
                             | mojito_ast::ast::ArgConvention::Deinit
                     )
                 ),
-                // Abstract dispatch keeps `TyKind::SelfType` in `sig`, which
+                // Abstract dispatch keeps the abstract `Self` in `sig`, which
                 // already spells `Self`; the runtime retargets the receiver
                 // prefix once the concrete type is known.
                 lowered_name: Some(method_lowered_name("__trait_dispatch", method, &sig, None)),
@@ -789,13 +788,10 @@ impl Checker<'_> {
         self.structs_declaring(method)
             .filter_map(|(struct_name, info)| Some((struct_name, info, info.methods.get(method)?)))
             .filter(|(struct_name, info, _)| {
-                let implementation = Ty::new(TyKind::Struct(
-                    SymbolRef::new(*struct_name),
-                    info.self_arguments(),
-                ));
-                bounds
-                    .iter()
-                    .all(|bound| self.conforms_to(self.asked(&implementation), bound))
+                let implementation = self.seam.applied(struct_name, &info.self_arguments());
+                implementation.is_ok_and(|implementation| {
+                    (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
+                })
             })
             .flat_map(|(_, _, signatures)| signatures)
             .filter(|signature| signature.names.len() == requirement.names.len())

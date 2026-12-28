@@ -2,7 +2,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::types::StructType as LiteralStructType;
+use mojito_types::origin::{Origin, RefTy};
 
 impl Checker<'_> {
     /// Whether an owner is bound BELOW the current function's scope base —
@@ -114,15 +115,20 @@ impl Checker<'_> {
             )
         };
         let mut mismatch = false;
-        let reconciled =
-            reconcile_origins(found, declared, bound.ty(), &fits, &converts, &mut mismatch);
+        let reconciled = held(reconcile_origins(
+            &self.seam,
+            [self.asked(found), self.asked(declared), bound.handle()],
+            &fits,
+            &converts,
+            &mut mismatch,
+        ))?;
         if mismatch {
             return Err(TypeError::OriginIdentityMismatch {
                 found: self.printed_type_with_origins(found),
                 expected: self.printed_type_with_origins(bound.ty()),
             });
         }
-        Ok(reconciled)
+        self.held_type(reconciled)
     }
 
     /// The return annotation a body's `return` re-resolves — a value
@@ -800,181 +806,189 @@ fn spelled_origin(expression: &Expr) -> Option<String> {
 /// origin, takes the declared origin; any other pointer stays as found for
 /// the ordinary return coercion to judge.
 fn reconcile_origins(
-    found: &Ty,
-    declared: &Ty,
-    bound: &Ty,
-    fits: &dyn Fn(&mojito_types::origin::Origin, &mojito_types::origin::Origin) -> bool,
-    converts: &dyn Fn(&mojito_types::origin::RefTy, &mojito_types::origin::RefTy) -> bool,
+    seam: &Seam<'_>,
+    [found, declared, bound]: [AstType; 3],
+    fits: &dyn Fn(&Origin, &Origin) -> bool,
+    converts: &dyn Fn(&RefTy, &RefTy) -> bool,
     mismatch: &mut bool,
-) -> Ty {
-    use mojito_types::origin::Origin;
+) -> Result<AstType, String> {
+    let ctx = seam.ctx();
     if let (Some(found_ref), Some(declared_ref), Some(bound_ref)) = (
-        found.pointer_lit_ref(),
-        declared.pointer_lit_ref(),
-        bound.pointer_lit_ref(),
+        found.pointer_lit_ref(ctx),
+        declared.pointer_lit_ref(ctx),
+        bound.pointer_lit_ref(ctx),
     ) {
-        return if converts(&found_ref, &bound_ref) {
-            Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
-                origin: declared_ref.origin,
+        let found_ref = seam.reference_record(&found_ref)?;
+        return if converts(&found_ref, &seam.reference_record(&bound_ref)?) {
+            seam.handle(&Ty::pointer_from_lit_ref(&RefTy {
+                origin: seam.reference_record(&declared_ref)?.origin,
                 ..found_ref
-            })
+            }))
         } else {
-            found.clone()
+            Ok(found)
         };
     }
-    match (found.kind(), declared.kind(), bound.kind()) {
-        (
-            TyKind::Struct(found_name, found_args),
-            TyKind::Struct(declared_name, declared_args),
-            TyKind::Struct(bound_name, bound_args),
-        ) if !found.is_simd()
-            && !found.is_pointer()
-            && found_name == declared_name
-            && declared_name == bound_name
-            && found_args.len() == declared_args.len()
-            && declared_args.len() == bound_args.len() =>
-        {
-            found.reusing(TyKind::Struct(
-                found_name.clone(),
-                reconcile_origin_arguments(found_args, declared_args, bound_args, fits, mismatch),
-            ))
-        }
-        // An associated application's origin is part of the projection's
-        // identity and, unlike a struct tail, converts to no other origin:
-        // `C.IteratorType[origin_of(items)]` is returned as itself, never as
-        // the `C.IteratorType[o]` of a `ref[o] items` binder.
-        (
-            TyKind::Assoc {
-                base: found_base,
-                name: found_name,
-                args: found_args,
-            },
-            TyKind::Assoc {
-                base: declared_base,
-                name: declared_name,
-                args: declared_args,
-            },
-            TyKind::Assoc {
-                base: bound_base,
-                name: bound_name,
-                args: bound_args,
-            },
-        ) if found_name == declared_name
-            && declared_name == bound_name
-            && found_args.len() == declared_args.len()
-            && declared_args.len() == bound_args.len() =>
-        {
-            let same = |actual: &Origin, bound: &Origin| actual == bound;
-            found.reusing(TyKind::Assoc {
-                base: reconcile_origins(
-                    found_base,
-                    declared_base,
-                    bound_base,
-                    &same,
-                    &|_, _| false,
-                    mismatch,
-                ),
-                name: found_name.clone(),
-                args: reconcile_origin_arguments(
-                    found_args,
-                    declared_args,
-                    bound_args,
-                    &same,
-                    mismatch,
-                ),
+    let each = |[found, declared, bound]: [Vec<AstType>; 3], mismatch: &mut bool| {
+        found
+            .into_iter()
+            .zip(declared)
+            .zip(bound)
+            .map(|((found, declared), bound)| {
+                reconcile_origins(seam, [found, declared, bound], fits, converts, mismatch)
             })
-        }
-        (
-            TyKind::Tuple(found_elements),
-            TyKind::Tuple(declared_elements),
-            TyKind::Tuple(bound_elements),
-        ) if found_elements.len() == declared_elements.len()
-            && declared_elements.len() == bound_elements.len() =>
-        {
-            TyKind::Tuple(
-                found_elements
-                    .iter()
-                    .zip(declared_elements)
-                    .zip(bound_elements)
-                    .map(|((found, declared), bound)| {
-                        reconcile_origins(found, declared, bound, fits, converts, mismatch)
-                    })
-                    .collect(),
-            )
-            .into()
-        }
-        // The public `Tuple` and its generated specialization symbol compare
-        // by element (see `coerces`); reconcile the elements in place.
-        (TyKind::Struct(found_name, found_args), _, _)
-            if let (Some(found_elements), Some(declared_elements), Some(bound_elements)) = (
-                mojito_types::types::tuple_elements(found),
-                mojito_types::types::tuple_elements(declared),
-                mojito_types::types::tuple_elements(bound),
-            ) && found_elements.len() == declared_elements.len()
-                && declared_elements.len() == bound_elements.len() =>
-        {
-            let reconciled: Vec<Ty> = found_elements
-                .iter()
-                .zip(declared_elements)
-                .zip(bound_elements)
-                .map(|((found, declared), bound)| {
-                    reconcile_origins(found, declared, bound, fits, converts, mismatch)
-                })
-                .collect();
-            let mut elements = reconciled.into_iter();
-            found.reusing(TyKind::Struct(
-                found_name.clone(),
-                found_args
-                    .iter()
-                    .map(|argument| match argument {
-                        TyArg::Ty(_) => elements.next().map_or_else(|| argument.clone(), TyArg::Ty),
-                        TyArg::Val(_) | TyArg::Origin(..) => argument.clone(),
-                    })
-                    .collect(),
-            ))
-        }
-        _ => found.clone(),
+            .collect::<Result<Vec<_>, _>>()
+    };
+    if let (Some(found_held), Some(declared), Some(bound)) = (
+        found.non_simd_struct(ctx),
+        declared.dyn_cast::<StructType>(ctx),
+        bound.dyn_cast::<StructType>(ctx),
+    ) && !found.is_pointer(ctx)
+        && found_held.symbol == declared.symbol
+        && declared.symbol == bound.symbol
+        && found_held.args.len() == declared.args.len()
+        && declared.args.len() == bound.args.len()
+    {
+        let arguments = reconcile_origin_arguments(
+            seam,
+            [&found_held.args, &declared.args, &bound.args],
+            fits,
+            mismatch,
+        )?;
+        return Ok(AstType(application(ctx, &found_held.symbol, arguments)));
     }
+    // An associated application's origin is part of the projection's
+    // identity and, unlike a struct tail, converts to no other origin:
+    // `C.IteratorType[origin_of(items)]` is returned as itself, never as
+    // the `C.IteratorType[o]` of a `ref[o] items` binder.
+    if let (
+        Some((found_base, found_name, found_args)),
+        Some((declared_base, declared_name, declared_args)),
+        Some((bound_base, bound_name, bound_args)),
+    ) = (
+        associated_parts(ctx, found),
+        associated_parts(ctx, declared),
+        associated_parts(ctx, bound),
+    ) {
+        if found_name != declared_name
+            || declared_name != bound_name
+            || found_args.len() != declared_args.len()
+            || declared_args.len() != bound_args.len()
+        {
+            return Ok(found);
+        }
+        let same = |actual: &Origin, bound: &Origin| actual == bound;
+        let base = reconcile_origins(
+            seam,
+            [found_base, declared_base, bound_base],
+            &same,
+            &|_, _| false,
+            mismatch,
+        )?;
+        let args = reconcile_origin_arguments(
+            seam,
+            [&found_args, &declared_args, &bound_args],
+            &same,
+            mismatch,
+        )?;
+        let assoc = ParamTypeBody::Assoc {
+            base: base.0,
+            name: found_name,
+            args,
+        };
+        return Ok(AstType(ParamType::get(ctx, assoc).into()));
+    }
+    if let (Some(found_elements), Some(declared), Some(bound)) = (
+        found.storage_elements(ctx),
+        declared.storage_elements(ctx),
+        bound.storage_elements(ctx),
+    ) {
+        if found_elements.len() != declared.len() || declared.len() != bound.len() {
+            return Ok(found);
+        }
+        let elements = each([found_elements, declared, bound], mismatch)?;
+        let elements = elements.into_iter().map(TypeHandle::from).collect();
+        return Ok(AstType(LiteralStructType::get(ctx, elements).into()));
+    }
+    // The public `Tuple` and its generated specialization symbol compare
+    // by element (see `coerces`); reconcile the elements in place.
+    if let (Some(held), Some(found_elements), Some(declared), Some(bound)) = (
+        found.dyn_cast::<StructType>(ctx),
+        found.tuple_elements(ctx),
+        declared.tuple_elements(ctx),
+        bound.tuple_elements(ctx),
+    ) && found_elements.len() == declared.len()
+        && declared.len() == bound.len()
+    {
+        let mut elements = each([found_elements, declared, bound], mismatch)?.into_iter();
+        let arguments = held
+            .args
+            .iter()
+            .map(|argument| match argument {
+                PayloadTyArg::Ty(_) => elements
+                    .next()
+                    .map_or_else(|| argument.clone(), |element| PayloadTyArg::Ty(element.0)),
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => argument.clone(),
+            })
+            .collect();
+        return Ok(AstType(application(ctx, &held.symbol, arguments)));
+    }
+    Ok(found)
 }
 
 /// [`reconcile_origins`] over one application's arguments. A pointer type
 /// argument is invariant: it never takes a wider origin.
 fn reconcile_origin_arguments(
-    found_args: &[TyArg],
-    declared_args: &[TyArg],
-    bound_args: &[TyArg],
-    fits: &dyn Fn(&mojito_types::origin::Origin, &mojito_types::origin::Origin) -> bool,
+    seam: &Seam<'_>,
+    [found, declared, bound]: [&[PayloadTyArg]; 3],
+    fits: &dyn Fn(&Origin, &Origin) -> bool,
     mismatch: &mut bool,
-) -> Vec<TyArg> {
-    use mojito_types::origin::Origin;
-    found_args
+) -> Result<Vec<PayloadTyArg>, String> {
+    found
         .iter()
-        .zip(declared_args)
-        .zip(bound_args)
+        .zip(declared)
+        .zip(bound)
         .map(
             |((found, declared), bound)| match (found, declared, bound) {
-                (TyArg::Ty(found), TyArg::Ty(declared), TyArg::Ty(bound)) => TyArg::Ty(
-                    reconcile_origins(found, declared, bound, fits, &|_, _| false, mismatch),
-                ),
-                (TyArg::Origin(Origin::Unbound, ..), TyArg::Origin(..), TyArg::Origin(..)) => {
-                    found.clone()
+                (PayloadTyArg::Ty(found), PayloadTyArg::Ty(declared), PayloadTyArg::Ty(bound)) => {
+                    reconcile_origins(
+                        seam,
+                        [AstType(*found), AstType(*declared), AstType(*bound)],
+                        fits,
+                        &|_, _| false,
+                        mismatch,
+                    )
+                    .map(|ty| PayloadTyArg::Ty(ty.0))
                 }
                 (
-                    TyArg::Origin(actual, ..),
-                    TyArg::Origin(expected, ..),
-                    TyArg::Origin(bound, ..),
+                    PayloadTyArg::Origin { origin: actual, .. },
+                    PayloadTyArg::Origin { .. },
+                    PayloadTyArg::Origin { origin: bound, .. },
                 ) => {
-                    if fits(actual, bound) {
-                        declared.with_origin(expected.clone())
+                    let actual = seam.origin(*actual)?;
+                    if matches!(actual, Origin::Unbound) {
+                        Ok(found.clone())
+                    } else if fits(&actual, &seam.origin(*bound)?) {
+                        Ok(declared.clone())
                     } else {
-                        *mismatch |= body_place_origin(actual);
-                        found.clone()
+                        *mismatch |= body_place_origin(&actual);
+                        Ok(found.clone())
                     }
                 }
-                _ => found.clone(),
+                _ => Ok(found.clone()),
             },
         )
         .collect()
+}
+
+/// The base, the member's name, and the arguments of an associated type
+/// application.
+fn associated_parts(ctx: &Context, ty: AstType) -> Option<(AstType, String, Vec<PayloadTyArg>)> {
+    match &ty.dyn_cast::<ParamType>(ctx)?.0 {
+        ParamTypeBody::Assoc { base, name, args } => {
+            Some((AstType(*base), name.clone(), args.clone()))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a found tail names the body's own storage — a place, or a union

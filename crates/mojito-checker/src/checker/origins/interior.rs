@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
+use mojito_dialect::lit::types::RefType;
 
 /// Validate a callable's origin clauses against its declared binders: the
 /// classified list `decls` (any enclosing struct's binders first) names the
@@ -457,7 +457,7 @@ impl Checker<'_> {
                 for (field_name, field_ty) in fields {
                     // A `ref[o]` field, or upstream's `Pointer[T, Self.o]`
                     // storage of a forwarded `ref[Self.o]` parameter.
-                    let origin_bearing = matches!(field_ty.ty().kind(), TyKind::Ref(_))
+                    let origin_bearing = field_ty.handle().isa::<RefType>(self.ctx)
                         || field_ty.ty().pointer_lit_ref().is_some_and(|pointer| {
                             matches!(
                                 pointer.origin.uncast().projection_base(),

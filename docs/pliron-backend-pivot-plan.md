@@ -1302,8 +1302,13 @@ package's checked syntax.
 | W7.11 | R3576 (landed 2026-12-28) | A `where` clause is solved over `Ty`. Landed with every question the solver and overload ranking ask of a type over a handle, and the predicates over a compiled operand the `Checker`'s own. What was found is below. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 (landed 2026-12-28) | Compile-time code is checked over `Ty`. Landed with a reflection query over a closed type answered by the dialects' one rule, as the elaborator answers it, and the check's copies deleted. What was found is below. | The five files name no `TyKind`. | W7.9 |
 | W7.12a | R3748 (landed 2026-12-28) | Registering a declaration matches on `TyKind`. Landed with what registration asks of a type over its handle, and three more rules' copies over `Ty` deleted. What was found is below. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
-| W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
-| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13 |
+| W7.13 | R3578 (landed 2026-12-28) | Statements and expressions are typed over `Ty`. Landed with every question a rule asks of a type's shape over its handle. The types an expression and a call hold are still `Ty`s (W7.13a to W7.13e). What was found is below. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
+| W7.13a | R3751 | An expression that names an overload set has a type. | `Ty::overload_set` is gone. | W7.12a |
+| W7.13b | R3752 | What a call's inference solves is a `Ty`. | No file of `mojito-checker` but the resolver's two names `TySubst`. | W7.12a |
+| W7.13c | R3753 | A rule that takes any expression's type takes a `Ty`. | `Checker::coerces_by_origins` is gone, and none of the others takes a `Ty`. | W7.13a, W7.13b |
+| W7.13d | R3754 | A resolved call holds its types as `Ty`s. | None of the four rows holds a `Ty`. | W7.13c |
+| W7.13e | R3755 | Inferring an expression gives a `Ty`. | `Checker::infer` and `infer_with_expected` give an `AstType`. | W7.13d |
+| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13e |
 | W7.14a | R3749 | A type expression is built as a `Ty` and then imported. | Neither `type_resolution.rs` nor `annotations.rs` names `TyKind`. | W7.14 |
 | W7.14b | R3750 | A declaration's parameter list is built as `ParamDecl`s and then imported. | No file of `mojito-checker` names `ParamDecl`. | W7.14a |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14a, R589 (a method's reference contract is its argument types) |
@@ -2282,7 +2287,7 @@ package's checked syntax.
     fixtures held came back equal, but for a constraint's syntax id, which no
     rule reads. Only an overload set has no node.
   - The solves still bind `Ty`s and `ParamExpr`s, since the maps they fill are
-    their callers' (`TySubst`, R3578, and R3583). An origin is still computed as
+    their callers' (`TySubst`, R3752, and R3583). An origin is still computed as
     a Rust `Origin` (R3580).
   - Each walk that puts a use's bindings into a type was a recursion of its own
     over `TyKind`. Each is a `ParameterReplacer` now, as upstream's
@@ -2291,7 +2296,7 @@ package's checked syntax.
     parameter: `Box[Self.K]` reads a member, which `substitute_self_members`
     answers after.
   - `MemoKey` names no `TyKind` and still hashes a `Ty`. It moves with what
-    asks it, the inference of an expression (R3578).
+    asks it, the inference of an expression (R3755).
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 448
     programs. The library is checked and packaged in 8.2 s, from 7.9.
 - What R3575 (W7.10) found, on 2026-12-28:
@@ -2300,7 +2305,7 @@ package's checked syntax.
     `ASTType`'s, over a `SharedState`, which here is the `Checker`'s tables.
   - An overload set has no handle, and a conformance rule is still asked of one
     where its name is an argument. `Seam::asked` gives a function's type, which
-    every such rule answers alike. R3578 ends it, with an expression's type.
+    every such rule answers alike. R3751 ends it, with an expression's type.
   - Deciding whether a struct's `__call__` fulfills a contract compares two
     generators as `contract_identity` spells them (`AstType::is_same_contract`),
     `where` clauses included.
@@ -2348,7 +2353,7 @@ package's checked syntax.
     step is over handles now (`Checker::converts_by_origins`), and reads which
     parameters are origins from the struct's generator (`DeclaredParams`).
   - Its 45 callers hold an expression's type, so `Checker::coerces_by_origins`
-    still takes two `Ty`s for them. R3578 ends it.
+    still takes two `Ty`s for them. R3753 ends it.
   - `callable_bound_accepts`, `same_generic_callable`, and
     `defer_origin_decided_mutability` over a `Ty` had no reader left and are
     deleted. `coerces` and `generator_converts` are the conversions that still
@@ -2359,6 +2364,27 @@ package's checked syntax.
     `Ty::overloads` reads it for the two rules here that take one.
   - Nine files took `TyKind` from `checker.rs`'s imports and name their own
     now. The checker names it on 400 lines in 39 files, from 476.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
+    programs.
+- What R3578 (W7.13) found, on 2026-12-28:
+  - The matches and the types they matched are two pieces of work. A match on
+    `TyKind` became a question of a handle in every file, but `Checker::infer`
+    still gives a `Ty`, and some 1,700 lines of the checker name one. R3751 to
+    R3755 move those, a call's solve before its rows and its rows before the
+    expression.
+  - What storage takes of a value (`AstType::storage_coerces`) is a rule beside
+    `AstType::coerces`, stricter where a coercion would drop a loan. It answers
+    as the check's old rule did over the 774,400 pairs of 880 types.
+  - The origins of a construction and of a `return` are matched over two
+    handles, but bound and compared as `Origin`s, through
+    `Seam::reference_record`, until R3580 and R3581.
+  - Implicit destruction asks whether a call returns, which it read from a
+    fact's `Ty`. The check tells it now (`SpanFacts::diverging`).
+  - `mojito_types::types::coerces` has no reader in the checker. A parameter
+    expression built over `Ty`s still asks it (`MetaTy::is_generator_of`,
+    R3583).
+  - The checker names `TyKind` on 138 lines in the resolver's two files, from
+    400 in 39.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
     programs.
 - Not yet known of W6 to W10, and the entry that asks:

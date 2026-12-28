@@ -7,8 +7,7 @@ use super::comptime_validation::ComptimeTest;
 use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::FuncTy;
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::types::{DeferredType, FuncType};
 
 /// The `$contextual` sentinel root's span, when `expression` is a leading-dot
 /// member chain (`.red`, `.make(1).brighten()`, `.a.b[i]`).
@@ -481,7 +480,7 @@ impl Checker<'_> {
             for operand in [lower, upper, step].into_iter().flatten() {
                 self.infer(operand)?;
             }
-            return Self::slice_literal_type(expr).ok_or_else(|| {
+            return self.slice_literal_type(expr).ok_or_else(|| {
                 TypeError::InvariantViolation("a slice literal has no default type".to_string())
             });
         }
@@ -523,7 +522,7 @@ impl Checker<'_> {
         // expression records nothing, and a discard records its own
         // ([`Self::record_discarded_metatype`]).
         if let Ok(ty) = &result
-            && !matches!(ty.kind(), TyKind::AnyStruct(_))
+            && self.asked(ty).metatype_instance(self.ctx).is_none()
         {
             // A conditional's arms carry their own conversions.
             if is_scalar_simd(ty)
@@ -572,7 +571,7 @@ impl Checker<'_> {
     /// (`_ = Int`, a statement `Int`), which [`Self::infer`] leaves
     /// unrecorded: the discard lowers to nothing.
     pub(super) fn record_discarded_metatype(&self, expr: &Expr, found: &Ty) {
-        if matches!(found.kind(), TyKind::AnyStruct(_)) {
+        if self.asked(found).metatype_instance(self.ctx).is_some() {
             self.record_at(expr.source_span()).ty = Some(found.clone());
         }
     }
@@ -623,15 +622,10 @@ impl Checker<'_> {
                         })
                 }),
             ExprKind::Index { index, .. } if index.is_slice_literal() => None,
-            ExprKind::Index { object, index } => match self.index_storage_ty(object, index)? {
-                referent if matches!(referent.kind(), TyKind::Ref(_)) => {
-                    let TyKind::Ref(reference) = referent.into_kind() else {
-                        unreachable!("guard established a reference");
-                    };
-                    Some(reference)
-                }
-                referent => self
-                    .fact(&expr.source_span(), |facts| {
+            ExprKind::Index { object, index } => {
+                let referent = self.index_storage_ty(object, index)?;
+                self.held_reference(&referent).or_else(|| {
+                    self.fact(&expr.source_span(), |facts| {
                         facts.interior_reference.as_ref()
                     })
                     .map(|origin| mojito_types::origin::RefTy {
@@ -643,8 +637,9 @@ impl Checker<'_> {
                         },
                         origin: mojito_types::origin::Origin::Place(origin),
                         address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
-                    }),
-            },
+                    })
+                })
+            }
             _ => None,
         }
     }
@@ -673,7 +668,7 @@ impl Checker<'_> {
                 // implicitly (a string literal stored where the nominal
                 // String is expected); the recorded constructor wrap makes
                 // the element the stored type.
-                if !Self::storage_value_coerces(&actual, expected)
+                if !self.storage_value_coerces(&actual, expected)
                     && self.record_constructor_conversion(expr, &actual, expected)?
                 {
                     return Ok(expected.clone());
@@ -683,77 +678,13 @@ impl Checker<'_> {
         }
     }
 
-    /// Storage compatibility is ordinary coercion plus recursive reference
-    /// compatibility.  A tracked origin parameter accepts a tracked place; an
-    /// explicitly untracked field must only receive the same untracked kind.
-    pub(super) fn storage_value_coerces(from: &Ty, to: &Ty) -> bool {
-        match (from.kind(), to.kind()) {
-            (TyKind::Ref(actual), TyKind::Ref(expected)) => {
-                coerces(&actual.referent, &expected.referent)
-                    && (expected.mutability != mojito_types::origin::Mutability::Mutable
-                        || actual.mutability == mojito_types::origin::Mutability::Mutable)
-                    && if expected.origin.is_untracked() {
-                        actual.origin == expected.origin
-                    } else {
-                        !actual.origin.is_untracked()
-                    }
-            }
-            (actual_kind, expected_kind)
-                if let Some((actual, expected)) =
-                    actual_kind.matching_pointer_parts(expected_kind) =>
-            {
-                // A concrete place provenance may bind a declared origin
-                // parameter, but storage must not invent mutable capability
-                // an immutable place never had: only a binder spelled
-                // `mut=True` demands a mutable place; a parametric `mut=m`
-                // takes its mutability from the place.
-                coerces(&actual.referent, &expected.referent)
-                    && if matches!(
-                        actual.origin.uncast(),
-                        mojito_types::origin::Origin::Place(_)
-                    ) && matches!(
-                        expected.origin.uncast().projection_base(),
-                        mojito_types::origin::Origin::Param(_)
-                    ) {
-                        actual.mutability.known() == Some(true)
-                            || expected.mutability.known() != Some(true)
-                    } else {
-                        actual.provenance_coerces_to(&expected)
-                    }
-            }
-            (actual, expected)
-                if tuple_elements(actual).is_some() && tuple_elements(expected).is_some() =>
-            {
-                let actual = tuple_elements(actual).expect("tuple elements");
-                let expected = tuple_elements(expected).expect("tuple elements");
-                actual.len() == expected.len()
-                    && actual
-                        .iter()
-                        .zip(expected)
-                        .all(|(actual, expected)| Self::storage_value_coerces(actual, expected))
-            }
-            (actual, expected)
-                if list_element(actual).is_some() && list_element(expected).is_some() =>
-            {
-                Self::storage_value_coerces(
-                    list_element(actual).expect("list element"),
-                    list_element(expected).expect("list element"),
-                )
-            }
-            // A capturing closure must not erase its environment into plain
-            // `def(...)` storage (a field or collection element): the stored
-            // value's capture origins would silently leave loan tracking.
-            // Call-position downward funargs deliberately keep the erasing
-            // coercion; only storage rejects it.
-            (TyKind::Func(from), TyKind::Func(to))
-                if matches!(
-                    from.environment,
-                    mojito_types::origin::CallableEnvironment::Capturing(_)
-                ) && to.environment == mojito_types::origin::CallableEnvironment::Default =>
-            {
-                false
-            }
-            _ => coerces(from, to),
+    /// Whether storage of type `to` takes a value of type `from`
+    /// ([`AstType::storage_coerces`]). An overload set, which no handle stands
+    /// for, is stored as itself alone.
+    pub(super) fn storage_value_coerces(&self, from: &Ty, to: &Ty) -> bool {
+        match (self.seam.handle(from), self.seam.handle(to)) {
+            (Ok(from), Ok(to)) => from.storage_coerces(self.ctx, to),
+            _ => from == to,
         }
     }
 
@@ -996,7 +927,7 @@ impl Checker<'_> {
                 if let Some(target) = target {
                     self.record_at(expr.source_span()).overload_target = Some(target);
                 }
-                if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
+                if let Some(error) = error.filter(|ty| !self.is_never(ty)) {
                     self.require_call_error(
                         expr.source_span(),
                         "call through a raising callable",
@@ -1098,7 +1029,7 @@ impl Checker<'_> {
                 // A raw-list parameter (`raw: KGENParamList[T]`) has no
                 // runtime form: a compile-time position reads the binder.
                 if let Some(ty) = self.lookup(name)
-                    && matches!(ty.kind(), TyKind::ParamList(_))
+                    && self.asked(ty).param_list_element(self.ctx).is_some()
                 {
                     if self.crosses_to_runtime() {
                         return Err(super::comptime_validation::raw_list_runtime_read(
@@ -1161,7 +1092,7 @@ impl Checker<'_> {
             }
             // A `&` composition of traits is a trait read as a value.
             ExprKind::Infix(InfixOp::BitAnd, ..) if let Some(value) = self.trait_value(expr) => {
-                value.map(|value| TyKind::AnyTrait(value.ty).into())
+                value.and_then(|value| self.trait_metatype(value.ty))
             }
             ExprKind::Infix(op, left, right) => {
                 let ty = self.infer_infix(Some(expr.source_span()), *op, left, right)?;
@@ -1318,10 +1249,8 @@ impl Checker<'_> {
                     );
                 }
                 if let Some(arg) = self.variant_projection_type_argument(index)
-                    && let Some(TyKind::Variant(alternatives)) = self
-                        .variant_projection_receiver(object)?
-                        .as_ref()
-                        .map(Ty::kind)
+                    && let Some(variant) = self.variant_projection_receiver(object)?
+                    && let Some(alternatives) = self.variant_alternatives(&variant)?
                 {
                     if let ExprKind::Identifier(vname) = &object.kind {
                         self.check_capture_access(vname, false)?;
@@ -1330,11 +1259,11 @@ impl Checker<'_> {
                         }
                     }
                     let (index, result) =
-                        self.variant_alternative(alternatives, std::slice::from_ref(&arg))?;
+                        self.variant_alternative(&variant, std::slice::from_ref(&arg))?;
                     self.record_variant_op(
                         expr.source_span(),
                         mojito_checked::checked::VariantOp::Project {
-                            alternatives: alternatives.clone(),
+                            alternatives,
                             index,
                             interior: None,
                         },
@@ -1348,10 +1277,8 @@ impl Checker<'_> {
                     return Ok(result);
                 }
                 if self.enum_storage_allowed()
-                    && let Some(TyKind::Variant(alternatives)) = self
-                        .variant_projection_receiver(object)?
-                        .as_ref()
-                        .map(Ty::kind)
+                    && let Some(variant) = self.variant_projection_receiver(object)?
+                    && let Some(alternatives) = self.variant_alternatives(&variant)?
                 {
                     return self.infer_enum_payload_projection(expr, alternatives, index);
                 }
@@ -1510,7 +1437,7 @@ impl Checker<'_> {
             ExprKind::Member { .. } => Some(self.infer(object)?),
             _ => None,
         };
-        Ok(ty.filter(|ty| matches!(ty.kind(), TyKind::Variant(_))))
+        Ok(ty.filter(|ty| self.asked(ty).variant_alternatives(self.ctx).is_some()))
     }
 
     /// Recognize the parameterized operations of the compiler-private
@@ -1522,7 +1449,7 @@ impl Checker<'_> {
     /// `infer_method_call` from both the parameterized `Invoke(Member)`
     /// spelling (`self._storage.unwrap[T]()`) and the ordinary method-call
     /// spelling for parameterless operations
-    /// (`self._storage.get_discriminant()`). Only a `TyKind::Variant`-typed
+    /// (`self._storage.get_discriminant()`). Only a `!kgen.variant`-typed
     /// receiver — the storage field of the bundled `Variant` struct — reaches
     /// it; every other receiver is `None`.
     pub(super) fn infer_variant_storage_method(
@@ -1543,8 +1470,9 @@ impl Checker<'_> {
             Ok(ty) => ty,
             Err(error) => return Some(Err(error)),
         };
-        let TyKind::Variant(alternatives) = object_ty.kind() else {
-            return None;
+        let alternatives = match self.variant_alternatives(&object_ty).transpose()? {
+            Ok(alternatives) => alternatives,
+            Err(error) => return Some(Err(error)),
         };
         // An `enum`'s storage reads the index of its active case.
         if field == "get_discriminant" && self.enum_storage_allowed() {
@@ -1552,9 +1480,7 @@ impl Checker<'_> {
                 if param_args.is_empty() && args.is_empty() && kwargs.is_empty() {
                     self.record_variant_op(
                         span,
-                        mojito_checked::checked::VariantOp::Tag {
-                            alternatives: alternatives.clone(),
-                        },
+                        mojito_checked::checked::VariantOp::Tag { alternatives },
                     );
                     Ok(Ty::int())
                 } else {
@@ -1588,8 +1514,7 @@ impl Checker<'_> {
             };
             match field {
                 "isa" => {
-                    let (index, alternative) =
-                        self.variant_alternative(alternatives, param_args)?;
+                    let (index, alternative) = self.variant_alternative(&object_ty, param_args)?;
                     record(std::slice::from_ref(&alternative))?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
@@ -1611,8 +1536,7 @@ impl Checker<'_> {
                 // still validates the tag deterministically; the result is a
                 // value read of the payload (a Copyable alternative copies).
                 "unsafe_get" => {
-                    let (index, alternative) =
-                        self.variant_alternative(alternatives, param_args)?;
+                    let (index, alternative) = self.variant_alternative(&object_ty, param_args)?;
                     record(std::slice::from_ref(&alternative))?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
@@ -1634,8 +1558,7 @@ impl Checker<'_> {
                     Ok(alternative)
                 }
                 "unwrap" => {
-                    let (index, alternative) =
-                        self.variant_alternative(alternatives, param_args)?;
+                    let (index, alternative) = self.variant_alternative(&object_ty, param_args)?;
                     record(std::slice::from_ref(&alternative))?;
                     if !args.is_empty() {
                         return Err(TypeError::ArityMismatch {
@@ -1667,7 +1590,7 @@ impl Checker<'_> {
 
     pub(super) fn variant_alternative(
         &self,
-        alternatives: &[Ty],
+        variant: &Ty,
         args: &[mojito_ast::ast::ParamArg],
     ) -> Result<(VariantIndex, Ty), TypeError> {
         if args.len() != 1 {
@@ -1678,12 +1601,13 @@ impl Checker<'_> {
             });
         }
         let requested = self.type_param_argument(&args[0], "Variant operation")?;
-        self.variant_index(alternatives, &requested, |alternative| {
+        let alternatives = self.variant_alternatives(variant)?.unwrap_or_default();
+        self.variant_index(&alternatives, &requested, |alternative| {
             alternative == &requested
         })
         .map(|index| (index, requested.clone()))
         .ok_or_else(|| TypeError::TypeMismatch {
-            expected: format!("one of {}", TyKind::Variant(alternatives.to_vec())),
+            expected: format!("one of {variant}"),
             found: requested.to_string(),
             context: "Variant operation type".to_string(),
         })
@@ -1699,19 +1623,18 @@ impl Checker<'_> {
         selected: &Ty,
         selects: impl Fn(&Ty) -> bool,
     ) -> Option<VariantIndex> {
-        match (mojito_types::types::pack_spread(alternatives)).map(Ty::kind) {
-            Some(TyKind::Param {
-                binder,
-                bounds,
-                trait_param,
-                ..
-            }) => Some(VariantIndex::Expr(self.param_context.pack_query(
-                &self.type_pack_reference(binder, bounds, trait_param.as_deref()),
+        let pack = match alternatives {
+            [pack] => self.pack_list_reference(self.asked(pack)),
+            _ => None,
+        };
+        match pack {
+            Some(pack) => Some(VariantIndex::Expr(self.param_context.pack_query(
+                &pack,
                 mojito_types::param_expr::PackQuery::IndexOf(
                     self.param_context.type_shape(selected.clone()),
                 ),
             ))),
-            _ => alternatives
+            None => alternatives
                 .iter()
                 .position(selects)
                 .map(VariantIndex::Known),
@@ -1751,7 +1674,7 @@ impl Checker<'_> {
                 struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => {
                     name.clone()
                 }
-                TyKind::Param { .. } => {
+                _ if self.asked(expected).is_type_parameter(self.ctx) => {
                     return Err(TypeError::ContextualMember {
                         member: contextual_member_name(expression),
                         reason: format!(
@@ -1801,7 +1724,8 @@ impl Checker<'_> {
         }
         // A static read through its struct selects among its overloads by
         // the expected callable type, as a function name does.
-        if matches!(expected.kind(), TyKind::Func(_)) {
+        let contextual_function = self.asked(expected).isa::<FuncType>(self.ctx);
+        if contextual_function {
             let read = match &expression.kind {
                 ExprKind::Member { object, field } => Some((&**object, field.as_str(), Vec::new())),
                 _ => self
@@ -1820,7 +1744,7 @@ impl Checker<'_> {
                 return Ok(value);
             }
         }
-        if matches!(expected.kind(), TyKind::Func(_))
+        if contextual_function
             && matches!(
                 expression.kind,
                 ExprKind::Index { .. } | ExprKind::MultiIndex { .. }
@@ -2211,7 +2135,7 @@ impl Checker<'_> {
                 } else {
                     self.infer(arg)?
                 };
-                if !Self::storage_value_coerces(&aty, &elem) {
+                if !self.storage_value_coerces(&aty, &elem) {
                     return Err(TypeError::TypeMismatch {
                         expected: elem.to_string(),
                         found: aty.to_string(),
@@ -2275,7 +2199,7 @@ impl Checker<'_> {
             // A literal element converts to the nominal element it spells
             // (`"two"` where a `String` is declared), as a stored display
             // element does.
-            if !Self::storage_value_coerces(&actual, expected)
+            if !self.storage_value_coerces(&actual, expected)
                 && !self.record_constructor_conversion(argument, &actual, expected)?
             {
                 return Err(TypeError::TypeMismatch {
@@ -2297,7 +2221,7 @@ impl Checker<'_> {
     fn infer_enum_payload_projection(
         &self,
         expr: &Expr,
-        alternatives: &[Ty],
+        alternatives: Vec<Ty>,
         index: &Expr,
     ) -> Result<Ty, TypeError> {
         let case = self.compile_dependent_ct_expr(index)?;
@@ -2316,9 +2240,9 @@ impl Checker<'_> {
                 let selected = self
                     .param_context
                     .select_as(
-                        alternatives.to_vec(),
+                        alternatives.clone(),
                         &case,
-                        &MetaTy::Trait(TyKind::Trait(vec!["AnyType".to_string()]).into()),
+                        &MetaTy::Trait(self.held_type(self.binder_trait_type(&[]))?),
                     )
                     .map_err(param_error)?;
                 (
@@ -2329,7 +2253,7 @@ impl Checker<'_> {
         self.record_variant_op(
             expr.source_span(),
             mojito_checked::checked::VariantOp::Project {
-                alternatives: alternatives.to_vec(),
+                alternatives,
                 index,
                 interior: None,
             },
@@ -2350,11 +2274,11 @@ impl Checker<'_> {
     ) -> Result<Ty, TypeError> {
         let (storage, attributes) = self.enum_storage_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
-        let TyKind::Variant(alternatives) = storage.kind() else {
-            return Err(TypeError::InvariantViolation(
+        let alternatives = self.variant_alternatives(&storage)?.ok_or_else(|| {
+            TypeError::InvariantViolation(
                 "enum storage construction did not produce a variant".to_string(),
-            ));
-        };
+            )
+        })?;
         let index = match (args, kwargs) {
             (
                 [_],
@@ -2421,18 +2345,13 @@ impl Checker<'_> {
             }
             let (variant, attributes) = self.variant_type(param_args)?;
             self.record_declared_attributes(span.clone(), &attributes);
-            let TyKind::Variant(alternatives) = variant.kind() else {
-                return Err(TypeError::InvariantViolation(
-                    "Variant type construction did not produce a variant".to_string(),
-                ));
-            };
+            let alternatives = self.constructed_alternatives(&variant)?;
             let factory = self.infer(&kwarg.value)?;
-            let factory_ret = placement_factory_result(&factory);
-            let selected = factory_ret.and_then(|ret| {
-                self.variant_index(alternatives, ret, |alternative| {
-                    self.coerces_by_origins(ret, alternative)
+            let selected = self.placement_factory_result(&factory).and_then(|ret| {
+                self.variant_index(&alternatives, &ret, |alternative| {
+                    self.coerces_by_origins(&ret, alternative)
                 })
-                .map(|index| (index, ret.clone()))
+                .map(|index| (index, ret))
             });
             let Some((index, payload)) = selected else {
                 return Err(TypeError::TypeMismatch {
@@ -2444,12 +2363,12 @@ impl Checker<'_> {
             self.record_variant_op(
                 span,
                 mojito_checked::checked::VariantOp::MakeInitWith {
-                    alternatives: alternatives.clone(),
+                    alternatives,
                     index,
                     payload,
                 },
             );
-            return Ok(TyKind::Variant(alternatives.clone()).into());
+            return Ok(variant);
         }
         if !kwargs.is_empty() {
             return Err(TypeError::BadCall {
@@ -2466,19 +2385,15 @@ impl Checker<'_> {
         }
         let (variant, attributes) = self.variant_type(param_args)?;
         self.record_declared_attributes(span.clone(), &attributes);
-        let TyKind::Variant(alternatives) = variant.kind() else {
-            return Err(TypeError::InvariantViolation(
-                "Variant type construction did not produce a variant".to_string(),
-            ));
-        };
+        let alternatives = self.constructed_alternatives(&variant)?;
         let actual = self.infer(&args[0])?;
         // Over a pack that is still a parameter, the payload's materialized
         // type selects the alternative, as the pin's `__init__[T]` does;
         // each instantiation closes which one it is.
-        if mojito_types::types::pack_spread(alternatives).is_some() {
+        if mojito_types::types::pack_spread(&alternatives).is_some() {
             let payload = default_literal(&actual);
             let index = self
-                .variant_index(alternatives, &payload, |_| false)
+                .variant_index(&alternatives, &payload, |_| false)
                 .ok_or_else(|| {
                     TypeError::InvariantViolation(
                         "a pack-spread Variant selects a symbolic alternative".to_string(),
@@ -2487,11 +2402,11 @@ impl Checker<'_> {
             self.record_variant_op(
                 span,
                 mojito_checked::checked::VariantOp::Make {
-                    alternatives: alternatives.clone(),
+                    alternatives,
                     index,
                 },
             );
-            return Ok(TyKind::Variant(alternatives.clone()).into());
+            return Ok(variant);
         }
         let exact: Vec<_> = alternatives
             .iter()
@@ -2552,7 +2467,29 @@ impl Checker<'_> {
                 index: VariantIndex::Known(*index),
             },
         );
-        Ok(TyKind::Variant(alternatives.clone()).into())
+        Ok(variant)
+    }
+
+    /// The alternatives of the storage [`Self::variant_type`] resolved.
+    fn constructed_alternatives(&self, variant: &Ty) -> Result<Vec<Ty>, TypeError> {
+        self.variant_alternatives(variant)?.ok_or_else(|| {
+            TypeError::InvariantViolation(
+                "Variant type construction did not produce a variant".to_string(),
+            )
+        })
+    }
+
+    /// The result type of an `init_with` placement factory: a zero-parameter,
+    /// non-raising callable, or a type parameter bounded by one.
+    fn placement_factory_result(&self, factory: &Ty) -> Option<Ty> {
+        let factory = self.seam.handle(factory).ok()?;
+        let func =
+            (factory.callable_bound(self.ctx).unwrap_or(factory)).dyn_cast::<FuncType>(self.ctx)?;
+        let spelled = SignatureTypes::of(self.ctx, &func);
+        (spelled.arguments.is_empty() && !func.metadata.effects.throws)
+            .then_some(spelled.result)
+            .flatten()
+            .and_then(|result| self.held_type(result).ok())
     }
 
     /// Whether an uncontextualized display may store its callable element
@@ -2585,7 +2522,7 @@ impl Checker<'_> {
     /// `name` denotes no type.
     fn type_name_metatype(&self, expr: &Expr, name: &str) -> Option<Result<Ty, TypeError>> {
         if let Some(value) = self.trait_value(expr) {
-            return Some(value.map(|value| TyKind::AnyTrait(value.ty).into()));
+            return Some(value.and_then(|value| self.trait_metatype(value.ty)));
         }
         if let Some(binder) = self.lookup_tparam(name).map(|ty| self.asked(&ty))
             && binder.type_binder(self.ctx).is_some()
@@ -2624,7 +2561,7 @@ impl Checker<'_> {
             ExprKind::MethodCall { method, .. } => method,
             _ => return Ok(found),
         };
-        if matches!(found.kind(), TyKind::KgenDeferred)
+        if self.asked(&found).isa::<DeferredType>(self.ctx)
             && self.crosses_to_runtime()
             && self.deferred_result_bodies.last() != Some(&true)
         {
@@ -2791,35 +2728,6 @@ pub(super) fn with_contextual_root(expression: &Expr, base: &ExprKind) -> Expr {
         resolve(&mut rewritten, base);
     }
     rewritten
-}
-
-/// The position of the alternative `selects` accepts. Over a pack that is
-/// still a parameter membership is each instantiation's fact, so the first
-/// position stands in: only the type discipline is checked there.
-/// The result type of an `init_with` placement factory: a zero-parameter,
-/// non-raising callable, or a type parameter bounded by one.
-fn placement_factory_result(factory: &Ty) -> Option<&Ty> {
-    let callable = match factory.kind() {
-        TyKind::Param {
-            callable_bound: Some(bound),
-            ..
-        } => bound,
-        _ => factory,
-    };
-    match callable.kind() {
-        TyKind::Func(func)
-            if let FuncTy {
-                params,
-                raises: false,
-                ret,
-                ..
-            } = &**func
-                && params.is_empty() =>
-        {
-            Some(ret)
-        }
-        _ => None,
-    }
 }
 
 /// The lambda a compile-time argument `argument` is, by position or by

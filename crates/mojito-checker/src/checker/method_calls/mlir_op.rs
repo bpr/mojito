@@ -413,10 +413,6 @@ impl Checker<'_> {
             })?;
             (elements, None)
         };
-        let elements = elements
-            .into_iter()
-            .map(|element| self.held_type(element))
-            .collect::<Result<Vec<_>, _>>()?;
         let built = self.compile_dependent_ct_expr(index)?;
         if !self
             .value_type(&built)
@@ -424,7 +420,7 @@ impl Checker<'_> {
         {
             return Err(invalid("attribute 'index' takes a compile-time 'Int'"));
         }
-        let element = self.tuple_storage_element(&elements.iter().collect::<Vec<_>>(), index)?;
+        let element = self.held_type(self.tuple_storage_element(&elements, index)?)?;
         let result = match origin {
             Some((origin, mutability)) => Ty::lit_ref(mojito_types::origin::RefTy {
                 referent: element,

@@ -708,3 +708,54 @@ fn a_generic_functions_identity_is_as_the_check_has_it() {
         assert!(found.is_equal_canon(&ctx, handle(&ctx, &canonical)));
     }
 }
+
+#[test]
+fn storage_takes_no_more_than_it_can_track() {
+    let ctx = registered_context();
+    let takes = |to: &Ty, from: &Ty| handle(&ctx, from).storage_coerces(&ctx, handle(&ctx, to));
+    let reference = |origin: Origin, mutability: Mutability| {
+        Ty::lit_ref(RefTy {
+            referent: Ty::int(),
+            origin,
+            mutability,
+            address_space: AddressSpaceSlot::GENERIC,
+        })
+    };
+    let pointer = |origin: Origin, mutability: &Mutability| {
+        Ty::pointer(Ty::int(), origin, mutability, AddressSpaceSlot::GENERIC)
+    };
+    let untracked = || Origin::Untracked { mutable: false };
+    let binder = || Origin::Param(OriginParamId(3));
+    let (read, write) = (Mutability::Immutable, Mutability::Mutable);
+
+    let tracked = reference(place(1, &[]), write.clone());
+    assert!(takes(&reference(place(2, &[]), read.clone()), &tracked));
+    assert!(!takes(&reference(untracked(), read.clone()), &tracked));
+    assert!(takes(
+        &reference(untracked(), read.clone()),
+        &reference(untracked(), read.clone())
+    ));
+    assert!(!takes(&tracked, &reference(place(1, &[]), read.clone())));
+
+    let (shared, exclusive) = (
+        pointer(place(1, &[]), &read),
+        pointer(place(1, &[]), &write),
+    );
+    assert!(takes(&pointer(binder(), &write), &exclusive));
+    assert!(!takes(&pointer(binder(), &write), &shared));
+    assert!(takes(&pointer(binder(), &symbolic_mutability()), &shared));
+    let held = |pointer: Ty| types::list_type(types::tuple_type(vec![pointer, Ty::bool()]));
+    assert!(takes(&held(pointer(binder(), &write)), &held(exclusive)));
+    assert!(!takes(&held(pointer(binder(), &write)), &held(shared)));
+
+    let closure = |environment| {
+        Ty::func(FuncTy {
+            environment,
+            ..func(vec![Ty::int()], None)
+        })
+    };
+    let capturing = closure(CallableEnvironment::Capturing(CaptureOriginSet(Vec::new())));
+    let plain = closure(CallableEnvironment::Default);
+    assert!(takes(&capturing, &capturing));
+    assert!(!takes(&plain, &capturing));
+}

@@ -40,7 +40,6 @@ use mojito_types::origin::{
     AccessContract, ElementIndex, Mutability, NestedOriginAccess, Origin, OriginPlace, RefSig,
     SigMutability,
 };
-use mojito_types::types::TyKind;
 
 /// The declared `ref` contracts of a call's callee, which decide the `ref`
 /// arguments it reaches mutably: only an origin the declaration itself makes
@@ -661,6 +660,27 @@ impl Checker<'_> {
     /// provenance, and reference origins, recursing through type arguments
     /// and tuples.
     fn record_carried_places(&self, access: &mut ArgumentAccess, ty: &Ty, slots: CarriedSlots) {
+        if let Some(reference) = self.held_reference(ty) {
+            self.record_carried_places(access, &reference.referent, slots);
+            if slots != CarriedSlots::Sets {
+                self.record_origin_places(
+                    access,
+                    &reference.origin,
+                    match reference.mutability {
+                        Mutability::Mutable => Some(true),
+                        Mutability::Immutable => Some(false),
+                        Mutability::Param(_) => None,
+                    },
+                );
+            }
+            return;
+        }
+        let elements = self.asked(ty).storage_elements(self.ctx);
+        for element in elements.into_iter().flatten() {
+            if let Ok(element) = self.held_type(element) {
+                self.record_carried_places(access, &element, slots);
+            }
+        }
         match ty.kind() {
             struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                 for argument in arguments {
@@ -718,26 +738,6 @@ impl Checker<'_> {
                         .canonical_pointer_parts(&reference.mutability)
                 {
                     self.record_origin_places(access, &origin, mutability.known());
-                }
-            }
-            TyKind::Ref(reference) => {
-                self.record_carried_places(access, &reference.referent, slots);
-                if slots == CarriedSlots::Sets {
-                    return;
-                }
-                self.record_origin_places(
-                    access,
-                    &reference.origin,
-                    match reference.mutability {
-                        Mutability::Mutable => Some(true),
-                        Mutability::Immutable => Some(false),
-                        Mutability::Param(_) => None,
-                    },
-                );
-            }
-            TyKind::Tuple(elements) => {
-                for element in elements {
-                    self.record_carried_places(access, element, slots);
                 }
             }
             _ => {}
@@ -800,7 +800,7 @@ impl Checker<'_> {
         resolve: impl Fn(&Ty) -> Result<Ty, TypeError>,
     ) -> Vec<(&'a Expr, Vec<Ty>)> {
         element.map_or_else(Vec::new, |element| {
-            let pack = is_pack_element(element);
+            let pack = self.asked(element).is_pack_spread(self.ctx);
             positions
                 .iter()
                 .map(|&position| {
@@ -852,13 +852,4 @@ fn project_places(referents: &[OriginPlace], place: &OriginPlace) -> Vec<OriginP
             path: referent.path.iter().chain(&place.path).cloned().collect(),
         })
         .collect()
-}
-
-/// Whether a collector's declared element is a type pack's (`*Ts`), each
-/// argument binding an element type of its own.
-fn is_pack_element(element: &Ty) -> bool {
-    matches!(
-        element.kind(),
-        TyKind::Param { binder, .. } if binder.name.starts_with('*')
-    )
 }

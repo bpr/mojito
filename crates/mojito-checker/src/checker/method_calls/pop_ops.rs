@@ -11,10 +11,12 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::types::DeferredType;
+use mojito_dialect::mojito::IndexType;
+use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_types::mlir::{
     LaneKinds, MlirLowering, MlirOp, MlirOpError, is_fastmath_attribute, storage_bits,
 };
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type `__mlir_op.`name`[attributes](operands)` for an admitted `pop`
@@ -22,7 +24,7 @@ impl Checker<'_> {
     /// `fastmathFlags` attribute, which only the five ops
     /// [`MlirOp::takes_fastmath_flags`] names take. A `pop`
     /// op takes `!kgen.simd` storage operands of one type
-    /// ([`TyKind::KgenSimd`], never the `SIMD` value holding it), an `index`
+    /// ([`SimdType`], never the `SIMD` value holding it), an `index`
     /// op `__mlir_type.index` ones. Arithmetic keeps the operand type,
     /// `pop.cmp` gives the `bool` mask storage of the operand width,
     /// `index.cmp` an `i1`, and
@@ -260,11 +262,17 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        let Some(TyKind::PopArray { size, element }) = built.meta().as_value().map(Ty::kind) else {
+        let Some((size, element)) = self.value_type(&built).and_then(|ty| {
+            let array = ty.dyn_cast::<ArrayType>(self.ctx)?;
+            Some((array.size.clone(), AstType(array.element)))
+        }) else {
             return Err(not_indices());
         };
-        let count = size.known().and_then(|size| usize::try_from(size).ok());
-        if count.is_some() && !mojito_types::types::is_symbolic(element) && *element != Ty::index()
+        let count = match size {
+            ArraySizeSlot::Known(size) => usize::try_from(size).ok(),
+            ArraySizeSlot::Expr(_) => None,
+        };
+        if count.is_some() && !element.is_symbolic(self.ctx) && !element.isa::<IndexType>(self.ctx)
         {
             return Err(not_indices());
         }
@@ -368,7 +376,7 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !matches!(built.meta(), MetaTy::Value(ty) if matches!(ty.kind(), TyKind::KgenDeferred)) {
+        if !self.is_value_of::<DeferredType>(&built) {
             return Err(rejected());
         }
         match built.as_constant() {
@@ -422,18 +430,18 @@ enum PopTypeError {
 /// and a `!kgen.simd` storage type unwrapped from its `__mlir_type`
 /// spelling.
 fn mlir_spelling(ty: &Ty) -> String {
-    match ty.kind() {
-        TyKind::Index => "index".to_string(),
-        TyKind::I1 => "i1".to_string(),
-        TyKind::Ui8 => "ui8".to_string(),
-        TyKind::KgenDtype => "!kgen.dtype".to_string(),
-        TyKind::KgenSimd { .. } => ty
-            .to_string()
-            .trim_start_matches("__mlir_type.`")
-            .trim_end_matches('`')
-            .to_string(),
-        _ => ty.to_string(),
+    let spelled = ty.to_string();
+    let bare = matches!(
+        spelled.as_str(),
+        "__mlir_type.index" | "__mlir_type.i1" | "__mlir_type.ui8" | "__mlir_type.`!kgen.dtype`"
+    );
+    if !bare && storage_slots(ty).is_none() {
+        return spelled;
     }
+    spelled
+        .trim_start_matches("__mlir_type.")
+        .trim_matches('`')
+        .to_string()
 }
 
 /// The slots of a `pop` op's `!kgen.simd` storage operand.

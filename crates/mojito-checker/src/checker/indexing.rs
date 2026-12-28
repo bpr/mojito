@@ -5,9 +5,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::types::DeferredType;
 use mojito_types::origin::RefTy;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 
 /// A nominal subscript as an assignment target, as upstream's
 /// `emitGetterSetterAccess` forms it.
@@ -115,10 +114,7 @@ impl Checker<'_> {
             ExprKind::Member { .. } => None,
             _ => self
                 .place_storage_ty(place)
-                .and_then(|ty| match ty.into_kind() {
-                    TyKind::Ref(reference) => Some(reference),
-                    _ => None,
-                }),
+                .and_then(|ty| self.held_reference(&ty)),
         }
     }
 
@@ -161,14 +157,14 @@ impl Checker<'_> {
         if let Some((_, value)) = dict_elements(&object_ty) {
             return Some(value.clone());
         }
-        match object_ty.kind() {
-            TyKind::Tuple(elements) => {
-                let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
-                elements.get(index).cloned()
-            }
-            pointer if let Some(element) = pointer.pointer_element() => Some(element.clone()),
-            _ => None,
-        }
+        let held = self.asked(&object_ty);
+        let element = if let Some(elements) = held.storage_elements(self.ctx) {
+            let index = usize::try_from(self.ct_int_index(index)?.to_i64()?).ok()?;
+            *elements.get(index)?
+        } else {
+            held.pointer_element(self.ctx)?
+        };
+        self.held_type(element).ok()
     }
 
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
@@ -282,12 +278,11 @@ impl Checker<'_> {
                 };
                 // A subscript-shaped Variant projection target (`storage[T] = x`
                 // on a Variant-typed field, `v[String] = x`).
-                if let TyKind::Variant(alternatives) = obj_ty.kind()
+                if let Some(alternatives) = self.variant_alternatives(&obj_ty)?
                     && let Some(arg) = self.variant_projection_type_argument(index)
                 {
-                    let alternatives = alternatives.clone();
                     let (index, alternative) =
-                        self.variant_alternative(&alternatives, std::slice::from_ref(&arg))?;
+                        self.variant_alternative(&obj_ty, std::slice::from_ref(&arg))?;
                     self.record_variant_op(
                         place.source_span(),
                         mojito_checked::checked::VariantOp::Project {
@@ -322,10 +317,7 @@ impl Checker<'_> {
                                 context: "index".to_string(),
                             });
                         }
-                        return Ok(match element.clone().kind() {
-                            TyKind::Ref(reference) => reference.referent.clone(),
-                            _ => element.clone(),
-                        });
+                        return self.read_through(element);
                     }
                     if let Some((key, value)) = dict_elements(&obj_ty) {
                         let idx_ty = self.infer(index)?;
@@ -343,10 +335,7 @@ impl Checker<'_> {
                         // Recorded at the written place's site, where the
                         // assignment lowering consumes invalidation facts.
                         self.record_interior_invalidation(place.source_span(), object);
-                        return Ok(match value.clone().kind() {
-                            TyKind::Ref(reference) => reference.referent.clone(),
-                            _ => value.clone(),
-                        });
+                        return self.read_through(value);
                     }
                     if tuple_elements(&obj_ty).is_some() {
                         return Err(TypeError::InvalidAssignTarget(
@@ -357,7 +346,7 @@ impl Checker<'_> {
                 // Compiler-private heterogeneous storage is built or replaced
                 // one element at a time: each compile-time index is a place
                 // of its own inside the writable storage.
-                if matches!(obj_ty.kind(), TyKind::Tuple(_)) {
+                if self.asked(&obj_ty).storage_elements(self.ctx).is_some() {
                     self.check_place(object)?;
                     return self.infer(place);
                 }
@@ -438,11 +427,11 @@ impl Checker<'_> {
     /// parameter type's `__slice_literal__` constructor
     /// ([`Self::slice_literal_binding`]), never through a user `@implicit`
     /// constructor of its default type, and no conversion is recorded on it.
-    pub(super) fn slice_literal_type(expression: &Expr) -> Option<Ty> {
+    pub(super) fn slice_literal_type(&self, expression: &Expr) -> Option<Ty> {
         let ExprKind::SliceLiteral { step, .. } = &expression.kind else {
             return None;
         };
-        Some(Self::slice_literal_default_type(step.as_deref()))
+        self.slice_literal_default_type(step.as_deref()).ok()
     }
 
     /// The type `T` the slice literal `literal` constructs to bind a
@@ -459,15 +448,14 @@ impl Checker<'_> {
             return Ok(None);
         };
         let operands = [lower.as_deref(), upper.as_deref(), step.as_deref()];
-        let target = match expected.kind() {
-            TyKind::Param { .. } => {
-                let default = Self::slice_literal_default_type(operands[2]);
-                if !self.value_coerces(&default, expected) {
-                    return Ok(None);
-                }
-                default
+        let target = if self.asked(expected).is_type_parameter(self.ctx) {
+            let default = self.slice_literal_default_type(operands[2])?;
+            if !self.value_coerces(&default, expected) {
+                return Ok(None);
             }
-            _ => expected.clone(),
+            default
+        } else {
+            expected.clone()
         };
         Ok(self
             .slice_literal_constructs(&target, &operands)?
@@ -950,9 +938,7 @@ impl Checker<'_> {
                         .to_string(),
                 ));
             }
-            TyKind::Struct(..) | TyKind::Param { .. }
-                if !object_type.is_simd() && !object_type.is_pointer() =>
-            {
+            _ if self.declares_or_binds_methods(&object_type) => {
                 self.infer(literal)?;
                 self.infer_method_call(
                     &span,
@@ -976,10 +962,7 @@ impl Checker<'_> {
     ) -> Result<Ty, TypeError> {
         let span = subscript.source_span();
         let object_type = self.infer(object)?;
-        if !object_type.is_non_pointer_struct()
-            && !object_type.is_pointer()
-            && !matches!(object_type.kind(), TyKind::Param { .. })
-        {
+        if !object_type.is_pointer() && !self.declares_or_binds_methods(&object_type) {
             return Err(TypeError::NotIndexable(object_type.to_string()));
         }
         let (actual_arguments, keyword_arguments) =
@@ -1077,26 +1060,23 @@ impl Checker<'_> {
         }
         // A tuple is heterogeneous, so its index must be a **compile-time** `Int`
         // constant — the result type is that element's type.
-        let tuple_elements = tuple_elements(&obj_ty).or_else(|| match obj_ty.kind() {
-            // Compiler-private heterogeneous pack storage uses the same static
-            // per-index typing rule as public Tuple, but never method dispatch.
-            TyKind::Tuple(elements) => Some(elements.iter().collect()),
-            _ => None,
-        });
-        if let Some(elements) = tuple_elements {
-            return self.tuple_storage_element(&elements, index);
+        let held = self.asked(&obj_ty);
+        // Compiler-private heterogeneous pack storage uses the same static
+        // per-index typing rule as public Tuple, but never method dispatch.
+        if let Some(elements) =
+            (held.tuple_elements(self.ctx)).or_else(|| held.storage_elements(self.ctx))
+        {
+            return self.held_type(self.tuple_storage_element(&elements, index)?);
         }
         // A homogeneous runtime variadic collector is compiler-private Tuple
         // storage with one repeated element type. Unlike a heterogeneous pack,
         // its index may vary at runtime without changing the result type.
         // A heterogeneous pack that is still a parameter (`*args: *Ts`) has
         // one dependent element type per compile-time index.
-        if let TyKind::VariadicPack(element) = obj_ty.kind()
-            && let Some(pack) = mojito_types::types::pack_spread(std::slice::from_ref(element))
-        {
-            return self.pack_element_type(self.asked(pack), index);
-        }
-        if let TyKind::VariadicPack(element) = obj_ty.kind() {
+        if let Some(element) = held.collected_element(self.ctx) {
+            if element.is_pack_spread(self.ctx) {
+                return self.pack_element_type(element, index);
+            }
             let idx_ty = self.infer(index)?;
             if !self.is_index_type(&idx_ty) {
                 return Err(TypeError::TypeMismatch {
@@ -1105,10 +1085,7 @@ impl Checker<'_> {
                     context: "variadic-pack index".to_string(),
                 });
             }
-            return Ok(match element.kind() {
-                TyKind::Ref(reference) => reference.referent.clone(),
-                _ => element.clone(),
-            });
+            return self.held_type(element.referent(self.ctx).unwrap_or(element));
         }
         if let Some((name, _)) = obj_ty.kind().as_non_pointer_struct()
             && self.is_abstract_struct(name)
@@ -1138,10 +1115,7 @@ impl Checker<'_> {
                     });
                 }
                 self.record_interior_reference(span, object, "element");
-                return Ok(match element.clone().kind() {
-                    TyKind::Ref(reference) => reference.referent.clone(),
-                    _ => element.clone(),
-                });
+                return self.read_through(element);
             }
             if let Some((key, value)) = dict_elements(&obj_ty) {
                 let idx_ty = self.infer(index)?;
@@ -1153,10 +1127,7 @@ impl Checker<'_> {
                     });
                 }
                 self.record_interior_reference(span, object, "value");
-                return Ok(match value.clone().kind() {
-                    TyKind::Ref(reference) => reference.referent.clone(),
-                    _ => value.clone(),
-                });
+                return self.read_through(value);
             }
         }
         // A user struct with `__getitem__` is subscriptable: `c[i]` →
@@ -1182,7 +1153,7 @@ impl Checker<'_> {
         // concrete nominal receivers. This retains the requirement's error,
         // convention, capture, and reference-origin contract instead of
         // projecting only its parameter/result types.
-        if matches!(obj_ty.kind(), TyKind::Param { .. }) {
+        if held.is_type_parameter(self.ctx) {
             let result = self.infer_method_call(
                 &span,
                 object,
@@ -1201,14 +1172,14 @@ impl Checker<'_> {
     /// compile-time `Int` in range selects, read through a reference.
     pub(super) fn tuple_storage_element(
         &self,
-        elements: &[&Ty],
+        elements: &[AstType],
         index: &Expr,
-    ) -> Result<Ty, TypeError> {
+    ) -> Result<AstType, TypeError> {
         if let [pack] = elements
-            && let TyKind::Param { binder, .. } = pack.kind()
-            && binder.name.starts_with('*')
+            && pack.is_pack_spread(self.ctx)
         {
-            return self.pack_element_type(self.asked(pack), index);
+            let element = self.pack_element_type(*pack, index)?;
+            return Ok(self.asked(&element));
         }
         let exact = self
             .ct_int_index(index)
@@ -1229,10 +1200,8 @@ impl Checker<'_> {
                 context: "tuple index".to_string(),
             });
         }
-        Ok(match elements[i as usize].kind() {
-            TyKind::Ref(reference) => reference.referent.clone(),
-            _ => elements[i as usize].clone(),
-        })
+        let element = elements[i as usize];
+        Ok(element.referent(self.ctx).unwrap_or(element))
     }
 
     /// Select and record the nominal `__getitem__` contract for a struct
@@ -1321,8 +1290,15 @@ impl Checker<'_> {
     /// upstream's `index()` casts to `Int`.
     pub(super) fn is_index_type(&self, ty: &Ty) -> bool {
         self.coerces_by_origins(ty, &Ty::int())
-            || (ty.is_non_pointer_struct() || matches!(ty.kind(), TyKind::Param { .. }))
+            || self.declares_or_binds_methods(ty)
                 && self.conforms_to(self.asked(ty), LangItem::Indexer.linked())
+    }
+
+    /// Whether the methods of a value of `ty` are a struct's, neither a
+    /// `SIMD`'s nor a pointer's, or those a type parameter's bounds require.
+    pub(super) fn declares_or_binds_methods(&self, ty: &Ty) -> bool {
+        let ty = self.asked(ty);
+        ty.non_pointer_struct(self.ctx).is_some() || ty.is_type_parameter(self.ctx)
     }
 
     /// Resolve the exact normalization method for a non-Int `Indexer`. The
@@ -1353,7 +1329,7 @@ impl Checker<'_> {
                     )
                 })
             }
-            TyKind::Param { .. } => {
+            _ if self.asked(ty).is_type_parameter(self.ctx) => {
                 let methods = self
                     .lookup_trait_methods(&self.refined_bound(self.asked(ty))?, "__mlir_index__");
                 let selected = methods
@@ -1400,7 +1376,7 @@ impl Checker<'_> {
         // takes no other `Indexer`: the pin converts none to `Int` ("cannot
         // be converted from 'Offset' to 'Int'"), so only a subscript declared
         // over `Indexer` accepts one.
-        if receiver.is_pointer() || matches!(receiver.kind(), TyKind::VariadicPack(_)) {
+        if receiver.is_pointer() || self.asked(receiver).collected_element(self.ctx).is_some() {
             self.record_index_normalization(expression, target);
         }
         Ok(())
@@ -1551,7 +1527,7 @@ impl Checker<'_> {
         // A type name with no member of that name reads as its metatype
         // (`Int32.size`), which has no attribute of that name.
         let obj_ty = match self.infer(object) {
-            Ok(ty) if matches!(ty.kind(), TyKind::AnyStruct(_)) => {
+            Ok(ty) if self.asked(&ty).metatype_instance(self.ctx).is_some() => {
                 return Err(TypeError::NoTypeAttribute {
                     type_name: self
                         .member_type_operand(object)
@@ -1591,12 +1567,10 @@ impl Checker<'_> {
         // A `SIMD` application is the declared struct, whose `_mlir_value`
         // field is its `!kgen.simd` storage, and a pointer is the declared
         // `Pointer`, whose `_mlir_value` is the `!kgen.pointer` it wraps.
-        let nominal = match obj_ty.kind() {
-            pointer if pointer.is_pointer() => self.member_struct(&obj_ty, field),
-            TyKind::Struct(sname, targs) => {
-                Some((sname.as_str(), std::borrow::Cow::Borrowed(targs.as_slice())))
-            }
-            _ => None,
+        let nominal = if obj_ty.is_pointer() {
+            self.member_struct(&obj_ty, field)
+        } else {
+            mojito_types::types::nominal_parts(&obj_ty)
         };
         if let Some((sname, targs)) = nominal {
             let targs = targs.as_ref();
@@ -1664,11 +1638,10 @@ impl Checker<'_> {
         let subject = self
             .member_subject(object)
             .or_else(|| self.probe(|| self.infer(object)).ok())?;
-        let subject = match subject.kind() {
-            TyKind::AnyStruct(inner) => inner.clone(),
-            _ => subject,
-        };
-        let hooked = if let TyKind::Param { bounds, .. } = subject.kind() {
+        let held = self.asked(&subject);
+        let held = held.metatype_instance(self.ctx).unwrap_or(held);
+        let subject = self.held_type(held).ok()?;
+        let hooked = if let Some(bounds) = held.type_binder_bounds(self.ctx) {
             let declared = bounds.iter().any(|bound| {
                 self.traits.get(bound).is_some_and(|info| {
                     info.methods.contains_key(field) || info.comptime_members.contains_key(field)
@@ -1774,7 +1747,7 @@ impl Checker<'_> {
         value: ParamExpr,
         ty: Ty,
     ) -> Result<Ty, TypeError> {
-        if ty == TyKind::KgenDeferred
+        if self.asked(&ty).isa::<DeferredType>(self.ctx)
             && self.crosses_to_runtime()
             && self.deferred_result_bodies.last() != Some(&true)
         {
@@ -2144,7 +2117,7 @@ impl Checker<'_> {
                 positional += 1;
                 mojito_checked::checked::CheckedCallArgumentSource::Positional(positional - 1)
             };
-            let Some(default) = Self::slice_literal_type(literal) else {
+            let Some(default) = self.slice_literal_type(literal) else {
                 continue;
             };
             let parameter = contract
@@ -2200,13 +2173,13 @@ impl Checker<'_> {
     /// no parameter type is in play, as upstream's `getDefaultType` picks
     /// it: `ContiguousSlice` when the stride is omitted or `None`, `Slice`
     /// otherwise.
-    fn slice_literal_default_type(stride: Option<&Expr>) -> Ty {
+    fn slice_literal_default_type(&self, stride: Option<&Expr>) -> Result<Ty, TypeError> {
         let item = if stride.is_none_or(|stride| matches!(stride.kind, ExprKind::None)) {
             LangItem::ContiguousSlice
         } else {
             LangItem::Slice
         };
-        TyKind::Struct(SymbolRef::from(item), Vec::new()).into()
+        self.instance_of(item.linked(), &[])
     }
 
     /// Whether exactly one of `target`'s `__slice_literal__` constructors

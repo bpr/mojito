@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// The transfer effects of `callee`: this pass's, else the imported
@@ -789,10 +788,10 @@ impl Checker<'_> {
                 .and_then(|receiver| self.receiver_bindings(receiver))
                 .unwrap_or_default(),
         );
-        let unbound = mojito_types::types::mentions(
-            stored,
-            &|ty| matches!(ty.kind(), TyKind::Param { binder, .. } if !subst.contains_key(&binder.id)),
-        );
+        let unbound = self.asked(stored).mentions(self.ctx, &|ty| {
+            ty.type_binder(self.ctx)
+                .is_some_and(|binder| !subst.keys().any(|bound| is_declared_by(&binder, bound)))
+        });
         (!unbound).then(|| substitute(stored, &subst))
     }
 
@@ -833,7 +832,9 @@ fn named_place_origins(ty: &Ty) -> Vec<mojito_types::origin::Origin> {
     mojito_types::types::mentions(ty, &|ty| {
         let mut found = found.borrow_mut();
         match ty.kind() {
-            TyKind::Ref(reference) => places(&reference.origin, &mut found),
+            reference if let Some(reference) = reference.as_lit_ref() => {
+                places(&reference.origin, &mut found);
+            }
             pointer if let Some(reference) = pointer.pointer_lit_ref() => {
                 if let Some(origin) = reference.origin.pointer_loan_origin() {
                     places(&origin, &mut found);

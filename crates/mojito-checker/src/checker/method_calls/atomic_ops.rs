@@ -8,8 +8,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::ParamArg;
+use mojito_dialect::kgen::types::{DeferredType, SimdWidthSlot, StringType};
 use mojito_types::mlir::{AtomicBinOp, AtomicOp, AtomicOrdering};
-use mojito_types::types::TyKind;
 
 /// The spelling of `pop.atomic.rmw`.
 pub(super) const ATOMIC_RMW: &str = "pop.atomic.rmw";
@@ -148,16 +148,16 @@ impl Checker<'_> {
             self.record_atomic_op(span, op, ordering, failure_ordering, syncscope)?;
             return Ok(Ty::none());
         }
-        let element = match operands[0].kind() {
-            TyKind::KgenPointer { element, .. } if is_scalar_storage(element) => element.clone(),
-            _ => {
-                return Err(invalid(format!(
+        let element = (self.asked(&operands[0]).kgen_pointee(self.ctx))
+            .filter(|element| is_scalar_storage(self.ctx, *element))
+            .ok_or_else(|| {
+                invalid(format!(
                     "operand #0 must be a '!kgen.pointer' to one-lane '!kgen.simd' storage, but \
                      got '{}'",
                     operands[0]
-                )));
-            }
-        };
+                ))
+            })?;
+        let element = self.held_type(element)?;
         if let Some((index, found)) = operands
             .iter()
             .enumerate()
@@ -179,10 +179,10 @@ impl Checker<'_> {
             }
             element
         } else {
-            Ty::from(TyKind::Tuple(vec![
+            held(self.seam.tuple_storage(&[
                 element,
                 mojito_types::types::kgen_simd_ty(mojito_ast::ast::Dtype::Bool, 1),
-            ]))
+            ]))?
         };
         self.record_atomic_op(span, op, ordering, failure_ordering, syncscope)?;
         Ok(result)
@@ -246,7 +246,7 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !matches!(built.meta(), MetaTy::Value(ty) if matches!(ty.kind(), TyKind::KgenDeferred)) {
+        if !self.is_value_of::<DeferredType>(&built) {
             return Err(rejected());
         }
         match built.as_constant() {
@@ -281,7 +281,7 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !matches!(built.meta(), MetaTy::Value(ty) if matches!(ty.kind(), TyKind::KgenString)) {
+        if !self.is_value_of::<StringType>(&built) {
             return Err(rejected());
         }
         Ok(built)
@@ -290,12 +290,7 @@ impl Checker<'_> {
 
 /// Whether `ty` is one-lane `!kgen.simd` storage, the element an rmw or
 /// cmpxchg updates.
-fn is_scalar_storage(ty: &Ty) -> bool {
-    matches!(
-        ty.kind(),
-        TyKind::KgenSimd {
-            width: mojito_types::types::SimdWidth::Known(1),
-            ..
-        }
-    )
+fn is_scalar_storage(ctx: &Context, ty: AstType) -> bool {
+    ty.storage_slots(ctx)
+        .is_some_and(|slots| slots.width == SimdWidthSlot::Known(1))
 }

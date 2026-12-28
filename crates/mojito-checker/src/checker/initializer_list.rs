@@ -7,7 +7,8 @@
 use super::*;
 use mojito_ast::ast::KwArg;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::{TyKind, dict_elements};
+use mojito_dialect::kgen::param::PayloadNode;
+use mojito_types::types::dict_elements;
 
 impl Checker<'_> {
     /// Type an initializer list or a display against the type its context
@@ -234,19 +235,19 @@ impl Checker<'_> {
             ))
         };
         let kind = match expected.kind() {
-            TyKind::Param { binder, .. } => ExprKind::Call {
-                name: binder.name.to_string(),
+            _ if let Some(binder) = self.asked(expected).type_binder(self.ctx) => ExprKind::Call {
+                name: binder.name,
                 param_args: Vec::new(),
                 args,
                 kwargs,
             },
-            TyKind::Dependent(dependent)
-                if let Some((list, index)) = dependent.pack_element()
-                    && let Some(reference) = list.as_decl_ref() =>
+            _ if let Some((list, index)) = self.asked(expected).pack_element(self.ctx)
+                && let PayloadNode::DeclRef(reference) = &list.get(self.ctx).node =>
             {
                 let pack = reference.name.trim_start_matches('*').to_string();
-                let index = pack_index_expression(index, expression.span)
-                    .or_else(|| self.comptime_alias_spelling(index, expression.span))
+                let index = held(self.seam.param(index))?;
+                let index = pack_index_expression(&index, expression.span)
+                    .or_else(|| self.comptime_alias_spelling(&index, expression.span))
                     .ok_or_else(unspellable)?;
                 let own = ParamDecl::type_pack_list(&self.self_decls, &pack).is_some();
                 let callee = if own {
@@ -1271,7 +1272,7 @@ impl Checker<'_> {
         let arguments = &*info.view_arguments(arguments);
         let raw = decls.iter().any(|decl| {
             matches!(decl, ParamDecl::Value { ty, variadic: false, .. }
-                if matches!(ty.kind(), TyKind::ParamList(_)))
+                if self.asked(ty).param_list_element(self.ctx).is_some())
         });
         if !raw || decls.len() != arguments.len() {
             return None;
@@ -1328,11 +1329,9 @@ impl Checker<'_> {
     /// for the struct's own, `T` (or the pack `Ts`) for the declaration's.
     /// `None` for any other type.
     fn binder_spelling(&self, ty: &Ty, at: mojito_common::token::Span) -> Option<Expr> {
-        let TyKind::Param { binder, .. } = ty.kind() else {
-            return None;
-        };
-        let name = binder.name.to_string();
-        let binds = |declared: &ParamId| *declared == binder.id;
+        let binder = self.asked(ty).type_binder(self.ctx)?;
+        let name = binder.name.clone();
+        let binds = |declared: &ParamId| is_declared_by(&binder, declared);
         if self
             .self_decls
             .iter()
@@ -1356,9 +1355,12 @@ impl Checker<'_> {
                     .get(&name)
                     .or_else(|| scope.get(name.trim_start_matches('*')))
             })
-            .filter(
-                |scoped| matches!(scoped.ty().kind(), TyKind::Param { binder, .. } if binds(&binder.id)),
-            )
+            .filter(|scoped| {
+                let scoped = scoped.handle().type_binder(self.ctx);
+                scoped.is_some_and(|scoped| {
+                    (&scoped.owner, scoped.slot) == (&binder.owner, binder.slot)
+                })
+            })
             .map(|_| Expr::new(ExprKind::Identifier(name), at))
     }
 
@@ -1384,7 +1386,7 @@ impl Checker<'_> {
             }
             kind if kind.is_int_literal() => LangItem::IntLiteral.linked().to_string(),
             kind if kind.is_float_literal() => LangItem::FloatLiteral.linked().to_string(),
-            TyKind::Dependent(_) => instance.to_string(),
+            _ if self.asked(instance).expression(self.ctx).is_some() => instance.to_string(),
             kind if kind.is_pointer() => LangItem::Pointer.linked().to_string(),
             _ => return None,
         };

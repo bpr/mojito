@@ -5,8 +5,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::types::StringType;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
@@ -196,7 +196,7 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(expression)?
         };
-        if !matches!(built.meta(), MetaTy::Value(ty) if matches!(ty.kind(), TyKind::KgenString)) {
+        if !self.is_value_of::<StringType>(&built) {
             return Err(rejected());
         }
         match built.as_constant() {

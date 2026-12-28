@@ -3,7 +3,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
+use mojito_dialect::lit::origin::uncast;
+use mojito_dialect::lit::types::RefType;
 
 impl Checker<'_> {
     /// `binder`: the enclosing struct's origin binder the parameter's clause
@@ -325,35 +326,21 @@ impl Checker<'_> {
     /// conservative for such storage so generic bodies record transfer
     /// effects.
     pub(in crate::checker) fn type_may_carry_loans(&self, ty: &Ty) -> bool {
-        fn contains_type_parameter(ty: &Ty) -> bool {
-            match ty.kind() {
-                TyKind::Param { .. } => true,
-                struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => {
-                    arguments.iter().any(|argument| match argument {
-                        mojito_types::types::TyArg::Ty(ty) => contains_type_parameter(ty),
-                        _ => false,
-                    })
-                }
-                TyKind::Ref(reference) => contains_type_parameter(&reference.referent),
-                TyKind::Tuple(elements) => elements.iter().any(contains_type_parameter),
-                _ => false,
-            }
-        }
-        self.type_carries_loans(ty) || contains_type_parameter(ty) || {
-            // A struct's fields, at the application's arguments, may hold
-            // a type parameter the arguments leave open.
-            match ty.kind() {
-                struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
-                    self.structs.get(name).is_some_and(|info| {
-                        let subst = struct_subst(info.params.decls(), arguments);
-                        info.fields.iter().any(|(_, field)| {
-                            contains_type_parameter(&substitute(field.ty(), &subst))
-                        })
-                    })
-                }
-                _ => false,
-            }
-        }
+        let open = |ty: &Ty| contains_type_parameter(self.ctx, self.asked(ty));
+        // A struct's fields, at the application's arguments, may hold
+        // a type parameter the arguments leave open.
+        self.type_carries_loans(ty)
+            || open(ty)
+            || ty
+                .kind()
+                .as_non_pointer_struct()
+                .and_then(|(name, arguments)| self.structs.get(name).zip(Some(arguments)))
+                .is_some_and(|(info, arguments)| {
+                    let subst = struct_subst(info.params.decls(), arguments);
+                    info.fields
+                        .iter()
+                        .any(|(_, field)| open(&substitute(field.ty(), &subst)))
+                })
     }
 
     /// The origins a value of `ty` holds loans on, and how a use of it may
@@ -387,26 +374,19 @@ impl Checker<'_> {
                 }
                 return;
             }
+            if let Some(reference) = checker.held_reference(ty) {
+                out.push(CaptureOrigin::read(bound(reference.origin, origins)));
+                return;
+            }
+            for part in checker.held_parts(ty) {
+                collect(checker, &part, origins, out);
+            }
             match ty.kind() {
-                TyKind::Ref(reference) => {
-                    out.push(CaptureOrigin::read(bound(
-                        reference.origin.clone(),
-                        origins,
-                    )));
-                }
                 handle if let Some(reference) = handle.pointer_or_lit_ref() => {
                     if let Some(origin) = reference.origin.pointer_loan_origin() {
                         out.push(CaptureOrigin::read(bound(origin, origins)));
                     }
                     collect(checker, &reference.referent, origins, out);
-                }
-                TyKind::ComptimeList(element) => collect(checker, element, origins, out),
-                TyKind::Tuple(elements)
-                | TyKind::RuntimePack(elements)
-                | TyKind::Variant(elements) => {
-                    for element in elements {
-                        collect(checker, element, origins, out);
-                    }
                 }
                 struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
                     let Some(info) = checker.structs.get(name) else {
@@ -502,19 +482,19 @@ impl Checker<'_> {
                     .into_iter()
                     .any(|element| contains(checker, element, pointer_loans, seen));
             }
+            if checker.asked(ty).isa::<RefType>(checker.ctx)
+                || checker
+                    .held_parts(ty)
+                    .iter()
+                    .any(|part| contains(checker, part, pointer_loans, seen))
+            {
+                return true;
+            }
             match ty.kind() {
-                TyKind::Ref(_) => true,
                 handle if let Some(reference) = handle.pointer_or_lit_ref() => {
                     (pointer_loans && reference.origin.pointer_loan_origin().is_some())
                         || contains(checker, &reference.referent, pointer_loans, seen)
                 }
-                TyKind::ComptimeList(element) => contains(checker, element, pointer_loans, seen),
-                TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => elements
-                    .iter()
-                    .any(|element| contains(checker, element, pointer_loans, seen)),
-                TyKind::Variant(alternatives) => alternatives
-                    .iter()
-                    .any(|alternative| contains(checker, alternative, pointer_loans, seen)),
                 struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
                     let key = ty.to_string();
                     if !seen.insert(key.clone()) {
@@ -551,32 +531,35 @@ impl Checker<'_> {
         contains(self, ty, pointer_loans, &mut HashSet::new())
     }
 
-    pub(in crate::checker) fn type_contains_unsafe_any_pointer(ty: &Ty) -> bool {
-        if let Some(element) = list_element(ty).or_else(|| set_element(ty)) {
-            return Self::type_contains_unsafe_any_pointer(element);
+    /// Whether a value of `ty` holds a pointer of an unsafe-any origin.
+    pub(in crate::checker) fn type_contains_unsafe_any_pointer(&self, ty: AstType) -> bool {
+        let ctx = self.ctx;
+        if let Some(reference) = ty.pointer_lit_ref(ctx) {
+            return matches!(
+                uncast(ctx, reference.origin.origin).get(ctx),
+                OriginPayload::Any(_)
+            ) || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
         }
-        if let Some((key, value)) = dict_elements(ty) {
-            return Self::type_contains_unsafe_any_pointer(key)
-                || Self::type_contains_unsafe_any_pointer(value);
-        }
-        if let Some(elements) = tuple_elements(ty) {
-            return elements
-                .into_iter()
-                .any(Self::type_contains_unsafe_any_pointer);
-        }
-        match ty.kind() {
-            pointer if let Some(reference) = pointer.pointer_lit_ref() => {
-                matches!(
-                    reference.origin.uncast(),
-                    mojito_types::origin::Origin::UnsafeAny { .. }
-                ) || Self::type_contains_unsafe_any_pointer(&reference.referent)
-            }
-            TyKind::ComptimeList(element) => Self::type_contains_unsafe_any_pointer(element),
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) | TyKind::Variant(elements) => {
-                elements.iter().any(Self::type_contains_unsafe_any_pointer)
-            }
-            _ => false,
-        }
+        ty.list_element(ctx)
+            .or_else(|| ty.set_element(ctx))
+            .into_iter()
+            .chain(
+                ty.dict_elements(ctx)
+                    .into_iter()
+                    .flat_map(<[AstType; 2]>::from),
+            )
+            .chain(ty.tuple_elements(ctx).into_iter().flatten())
+            .chain(ty.held_parts(ctx).into_iter().flatten())
+            .any(|part| self.type_contains_unsafe_any_pointer(part))
+    }
+
+    /// The types of the parts a storage, a collector, or a compile-time list
+    /// holds; none for any other type.
+    fn held_parts(&self, ty: &Ty) -> Vec<Ty> {
+        self.asked(ty)
+            .held_parts(self.ctx)
+            .and_then(|parts| self.held_types(parts).ok())
+            .unwrap_or_default()
     }
 
     /// Origins retained by a value expression. This follows only value flow;
@@ -1001,11 +984,30 @@ impl Checker<'_> {
         expression: &Expr,
     ) -> Option<Vec<mojito_types::origin::Origin>> {
         let ty = self.fact(&expression.source_span(), |facts| facts.ty.as_ref())?;
-        match ty.kind() {
-            TyKind::KgenPointer { .. } => Some(Vec::new()),
-            kind => kind
-                .pointer_lit_ref()
-                .map(|pointer| pointer.origin.pointer_loan_origin().into_iter().collect()),
+        if self.asked(&ty).kgen_pointee(self.ctx).is_some() {
+            return Some(Vec::new());
         }
+        ty.pointer_lit_ref()
+            .map(|pointer| pointer.origin.pointer_loan_origin().into_iter().collect())
     }
+}
+
+/// Whether a value of `ty` stores one of a type parameter, whatever origins
+/// it names.
+fn contains_type_parameter(ctx: &Context, ty: AstType) -> bool {
+    ty.is_type_parameter(ctx)
+        || ty.non_pointer_struct(ctx).is_some_and(|applied| {
+            applied.args.iter().any(|argument| {
+                matches!(argument, PayloadTyArg::Ty(argument)
+                    if contains_type_parameter(ctx, AstType(*argument)))
+            })
+        })
+        || ty
+            .referent(ctx)
+            .is_some_and(|referent| contains_type_parameter(ctx, referent))
+        || ty.storage_elements(ctx).is_some_and(|elements| {
+            elements
+                .into_iter()
+                .any(|element| contains_type_parameter(ctx, element))
+        })
 }

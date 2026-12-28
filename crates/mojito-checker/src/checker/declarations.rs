@@ -805,7 +805,12 @@ impl Checker<'_> {
             generated: false,
             self_ref,
         };
-        super::origins::check_member_view_return(&sig.view_return, sig.ret.ty(), true)?;
+        super::origins::check_member_view_return(
+            self.ctx,
+            &sig.view_return,
+            sig.ret.handle(),
+            true,
+        )?;
         Ok(sig)
     }
 
@@ -5158,7 +5163,7 @@ impl Checker<'_> {
             .iter()
             .zip(&field_tys)
             .map(|(argument, field)| {
-                super::origins::names_origin_binder_in(field, &own)
+                super::origins::names_origin_binder_in(&self.seam, field, &own)
                     .then(|| self.infer(argument).ok())
                     .flatten()
                     .and_then(|source| {
@@ -5268,7 +5273,7 @@ impl Checker<'_> {
                 contextual = self.infer_with_expected(&args[i], &expected, true)?;
                 &contextual
             };
-            if Self::storage_value_coerces(aty, &expected) {
+            if self.storage_value_coerces(aty, &expected) {
                 self.record_literal_materializations(&args[i], aty, &expected)?;
             } else if !self.record_constructor_conversion(&args[i], aty, &expected)? {
                 return Err(TypeError::TypeMismatch {
@@ -5425,7 +5430,7 @@ impl Checker<'_> {
             .zip(&bound)
             .filter_map(|(decl, arguments)| {
                 let declared = decl.value_element_ty()?;
-                if !super::origins::names_origin_binder(declared) {
+                if !super::origins::names_origin_binder(&self.seam, declared) {
                     return None;
                 }
                 let (_, argument) = arguments.first()?;

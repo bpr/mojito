@@ -14,11 +14,12 @@ use super::*;
 use mojito_ast::ast::{
     AccessEntry, AccessKind, AccessesClause, DeclaredParam, Decorator, UncheckedAccess,
 };
+use mojito_dialect::lit::origin::OriginKey;
+use mojito_dialect::lit::types::{RefPackType, RefType};
 use mojito_types::origin::{
     AccessContract, ElementIndex, NestedOriginAccess, Origin, OriginAccess, OriginAccessSet,
     OriginParamId, OriginPlace, OriginSeg, OwnerId, SigMutability, SigOrigin,
 };
-use mojito_types::types::TyKind;
 
 /// The signature an `__accesses(...)` clause belongs to.
 pub(in crate::checker) struct AccessSignature<'a> {
@@ -274,8 +275,34 @@ impl Checker<'_> {
     /// result returned in memory being an argument as well.
     fn reaches_origin(&self, signature: &AccessSignature<'_>, named: &Origin) -> bool {
         signature.arguments().any(|argument| {
-            argument.storage == SigOrigin::Bound(named.clone()) || names_origin(argument.ty, named)
-        }) || (names_origin(signature.result, named) && self.memory_only(signature.result))
+            argument.storage == SigOrigin::Bound(named.clone())
+                || self.names_origin(argument.ty, named)
+        }) || (self.names_origin(signature.result, named) && self.memory_only(signature.result))
+    }
+
+    /// Whether `ty` names `origin` or a projection of it.
+    fn names_origin(&self, ty: &Ty, origin: &Origin) -> bool {
+        let is_named = |named: OriginKey| {
+            self.seam
+                .origin(named)
+                .is_ok_and(|named| named.uncast().projection_base() == origin)
+        };
+        self.asked(ty).mentions(self.ctx, &|candidate| {
+            if let Some(held) = candidate.dyn_cast::<StructType>(self.ctx) {
+                return held.args.iter().any(
+                    |argument| matches!(argument, PayloadTyArg::Origin { origin, .. } if is_named(*origin)),
+                );
+            }
+            candidate
+                .dyn_cast::<RefType>(self.ctx)
+                .map(|held| held.origin.clone())
+                .or_else(|| {
+                    candidate
+                        .dyn_cast::<RefPackType>(self.ctx)
+                        .map(|held| held.origin.clone())
+                })
+                .is_some_and(|held| is_named(held.origin))
+        })
     }
 
     /// `set` at one call: its root and accesses as the caller's places,
@@ -678,17 +705,6 @@ fn names_opaque_origin(root: &SigOrigin, path: &[OriginSeg]) -> bool {
     ) || path
         .iter()
         .any(|segment| matches!(segment, OriginSeg::Interior(_) | OriginSeg::Subtree))
-}
-
-/// Whether `ty` names `origin` or a projection of it.
-fn names_origin(ty: &Ty, origin: &Origin) -> bool {
-    let is_named = |named: &Origin| named.uncast().projection_base() == origin;
-    mojito_types::types::mentions(ty, &|candidate| match candidate.kind() {
-        TyKind::Struct(_, arguments) => ParamDecl::origin_arguments(arguments).any(is_named),
-        TyKind::Ref(reference) => is_named(&reference.origin),
-        TyKind::LitRefPack { origin, .. } => is_named(origin),
-        _ => false,
-    })
 }
 
 /// Whether `place` is `root` or a field or element projection of it,

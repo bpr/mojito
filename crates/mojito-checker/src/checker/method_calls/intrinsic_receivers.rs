@@ -2,7 +2,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Type a call the receiver's type answers without a declared signature:
@@ -72,8 +71,8 @@ impl Checker<'_> {
         }
         // A heterogeneous pack that is still a parameter answers its length;
         // any other member waits for the specialization's concrete storage.
-        if let TyKind::VariadicPack(element) = obj_ty.kind()
-            && mojito_types::types::pack_spread(std::slice::from_ref(element)).is_some()
+        if (self.asked(obj_ty).collected_element(self.ctx))
+            .is_some_and(|element| element.is_pack_spread(self.ctx))
         {
             reject_kwargs(kwargs)?;
             if method == "__len__" && args.is_empty() && param_args.is_empty() {

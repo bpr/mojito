@@ -612,6 +612,45 @@ fn a_list_and_a_pack_answer_their_elements() {
 }
 
 #[test]
+fn a_type_answers_the_parts_it_holds() {
+    let ctx = registered_context();
+    let (int, bool) = (handle(&ctx, &Ty::int()), handle(&ctx, &Ty::bool()));
+    let elements = || vec![Ty::int(), Ty::bool()];
+    let of = |kind: TyKind| handle(&ctx, &kind.into());
+    let handles = |parts: Option<Vec<AstType>>| {
+        parts.map(|parts| parts.into_iter().map(|part| part.0).collect::<Vec<_>>())
+    };
+    let both = Some(vec![int.0, bool.0]);
+
+    let storage = of(TyKind::Tuple(elements()));
+    let variant = of(TyKind::Variant(elements()));
+    let pack = of(TyKind::RuntimePack(elements()));
+    assert_eq!(handles(storage.storage_elements(&ctx)), both);
+    assert_eq!(handles(variant.variant_alternatives(&ctx)), both);
+    assert_eq!(handles(variant.storage_elements(&ctx)), None);
+    for held in [storage, variant, pack] {
+        assert_eq!(handles(held.held_parts(&ctx)), both);
+    }
+    let list = of(TyKind::ComptimeList(Ty::int()));
+    assert_eq!(handles(list.held_parts(&ctx)), Some(vec![int.0]));
+    assert_eq!(handles(int.held_parts(&ctx)), None);
+
+    let reference = handle(
+        &ctx,
+        &Ty::lit_ref(RefTy {
+            referent: Ty::int(),
+            origin: Origin::Static,
+            mutability: Mutability::Immutable,
+            address_space: AddressSpaceSlot::GENERIC,
+        }),
+    );
+    assert_eq!(reference.referent(&ctx).map(|ty| ty.0), Some(int.0));
+    assert!(int.referent(&ctx).is_none());
+    assert!(handle(&ctx, &parameter(0, "T", None)).is_type_parameter(&ctx));
+    assert!(!int.is_type_parameter(&ctx));
+}
+
+#[test]
 fn a_traits_metatype_names_its_traits() {
     let ctx = registered_context();
     let traits = vec!["Copyable".to_string(), "Movable".to_string()];

@@ -4,9 +4,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::types::FuncType;
+use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_types::origin::RefTy;
-use mojito_types::types::FuncTy;
-use mojito_types::types::TyKind;
 
 /// What a scope binds a name to.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -24,17 +24,17 @@ impl ScopeValue {
     ///
     /// A type, or a candidate's, a table cannot hold ([`super::table_type`]).
     pub(super) fn new(ctx: &Context, ty: Ty) -> Result<Self, TypeError> {
-        Ok(match ty.kind() {
-            TyKind::Overload(candidates) => {
+        Ok(match ty.overloads() {
+            Some(candidates) => {
                 let candidates: Vec<_> = super::table_types(ctx, candidates.iter().cloned())?;
                 Self::Overloads(candidates.into())
             }
-            _ => Self::Value(super::table_type(ctx, ty)?),
+            None => Self::Value(super::table_type(ctx, ty)?),
         })
     }
 
     /// The bound type as the rules over a `Ty` read it, an overload set's
-    /// being [`TyKind::Overload`].
+    /// being [`Ty::overload_set`].
     pub(super) const fn ty(&self) -> &Ty {
         match self {
             Self::Value(ty) => ty.ty(),
@@ -69,7 +69,7 @@ impl From<Vec<TableType>> for OverloadSet {
         let types = candidates.iter().map(|ty| ty.ty().clone()).collect();
         Self {
             candidates,
-            ty: TyKind::Overload(types).into(),
+            ty: Ty::overload_set(types),
         }
     }
 }
@@ -211,7 +211,7 @@ impl Checker<'_> {
         reference: RefTy,
         mutable: bool,
     ) -> Result<(), TypeError> {
-        self.declare_with_mutability(name, TyKind::Ref(reference).into(), mutable)?;
+        self.declare_with_mutability(name, Ty::lit_ref(reference), mutable)?;
         if let Some(owner) = self.lookup_owner(name) {
             self.ref_bindings.insert(owner);
         }
@@ -224,10 +224,7 @@ impl Checker<'_> {
     pub(super) fn lookup_ref_binding(&self, name: &str) -> Option<&RefTy> {
         self.lookup_owner(name)
             .filter(|owner| self.ref_bindings.contains(owner))
-            .and_then(|_| match self.lookup(name).map(Ty::kind) {
-                Some(TyKind::Ref(reference)) => Some(reference),
-                _ => None,
-            })
+            .and_then(|_| self.lookup(name)?.kind().as_lit_ref())
     }
 
     /// Whether `owner`'s declaration is a `ref` binding, for the consumers
@@ -632,26 +629,20 @@ impl Checker<'_> {
     /// value outside the source language's first-class surface. A
     /// `def(...) thin` value captures nothing, so it binds like any other
     /// value, and a closure's storage is a value of its own struct.
-    #[allow(
-        clippy::unused_self,
-        reason = "TODO: make an associated function or use the receiver"
-    )]
     pub(super) fn inferred_binding_ty(&self, value_ty: &Ty, _name: &str) -> Result<Ty, TypeError> {
-        match value_ty.kind() {
-            TyKind::Func(func)
-                if let FuncTy {
-                    environment: mojito_types::origin::CallableEnvironment::Thin,
-                    ..
-                } = &**func =>
-            {
+        if super::is_unbound_generic_function(value_ty) {
+            return Err(super::parametric_runtime_closure(value_ty));
+        }
+        if value_ty.is_generic_function() {
+            return Ok(value_ty.clone());
+        }
+        // An overload set is asked as a function that is not thin.
+        match self.asked(value_ty).dyn_cast::<FuncType>(self.ctx) {
+            Some(func) if func.metadata.origins.environment == PayloadEnvironment::Thin => {
                 Ok(value_ty.clone())
             }
-            _ if super::is_unbound_generic_function(value_ty) => {
-                Err(super::parametric_runtime_closure(value_ty))
-            }
-            _ if value_ty.is_generic_function() => Ok(value_ty.clone()),
-            TyKind::Func(_) | TyKind::Overload(_) => Err(TypeError::ClosureEscape),
-            _ => Ok(default_literal(value_ty)),
+            Some(_) => Err(TypeError::ClosureEscape),
+            None => Ok(default_literal(value_ty)),
         }
     }
 

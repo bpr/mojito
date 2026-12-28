@@ -589,7 +589,7 @@ impl Checker<'_> {
             });
         }
         let found = self.infer(&source.value)?;
-        if !mojito_types::types::coerces(&found, ty) {
+        if !self.asked(&found).coerces(self.ctx, self.asked(ty)) {
             return Err(TypeError::TypeMismatch {
                 expected: ty.to_string(),
                 found: found.to_string(),
@@ -2548,7 +2548,7 @@ impl Checker<'_> {
                     .get(index)
                     .zip(arguments.get(index).copied().flatten())
                     .filter(|(pattern, _)| {
-                        super::origins::names_origin_binder_in(pattern, &unsolved)
+                        super::origins::names_origin_binder_in(&self.seam, pattern, &unsolved)
                     })
                     .and_then(|(pattern, argument)| {
                         let pattern = substitute(pattern, &solved.bound.subst);
@@ -2592,13 +2592,13 @@ impl Checker<'_> {
                     .chain(compile_time.iter().map(|(_, _, actual)| actual)),
             )
             .enumerate()
-            .filter(|(_, (pattern, _))| super::origins::names_origin_binder(pattern))
+            .filter(|(_, (pattern, _))| super::origins::names_origin_binder(&self.seam, pattern))
             .map(|(index, (_, actual))| (index, actual))
             .collect();
         let origins = if open.is_empty() || places.is_empty() {
             None
         } else {
-            Some(Self::bind_callee_origins(
+            Some(self.bind_callee_origins(
                 name,
                 &lent_names,
                 &lent,
@@ -2627,7 +2627,7 @@ impl Checker<'_> {
         // its place does not (a `List` passed as `Span[Int, o]`).
         let named = |id: mojito_types::origin::OriginParamId| {
             lent.iter().any(|pattern| {
-                super::origins::names_origin_binder_in(pattern, &|named| named == id)
+                super::origins::names_origin_binder_in(&self.seam, pattern, &|named| named == id)
             })
         };
         reject_uninferred_origins(name, decls, bracket.1, origins.as_ref(), &named)?;
@@ -2653,7 +2653,9 @@ impl Checker<'_> {
             decls
                 .iter()
                 .map(|decl| match decl {
-                    ParamDecl::Value { ty, .. } if super::origins::names_origin_binder(ty) => {
+                    ParamDecl::Value { ty, .. }
+                        if super::origins::names_origin_binder(&self.seam, ty) =>
+                    {
                         let ty = self
                             .view_target(ty, &unsolved)
                             .unwrap_or_else(|| ty.clone());
@@ -2852,7 +2854,9 @@ impl Checker<'_> {
             let Some(pattern) = patterns.get(index) else {
                 continue;
             };
-            if super::origins::names_origin_binder_in(pattern, &|id| immutable.contains(&id)) {
+            if super::origins::names_origin_binder_in(&self.seam, pattern, &|id| {
+                immutable.contains(&id)
+            }) {
                 let parameter = names.get(index).map_or("?", String::as_str);
                 let expected = spelled_with_binders(decls, pattern);
                 return Err(TypeError::BadCall {
@@ -3200,7 +3204,7 @@ impl Checker<'_> {
         use mojito_types::origin::Origin;
         use mojito_types::types::OriginMutability;
         let (name, arguments) = parameter.kind().as_non_pointer_struct()?;
-        if !super::origins::names_origin_binder_in(parameter, own) {
+        if !super::origins::names_origin_binder_in(&self.seam, parameter, own) {
             return None;
         }
         let params = self.structs.get(name)?.params.decls();
@@ -3916,7 +3920,7 @@ fn reject_uninferred_origins(
 fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
     match decl {
         ParamDecl::Origin { origin, .. } => {
-            super::origins::names_origin_binder_in(ty, &|id| id == *origin)
+            super::origins::names_origin_binder_in(seam, ty, &|id| id == *origin)
         }
         decl => seam
             .handle(ty)

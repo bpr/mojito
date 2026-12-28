@@ -78,7 +78,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::param::PayloadNode;
 
 impl Checker<'_> {
     /// Check `match subject:` with its `cases`: anchor the subject, compile
@@ -299,7 +299,7 @@ impl Checker<'_> {
         self.record_at(value_span).reference_value_use = Some(false);
         if let Some(mut reference) = self.lookup_ref_binding(name).cloned() {
             reference.mutability = mojito_types::origin::Mutability::Immutable;
-            let ty = Ty::new(TyKind::Ref(reference));
+            let ty = Ty::lit_ref(reference);
             self.set_binding_type(name, ty.clone())?;
             self.record_at(declaration.source_span()).binding_ty = Some(ty);
         }
@@ -320,7 +320,7 @@ impl Checker<'_> {
                 diverges: facts
                     .get(&expr.source_span())
                     .and_then(|facts| facts.ty.as_ref())
-                    .is_some_and(|ty| *ty == TyKind::Never),
+                    .is_some_and(|ty| self.is_never(ty)),
                 ..StmtReach::default()
             };
         }
@@ -351,7 +351,7 @@ impl Checker<'_> {
             return Ok(());
         }
         Err(TypeError::MatchPattern(
-            if matches!(ty.kind(), TyKind::Param { .. }) {
+            if self.asked(ty).is_type_parameter(self.ctx) {
                 format!("cannot prove that value of type '{ty}' conforms to 'Sized'")
             } else {
                 format!("value of type '{ty}' does not conform to 'Sized'")
@@ -1565,13 +1565,39 @@ impl Checker<'_> {
             })
     }
 
+    /// A payload type that names one of the subject's own parameters (`T` of
+    /// `Result[T, E]`), as the subject's argument for it, which carries the
+    /// bounds the declaration states. Folding the case types reads the
+    /// parameter only by its declaration.
+    fn subject_binder(&self, payload: AstType, subject: AstType) -> AstType {
+        let ctx = self.ctx;
+        let read = payload.expression(ctx).map(|key| &key.get(ctx).node);
+        let (Some(PayloadNode::DeclRef(read)), Some(subject)) =
+            (read, subject.non_pointer_struct(ctx))
+        else {
+            return payload;
+        };
+        (subject.args.iter())
+            .find_map(|argument| match argument {
+                PayloadTyArg::Ty(argument) => {
+                    let binder = AstType(*argument).type_binder(ctx)?;
+                    ((&binder.owner, binder.slot) == (&read.owner, read.slot))
+                        .then_some(AstType(*argument))
+                }
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+            })
+            .unwrap_or(payload)
+    }
+
     /// The payload type of case `index` in `ty`'s `_union_case_types`, read
     /// lazily: only a payload pattern needs the list to reach its case.
     fn enum_case_payload(&self, ty: &Ty, index: usize) -> Result<Ty, TypeError> {
         self.sum_type_list(ty, "_union_case_types")?
             .and_then(|types| types.into_iter().nth(index))
             .map(mojito_types::types::DependentType::resolve)
-            .map(|payload| subject_binder(payload, ty))
+            .map(|payload| self.subject_binder(self.asked(&payload), self.asked(ty)))
+            .map(|payload| self.held_type(payload))
+            .transpose()?
             .ok_or_else(|| {
                 TypeError::MatchPattern(
                     "'_union_case_types' must be a parameter list covering every case".into(),
@@ -2444,33 +2470,6 @@ fn substitute_bindings(guard: &Expr, bindings: &[ComptimeBinding]) -> Expr {
     let mut guard = guard.clone();
     mojito_ast::visit::walk_expr_mut(&mut Substitute(bindings), &mut guard);
     guard
-}
-
-/// A payload type that names one of the subject's own parameters (`T` of
-/// `Result[T, E]`), as the subject's argument for it, which carries the
-/// bounds the declaration states. Folding the case types reads the
-/// parameter only by its declaration.
-fn subject_binder(payload: Ty, subject: &Ty) -> Ty {
-    let TyKind::Dependent(mojito_types::types::DependentType::Parameter(expr)) = payload.kind()
-    else {
-        return payload;
-    };
-    let (mojito_types::param_expr::ParamKind::DeclRef(reference), Some((_, arguments))) =
-        (expr.kind(), subject.kind().as_non_pointer_struct())
-    else {
-        return payload;
-    };
-    arguments
-        .iter()
-        .find_map(|argument| match argument {
-            mojito_types::types::TyArg::Ty(argument)
-                if matches!(argument.kind(), TyKind::Param { binder, .. } if binder.id == reference.id) =>
-            {
-                Some(argument.clone())
-            }
-            _ => None,
-        })
-        .unwrap_or(payload)
 }
 
 /// The one subpattern of the case `name`'s pattern over a sum type that is

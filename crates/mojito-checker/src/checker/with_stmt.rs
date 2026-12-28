@@ -23,7 +23,7 @@ use super::desugar::{StatementDesugar, Synth};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::{ExceptClause, ExceptHead, WithItem};
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::types::NoneType;
 
 /// The desugar a `with` statement takes.
 ///
@@ -150,7 +150,7 @@ impl Checker<'_> {
         }
         Ok(if enter_consumes {
             WithForm::ConsumingEnter {
-                returns_none: *enter.ret.ty() == TyKind::None,
+                returns_none: enter.ret.handle().isa::<NoneType>(self.ctx),
             }
         } else if !plain_exit {
             WithForm::KeptManager

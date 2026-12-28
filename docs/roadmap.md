@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3751**.
+Next free ID: **R3756**.
 
 ## Ordered Work
 
@@ -1435,13 +1435,14 @@ copies.
   - Depends on R3566 (W7.1).
   - Model: Opus, Not Planned.
 
-### The Check Types With The Dialects' Types: Registration, Statements, And Facts
+### The Check Types With The Dialects' Types: Expressions And Facts
 
 Track: `waist-w7b2`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part:
-the checker's 400 mentions of `TyKind` that are left, by file. The `waist-w7a`
-track's intro holds the stage's rules. A table's row holds each type as a
+the types an expression, a call, and a checked fact hold as `Ty`s, and the
+resolver's 138 mentions of `TyKind`, the last. The `waist-w7a` track's intro
+holds the stage's rules. A table's row holds each type as a
 `TableType`, the type's `AstType` beside its `Ty`, and an annotation resolves to
 one. It holds a parameter list as a `TableParams`, the list's generator beside
 its `ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`,
@@ -1451,27 +1452,82 @@ no slice has moved asks a moved rule through `Checker::seam`
 `Ty`. It asks a rule that takes any type through `Checker::asked`, which answers
 for an overload set too, and reads one's answer through `Checker::held_type`.
 
-- [ ] **R3578 Statements and expressions are typed over `Ty`**
+- [ ] **R3751 An expression that names an overload set has a type**
 
-  Slice W7.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `statements.rs` (20 matches), `inference.rs` (31), `indexing.rs`
-    (28), `origins/ref_params.rs` (16), `origins/solve.rs` (15),
-    `iteration.rs` (11), and every checker file with ten or fewer.
-  - 317 calls of a moved rule pass a `Ty` through `Checker::asked`, and 45
-    ask whether one converts through `Checker::coerces_by_origins`, whose rule
-    (`converts_by_origins`) is over handles. The rules of `traits.rs` that take
-    a `Ty` themselves (`check_consuming`, `borrowed_in_register`,
-    `default_constructs`) are asked with an expression's type.
-  - An expression that names an overload set is a `ScopeValue::Overloads`
-    (`scopes.rs`), not a type. `Ty::overloads` goes with the set's type.
-  - What inference solves is still `Ty`s: `TySubst`, and the pairs
-    `reference_solve_pair` (`call_inference.rs`) and `solve_binders_from_values`
-    (`declarations.rs`) give the solve. `MemoKey` (`argument_memo.rs`) hashes a
-    `Ty` too.
-  - Done when no file of `mojito-checker` names `TyKind` but the resolver's two
-    (R3749).
+  Slice W7.13a of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's emitter gives such an expression an `OverloadSet`, a value apart
+    from a typed one. A scope holds one here (`ScopeValue::Overloads`,
+    `scopes.rs`), but `Checker::infer` reads it as `Ty::overload_set`.
+  - Such a type has no handle, so `Seam::asked` answers for a function that is
+    not thin, and `coerces_by_origins` compares it by its `Ty`.
+  - Sites that ask for one (`Ty::overloads`, `is_function_or_overload`):
+    `checker.rs` (`inflates_to`, `record_implicit_conversion`), `scopes.rs`,
+    `statements.rs` (4), `inference.rs`, `generics.rs`, `constraints.rs` (2),
+    `comptime_requests.rs`, and the emitter's `calls.rs`.
+  - Done when `Ty::overload_set` is gone, and `Checker::asked` is given no
+    overload set.
   - Depends on R3748 (W7.12a).
+  - Model: Opus, Planned.
+
+- [ ] **R3752 What a call's inference solves is a `Ty`**
+
+  Slice W7.13b of `docs/pliron-backend-pivot-plan.md`.
+  - The solver unifies handles (`generics/unify.rs`), but takes its patterns and
+    its actuals as `Ty`s, and gives a `TySubst` back.
+  - Pairs built over a `Ty`: `reference_solve_pair` and
+    `lent_reference_solve_pair` (`call_inference.rs`), `reference_solve_pairs`
+    and `solve_binders_from_values` (`declarations.rs`).
+  - Most readers of a `TySubst` are in `declarations.rs` (19) and
+    `origins/transfer.rs` (5).
+  - A solved type goes into a declared one through `generics/replace.rs`, not
+    `mojito_types::types::substitute`.
+  - Done when no file of `mojito-checker` but the resolver's two (R3749) names
+    `TySubst`.
+  - Depends on R3748 (W7.12a).
+  - Model: Opus, Planned.
+
+- [ ] **R3753 A rule that takes any expression's type takes a `Ty`**
+
+  Slice W7.13c of `docs/pliron-backend-pivot-plan.md`.
+  - Each asks its own questions of a handle, which it makes from the `Ty`.
+  - `Checker::coerces_by_origins` (46 calls), whose rule `converts_by_origins`
+    is over handles.
+  - `traits.rs`: `check_consuming`, `check_consuming_as`,
+    `borrowed_in_register`, and `default_constructs`.
+  - `checker.rs`: `memory_only`, `declared_by_address`, and `is_never`.
+  - `origins/ref_params.rs`: `type_storage_contains`, `type_may_carry_loans`,
+    and `capture_origins_in_type`, which put a struct's arguments into its
+    fields' types over `Ty`s.
+  - Done when `coerces_by_origins` is gone and none of the others takes a `Ty`.
+  - Depends on R3751 (W7.13a), R3752 (W7.13b).
   - Model: Opus, Not Planned.
+
+- [ ] **R3754 A resolved call holds its types as `Ty`s**
+
+  Slice W7.13d of `docs/pliron-backend-pivot-plan.md`.
+  - Rows: `MethodCallResolution` (`checker.rs`), `SelectedMethodCall` and
+    `BoundCall` (`method_calls/call_contract.rs`), and `CollectedArguments`
+    (`origins/exclusivity.rs`).
+  - Readers: the files of `method_calls/`, `call_inference.rs`, `operators.rs`,
+    and `declarations.rs`.
+  - A checked call's contract, a fact, is built from the row through
+    `Checker::held_type` until R3579.
+  - Done when none of the four rows holds a `Ty`.
+  - Depends on R3753 (W7.13c).
+  - Model: Opus, Planned.
+
+- [ ] **R3755 Inferring an expression gives a `Ty`**
+
+  Slice W7.13e of `docs/pliron-backend-pivot-plan.md`.
+  - `Checker::infer` and `infer_with_expected` have 241 calls, most in
+    `indexing.rs` (39) and `inference.rs` (33). Each caller passes the type on
+    through `Checker::asked`, and a rule's answer comes back through
+    `Checker::held_type`.
+  - `MemoKey` (`argument_memo.rs`) hashes the expected type as a `Ty`.
+  - A checked fact is recorded through `Checker::held_type` until R3579.
+  - Done when `Checker::infer` and `infer_with_expected` give an `AstType`.
+  - Depends on R3754 (W7.13d).
+  - Model: Opus, Planned.
 
 - [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
 
@@ -1487,7 +1543,7 @@ for an overload set too, and reads one's answer through `Checker::held_type`.
     (`checker/interface.rs`) then takes a type from the declaration's
     `DeclarationForms`, where it imports the lowered declaration's `Ty`.
   - Done when `import_type` is called by no file of `mojito-emit`.
-  - Depends on R3578 (W7.13), R3735 (a fact is a node of the one context its
+  - Depends on R3755 (W7.13e), R3735 (a fact is a node of the one context its
     program is emitted in).
   - Model: Opus, Planned.
 

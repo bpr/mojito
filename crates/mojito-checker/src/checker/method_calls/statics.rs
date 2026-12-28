@@ -3,8 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
+use mojito_dialect::lit::origin::{OriginKey, coerces_to};
 
 /// What a static call bound its struct application to: the instance's
 /// arguments and its bracket arguments' attributes, keyed by the struct's
@@ -140,40 +139,12 @@ impl Checker<'_> {
                 )
             })
         };
-        let compatible = match (actual.kind(), expected.as_ref().map(Ty::kind)) {
-            (_, None) => {
+        let compatible = match &expected {
+            None => {
                 mojito_types::types::nominal_parts(&actual).is_some_and(|(name, _)| name == sname)
             }
-            (_, Some(expected_kind)) if expected_kind.is_simd() => {
-                expected.as_ref() == Some(&actual)
-            }
-            (
-                TyKind::Struct(name, actual_args),
-                Some(TyKind::Struct(expected_name, expected_args)),
-            ) => {
-                let type_args = |args: &[TyArg]| {
-                    args.iter()
-                        .filter_map(|arg| match arg {
-                            TyArg::Ty(ty) => Some(ty.clone()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                };
-                name == expected_name
-                    && type_args(actual_args) == type_args(expected_args)
-                    && actual_args
-                        .iter()
-                        .zip(expected_args)
-                        .all(|pair| match pair {
-                            (TyArg::Origin(actual, ..), TyArg::Origin(expected, ..)) => {
-                                matches!(expected, mojito_types::origin::Origin::Unbound)
-                                    || actual.coerces_to(expected)
-                                    || super::super::origins::is_immutable_cast_of(expected, actual)
-                            }
-                            _ => true,
-                        })
-            }
-            _ => false,
+            Some(expected) if expected.is_simd() => *expected == actual,
+            Some(expected) => self.serves_as_receiver(self.asked(&actual), self.asked(expected)),
         };
         let converted = match &expected {
             Some(expected) if !compatible => {
@@ -218,8 +189,50 @@ impl Checker<'_> {
         self.record_declared_attributes(object.source_span(), &receiver.attributes);
         if !receiver.arguments.is_empty() {
             self.record_at(object.source_span()).ty =
-                Some(TyKind::Struct(SymbolRef::new(sname), receiver.arguments.clone()).into());
+                self.instance_of(sname, &receiver.arguments).ok();
         }
+    }
+
+    /// Whether a value of `actual` is the receiver of a method spelled through
+    /// the instance `expected`: one struct at the same types, each origin one
+    /// that converts to `expected`'s or that `expected` leaves unbound.
+    fn serves_as_receiver(&self, actual: AstType, expected: AstType) -> bool {
+        let ctx = self.ctx;
+        let Some((actual, expected)) =
+            (actual.dyn_cast::<StructType>(ctx)).zip(expected.dyn_cast::<StructType>(ctx))
+        else {
+            return false;
+        };
+        let types = |arguments: &[PayloadTyArg]| -> Vec<AstType> {
+            (arguments.iter())
+                .filter_map(|argument| match argument {
+                    PayloadTyArg::Ty(ty) => Some(AstType(*ty)),
+                    PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+                })
+                .collect()
+        };
+        let (held, declared) = (types(&actual.args), types(&expected.args));
+        let widens = |held: OriginKey, declared: OriginKey| {
+            matches!(declared.get(ctx), OriginPayload::Unbound)
+                || coerces_to(ctx, held, declared)
+                || (self.seam.origin(declared))
+                    .and_then(|declared| Ok((declared, self.seam.origin(held)?)))
+                    .is_ok_and(|(declared, held)| {
+                        super::super::origins::is_immutable_cast_of(&declared, &held)
+                    })
+        };
+        actual.symbol == expected.symbol
+            && held.len() == declared.len()
+            && (held.iter().zip(declared)).all(|(held, ty)| held.is_equal_canon(ctx, ty))
+            && (actual.args.iter().zip(&expected.args)).all(|pair| match pair {
+                (
+                    PayloadTyArg::Origin { origin: held, .. },
+                    PayloadTyArg::Origin {
+                        origin: declared, ..
+                    },
+                ) => widens(*held, *declared),
+                _ => true,
+            })
     }
 
     /// The arguments of the instance a static's spelled receiver names
@@ -767,7 +780,7 @@ impl Checker<'_> {
                 reference_result,
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
             },
-        );
+        )?;
         if let Some(error) = raises {
             self.require_call_error(
                 span,
@@ -895,7 +908,9 @@ impl Checker<'_> {
                         slot == id && !matches!(origin, mojito_types::origin::Origin::Unbound)
                     })
                 || patterns.iter().any(|pattern| {
-                    crate::checker::origins::names_origin_binder_in(pattern, &|named| named == id)
+                    crate::checker::origins::names_origin_binder_in(&self.seam, pattern, &|named| {
+                        named == id
+                    })
                 })
                 || sig
                     .origin_binders

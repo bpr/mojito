@@ -1478,7 +1478,7 @@ impl Checker<'_> {
                 other => other,
             })?;
             let ty = row.ty();
-            if Self::type_contains_unsafe_any_pointer(ty) {
+            if self.type_contains_unsafe_any_pointer(self.asked(ty)) {
                 return Err(TypeError::Unsupported(format!(
                     "field '{}' cannot hide a MutUnsafeAnyOrigin or ImmUnsafeAnyOrigin pointer",
                     f.name

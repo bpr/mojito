@@ -1416,6 +1416,11 @@ impl Ty {
         }
     }
 
+    /// The set of functions that share a name, of the types `candidates`.
+    pub fn overload_set(candidates: Vec<Self>) -> Self {
+        Self::new(TyKind::Overload(candidates))
+    }
+
     /// Whether this is a generic function's type
     /// ([`Self::as_generic_func`]).
     pub fn is_generic_function(&self) -> bool {
@@ -1520,11 +1525,6 @@ impl Ty {
     /// The type's variant.
     pub fn kind(&self) -> &TyKind {
         &self.0.value().kind
-    }
-
-    /// The type's variant, owned: a copy, since a node is its table's too.
-    pub fn into_kind(self) -> TyKind {
-        self.kind().clone()
     }
 
     /// Make this handle the type `write` turns this type's variant into. No

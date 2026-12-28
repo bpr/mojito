@@ -5,7 +5,6 @@
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Rebase a symbolic `origin_of(self)` pointer origin in a method result
@@ -302,10 +301,9 @@ impl Checker<'_> {
             // against its per-index element (mirroring the scoring pass), so
             // a literal converts where a nominal String element is expected.
             for (pack_index, &position) in resolved.positional_overflow.iter().enumerate() {
-                let expected = match element.kind() {
-                    TyKind::RuntimePack(elements) => elements.get(pack_index).unwrap_or(element),
-                    _ => element,
-                };
+                let expected = &self
+                    .collected_type(element, pack_index)?
+                    .unwrap_or_else(|| element.clone());
                 let expression = &args[position];
                 // A forwarded pack was bound whole while scoring; it has no
                 // element conversion to record.
@@ -605,34 +603,30 @@ impl Checker<'_> {
                 score += self.conversions(&actual, &params[index]);
             }
             simd_erasures += usize::from(
-                matches!(
-                    signature.params.get(index).map(|ty| ty.ty().kind()),
-                    Some(TyKind::Param { .. })
-                ) && mojito_types::types::simd_shape(&actual).is_some(),
+                (signature.params.get(index))
+                    .is_some_and(|ty| ty.handle().is_type_parameter(self.ctx))
+                    && mojito_types::types::simd_shape(&actual).is_some(),
             );
         }
         if let Some(element) = variadic {
+            let bound = self.asked(element).runtime_pack_elements(self.ctx);
             if spread_binding == Some(SpreadBinding::Concatenated)
-                && let TyKind::RuntimePack(bound) = element.kind()
+                && let Some(bound) = &bound
             {
-                return Err(Self::concatenation_into_bound_pack("method", bound));
+                let bound = self.held_types(bound.clone())?;
+                return Err(Self::concatenation_into_bound_pack("method", &bound));
             }
-            // A specialized heterogeneous pack (`TyKind::RuntimePack`) checks each overflow
+            let bound_arity = |bound: &[AstType]| TypeError::ArityMismatch {
+                name: "method".to_string(),
+                expected: bound.len(),
+                got: overflow.len(),
+            };
+            // A specialized heterogeneous pack (`RuntimePackType`) checks each overflow
             // argument against its per-index element type with exact arity; an
             // ordinary variadic checks every argument against one element type.
             for (pack_index, &position) in overflow.iter().enumerate() {
-                let expected = match element.kind() {
-                    TyKind::RuntimePack(elements) => {
-                        elements
-                            .get(pack_index)
-                            .ok_or_else(|| TypeError::ArityMismatch {
-                                name: "method".to_string(),
-                                expected: elements.len(),
-                                got: overflow.len(),
-                            })?
-                    }
-                    _ => element,
-                };
+                let expected = &(self.collected_type(element, pack_index)?)
+                    .ok_or_else(|| bound_arity(bound.as_deref().unwrap_or_default()))?;
                 // A concatenation the instantiation bound: each unpack was
                 // checked there, and each plain operand binds its
                 // materialized type.
@@ -673,14 +667,8 @@ impl Checker<'_> {
                 }
                 score += self.conversions(&actual, expected);
             }
-            if let TyKind::RuntimePack(elements) = element.kind()
-                && elements.len() != overflow.len()
-            {
-                return Err(TypeError::ArityMismatch {
-                    name: "method".to_string(),
-                    expected: elements.len(),
-                    got: overflow.len(),
-                });
+            if let Some(bound) = bound.filter(|bound| bound.len() != overflow.len()) {
+                return Err(bound_arity(&bound));
             }
         }
         let keyword_overflow = matched.keyword_overflow;
@@ -768,7 +756,7 @@ pub(in crate::checker) fn call_value_adjustments(
     facts: &NodeFacts,
 ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
     use mojito_checked::checked::CheckedCallValueAdjustment;
-    if matches!(facts.ty.as_ref().map(Ty::kind), Some(TyKind::Overload(_)))
+    if facts.ty.as_ref().and_then(Ty::overloads).is_some()
         && let Some(target) = &facts.overload_target
     {
         vec![CheckedCallValueAdjustment::ResolveCallable {

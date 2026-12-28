@@ -48,8 +48,8 @@ use super::*;
 use mojito_ast::ast::{BindingMode, DestructureTarget, DestructureTargetKind, SequenceTarget};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
+use mojito_dialect::lit::types::RefType;
 use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Check the statement `stmt`, `target = value`. For a tuple target the
@@ -547,7 +547,7 @@ impl Checker<'_> {
         // A reference-valued element forwards its own handle, which owns
         // nothing to take.
         for (element, elem) in plan.iter_mut().zip(&elems) {
-            element.consumed = consumed && !matches!(elem.kind(), TyKind::Ref(_));
+            element.consumed = consumed && !self.asked(elem).isa::<RefType>(self.ctx);
         }
         for (index, (item, (element, elem))) in
             items.iter().zip(plan.iter_mut().zip(&elems)).enumerate()

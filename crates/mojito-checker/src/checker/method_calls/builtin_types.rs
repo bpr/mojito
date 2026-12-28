@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 /// The members of the declared `Pointer` a checker rule answers ahead of
 /// the declaration: the construction rules. A member off this list
@@ -114,7 +113,9 @@ impl Checker<'_> {
             return Err(TypeError::MutationRequiresVariable(method.to_string()));
         }
         // `remove`/`count`/`index` compare elements, so require an equatable type.
-        if matches!(method, "remove" | "count" | "index") && !self.is_list_equatable(elem) {
+        if matches!(method, "remove" | "count" | "index")
+            && !self.is_list_equatable(self.asked(elem))
+        {
             return Err(TypeError::TypeMismatch {
                 expected: "an equatable element type".to_string(),
                 found: elem.to_string(),
@@ -226,7 +227,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).overload_target = Some(target);
         }
         self.record_at(span.clone()).field_invocation = Some(callable.clone());
-        if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
+        if let Some(error) = error.filter(|ty| !self.is_never(ty)) {
             self.require_call_error(span, "call through a stored callable field", error)?;
         }
         Ok(ret)

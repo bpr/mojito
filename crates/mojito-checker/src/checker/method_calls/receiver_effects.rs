@@ -4,7 +4,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// Replay the callee's loan-transfer effects against the actuals, and
@@ -45,7 +44,9 @@ impl Checker<'_> {
                 args,
                 span,
             )?;
-        } else if matches!(obj_ty.kind(), TyKind::Param { .. }) || obj_ty.kind().is_conditional() {
+        } else if self.asked(obj_ty).is_type_parameter(self.ctx)
+            || self.asked(obj_ty).is_conditional(self.ctx)
+        {
             let bounds = self.refined_bound(self.asked(obj_ty)).unwrap_or_default();
             // Abstract trait dispatch has no concrete body: replay the union
             // of effects over every conforming implementation of the method
@@ -242,7 +243,7 @@ impl Checker<'_> {
         // bounds need not prove `Movable`, as at the pin.
         if resolved.consumes_receiver
             && resolved.self_convention == Some(mojito_ast::ast::ArgConvention::Var)
-            && !matches!(obj_ty.kind(), TyKind::Param { .. })
+            && !self.asked(obj_ty).is_type_parameter(self.ctx)
             && !self.is_movable(self.asked(obj_ty))
         {
             return Err(TypeError::TraitNotSatisfied {
@@ -376,7 +377,7 @@ impl Checker<'_> {
                             });
                             bindings
                         },
-                        TyKind::Struct(sname.clone(), info.self_arguments()).into(),
+                        self.instance_of(sname, &info.self_arguments())?,
                     ),
                     None => (OriginBindings::default(), obj_ty.clone()),
                 }

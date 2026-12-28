@@ -4,7 +4,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::{AddressOp, DecidedOp};
-use mojito_types::types::TyKind;
 
 /// Whether a substituted origin still names a signature origin parameter.
 pub(in crate::checker) fn mentions_origin_param(origin: &mojito_types::origin::Origin) -> bool {
@@ -1025,9 +1024,7 @@ impl Checker<'_> {
         litref: &Ty,
     ) -> Option<mojito_types::origin::RefTy> {
         use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
-        let TyKind::Ref(reference) = litref.kind() else {
-            return None;
-        };
+        let reference = self.held_reference(litref)?;
         let parts = reference
             .origin
             .canonical_pointer_parts(&reference.mutability)?;
@@ -1056,7 +1053,7 @@ impl Checker<'_> {
             referent: reference.referent.clone(),
             origin,
             mutability,
-            address_space: reference.address_space.clone(),
+            address_space: reference.address_space,
         })
     }
 
@@ -1437,7 +1434,7 @@ impl Checker<'_> {
                 return ty;
             };
             *inner = self.bind_result_origin_at(inner.clone(), rest, slot, origin, mutability);
-            return TyKind::Struct(name.clone(), arguments).into();
+            return Self::struct_instance_type(name, arguments);
         }
         let Some(position) = info.origin_decls().position(|(id, _)| id == slot) else {
             return ty;
@@ -1467,7 +1464,7 @@ impl Checker<'_> {
                 mutability.as_ref(),
             ));
         }
-        TyKind::Struct(name.clone(), arguments).into()
+        Self::struct_instance_type(name, arguments)
     }
 
     /// Whether `expr` names a local `comptime` binding of a requested
