@@ -408,7 +408,8 @@ pub enum PayloadReflect {
 }
 
 impl PayloadReflect {
-    fn from_query(query: &ReflectQuery) -> Self {
+    /// The query as the dialects hold it.
+    pub fn from_query(query: &ReflectQuery) -> Self {
         match query {
             ReflectQuery::IsStruct => Self::IsStruct,
             ReflectQuery::FieldCount => Self::FieldCount,

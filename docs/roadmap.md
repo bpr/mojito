@@ -1435,45 +1435,21 @@ copies.
   - Depends on R3566 (W7.1).
   - Model: Opus, Not Planned.
 
-### The Check Types With The Dialects' Types: The Checker's Matches
-
-Track: `waist-w7b`.
-
-Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
-checker's 579 mentions of `TyKind`, by file. The `waist-w7a` track's
-intro holds the stage's rules. A table's row holds each type as a `TableType`,
-the type's `AstType` beside its `Ty`, and an annotation resolves to one. It
-holds a parameter list as a `TableParams`, the list's generator beside its
-`ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`, and
-from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
-slice has moved asks a moved rule through `Checker::seam`
-(`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
-`Ty`. It asks a rule that takes any type through `Checker::asked`, which answers
-for an overload set too, and reads one's answer through `Checker::held_type`. The stage's next five entries are in
-`waist-w7b2`.
-
-- [ ] **R3577 Compile-time code is checked over `Ty`**
-
-  Slice W7.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `comptime_validation.rs` (74 matches), `reflection.rs` (12),
-    `method_calls/mlir_op.rs` (10), `builtin_fold.rs`, and
-    `comptime_iteration.rs`.
-  - `Checker::comptime_iterator_elements` is a map keyed by `Ty`, and an
-    `AstType` has no hash: a handle's own keeps sugar, which `is_equal_canon`
-    ignores.
-  - `named_application` and `meta_names_binder` ask `names_binder`, which
-    reports free references alone (R3572).
-  - Done when the five files name no `TyKind`.
-  - Depends on R3574 (W7.9).
-  - Model: Opus, Not Planned.
-
 ### The Check Types With The Dialects' Types: Registration, Statements, And Facts
 
 Track: `waist-w7b2`.
 
-Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part.
-The `waist-w7a` track's intro holds the stage's rules, and `waist-w7b`'s what a
-table's row holds.
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, the end of its second part:
+the checker's 476 mentions of `TyKind` that are left, by file. The `waist-w7a`
+track's intro holds the stage's rules. A table's row holds each type as a
+`TableType`, the type's `AstType` beside its `Ty`, and an annotation resolves to
+one. It holds a parameter list as a `TableParams`, the list's generator beside
+its `ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`,
+and from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller
+no slice has moved asks a moved rule through `Checker::seam`
+(`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
+`Ty`. It asks a rule that takes any type through `Checker::asked`, which answers
+for an overload set too, and reads one's answer through `Checker::held_type`.
 
 - [ ] **R3748 Registering a declaration matches on `TyKind`**
 
@@ -1488,10 +1464,10 @@ table's row holds.
 - [ ] **R3578 Statements and expressions are typed over `Ty`**
 
   Slice W7.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `statements.rs` (20 matches), `inference.rs` (32), `indexing.rs`
+  - Sites: `statements.rs` (20 matches), `inference.rs` (31), `indexing.rs`
     (28), `origins/ref_params.rs` (16), `origins/solve.rs` (15),
     `iteration.rs` (11), and every checker file with ten or fewer.
-  - Some 200 calls of a moved rule pass a `Ty` through `Checker::asked`. The
+  - 272 calls of a moved rule pass a `Ty` through `Checker::asked`. The
     rules of `traits.rs` that take a `Ty` themselves (`check_consuming`,
     `borrowed_in_register`, `default_constructs`) are asked with an
     expression's type.
@@ -8606,10 +8582,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: the pin answers `reflect[T].is_struct()` with `False` when `T` is
   `comptime T = reflect[Int].field["_mlir_value"].T`, its
   `!kgen.scalar<index>`, and Mojito answers `True`.
-  - `ReflectQuery::answer` (`param_expr.rs`) answers `is_struct()` `True`
-    for every type passed with no field table, so it cannot tell an MLIR
-    type (`TyKind::Index`, `KgenSimd`, `KgenDtype`, `KgenString`, …) from
-    a struct.
+  - `reflection_value` (`mojito_dialect::kgen::param::type_value`) answers
+    `is_struct()` `True` for every type, so it cannot tell an MLIR type
+    (`mojito.index`, `!kgen.simd`, `!kgen.dtype`, `!kgen.string`, …) from a
+    struct.
   - The same type spelled directly answers `True` at the pin:
     `reflect[__mlir_type.index].is_struct()`, literally or bound through a
     generic `T`. Why the spelling matters (perhaps a source-spelled MLIR
@@ -8916,8 +8892,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `!kgen.string`.
   - The list is typed `ParamList(value(!kgen.string))` as upstream's
     `#kgen.struct_field_names` is (`ReflectQuery::meta`), but still holds
-    `CtValue::Str` literal values (`ReflectQuery::answer`), where
-    upstream's elements are `!kgen.string`.
+    string literal values (`reflection_value`), where upstream's elements
+    are `!kgen.string`.
   - Probe: an element read in a generic body takes the `value` field of
     a `!kgen.string`-typed node (`ParamContext::field` in the
     `FieldNames` index arm of `reflection.rs`), which the closed list's
@@ -8928,6 +8904,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     N]`, and `reject_bound_list_crossing` spells it (`reflection.rs`).
   - Probe: `var a = materialize[names]()` then
     `_unqualified_type_name[type_of(a)]()` prints `Array[String, …]`.
+  - Probe: `reflect[Self].field_names()[i]` under a `comptime for` over `i`,
+    in a method of a generic struct, is rejected with "expects a parameter
+    list, found ComptimeTuple[…]", where the pin prints each name. The closed
+    list is a tuple of string literals, which no symbolic index reads
+    (`ParamContext::list_get`). Found while landing R3577 (2026-12-28).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9186,15 +9167,15 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   beside its origin.
   - `#kgen.get_type_name` spells every parameter of the type, the inferred
     `mut` and the defaulted `address_space` included, where
-    `TypeNameSpeller` (`mojito-symbol`) sees only the arguments a
-    `TyKind::Struct` carries, and Mojito's `Span` declares no
+    `TypeNameSpeller` (`mojito_dialect::reflected_names`) sees only the
+    arguments a `!lit.struct` carries, and Mojito's `Span` declares no
     `address_space`.
   - A variadic type pack already spells as the pin's `<unprintable>, {}`
     (`Tuple`, `Variant`).
   - Probe: `_unqualified_type_name[StaticString]()` prints
     `StringSpan[False, ImmStaticOrigin, ImmStaticOrigin]`, where the pin
-    prints `StringSpan[{}, {}]` (`unqualified_instance_name`,
-    `mojito-symbol`).
+    prints `StringSpan[{}, {}]` (`UnqualifiedSpeller`,
+    `mojito_dialect::reflected_names`).
   - Probe: `reflect[T].name()` in `def f[T: AnyType](x: T)` over
     `f(Span(xs))` prints `std.span.Span[True, {}, SIMD[DType.int, 1], {}]`,
     where the pin prints `std.collections.span.Span[True, {}, SIMD[DType.int,
@@ -9485,7 +9466,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   At the pin `reflect[T].name()` over any `__mlir_type` is
   `std.builtin._stubs.__MLIRType[<unprintable>]`. Mojito prints the
   type's own spelling.
-  - Cause: `TypeNameSpeller::name` (`mojito-symbol/src/symbol.rs`) falls
+  - Cause: `TypeNameSpeller::name` (`mojito_dialect::reflected_names`) falls
     back to the type's display for every non-struct leaf.
   - Probe: `reflect[type_of(None)].name()` prints `None` here.
   - Probe: `reflect[type_of(True.__mlir_i1__())].name()` prints
@@ -10094,7 +10075,7 @@ Track: `divergences`.
   `conforms_to_struct_valued_argument.V[{3 : SIMD[DType.int, 1], True}]`.
   - Cause: since 51cc4fcbb an instance is keyed by the unevaluated
     application, and the `#kgen.get_type_name` printer
-    (`mojito_symbol::symbol::reflected_type_name`) prints a closed
+    (`mojito_dialect::reflected_names::reflected_type_name`) prints a closed
     application by its spelling.
   - Fixture: `assets/ok/conforms_to_struct_valued_argument.mojo`, which
     matched the pin before 51cc4fcbb and is now a stdout diff in the assets
@@ -14777,8 +14758,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - `field_count()` is `_field_types_of[T]().length` over
     `#kgen.struct_field_types`, `is_struct()` is `#kgen.is_struct_type`, and
     `field_index[name]()` is `#kgen.struct_field_index_by_name`.
-  - The shared policy is one function today (`ReflectQuery::answer`,
-    `param_expr.rs`), so the answers agree; the shape does not.
+  - The shared policy is one function today (`reflection_value`,
+    `mojito_dialect::kgen::param::type_value`), so the answers agree; the shape does not.
   - Closing it means a bundled `Reflected` over intrinsics that lower to
     `ParamKind::Reflect`, with the built-in rules deleted.
   - `std/reflection/__init__.mojo` exports the builtin from a

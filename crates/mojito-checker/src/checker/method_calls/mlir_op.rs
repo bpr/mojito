@@ -18,6 +18,9 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::kgen::types::{StringType, StructType as LiteralStructType};
+use mojito_dialect::lit::types::RefPackType;
+use mojito_dialect::mojito::IndexType;
 use mojito_types::param_expr::ParamOp;
 
 impl Checker<'_> {
@@ -277,27 +280,26 @@ impl Checker<'_> {
                 "op operand must be a '!kgen.struct' of '!kgen.pointer's, but got '{operand_ty}'"
             ))
         };
-        let TyKind::Tuple(elements) = operand_ty.kind() else {
-            return Err(not_pointers());
-        };
+        let ctx = self.ctx;
+        let elements = self
+            .literal_struct_elements(self.asked(&operand_ty))
+            .ok_or_else(not_pointers)?;
         let loaded = match elements.as_slice() {
-            [spread] if let Some(list) = mojito_types::types::list_spread(spread) => {
+            [spread] if let Some(list) = spread.list_spread(ctx) => {
                 let pointees = self
                     .param_context
-                    .list_pointer_remove(list)
+                    .list_pointer_remove(&held(self.seam.param(list))?)
                     .map_err(|_| not_pointers())?;
                 self.param_list_tuple(pointees, operand)?
             }
-            _ => TyKind::Tuple(
-                elements
+            _ => {
+                let pointees = elements
                     .iter()
-                    .map(|element| match element.kind() {
-                        TyKind::KgenPointer { element, .. } => Ok(element.clone()),
-                        _ => Err(not_pointers()),
-                    })
-                    .collect::<Result<_, _>>()?,
-            )
-            .into(),
+                    .map(|element| element.kgen_pointee(ctx).map(|pointee| pointee.0))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(not_pointers)?;
+                self.held_type(LiteralStructType::get(ctx, pointees))?
+            }
         };
         self.record_mlir_op(
             span.clone(),
@@ -308,14 +310,12 @@ impl Checker<'_> {
 
     /// Type ``__mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](s)``,
     /// recording it as `MlirOpKind::StructExtract`: element `i`
-    /// of the literal struct `s` (`!kgen.struct<…>`, a `TyKind::Tuple`),
-    /// typed as a compile-time subscript of that storage types it. The
+    /// of the literal struct `s` (`!kgen.struct<…>`), typed as a compile-time subscript of that storage types it. The
     /// `index` attribute is a compile-time `Int`'s `__mlir_index__()`, as
     /// upstream's `_RegisterPackType.__getitem_param__` spells it.
     ///
     /// ``__mlir_op.`lit.ref.pack.extract`[index=…](p)`` reads the same way
-    /// from a reference pack `p` (`!lit.ref.pack`, `TyKind::LitRefPack`):
-    /// its `i`th element reference, a `!lit.ref` under the pack's origin,
+    /// from a reference pack `p` (`!lit.ref.pack`): its `i`th element reference, a `!lit.ref` under the pack's origin,
     /// as `VariadicPack.__getitem_param__` spells it.
     fn infer_kgen_struct_extract_op(
         &self,
@@ -396,32 +396,31 @@ impl Checker<'_> {
             )));
         };
         let operand_ty = self.infer(operand)?;
-        let (elements, origin) = match (name, operand_ty.kind()) {
-            (
-                "lit.ref.pack.extract",
-                TyKind::LitRefPack {
-                    elements,
-                    origin,
-                    mutability,
-                },
-            ) => (elements, Some((origin, mutability.clone()))),
-            ("lit.ref.pack.extract", _) => {
-                return Err(invalid(&format!(
+        let extracted = self.asked(&operand_ty);
+        let (elements, origin) = if name == "lit.ref.pack.extract" {
+            let pack = extracted.dyn_cast::<RefPackType>(self.ctx).ok_or_else(|| {
+                invalid(&format!(
                     "operand #0 must be a '!lit.ref.pack', but got '{operand_ty}'"
-                )));
-            }
-            (_, TyKind::Tuple(elements)) => (elements, None),
-            _ => {
-                return Err(invalid(&format!(
+                ))
+            })?;
+            let elements = pack.elements.iter().copied().map(AstType).collect();
+            (elements, Some(held(self.seam.reference(&pack.origin))?))
+        } else {
+            let elements = self.literal_struct_elements(extracted).ok_or_else(|| {
+                invalid(&format!(
                     "operand #0 must be a '!kgen.struct', but got '{operand_ty}'"
-                )));
-            }
+                ))
+            })?;
+            (elements, None)
         };
+        let elements = elements
+            .into_iter()
+            .map(|element| self.held_type(element))
+            .collect::<Result<Vec<_>, _>>()?;
         let built = self.compile_dependent_ct_expr(index)?;
-        if !built
-            .meta()
-            .as_value()
-            .is_some_and(|ty| ty.is_int() || ty.kind().is_int_literal())
+        if !self
+            .value_type(&built)
+            .is_some_and(|ty| ty.is_int(self.ctx) || ty.is_int_literal(self.ctx))
         {
             return Err(invalid("attribute 'index' takes a compile-time 'Int'"));
         }
@@ -429,7 +428,7 @@ impl Checker<'_> {
         let result = match origin {
             Some((origin, mutability)) => Ty::lit_ref(mojito_types::origin::RefTy {
                 referent: element,
-                origin: origin.clone(),
+                origin,
                 mutability,
                 address_space: mojito_types::types::AddressSpaceSlot::GENERIC,
             }),
@@ -517,16 +516,15 @@ impl Checker<'_> {
             return Err(invalid("op requires attribute '_type'"));
         };
         let result = self.mlir_result_type(result)?;
-        let is_location =
-            mojito_types::types::tuple_elements(result.kind()).is_some_and(|elements| {
-                matches!(
-                    elements
-                        .iter()
-                        .map(|ty| ty.kind())
-                        .collect::<Vec<_>>()
-                        .as_slice(),
-                    [TyKind::Index, TyKind::Index, TyKind::KgenString]
-                )
+        let ctx = self.ctx;
+        let is_location = self
+            .asked(&result)
+            .tuple_elements(ctx)
+            .is_some_and(|elements| {
+                matches!(elements.as_slice(), [line, column, file]
+                    if line.isa::<IndexType>(ctx)
+                        && column.isa::<IndexType>(ctx)
+                        && file.isa::<StringType>(ctx))
             });
         if !is_location {
             return Err(invalid(&format!(
@@ -534,7 +532,7 @@ impl Checker<'_> {
             )));
         }
         let built = self.compile_dependent_ct_expr(count)?;
-        if !built.meta().as_value().is_some_and(|ty| ty.is_int()) {
+        if !self.value_type(&built).is_some_and(|ty| ty.is_int(ctx)) {
             return Err(invalid(
                 "attribute 'inlineCount' takes a compile-time 'Int'",
             ));
@@ -660,7 +658,13 @@ impl Checker<'_> {
             .constant(CtValue::Index(op.value()))
             .map_err(|error| TypeError::Unsupported(error.to_string()))?;
         self.record_param_read(span.clone(), value, None);
-        Ok(TyKind::Index.into())
+        self.held_type(IndexType::get(self.ctx))
+    }
+
+    /// The element types of a `!kgen.struct<…>`.
+    fn literal_struct_elements(&self, ty: AstType) -> Option<Vec<AstType>> {
+        ty.dyn_cast::<LiteralStructType>(self.ctx)
+            .map(|storage| storage.0.iter().copied().map(AstType).collect())
     }
 
     /// Type ``__mlir_op.`pop.string.size`(s)`` or
@@ -708,7 +712,7 @@ impl Checker<'_> {
             )));
         };
         let operand_ty = self.infer(operand)?;
-        if !matches!(operand_ty.kind(), TyKind::KgenString) {
+        if !self.asked(&operand_ty).isa::<StringType>(self.ctx) {
             return Err(invalid(format!(
                 "operand #0 must be a '{}', but got '{operand_ty}'",
                 mojito_types::types::KGEN_STRING_TYPE_SPELLING

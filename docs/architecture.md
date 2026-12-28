@@ -280,7 +280,9 @@ asks through `Checker::asked`.
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well. The
 operands a clause compiles to are still `ParamExpr`s, and `Checker::value_type`
-gives the handle of an operand's type.
+gives the handle of an operand's type. So does the check of compile-time code
+(`checker/{comptime_validation, comptime_iteration, builtin_fold,
+reflection}.rs`, `checker/method_calls/mlir_op.rs`).
 
 Two overloads are one, and a method witnesses a requirement, when their
 signatures' types are the same with each one's parameters its own by position
@@ -2238,7 +2240,7 @@ waist as a `Const::Param` over its `Reflect` node, as upstream's `Reflected[T]`
 methods return parameter attributes (`#kgen.struct_field_types`) its elaborator
 folds; `native::mono` answers it per instance from the source struct's fields
 (`InstanceContext::reflection`, `mono/evaluator.rs`), by the one policy the
-checker applies to a closed subject (`ReflectQuery::answer`), and a query with
+checker applies to a closed subject (`kgen::param::type_value::reflection_value`), and a query with
 no answer fails the instantiation. A type-name query (`name()`, `base_name()`)
 crosses as the application of `StringSpan`'s `_kgen` initializer over its
 `!kgen.string` answer, which mono answers from each struct's declaring module

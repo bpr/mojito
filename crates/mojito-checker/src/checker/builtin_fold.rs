@@ -16,6 +16,7 @@ use super::demand::{Demand, DemandDriver};
 use super::*;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_dialect::declaration::InlineLevel;
+use mojito_dialect::kgen::types::NoneType;
 use mojito_types::mlir::{MlirLowering, MlirOp, PopOp};
 use mojito_types::param_expr::{MetaTy, ParamKind, ParamOp};
 use std::collections::BTreeSet;
@@ -231,10 +232,9 @@ impl Checker<'_> {
                     .flatten()
                     .filter(|value| {
                         !matches!(value.kind(), ParamKind::Apply { .. })
-                            && !value
-                                .meta()
-                                .as_value()
-                                .is_some_and(|ty| ty.kind().is_numeric_literal())
+                            && !self
+                                .value_type(value)
+                                .is_some_and(|ty| ty.is_numeric_literal(self.ctx))
                     })
             };
             let folded = self.probe(fold).and_then(|_| fold());
@@ -376,7 +376,7 @@ impl Checker<'_> {
         if !matches!(InlineLevel::of(decorators), Ok(InlineLevel::Builtin)) {
             return None;
         }
-        let in_register = |ty: &Ty| self.passes_in_register(ty);
+        let in_register = |ty: &Ty| self.passes_in_register(self.asked(ty));
         let by_value = |param: &mojito_ast::ast::FnParam, ty: &Ty| {
             param.kind == mojito_ast::ast::ParamKind::Regular
                 && matches!(
@@ -385,7 +385,7 @@ impl Checker<'_> {
                 )
                 && in_register(ty)
         };
-        let result_by_value = matches!(result.kind(), TyKind::None) || in_register(result);
+        let result_by_value = self.asked(result).isa::<NoneType>(self.ctx) || in_register(result);
         (params
             .iter()
             .zip(tys)
@@ -551,13 +551,15 @@ impl Checker<'_> {
         } else {
             None
         };
-        Some(comptime_validation::binder_slots(
+        comptime_validation::binder_slots(
+            &self.seam,
             declaration.function.owner(),
             &decls,
             receiver,
             params,
             None,
-        ))
+        )
+        .ok()
     }
 
     /// The `@always_inline("builtin")` callables `stmts` declare that fold
@@ -809,15 +811,16 @@ impl Checker<'_> {
                     .as_ref()
                     .filter(|_| !declaration.function.constructs()),
             )
-            .all(|ty| matches!(ty.kind(), TyKind::None) || self.passes_in_register(ty));
+            .map(|ty| self.asked(ty))
+            .all(|ty| ty.isa::<NoneType>(self.ctx) || self.passes_in_register(ty));
         (!by_value).then(|| builtin_rejection("does not support this argument convention"))
     }
 
     /// Whether a builtin callable's fold takes a `ty` argument by value in
     /// a register: `ty` is trivially register-passable.
-    fn passes_in_register(&self, ty: &Ty) -> bool {
-        self.is_trivial_register_passable(self.asked(ty))
-            || self.conforms_to(self.asked(ty), LangItem::TrivialRegisterPassable.linked())
+    fn passes_in_register(&self, ty: AstType) -> bool {
+        self.is_trivial_register_passable(ty)
+            || self.conforms_to(ty, LangItem::TrivialRegisterPassable.linked())
     }
 
     /// Whether the call at `span` passes one of its arguments by reference
@@ -872,13 +875,12 @@ impl Checker<'_> {
                 .map(|_| sig.variadic_index.unwrap_or(sig.params.len()));
         }
         let name = name?;
-        let bound = self.lookup(name)?;
-        let callee = match bound.kind() {
-            TyKind::Overload(candidates) => candidates.iter().find(|candidate| {
+        let callee = &match self.lookup_overloads(name) {
+            Some(candidates) => candidates.into_iter().find(|candidate| {
                 target.is_some()
                     && callable_lowered_name(name, candidate).as_deref() == target.as_deref()
             })?,
-            _ => bound,
+            None => self.lookup(name)?.clone(),
         };
         let function = callee.callable()?;
         function.variadic.as_ref().map(|_| {
@@ -1276,7 +1278,7 @@ impl Checker<'_> {
     /// (`return {}`) is typed against `result`, as the body's check types
     /// it, and folds as the construction that typing spells.
     fn folded_statements(&mut self, body: &[Stmt], level: usize, result: &Ty) -> Option<ParamExpr> {
-        if matches!(result.kind(), TyKind::None)
+        if self.asked(result).isa::<NoneType>(self.ctx)
             && !matches!(
                 body.last().map(|last| &last.kind),
                 Some(StmtKind::Return(Some(_)))

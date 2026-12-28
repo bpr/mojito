@@ -1280,7 +1280,7 @@ impl Checker<'_> {
                     && (self.structs.contains_key(name) || self.denotes_type_value(expr)) =>
             {
                 self.denoted_type(expr, "a type read as a value")
-                    .map(|ty| self.metatype_of(ty.into_ty()))
+                    .and_then(|ty| self.held_type(self.metatype_of(ty.handle())))
             }
             ExprKind::Index { object, index } => {
                 // A subscript base that is itself a reference result
@@ -2585,15 +2585,15 @@ impl Checker<'_> {
         if let Some(value) = self.trait_value(expr) {
             return Some(value.map(|value| TyKind::AnyTrait(value.ty).into()));
         }
-        if let Some(binder) = self.lookup_tparam(name)
-            && matches!(binder.kind(), TyKind::Param { .. })
+        if let Some(binder) = self.lookup_tparam(name).map(|ty| self.asked(&ty))
+            && binder.type_binder(self.ctx).is_some()
         {
-            return Some(Ok(self.metatype_of(binder)));
+            return Some(self.held_type(self.metatype_of(binder)));
         }
         // A read of `_` is of the discard pattern, never the inference hole.
         (name != "_" && self.denotes_type_value(expr))
             .then(|| self.denoted_type(expr, "a type read as a value"))
-            .map(|ty| ty.map(|ty| self.metatype_of(ty.into_ty())))
+            .map(|ty| ty.and_then(|ty| self.held_type(self.metatype_of(ty.handle()))))
     }
 
     /// The type of a read of `name`, a value binder of the declaration

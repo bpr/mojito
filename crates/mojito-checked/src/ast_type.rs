@@ -280,7 +280,9 @@ impl AstType {
         }
     }
 
-    fn array_arguments(self, ctx: &Context) -> Option<(Self, ParamKey)> {
+    /// The element and the length argument of an `Array`.
+    #[must_use]
+    pub fn array_arguments(self, ctx: &Context) -> Option<(Self, ParamKey)> {
         let applied = self.dyn_cast::<StructType>(ctx)?;
         match applied.args.as_slice() {
             [PayloadTyArg::Ty(element), PayloadTyArg::Val(length)]
@@ -610,6 +612,25 @@ impl AstType {
     #[must_use]
     pub fn list_spread(self, ctx: &Context) -> Option<ParamKey> {
         computed_spread(ctx, self.0)
+    }
+
+    /// The type of a raw parameter list of `element`s (`KGENParamList[T]`).
+    #[must_use]
+    pub fn param_list(ctx: &Context, element: Self) -> Self {
+        Self(ParamListType::get(ctx, element.0).into())
+    }
+
+    /// The element type of a raw parameter list.
+    #[must_use]
+    pub fn param_list_element(self, ctx: &Context) -> Option<Self> {
+        self.dyn_cast::<ParamListType>(ctx).map(|list| Self(list.0))
+    }
+
+    /// The element types a heterogeneous collector is bound to.
+    #[must_use]
+    pub fn runtime_pack_elements(self, ctx: &Context) -> Option<Vec<Self>> {
+        self.dyn_cast::<RuntimePackType>(ctx)
+            .map(|pack| pack.0.iter().copied().map(Self).collect())
     }
 
     /// Whether a `VariadicPack` owns its elements; `None` for any other type.

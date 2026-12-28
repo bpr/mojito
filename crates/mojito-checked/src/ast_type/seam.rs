@@ -17,6 +17,7 @@ mod signatures;
 
 use std::cell::RefCell;
 
+use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, import_param};
 use mojito_dialect::kgen::types as kgen;
 use mojito_dialect::lit::application::application;
@@ -28,6 +29,7 @@ use mojito_dialect::types::{
     PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, import_ty_args, import_type,
     isa,
 };
+use mojito_types::ct::CtValue;
 use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
@@ -208,6 +210,16 @@ impl<'c> Seam<'c> {
     /// Those of [`Self::ty`].
     pub fn param(&self, key: ParamKey) -> Result<ParamExpr, String> {
         self.exported_param(key)
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The constant that `value` is the attribute of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn constant(&self, value: &PayloadValue) -> Result<CtValue, String> {
+        self.value(value)
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 

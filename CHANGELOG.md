@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Compile-time code is checked over the dialects' types (R3577): `comptime if`,
+  `comptime for`, `comptime` bindings, packs, `__mlir_op`, builtin folds, and
+  reflection. The check answers `reflect[T]` for a closed type by the rules the
+  elaborator asks, and its own copies are gone (`ReflectQuery::answer`,
+  `mojito_symbol::symbol::{reflected_type_name, unqualified_instance_name}`,
+  `mojito_types::conformance::reflects_no_conformance`). No program's output
+  changes.
+
 - A `where` clause is solved over the dialects' types (R3576), as upstream's
   parameter domain holds them, and overloads are ranked over them. A pack
   element's bounded view is a handle, and a rule of the checker still over a

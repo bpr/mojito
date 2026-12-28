@@ -1454,16 +1454,18 @@ fn load_from_mem_reads_a_reference() {
 fn answered_reflection_closes_its_enclosing_expression() {
     let context = ParamContext::shared();
     let subject = context.decl_ref(ParamId::new("count", 0), "T", MetaTy::Type);
-    let pair = Ty::new(TyKind::Struct(SymbolRef::new("Pair"), Vec::new()));
-    let fields = [
-        ("left".to_string(), Ty::int()),
-        ("right".to_string(), Ty::int()),
-    ];
-    let mut oracle = |_: &ParamExpr, query: &ReflectQuery| {
-        query
-            .answer(&pair, Some(&fields), &|ty, _| ty.to_string())
-            .map(Some)
-            .map_err(ParamError::Reflect)
+    let mut oracle = |_: &ParamExpr, query: &ReflectQuery| match query {
+        ReflectQuery::FieldCount => Ok(Some(CtValue::Int(2))),
+        ReflectQuery::FieldNames => Ok(Some(CtValue::Tuple(
+            ["left", "right"]
+                .map(|field| CtValue::Str(field.to_string()))
+                .to_vec(),
+        ))),
+        ReflectQuery::FieldIndex(field) => Err(ParamError::Reflect(ReflectError::NoField {
+            owner: "Pair".to_string(),
+            field: field.clone(),
+        })),
+        _ => Ok(None),
     };
 
     let count = context.reflect_query(&subject, ReflectQuery::FieldCount);

@@ -312,11 +312,7 @@ impl Checker<'_> {
     /// is the same, or `to` is a trait every type of `from` conforms to.
     pub(super) fn param_list_converts(&self, from: AstType, to: AstType) -> bool {
         let ctx = self.ctx;
-        let element = |ty: AstType| {
-            ty.dyn_cast::<ParamListType>(ctx)
-                .map(|list| AstType(list.0))
-        };
-        let Some((from, to)) = element(from).zip(element(to)) else {
+        let Some((from, to)) = from.param_list_element(ctx).zip(to.param_list_element(ctx)) else {
             return false;
         };
         from.is_equal_canon(ctx, to)
@@ -2862,8 +2858,8 @@ impl Checker<'_> {
             None => value
                 .meta()
                 .value_ty()
-                .or_else(|| self.type_pack_list_ty(value))
-                .map(|ty| self.asked(&ty)),
+                .map(|ty| self.asked(&ty))
+                .or_else(|| self.type_pack_list_ty(value)),
         }
     }
 

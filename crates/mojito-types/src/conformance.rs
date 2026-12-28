@@ -6,7 +6,6 @@
 
 use std::borrow::Cow;
 
-use crate::types::TyKind;
 use crate::types::{Ty, trivial_predicate_name};
 
 /// Mojo's built-in traits the compiler knows by name. A program may also
@@ -157,35 +156,6 @@ pub fn refines<'a>(
         candidate,
         required,
         &mut std::collections::HashSet::new(),
-    )
-}
-
-/// Whether a closed `conforms_to(ty, Tr)` is `False` for every trait.
-/// `mojito_dialect::conformance` holds the rule over a handle, and a change to
-/// one goes in both.
-///
-/// The pin answers so for an MLIR type (`!kgen.none`, `!kgen.string`,
-/// `!kgen.deferred`, `index`, `i1`, `!kgen.simd`, `!kgen.pointer`, `!lit.ref`), not even
-/// `AnyType`. A trait-bounded binder still binds one, and `conforms_to` over
-/// that binder answers by the type's shape, as at the pin.
-pub fn reflects_no_conformance(ty: &Ty) -> bool {
-    matches!(
-        ty.kind(),
-        TyKind::None
-            | TyKind::KgenString
-            | TyKind::PopIntLiteral
-            | TyKind::PopFloatLiteral
-            | TyKind::KgenDeferred
-            | TyKind::KgenTarget
-            | TyKind::Index
-            | TyKind::I1
-            | TyKind::Ui8
-            | TyKind::KgenDtype
-            | TyKind::KgenSimd { .. }
-            | TyKind::KgenAddressSimd { .. }
-            | TyKind::KgenPointer { .. }
-            | TyKind::Ref { .. }
-            | TyKind::LitRefPack { .. }
     )
 }
 

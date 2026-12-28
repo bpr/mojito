@@ -3,9 +3,6 @@
 //! These are upstream's `#kgen.get_type_name` and `#kgen.get_base_type_name`,
 //! which its elaborator prints from the type attribute a query holds.
 //!
-//! `mojito_symbol::symbol::{reflected_type_name, unqualified_instance_name}`
-//! are the check's copies, and a change to one goes in both.
-//!
 //! [`unqualified_type_name`] is the one a diagnostic shows, which differs from
 //! reflection's in what it leaves out.
 
@@ -485,52 +482,104 @@ fn bool_text(value: bool) -> String {
 mod tests {
     use super::*;
     use crate::types::import_type;
-    use mojito_symbol::symbol;
-    use mojito_types::param_expr::{ParamContext, TypeNameForm};
-    use mojito_types::types::{TyKind, is_symbolic};
+    use mojito_symbol::symbol::mangle;
+    use mojito_types::ct::CtValue;
+    use mojito_types::origin::Origin;
+    use mojito_types::symbol_ref::SymbolRef;
+    use mojito_types::types::{OriginKind, Ty, TyArg, TyKind, tuple_type};
 
-    /// A closed type of each kind is named as the check names it, in every
-    /// form.
+    /// A closed type of each kind is named in every form: with its module,
+    /// with a builtin's too, by its base, and without modules.
     #[test]
-    fn a_closed_type_is_named_as_the_check_names_it() {
+    fn a_closed_type_is_named_in_every_form() {
         let mut ctx = Context::new();
         crate::register(&mut ctx).expect("registers");
-        let params = ParamContext::shared();
         let module_of = |name: &str| (name != "List").then(|| "probe".to_string());
-        let mut samples = crate::types::tests::samples(&params);
-        samples.extend(crate::kgen::func::tests::samples(&params));
-        for ty in samples
-            .iter()
-            .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)) && !is_symbolic(ty))
-        {
-            let handle =
-                import_type(&ctx, ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));
-            for (form, checked) in [
-                (
-                    PayloadTypeName::Name {
-                        qualified_builtins: false,
-                    },
-                    TypeNameForm::Name {
-                        qualified_builtins: false,
-                    },
-                ),
-                (
-                    PayloadTypeName::Name {
-                        qualified_builtins: true,
-                    },
-                    TypeNameForm::Name {
-                        qualified_builtins: true,
-                    },
-                ),
-                (PayloadTypeName::Base, TypeNameForm::Base),
-                (PayloadTypeName::Unqualified, TypeNameForm::Unqualified),
-            ] {
-                assert_eq!(
-                    reflected_type_name(&ctx, handle, &form, &module_of),
-                    symbol::reflected_type_name(ty, checked, &module_of),
-                    "{checked:?} of `{ty}`"
-                );
-            }
+        let applied =
+            |name: &str, arguments| Ty::new(TyKind::Struct(SymbolRef::new(name), arguments));
+        let hasher =
+            mangle("Hasher", &[CtValue::Int(3), CtValue::Bool(true)]).expect("a closed key");
+        let point = vec![
+            TyArg::Ty(Ty::int()),
+            TyArg::value(CtValue::Int(3)),
+            TyArg::value(CtValue::Bool(true)),
+            TyArg::Origin(Origin::Static, OriginKind::Origin),
+        ];
+        for (ty, expected) in [
+            (
+                Ty::int(),
+                [
+                    "SIMD[DType.int, 1]",
+                    "std.simd.SIMD[std.builtin.dtype.DType.int, 1]",
+                    "SIMD",
+                    "SIMD[DType.int, 1]",
+                ],
+            ),
+            (
+                Ty::bool(),
+                ["Bool", "std.builtin.bool.Bool", "Bool", "Bool"],
+            ),
+            (Ty::none(), ["None", "None", "None", "None"]),
+            (
+                tuple_type(vec![Ty::int(), Ty::bool()]),
+                [
+                    "probe.Tuple[<unprintable>, {}]",
+                    "probe.Tuple[<unprintable>, {}]",
+                    "Tuple",
+                    "Tuple[SIMD[DType.int, 1], Bool]",
+                ],
+            ),
+            (
+                TyKind::Variant(vec![Ty::int(), Ty::bool()]).into(),
+                [
+                    "std.utils.variant.Variant[<unprintable>, {}]",
+                    "std.utils.variant.Variant[<unprintable>, {}]",
+                    "Variant",
+                    "Variant[SIMD[DType.int, 1], Bool]",
+                ],
+            ),
+            (
+                applied("List", vec![TyArg::Ty(Ty::bool())]),
+                [
+                    "List[Bool]",
+                    "List[std.builtin.bool.Bool]",
+                    "List",
+                    "List[Bool]",
+                ],
+            ),
+            (
+                applied("__module$probe$Point", point),
+                [
+                    "probe.Point[SIMD[DType.int, 1], 3 : SIMD[DType.int, 1], True, {}]",
+                    "probe.Point[std.simd.SIMD[std.builtin.dtype.DType.int, 1], \
+                     3 : std.simd.SIMD[std.builtin.dtype.DType.int, 1], True, {}]",
+                    "Point",
+                    "Point[SIMD[DType.int, 1], 3 : SIMD[DType.int, 1], True, ImmStaticOrigin]",
+                ],
+            ),
+            (
+                applied(&hasher, Vec::new()),
+                [
+                    "probe.Hasher[3 : SIMD[DType.int, 1], True]",
+                    "probe.Hasher[3 : std.simd.SIMD[std.builtin.dtype.DType.int, 1], True]",
+                    "Hasher",
+                    "Hasher[3 : SIMD[DType.int, 1], True]",
+                ],
+            ),
+        ] {
+            let handle = import_type(&ctx, &ty).expect("a type of the dialects");
+            let name = |form| reflected_type_name(&ctx, handle, &form, &module_of);
+            let names = [
+                name(PayloadTypeName::Name {
+                    qualified_builtins: false,
+                }),
+                name(PayloadTypeName::Name {
+                    qualified_builtins: true,
+                }),
+                name(PayloadTypeName::Base),
+                name(PayloadTypeName::Unqualified),
+            ];
+            assert_eq!(names, expected, "`{ty}`");
         }
     }
 }

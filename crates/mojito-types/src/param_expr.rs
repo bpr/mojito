@@ -6301,10 +6301,6 @@ pub enum TypeNameForm {
     Unqualified,
 }
 
-/// How a type-name query's answerer spells a closed type: the caller's,
-/// which knows each struct's declaring module.
-pub type TypeNamer<'a> = dyn Fn(&Ty, TypeNameForm) -> String + 'a;
-
 impl ReflectQuery {
     /// The inverse of the `Display` spelling, which an artifact carries.
     pub fn from_spelling(spelling: &str) -> Option<Self> {
@@ -6347,56 +6343,6 @@ impl ReflectQuery {
             Self::FieldNamed(_) => MetaTy::Type,
             Self::TypeName(_) => MetaTy::value(TyKind::KgenString.into()),
         }
-    }
-
-    /// The answer for a closed `subject`. `fields` are a struct's fields,
-    /// their types at the subject's arguments (`SIMD`'s `_mlir_value` for a
-    /// scalar); any other type passes `None` and answers `is_struct()`
-    /// alone, `True`, and the type-name queries, which every type answers
-    /// through `type_name`.
-    pub fn answer(
-        &self,
-        subject: &Ty,
-        fields: Option<&[(String, Ty)]>,
-        type_name: &TypeNamer<'_>,
-    ) -> Result<CtValue, ReflectError> {
-        let Some(fields) = fields else {
-            return match self {
-                Self::IsStruct => Ok(CtValue::Bool(true)),
-                Self::TypeName(form) => Ok(CtValue::KgenString(type_name(subject, *form))),
-                query => Err(ReflectError::NotStruct {
-                    subject: subject.to_string(),
-                    query: query.to_string(),
-                }),
-            };
-        };
-        let position = |field: &str| {
-            fields
-                .iter()
-                .position(|(declared, _)| declared == field)
-                .ok_or_else(|| ReflectError::NoField {
-                    owner: match subject.kind() {
-                        TyKind::Struct(name, _) => name.to_string(),
-                        other => other.to_string(),
-                    },
-                    field: field.to_string(),
-                })
-        };
-        let field_ty = |(_, ty): &(String, Ty)| CtValue::Type(ty.clone());
-        Ok(match self {
-            Self::IsStruct => CtValue::Bool(true),
-            Self::FieldCount => CtValue::Int(fields.len() as i64),
-            Self::FieldNames => CtValue::Tuple(
-                fields
-                    .iter()
-                    .map(|(declared, _)| CtValue::Str(declared.clone()))
-                    .collect(),
-            ),
-            Self::FieldTypes => CtValue::Tuple(fields.iter().map(field_ty).collect()),
-            Self::FieldIndex(field) => CtValue::Int(position(field)? as i64),
-            Self::FieldNamed(field) => field_ty(&fields[position(field)?]),
-            Self::TypeName(form) => CtValue::KgenString(type_name(subject, *form)),
-        })
     }
 }
 

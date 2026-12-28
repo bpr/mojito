@@ -1324,7 +1324,7 @@ impl Checker<'_> {
         index: &Expr,
     ) -> Result<Ty, TypeError> {
         if let Some(pack) = self.unbound_pack_type(base) {
-            return self.pack_element_type(&pack, index);
+            return self.pack_element_type(self.asked(&pack), index);
         }
         // A parameterized member application is spelled like a dependent
         // index; it resolves as an application rather than as sequence
@@ -1832,7 +1832,7 @@ impl Checker<'_> {
             && let Some(pack) = self.lookup_tparam(&format!("*{}", name.trim_start_matches('*')))
         {
             return self
-                .pack_element_type(&pack, index)
+                .pack_element_type(self.asked(&pack), index)
                 .map(|ty| (ty, DeclaredAttributes::default()));
         }
         Err(TypeError::UnknownType(name.to_string()))
@@ -3819,7 +3819,8 @@ impl Checker<'_> {
                     // converts to no value type, as at the pin: even the slot's
                     // own type (`Box[Int]` over `n: Int`) is `AnyStruct[Int]`.
                     if let Some(bound) = value.as_type_value()
-                        && let Some(error) = self.type_value_mismatch(bound.clone(), ty)
+                        && let Some(error) =
+                            self.type_value_mismatch(self.asked(bound), self.asked(ty))
                     {
                         let (expected, found) = match error {
                             TypeError::MetatypeConversion { found, expected } => (expected, found),

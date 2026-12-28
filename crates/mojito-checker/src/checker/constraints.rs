@@ -708,7 +708,7 @@ impl Checker<'_> {
         declared: &Ty,
     ) -> Result<ParamExpr, TypeError> {
         if let Some(ty) = value.as_type()
-            && let Some(mismatch) = self.type_value_mismatch(ty.clone(), declared)
+            && let Some(mismatch) = self.type_value_mismatch(self.asked(ty), self.asked(declared))
         {
             return Err(mismatch);
         }
@@ -977,7 +977,7 @@ impl Checker<'_> {
         // A type body converts through its metatype, which converts to no
         // value type.
         if let ParamKind::TypeShape(shape) = compiled.kind()
-            && let Some(mismatch) = self.type_value_mismatch(shape.clone(), ty)
+            && let Some(mismatch) = self.type_value_mismatch(self.asked(shape), self.asked(ty))
         {
             return Err(mismatch);
         }
@@ -4251,8 +4251,12 @@ impl Checker<'_> {
                     .ok_or_else(super::type_resolution::unsupported_mlir_type),
             ),
             "__mlir_attr" => Some(
-                super::comptime_validation::mlir_attribute_expr(&self.param_context, field)
-                    .map(|(value, _)| value),
+                super::comptime_validation::mlir_attribute_expr(
+                    &self.param_context,
+                    &self.seam,
+                    field,
+                )
+                .map(|(value, _)| value),
             ),
             _ => None,
         }
@@ -4273,8 +4277,12 @@ impl Checker<'_> {
     ) -> Result<ParamExpr, TypeError> {
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
         if operands.is_empty() {
-            return super::comptime_validation::mlir_attribute_expr(&self.param_context, &text)
-                .map(|(value, _)| value);
+            return super::comptime_validation::mlir_attribute_expr(
+                &self.param_context,
+                &self.seam,
+                &text,
+            )
+            .map(|(value, _)| value);
         }
         let context = &self.param_context;
         let shape: String = text.split_whitespace().collect();
@@ -5115,7 +5123,7 @@ impl Checker<'_> {
         field: &str,
     ) -> Option<Result<ParamExpr, TypeError>> {
         let type_list = self.type_pack_type_list(pack)?;
-        let (name, arguments) = self.struct_application(self.asked(&type_list))?;
+        let (name, arguments) = self.struct_application(type_list)?;
         self.struct_value_member(self.structs.get(&name)?, &arguments, field)
     }
 

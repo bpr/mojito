@@ -201,8 +201,8 @@ fn is_register_value(ctx: &Context, ty: TypeHandle) -> bool {
 mod tests {
     use super::*;
     use crate::types::import_type;
+    use mojito_ast::ast::Dtype;
     use mojito_types::conformance::COMPILER_TRAITS;
-    use mojito_types::param_expr::ParamContext;
     use mojito_types::types::{Ty, TyKind};
     use pliron::printable::Printable;
 
@@ -355,18 +355,34 @@ mod tests {
         ));
     }
 
-    /// A raw MLIR type is the one the check's copy over a `Ty` says.
+    /// A closed raw MLIR type conforms to nothing where a condition asks, and a
+    /// struct, a type parameter, or a raw list is no such type.
     #[test]
-    fn a_raw_type_is_the_one_the_check_has_it() {
+    fn a_raw_type_reflects_no_conformance() {
         let ctx = context();
-        let params = ParamContext::shared();
-        let mut samples = crate::types::tests::samples(&params);
-        samples.extend(crate::kgen::func::tests::samples(&params));
-        samples.retain(|ty| !matches!(ty.kind(), TyKind::Overload(_)));
-        for ty in samples {
-            assert_eq!(
-                reflects_no_conformance(&ctx, held(&ctx, ty.clone())),
-                mojito_types::conformance::reflects_no_conformance(&ty),
+        for kind in [
+            TyKind::PopIntLiteral,
+            TyKind::PopFloatLiteral,
+            TyKind::KgenTarget,
+            TyKind::I1,
+            TyKind::Ui8,
+            mojito_types::types::kgen_simd_ty(Dtype::Int, 4)
+                .kind()
+                .clone(),
+        ] {
+            let ty = held(&ctx, kind);
+            assert!(reflects_no_conformance(&ctx, ty), "{}", ty.disp(&ctx));
+        }
+        for ty in [
+            Ty::int(),
+            Ty::bool(),
+            Ty::none_type(),
+            TyKind::SelfType.into(),
+            TyKind::ParamList(TyKind::KgenString.into()).into(),
+            TyKind::Tuple(vec![Ty::int()]).into(),
+        ] {
+            assert!(
+                !reflects_no_conformance(&ctx, held(&ctx, ty.clone())),
                 "`{ty}`"
             );
         }

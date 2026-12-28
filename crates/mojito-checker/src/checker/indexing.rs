@@ -1094,7 +1094,7 @@ impl Checker<'_> {
         if let TyKind::VariadicPack(element) = obj_ty.kind()
             && let Some(pack) = mojito_types::types::pack_spread(std::slice::from_ref(element))
         {
-            return self.pack_element_type(pack, index);
+            return self.pack_element_type(self.asked(pack), index);
         }
         if let TyKind::VariadicPack(element) = obj_ty.kind() {
             let idx_ty = self.infer(index)?;
@@ -1208,7 +1208,7 @@ impl Checker<'_> {
             && let TyKind::Param { binder, .. } = pack.kind()
             && binder.name.starts_with('*')
         {
-            return self.pack_element_type(pack, index);
+            return self.pack_element_type(self.asked(pack), index);
         }
         let exact = self
             .ct_int_index(index)
@@ -1471,8 +1471,11 @@ impl Checker<'_> {
             && base == "__mlir_attr"
             && self.lookup(base).is_none()
         {
-            let (value, ty) =
-                super::comptime_validation::mlir_attribute_expr(&self.param_context, field)?;
+            let (value, ty) = super::comptime_validation::mlir_attribute_expr(
+                &self.param_context,
+                &self.seam,
+                field,
+            )?;
             return self.read_attribute(span, value, ty);
         }
         if let Some(dtype) = self.dtype_constant(object, field) {
@@ -1792,7 +1795,8 @@ impl Checker<'_> {
         let value = self.compile_dependent_ct_expr(expr)?;
         let (text, operands) = mojito_types::types::mlir_attribute_spelling(args);
         let ty = if operands.is_empty() {
-            super::comptime_validation::mlir_attribute_expr(&self.param_context, &text)?.1
+            super::comptime_validation::mlir_attribute_expr(&self.param_context, &self.seam, &text)?
+                .1
         } else {
             value
                 .meta()

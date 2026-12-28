@@ -685,9 +685,10 @@ pub struct Checker<'c> {
     /// to, spelled once from its typed signature by the key a call to it
     /// spells.
     declaration_symbols: RefCell<HashMap<mojito_checked::checked::GenericSite, String>>,
-    /// The element type `paramfor_next_value` gives over each iterator
-    /// type a `comptime for` stepped, typed once per type.
-    comptime_iterator_elements: RefCell<HashMap<Ty, Ty>>,
+    /// The element type `paramfor_next_value` gives over each iterator type
+    /// a `comptime for` stepped. The key is the handle itself, so two
+    /// spellings of one type are each typed once.
+    comptime_iterator_elements: RefCell<HashMap<TypeHandle, AstType>>,
     /// The sequence of each local display binding, by its owning
     /// declaration and identity, so that a binding checked again denotes
     /// the function it was first given.
@@ -3555,7 +3556,7 @@ impl<'c> Checker<'c> {
         } else if let Some(result) = self.struct_dunder(ty, "__bool__", &[]) {
             require_dunder_ret(result?, &Ty::bool(), "__bool__")?;
             Ok(true)
-        } else if mojito_types::conformance::reflects_no_conformance(ty) {
+        } else if self.asked(ty).reflects_no_conformance(self.ctx) {
             // An MLIR type (`i1`, `index`) declares no `__bool__`, and the
             // pin's condition names the missing method.
             Err(TypeError::MatchPattern(format!(

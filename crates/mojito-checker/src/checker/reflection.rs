@@ -13,10 +13,14 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::ReflectedFieldStep;
+use mojito_dialect::kgen::param::PayloadReflect;
+use mojito_dialect::kgen::param::type_value::reflection_value;
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::types::StringType;
+use mojito_dialect::lit::types::{StructType, TraitType};
+use mojito_dialect::reflected_names::reflected_type_name;
 use mojito_types::param_expr::{ParamKind, ReflectQuery, TypeNameForm};
-use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::DependentType;
-use mojito_types::types::TyKind;
 
 impl Checker<'_> {
     /// The type of a reflection read in a value position: a count, an index,
@@ -68,6 +72,7 @@ impl Checker<'_> {
                     // An element is the `StaticString` of the field's
                     // name, as upstream's list of `StaticString`s holds.
                     let list = self.expr_param(&list)?;
+                    let string = self.held_type(StringType::get(self.ctx))?;
                     let name = self
                         .param_context
                         .list_get(&list, &index)
@@ -75,12 +80,12 @@ impl Checker<'_> {
                             self.param_context.field(
                                 &element,
                                 mojito_types::ct::LITERAL_VALUE_MEMBER,
-                                mojito_types::param_expr::MetaTy::value(TyKind::KgenString.into()),
+                                mojito_types::param_expr::MetaTy::value(string),
                             )
                         });
                     let name = self.static_string_of(name.map_err(param_error)?)?;
                     self.record_reflection_value(expr, &self.param_context.argument_node(name));
-                    Ok(Some(static_string_ty(self)))
+                    self.static_string_ty().map(Some)
                 }
                 Some(_) => Err(TypeError::NotComptime(
                     "a reflected field type is not a runtime value; construct it, or use it in \
@@ -130,7 +135,7 @@ impl Checker<'_> {
                 && args.is_empty()
                 && kwargs.is_empty()
                 && let Some(alias) = self.lookup_tparam(name)
-                && matches!(alias.kind(), TyKind::Dependent(_)) =>
+                && self.asked(&alias).expression(self.ctx).is_some() =>
             {
                 self.construct_dependent(expr.source_span(), alias)
                     .map(Some)
@@ -263,59 +268,95 @@ impl Checker<'_> {
         subject: &Ty,
         query: ReflectQuery,
     ) -> Result<ParamExpr, TypeError> {
-        let answer = |node: ParamExpr| self.param_context.argument_node(node);
-        if let ReflectQuery::TypeName(form) = query {
-            let symbolic = matches!(
-                subject.kind(),
-                TyKind::Param { .. } | TyKind::Dependent(_) | TyKind::SelfType
-            ) || mojito_types::types::is_symbolic(subject);
-            let name = if symbolic {
-                let shape = self.param_context.type_shape(subject.clone());
-                self.param_context.reflect_query(&shape, query)
+        let reflected = self.asked(subject);
+        let open = self.is_open_subject(reflected) || reflected.is_symbolic(self.ctx);
+        let node = |query| {
+            let shape = self.param_context.type_shape(subject.clone());
+            self.param_context.reflect_query(&shape, query)
+        };
+        if matches!(query, ReflectQuery::TypeName(_)) {
+            let name = if open {
+                node(query)
             } else {
-                let name = CtValue::KgenString(self.reflected_type_name(subject, form));
-                self.param_context.constant(name).map_err(param_error)?
+                let name = self.closed_reflection(reflected, &query, None)?;
+                self.param_context
+                    .constant(held(self.seam.constant(&name))?)
+                    .map_err(param_error)?
             };
-            return self.static_string_of(name).map(answer);
+            return self
+                .static_string_of(name)
+                .map(|name| self.param_context.argument_node(name));
         }
-        let fields = match subject.kind() {
-            TyKind::Struct(name, _)
-                if let Some(info) = self.structs.get(name)
-                    && !info.fields_resolved() =>
-            {
+        let fields = match self.reflected_struct(reflected) {
+            Some((_, info)) if !info.fields_resolved() => {
                 if self.self_ty.is_none() {
                     info.fields.demand();
                     return Err(TypeError::NotComptime(format!(
                         "the fields of '{subject}' are not resolved yet"
                     )));
                 }
-                let shape = self.param_context.type_shape(subject.clone());
-                return Ok(answer(self.param_context.reflect_query(&shape, query)));
+                return Ok(self.param_context.argument_node(node(query)));
             }
-            TyKind::Struct(name, arguments) if let Some(info) = self.structs.get(name) => Some(
-                info.fields
-                    .iter()
-                    .map(|(field, ty)| {
-                        (field.clone(), self.substitute_at(ty.ty(), info, arguments))
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            TyKind::Param { .. } | TyKind::Dependent(_) | TyKind::SelfType => {
-                let shape = self.param_context.type_shape(subject.clone());
-                return Ok(answer(self.param_context.reflect_query(&shape, query)));
-            }
-            _ if mojito_types::types::is_symbolic(subject) => {
-                let shape = self.param_context.type_shape(subject.clone());
-                return Ok(answer(self.param_context.reflect_query(&shape, query)));
-            }
-            _ => None,
+            Some((applied, info)) => Some(self.fields_at(&applied, info)?),
+            None if open => return Ok(self.param_context.argument_node(node(query))),
+            None => None,
         };
-        query
-            .answer(subject, fields.as_deref(), &|ty, form| {
-                self.reflected_type_name(ty, form)
+        let value = self.closed_reflection(reflected, &query, fields.as_deref())?;
+        self.reflection_answer(&value)
+    }
+
+    /// The answer to `query` of the closed type `subject`, a struct of the
+    /// fields `fields`.
+    fn closed_reflection(
+        &self,
+        subject: AstType,
+        query: &ReflectQuery,
+        fields: Option<&[(String, TypeHandle)]>,
+    ) -> Result<PayloadValue, TypeError> {
+        reflection_value(
+            self.ctx,
+            subject.0,
+            &PayloadReflect::from_query(query),
+            fields,
+            &|ty, form| {
+                reflected_type_name(self.ctx, ty, form, &|name| {
+                    self.structs.get(name).map(|info| info.module.clone())
+                })
+            },
+        )
+        .map_err(|error| TypeError::NotComptime(error.to_string()))
+    }
+
+    /// Whether the reflection subject `ty` is itself a parameter, `Self`, or
+    /// an expression an instantiation answers.
+    fn is_open_subject(&self, ty: AstType) -> bool {
+        ty.type_binder(self.ctx).is_some()
+            || ty.is_self_type(self.ctx)
+            || ty.expression(self.ctx).is_some()
+    }
+
+    /// The registered struct the reflection subject `ty` applies, with its
+    /// declaration.
+    fn reflected_struct(&self, ty: AstType) -> Option<(StructType, &StructInfo)> {
+        let applied = ty.dyn_cast::<StructType>(self.ctx)?.clone();
+        let info = self.structs.get(&applied.symbol)?;
+        Some((applied, info))
+    }
+
+    /// The fields of the struct `info` declares, at `applied`'s arguments.
+    fn fields_at(
+        &self,
+        applied: &StructType,
+        info: &StructInfo,
+    ) -> Result<Vec<(String, TypeHandle)>, TypeError> {
+        let arguments = held(self.seam.arguments(&applied.args))?;
+        info.fields
+            .iter()
+            .map(|(field, ty)| {
+                let ty = self.substitute_at(ty.ty(), info, &arguments);
+                Ok((field.clone(), held(self.seam.handle(&ty))?.0))
             })
-            .map(|value| self.reflection_answer(value))
-            .map_err(|error| TypeError::NotComptime(error.to_string()))
+            .collect()
     }
 
     /// The node a closed subject's answer is: a list of field types,
@@ -324,31 +365,28 @@ impl Checker<'_> {
     /// one attribute; any other answer its constant.
     ///
     /// [`ParamContext::type_list`]: mojito_types::param_expr::ParamContext::type_list
-    fn reflection_answer(&self, value: CtValue) -> ParamExpr {
-        let types = match &value {
-            CtValue::Tuple(values) => values
+    fn reflection_answer(&self, value: &PayloadValue) -> Result<ParamExpr, TypeError> {
+        let types = match value {
+            PayloadValue::Tuple(values) => values
                 .iter()
                 .map(|value| match value {
-                    CtValue::Type(ty) => Some(ty.clone()),
+                    PayloadValue::Type(ty) => Some(*ty),
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>(),
             _ => None,
         };
-        match types {
-            Some(types) => self
-                .param_context
-                .argument_node(self.param_context.type_list(types)),
-            None => self.param_context.value_argument(value),
-        }
-    }
-
-    /// Upstream's `#kgen.get_type_name` or `#kgen.get_base_type_name` of
-    /// the closed type `ty`, each struct qualified by its declaring module.
-    fn reflected_type_name(&self, ty: &Ty, form: TypeNameForm) -> String {
-        mojito_symbol::symbol::reflected_type_name(ty, form, &|name| {
-            self.structs.get(name).map(|info| info.module.clone())
-        })
+        let Some(types) = types else {
+            return held(self.seam.constant(value))
+                .map(|value| self.param_context.value_argument(value));
+        };
+        let types = types
+            .into_iter()
+            .map(|ty| self.held_type(ty))
+            .collect::<Result<_, _>>()?;
+        Ok(self
+            .param_context
+            .argument_node(self.param_context.type_list(types)))
     }
 
     /// `StaticString(_kgen=name)`, the application of `StringSpan`'s
@@ -363,7 +401,8 @@ impl Checker<'_> {
             .and_then(|overloads| {
                 overloads.iter().find(|sig| {
                     sig.names == ["_kgen"]
-                        && matches!(sig.params.as_slice(), [param] if matches!(param.ty().kind(), TyKind::KgenString))
+                        && matches!(sig.params.as_slice(), [param]
+                            if param.handle().isa::<StringType>(self.ctx))
                 })
             })
             .ok_or_else(|| {
@@ -371,7 +410,7 @@ impl Checker<'_> {
                     "reflect[T].name() needs StringSpan's '_kgen' initializer".to_string(),
                 )
             })?;
-        let static_string = static_string_ty(self);
+        let static_string = self.static_string_ty()?;
         Ok(self.param_context.apply(
             &mojito_symbol::symbol::qualified_method_symbol(
                 owner,
@@ -381,6 +420,23 @@ impl Checker<'_> {
             &[self.param_context.type_shape(static_string.clone()), name],
             mojito_types::param_expr::MetaTy::value(static_string),
         ))
+    }
+
+    /// `StaticString`, `StringSpan[ImmStaticOrigin]`: every origin binder of
+    /// `StringSpan`'s declared list at the static origin, its implicit
+    /// `_mlir_origin` included, and its `mut` the immutable one.
+    fn static_string_ty(&self) -> Result<Ty, TypeError> {
+        let params = self
+            .structs
+            .get(LangItem::StringSpan.linked())
+            .map_or(&[][..], |info| info.params.decls());
+        let origins = params
+            .iter()
+            .filter(|decl| decl.is_origin())
+            .map(|_| mojito_types::origin::Origin::Static);
+        let arguments = ParamDecl::place_origins(params, Vec::new(), origins);
+        let applied = self.seam.applied(LangItem::StringSpan.linked(), &arguments);
+        self.held_type(held(applied)?)
     }
 
     /// The defining expression of a function-local `comptime` binding kept
@@ -446,7 +502,10 @@ impl Checker<'_> {
                         fields.len()
                     ))
                 })?;
-            (ReflectedFieldStep::Named(name.clone()), ty.clone())
+            (
+                ReflectedFieldStep::Named(name.clone()),
+                self.held_type(*ty)?,
+            )
         } else {
             let list = self.eval_reflection(subject, ReflectQuery::FieldTypes)?;
             let ty = self.reflection_list_get(&list, &index)?;
@@ -478,23 +537,22 @@ impl Checker<'_> {
     /// at the subject's arguments; `None` while the subject is a parameter
     /// or a struct still resolving them. Any other subject has no fields a
     /// reference can select.
-    fn reflected_fields(&self, subject: &Ty) -> Result<Option<Vec<(String, Ty)>>, TypeError> {
-        match subject.kind() {
-            TyKind::Param { .. } | TyKind::Dependent(_) | TyKind::SelfType => Ok(None),
-            TyKind::Struct(name, arguments) if let Some(info) = self.structs.get(name) => {
-                Ok(info.fields_resolved().then(|| {
-                    info.fields
-                        .iter()
-                        .map(|(field, ty)| {
-                            (field.clone(), self.substitute_at(ty.ty(), info, arguments))
-                        })
-                        .collect()
-                }))
-            }
-            _ => Err(TypeError::Unsupported(format!(
-                "reflect[{subject}].field_ref over a type that is not a struct"
-            ))),
+    fn reflected_fields(
+        &self,
+        subject: &Ty,
+    ) -> Result<Option<Vec<(String, TypeHandle)>>, TypeError> {
+        let reflected = self.asked(subject);
+        if self.is_open_subject(reflected) {
+            return Ok(None);
         }
+        let (applied, info) = self.reflected_struct(reflected).ok_or_else(|| {
+            TypeError::Unsupported(format!(
+                "reflect[{subject}].field_ref over a type that is not a struct"
+            ))
+        })?;
+        info.fields_resolved()
+            .then(|| self.fields_at(&applied, info))
+            .transpose()
     }
 
     /// The handle and query an expression reads: `r.field_count()`,
@@ -728,15 +786,11 @@ impl Checker<'_> {
         // as the pin's `_field_types_of[T]` is a
         // `!kgen.param_list<AnyType>`.
         if let Some(types) = list.type_list_elements() {
+            let any_type = TraitType::get(self.ctx, vec!["AnyType".to_string()]);
+            let any_type = MetaTy::Trait(self.held_type(any_type)?);
             return self
                 .param_context
-                .select_as(
-                    types,
-                    index,
-                    &mojito_types::param_expr::MetaTy::Trait(
-                        TyKind::Trait(vec!["AnyType".to_string()]).into(),
-                    ),
-                )
+                .select_as(types, index, &any_type)
                 .map(DependentType::resolve)
                 .map_err(param_error);
         }
@@ -922,24 +976,6 @@ fn reflection_value_ty(
              index it"
         ))),
     }
-}
-
-/// `StaticString`, `StringSpan[ImmStaticOrigin]`: every origin binder of
-/// `StringSpan`'s declared list at the static origin, its implicit
-/// `_mlir_origin` included, and its `mut` the immutable one.
-fn static_string_ty(checker: &Checker) -> Ty {
-    let params = checker
-        .structs
-        .get(LangItem::StringSpan.linked())
-        .map_or(&[][..], |info| info.params.decls());
-    let origins = params
-        .iter()
-        .filter(|decl| decl.is_origin())
-        .map(|_| mojito_types::origin::Origin::Static);
-    Ty::new(TyKind::Struct(
-        SymbolRef::from(LangItem::StringSpan),
-        ParamDecl::place_origins(params, Vec::new(), origins),
-    ))
 }
 
 fn no_such_reflection_method(subject: &Ty, method: &str) -> TypeError {

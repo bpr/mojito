@@ -1,6 +1,7 @@
 //! A type, a parameter, and an origin come back from their nodes as they were.
 
 use super::*;
+use mojito_dialect::kgen::param::value::import_value;
 use mojito_types::conformance::{COMPILER_TRAITS, Conformance};
 use mojito_types::origin::{OriginParamId, OriginSeg};
 use mojito_types::types::OriginMutability;
@@ -166,6 +167,25 @@ fn an_applications_arguments_come_back() {
     let held = handle(&ctx, &applied("Box", arguments.clone()));
     let applied = held.non_pointer_struct(&ctx).expect("a struct's type");
     assert_eq!(Seam::new(&ctx).arguments(&applied.args), Ok(arguments));
+}
+
+/// A constant attribute is the constant it was built from.
+#[test]
+fn a_constant_comes_back_from_its_attribute() {
+    let ctx = registered_context();
+    let seam = Seam::new(&ctx);
+    for constant in [
+        CtValue::Int(3),
+        CtValue::KgenString("Point".to_string()),
+        CtValue::Type(Ty::int()),
+        CtValue::Tuple(vec![
+            CtValue::Str("left".to_string()),
+            CtValue::Str("right".to_string()),
+        ]),
+    ] {
+        let attribute = import_value(&ctx, &constant).expect("a constant of the dialects");
+        assert_eq!(seam.constant(&attribute), Ok(constant));
+    }
 }
 
 #[test]

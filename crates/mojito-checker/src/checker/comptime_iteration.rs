@@ -6,6 +6,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::types::StructType as LiteralStructType;
+use mojito_dialect::mojito::VariadicPackType;
+use mojito_dialect::types::PayloadTyArg;
 
 impl Checker<'_> {
     /// Check a `comptime for` over `iter` by upstream's iterator protocol:
@@ -117,20 +120,18 @@ impl Checker<'_> {
         iter: &Expr,
     ) -> Result<(Expr, Ty, Ty), TypeError> {
         let ty = self.infer(iter)?;
-        let has_iter = match ty.kind() {
-            struct_ty if let Some((name, _)) = struct_ty.as_non_pointer_struct() => self
-                .structs
-                .get(name)
-                .is_some_and(|info| info.methods.contains_key("__iter__")),
-            // A homogeneous variadic is upstream's `VariadicList`, which
-            // iterates; read at run time, it is dynamic.
-            TyKind::VariadicPack(_) => true,
-            _ => false,
-        };
+        let iterable = self.asked(&ty);
+        // A homogeneous variadic is upstream's `VariadicList`, which
+        // iterates; read at run time, it is dynamic.
+        let has_iter = iterable.isa::<VariadicPackType>(self.ctx)
+            || iterable
+                .non_pointer_struct(self.ctx)
+                .and_then(|applied| self.structs.get(&applied.symbol))
+                .is_some_and(|info| info.methods.contains_key("__iter__"));
         if !has_iter {
             return Err(TypeError::Unsupported(format!(
                 "'{}' does not implement the '__iter__' method",
-                iterable_spelling(&ty)
+                self.iterable_spelling(iterable)
             )));
         }
         if !self.reads_compile_time_alone(iter) {
@@ -170,13 +171,14 @@ impl Checker<'_> {
                 mojito_types::origin::Origin::Place(_) => mojito_types::origin::Origin::Static,
                 _ => origin.clone(),
             });
-        if let Some(element_ty) = self
+        let iterator = held(self.seam.handle(&iterator_ty))?;
+        let known = self
             .comptime_iterator_elements
             .borrow()
-            .get(&iterator_ty)
-            .cloned()
-        {
-            return Ok((call, iterator_ty, element_ty));
+            .get(&iterator.0)
+            .copied();
+        if let Some(element) = known {
+            return Ok((call, iterator_ty, self.held_type(element)?));
         }
         let entry = LangItem::ParamforNextValue;
         if self.lookup(entry.linked()).is_none() {
@@ -215,8 +217,58 @@ impl Checker<'_> {
             .ok_or_else(|| TypeError::InvariantViolation("no paramfor stub was typed".into()))?;
         self.comptime_iterator_elements
             .borrow_mut()
-            .insert(iterator_ty.clone(), element_ty.clone());
+            .insert(iterator.0, held(self.seam.handle(&element_ty))?);
         Ok((call, iterator_ty, element_ty))
+    }
+
+    /// The iterable a not-iterable rejection names: a compile-time tuple
+    /// spells its element types as the elaborator does for the same program,
+    /// any other type its own spelling.
+    fn iterable_spelling(&self, ty: AstType) -> String {
+        let ctx = self.ctx;
+        let elements = ty
+            .dyn_cast::<LiteralStructType>(ctx)
+            .map(|storage| storage.0.iter().copied().map(AstType).collect())
+            .or_else(|| ty.runtime_pack_elements(ctx))
+            .or_else(|| {
+                let applied = ty
+                    .non_pointer_struct(ctx)
+                    .filter(|applied| applied.symbol == LangItem::Tuple.linked())?;
+                Some(
+                    applied
+                        .args
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            PayloadTyArg::Ty(element) => Some(AstType(*element)),
+                            PayloadTyArg::Val(_) | PayloadTyArg::Origin { .. } => None,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+        let Some(elements) = elements else {
+            return ty.display(self.printer()).to_string();
+        };
+        let elements: Vec<String> = elements
+            .into_iter()
+            .map(|element| self.materialized_element_spelling(element))
+            .collect();
+        format!("{}[{}]", LangItem::Tuple.name(), elements.join(", "))
+    }
+
+    /// The element spelling of a materialized compile-time tuple: a literal
+    /// element is named by the type it materializes to.
+    fn materialized_element_spelling(&self, element: AstType) -> String {
+        let ctx = self.ctx;
+        let materialized = if element.is_int_literal(ctx) {
+            LangItem::Int
+        } else if element.is_float_literal(ctx) {
+            LangItem::Float64
+        } else if element.is_string_literal(ctx) {
+            LangItem::String
+        } else {
+            return element.unqualified_name(self.printer());
+        };
+        materialized.name().to_string()
     }
 }
 
@@ -236,46 +288,4 @@ fn comptime_iterator_binder(iter: &Expr, iterator: &Ty) -> ParamExpr {
         "$iter",
         iterator,
     )
-}
-
-/// The iterable a not-iterable rejection names: a compile-time tuple spells
-/// its element types as the elaborator does for the same program, any other
-/// type its own spelling.
-fn iterable_spelling(ty: &Ty) -> String {
-    let elements: Vec<Ty> = match ty.kind() {
-        TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => elements.clone(),
-        struct_ty
-            if let Some((name, args)) = struct_ty.as_non_pointer_struct()
-                && name == LangItem::Tuple.linked() =>
-        {
-            args.iter()
-                .filter_map(|argument| match argument {
-                    TyArg::Ty(element) => Some(element.clone()),
-                    TyArg::Val(_) | TyArg::Origin(..) => None,
-                })
-                .collect()
-        }
-        _ => return ty.to_string(),
-    };
-    format!(
-        "{}[{}]",
-        LangItem::Tuple.name(),
-        elements
-            .iter()
-            .map(materialized_element_spelling)
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-}
-
-/// The element spelling of a materialized compile-time tuple: a literal
-/// element is named by the type it materializes to.
-fn materialized_element_spelling(ty: &Ty) -> String {
-    match ScalarKind::of(ty.kind()) {
-        Some(
-            scalar
-            @ (ScalarKind::IntLiteral | ScalarKind::FloatLiteral | ScalarKind::StringLiteral),
-        ) => scalar.materialized_name().to_string(),
-        _ => mojito_types::types::unqualified_type_name(ty),
-    }
 }

@@ -130,11 +130,6 @@ const FLAGS: &[Flag] = &[
         AstType::is_thin_callable,
     ),
     (
-        "reflects_no_conformance",
-        conformance::reflects_no_conformance,
-        AstType::reflects_no_conformance,
-    ),
-    (
         "splats_to",
         |ty| types::splats_to(ty, &SimdDtype::Known(Dtype::Bool)),
         |ty, ctx| ty.splats_to(ctx, &SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool))),
@@ -592,6 +587,30 @@ fn each_value_is_the_one_ty_answers() {
 }
 
 /// A trait's metatype gives back the traits it composes, and no other type does.
+#[test]
+fn a_list_and_a_pack_answer_their_elements() {
+    let ctx = registered_context();
+    let (int, bool) = (handle(&ctx, &Ty::int()), handle(&ctx, &Ty::bool()));
+    let list = AstType::param_list(&ctx, int);
+    assert_eq!(list.0, handle(&ctx, &TyKind::ParamList(Ty::int()).into()).0);
+    let element = list.param_list_element(&ctx).map(|element| element.0);
+    assert_eq!(element, Some(int.0));
+    assert!(list.runtime_pack_elements(&ctx).is_none());
+
+    let pack = TyKind::RuntimePack(vec![Ty::int(), Ty::bool()]);
+    let pack = handle(&ctx, &pack.into());
+    let elements = pack.runtime_pack_elements(&ctx).expect("a pack's elements");
+    let elements: Vec<_> = elements.into_iter().map(|element| element.0).collect();
+    assert_eq!(elements, [int.0, bool.0]);
+    assert!(pack.param_list_element(&ctx).is_none());
+
+    let array = handle(&ctx, &types::array_type(Ty::bool(), 2));
+    let (element, length) = array.array_arguments(&ctx).expect("an array's arguments");
+    assert_eq!(element.0, bool.0);
+    assert!(length.get(&ctx).node.as_constant().is_some());
+    assert!(list.array_arguments(&ctx).is_none());
+}
+
 #[test]
 fn a_traits_metatype_names_its_traits() {
     let ctx = registered_context();
