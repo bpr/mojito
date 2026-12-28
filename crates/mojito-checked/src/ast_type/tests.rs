@@ -176,6 +176,16 @@ const FLAGS: &[Flag] = &[
         AstType::is_heterogeneous_collector,
     ),
     ("is_metatype", types::is_metatype, AstType::is_metatype),
+    (
+        "is_self_type",
+        |ty| matches!(ty.kind(), TyKind::SelfType),
+        AstType::is_self_type,
+    ),
+    (
+        "is_i1",
+        |ty| matches!(ty.kind(), TyKind::I1),
+        AstType::is_i1,
+    ),
     ("is_symbolic", types::is_symbolic, AstType::is_symbolic),
     (
         "contains_infer",
@@ -420,6 +430,7 @@ fn samples() -> Vec<Ty> {
         Ty::bool(),
         Ty::error(),
         Ty::index(),
+        TyKind::I1.into(),
         types::nominal_type("DType", vec![]),
         types::simd_length_ty(),
         types::address_space_ty(),

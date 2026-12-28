@@ -2271,7 +2271,7 @@ impl Checker<'_> {
                         .is_some();
                 cost = cost
                     .filter(|_| converts)
-                    .map(|cost| cost + conversion_count(&found, parameter));
+                    .map(|cost| cost + self.conversions(&found, parameter));
             }
             if let Some(cost) = cost {
                 viable.push((cost, signature));

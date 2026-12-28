@@ -1850,7 +1850,7 @@ impl Checker<'_> {
                     let unknown = match self.conformance(self.asked(&operand), trait_name) {
                         Conformance::Proven => continue,
                         Conformance::Refuted => None,
-                        Conformance::Unknown => self.conformance_subject(&operand),
+                        Conformance::Unknown => self.conformance_subject(self.asked(&operand)),
                     };
                     let Some(subject) = unknown else {
                         refuted = true;
@@ -4609,7 +4609,7 @@ impl Checker<'_> {
         if admits_type(expected) {
             return None;
         }
-        let ty = self.opaque_element(&ty).unwrap_or(ty);
+        let ty = self.capable_type(ty);
         if !matches!(ty.kind(), TyKind::Param { .. }) && ty == *expected {
             return Some(TypeError::TypeAsInstance(ty.to_string()));
         }
@@ -6747,31 +6747,26 @@ impl Checker<'_> {
     /// of the pack's elements or a `comptime if conforms_to` arm proves of
     /// this element. The dependent type stays the element's identity; this
     /// is what its capabilities are read from.
-    pub(super) fn opaque_element(&self, ty: &Ty) -> Option<Ty> {
-        let TyKind::Dependent(dependent) = ty.kind() else {
-            return None;
-        };
+    pub(super) fn opaque_element(&self, ty: AstType) -> Option<AstType> {
+        let element = self.seam.param(ty.expression(self.ctx)?).ok()?;
         let reflected = |node: &ParamExpr| {
             matches!(
                 node.kind(),
                 mojito_types::param_expr::ParamKind::Reflect { .. }
             )
         };
-        let list = dependent.pack_element().map(|(list, _)| list);
+        let list = match element.kind() {
+            ParamKind::ListGet { list, .. } => Some(list),
+            _ => None,
+        };
         let pack = list.and_then(ParamExpr::as_decl_ref);
         let member_traits = list
             .and_then(|list| self.member_list_traits(list))
-            .or_else(|| generator_result_traits(dependent.expr()))
-            .or_else(|| {
-                dependent
-                    .expr()
-                    .meta()
-                    .type_traits()
-                    .map(<[String]>::to_vec)
-            });
+            .or_else(|| generator_result_traits(&element))
+            .or_else(|| element.meta().type_traits().map(<[String]>::to_vec));
         if pack.is_none()
             && member_traits.is_none()
-            && !reflected(dependent.expr())
+            && !reflected(&element)
             && !list.is_some_and(reflected)
         {
             return None;
@@ -6782,17 +6777,17 @@ impl Checker<'_> {
                 ParamDecl::type_pack_list(&self.self_decls, pack).and_then(type_parameter)
             })
         });
-        let mut bounds = match declared.as_ref().map(Ty::kind) {
-            Some(TyKind::Param { bounds, .. }) => bounds.clone(),
-            _ => member_traits.unwrap_or_default(),
-        };
-        let spelled = dependent.expr().to_string();
+        let mut bounds = declared
+            .and_then(|declared| self.asked(&declared).type_binder_bounds(self.ctx))
+            .or(member_traits)
+            .unwrap_or_default();
+        let spelled = element.to_string();
         for known in self.assumptions.borrow().iter().flatten() {
             let guaranteed = match known.kind() {
                 ParamKind::Conforms {
                     subject,
                     trait_name,
-                } if subject == dependent.expr() => Some(trait_name.clone()),
+                } if *subject == element => Some(trait_name.clone()),
                 _ => self
                     .binder_fact(known)
                     .filter(|(id, _)| pack.is_some_and(|reference| &reference.id == id))
@@ -6806,24 +6801,28 @@ impl Checker<'_> {
         }
         // Two packs may share a spelling (`Tuple.Ts`, `Bag.Ts`); a view's name
         // is its element's alone, so the owner qualifies the later one.
-        let element = self.table_type(ty.clone()).ok()?;
+        let element = self.table_type(self.held_type(ty).ok()?).ok()?;
         let mut views = self.pack_element_views.borrow_mut();
         let name = match (views.get(&spelled), pack) {
-            (Some(viewed), Some(reference)) if viewed.ty() != ty => {
+            (Some(viewed), Some(reference)) if !viewed.handle().is_equal_canon(self.ctx, ty) => {
                 format!("{}.{spelled}", reference.id.owner)
             }
             _ => spelled,
         };
         views.insert(name.clone(), element);
-        Some(
-            TyKind::Param {
-                binder: pack_element_view_binder(&name),
-                bounds,
-                callable_bound: None,
-                trait_param: None,
-            }
-            .into(),
-        )
+        Some(AstType(super::constraints::type_parameter_handle(
+            self.ctx,
+            &pack_element_view_binder(&name),
+            bounds,
+        )))
+    }
+
+    /// `ty` as its capabilities are read: a pack's element through its bounded
+    /// view ([`Self::opaque_element`]), and any other type itself.
+    pub(super) fn capable_type(&self, ty: Ty) -> Ty {
+        self.opaque_element(self.asked(&ty))
+            .and_then(|view| self.held_type(view).ok())
+            .unwrap_or(ty)
     }
 
     /// Reject a type-argument list that spreads a pack beside other

@@ -22,7 +22,8 @@ impl Checker<'_> {
     /// selected arm ([`Self::select_conditional_arm`]), the use rebound from
     /// `ty` to the arm. `None` when nothing refines.
     pub(super) fn refined_use(&self, expr: &Expr, ty: &Ty) -> Option<Ty> {
-        let arm = self.select_conditional_arm(ty)?;
+        let arm = self.select_conditional_arm(self.asked(ty))?;
+        let arm = self.held_type(arm).ok()?;
         self.record_rebind(expr, ty, &arm);
         Some(arm)
     }

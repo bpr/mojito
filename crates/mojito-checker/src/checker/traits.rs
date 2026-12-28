@@ -2648,7 +2648,7 @@ impl Checker<'_> {
     }
 
     /// The type parameter `ty` is, as a `where` clause names it.
-    fn type_binder(&self, ty: AstType) -> Option<ParamRef> {
+    pub(super) fn type_binder(&self, ty: AstType) -> Option<ParamRef> {
         ty.type_binder(self.ctx)?.reference().ok()
     }
 
@@ -2982,7 +2982,7 @@ impl Checker<'_> {
     /// declares.
     pub(super) fn conformance(&self, ty: AstType, tr: &str) -> Conformance {
         let ctx = self.ctx;
-        if let Some(element) = self.element_view(ty) {
+        if let Some(element) = self.opaque_element(ty) {
             return self.conformance(element, tr);
         }
         // Every type is a `!kgen.type`, while a binder of it implies no
@@ -3024,14 +3024,6 @@ impl Checker<'_> {
             return (ty.leaf_conformance(ctx, tr, element)).unwrap_or(Conformance::Unknown);
         }
         ty.modeled_conformance(ctx, tr, element)
-    }
-
-    /// The bounded view of a type that is an element still a parameter
-    /// ([`Self::opaque_element`]).
-    fn element_view(&self, ty: AstType) -> Option<AstType> {
-        ty.expression(self.ctx)?;
-        let view = self.opaque_element(&self.seam.ty(ty).ok()?)?;
-        Some(self.asked(&view))
     }
 
     /// How the type expression `ty`, still open, conforms to `tr`.
@@ -3650,7 +3642,7 @@ impl Checker<'_> {
     /// bounded view when it is an element still a parameter.
     fn default_constructed(&self, ty: &Ty) -> AstType {
         let ty = self.asked(ty);
-        self.element_view(ty).unwrap_or(ty)
+        self.opaque_element(ty).unwrap_or(ty)
     }
 
     /// Record `T()` at `span` (`Ts[i]()`, `FT()`) as the construction of
@@ -3863,7 +3855,7 @@ impl Checker<'_> {
     /// parameter bounded or assumed by it. The general `conforms_to` holds
     /// the trait for every other leaf type, so it cannot be asked.
     pub(super) fn is_trivial_register_passable(&self, ty: AstType) -> bool {
-        if let Some(element) = self.element_view(ty) {
+        if let Some(element) = self.opaque_element(ty) {
             return self.is_trivial_register_passable(element);
         }
         let (ctx, required) = (self.ctx, LangItem::TrivialRegisterPassable);
@@ -3899,7 +3891,7 @@ impl Checker<'_> {
     /// parameter or abstract type, only might.
     pub(super) fn register_passability(&self, ty: AstType) -> RegisterPassability {
         use RegisterPassability::{Excluded, Possible, Proven};
-        if let Some(element) = self.element_view(ty) {
+        if let Some(element) = self.opaque_element(ty) {
             return self.register_passability(element);
         }
         let ctx = self.ctx;
@@ -4066,7 +4058,7 @@ impl Checker<'_> {
     /// spelling of a solved argument, which owes nothing. An associated
     /// projection is not asked yet (R1497).
     pub(super) fn destruction_verdict(&self, ty: AstType) -> Option<Linear> {
-        if let Some(element) = self.element_view(ty) {
+        if let Some(element) = self.opaque_element(ty) {
             return self.archetype_verdict(element);
         }
         if let Some(binder) = ty.type_binder(self.ctx) {

@@ -277,6 +277,11 @@ what the scope assumes of it, or by the one rule of its shape that the
 elaborator also asks (`mojito_dialect::conformance`). A caller still over a `Ty`
 asks through `Checker::asked`.
 
+A `where` clause's solver (`checker/constraints.rs`) and overload ranking
+(`checker/overload_support.rs`) ask what a type is of its handle as well. The
+operands a clause compiles to are still `ParamExpr`s, and `Checker::value_type`
+gives the handle of an operand's type.
+
 Two overloads are one, and a method witnesses a requirement, when their
 signatures' types are the same with each one's parameters its own by position
 (`SignatureTypes`, `ast_type/signature.rs`, over the dialects'
@@ -2053,7 +2058,7 @@ substitutes when `Tuple.__getitem_param__[index]` is applied at `i`, renames
 when one struct's pack is forwarded as another's (`Tuple[*Self.Ts]`), and
 folds to the element once the pack binds to a list
 (`Checker::close_pack_elements`). Its capabilities are read through a bounded
-`TyKind::Param` view (`Checker::opaque_element`): the pack's declared bounds plus
+type-parameter view (`Checker::opaque_element`): the pack's declared bounds plus
 every trait a conjunctive `conforms_to(Ts.values, Trait)` or
 `Ts.all_conforms_to[Trait]()` of the enclosing declarations guarantees, and
 nothing else — a struct-header conditional conformance, a disjunction, and a
@@ -2215,7 +2220,7 @@ a parameter is a `ParamKind::Reflect` node: `field_count()`,
 `is_struct()` a `Bool`, `field_names()[i]` a string literal, and a field type —
 `types[i]`, `r.field_at[i].T`, `r.field["x"].T` — the dependent element
 `ListGet` of a `field_types()` list, viewed through the same bounded
-`TyKind::Param` a pack element is (`opaque_element`, now keyed by the element's
+type parameter a pack element is (`opaque_element`, keyed by the element's
 spelling). A field type has no declared bound: `T`'s own bound says nothing
 about a field, so a trait use of it is rejected until proved, and a `comptime
 if conforms_to(X, A & B)` condition proves exactly those traits of exactly that

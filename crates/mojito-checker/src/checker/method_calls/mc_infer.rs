@@ -98,7 +98,7 @@ impl Checker<'_> {
         }
         let obj_ty = self.infer(object)?;
         // An element of an unbound pack dispatches through its bounds.
-        let obj_ty = self.opaque_element(&obj_ty).unwrap_or(obj_ty);
+        let obj_ty = self.capable_type(obj_ty);
         // `IntLiteral.__mlir_index__()` is upstream's conversion of the
         // literal to the builtin `index`; a `SIMD`'s is its declared member.
         if method == "__mlir_index__"

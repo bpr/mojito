@@ -133,7 +133,7 @@ impl Checker<'_> {
         }
         // An element of an unbound pack takes its operators from its bounds.
         let lt = self.infer(left)?;
-        let lt = self.opaque_element(&lt).unwrap_or(lt);
+        let lt = self.capable_type(lt);
         // A leading-dot right operand has no type of its own, so only the
         // left operand's dunder can take it, its parameter typing it, as
         // upstream tries no reflected dunder for an untyped operand.
@@ -149,7 +149,7 @@ impl Checker<'_> {
                 });
         }
         let rt = self.infer(right)?;
-        let rt = self.opaque_element(&rt).unwrap_or(rt);
+        let rt = self.capable_type(rt);
         let rt = self.simd_length_operand(right, &lt, rt)?;
         let rt = self.literal_beside_simd_length(right, op, &lt, rt)?;
         // A trait or a type binder read as a value calls the operator's
@@ -1460,7 +1460,7 @@ impl Checker<'_> {
     /// [`Self::infer_infix`] sees it.
     fn chain_operand_ty(&self, operand: &Expr) -> Result<Ty, TypeError> {
         let ty = self.infer(operand)?;
-        Ok(self.opaque_element(&ty).unwrap_or(ty))
+        Ok(self.capable_type(ty))
     }
 
     /// A chain's first middle place or `^` becomes the owned temporary its

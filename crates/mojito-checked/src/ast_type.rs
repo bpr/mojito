@@ -41,6 +41,7 @@ use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn
 use mojito_dialect::variadic_list;
 use mojito_types::param_expr::{ParamId, ParamOp};
 use mojito_types::types::SCALAR_RANGE_FAMILY;
+use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::r#type::{Type, TypeHandle};
 
@@ -780,6 +781,14 @@ impl AstType {
         }
     }
 
+    /// Whether the type is `Self`, the type conforming to a trait, in the
+    /// trait's own scope.
+    #[must_use]
+    pub fn is_self_type(self, ctx: &Context) -> bool {
+        self.dyn_cast::<ParamType>(ctx)
+            .is_some_and(|held| matches!(held.0, ParamTypeBody::SelfType))
+    }
+
     /// The expression a type denotes that is no type parameter, `Self`, or
     /// associated type.
     #[must_use]
@@ -793,6 +802,13 @@ impl AstType {
 
 /// How a value of the type is held.
 impl AstType {
+    /// Whether the type is the builtin `i1`.
+    #[must_use]
+    pub fn is_i1(self, ctx: &Context) -> bool {
+        self.dyn_cast::<IntegerType>(ctx)
+            .is_some_and(|held| held.width() == 1 && held.signedness() == Signedness::Signless)
+    }
+
     /// Whether `Copyable.copy` on a value of the type has no callee.
     #[must_use]
     pub fn builtin_copy_is_value_read(self, ctx: &Context) -> bool {

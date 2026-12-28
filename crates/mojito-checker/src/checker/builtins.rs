@@ -115,7 +115,7 @@ impl Checker<'_> {
             .map(|a| {
                 let ty = self.infer(a)?;
                 self.borrow_reference_result_argument(a);
-                Ok(self.opaque_element(&ty).unwrap_or(ty))
+                Ok(self.capable_type(ty))
             })
             .collect()
     }

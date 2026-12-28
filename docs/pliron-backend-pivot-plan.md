@@ -1299,7 +1299,7 @@ package's checked syntax.
 | W7.8 | R3573 (landed 2026-12-28) | An annotation resolves to a `Ty`. Landed with `TableType` as what an annotation resolves to, its `Ty` still what the resolver builds (W7.14a), and the checker's three printers over a declaration in the dialects' one. What was found is below. | Resolving an annotation gives an `AstType`. | W7.7 |
 | W7.9 | R3574 (landed 2026-12-28) | Generic inference unifies `Ty`s. Landed as `checker/generics/unify.rs` and `replace.rs` and the walks of `origins/subst.rs`, over handles, with `mojito_checked::ast_type::Seam` between them and the callers still over `Ty`. What was found is below. | The three files name no `TyKind`. | W7.7a, W7.8 |
 | W7.10 | R3575 (landed 2026-12-28) | Trait conformance is decided over `Ty`. Landed with every rule of `traits.rs` over a handle, `Checker::asked` between them and the callers still over `Ty`, and the rules' copies in `mojito-types` deleted. What was found is below. | The three files name no `TyKind`. | W7.9 |
-| W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
+| W7.11 | R3576 (landed 2026-12-28) | A `where` clause is solved over `Ty`. Landed with every question the solver and overload ranking ask of a type over a handle, and the predicates over a compiled operand the `Checker`'s own. What was found is below. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
 | W7.12a | R3748 | Registering a declaration matches on `TyKind`. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
 | W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind` but the resolver's two. | W7.12a |
@@ -2307,11 +2307,26 @@ package's checked syntax.
   - `trait_defaults.rs` named no `TyKind`: R3574 had moved its walks.
   - `leaf_conformance` and `modeled_conformance` over a `Ty` had no reader left,
     so the dialects' rules are the only ones. `reflects_no_conformance` keeps
-    its copy for R3576, R3577, and R3748.
+    its copy for R3577 and R3748.
   - The checker names `TyKind` 648 times, from 798 when the stage's second part
     was filed.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 361
     programs. The library is checked and packaged in the same 8.3 s.
+- What R3576 (W7.11) found, on 2026-12-28:
+  - A compiled operand is still a `ParamExpr`, whose meta-type holds a `Ty`
+    (R3583). `Checker::value_type` gives that type's handle, so the predicates
+    over an operand (`struct_valued`, `bool_valued`, `is_scalar_value`) are the
+    `Checker`'s, where they were free functions.
+  - An overload set has no handle, and two rules must not take `asked`'s
+    function type for it: ranking a conversion, and a callable argument's match
+    with a `def(...)` bound. Both ask `Seam::handle`, which fails for a set.
+  - `opaque_element` gives a handle, so `element_view` is gone. A caller that
+    wants a `Ty` back asks `capable_type`.
+  - The dialects' walk for a parameter a type mentions also reads a signature's
+    error type, which the one over `Ty` skipped. No fixture tells them apart.
+  - The checker names `TyKind` 579 times, from 648.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 397
+    programs. The library is checked and packaged in the same 8.4 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

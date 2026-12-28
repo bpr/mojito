@@ -1130,6 +1130,23 @@ impl<'c> Checker<'c> {
         self.seam.asked(ty)
     }
 
+    /// `ty` as the check's rules still over a `Ty` read it ([`Seam::ty`]).
+    fn held_type(&self, ty: impl Into<TypeHandle>) -> Result<Ty, TypeError> {
+        held(self.seam.ty(AstType(ty.into())))
+    }
+
+    /// The type of the compile-time value `value`. `None` for a type, a list,
+    /// or a tuple, whose meta-type is no value's.
+    fn value_type(&self, value: &ParamExpr) -> Option<AstType> {
+        value.meta().as_value().map(|ty| self.asked(ty))
+    }
+
+    /// Whether `value` is a compile-time value of a `T`.
+    fn is_value_of<T: pliron::r#type::Type>(&self, value: &ParamExpr) -> bool {
+        self.value_type(value)
+            .is_some_and(|ty| ty.isa::<T>(self.ctx))
+    }
+
     /// [`table_type`] in the check's context.
     fn table_type(&self, ty: Ty) -> Result<TableType, TypeError> {
         table_type(self.ctx, ty)
@@ -2050,10 +2067,11 @@ impl<'c> Checker<'c> {
     /// The arms the scope's assumptions select of `from` and `to`, each the
     /// type itself where it selects nothing, when either side refines.
     fn refined_conversion(&self, from: &Ty, to: &Ty) -> Option<(Ty, Ty)> {
-        match (
-            self.select_conditional_arm(from),
-            self.select_conditional_arm(to),
-        ) {
+        let selected = |ty: &Ty| {
+            let arm = self.select_conditional_arm(self.asked(ty))?;
+            self.held_type(arm).ok()
+        };
+        match (selected(from), selected(to)) {
             (None, None) => None,
             (from_arm, to_arm) => Some((
                 from_arm.unwrap_or_else(|| from.clone()),
@@ -3475,7 +3493,7 @@ impl<'c> Checker<'c> {
         if mojito_types::ct::ScalarConversion::Bool.casts_from(ty) {
             return Ok(());
         }
-        let receiver_ty = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
+        let receiver_ty = self.capable_type(ty.clone());
         let call_span = SourceSpan::syntax(
             operand.source.clone(),
             operand.span,
@@ -3526,7 +3544,7 @@ impl<'c> Checker<'c> {
     /// `__bool__` supplies its truth value (`if collection:`), and an error
     /// for anything else, an MLIR type (`i1`) among them.
     fn condition_truthiness(&self, ty: &Ty, context: &str) -> Result<bool, TypeError> {
-        let bounded = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
+        let bounded = self.capable_type(ty.clone());
         if ty.is_bool() {
             Ok(false)
         } else if is_numeric(ty)

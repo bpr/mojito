@@ -4,6 +4,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangMethod;
+use mojito_dialect::lit::origin::OriginPayload;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_types::types::FuncTy;
 
 /// Whether control can leave the owned iterator before exhaustion. A `break`
@@ -61,7 +63,7 @@ pub(super) enum CtMemberReq {
     /// A compile-time value whose value type must match this type. A
     /// parameterized one (`comptime get[idx: Int]: Int`) is typed, as
     /// upstream types it, by the generator type `__generator_type[idx: Int]
-    /// Int` ([`TyKind::Generator`]), which a conformer's member converts to
+    /// Int` ([`GeneratorType`](mojito_dialect::kgen::types::GeneratorType)), which a conformer's member converts to
     /// position by position, names aside.
     Value(TableType),
     /// A compile-time type value whose type must conform to these trait bounds.
@@ -195,10 +197,6 @@ pub(super) fn fold_constraint_conjunction(constraints: &[GenericConstraint]) -> 
         });
     }
     folded.unwrap_or(GenericConstraint::Bool(true))
-}
-
-pub(super) fn callable_parameter_count(ty: &Ty) -> Option<usize> {
-    ty.callable().map(|func| func.params.len())
 }
 
 pub(super) const fn method_arity_range(sig: &MethodSig) -> (usize, usize) {
@@ -387,7 +385,7 @@ pub(super) fn method_parts_symbol(
 /// receiver struct's instance type) canonicalizes those occurrences back to
 /// `Self`, so the key matches the definition side, which mangles the bare
 /// `Self` annotation. Pass `None` for abstract trait dispatch, whose `sig`
-/// parameters retain `TyKind::SelfType` and already spell `Self`.
+/// parameters retain the abstract `Self` and already spell `Self`.
 pub(super) fn method_lowered_name(
     type_name: &str,
     method: &str,
@@ -681,8 +679,13 @@ pub(super) fn overload_rank(
 /// [`overload_rank`] of a candidate declaring no compile-time parameters,
 /// whose parameter types `params` may still leave origins to inference
 /// ([`inferred_origin_count`]).
-pub(super) fn concrete_overload_rank(conversions: usize, variadic: bool, params: &[Ty]) -> usize {
-    let inferred = inferred_origin_count(params);
+pub(super) fn concrete_overload_rank(
+    ctx: &Context,
+    conversions: usize,
+    variadic: bool,
+    params: impl IntoIterator<Item = AstType>,
+) -> usize {
+    let inferred = inferred_origin_count(ctx, params);
     overload_rank(conversions, variadic, inferred, inferred > 0)
 }
 
@@ -693,21 +696,25 @@ pub(super) fn concrete_overload_rank(conversions: usize, variadic: bool, params:
 /// through as many conversions, as `Path / "sub"` selects
 /// `__truediv__(self, suffix: Self)` over `__truediv__(self, suffix:
 /// StringSlice)`.
-pub(super) fn inferred_origin_count(params: &[Ty]) -> usize {
-    fn count(ty: &Ty) -> usize {
-        match ty.kind() {
-            struct_ty if let Some((_, arguments)) = struct_ty.as_non_pointer_struct() => arguments
-                .iter()
-                .map(|argument| match argument {
-                    TyArg::Ty(ty) => count(ty),
-                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..) => 1,
-                    _ => 0,
-                })
-                .sum(),
-            _ => 0,
-        }
+pub(super) fn inferred_origin_count(
+    ctx: &Context,
+    params: impl IntoIterator<Item = AstType>,
+) -> usize {
+    fn count(ctx: &Context, param: AstType) -> Option<usize> {
+        let applied = param.non_pointer_struct(ctx)?;
+        let inferred = applied.args.iter().map(|argument| match argument {
+            PayloadTyArg::Ty(ty) => count(ctx, AstType(*ty)).unwrap_or(0),
+            PayloadTyArg::Origin { origin, .. } => {
+                usize::from(matches!(origin.get(ctx), OriginPayload::Unbound))
+            }
+            PayloadTyArg::Val(_) => 0,
+        });
+        Some(inferred.sum())
     }
-    params.iter().map(count).sum()
+    params
+        .into_iter()
+        .filter_map(|param| count(ctx, param))
+        .sum()
 }
 
 /// How one candidate binds a call's arguments. A place handed to a `var`
@@ -830,11 +837,11 @@ impl ArgumentBinding {
 /// is the argument's materialized type, so a literal costs what its
 /// materialization costs a regular parameter: a string literal its
 /// conversion to `String`, a numeric one the unit of its default type.
-pub(super) fn pack_element_conversion_count(actual: &Ty) -> usize {
-    match actual.kind() {
-        kind if kind.is_string_literal() => CONVERSION_UNIT,
-        kind if kind.is_numeric_literal() => 1,
-        _ => 0,
+pub(super) fn pack_element_conversion_count(ctx: &Context, actual: AstType) -> usize {
+    if actual.is_string_literal(ctx) {
+        CONVERSION_UNIT
+    } else {
+        usize::from(actual.is_numeric_literal(ctx))
     }
 }
 
@@ -846,24 +853,27 @@ pub(super) fn pack_element_conversion_count(actual: &Ty) -> usize {
 /// `String` is the literal's contextual default type, so it ranks above the
 /// literal's other converting constructors (`StringSpan`), keeping
 /// `s.__eq__("x")` selecting the `String`-typed overload beside the view one.
-pub(super) fn conversion_count(actual: &Ty, expected: &Ty) -> usize {
-    if actual == expected {
+pub(super) fn conversion_count(ctx: &Context, actual: AstType, expected: AstType) -> usize {
+    if actual.is_equal_canon(ctx, expected) {
         0
-    } else if actual.kind().is_int_literal() && expected.is_int()
-        || actual.kind().is_float_literal() && expected.is_float64()
+    } else if actual.is_int_literal(ctx) && expected.is_int(ctx)
+        || actual.is_float_literal(ctx) && expected.is_float64(ctx)
     {
         1
-    } else if actual.is_string_literal()
-        && !expected
-            .kind()
-            .as_non_pointer_struct()
-            .is_some_and(|(name, args)| {
-                args.is_empty() && mojito_symbol::symbol::is_stdlib_string_struct(name)
-            })
-    {
+    } else if actual.is_string_literal(ctx) && !expected.is_nominal_string(ctx) {
         2 * CONVERSION_UNIT
     } else {
         CONVERSION_UNIT
+    }
+}
+
+impl Checker<'_> {
+    /// [`conversion_count`] of an argument whose type is still a `Ty`. An
+    /// overload set, which is no type, converts to any parameter's.
+    pub(super) fn conversions(&self, actual: &Ty, expected: &Ty) -> usize {
+        self.seam.handle(actual).map_or(CONVERSION_UNIT, |actual| {
+            conversion_count(self.ctx, actual, self.asked(expected))
+        })
     }
 }
 

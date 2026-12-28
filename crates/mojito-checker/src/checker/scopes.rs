@@ -464,7 +464,7 @@ impl Checker<'_> {
         {
             let declared = existing.functions();
             if let ScopeValue::Value(added) = &value
-                && callable_parameter_count(added.ty()).is_some()
+                && added.handle().callable(self.ctx).is_some()
                 && !declared.is_empty()
             {
                 if nested_scope {
@@ -687,7 +687,7 @@ impl Checker<'_> {
 
     /// [`Self::lookup`], answering what the scope binds `name` to, an
     /// overload set among them.
-    fn lookup_value(&self, name: &str) -> Option<&ScopeValue> {
+    pub(super) fn lookup_value(&self, name: &str) -> Option<&ScopeValue> {
         if let Some(local) = self
             .scopes
             .iter()

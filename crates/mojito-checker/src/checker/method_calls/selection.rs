@@ -602,7 +602,7 @@ impl Checker<'_> {
                 });
             }
             if !literal {
-                score += conversion_count(&actual, &params[index]);
+                score += self.conversions(&actual, &params[index]);
             }
             simd_erasures += usize::from(
                 matches!(
@@ -639,7 +639,7 @@ impl Checker<'_> {
                 if mojito_types::types::list_spread(element).is_some() {
                     if Self::unpacked_at(&forwards, spread_binding, position).is_none() {
                         let actual = self.infer(&args[position])?;
-                        score += conversion_count(&actual, &self.materialize_pack_element(&actual));
+                        score += self.conversions(&actual, &self.materialize_pack_element(&actual));
                     }
                     continue;
                 }
@@ -671,7 +671,7 @@ impl Checker<'_> {
                         context: "variadic method argument".to_string(),
                     });
                 }
-                score += conversion_count(&actual, expected);
+                score += self.conversions(&actual, expected);
             }
             if let TyKind::RuntimePack(elements) = element.kind()
                 && elements.len() != overflow.len()
@@ -704,7 +704,7 @@ impl Checker<'_> {
                     &actual,
                     &format!("keyword '{}' collected by method", kwargs[position].name),
                 )?;
-                score += conversion_count(&actual, element);
+                score += self.conversions(&actual, element);
             }
             if let Some(actual) = forwarded_element
                 && actual != *element
@@ -735,7 +735,7 @@ impl Checker<'_> {
                     decl.is_origin() && mojito_ast::ast::ref_binder_display(decl.name()).is_none()
                 })
                 .count()
-            + inferred_origin_count(&signature.param_tys());
+            + inferred_origin_count(self.ctx, signature.params.iter().map(TableType::handle));
         Ok(MethodCallScore {
             rank: overload_rank(
                 score,

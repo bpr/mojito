@@ -7082,7 +7082,7 @@ impl Checker<'_> {
                 if !run.is_empty() {
                     segments.push(self.param_context.type_list(std::mem::take(&mut run)));
                 }
-                segments.extend(self.pack_list_reference(actual));
+                segments.extend(self.pack_list_reference(self.asked(actual)));
             }
             if !run.is_empty() {
                 segments.push(self.param_context.type_list(run));

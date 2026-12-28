@@ -1440,7 +1440,7 @@ copies.
 Track: `waist-w7b`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
-checker's 648 mentions of `TyKind`, by file. The `waist-w7a` track's
+checker's 579 mentions of `TyKind`, by file. The `waist-w7a` track's
 intro holds the stage's rules. A table's row holds each type as a `TableType`,
 the type's `AstType` beside its `Ty`, and an annotation resolves to one. It
 holds a parameter list as a `TableParams`, the list's generator beside its
@@ -1448,24 +1448,14 @@ holds a parameter list as a `TableParams`, the list's generator beside its
 from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
 slice has moved asks a moved rule through `Checker::seam`
 (`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
-`Ty`. It asks a rule of what a type conforms to through `Checker::asked`, which
-answers for an overload set too. The stage's next five entries are in
+`Ty`. It asks a rule that takes any type through `Checker::asked`, which answers
+for an overload set too, and reads one's answer through `Checker::held_type`. The stage's next five entries are in
 `waist-w7b2`.
-
-- [ ] **R3576 A `where` clause is solved over `Ty`**
-
-  Slice W7.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `constraints.rs` (65 matches) and `overload_support.rs`.
-  - `Checker::opaque_element` answers a `Ty`, so `Checker::element_view`
-    (`traits.rs`) makes one to ask it.
-  - Done when the two files name no `TyKind`.
-  - Depends on R3574 (W7.9).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3577 Compile-time code is checked over `Ty`**
 
   Slice W7.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `comptime_validation.rs` (78 matches), `reflection.rs` (12),
+  - Sites: `comptime_validation.rs` (74 matches), `reflection.rs` (12),
     `method_calls/mlir_op.rs` (10), `builtin_fold.rs`, and
     `comptime_iteration.rs`.
   - `Checker::comptime_iterator_elements` is a map keyed by `Ty`, and an
@@ -1501,7 +1491,7 @@ table's row holds.
   - Sites: `statements.rs` (20 matches), `inference.rs` (32), `indexing.rs`
     (28), `origins/ref_params.rs` (16), `origins/solve.rs` (15),
     `iteration.rs` (11), and every checker file with ten or fewer.
-  - 147 calls of a conformance rule pass a `Ty` through `Checker::asked`. The
+  - Some 200 calls of a moved rule pass a `Ty` through `Checker::asked`. The
     rules of `traits.rs` that take a `Ty` themselves (`check_consuming`,
     `borrowed_in_register`, `default_constructs`) are asked with an
     expression's type.

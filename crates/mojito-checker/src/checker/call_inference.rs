@@ -1665,7 +1665,7 @@ impl Checker<'_> {
             if !self.record_implicit_conversion(arg, &arg_ty, &params[i])? {
                 return Err(argument_mismatch(name, &names[i], &params[i], &arg_ty));
             }
-            score += conversion_count(&arg_ty, &params[i]);
+            score += self.conversions(&arg_ty, &params[i]);
             // Only a `var`/`deinit` parameter *consumes* its argument (moving the
             // value in). `read` (the default), `mut`, and `ref` all **borrow** — no
             // copy — so passing a non-Copyable value to them is fine.
@@ -1707,7 +1707,7 @@ impl Checker<'_> {
                     &found,
                     &format!("keyword '{}' collected by '{name}'", kwargs[index].name),
                 )?;
-                score += conversion_count(&found, &elem);
+                score += self.conversions(&found, &elem);
             }
             if let Some(found) = forwarded_element
                 && found != elem
@@ -1796,17 +1796,21 @@ impl Checker<'_> {
         let result = self.free_call_result(span, return_ref, ret)?;
         Ok((
             result,
-            concrete_overload_rank(score, variadic.is_some() || has_kw_collector, &declared)
-                + self
-                    .argument_binding(
-                        variadic.as_ref().map(|_| overflow.len()),
-                        &slots,
-                        &conventions,
-                        &params,
-                        args,
-                        kwargs,
-                    )
-                    .rank(),
+            concrete_overload_rank(
+                self.ctx,
+                score,
+                variadic.is_some() || has_kw_collector,
+                declared.iter().map(|ty| self.asked(ty)),
+            ) + self
+                .argument_binding(
+                    variadic.as_ref().map(|_| overflow.len()),
+                    &slots,
+                    &conventions,
+                    &params,
+                    args,
+                    kwargs,
+                )
+                .rank(),
             error,
             bool_bindings,
             0,
@@ -2001,7 +2005,7 @@ impl Checker<'_> {
                 // Each pack element was checked independently against the pack's
                 // bounds during inference; there is intentionally no single
                 // substituted element type to coerce every argument into.
-                conversions += pack_element_conversion_count(aty);
+                conversions += pack_element_conversion_count(self.ctx, self.asked(aty));
                 continue;
             }
             simd_erasures += usize::from(
@@ -2021,7 +2025,7 @@ impl Checker<'_> {
                     ),
                 });
             }
-            conversions += conversion_count(&actual, &expected);
+            conversions += self.conversions(&actual, &expected);
         }
         if let Some(element) = kw_variadic.as_ref() {
             conversions += self.check_collected_keywords(
@@ -2951,7 +2955,7 @@ impl Checker<'_> {
                     context: format!("variadic argument to '{name}'"),
                 });
             }
-            score += conversion_count(&found, expected);
+            score += self.conversions(&found, expected);
             collected.push((argument, vec![expected.clone(), found]));
         }
         match pack {
@@ -3068,7 +3072,7 @@ impl Checker<'_> {
                 &actual,
                 &format!("keyword '{}' collected by '{name}'", kwargs[index].name),
             )?;
-            conversions += conversion_count(&actual, expected);
+            conversions += self.conversions(&actual, expected);
         }
         if let Some(actual) = forwarded
             && actual != *expected
