@@ -18,7 +18,7 @@ const FIXTURE_NAME: &str = "pliron_fixture.mojo";
 #[path = "pliron_support/mod.rs"]
 mod support;
 
-use support::{compile_program, host_target, program_entries, runtime_jit_symbols};
+use support::{compile_entry_roots, compile_program, host_target, runtime_jit_symbols};
 
 /// The JIT mapping is the whole runtime function contract, in its order.
 #[test]
@@ -807,10 +807,12 @@ def main():
 #[test]
 fn executable_and_object_emission() {
     let compiler = Compiler::default().with_target(host_target());
-    let compiled = compiler
-        .compile_source(EXE_MAIN, Path::new(FIXTURE_NAME))
-        .expect("fixture compiles");
-    let execution = compiler.execute(&compiled).expect("VM run succeeds");
+    let compiled = || {
+        compiler
+            .compile_source(EXE_MAIN, Path::new(FIXTURE_NAME))
+            .expect("fixture compiles")
+    };
+    let execution = compiler.execute(&compiled()).expect("VM run succeeds");
     assert_eq!(execution.output, "", "VM run must print nothing");
 
     let options = CompileOptions {
@@ -819,7 +821,7 @@ fn executable_and_object_emission() {
         target: host_target(),
         trace_lifecycle: false,
     };
-    let mut module = compile_program(&compiled, &options)
+    let mut module = compile_program(&compiled(), &options)
         .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -862,19 +864,21 @@ fn print_fixture_exes_match_vm_output() {
     ] {
         let src = std::fs::read_to_string(fixture).expect("fixture exists");
         let compiler = Compiler::default().with_target(host_target());
-        let compiled = compiler
-            .compile_source(&src, Path::new(fixture))
-            .unwrap_or_else(|error| panic!("{fixture}: must compile: {error}"));
+        let compiled = || {
+            compiler
+                .compile_source(&src, Path::new(fixture))
+                .unwrap_or_else(|error| panic!("{fixture}: must compile: {error}"))
+        };
         let execution = compiler
-            .execute(&compiled)
+            .execute(&compiled())
             .unwrap_or_else(|error| panic!("{fixture}: must run on the VM: {error}"));
         let options = CompileOptions {
             entries: vec!["main".to_string()],
-            sources: vec![(fixture.to_string(), src)],
+            sources: vec![(fixture.to_string(), src.clone())],
             target: host_target(),
             trace_lifecycle: false,
         };
-        let mut module = compile_program(&compiled, &options)
+        let mut module = compile_program(&compiled(), &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         let dir = tempfile::tempdir().expect("tempdir");
         for (level, opt) in [("O0", OptLevel::O0), ("release", OptLevel::Release)] {
@@ -1204,24 +1208,26 @@ fn lifecycle_event_traces_match_the_vm() {
     ] {
         let src = std::fs::read_to_string(fixture).expect("fixture exists");
         let compiler = Compiler::default().with_target(host_target());
-        let compiled = compiler
-            .compile_source(&src, Path::new(fixture))
-            .unwrap_or_else(|error| panic!("{fixture}: must compile: {error}"));
+        let compiled = || {
+            compiler
+                .compile_source(&src, Path::new(fixture))
+                .unwrap_or_else(|error| panic!("{fixture}: must compile: {error}"))
+        };
         let mut vm = mojito::backend::VmBackend::new();
         vm.enable_lifecycle_log();
         let mut backend = mojito::Backend::Vm(Box::new(vm));
-        Compiler::execute_on(&compiled, &mut backend)
+        Compiler::execute_on(&compiled(), &mut backend)
             .unwrap_or_else(|failure| panic!("{fixture}: must run on the VM: {}", failure.error));
         let mojito::Backend::Vm(vm) = &backend;
         let vm_events: Vec<String> = vm.lifecycle_log().expect("log enabled").to_vec();
 
-        let options = CompileOptions {
-            entries: program_entries(&compiled),
-            sources: vec![(fixture.to_string(), src)],
+        let mut options = CompileOptions {
+            entries: Vec::new(),
+            sources: vec![(fixture.to_string(), src.clone())],
             target: host_target(),
             trace_lifecycle: true,
         };
-        let mut module = compile_program(&compiled, &options)
+        let mut module = compile_entry_roots(&compiled(), &mut options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("traced");

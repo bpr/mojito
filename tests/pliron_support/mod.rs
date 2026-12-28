@@ -16,8 +16,10 @@
 use std::path::Path;
 
 use mojito::backend::pliron as native;
-use mojito::dialect::kgen::module::entry_roots;
-use mojito::{CompiledProgram, CompilerError, ModuleStage};
+use mojito::dialect::pliron::context::Context;
+use mojito::native::elaborate::Elaborated;
+use mojito::symbol::MODULE_INITIALIZER;
+use mojito::{CompiledProgram, CompilerError};
 use native::{CompileOptions, JitValue, NativeModule, NativeTarget, PlironError};
 
 /// The host triple with the `x86-64` baseline CPU; every Pliron test
@@ -44,36 +46,28 @@ pub fn compile_program(
     compiled: &CompiledProgram,
     options: &CompileOptions,
 ) -> Result<NativeModule, PlironError> {
-    let lines = native::SourceLines::new(&options.sources);
-    let (context, elaborated) = compiled
-        .elaborate_generators_placed(&|span| lines.point(span))
-        .map_err(|error| match error {
-            CompilerError::Elaborate(error) => PlironError::from(error),
-            error => panic!("the program elaborates: {error}"),
-        })?;
-    let locate = |span: &mojito::token::SourceSpan| compiled.source_point(span);
-    let staged = native::StagedProgram {
-        context,
-        module: elaborated.module,
-        entries: elaborated.entries,
-        pipeline: compiled.concrete_pipeline(),
-        exports: compiled.exports(),
-        locate: &locate,
-    };
-    native::compile_staged(staged, options)
+    let (context, elaborated) = elaborate(compiled, options)?;
+    lower(compiled, context, elaborated, options)
 }
 
-/// The entry roots `compiled` defines: `main` and `__toplevel__`, each when
-/// the module the elaborator reads holds it.
+/// [`compile_program`] from the entry roots the elaboration of `compiled`
+/// started from, `main` and `__toplevel__`, which it writes to
+/// `options.entries`.
 ///
 /// # Panics
 ///
-/// When a pass before the elaborator refuses the program's own bodies.
-pub fn program_entries(compiled: &CompiledProgram) -> Vec<String> {
-    let (ctx, module) = compiled
-        .module_at(ModuleStage::Elaborable)
-        .unwrap_or_else(|error| panic!("the program reaches the elaborator: {error}"));
-    entry_roots(&ctx, module)
+/// As [`compile_program`].
+pub fn compile_entry_roots(
+    compiled: &CompiledProgram,
+    options: &mut CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    let (context, elaborated) = elaborate(compiled, options)?;
+    options.entries = ["main", MODULE_INITIALIZER]
+        .into_iter()
+        .filter(|entry| elaborated.entries.contains_key(*entry))
+        .map(ToString::to_string)
+        .collect();
+    lower(compiled, context, elaborated, options)
 }
 
 /// The linked `mojito-runtime` exports as an explicit JIT symbol mapping, so
@@ -331,4 +325,39 @@ pub fn run_executable(
         .write_all(bytes)
         .expect("stdin bytes reach the executable");
     child.wait_with_output().expect("parity executable runs")
+}
+
+/// The generators of `compiled` elaborated, placed against
+/// `options.sources`.
+fn elaborate(
+    compiled: &CompiledProgram,
+    options: &CompileOptions,
+) -> Result<(Context, Elaborated), PlironError> {
+    let lines = native::SourceLines::new(&options.sources);
+    compiled
+        .elaborate_generators_placed(&|span| lines.point(span))
+        .map_err(|error| match error {
+            CompilerError::Elaborate(error) => PlironError::from(error),
+            error => panic!("the program elaborates: {error}"),
+        })
+}
+
+/// `elaborated`, the instances of `compiled` in `context`, through the rest
+/// of its pipeline and the lowering.
+fn lower(
+    compiled: &CompiledProgram,
+    context: Context,
+    elaborated: Elaborated,
+    options: &CompileOptions,
+) -> Result<NativeModule, PlironError> {
+    let locate = |span: &mojito::token::SourceSpan| compiled.source_point(span);
+    let staged = native::StagedProgram {
+        context,
+        module: elaborated.module,
+        entries: elaborated.entries,
+        pipeline: compiled.concrete_pipeline(),
+        exports: compiled.exports(),
+        locate: &locate,
+    };
+    native::compile_staged(staged, options)
 }

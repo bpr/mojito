@@ -1287,7 +1287,7 @@ package's checked syntax.
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
 | W7.1 | R3566 (landed 2026-12-27) | The checker sits below the dialects, where upstream's parser sits above them. Landed with the context made before the check and borrowed by the checker, and with `emit_mir` and the package build in it too. What was found is below. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores) |
-| W7.1b | R3735 | A compiled program read twice is emitted again, into a second context. | No compile emits its program into two contexts. | W7.1 |
+| W7.1b | R3735 (landed 2026-12-28) | A compiled program read twice is emitted again, into a second context. Landed with a second read an error, and each test that read one twice compiling again. What was found is below. | No compile emits its program into two contexts. | W7.1 |
 | W7.2 | R3567 (landed 2026-12-27) | The checked facts sit below the dialects, so none can hold a dialect's type. Landed with the declarations and a package's records of its own in `mojito-dialect`, and a call's checked form still in `mojito-checked`. What was found is below. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
 | W7.3 | R3568 (landed 2026-12-27) | The checker has no wrapper over a dialect type. Landed as `mojito_checked::ast_type::AstType`, with the queries on a type alone. What was found is below. | Each query answers as `Ty`'s does over the types of the corpus's checked programs, but for the cases below. | W7.2 |
 | W7.3a | R3736 (landed 2026-12-27) | A function type's handle does not say whose defaults its arguments take. Landed as `PogDefault::Declared`, with the argument list dropped from each instance's function types. What was found is below. | `AstType::is_equal_canon` answers as `Ty`'s equality for every pair of the corpus's types. | W7.3 |
@@ -2106,7 +2106,7 @@ package's checked syntax.
   - Two production paths emitted a program into a second context: `emit_mir`,
     which now elaborates a copy of the module, and the package build, which
     emits the library again in the compile's own. A second read of a
-    `CompiledProgram` still does, for tests alone (R3735).
+    `CompiledProgram` did too, until R3735.
   - The dialects read more of `mojito-checked` than W7.2 listed: a call's
     checked form, and the package file's reader.
   - `emit-mir`'s text is unchanged for 28 programs, `run`'s output and exit
@@ -2114,6 +2114,14 @@ package's checked syntax.
     for its build id.
   - An edit to a dialect now rebuilds the checker too, as upstream's does its
     parser.
+- What R3735 (W7.1b) found, on 2026-12-28:
+  - One reader outside the tests read a program twice:
+    `examples/elaborate_census.rs`, which reads the generators again after it
+    elaborates them. It compiles again too.
+  - `CheckedSource::into_checked` is gone, so a checked program is read beside
+    the context it was checked in.
+  - The Pliron tests take a program's entry roots from its elaboration, as the
+    CLI does, so a parity fixture compiles twice, not three times.
 - What R3567 (W7.2) found, on 2026-12-27:
   - `mojito-checked`'s `package.rs` divides in two. The bytes, the directory,
     and the declaration records are `mojito-dialect`'s `package_declarations`,

@@ -56,13 +56,15 @@ fn reads_stdin(fixture: &str) -> bool {
 
 fn artifact_contract(path: &Path) -> Result<(), Failed> {
     let compiler = Compiler::default();
-    let compiled = compiler
-        .compile_path(path)
-        .map_err(|error| fail(format!("compile: {error}")))?;
+    let compile = || {
+        compiler
+            .compile_path(path)
+            .map_err(|error| fail(format!("compile: {error}")))
+    };
     let direct = compiler
-        .execute(&compiled)
+        .execute(&compile()?)
         .map_err(|error| fail(format!("direct execution: {error}")))?;
-    let text = compiled
+    let text = compile()?
         .emit_mir()
         .map_err(|error| fail(format!("emit the artifact: {error}")))?;
     let mut ctx = Context::new();

@@ -327,9 +327,12 @@ fn fixture_stdin(path: &Path) -> Option<&'static [u8]> {
 /// output or error text.
 fn artifact_runs_as_source(path: &Path) -> Result<(), Failed> {
     let compiler = Compiler::default();
-    let compiled = compiler
-        .compile_path(path)
-        .map_err(|error| fail(format!("compile: {error}")))?;
+    let compile = || {
+        compiler
+            .compile_path(path)
+            .map_err(|error| fail(format!("compile: {error}")))
+    };
+    let compiled = compile()?;
     let source = catch_unwind(AssertUnwindSafe(|| {
         compiler
             .execute(&compiled)
@@ -337,7 +340,7 @@ fn artifact_runs_as_source(path: &Path) -> Result<(), Failed> {
             .map_err(|error| error.to_string())
     }))
     .unwrap_or_else(|_| Err("the VM panicked".to_string()));
-    let text = compiled
+    let text = compile()?
         .emit_mir()
         .map_err(|error| fail(format!("emit: {error}")))?;
     let artifact = catch_unwind(AssertUnwindSafe(|| {

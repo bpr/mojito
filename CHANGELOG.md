@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A compile emits its program into one context, and a second read of a
+  `CompiledProgram` is an error (R3735), as upstream's pass manager runs once
+  over a compile's one module. Before, a second read emitted the program again
+  into a second context. `CheckedSource::into_checked`, which gave the checked
+  program without its context, is removed. No program's output changes.
+
 - The rule of each expression kind types the expression in the dialects' form
   (R3760), and a name's scope answers in it, as upstream's `emitExpr` of each
   node gives a value whose type is an `ASTType`. The operands and results of a

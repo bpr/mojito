@@ -34,7 +34,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
-use mojito::compiler::ModuleStage;
+use mojito::compiler::{CompiledProgram, ModuleStage};
 use mojito::dialect::import::GeneratorModule;
 use mojito::dialect::kgen::module::entry_roots;
 use mojito::native::elaborate::{
@@ -162,15 +162,18 @@ fn census_path(path: &Path) -> Outcome {
 }
 
 fn census_fixture(path: &Path) -> Result<Fixture, String> {
-    let compiled = Compiler::default()
-        .compile_path(path)
-        .map_err(|error| format!("compile: {}", first_line(&error.to_string())))?;
-    let elaborable = || {
+    let compile = || {
+        Compiler::default()
+            .compile_path(path)
+            .map_err(|error| format!("compile: {}", first_line(&error.to_string())))
+    };
+    let elaborable = |compiled: &CompiledProgram| {
         compiled
             .module_at(ModuleStage::Elaborable)
             .map_err(|error| format!("compile: {}", first_line(&error.to_string())))
     };
-    let (mut ctx, module) = elaborable()?;
+    let compiled = compile()?;
+    let (mut ctx, module) = elaborable(&compiled)?;
     let bodies = compiled.imported_package().map(|package| &package.bodies);
     let entries = entry_roots(&ctx, module);
     let target = NativeTarget::host();
@@ -241,7 +244,7 @@ fn census_fixture(path: &Path) -> Result<Fixture, String> {
                 .map(|refusal| refusal.template.as_str()),
         )
         .collect();
-    let (mut reach, module) = elaborable()?;
+    let (mut reach, module) = elaborable(&compile()?)?;
     let mut generators = GeneratorModule::of_module(&reach, module, None)
         .map_err(|error| format!("read: {}", first_line(&error.err.to_string())))?;
     for template in reached {

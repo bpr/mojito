@@ -56,9 +56,9 @@ fn artifact_execution_matches_direct_execution() {
             .join("assets/ok")
             .join(fixture);
         let compiler = Compiler::default();
-        let compiled = compiler.compile_path(&path).expect("compile fixture");
-        let direct = compiler.execute(&compiled).expect("direct execution");
-        let text = compiled.emit_mir().expect("emit the compiled artifact");
+        let compile = || compiler.compile_path(&path).expect("compile fixture");
+        let direct = compiler.execute(&compile()).expect("direct execution");
+        let text = compile().emit_mir().expect("emit the compiled artifact");
         let via_artifact =
             run_artifact(text.as_bytes(), fixture, BackendKind::Vm).expect("execute artifact");
         assert_eq!(via_artifact.output, direct.output, "{fixture}");
@@ -305,12 +305,12 @@ fn vm_runs_constants_and_function_values() {
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
         let compiler = Compiler::default();
-        let compiled = compiler.compile_path(&path).expect("compile fixture");
+        let compile = || compiler.compile_path(&path).expect("compile fixture");
         let direct = compiler
-            .execute(&compiled)
+            .execute(&compile())
             .unwrap_or_else(|error| panic!("{fixture}: {error:?}"));
         assert!(!direct.output.is_empty(), "{fixture}");
-        let text = compiled.emit_mir().expect("emit the compiled artifact");
+        let text = compile().emit_mir().expect("emit the compiled artifact");
         let artifact = run_artifact(text.as_bytes(), fixture, BackendKind::Vm)
             .unwrap_or_else(|error| panic!("{fixture}: {error:?}"));
         assert_eq!(artifact.output, direct.output, "{fixture}");

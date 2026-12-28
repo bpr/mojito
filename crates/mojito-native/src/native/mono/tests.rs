@@ -1594,11 +1594,10 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
          \x20   return sum\n\
          def main():\n\
          \x20   print(total[3]())\n";
-    let compiled = compiled(source);
-    let template = Program::generators(&compiled);
+    let template = Program::generators(&compiled(source));
     assert_eq!(template.ops::<ComptimeForOp>("total").len(), 1);
     assert_eq!(template.additions("total"), 1);
-    let specialized = elaborated(&compiled, "main").expect("specialize the loop");
+    let specialized = specialized_main(source);
     let instance = specialized.instance("total");
     assert_eq!(specialized.ops::<ComptimeForOp>(&instance).len(), 0);
     assert_eq!(
@@ -1638,10 +1637,9 @@ fn comptime_for_steps_an_iterator_one_copy_per_element() {
          \x20   return sum\n\
          def main():\n\
          \x20   print(total[3]())\n";
-    let compiled = compiled(source);
-    let template = Program::generators(&compiled);
+    let template = Program::generators(&compiled(source));
     assert_eq!(template.ops::<ComptimeForOp>("total").len(), 1);
-    let specialized = elaborated(&compiled, "main").expect("specialize the loop");
+    let specialized = specialized_main(source);
     let instance = specialized.instance("total");
     assert_eq!(specialized.ops::<ComptimeForOp>(&instance).len(), 0);
     assert_eq!(
@@ -1668,8 +1666,7 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
          def main():\n\
          \x20   print(total[3]())\n\
          \x20   print(total[1]())\n";
-    let compiled = compiled(source);
-    let template = Program::generators(&compiled);
+    let template = Program::generators(&compiled(source));
     let loops = template.ops::<ComptimeForOp>("total");
     let [unrolled] = loops.as_slice() else {
         panic!("the template keeps the loop");
@@ -1685,7 +1682,7 @@ fn comptime_for_index_typed_local_takes_a_slot_per_copy() {
             .any(|ty| names_param(&template.ctx, *ty, &index)),
         "the template types `v` over the index"
     );
-    let specialized = elaborated(&compiled, "main").expect("specialize the loop");
+    let specialized = specialized_main(source);
     let copies = |instance: &str| -> Vec<String> {
         assert!(
             specialized.ops::<ComptimeForOp>(instance).is_empty(),
@@ -1741,14 +1738,16 @@ fn comptime_branch_selection_keeps_the_taken_arm() {
     let compiler = mojito::Compiler::default()
         .with_snippet_module_scope()
         .with_pre_elaboration(false);
-    let compiled = compiler
-        .compile_source(source, Path::new("mono_test.mojo"))
-        .expect("compile the region");
+    let compiled = || {
+        compiler
+            .compile_source(source, Path::new("mono_test.mojo"))
+            .expect("compile the region")
+    };
     let printed = PayloadValue::Str("else".to_string());
-    let template = Program::generators(&compiled);
+    let template = Program::generators(&compiled());
     assert_eq!(template.ops::<ComptimeIfOp>("f").len(), 1);
     assert!(template.holds_constant("f", &printed));
-    let specialized = elaborated(&compiled, "main").expect("specialize the region");
+    let specialized = elaborated(&compiled(), "main").expect("specialize the region");
     let instance = specialized.instance("f");
     assert_eq!(specialized.ops::<ComptimeIfOp>(&instance).len(), 0);
     assert!(
@@ -1858,9 +1857,11 @@ fn a_destroy_witness_folds_to_the_instance_destructor_call() {
                   def main():\n\
                   \x20   kill(Res(1))\n\
                   \x20   kill(2)\n";
-    let compiled = mojito::Compiler::default()
-        .compile_source(source, Path::new("mono_test.mojo"))
-        .expect("compile destroy program");
+    let compiled = || {
+        mojito::Compiler::default()
+            .compile_source(source, Path::new("mono_test.mojo"))
+            .expect("compile destroy program")
+    };
     let destroys = |program: &Program, name: &str| {
         program
             .ops::<CallParamOp>(name)
@@ -1869,7 +1870,7 @@ fn a_destroy_witness_folds_to_the_instance_destructor_call() {
             .filter(|callee| callee.witness_name == TraitDeclaration::deinitializer().dispatch)
             .count()
     };
-    let template = Program::generators(&compiled);
+    let template = Program::generators(&compiled());
     assert_eq!(
         destroys(&template, "kill"),
         1,
@@ -1879,7 +1880,7 @@ fn a_destroy_witness_folds_to_the_instance_destructor_call() {
         template.ops::<PointerDestroyOp>("kill").is_empty(),
         "a lowered template holds no storage destroy"
     );
-    let specialized = elaborated(&compiled, "main").expect("specialize");
+    let specialized = elaborated(&compiled(), "main").expect("specialize");
     let instances = specialized.instances("kill");
     assert_eq!(instances.len(), 2, "one instance per element type");
     let mut called = Vec::new();
@@ -1921,7 +1922,6 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
                   \n\
                   def main():\n\
                   \x20   describe[Holder]()\n";
-    let compiled = compiled(source);
     // The construction sits in the `comptime for` and `comptime if` regions.
     let constructions = |program: &Program, name: &str| {
         program
@@ -1932,11 +1932,11 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
             .count()
     };
     assert_eq!(
-        constructions(&Program::generators(&compiled), "describe"),
+        constructions(&Program::generators(&compiled(source)), "describe"),
         1,
         "the template constructs the reflected field type"
     );
-    let specialized = elaborated(&compiled, "main").expect("specialize");
+    let specialized = specialized_main(source);
     let instance = specialized.instance("describe");
     assert_eq!(
         constructions(&specialized, &instance),
@@ -2011,13 +2011,15 @@ def main():
 fn failed_method_instance_is_reported_only_where_reached() {
     // An export is a root of the program's own elaboration, which would
     // refuse it whole, so each function is elaborated apart here.
-    let compiled = mojito::Compiler::default()
-        .with_snippet_module_scope()
-        .with_exports(["reaches"])
-        .compile_source(FAILED_INSTANCE, Path::new("mono_test.mojo"))
-        .expect("the check accepts every instance");
-    elaborated(&compiled, "main").expect("`main` reaches no failed instance");
-    let error = elaborated(&compiled, "reaches")
+    let compiled = || {
+        mojito::Compiler::default()
+            .with_snippet_module_scope()
+            .with_exports(["reaches"])
+            .compile_source(FAILED_INSTANCE, Path::new("mono_test.mojo"))
+            .expect("the check accepts every instance")
+    };
+    elaborated(&compiled(), "main").expect("`main` reaches no failed instance");
+    let error = elaborated(&compiled(), "reaches")
         .map(|_| ())
         .expect_err("`reaches` instantiates `S[5].f`");
     assert_eq!(error.kind, MonoErrorKind::Instantiation, "{error}");

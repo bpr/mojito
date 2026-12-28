@@ -171,29 +171,29 @@ fn a_call_through_a_generic_allocation_runs_through_the_dialects() {
 /// (`GeneratorModule::of_module`) clones into instances that lower as those
 /// placed after elaboration do: the same ops, each at the same one
 /// location, with the same call sites and no name but an error slot's,
-/// across a compile-time `if`'s splice and a call-site chain. The second
-/// elaboration runs on the program emitted again.
+/// across a compile-time `if`'s splice and a call-site chain. Each
+/// elaboration runs on a compile of its own.
 #[test]
 fn generators_placed_before_elaboration_lower_as_placed_after_it() {
     use mojito::dialect::lowering_detail::place_for_lowering;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::printable::Printable;
-    use mojito::native::elaborate::Placing;
     use mojito::token::SourceSpan;
 
     for path in [
         "assets/ok/reflection_source_location.mojo",
         "assets/ok/variadic_pack_upstream_spellings.mojo",
     ] {
-        let compiled = Compiler::default()
-            .compile_path(Path::new(path))
-            .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
-        let locate = |span: &SourceSpan| compiled.source_point(span);
-        let lowered = |place: Option<&Placing<'_>>| {
-            let elaborated = place.map_or_else(
-                || compiled.elaborate_generators(),
-                |place| compiled.elaborate_generators_placed(place),
-            );
+        let lowered = |placed: bool| {
+            let compiled = Compiler::default()
+                .compile_path(Path::new(path))
+                .unwrap_or_else(|error| panic!("{path} compiles: {error}"));
+            let locate = |span: &SourceSpan| compiled.source_point(span);
+            let elaborated = if placed {
+                compiled.elaborate_generators_placed(&locate)
+            } else {
+                compiled.elaborate_generators()
+            };
             let (mut ctx, elaborated) =
                 elaborated.unwrap_or_else(|error| panic!("{path} elaborates: {error}"));
             let module = elaborated.module;
@@ -201,12 +201,12 @@ fn generators_placed_before_elaboration_lower_as_placed_after_it() {
                 .unwrap_or_else(|error| panic!("{path} places: {}", error.disp(&ctx)));
             module.get_operation().disp(&ctx).to_string()
         };
-        let placed = lowered(Some(&locate));
+        let placed = lowered(true);
         assert!(
             placed.contains("line: "),
             "{path}: the module prints its locations"
         );
-        assert_eq!(placed, lowered(None), "{path}");
+        assert_eq!(placed, lowered(false), "{path}");
     }
 }
 

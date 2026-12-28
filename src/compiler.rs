@@ -38,11 +38,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// and ownership analysis and is therefore ready for any backend.
 ///
 /// It holds the program's one module, as the check of lifetimes left it, its
-/// destructors inserted, in the context the program was checked in. The first
-/// elaboration takes the module and runs the passes left before the
-/// elaborator, and the elaborator, on it in place, as upstream's pass manager
-/// runs over one module. A second one emits the program again, into a context
-/// of its own.
+/// destructors inserted, in the context the program was checked in. A
+/// consumer takes the module and runs the passes left before the elaborator,
+/// and the elaborator, on it in place, as upstream's pass manager runs once
+/// over a compile's one module. A second consumer is an error: a program read
+/// twice is compiled twice.
 #[derive(Debug)]
 pub struct CompiledProgram {
     checked: CheckedProgram,
@@ -52,7 +52,7 @@ pub struct CompiledProgram {
     /// The functions of [`Self::functions`] each emission unit defined, in
     /// unit order.
     units: Vec<std::ops::Range<usize>>,
-    /// The module `check-lifetimes` left, until a consumer takes it
+    /// The module `check-lifetimes` left, until its one consumer takes it
     /// ([`Self::checked_module`]).
     module: Mutex<Option<ProgramModule>>,
     /// The native target the elaborator answers layout queries for.
@@ -142,8 +142,9 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// When a pass before the elaborator refuses the program's own bodies,
-    /// and when it does not elaborate or the elaborator refuses an instance
+    /// When the program's module was already taken, when a pass before the
+    /// elaborator refuses the program's own bodies, and when it does not
+    /// elaborate or the elaborator refuses an instance
     /// ([`crate::native::elaborate::Elaborated::whole`]).
     pub fn elaborate_generators(&self) -> Result<(Context, Elaborated), CompilerError> {
         Ok(self.elaborate_placed(None)?)
@@ -219,8 +220,8 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// A refusal of a pass up to `stage`, or the verifier's findings after
-    /// one; at [`ModuleStage::Concrete`], as [`Self::elaborate_generators`].
+    /// When the program's module was already taken; a refusal of a pass up to
+    /// `stage`, or the verifier's findings after one; at [`ModuleStage::Concrete`], as [`Self::elaborate_generators`].
     pub fn module_at(&self, stage: ModuleStage) -> Result<(Context, ModuleOp), CompilerError> {
         let ProgramModule { ctx, module } = match stage {
             ModuleStage::Lifetimes => self.checked_module().map_err(CompilerError::Verify)?,
@@ -262,8 +263,8 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// When the program does not elaborate, the package does not link, or
-    /// the artifact does not verify.
+    /// When the program's module was already taken, the program does not
+    /// elaborate, the package does not link, or the artifact does not verify.
     pub fn emit_mir(&self) -> Result<String, CompilerError> {
         let ProgramModule { mut ctx, module } =
             self.elaborable_module().map_err(CompilerError::Verify)?;
@@ -285,28 +286,19 @@ impl CompiledProgram {
             .map_err(|error| CompilerError::Verify(vec![error.to_string()]))
     }
 
-    /// The program's module as `check-lifetimes` leaves it, its ownership
-    /// checked and its destructors inserted: the one the compile checked,
-    /// the first time, and the program emitted and checked again after, in a
-    /// new context.
+    /// The program's one module as `check-lifetimes` left it, its ownership
+    /// checked and its destructors inserted, with the context it was checked
+    /// in.
+    ///
+    /// # Errors
+    ///
+    /// When it was already taken.
     fn checked_module(&self) -> Result<ProgramModule, Vec<String>> {
-        let held = self
-            .module
+        self.module
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        held.map_or_else(
-            || {
-                let ctx = registered_context();
-                emit_and_check(ctx, &self.checked, &self.declarations, &self.sources)
-                    .map(|(program, _)| program)
-                    .map_err(|error| match error {
-                        CompilerError::Verify(findings) => findings,
-                        error => vec![error.to_string()],
-                    })
-            },
-            Ok,
-        )
+            .take()
+            .ok_or_else(|| vec!["its module was already taken, and a compile has one".to_string()])
     }
 
     /// [`Self::checked_module`] after `lower-lit`
@@ -314,7 +306,8 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// Its refusal, or the verifier's finding after it.
+    /// As [`Self::checked_module`]; its refusal, or the verifier's finding
+    /// after it.
     fn lit_lowered_module(&self) -> Result<ProgramModule, Vec<String>> {
         let ProgramModule { mut ctx, module } = self.checked_module()?;
         let findings =
@@ -334,8 +327,8 @@ impl CompiledProgram {
     ///
     /// # Errors
     ///
-    /// A refusal of `lower-lit` or of a pass, or the verifier's findings
-    /// after one, naming it.
+    /// As [`Self::checked_module`]; a refusal of `lower-lit` or of a pass, or
+    /// the verifier's findings after one, naming it.
     fn elaborable_module(&self) -> Result<ProgramModule, Vec<String>> {
         use crate::dialect::transforms::pre_elaboration::{PipelineInputs, run_pipeline};
         let ProgramModule { mut ctx, module } = self.lit_lowered_module()?;
@@ -468,11 +461,6 @@ impl CheckedSource {
     #[must_use]
     pub const fn checked(&self) -> &CheckedProgram {
         &self.checked
-    }
-    /// The checked program, by value.
-    #[must_use]
-    pub fn into_checked(self) -> CheckedProgram {
-        self.checked
     }
     /// The program's own statements as the check saw them, elaborated; an
     /// imported package's declarations are not among them.

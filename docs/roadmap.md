@@ -1412,28 +1412,8 @@ copies.
 - A package holds what its declarations' ops hold as the dialects do since
   R3571 (2026-12-28), read into each context on first use
   (`mojito_dialect::bytecode`), beside the `Ty`s the check still reads.
-
-- [ ] **R3735 A compiled program read twice is emitted again, into a second
-  context**
-
-  Slice W7.1b of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's pass manager runs once over a compile's one module. Mojito's
-    `CompiledProgram::checked_module` emits the program again for a second
-    reader, from facts that will be nodes of the first context.
-  - Only tests read one twice. They are 33 functions:
-    - `tests/compiler_test.rs` (12) and `tests/artifact_exec_test.rs` (3).
-    - `mojito-native`'s `mono/tests.rs` (7).
-    - `tests/pliron_backend_test.rs` (3), `tests/heavy/` (3), and
-      `tests/pliron_opt_regression_test.rs` (2).
-    - `tests/artifact_conformance_test.rs`, `tests/corpus_test.rs`, and
-      `tests/dialect_test.rs` (1 each).
-  - `emitted` in `tests/emit_test.rs` emits a compiled program into a context
-    of its own too.
-  - `CheckedSource::into_checked` gives the program without its context.
-  - Have each test compile its program again, and make a second read an error.
-  - Done when no compile emits its program into two contexts.
-  - Depends on R3566 (W7.1).
-  - Model: Opus, Not Planned.
+- A compile emits its program into one context, and its module is read once,
+  since R3735 (2026-12-28), the last entry of this part.
 
 ### The Check Types With The Dialects' Types: Expressions And Facts
 

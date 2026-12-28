@@ -139,7 +139,8 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
     let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
         .unwrap_or_else(|error| panic!("{rel}: reads: {error}"));
     let compiler = Compiler::default().with_target(host_target());
-    let compiled = match compiler.compile_source(&source, Path::new(rel)) {
+    let compile = || compiler.compile_source(&source, Path::new(rel));
+    let compiled = match compile() {
         Ok(compiled) => compiled,
         Err(error) => return Outcome::Refused(format!("does not compile: {error}")),
     };
@@ -154,7 +155,7 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         .collect();
     let options = CompileOptions {
         entries,
-        sources: vec![(rel.to_string(), source)],
+        sources: vec![(rel.to_string(), source.clone())],
         target: host_target(),
         trace_lifecycle: false,
     };
@@ -176,11 +177,12 @@ fn run_through_dialects(rel: &str, status: &str) -> Outcome {
         return Outcome::Diverged(format!("emission: {error}"));
     }
     let run = run_executable(&exe, fixture_stdin(rel), &[]);
+    let again = compile().expect("a fixture compiles as it did");
     let (code, stdout, stderr) = if status == "exe-differential" {
-        let (stdout, stderr) = vm_run(rel, &compiler, &compiled);
+        let (stdout, stderr) = vm_run(rel, &compiler, &again);
         (0, Some(stdout), stderr)
     } else {
-        let (category, stderr) = vm_trap(rel, &compiler, &compiled);
+        let (category, stderr) = vm_trap(rel, &compiler, &again);
         (i32::from(category.exit_code()), None, stderr)
     };
     let ran_stdout = String::from_utf8_lossy(&run.stdout);

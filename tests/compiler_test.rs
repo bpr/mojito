@@ -266,13 +266,16 @@ fn generic_struct_methods_are_instantiated_per_instance() {
     // branch there. `_unqualified_type_name[Self]` is spelled per instance
     // the same way.
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            "from std.reflection.type_info import _unqualified_type_name\n\nstruct Box[T: Copyable & Deinitable](Copyable, Movable):\n    var value: Self.T\n\n    @no_inline\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n    @no_inline\n    def type_name(self) -> String:\n        return String(_unqualified_type_name[Self]())\n\n    @no_inline\n    def kind(self) -> String:\n        comptime if Self.T == Int:\n            return String(\"int box\")\n        else:\n            return String(\"other box\")\n\ndef main():\n    var a = Box[Int](7)\n    var b = Box(String(\"seven\"))\n    print(a.type_name(), b.type_name())\n    print(a.kind(), b.kind())\n",
-            std::path::Path::new("/tmp/mojito_generic_struct_instances.mojo"),
-        )
-        .expect("compile the generic struct");
-    let targets = resolved_callables(program.checked());
+    let program = || {
+        compiler
+            .compile_source(
+                "from std.reflection.type_info import _unqualified_type_name\n\nstruct Box[T: Copyable & Deinitable](Copyable, Movable):\n    var value: Self.T\n\n    @no_inline\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n    @no_inline\n    def type_name(self) -> String:\n        return String(_unqualified_type_name[Self]())\n\n    @no_inline\n    def kind(self) -> String:\n        comptime if Self.T == Int:\n            return String(\"int box\")\n        else:\n            return String(\"other box\")\n\ndef main():\n    var a = Box[Int](7)\n    var b = Box(String(\"seven\"))\n    print(a.type_name(), b.type_name())\n    print(a.kind(), b.kind())\n",
+                std::path::Path::new("/tmp/mojito_generic_struct_instances.mojo"),
+            )
+            .expect("compile the generic struct")
+    };
+    let first = program();
+    let targets = resolved_callables(first.checked());
     assert!(
         targets
             .values()
@@ -280,7 +283,7 @@ fn generic_struct_methods_are_instantiated_per_instance() {
             .all(|target| target == "Box.kind"),
         "every instance's call names the template: {targets:?}"
     );
-    let parametric = names_at(&program, ModuleStage::Lifetimes);
+    let parametric = names_at(&first, ModuleStage::Lifetimes);
     for template in ["Box.kind", "Box.type_name"] {
         assert_eq!(
             parametric
@@ -291,7 +294,7 @@ fn generic_struct_methods_are_instantiated_per_instance() {
             "the emitter keeps the one template {template}: {parametric:?}"
         );
     }
-    let concrete = names_at(&program, ModuleStage::Concrete);
+    let concrete = names_at(&program(), ModuleStage::Concrete);
     // An instance that never reads `self` drops it (`kind$REMOVED$ARG`).
     let instances: std::collections::BTreeSet<&str> = concrete
         .iter()
@@ -307,7 +310,7 @@ fn generic_struct_methods_are_instantiated_per_instance() {
         2,
         "one instance per struct instance: {instances:?}"
     );
-    let output = compiler.execute(&program).expect("run the instances");
+    let output = compiler.execute(&program()).expect("run the instances");
     assert_eq!(
         output.output,
         "Box[SIMD[DType.int, 1]] Box[String]\nint box other box\n"
@@ -321,15 +324,18 @@ fn overloaded_constructor_family_is_instantiated_as_one_overload_set() {
     // names; the elaborator instantiates each selected member for the
     // instance, and the nested `def` it lifts is no constructor.
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            "struct Box[T: Copyable & Deinitable](Copyable, Movable):\n    var value: Self.T\n\n    @no_inline\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n    @no_inline\n    def __init__(out self, var value: Self.T, twice: Bool):\n        @no_inline\n        def same(flag: Bool) -> Bool:\n            return flag\n        var kept = same(twice)\n        self.value = value^\n\n    @no_inline\n    def kind(self) -> String:\n        comptime if Self.T == Int:\n            return String(\"int\")\n        else:\n            return String(\"other\")\n\ndef main():\n    var a = Box[Int](7)\n    var b = Box[Int](8, True)\n    print(a.kind(), b.kind())\n",
-            std::path::Path::new("/tmp/mojito_constructor_family_clones.mojo"),
-        )
-        .expect("compile the constructor family");
+    let program = || {
+        compiler
+            .compile_source(
+                "struct Box[T: Copyable & Deinitable](Copyable, Movable):\n    var value: Self.T\n\n    @no_inline\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n    @no_inline\n    def __init__(out self, var value: Self.T, twice: Bool):\n        @no_inline\n        def same(flag: Bool) -> Bool:\n            return flag\n        var kept = same(twice)\n        self.value = value^\n\n    @no_inline\n    def kind(self) -> String:\n        comptime if Self.T == Int:\n            return String(\"int\")\n        else:\n            return String(\"other\")\n\ndef main():\n    var a = Box[Int](7)\n    var b = Box[Int](8, True)\n    print(a.kind(), b.kind())\n",
+                std::path::Path::new("/tmp/mojito_constructor_family_clones.mojo"),
+            )
+            .expect("compile the constructor family")
+    };
     // The nested `def` lifts beside the member that declares it.
     let family = |name: &str| name.starts_with("Box.__init__$ov$") && !name.ends_with("$same");
-    let targets = resolved_callables(program.checked());
+    let first = program();
+    let targets = resolved_callables(first.checked());
     let selected: std::collections::BTreeSet<&str> = targets
         .values()
         .map(String::as_str)
@@ -340,7 +346,7 @@ fn overloaded_constructor_family_is_instantiated_as_one_overload_set() {
         2,
         "each construction names its own member: {targets:?}"
     );
-    let names = names_at(&program, ModuleStage::Concrete);
+    let names = names_at(&first, ModuleStage::Concrete);
     for target in selected {
         let member = target.strip_prefix("Box.").expect("a Box member");
         assert!(
@@ -349,7 +355,7 @@ fn overloaded_constructor_family_is_instantiated_as_one_overload_set() {
         );
     }
     let output = compiler
-        .execute(&program)
+        .execute(&program())
         .expect("run the constructor family");
     assert_eq!(output.output, "int int\n");
 }
@@ -391,13 +397,15 @@ fn instance_members_are_instantiated_from_their_templates() {
     // `__iter__` — is a template the emitter keeps once, which the elaborator
     // instantiates for the instance.
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            "from std.reflection.type_info import _unqualified_type_name\n\nstruct Box[T: Copyable & Deinitable](Copyable, Equatable where conforms_to(T, Equatable), Movable, Sized, Writable where conforms_to(T, Writable)):\n    var value: Self.T\n\n    @no_inline\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n    @no_inline\n    def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):\n        return self.value == other.value\n\n    @no_inline\n    def __len__(self) -> Int:\n        comptime if Self.T == Int:\n            return 1\n        else:\n            return 2\n\n    @no_inline\n    def write_repr_to(self, mut writer: Some[Writer]) where conforms_to(Self.T, Writable):\n        writer.write(_unqualified_type_name[Self](), \"(\", repr(self.value), \")\")\n\ndef main():\n    var a = Box[Int](7)\n    print(a == Box[Int](7), len(a), repr(a))\n    var xs: List[Int] = [1, 2]\n    xs[0] = 5\n    var total = 0\n    for x in xs:\n        total += x\n    print(total)\n",
-            std::path::Path::new("/tmp/mojito_instance_clone_dispatch.mojo"),
-        )
-        .expect("compile the instance dispatch program");
-    let parametric = names_at(&program, ModuleStage::Lifetimes);
+    let program = || {
+        compiler
+            .compile_source(
+                "from std.reflection.type_info import _unqualified_type_name\n\nstruct Box[T: Copyable & Deinitable](Copyable, Equatable where conforms_to(T, Equatable), Movable, Sized, Writable where conforms_to(T, Writable)):\n    var value: Self.T\n\n    @no_inline\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n    @no_inline\n    def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Equatable):\n        return self.value == other.value\n\n    @no_inline\n    def __len__(self) -> Int:\n        comptime if Self.T == Int:\n            return 1\n        else:\n            return 2\n\n    @no_inline\n    def write_repr_to(self, mut writer: Some[Writer]) where conforms_to(Self.T, Writable):\n        writer.write(_unqualified_type_name[Self](), \"(\", repr(self.value), \")\")\n\ndef main():\n    var a = Box[Int](7)\n    print(a == Box[Int](7), len(a), repr(a))\n    var xs: List[Int] = [1, 2]\n    xs[0] = 5\n    var total = 0\n    for x in xs:\n        total += x\n    print(total)\n",
+                std::path::Path::new("/tmp/mojito_instance_clone_dispatch.mojo"),
+            )
+            .expect("compile the instance dispatch program")
+    };
+    let parametric = names_at(&program(), ModuleStage::Lifetimes);
     // `write_repr_to` is overloaded with the stub of `Writable`'s default
     // it provides, so its symbol spells its signature.
     for template in ["Box.__len__", "Box.__eq__", "Box.write_repr_to"] {
@@ -413,7 +421,7 @@ fn instance_members_are_instantiated_from_their_templates() {
         parametric.iter().all(|name| !name.contains("$y")),
         "no member is cloned above the elaborator: {parametric:?}"
     );
-    let concrete = names_at(&program, ModuleStage::Concrete);
+    let concrete = names_at(&program(), ModuleStage::Concrete);
     // An instance that removed an unread argument is the member's reduced
     // generator (`Box$mono$TInt.__len__$REMOVED$ARG`).
     for instance in ["Box$mono$TInt.__len__", "Box$mono$TInt.__eq__"] {
@@ -425,7 +433,7 @@ fn instance_members_are_instantiated_from_their_templates() {
         );
     }
     let output = compiler
-        .execute(&program)
+        .execute(&program())
         .expect("run the instance dispatch program");
     assert_eq!(output.output, "True 1 Box[SIMD[DType.int, 1]](Int(7))\n7\n");
 }
@@ -1103,37 +1111,44 @@ fn owned_pack_iteration_over_linear_elements_is_rejected() {
 }
 
 #[test]
-fn compiled_program_emits_the_same_artifact_twice() {
+fn a_program_compiled_twice_emits_the_same_artifact() {
     let compiler = Compiler::default();
-    let compiled = compiler
-        .compile_unlinked("def main():\n    print(42)\n")
-        .expect("compile");
-    let first = compiled.emit_mir().expect("emit the artifact");
-    let second = compiled.emit_mir().expect("repeat emission");
-    assert_eq!(first, second);
+    let artifact = || {
+        compiler
+            .compile_unlinked("def main():\n    print(42)\n")
+            .expect("compile")
+            .emit_mir()
+            .expect("emit the artifact")
+    };
+    let first = artifact();
+    assert_eq!(first, artifact());
     assert!(first.starts_with("builtin.module"));
     assert!(first.ends_with('\n'));
     assert!(!first.ends_with("\n\n"));
 }
 
-/// The first elaboration takes the module the compile checked; a consumer
-/// after it, and a second run, read the program emitted again.
+/// A compile has one module, which its first consumer takes, so every read
+/// after it is an error.
 #[test]
-fn compiled_program_runs_again_after_its_module_is_taken() {
+fn a_compiled_programs_module_is_read_once() {
     let compiler = Compiler::default();
     let compiled = compiler
-        .compile_unlinked(
-            "def twice[T: Copyable](x: T) -> List[T]:\n    return [x.copy(), x.copy()]\n\n\ndef main():\n    print(len(twice(String(\"a\"))), twice(4)[1])\n",
-        )
+        .compile_unlinked("def main():\n    print(42)\n")
         .expect("compile");
     let first = compiler.execute(&compiled).expect("execute");
-    assert_eq!(first.output, "2 4\n");
-    compiled
-        .module_at(ModuleStage::Elaborable)
-        .map(drop)
-        .expect("the program is emitted again");
-    let second = compiler.execute(&compiled).expect("execute again");
-    assert_eq!(second.output, first.output);
+    assert_eq!(first.output, "42\n");
+    for second in [
+        compiler.execute(&compiled).map(drop),
+        compiled.module_at(ModuleStage::Lifetimes).map(drop),
+        compiled.elaborate_generators().map(drop),
+        compiled.emit_mir().map(drop),
+    ] {
+        let error = second.expect_err("the module was taken");
+        assert_eq!(
+            error.to_string(),
+            "invalid checked program: its module was already taken, and a compile has one"
+        );
+    }
 }
 
 #[test]
@@ -2055,18 +2070,20 @@ fn hash_leaf_instantiates_the_hasher_template_per_vector_type() {
     // it.
     let source = "def h[dt: DType, n: Int](v: SIMD[dt, n]) -> UInt64:\n    return hash(v)\n\ndef main():\n    print(h[DType.int32, 4](SIMD[DType.int32, 4](1, 2, 3, 4)))\n    print(h[DType.uint8, 1](UInt8(5)))\n";
     let compiler = Compiler::default();
-    let program = compile_entry(&compiler, source);
+    let program = || compile_entry(&compiler, source);
     assert_eq!(
-        compiler.execute(&program).expect("execute").output,
+        compiler.execute(&program()).expect("execute").output,
         "11760906910753778828\n649810281545677513\n"
     );
     assert!(
-        names_at(&program, ModuleStage::Lifetimes)
+        names_at(&program(), ModuleStage::Lifetimes)
             .iter()
             .all(|name| !name.contains("._update_with_simd$") && !name.starts_with("h$")),
         "neither the def nor a hasher leaf is cloned above the elaborator"
     );
-    let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+    let (ctx, module) = program()
+        .module_at(ModuleStage::Concrete)
+        .expect("elaborate");
     let leaves: Vec<String> = module_ops::functions(&ctx, module)
         .into_iter()
         .filter(|(name, _)| name.contains("AHasher") && name.contains("._update_with_simd$"))
@@ -3597,21 +3614,25 @@ fn body_fact_carry_over_lowers_the_same_program() {
             .join("assets/ok")
             .join(fixture);
         let carrying = Compiler::default();
-        let carried = carrying
-            .compile_path(&path)
-            .unwrap_or_else(|error| panic!("{fixture} with carry-over: {error}"));
+        let carried = || {
+            carrying
+                .compile_path(&path)
+                .unwrap_or_else(|error| panic!("{fixture} with carry-over: {error}"))
+        };
         let inferring = Compiler::default().with_body_fact_reuse(false);
-        let inferred = inferring
-            .compile_path(&path)
-            .unwrap_or_else(|error| panic!("{fixture} without carry-over: {error}"));
+        let inferred = || {
+            inferring
+                .compile_path(&path)
+                .unwrap_or_else(|error| panic!("{fixture} without carry-over: {error}"))
+        };
         assert_eq!(
-            renumber_binding_identities(&carried.emit_mir().expect("emit")),
-            renumber_binding_identities(&inferred.emit_mir().expect("emit")),
+            renumber_binding_identities(&carried().emit_mir().expect("emit")),
+            renumber_binding_identities(&inferred().emit_mir().expect("emit")),
             "{fixture}: the lowered program differs"
         );
         assert_eq!(
-            carrying.execute(&carried).expect("execute").output,
-            inferring.execute(&inferred).expect("execute").output,
+            carrying.execute(&carried()).expect("execute").output,
+            inferring.execute(&inferred()).expect("execute").output,
             "{fixture}: the output differs"
         );
     }
@@ -3940,6 +3961,7 @@ fn the_bundled_library_is_imported_from_its_compiled_package() {
         names_at(&imported, ModuleStage::Lifetimes),
         ["main", "__toplevel__"]
     );
+    let imported = importing.compile_source(source, entry).expect("compile");
     let checking = Compiler::default().with_std_package(false);
     let checked = checking.compile_source(source, entry).expect("compile");
     assert!(checked.imported_package().is_none());
@@ -4120,13 +4142,15 @@ fn a_package_reads_back_to_the_bytes_it_was_written_as() {
 #[test]
 fn elaboration_counts_name_generators_and_their_instances() {
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            "struct Box[T: Copyable & Deinitable](Movable):\n    var v: Self.T\n    @no_inline\n    def __init__(out self, v: Self.T):\n        self.v = v.copy()\n    @no_inline\n    def get(self) -> Self.T:\n        return self.v.copy()\n\n@no_inline\ndef twice[T: Copyable & Deinitable](x: T) -> T:\n    return x.copy()\n\ndef main():\n    var a = Box[Int](1)\n    var b = Box[Int](2)\n    print(twice(a.get()) + twice(b.get()))\n    print(twice(String(\"s\")))\n",
-            std::path::Path::new("/tmp/mojito_elaboration_counts.mojo"),
-        )
-        .expect("compile the generators");
-    let (ctx, concrete) = program.elaborate_generators().expect("elaborate");
+    let program = || {
+        compiler
+            .compile_source(
+                "struct Box[T: Copyable & Deinitable](Movable):\n    var v: Self.T\n    @no_inline\n    def __init__(out self, v: Self.T):\n        self.v = v.copy()\n    @no_inline\n    def get(self) -> Self.T:\n        return self.v.copy()\n\n@no_inline\ndef twice[T: Copyable & Deinitable](x: T) -> T:\n    return x.copy()\n\ndef main():\n    var a = Box[Int](1)\n    var b = Box[Int](2)\n    print(twice(a.get()) + twice(b.get()))\n    print(twice(String(\"s\")))\n",
+                std::path::Path::new("/tmp/mojito_elaboration_counts.mojo"),
+            )
+            .expect("compile the generators")
+    };
+    let (ctx, concrete) = program().elaborate_generators().expect("elaborate");
     let counts = &concrete.counts;
     let sizes = concrete_sizes(&ctx, concrete.module);
     let output = |name: &str| {
@@ -4144,7 +4168,7 @@ fn elaboration_counts_name_generators_and_their_instances() {
     };
     let twice = row("twice");
     assert_eq!(twice.instances, 2);
-    let (generators, module) = program
+    let (generators, module) = program()
         .module_at(ModuleStage::Elaborable)
         .expect("lower the generators");
     let (template, _) = body_size(
@@ -4796,14 +4820,18 @@ fn automatic_inline_inlines_an_undecorated_capturing_nested_def() {
             "def outer(x: Int) -> Int:\n    var y = x\n    {decoration}def get() {{imm y}} -> Int:\n        return y + 1\n    return get()\n\ndef counter() -> Int:\n    var c = 0\n    {decoration}def bump() {{mut c}}:\n        c += 3\n    bump()\n    bump()\n    return c\n\ndef main():\n    print(outer(4))\n    print(counter())\n"
         );
         let compiler = Compiler::default();
-        let program = compiler
-            .compile_source(
-                &source,
-                std::path::Path::new("/tmp/mojito_nested_def_inline.mojo"),
-            )
-            .expect("compile the nested defs");
-        assert_eq!(compiler.execute(&program).expect("run").output, "5\n6\n");
-        let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+        let program = || {
+            compiler
+                .compile_source(
+                    &source,
+                    std::path::Path::new("/tmp/mojito_nested_def_inline.mojo"),
+                )
+                .expect("compile the nested defs")
+        };
+        assert_eq!(compiler.execute(&program()).expect("run").output, "5\n6\n");
+        let (ctx, module) = program()
+            .module_at(ModuleStage::Concrete)
+            .expect("elaborate");
         module_ops::functions(&ctx, module)
             .into_iter()
             .filter(|(name, _)| !name.contains("$__storage."))
@@ -4824,14 +4852,16 @@ fn concrete_dead_symbols_removes_an_inlined_method_of_a_live_struct() {
     // `EliminateDeadSymbols` removes any symbol nothing references.
     let source = "@fieldwise_init\nstruct P(Copyable):\n    var x: Int\n\n    def get(self) -> Int:\n        return self.x + 1\n\n@no_inline\ndef show(p: P):\n    print(p.x)\n\ndef main():\n    var p = P(3)\n    print(p.get())\n    show(p)\n";
     let compiler = Compiler::default();
-    let program = compiler
-        .compile_source(
-            source,
-            std::path::Path::new("/tmp/mojito_dead_inlined_method.mojo"),
-        )
-        .expect("compile the inlined method");
-    assert_eq!(compiler.execute(&program).expect("run").output, "4\n3\n");
-    let mut names = names_at(&program, ModuleStage::Concrete);
+    let program = || {
+        compiler
+            .compile_source(
+                source,
+                std::path::Path::new("/tmp/mojito_dead_inlined_method.mojo"),
+            )
+            .expect("compile the inlined method")
+    };
+    assert_eq!(compiler.execute(&program()).expect("run").output, "4\n3\n");
+    let mut names = names_at(&program(), ModuleStage::Concrete);
     assert!(names.iter().any(|name| name == "show"));
     names.retain(|name| name.starts_with("P."));
     assert_eq!(names, Vec::<String>::new());
@@ -4847,12 +4877,14 @@ fn an_owned_argument_is_the_callers_temporary() {
     // collector is memory-only too.
     let source = "@fieldwise_init\nstruct Big(TrivialRegisterPassable):\n    var v: SIMD[DType.float64, 64]\n    var n: Int\n\n@fieldwise_init\nstruct Small(TrivialRegisterPassable):\n    var a: Int\n    var n: Int\n\n@fieldwise_init\nstruct Pt(Copyable, Movable):\n    var x: Int\n    var y: Int\n\n@no_inline\ndef big(var b: Big) -> Int:\n    b.n += 1\n    return b.n\n\n@no_inline\ndef small(var s: Small) -> Int:\n    return s.n + 1\n\n@no_inline\ndef memory_only(var p: Pt) -> Int:\n    return p.x + 1\n\n@no_inline\ndef count(var **kwargs: Int) -> Int:\n    return len(kwargs)\n\ndef main():\n    var b = Big(SIMD[DType.float64, 64](1.0), 41)\n    print(big(b), b.n)\n    print(small(Small(1, 2)))\n    var p = Pt(1, 2)\n    print(memory_only(p.copy()), p.y)\n    print(count(a=1, b=2))\n";
     let compiler = Compiler::default();
-    let program = compile_entry(&compiler, source);
+    let program = || compile_entry(&compiler, source);
     assert_eq!(
-        compiler.execute(&program).expect("run").output,
+        compiler.execute(&program()).expect("run").output,
         "42 41\n3\n2 2\n2\n"
     );
-    let (ctx, module) = program.module_at(ModuleStage::Concrete).expect("elaborate");
+    let (ctx, module) = program()
+        .module_at(ModuleStage::Concrete)
+        .expect("elaborate");
     let collector = argument_type(&ctx, module_ops::function(&ctx, module, "count"), 0);
     assert!(
         isa::<PointerType>(&ctx, collector),

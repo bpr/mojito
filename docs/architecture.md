@@ -349,11 +349,12 @@ context, as upstream's tools make one `MLIRContext`: the driver makes it
 before the check (`mojito_dialect::registered_context`), the checker borrows it
 (`Checker`'s `ctx`, upstream's `SharedState::getContext`), and the emitter, the
 passes, and the elaborator then build and run in it. An imported package's
-bodies are still finished in a context of their own (roadmap R3522). The first consumer that
-runs passes on takes the module (`CompiledProgram::checked_module`), so `run`
-and a native compile neither export nor import the program's own bodies; a
-later one, which only a test is, emits and checks the program again into a
-second context, which gives the same module (roadmap R3735). A
+bodies are still finished in a context of their own (roadmap R3522). A consumer
+takes the module and runs passes on it (`CompiledProgram::checked_module`), so
+`run` and a native compile neither export nor import the program's own bodies.
+A compile's module is read once, as upstream's pass manager runs once over it:
+a second read of a `CompiledProgram` is an error, and a caller that needs two
+reads compiles twice. A
 consumer that inspects the ops takes the module itself:
 `Compiler::import_source` returns the one the emitter built, before any pass
 and with no ownership checked, and `CompiledProgram::module_at` the module at a

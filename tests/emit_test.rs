@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mojito::Compiler;
 use mojito::checked_package::Package;
-use mojito::compiler::{CompiledProgram, ImportedSource};
+use mojito::compiler::{CompiledProgram, ImportedSource, ModuleStage};
 use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::import::STD_PACKAGE;
@@ -75,10 +75,9 @@ use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
-use mojito::dialect::registered_context;
+use mojito::dialect::transforms::pre_elaboration::check_lit_pipeline;
 use mojito::dialect::transforms::verify_parameters::verify_parameters;
-use mojito::emission::emit_declared_program;
-use mojito::emit::{EmitInput, EmittedProgram, emit_unit};
+use mojito::emit::{EmitInput, emit_unit};
 use mojito::origin::OriginParamId;
 use mojito::types::ParamDecl;
 
@@ -9094,33 +9093,33 @@ fn storage_members(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The names of the functions `compiled` emits, in its module's order.
+/// The names of the functions `compiled` emitted, in its module's order: the
+/// check of lifetimes adds and removes none.
 fn emitted_names(compiled: &CompiledProgram) -> Vec<String> {
-    emitted(compiled).1.functions
+    let (ctx, module) = compiled
+        .module_at(ModuleStage::Lifetimes)
+        .expect("the module is not taken");
+    module_ops::names(&ctx, module)
 }
 
-/// `compiled` emitted, with the context that holds its module.
-fn emitted(compiled: &CompiledProgram) -> (Context, EmittedProgram) {
-    let mut ctx = registered_context();
-    let program = emit_declared_program(
-        &mut ctx,
-        compiled.checked(),
-        compiled.declarations(),
-        &|span| compiled.source_point(span),
-    )
-    .unwrap_or_else(|errors| panic!("not emitted: {errors:?}"));
-    (ctx, program)
-}
-
-/// `source` compiles and emits each of `bodies`, none loading a value
-/// nothing uses ([`reads_for_nothing`]), and its module verifies.
+/// `source` emits each of `bodies`, none loading a value nothing uses
+/// ([`reads_for_nothing`]), and its module verifies and passes the check of
+/// lifetimes, as a compile runs it on the module the emitter built.
 fn emits(source: &str, bodies: &[&str]) {
-    let (ctx, EmittedProgram { module, .. }) = emitted(&compile(source));
+    let ImportedSource {
+        mut ctx, module, ..
+    } = Compiler::default()
+        .import_source(source, Path::new("emit.mojo"))
+        .expect("the probe is emitted");
     for body in bodies {
         let op = module_ops::function(&ctx, module, body);
         loads_only_what_it_uses(&ctx, op).unwrap_or_else(|error| panic!("`{body}`: {error}"));
     }
     verify(&ctx, module).unwrap_or_else(|error| panic!("{error}"));
+    let findings = check_lit_pipeline(&mut ctx, module)
+        .unwrap_or_else(|error| panic!("{}", error.disp(&ctx)))
+        .expect("the probe's ownership checks");
+    assert_eq!(findings, Vec::<String>::new());
 }
 
 /// Verify `module` and, over it, the parameters its bodies name and the

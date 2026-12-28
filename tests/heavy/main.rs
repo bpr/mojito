@@ -37,8 +37,9 @@ mod dialect_path;
 mod support;
 
 use support::{
-    assert_jit_matches, compile_program, fixture_sources, fixture_stdin, has_compute_entry,
-    host_target, parallel_map, program_entries, ret_kind_name, run_executable, runtime_jit_symbols,
+    assert_jit_matches, compile_entry_roots, compile_program, fixture_sources, fixture_stdin,
+    has_compute_entry, host_target, parallel_map, ret_kind_name, run_executable,
+    runtime_jit_symbols,
 };
 
 /// The runtime-error fixtures whose run is undefined at the pin, by file stem.
@@ -100,23 +101,25 @@ fn scalar_capability_manifest_and_differential() {
         let compiler = Compiler::default()
             .with_target(host_target())
             .with_exports(["compute"]);
-        let compiled = compiler
-            .compile_source(&src, Path::new(&rel))
-            .unwrap_or_else(|error| panic!("{rel}: ok fixture must compile: {error}"));
+        let compiled = || {
+            compiler
+                .compile_source(&src, Path::new(&rel))
+                .unwrap_or_else(|error| panic!("{rel}: ok fixture must compile: {error}"))
+        };
         let options = CompileOptions {
             entries: vec!["compute".to_string()],
-            sources: vec![(rel.clone(), src)],
+            sources: vec![(rel.clone(), src.clone())],
             target: host_target(),
             trace_lifecycle: false,
         };
-        match compile_program(&compiled, &options) {
+        match compile_program(&compiled(), &options) {
             Err(error) => {
                 let detail = error.display_with_sources(&options.sources);
                 (rel, "compute".into(), "excluded".to_string(), detail)
             }
             Ok(module) => {
                 let execution = compiler
-                    .execute(&compiled)
+                    .execute(&compiled())
                     .unwrap_or_else(|error| panic!("{rel}: fixture must run on the VM: {error}"));
                 let printed = execution.output.trim().to_string();
                 let symbols = runtime_jit_symbols();
@@ -148,11 +151,13 @@ fn scalar_capability_manifest_and_differential() {
             );
         }
         let compiler = Compiler::default().with_target(host_target());
-        let compiled = compiler
-            .compile_source(&src, Path::new(&rel))
-            .unwrap_or_else(|error| panic!("{rel}: trap fixture must compile: {error}"));
+        let compiled = || {
+            compiler
+                .compile_source(&src, Path::new(&rel))
+                .unwrap_or_else(|error| panic!("{rel}: trap fixture must compile: {error}"))
+        };
         let vm_error = match compiler
-            .execute(&compiled)
+            .execute(&compiled())
             .expect_err("trap fixture must fail on the VM")
         {
             CompilerError::Runtime(error) => error,
@@ -167,11 +172,11 @@ fn scalar_capability_manifest_and_differential() {
         });
         let options = CompileOptions {
             entries: vec!["main".to_string()],
-            sources: vec![(rel.clone(), src)],
+            sources: vec![(rel.clone(), src.clone())],
             target: host_target(),
             trace_lifecycle: false,
         };
-        let mut module = compile_program(&compiled, &options)
+        let mut module = compile_program(&compiled(), &options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
         let dir = tempfile::tempdir().expect("tempdir");
         for (level, opt) in [("O0", OptLevel::O0), ("release", OptLevel::Release)] {
@@ -269,7 +274,8 @@ fn parity_exe_manifest_and_differential() {
     runnable.extend(fixture_sources("assets/extensions/ownership_ok"));
     let ok_rows = parallel_map(runnable, |(rel, src)| {
         let compiler = Compiler::default().with_target(host_target());
-        let Ok(compiled) = compiler.compile_source(&src, Path::new(&rel)) else {
+        let compile = || compiler.compile_source(&src, Path::new(&rel));
+        let Ok(compiled) = compile() else {
             // Historical module-scope snippets compile only through the test
             // suite's non-conforming snippet mode.
             return (
@@ -279,8 +285,8 @@ fn parity_exe_manifest_and_differential() {
                 "non-conforming-snippet".into(),
             );
         };
-        let entries = program_entries(&compiled);
-        if !entries.iter().any(|entry| entry == "main") {
+        let declared = &compiled.declarations().functions;
+        if !declared.iter().any(|entry| entry.lowered_name == "main") {
             return (
                 rel,
                 "-".into(),
@@ -288,21 +294,22 @@ fn parity_exe_manifest_and_differential() {
                 "no-main-entry".into(),
             );
         }
-        let options = CompileOptions {
-            entries,
-            sources: vec![(rel.clone(), src)],
+        let mut options = CompileOptions {
+            entries: Vec::new(),
+            sources: vec![(rel.clone(), src.clone())],
             target: host_target(),
             trace_lifecycle: false,
         };
         // The program compiled as `mojito compile` compiles it.
-        match compile_program(&compiled, &options) {
+        match compile_entry_roots(&compiled, &mut options) {
             Err(error) => {
                 let detail = error.display_with_sources(&options.sources);
                 (rel, "main".into(), "excluded".to_string(), detail)
             }
             Ok(mut module) => {
                 let stdin = fixture_stdin(&rel);
-                let (vm_output, vm_stderr) = vm_run(&rel, &compiler, &compiled);
+                let again = compile().expect("a fixture compiles as it did");
+                let (vm_output, vm_stderr) = vm_run(&rel, &compiler, &again);
                 let dir = tempfile::tempdir().expect("tempdir");
                 let asan_exe = dir.path().join("parity-asan");
                 module
@@ -357,7 +364,8 @@ fn parity_exe_manifest_and_differential() {
 
     let error_rows = parallel_map(fixture_sources("assets/runtime_error"), |(rel, src)| {
         let compiler = Compiler::default().with_target(host_target());
-        let Ok(compiled) = compiler.compile_source(&src, Path::new(&rel)) else {
+        let compile = || compiler.compile_source(&src, Path::new(&rel));
+        let Ok(compiled) = compile() else {
             return (
                 rel,
                 "-".into(),
@@ -366,16 +374,16 @@ fn parity_exe_manifest_and_differential() {
             );
         };
         let (category, expected_stderr) = vm_trap(&rel, &compiler, &compiled);
-        let entries = program_entries(&compiled);
-        let entry_detail = entries.join(",");
-        let options = CompileOptions {
-            entries,
-            sources: vec![(rel.clone(), src)],
+        let mut options = CompileOptions {
+            entries: Vec::new(),
+            sources: vec![(rel.clone(), src.clone())],
             target: host_target(),
             trace_lifecycle: false,
         };
-        let mut module = compile_program(&compiled, &options)
+        let again = compile().expect("a fixture compiles as it did");
+        let mut module = compile_entry_roots(&again, &mut options)
             .unwrap_or_else(|error| panic!("{}", error.display_with_sources(&options.sources)));
+        let entry_detail = options.entries.join(",");
         if UNDEFINED_RUNS
             .iter()
             .any(|stem| rel.ends_with(&format!("/{stem}.mojo")))
