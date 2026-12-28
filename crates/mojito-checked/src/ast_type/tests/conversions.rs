@@ -582,6 +582,32 @@ fn a_function_fulfills_a_contract_as_the_check_has_it() {
     );
 }
 
+/// Two contracts are one where each converts to the other over one list of
+/// parameters, whose `where` clauses are part of it.
+#[test]
+fn a_contract_is_one_over_a_list_of_parameters() {
+    let mut types: Vec<Ty> = as_types(functions()).collect();
+    types.extend(generic_functions());
+    types.push(Ty::int());
+    assert_pairs(
+        "is_same_contract",
+        &types,
+        |left, right| {
+            let converts =
+                |left: &Ty, right: &Ty| types::coerces(left, right) && types::coerces(right, left);
+            let erased = types::erase_generic_callable_binders;
+            match (erased(left), erased(right)) {
+                (Some((left_decls, left)), Some((right_decls, right))) => {
+                    left_decls == right_decls && converts(&left, &right)
+                }
+                (None, None) => converts(left, right),
+                _ => false,
+            }
+        },
+        |left, ctx, right| left.is_same_contract(ctx, right),
+    );
+}
+
 #[test]
 fn a_generic_functions_identity_is_as_the_check_has_it() {
     let types = generic_functions();

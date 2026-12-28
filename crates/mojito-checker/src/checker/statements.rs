@@ -970,7 +970,7 @@ impl Checker<'_> {
     /// not keeps the builtin operator path.
     pub(super) fn bound_inplace_operator(&self, ty: &Ty, op: InfixOp) -> bool {
         let Some(bounds) = self
-            .refined_bound(ty)
+            .refined_bound(self.asked(ty))
             .filter(|_| matches!(ty.kind(), TyKind::Param { .. }) || ty.kind().is_conditional())
         else {
             return false;
@@ -1296,7 +1296,9 @@ impl Checker<'_> {
                 // A parameter read through a value or a type (`make().n`,
                 // `v.length`, `v.dtype`) is upstream's `kgen.param.constant`,
                 // a register value no memory holds.
-                if self.reads_parameter_member(value) && self.is_trivial_register_passable(&found) {
+                if self.reads_parameter_member(value)
+                    && self.is_trivial_register_passable(self.asked(&found))
+                {
                     return Err(TypeError::NoMemoryOrigin {
                         ty: found.to_string(),
                         context: "'ref' binding".into(),
@@ -2463,7 +2465,7 @@ impl Checker<'_> {
                 if source_mode == mojito_checked::checked::IterationMode::Owned
                     && binding_plan.action
                         == mojito_checked::checked::IterationBindingAction::MoveValue
-                    && !self.is_deinitable(&binding_plan.binding_ty)
+                    && !self.is_deinitable(self.asked(&binding_plan.binding_ty))
                     && block_can_escape_owned_iteration(body, 0)
                 {
                     // Name the element's declared obligation so the rejection
@@ -2482,7 +2484,7 @@ impl Checker<'_> {
                 let linear_element = (source_mode == mojito_checked::checked::IterationMode::Owned
                     && binding_plan.action
                         == mojito_checked::checked::IterationBindingAction::MoveValue
-                    && !self.is_deinitable(&binding_plan.binding_ty))
+                    && !self.is_deinitable(self.asked(&binding_plan.binding_ty)))
                 .then(|| binding_plan.binding_ty.clone());
                 let binding_ty = binding_plan.binding_ty.clone();
                 self.record_at(iter.source_span()).iteration_protocol = Some(Box::new(protocol));
@@ -2839,7 +2841,7 @@ impl Checker<'_> {
         // source-level transfer. Preserve that constructor convention;
         // this marker is needed only for an actual Copyable place read.
         if reference.is_none()
-            && self.is_copyable(&found)
+            && self.is_copyable(self.asked(&found))
             && !self.storage_conversion_borrows_source(&found, Some(&target))
         {
             self.check_consuming(value, &found, "assignment target")?;
@@ -3537,9 +3539,9 @@ impl Checker<'_> {
             let verdict = if params[param].kind == mojito_ast::ast::ParamKind::Variadic {
                 None
             } else if let Some(opaque) = opaque {
-                self.archetype_verdict(opaque)
+                self.archetype_verdict(self.asked(opaque))
             } else {
-                self.destruction_verdict(ty)
+                self.destruction_verdict(self.asked(ty))
             };
             self.record_declaration_verdict(site, verdict);
         }
@@ -3987,16 +3989,17 @@ impl Checker<'_> {
                     .as_ref()
                     .is_none_or(|reference| reference.mutability != Mutability::Immutable)
             }),
-            copyable: captures
-                .iter()
-                .all(|capture| capture.kind != CaptureKind::Move || self.is_copyable(&capture.ty)),
+            copyable: captures.iter().all(|capture| {
+                capture.kind != CaptureKind::Move || self.is_copyable(self.asked(&capture.ty))
+            }),
             passability: if !fields.iter().all(|field| {
-                self.register_passability(&field.ty) == super::traits::RegisterPassability::Proven
+                self.register_passability(self.asked(&field.ty))
+                    == super::traits::RegisterPassability::Proven
             }) {
                 StoragePassability::MemoryOnly
             } else if fields
                 .iter()
-                .all(|field| self.is_trivial_register_passable(&field.ty))
+                .all(|field| self.is_trivial_register_passable(self.asked(&field.ty)))
             {
                 StoragePassability::TriviallyRegisterPassable
             } else {

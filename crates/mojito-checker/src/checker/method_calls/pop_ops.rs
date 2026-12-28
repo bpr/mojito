@@ -136,8 +136,10 @@ impl Checker<'_> {
             PopTypeError::Subset(reason) => TypeError::Unsupported(format!("'{name}' {reason}")),
         };
         let result = if op == MlirOp::PopSelect {
-            select_result(&operands, |ty| self.is_trivial_register_passable(ty))
-                .map_err(subset_error)?
+            select_result(&operands, |ty| {
+                self.is_trivial_register_passable(self.asked(ty))
+            })
+            .map_err(subset_error)?
         } else if op.is_builtin_cast() {
             let result_type = result_type.expect("a builtin cast names its result type");
             builtin_cast_result(op, &operands, result_type).map_err(subset_error)?

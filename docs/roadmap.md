@@ -1440,7 +1440,7 @@ copies.
 Track: `waist-w7b`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
-checker's 798 mentions of `TyKind`, by file. The `waist-w7a` track's
+checker's 648 mentions of `TyKind`, by file. The `waist-w7a` track's
 intro holds the stage's rules. A table's row holds each type as a `TableType`,
 the type's `AstType` beside its `Ty`, and an annotation resolves to one. It
 holds a parameter list as a `TableParams`, the list's generator beside its
@@ -1448,25 +1448,16 @@ holds a parameter list as a `TableParams`, the list's generator beside its
 from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
 slice has moved asks a moved rule through `Checker::seam`
 (`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
-`Ty`. The stage's next five entries are in `waist-w7b2`.
-
-- [ ] **R3575 Trait conformance is decided over `Ty`**
-
-  Slice W7.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `traits.rs` (73 matches), `traits_support.rs`, and
-    `trait_defaults.rs`.
-  - `Checker::substitute_self` (`checker/generics/replace.rs`) is asked with a
-    `Ty` by each of its callers here.
-  - `generic_callable_shapes_match` (`traits_support.rs`) compares two generic
-    callables over `Ty` (`erase_generic_callable_binders`).
-  - Done when the three files name no `TyKind`.
-  - Depends on R3574 (W7.9).
-  - Model: Opus, Not Planned.
+`Ty`. It asks a rule of what a type conforms to through `Checker::asked`, which
+answers for an overload set too. The stage's next five entries are in
+`waist-w7b2`.
 
 - [ ] **R3576 A `where` clause is solved over `Ty`**
 
   Slice W7.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `constraints.rs` (69 matches) and `overload_support.rs`.
+  - Sites: `constraints.rs` (65 matches) and `overload_support.rs`.
+  - `Checker::opaque_element` answers a `Ty`, so `Checker::element_view`
+    (`traits.rs`) makes one to ask it.
   - Done when the two files name no `TyKind`.
   - Depends on R3574 (W7.9).
   - Model: Opus, Not Planned.
@@ -1510,6 +1501,10 @@ table's row holds.
   - Sites: `statements.rs` (20 matches), `inference.rs` (32), `indexing.rs`
     (28), `origins/ref_params.rs` (16), `origins/solve.rs` (15),
     `iteration.rs` (11), and every checker file with ten or fewer.
+  - 147 calls of a conformance rule pass a `Ty` through `Checker::asked`. The
+    rules of `traits.rs` that take a `Ty` themselves (`check_consuming`,
+    `borrowed_in_register`, `default_constructs`) are asked with an
+    expression's type.
   - An expression that names an overload set is a `ScopeValue::Overloads`
     (`scopes.rs`), not a type.
   - What inference solves is still `Ty`s: `TySubst`, and the pairs
@@ -9906,7 +9901,7 @@ Track: `divergences`.
   the list (R3025).
   - Lever: the compile-time `conforms_to` query's answer for a
     non-struct type, which for a raw list follows
-    `conformance::modeled_conformance`, the rule of what a bound
+    `mojito_dialect::conformance::modeled_declares`, the rule of what a bound
     accepts. Upstream's `#kgen.type_conforms_to_trait` answers `False`
     for a type that is not a struct.
   - Probe: `target/probes/R3025/conf6.mojo` (pin `False False False`,
@@ -9930,9 +9925,9 @@ Track: `divergences`.
   every item does.
   - Cause: `TyKind::Tuple` is both the pin's `!kgen.struct` and the
     compiler-private `__RuntimeTuple` storage, whose copy Mojito derives
-    from its items. `conformance::leaf_conformance` (the lifecycle arm)
-    and `modeled_conformance` (the register-passable arms) ask every
-    item, and MIR's `copy_is_identity` has no `Tuple` case.
+    from its items. `mojito_dialect::conformance::leaf_conforms` (the
+    lifecycle arm) and `modeled_declares` (the register-passable arms) ask
+    every item, and MIR's `copy_is_identity` has no `Tuple` case.
   - Lever: hold every lifecycle trait and `TrivialRegisterPassable`
     unconditionally, as `!pop.array` already does, once MIR copies the
     storage bitwise as `LowerLIT` copies a `!kgen.struct`.

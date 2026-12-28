@@ -4,8 +4,8 @@
 //! which whoever holds those reads. What is left (scalars, vectors, literal
 //! structs, functions) conforms by its shape alone.
 //!
-//! `mojito_types::conformance` holds the check's copies, and a change to one
-//! goes in both.
+//! The check asks these through `mojito_checked::ast_type`, and the elaborator
+//! asks them of an instance's types.
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -68,7 +68,9 @@ pub fn leaf_conforms(
 /// `trait_name`, as the upstream struct it stands in for declares.
 ///
 /// A tuple's storage, a pack, and a variant declare what `element` answers of
-/// each of their elements.
+/// each of their elements. The trait of a struct with a declaration, as
+/// `SIMD`, `Bool`, and a numeric literal have, is that declaration's to list,
+/// which the caller reads first.
 pub fn modeled_declares(
     ctx: &Context,
     ty: TypeHandle,
@@ -199,63 +201,174 @@ fn is_register_value(ctx: &Context, ty: TypeHandle) -> bool {
 mod tests {
     use super::*;
     use crate::types::import_type;
-    use mojito_types::conformance::{COMPILER_TRAITS, leaf_conformance, modeled_conformance};
+    use mojito_types::conformance::COMPILER_TRAITS;
     use mojito_types::param_expr::ParamContext;
     use mojito_types::types::{Ty, TyKind};
+    use pliron::printable::Printable;
 
-    /// A type of each kind conforms as the check has it, whatever its
-    /// components answer.
-    #[test]
-    fn a_type_conforms_as_the_check_has_it() {
+    const ANSWERS: [Conformance; 3] = [
+        Conformance::Proven,
+        Conformance::Refuted,
+        Conformance::Unknown,
+    ];
+
+    fn context() -> Context {
         let mut ctx = Context::new();
         crate::register(&mut ctx).expect("registers");
-        let params = ParamContext::shared();
-        let mut samples = crate::types::tests::samples(&params);
-        samples.extend(crate::kgen::func::tests::samples(&params));
-        for ty in samples
-            .iter()
-            .filter(|ty| !matches!(ty.kind(), TyKind::Overload(_)))
-        {
-            let handle =
-                import_type(&ctx, ty).unwrap_or_else(|error| panic!("imports `{ty}`: {error}"));
-            assert_eq!(
-                reflects_no_conformance(&ctx, handle),
-                mojito_types::conformance::reflects_no_conformance(ty),
-                "a raw MLIR type is `{ty}`"
-            );
-            for answer in [
-                Conformance::Proven,
-                Conformance::Refuted,
-                Conformance::Unknown,
-            ] {
-                let checked = &mut |_: &Ty, _: &str| answer;
-                let held = &mut |_, _: &str| answer;
-                for name in COMPILER_TRAITS {
-                    assert_eq!(
-                        leaf_conforms(&ctx, handle, name, held),
-                        leaf_conformance(ty, name, checked),
-                        "`{ty}` is `{name}`, a component answering {answer:?}"
-                    );
+        ctx
+    }
+
+    fn held(ctx: &Context, ty: impl Into<Ty>) -> TypeHandle {
+        import_type(ctx, &ty.into()).expect("a type of the dialects")
+    }
+
+    /// A tuple's storage, a runtime pack, and a variant, each of one element.
+    fn aggregates(ctx: &Context) -> [TypeHandle; 3] {
+        let items = || vec![Ty::int()];
+        [
+            held(ctx, TyKind::Tuple(items())),
+            held(ctx, TyKind::RuntimePack(items())),
+            held(ctx, TyKind::Variant(items())),
+        ]
+    }
+
+    /// Whether `ty`, which has no elements, declares `item`.
+    fn declares(ctx: &Context, ty: TypeHandle, item: LangItem) -> bool {
+        let mut element = |_: TypeHandle, _: &str| unreachable!("a leaf has no element");
+        modeled_declares(ctx, ty, item.linked(), &mut element).is_proven()
+    }
+
+    #[test]
+    fn a_declaration_answers_for_a_struct_and_a_parameter() {
+        let ctx = context();
+        for ty in [
+            Ty::none_type(),
+            Ty::string_literal_of("a"),
+            Ty::self_type(),
+            TyKind::Infer.into(),
+        ] {
+            let ty = held(&ctx, ty);
+            for name in COMPILER_TRAITS {
+                let answer = leaf_conforms(&ctx, ty, name, &mut |_, _| Conformance::Proven);
+                assert_eq!(answer, None, "`{}` is `{name}`", ty.disp(&ctx));
+            }
+        }
+    }
+
+    /// An aggregate holds a lifecycle trait as its elements do, and every type
+    /// is an `AnyType`.
+    #[test]
+    fn a_leaf_holds_each_lifecycle_trait_and_an_aggregate_its_elements() {
+        let ctx = context();
+        for name in COMPILER_TRAITS {
+            for answer in ANSWERS {
+                let conforms = |ty| leaf_conforms(&ctx, ty, name, &mut |_, _| answer);
+                for leaf in [TyKind::None, TyKind::Index, TyKind::KgenString] {
+                    assert_eq!(conforms(held(&ctx, leaf)), Some(Conformance::Proven));
                 }
-                for item in [
-                    LangItem::Boolable,
-                    LangItem::Writable,
-                    LangItem::Defaultable,
-                    LangItem::TrivialRegisterPassable,
-                    LangItem::RegisterPassable,
-                    LangItem::Sized,
-                ] {
-                    let name = item.linked();
-                    if leaf_conforms(&ctx, handle, name, held).is_none() {
-                        continue;
-                    }
+                let list = held(&ctx, TyKind::ComptimeList(Ty::int()));
+                let shallow = *name == "AnyType";
+                let expected = if shallow { Conformance::Proven } else { answer };
+                for ty in aggregates(&ctx).into_iter().chain([list]) {
                     assert_eq!(
-                        modeled_declares(&ctx, handle, name, held),
-                        modeled_conformance(ty, name, checked),
-                        "`{ty}` is `{name}`, a component answering {answer:?}"
+                        conforms(ty),
+                        Some(expected),
+                        "`{}` is `{name}`",
+                        ty.disp(&ctx)
                     );
                 }
             }
+        }
+    }
+
+    /// Which aggregates declare a library trait where their elements do: a
+    /// variant is `Writable` alone, and a runtime pack is never trivial.
+    #[test]
+    fn an_aggregate_declares_a_library_trait_as_its_elements_do() {
+        let ctx = context();
+        let cases = [
+            (LangItem::Writable, [true, true, true]),
+            (LangItem::Defaultable, [true, true, false]),
+            (LangItem::RegisterPassable, [true, true, false]),
+            (LangItem::TrivialRegisterPassable, [true, false, false]),
+        ];
+        for (item, by_element) in cases {
+            for (ty, by_element) in aggregates(&ctx).into_iter().zip(by_element) {
+                for answer in ANSWERS {
+                    let found = modeled_declares(&ctx, ty, item.linked(), &mut |_, _| answer);
+                    let expected = if by_element {
+                        answer
+                    } else {
+                        Conformance::Refuted
+                    };
+                    assert_eq!(found, expected, "`{}` is `{item:?}`", ty.disp(&ctx));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_leaf_declares_what_the_struct_it_stands_for_lists() {
+        let ctx = context();
+        let text = held(&ctx, Ty::string_literal_of("a"));
+        assert!(declares(&ctx, text, LangItem::Boolable));
+        assert!(declares(&ctx, text, LangItem::Writable));
+        assert!(declares(&ctx, text, LangItem::Defaultable));
+        assert!(!declares(&ctx, text, LangItem::RegisterPassable));
+        let [storage, pack, variant] = aggregates(&ctx);
+        assert!(declares(&ctx, storage, LangItem::Sized));
+        assert!(declares(&ctx, pack, LangItem::Sized));
+        assert!(!declares(&ctx, variant, LangItem::Sized));
+        let number = held(&ctx, Ty::int());
+        assert!(!declares(&ctx, number, LangItem::Boolable));
+        assert!(declares(&ctx, number, LangItem::TrivialRegisterPassable));
+    }
+
+    /// A raw MLIR value, a parameter list among them, passes in a register and
+    /// is not `Writable`. A type is neither.
+    #[test]
+    fn a_raw_value_is_trivially_register_passable() {
+        let ctx = context();
+        let list = TyKind::ParamList(TyKind::KgenString.into());
+        for kind in [
+            TyKind::None,
+            TyKind::Index,
+            TyKind::KgenString,
+            TyKind::KgenDtype,
+            TyKind::KgenDeferred,
+        ] {
+            let ty = held(&ctx, kind);
+            assert!(reflects_no_conformance(&ctx, ty));
+            assert!(declares(&ctx, ty, LangItem::RegisterPassable));
+            assert!(declares(&ctx, ty, LangItem::TrivialRegisterPassable));
+        }
+        let list = held(&ctx, list);
+        assert!(declares(&ctx, list, LangItem::RegisterPassable));
+        assert!(declares(&ctx, list, LangItem::TrivialRegisterPassable));
+        let ty = held(&ctx, TyKind::TypeType);
+        assert!(!declares(&ctx, ty, LangItem::TrivialRegisterPassable));
+        assert!(!declares(&ctx, ty, LangItem::Writable));
+        assert!(!declares(
+            &ctx,
+            held(&ctx, TyKind::Index),
+            LangItem::Writable
+        ));
+    }
+
+    /// A raw MLIR type is the one the check's copy over a `Ty` says.
+    #[test]
+    fn a_raw_type_is_the_one_the_check_has_it() {
+        let ctx = context();
+        let params = ParamContext::shared();
+        let mut samples = crate::types::tests::samples(&params);
+        samples.extend(crate::kgen::func::tests::samples(&params));
+        samples.retain(|ty| !matches!(ty.kind(), TyKind::Overload(_)));
+        for ty in samples {
+            assert_eq!(
+                reflects_no_conformance(&ctx, held(&ctx, ty.clone())),
+                mojito_types::conformance::reflects_no_conformance(&ty),
+                "`{ty}`"
+            );
         }
     }
 }

@@ -1116,7 +1116,7 @@ impl Checker<'_> {
                     _ => None,
                 }),
             TyKind::Param { .. } => {
-                self.lookup_trait_assoc_params(&self.refined_bound(base_ty)?, name)
+                self.lookup_trait_assoc_params(&self.refined_bound(self.asked(base_ty))?, name)
             }
             // A concrete struct that instantiates the member: its parameter list
             // comes from the struct's own parameterized definition, so an
@@ -3047,7 +3047,7 @@ impl Checker<'_> {
                 self.declared_associated_type(base, sname, targs, name, args)
             }
             TyKind::Param { .. } => {
-                let bounds = self.refined_bound(base).unwrap_or_default();
+                let bounds = self.refined_bound(self.asked(base)).unwrap_or_default();
                 if self.lookup_trait_assoc_type(&bounds, name).is_some() {
                     Ok(TyKind::Assoc {
                         base: base.clone(),
@@ -3851,7 +3851,7 @@ impl Checker<'_> {
                         && matches!(ty.kind(), TyKind::ParamList(element)
                             if mojito_types::types::trait_type_bound(element).is_some())
                     {
-                        if !self.param_list_converts(&actual, ty) {
+                        if !self.param_list_converts(self.asked(&actual), self.asked(ty)) {
                             return Err(self.param_list_argument_error(decl, name, &actual, ty));
                         }
                         // The list binds as its slot's type, so an open list
@@ -4031,7 +4031,7 @@ impl Checker<'_> {
         let (element, attributes) = self.collection_type_arguments("List", args)?;
         // `List[T: AnyType]`: only a `!kgen.type` binder falls short. An
         // inference hole (`List[_]`) is unknown until its binding solves it.
-        if self.conformance(&element[0], "AnyType")
+        if self.conformance(self.asked(&element[0]), "AnyType")
             == mojito_types::conformance::Conformance::Refuted
         {
             return Err(TypeError::TraitNotSatisfied {
@@ -4298,12 +4298,15 @@ impl Checker<'_> {
         bounds: &[String],
         ty: &Ty,
     ) -> Result<(), TypeError> {
-        match bounds.iter().find(|bound| !self.conforms_to(ty, bound)) {
+        match bounds
+            .iter()
+            .find(|bound| !self.conforms_to(self.asked(ty), bound))
+        {
             Some(bound) => Err(TypeError::TraitNotSatisfied {
                 param: param.to_string(),
                 ty: ty.to_string(),
                 trait_name: bound.clone(),
-                reason: self.trait_failure_reason(ty, bound),
+                reason: self.trait_failure_reason(self.asked(ty), bound),
             }),
             None => Ok(()),
         }
@@ -4888,12 +4891,12 @@ impl Checker<'_> {
                 },
             },
         };
-        match self.param_expr_ty(&value, &Ty::error()) {
-            Some(ref ty) if let TyKind::AnyTrait(traits) = ty.kind() => {
-                if self.traits_satisfy(traits, bound) {
+        match self.param_expr_ty(&value, self.asked(&Ty::error())) {
+            Some(ty) if let Some(traits) = ty.metatype_traits(self.ctx) => {
+                if self.traits_satisfy(&traits, bound) {
                     Ok(TyArg::expr(value))
                 } else {
-                    Err(mismatch(ty.to_string()))
+                    Err(mismatch(ty.display(self.printer()).to_string()))
                 }
             }
             found => Err(mismatch(match (value.as_constant(), found) {
@@ -4905,7 +4908,7 @@ impl Checker<'_> {
                     TyKind::Param { bounds, .. } => self.binder_metatype(bounds),
                     _ => format!("AnyStruct[{ty}]"),
                 },
-                (_, Some(ty)) => ty.to_string(),
+                (_, Some(ty)) => ty.display(self.printer()).to_string(),
                 (Some(constant), None) => constant.to_string(),
                 (None, None) => value.to_string(),
             })),
@@ -5410,10 +5413,12 @@ impl Checker<'_> {
     /// The type of the parameter expression `argument` bound at a
     /// parameter of type `ty`.
     pub(super) fn argument_value_ty(&self, argument: &ParamExpr, ty: &Ty) -> Option<Ty> {
-        match argument.spelled_value() {
-            Some(value) => self.ct_value_ty(&value, ty),
-            None => self.param_expr_ty(argument, ty),
-        }
+        let position = self.asked(ty);
+        let found = match argument.spelled_value() {
+            Some(value) => self.ct_value_ty(&value, position),
+            None => self.param_expr_ty(argument, position),
+        };
+        self.seam.ty(found?).ok()
     }
 
     /// The type an argument `expr`, valued `value` of type `actual`,

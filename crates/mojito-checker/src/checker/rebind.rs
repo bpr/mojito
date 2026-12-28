@@ -62,6 +62,6 @@ impl Checker<'_> {
     /// value: a `TrivialRegisterPassable` value is rebound as the register
     /// it is, any other through its address.
     fn rebinds_by_value(&self, operand: &Ty) -> bool {
-        self.is_trivial_register_passable(operand)
+        self.is_trivial_register_passable(self.asked(operand))
     }
 }

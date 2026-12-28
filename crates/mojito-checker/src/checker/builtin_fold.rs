@@ -758,10 +758,9 @@ impl Checker<'_> {
             }
             let trivial = self
                 .in_struct_scope(statement, |checker| {
-                    checker
-                        .self_ty
-                        .clone()
-                        .is_some_and(|self_ty| checker.is_trivial_register_passable(self_ty.ty()))
+                    checker.self_ty.clone().is_some_and(|self_ty| {
+                        checker.is_trivial_register_passable(self_ty.handle())
+                    })
                 })
                 .unwrap_or(true);
             builtin
@@ -817,8 +816,8 @@ impl Checker<'_> {
     /// Whether a builtin callable's fold takes a `ty` argument by value in
     /// a register: `ty` is trivially register-passable.
     fn passes_in_register(&self, ty: &Ty) -> bool {
-        self.is_trivial_register_passable(ty)
-            || self.conforms_to(ty, LangItem::TrivialRegisterPassable.linked())
+        self.is_trivial_register_passable(self.asked(ty))
+            || self.conforms_to(self.asked(ty), LangItem::TrivialRegisterPassable.linked())
     }
 
     /// Whether the call at `span` passes one of its arguments by reference

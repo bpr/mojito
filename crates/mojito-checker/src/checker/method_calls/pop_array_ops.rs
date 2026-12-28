@@ -266,7 +266,7 @@ impl Checker<'_> {
     fn pop_array_element(&self, name: &str, element: &Ty) -> Result<(), TypeError> {
         use super::super::traits::RegisterPassability::Proven;
         if matches!(element.kind(), TyKind::Index | TyKind::I1)
-            || self.register_passability(element) == Proven
+            || self.register_passability(self.asked(element)) == Proven
         {
             return Ok(());
         }

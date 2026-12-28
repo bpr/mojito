@@ -663,12 +663,14 @@ impl Checker<'_> {
             }
             let read = matches!(convention, None | Some(ArgConvention::Imm));
             let place = root.to_string();
-            match self.register_passability(ty) {
+            match self.register_passability(self.asked(ty)) {
                 RegisterPassability::Excluded => {}
                 RegisterPassability::Possible => {
                     return Err(TypeError::ReturnedOriginRegisterPassable { place, ty: None });
                 }
-                RegisterPassability::Proven if read && self.is_trivial_register_passable(ty) => {
+                RegisterPassability::Proven
+                    if read && self.is_trivial_register_passable(self.asked(ty)) =>
+                {
                     return Err(TypeError::NoMemoryOrigin {
                         ty: ty.to_string(),
                         context: "origin specifier".into(),

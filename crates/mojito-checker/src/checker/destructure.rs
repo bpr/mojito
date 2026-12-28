@@ -640,13 +640,13 @@ impl Checker<'_> {
             return Ok(());
         }
         let context = "unpacking a Tuple place copies each element".to_string();
-        if !self.is_copyable(&element.ty) {
+        if !self.is_copyable(self.asked(&element.ty)) {
             return Err(TypeError::NonCopyable {
                 ty: self.printed_type(&element.ty),
                 context,
             });
         }
-        if !self.is_implicitly_copyable(&element.ty) {
+        if !self.is_implicitly_copyable(self.asked(&element.ty)) {
             return Err(TypeError::ImplicitCopy {
                 ty: element.ty.to_string(),
                 context,

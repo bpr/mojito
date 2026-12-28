@@ -41,7 +41,7 @@ use pliron::r#type::TypeHandle;
 use pliron::utils::table::HMap;
 use pliron::{input_err_noloc, input_error_noloc};
 
-use super::AstType;
+use super::{AstType, SignatureTypes};
 
 /// The two forms of the types a check's rules have been asked of, each made
 /// from the other once.
@@ -90,6 +90,17 @@ impl<'c> Seam<'c> {
             .entry(handle)
             .or_insert_with(|| ty.clone());
         Ok(AstType(handle))
+    }
+
+    /// `ty` as a rule of what a type conforms to is asked of it.
+    ///
+    /// An overload set, which alone has no handle, is asked as a function that
+    /// is not thin. Every such rule answers the two alike: each lifecycle trait
+    /// holds, and no other trait does.
+    #[must_use]
+    pub fn asked(&self, ty: &Ty) -> AstType {
+        self.handle(ty)
+            .unwrap_or_else(|_| AstType(SignatureTypes::default().function(self.ctx)))
     }
 
     /// The `Ty` that `handle` is the node of.
@@ -166,6 +177,16 @@ impl<'c> Seam<'c> {
         }
         import_ty_args(self.ctx, std::slice::from_ref(argument))
             .map(|mut arguments| arguments.remove(0))
+            .map_err(|error| error.disp(self.ctx).to_string())
+    }
+
+    /// The arguments that `arguments` are the nodes of.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::ty`].
+    pub fn arguments(&self, arguments: &[PayloadTyArg]) -> Result<Vec<TyArg>, String> {
+        self.exported_arguments(arguments)
             .map_err(|error| error.disp(self.ctx).to_string())
     }
 

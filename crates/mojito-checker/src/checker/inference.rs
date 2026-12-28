@@ -101,7 +101,7 @@ impl Checker<'_> {
                         self.record_at(iter.source_span()).iteration_protocol =
                             Some(Box::new(protocol));
                         let binding_ty = binding_plan.binding_ty.clone();
-                        let deinitable = self.is_deinitable(&binding_ty);
+                        let deinitable = self.is_deinitable(self.asked(&binding_ty));
                         self.record_binding_verdict(iter.source_span(), &binding_ty);
                         // A generator binder scopes everything to its right, but
                         // not its own iterable. Giving every generator a lexical
@@ -267,7 +267,7 @@ impl Checker<'_> {
                 self.register_named_bindings(value)?;
                 let ty = self.check_set_place(target, value)?;
                 if self.walrus_stores_through_setter(expression)
-                    && !self.is_implicitly_copyable(&ty)
+                    && !self.is_implicitly_copyable(self.asked(&ty))
                 {
                     return Err(TypeError::ImplicitCopy {
                         ty: ty.to_string(),
@@ -275,7 +275,7 @@ impl Checker<'_> {
                                   its right-hand side"
                             .to_string(),
                         transferable: true,
-                        copyable: self.is_copyable(&ty),
+                        copyable: self.is_copyable(self.asked(&ty)),
                     });
                 }
                 self.record_walrus(expression, ty);
@@ -544,7 +544,7 @@ impl Checker<'_> {
                 .borrow()
                 .get(&expr.source_span())
                 .and_then(|facts| facts.reference_result.as_ref())
-                && self.is_implicitly_copyable(&reference.referent)
+                && self.is_implicitly_copyable(self.asked(&reference.referent))
             {
                 self.copyable_reference_result_reads
                     .borrow_mut()
@@ -1340,7 +1340,7 @@ impl Checker<'_> {
                     self.record_interior_reference(expr.source_span(), expr, "value");
                     // A projection value read copies a Copyable payload out of
                     // the variant's storage rather than aliasing it.
-                    if self.is_implicitly_copyable(&result) {
+                    if self.is_implicitly_copyable(self.asked(&result)) {
                         self.record_at(expr.source_span()).copy_place_value_use = true;
                     }
                     return Ok(result);
@@ -1626,7 +1626,7 @@ impl Checker<'_> {
                             index,
                         },
                     );
-                    if self.is_implicitly_copyable(&alternative) {
+                    if self.is_implicitly_copyable(self.asked(&alternative)) {
                         self.record_at(span).copy_place_value_use = true;
                     }
                     Ok(alternative)
@@ -1935,7 +1935,8 @@ impl Checker<'_> {
     /// Record that walrus `expression` has type `ty`, and whether it yields
     /// the value it stores rather than its destination.
     fn record_walrus(&self, expression: &Expr, ty: Ty) {
-        let yields_value = self.register_passability(&ty) == RegisterPassability::Proven;
+        let yields_value =
+            self.register_passability(self.asked(&ty)) == RegisterPassability::Proven;
         let mut facts = self.record_at(expression.source_span());
         facts.ty = Some(ty);
         facts.register_passable_result = yields_value;
@@ -2710,7 +2711,7 @@ impl Checker<'_> {
         // A result only possibly register-passable (a parameter, a
         // conditional conformance) is stored, as upstream's
         // parse-time `isRegisterPassable` does in a generator.
-        if self.register_passability(&ty) == RegisterPassability::Proven {
+        if self.register_passability(self.asked(&ty)) == RegisterPassability::Proven {
             self.record_at(expr.source_span()).register_passable_result = true;
         }
         Ok(ty)

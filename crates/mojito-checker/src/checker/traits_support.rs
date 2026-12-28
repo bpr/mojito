@@ -4,11 +4,10 @@
 use super::overload_support::explicit_parameter_names;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
 use mojito_types::param_expr::fold::comparison_holds;
 use mojito_types::types::FuncTy;
-use mojito_types::types::{GeneratorTy, TyKind};
-
-pub(super) use mojito_types::types::same_generator_signature;
 
 /// Compose inherited associated-member requirements, as upstream merges
 /// two traits' declarations of one member. Unparameterized type-valued
@@ -19,6 +18,7 @@ pub(super) use mojito_types::types::same_generator_signature;
 /// must restate exactly, parameter names included; anything else is
 /// upstream's "invalid redefinition".
 pub(super) fn merge_associated_requirement(
+    checker: &Checker<'_>,
     existing: &mut CtMemberReq,
     incoming: &CtMemberReq,
     member: &str,
@@ -39,10 +39,7 @@ pub(super) fn merge_associated_requirement(
             true
         }
         (CtMemberReq::Value(ty), CtMemberReq::Value(more)) => {
-            match (ty.ty().as_generator(), more.ty().as_generator()) {
-                (Some(generator), Some(more)) => same_generator_type(generator, more),
-                _ => ty == more,
-            }
+            same_requirement_type(checker.ctx, ty.handle(), more.handle())
         }
         (CtMemberReq::Type { .. }, CtMemberReq::Type { .. }) => *existing == *incoming,
         _ => false,
@@ -52,8 +49,8 @@ pub(super) fn merge_associated_requirement(
     }
     Err(TypeError::InvalidRedefinition {
         name: member.to_string(),
-        found: requirement_type(existing),
-        expected: requirement_type(incoming),
+        found: requirement_type(checker, existing),
+        expected: requirement_type(checker, incoming),
     })
 }
 
@@ -419,22 +416,23 @@ pub(super) fn canonical_availability(method: &MethodSig) -> Vec<GenericConstrain
         .collect()
 }
 
-pub(super) fn method_callable_ty(method: &MethodSig) -> Ty {
-    TyKind::Func(Box::new(method_func_ty(
-        method,
-        mojito_types::origin::CallableEnvironment::Default,
-    )))
-    .into()
-}
-
 /// Whether `method`, a read-receiver `__call__`, answers a struct's
 /// `def(...)` conformance `contract`: a generic contract's binders must be
 /// its own, up to spelling, over a mutually coercible signature. A bare `ref`
 /// argument's implicit binders are no part of either: the contract's `ref`
 /// declares none.
-pub(super) fn call_method_matches_contract(method: &MethodSig, contract: &Ty) -> bool {
-    if contract.is_generic_function() {
-        return generic_callable_shapes_match(&method_generic_callable_ty(method), contract);
+///
+/// # Errors
+///
+/// A call surface a table cannot hold the type of ([`super::table_type`]).
+pub(super) fn call_method_matches_contract(
+    ctx: &Context,
+    method: &MethodSig,
+    contract: AstType,
+) -> Result<bool, TypeError> {
+    if contract.generic_func(ctx).is_some() {
+        let actual = method_callable_ty(ctx, method, method.declared.decls())?;
+        return Ok(actual.is_same_contract(ctx, contract));
     }
     let mut method = method.clone();
     let implicit = super::origins::implicit_ref_origins(method.declared.decls());
@@ -448,8 +446,8 @@ pub(super) fn call_method_matches_contract(method: &MethodSig, contract: &Ty) ->
             sig.mutability = mojito_types::origin::SigMutability::Infer;
         }
     }
-    let actual = method_callable_ty(&method);
-    coerces(&actual, contract) && coerces(contract, &actual)
+    let actual = method_callable_ty(ctx, &method, &[])?;
+    Ok(actual.is_same_contract(ctx, contract))
 }
 
 /// The function type of `method`'s call surface, its receiver excluded,
@@ -701,9 +699,9 @@ fn canonicalize_ref_sigs(method: &MethodSig, shape: &mut MethodSig) {
 }
 
 /// A requirement's type as upstream spells it in a redefinition error.
-fn requirement_type(requirement: &CtMemberReq) -> String {
+fn requirement_type(checker: &Checker<'_>, requirement: &CtMemberReq) -> String {
     match requirement {
-        CtMemberReq::Value(ty) => ty.ty().to_string(),
+        CtMemberReq::Value(ty) => ty.handle().display(checker.printer()).to_string(),
         CtMemberReq::Type { bounds, params } => {
             let bounds = if bounds.is_empty() {
                 "AnyType".to_string()
@@ -733,44 +731,41 @@ fn requirement_type(requirement: &CtMemberReq) -> String {
     }
 }
 
-/// `method`'s call surface as a callable contract with its own binders:
-/// the generic function type a `def[...]` contract's `__call__` must match.
-fn method_generic_callable_ty(method: &MethodSig) -> Ty {
+/// `method`'s call surface as a callable contract over the parameters `decls`:
+/// the function type a `def(...)` or `def[...]` contract's `__call__` must
+/// match.
+fn method_callable_ty(
+    ctx: &Context,
+    method: &MethodSig,
+    decls: &[ParamDecl],
+) -> Result<AstType, TypeError> {
     let func = method_func_ty(method, mojito_types::origin::CallableEnvironment::Default);
-    if method.declared.decls().is_empty() {
-        return TyKind::Func(Box::new(func)).into();
-    }
-    Ty::func_generator(GenericFuncTy {
-        decls: method.declared.decls().to_vec(),
-        func,
-    })
-}
-
-/// Whether two generic callables are one contract: the same binders up to
-/// spelling, each with the same constraints, over mutually coercible
-/// signatures.
-fn generic_callable_shapes_match(actual: &Ty, expected: &Ty) -> bool {
-    use mojito_types::types::erase_generic_callable_binders;
-    erase_generic_callable_binders(actual)
-        .zip(erase_generic_callable_binders(expected))
-        .is_some_and(|((actual_decls, actual), (expected_decls, expected))| {
-            actual_decls == expected_decls
-                && coerces(&actual, &expected)
-                && coerces(&expected, &actual)
+    let callable = if decls.is_empty() {
+        Ty::func(func)
+    } else {
+        Ty::func_generator(GenericFuncTy {
+            decls: decls.to_vec(),
+            func,
         })
+    };
+    super::table_type(ctx, callable).map(|ty| ty.handle())
 }
 
-/// Whether two declarations of one parameterized value requirement state
-/// the same generator type: the same signature position by position, the
-/// same binder names (the type spells them, so a refinement may not rename
-/// one), and one result over the binders both own. Their `where` clauses
-/// compare as every inherited member's constraints do, by implication.
-fn same_generator_type(left: &GeneratorTy, right: &GeneratorTy) -> bool {
-    left.body == right.body
-        && same_generator_signature(&left.params, &right.params)
-        && left
-            .params
-            .iter()
-            .zip(&right.params)
-            .all(|(left, right)| left.name() == right.name())
+/// Whether two declarations of one value requirement state the same type.
+///
+/// Two generators do when each declares the same signature position by
+/// position, the same parameter names (the type spells them, so a refinement
+/// may not rename one), and one result over the parameters both own. Their
+/// `where` clauses compare as every inherited member's constraints do, by
+/// implication.
+fn same_requirement_type(ctx: &Context, left: AstType, right: AstType) -> bool {
+    let Some((declared, more)) = left.value_generator(ctx).zip(right.value_generator(ctx)) else {
+        return left.is_equal_canon(ctx, right);
+    };
+    let (names, more_names) = (declared.params.pogs.iter(), more.params.pogs.iter());
+    AstType(declared.body).is_equal_canon(ctx, AstType(more.body))
+        && declares_same_signature(ctx, &declared, &more)
+        && names
+            .map(|pog| &pog.name)
+            .eq(more_names.map(|pog| &pog.name))
 }

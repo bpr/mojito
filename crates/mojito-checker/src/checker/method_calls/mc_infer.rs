@@ -38,7 +38,7 @@ impl Checker<'_> {
                     Ty::new(TyKind::Struct(SymbolRef::new(*name), info.self_arguments()));
                 bounds
                     .iter()
-                    .all(|bound| self.conforms_to(&implementation, bound))
+                    .all(|bound| self.conforms_to(self.asked(&implementation), bound))
             })
             .flat_map(|(name, info)| {
                 let self_ty = Ty::new(TyKind::Struct(

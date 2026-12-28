@@ -191,7 +191,7 @@ impl Checker<'_> {
             && arguments.is_empty()
             && expected.is_none_or(|expected| expected.callable().is_none())
             && self.conforms_to(
-                &TyKind::Struct(SymbolRef::new(owner.clone()), receiver.clone()).into(),
+                self.asked(&TyKind::Struct(SymbolRef::new(owner.clone()), receiver.clone()).into()),
                 "Movable",
             )
         {

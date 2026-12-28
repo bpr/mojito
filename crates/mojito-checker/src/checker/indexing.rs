@@ -1322,7 +1322,7 @@ impl Checker<'_> {
     pub(super) fn is_index_type(&self, ty: &Ty) -> bool {
         self.coerces_by_origins(ty, &Ty::int())
             || (ty.is_non_pointer_struct() || matches!(ty.kind(), TyKind::Param { .. }))
-                && self.conforms_to(ty, LangItem::Indexer.linked())
+                && self.conforms_to(self.asked(ty), LangItem::Indexer.linked())
     }
 
     /// Resolve the exact normalization method for a non-Int `Indexer`. The
@@ -1332,7 +1332,7 @@ impl Checker<'_> {
         match ty.kind() {
             struct_ty
                 if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                    && self.conforms_to(ty, LangItem::Indexer.linked()) =>
+                    && self.conforms_to(self.asked(ty), LangItem::Indexer.linked()) =>
             {
                 let info = self.structs.get(name)?;
                 let substitution = struct_subst(info.params.decls(), arguments);
@@ -1354,7 +1354,8 @@ impl Checker<'_> {
                 })
             }
             TyKind::Param { .. } => {
-                let methods = self.lookup_trait_methods(&self.refined_bound(ty)?, "__mlir_index__");
+                let methods = self
+                    .lookup_trait_methods(&self.refined_bound(self.asked(ty))?, "__mlir_index__");
                 let selected = methods
                     .iter()
                     .find(|method| method.params.is_empty() && *method.ret.ty() == Ty::index())?;

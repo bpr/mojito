@@ -3,7 +3,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::TransferVerdict;
-use mojito_types::types::TyKind;
+use mojito_dialect::kgen::param::PayloadBinder;
 
 #[allow(
     clippy::ref_option,
@@ -261,8 +261,8 @@ impl Checker<'_> {
         if !self.designates_place(operand) {
             return Ok(());
         }
-        let copyable = self.is_copyable(ty);
-        if !(copyable && self.is_implicitly_copyable(ty)) {
+        let copyable = self.is_copyable(self.asked(ty));
+        if !(copyable && self.is_implicitly_copyable(self.asked(ty))) {
             return Err(TypeError::ImplicitCopy {
                 ty: ty.to_string(),
                 context: context.to_string(),
@@ -369,7 +369,7 @@ impl Checker<'_> {
         // A variant's `unsafe_get[T]()` projects its payload in place, as
         // upstream's `ref [self] T` result does.
         if !self.is_variant_projection(expr)
-            && let Some(linear) = self.destruction_verdict(ty)
+            && let Some(linear) = self.destruction_verdict(self.asked(ty))
             && self.infer_reference_value(expr).is_none()
         {
             self.linear_temporaries
@@ -402,7 +402,7 @@ impl Checker<'_> {
                         Some(ArgConvention::Var | ArgConvention::Deinit)
                     )
             })
-            .find_map(|(_, (_, ty))| self.destruction_verdict(ty));
+            .find_map(|(_, (_, ty))| self.destruction_verdict(self.asked(ty)));
         let mut abandoned = self.abandoned_defaults.borrow_mut();
         match verdict {
             Some(linear) => abandoned.insert(span.clone(), linear),
@@ -413,7 +413,7 @@ impl Checker<'_> {
     /// Record the verdict of the binding introduced at `span` with type
     /// `ty`: linear, or `Deinitable` (no entry).
     pub(super) fn record_binding_verdict(&self, span: SourceSpan, ty: &Ty) {
-        let verdict = self.destruction_verdict(ty);
+        let verdict = self.destruction_verdict(self.asked(ty));
         let mut deletability = self.explicit_destroy_deletability.borrow_mut();
         match verdict {
             Some(linear) => deletability.bindings.insert(span, linear),
@@ -443,7 +443,7 @@ impl Checker<'_> {
         target: &str,
         referent: &Ty,
     ) -> Result<(), TypeError> {
-        let Some(linear) = self.destruction_verdict(referent) else {
+        let Some(linear) = self.destruction_verdict(self.asked(referent)) else {
             return Ok(());
         };
         let (var, message) = (target.to_string(), linear.message);
@@ -472,7 +472,7 @@ impl Checker<'_> {
         }
         // A call's reference result is an lvalue no tracked root holds; a
         // trivial register value read through it is still copied.
-        let trivial = self.is_trivial_register_passable(ty);
+        let trivial = self.is_trivial_register_passable(self.asked(ty));
         if !trivial
             && self
                 .emitter
@@ -534,7 +534,9 @@ impl Checker<'_> {
         let ty = self
             .lookup_ref_binding(name)
             .map_or(ty, |reference| &reference.referent);
-        if (indirect || self.binds_reference(name)) && !self.is_trivial_register_passable(ty) {
+        if (indirect || self.binds_reference(name))
+            && !self.is_trivial_register_passable(self.asked(ty))
+        {
             return Err(TypeError::IndirectTransfer);
         }
         Ok(())
@@ -568,13 +570,14 @@ impl Checker<'_> {
     }
 
     /// Whether `binder` is one of the enclosing declarations' own type
-    /// parameters. The same `TyKind::Param` at a concrete call site is the
+    /// parameters. The same parameter at a concrete call site is the
     /// erased-dispatch spelling of a solved argument instead.
-    pub(super) fn is_own_parameter(&self, binder: &mojito_types::param_expr::ParamRef) -> bool {
+    pub(super) fn is_own_parameter(&self, binder: &PayloadBinder) -> bool {
         self.param_scopes.borrow().types.iter().any(|scope| {
             scope
                 .values()
-                .any(|declared| matches!(declared.ty().kind(), TyKind::Param { binder: own, .. } if own == binder))
+                .filter_map(|declared| declared.handle().type_binder(self.ctx))
+                .any(|own| (&own.owner, own.slot) == (&binder.owner, binder.slot))
         })
     }
 

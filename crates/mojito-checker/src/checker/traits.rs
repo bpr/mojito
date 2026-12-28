@@ -10,13 +10,27 @@ use super::*;
 use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::declaration::{Witness, WitnessTable};
+use mojito_dialect::kgen::param::generator::same_signature;
+use mojito_dialect::kgen::param::type_value::resolve;
+use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::types::{
+    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
+    ParamTypeBody, StringType, StructType as LiteralStructType, TargetType, VariantType,
+};
+use mojito_dialect::kgen::utils::positional_elements;
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::types::{RefType, StructType};
+use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::{OverloadLookup, TRAIT_DISPATCH, qualified_method_symbol};
 use mojito_types::conformance::{
     Conformance, LIFECYCLE_TRAITS, StructTraitRule, struct_trait_rule,
 };
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::{TYPE_OF_ALL_TYPES, TyKind};
+use mojito_types::types::TYPE_OF_ALL_TYPES;
 
 /// How a consuming position takes its value: an ownership **move** into new
 /// storage (gated on `Movable`), or a **forward** into an owned argument — a
@@ -166,9 +180,8 @@ impl Checker<'_> {
             return None;
         }
         let reference = self.value_parameter_in_scope(name)?;
-        let TyKind::AnyTrait(ty) = reference.meta().as_value()?.kind().clone() else {
-            return None;
-        };
+        let metatype = self.seam.handle(reference.meta().as_value()?).ok()?;
+        let ty = metatype.metatype_traits(self.ctx)?;
         let CtValue::Trait(traits) = reference.as_constant()? else {
             return None;
         };
@@ -198,26 +211,23 @@ impl Checker<'_> {
         let declared = match annotation {
             None => found.ty,
             Some(annotation) => {
-                let expected = self.emit_expr_type(annotation)?;
-                match expected.ty().kind() {
-                    TyKind::AnyTrait(declared) if self.traits_satisfy(&found.ty, declared) => {
-                        declared.clone()
-                    }
-                    _ => {
-                        return Err(TypeError::MetatypeConversion {
-                            found: TyKind::AnyTrait(found.ty).to_string(),
-                            expected: expected.handle().display(self.printer()).to_string(),
-                        });
-                    }
-                }
+                let expected = self.emit_expr_type(annotation)?.handle();
+                expected
+                    .metatype_traits(self.ctx)
+                    .filter(|declared| self.traits_satisfy(&found.ty, declared))
+                    .ok_or_else(|| {
+                        let found = AstType::trait_metatype(self.ctx, found.ty.clone());
+                        TypeError::MetatypeConversion {
+                            found: found.display(self.printer()).to_string(),
+                            expected: expected.display(self.printer()).to_string(),
+                        }
+                    })?
             }
         };
+        let metatype = held(self.seam.ty(AstType::trait_metatype(self.ctx, declared)))?;
         let constant = self
             .param_context
-            .constant_as(
-                CtValue::Trait(found.traits),
-                &TyKind::AnyTrait(declared).into(),
-            )
+            .constant_as(CtValue::Trait(found.traits), &metatype)
             .map_err(super::annotations::param_error)?;
         self.local_comptime_parameters
             .last_mut()
@@ -269,9 +279,11 @@ impl Checker<'_> {
                     && self.check_trait_name(name).is_err()
                     && self.declares(name) =>
                 {
+                    let composed =
+                        AstType::trait_metatype(self.ctx, self.canonical_trait_set(&value.ty));
                     return Err(TypeError::MatchPattern(format!(
                         "'{}' does not implement the '__and__' method",
-                        TyKind::AnyTrait(self.canonical_trait_set(&value.ty))
+                        composed.display(self.printer())
                     )));
                 }
                 None => {
@@ -298,15 +310,19 @@ impl Checker<'_> {
     /// Whether a raw list of `from` converts to a raw list of `to`
     /// (`KGENParamList[Copyable]` to `KGENParamList[AnyType]`): the element
     /// is the same, or `to` is a trait every type of `from` conforms to.
-    pub(super) fn param_list_converts(&self, from: &Ty, to: &Ty) -> bool {
-        let (TyKind::ParamList(from), TyKind::ParamList(to)) = (from.kind(), to.kind()) else {
+    pub(super) fn param_list_converts(&self, from: AstType, to: AstType) -> bool {
+        let ctx = self.ctx;
+        let element = |ty: AstType| {
+            ty.dyn_cast::<ParamListType>(ctx)
+                .map(|list| AstType(list.0))
+        };
+        let Some((from, to)) = element(from).zip(element(to)) else {
             return false;
         };
-        from == to
-            || mojito_types::types::trait_type_bound(to).is_some_and(|required| {
-                mojito_types::types::trait_type_bound(from)
-                    .is_some_and(|available| self.traits_satisfy(available, required))
-            })
+        from.is_equal_canon(ctx, to)
+            || (from.trait_type_bound(ctx))
+                .zip(to.trait_type_bound(ctx))
+                .is_some_and(|(available, required)| self.traits_satisfy(&available, &required))
     }
 
     /// Upstream names a trait's members only through a conforming type or a
@@ -326,7 +342,7 @@ impl Checker<'_> {
     }
 
     /// Register and check a `trait`: its method requirements (each typed with
-    /// `Self` as the abstract conforming type, `TyKind::SelfType`).
+    /// `Self` as the abstract conforming type, [`ParamTypeBody::SelfType`]).
     pub(super) fn check_trait(
         &mut self,
         name: &str,
@@ -371,7 +387,7 @@ impl Checker<'_> {
             })?;
             for (member, requirement) in &inherited.comptime_members {
                 if let Some(existing) = ct_members.get_mut(member) {
-                    merge_associated_requirement(existing, requirement, member)?;
+                    merge_associated_requirement(self, existing, requirement, member)?;
                 } else {
                     ct_members.insert(member.clone(), requirement.clone());
                 }
@@ -435,12 +451,12 @@ impl Checker<'_> {
                 }
             }
             if let Some(existing) = ct_members.get_mut(&member.name) {
-                merge_associated_requirement(existing, &requirement, &member.name)?;
+                merge_associated_requirement(self, existing, &requirement, &member.name)?;
             } else {
                 ct_members.insert(member.name.clone(), requirement);
             }
         }
-        // Requirement signatures resolve `Self` to the abstract `TyKind::SelfType`.
+        // Requirement signatures resolve `Self` to the abstract conforming type.
         let abstract_self = self.table_type(Ty::self_type())?;
         let saved_self_ty = self.self_ty.replace(abstract_self);
         let saved_self_decls = std::mem::take(&mut self.self_decls);
@@ -715,7 +731,7 @@ impl Checker<'_> {
                 Some(t) => this.emit_expr_type(t)?,
                 None => this.table_type(Ty::none())?,
             };
-            let error = this.declared_error(m.raises, m.raises_type.as_ref())?;
+            let error = this.table_option(this.declared_error(m.raises, m.raises_type.as_ref())?)?;
             // The pin rejects a requirement's `where` clause.
             if !m.where_clauses.is_empty() {
                 return Err(TypeError::Unsupported(
@@ -809,8 +825,10 @@ impl Checker<'_> {
             keyword_only: collectors.keyword_only,
             conventions: regular.iter().map(|(_, param)| param.convention).collect(),
             ret,
-            raises: error.as_ref().is_some_and(|ty| *ty != TyKind::Never),
-            error: self.table_option(error)?,
+            raises: error
+                .as_ref()
+                .is_some_and(|ty| !ty.handle().isa::<NeverType>(self.ctx)),
+            error,
             self_convention: m.self_convention,
             refined_self: None,
             custom_self: None,
@@ -834,7 +852,7 @@ impl Checker<'_> {
 
     /// Register a struct and check its method bodies. A generic struct's type
     /// parameters are validated and kept in scope (as `Self.T`) for its fields
-    /// and methods; field/method types referring to them become `TyKind::Param`.
+    /// and methods; field/method types referring to them name those parameters.
     /// Declared trait conformances are verified once the members are known.
     /// Check a struct declaration completely: shell, member types, method
     /// signatures, then conformance and bodies. `check_program` runs the first
@@ -893,7 +911,7 @@ impl Checker<'_> {
         // A default a struct's `@implicit` constructor converts (`scope:
         // StaticString = ""`) converts once the constructor classifies,
         // which a struct declared later in the check has not yet.
-        if decls.iter().any(unconverted_struct_default)
+        if (decls.iter()).any(|decl| unconverted_struct_default(&self.seam, decl))
             && !self
                 .shells_awaiting_defaults
                 .iter()
@@ -1103,7 +1121,7 @@ impl Checker<'_> {
                     continue;
                 }
             };
-            if !report && decls.iter().any(unconverted_struct_default) {
+            if !report && (decls.iter()).any(|decl| unconverted_struct_default(&self.seam, decl)) {
                 self.shells_awaiting_defaults.push(name.clone());
             }
             self.generic_parameters.borrow_mut().insert(
@@ -1122,7 +1140,7 @@ impl Checker<'_> {
     }
 
     /// Enter the member-resolution scope of a shelled struct: its parameters
-    /// are in scope as `Self.T` / `Self.n` (type parameters as `TyKind::Param`,
+    /// are in scope as `Self.T` / `Self.n` (type parameters as [`ParamTypeBody::Binder`],
     /// value parameters as residual parameter expressions) and bare `Self` is the
     /// struct type. Returns the `Self` type and the saved outer scope for
     /// `exit_struct_scope`.
@@ -1483,38 +1501,12 @@ impl Checker<'_> {
             // binder's closure storage destroys as upstream's does.
             if !declaration.name.contains('$')
                 && !trait_entry_names(declaration.conforms).any(|tr| tr == "Deinitable")
+                && let Some(ty) = self.undestroyable_field_type(row.handle())
             {
-                let undestroyable = match ty.kind() {
-                    TyKind::Param {
-                        binder,
-                        bounds,
-                        callable_bound: None,
-                        ..
-                    } if !self.bounds_prove_deinitable(bounds) => {
-                        Some(binder.name.trim_start_matches('*').to_string())
-                    }
-                    struct_ty
-                        if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                            && mojito_types::types::is_nominal_instance(
-                                name,
-                                LangItem::Tuple.linked(),
-                            )
-                            && matches!(
-                                (mojito_types::types::pack_spread_argument(arguments)).map(Ty::kind),
-                                Some(TyKind::Param { bounds, .. })
-                                    if !self.bounds_prove_deinitable(bounds)
-                            ) =>
-                    {
-                        Some(ty.to_string())
-                    }
-                    _ => None,
-                };
-                if let Some(ty) = undestroyable {
-                    return Err(TypeError::FieldNotDeinitable {
-                        field: f.name.clone(),
-                        ty,
-                    });
-                }
+                return Err(TypeError::FieldNotDeinitable {
+                    field: f.name.clone(),
+                    ty,
+                });
             }
             self.declaration_types.borrow_mut().insert(
                 mojito_checked::checked::AnnotationSite::StructField {
@@ -2044,9 +2036,9 @@ impl Checker<'_> {
         if let Some(expected) = self
             .structs
             .get(name)
-            .and_then(|info| info.callable_conformance.as_ref())
-            .map(|contract| contract.ty().clone())
+            .and_then(|info| info.callable_conformance.clone())
         {
+            let contract = expected.handle().display(self.printer()).to_string();
             let Some(call_methods) = self
                 .structs
                 .get(name)
@@ -2054,28 +2046,30 @@ impl Checker<'_> {
             else {
                 return Err(TypeError::MissingTraitMethod {
                     struct_name: name.to_string(),
-                    trait_name: expected.to_string(),
+                    trait_name: contract,
                     method: "__call__".to_string(),
                 });
             };
             // The contract's method type is `def(Self, ...) thin` with a
             // read receiver, so a `mut`, `ref`, or `var self` `__call__`
             // never matches it.
-            let matching = call_methods
-                .iter()
-                .filter(|method| {
-                    method.has_self
-                        && matches!(
-                            method.self_convention,
-                            None | Some(mojito_ast::ast::ArgConvention::Imm)
-                        )
-                })
-                .filter(|method| call_method_matches_contract(method, &expected))
-                .collect::<Vec<_>>();
+            let mut matching = Vec::new();
+            for method in call_methods {
+                let reads_receiver = matches!(
+                    method.self_convention,
+                    None | Some(mojito_ast::ast::ArgConvention::Imm)
+                );
+                if method.has_self
+                    && reads_receiver
+                    && call_method_matches_contract(self.ctx, method, expected.handle())?
+                {
+                    matching.push(method);
+                }
+            }
             let [selected] = matching.as_slice() else {
                 return Err(TypeError::TraitMethodMismatch {
                     struct_name: name.to_string(),
-                    trait_name: expected.to_string(),
+                    trait_name: contract,
                     method: "__call__".to_string(),
                 });
             };
@@ -2096,10 +2090,11 @@ impl Checker<'_> {
                 .structs
                 .get_mut(name)
                 .expect("callable struct remains registered");
-            if let Some(requirement) = mojito_symbol::symbol::callable_requirement_target(&expected)
+            if let Some(requirement) =
+                mojito_symbol::symbol::callable_requirement_target(expected.ty())
             {
                 info.witness_tables.push(WitnessTable {
-                    trait_name: expected.to_string(),
+                    trait_name: contract,
                     witnesses: vec![Witness {
                         requirement,
                         member: target.clone(),
@@ -2111,7 +2106,7 @@ impl Checker<'_> {
             info.callable_target = Some(target);
         }
         // Method bodies, each with `self` bound to this struct at its own type
-        // parameters (so `self.field : TyKind::Param` inside a generic struct).
+        // parameters (so `self.field` is a type parameter inside a generic struct).
         let mut overload_indices = HashMap::<String, usize>::new();
         for (method_index, m) in methods.iter().enumerate() {
             let method_name = lifecycle_method_name(m).to_string();
@@ -2140,12 +2135,13 @@ impl Checker<'_> {
         fn visit_struct(
             checker: &Checker,
             root: &str,
-            current: &Ty,
+            current: AstType,
             visiting: &mut HashSet<String>,
         ) -> Result<(), TypeError> {
-            let Some((current_name, args)) = current.kind().as_non_pointer_struct() else {
+            let Some(applied) = current.non_pointer_struct(checker.ctx) else {
                 return Ok(());
             };
+            let current_name = applied.symbol.as_str();
             if current_name == root {
                 return Err(TypeError::Unsupported(format!(
                     "struct '{root}' cannot contain itself by value; use reference or pointer indirection"
@@ -2157,31 +2153,32 @@ impl Checker<'_> {
             let Some(info) = checker.structs.get(current_name) else {
                 return Ok(());
             };
-            let subst = struct_subst(info.params.decls(), args);
+            let arguments = held(checker.seam.arguments(&applied.args))?;
+            let subst = struct_subst(info.params.decls(), &arguments);
             for (_, field_ty) in &info.fields {
-                visit_field(checker, root, &substitute(field_ty.ty(), &subst), visiting)?;
+                let field_ty = checker.asked(&substitute(field_ty.ty(), &subst));
+                visit_field(checker, root, field_ty, visiting)?;
             }
             Ok(())
         }
         fn visit_field(
             checker: &Checker,
             root: &str,
-            ty: &Ty,
+            ty: AstType,
             visiting: &mut HashSet<String>,
         ) -> Result<(), TypeError> {
-            match ty.kind() {
-                // A handle or pointer breaks the by-value containment chain.
-                TyKind::Ref(_) => Ok(()),
-                pointer if pointer.is_pointer() => Ok(()),
-                _ => visit_struct(checker, root, ty, visiting),
+            // A reference or pointer breaks the by-value containment chain.
+            if ty.isa::<RefType>(checker.ctx) || ty.is_pointer(checker.ctx) {
+                return Ok(());
             }
+            visit_struct(checker, root, ty, visiting)
         }
         let Some(info) = self.structs.get(name) else {
             return Ok(());
         };
         let mut visiting = HashSet::new();
         for (_, field_ty) in &info.fields {
-            visit_field(self, name, field_ty.ty(), &mut visiting)?;
+            visit_field(self, name, field_ty.handle(), &mut visiting)?;
         }
         Ok(())
     }
@@ -2354,7 +2351,7 @@ impl Checker<'_> {
                 if let (CtMemberReq::Value(expected), MemberTemplate::Value { decls, body }) =
                     (req, &parameterized.template)
                 {
-                    if !generator_witnesses(decls.decls(), body, expected.ty()) {
+                    if !generator_witnesses(&self.seam, decls.decls(), body, expected) {
                         return Err(TypeError::TraitComptimeMemberMismatch {
                             struct_name: name.to_string(),
                             trait_name: tr.to_string(),
@@ -2401,31 +2398,22 @@ impl Checker<'_> {
                                 .origin_binder_at(&parameterized.params, index)
                                 .is_some() =>
                             {
-                                Some(TyArg::origin(mojito_types::origin::Origin::Untracked {
+                                Some(Ok(TyArg::origin(mojito_types::origin::Origin::Untracked {
                                     mutable: false,
-                                }))
+                                })))
                             }
-                            constraints::AssocParamKind::Type => Some(TyArg::Ty(
-                                TyKind::Param {
-                                    binder: synthetic_binder(&format!(
-                                        "$placeholder:{}",
-                                        param.name
-                                    )),
-                                    bounds: param.bound_names().map(str::to_string).collect(),
-                                    callable_bound: None,
-                                    trait_param: None,
-                                }
-                                .into(),
-                            )),
+                            constraints::AssocParamKind::Type => {
+                                Some(self.placeholder_argument(param))
+                            }
                             constraints::AssocParamKind::Value => None,
                         },
                     )
-                    .collect::<Option<Vec<_>>>()
+                    .collect::<Option<Result<Vec<_>, _>>>()
                     .map(|explicit| {
                         self.member_application_arguments(
                             member,
                             &parameterized.params,
-                            explicit,
+                            explicit?,
                             &[],
                         )
                     })
@@ -2433,9 +2421,10 @@ impl Checker<'_> {
                 if let Some(placeholders) = placeholders {
                     let instantiated =
                         self.associated_type_from_base(self_ty, member, &placeholders)?;
+                    let instantiated = self.asked(&instantiated);
                     let satisfied = bounds.iter().all(|bound| {
                         self.conforms_to_under_assumption(
-                            &instantiated,
+                            instantiated,
                             bound,
                             conformance_assumption.as_ref(),
                         )
@@ -2515,7 +2504,7 @@ impl Checker<'_> {
                 && normalized.ref_return.is_some()
                 && required.ref_return.is_none()
                 && normalized.ret == required.ret
-                && self.is_copyable_under_assumption(required.ret.ty(), conformance_assumption);
+                && self.is_copyable_under_assumption(required.ret.handle(), conformance_assumption);
             if !copyable_reference_refinement {
                 return Ok(false);
             }
@@ -2564,68 +2553,55 @@ impl Checker<'_> {
     /// symbolic.
     fn is_copyable_under_assumption(
         &self,
-        ty: &Ty,
+        ty: AstType,
         assumption: Option<&GenericConstraint>,
     ) -> bool {
-        match ty.kind() {
-            TyKind::ComptimeList(element) => self.is_copyable_under_assumption(element, assumption),
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => elements
+        let ctx = self.ctx;
+        let copies = |ty: TypeHandle| self.is_copyable_under_assumption(AstType(ty), assumption);
+        if let Some(element) = ty.dyn_cast::<ComptimeListType>(ctx).map(|list| list.0) {
+            return copies(element);
+        }
+        if let Some(elements) = positional_elements(ctx, ty.0) {
+            return elements.into_iter().all(copies);
+        }
+        if let Some(element) = ty.dyn_cast::<VariadicPackType>(ctx).map(|pack| pack.0) {
+            return copies(element);
+        }
+        if let Some(bounds) = ty.type_binder_bounds(ctx) {
+            return bounds
                 .iter()
-                .all(|element| self.is_copyable_under_assumption(element, assumption)),
-            TyKind::Variant(alternatives) => alternatives
-                .iter()
-                .all(|alternative| self.is_copyable_under_assumption(alternative, assumption)),
-            TyKind::Param { binder, bounds, .. } => {
-                bounds
-                    .iter()
-                    .any(|bound| self.trait_implies(bound, "Copyable"))
-                    || assumption.is_some_and(|known| {
-                        binder_conformance_assumed(
-                            binder,
-                            "Copyable",
-                            known,
-                            &|available, required| self.trait_implies(available, required),
-                        )
-                    })
-            }
-            TyKind::Assoc { .. } => self.archetype_conformance(ty, "Copyable").is_proven(),
-            struct_ty if let Some((name, arguments)) = struct_ty.as_non_pointer_struct() => {
-                let Some(info) = self.structs.get(name) else {
-                    // A compatibility spelling may produce an opaque nominal
-                    // type without registering its declaration. That is not a
-                    // Copyable proof strong enough to change a method ABI.
-                    return false;
-                };
-                let arguments =
-                    positional_pack_arguments(&info.decls(), &info.view_arguments(arguments))
-                        .into_owned();
-                let environment = ConstraintEnvironment::declared(&info.decls(), &arguments);
-                if let Some(methods) = info.methods.get("__copyinit__") {
-                    // A declared copy initializer suppresses the fieldwise copy
-                    // path. Its method availability is therefore the real
-                    // capability; do not fall through to a nominal marker and
-                    // mistake an unavailable initializer for a usable copy.
-                    return methods.iter().any(|method| {
-                        method.availability.iter().all(|condition| {
-                            self.eval_constraint_under_assumption(
-                                condition,
-                                &environment,
-                                assumption,
-                                &mut HashSet::new(),
-                            )
-                        })
-                    });
-                }
-                info.conforms.iter().any(|declared| {
-                    if !self.trait_implies(declared, "Copyable") {
-                        return false;
-                    }
-                    let Some(condition) = info.conformance_conditions.get(declared) else {
-                        return true;
-                    };
-                    let Ok(condition) = condition.compiled() else {
-                        return false;
-                    };
+                .any(|bound| self.trait_implies(bound, "Copyable"))
+                || self.binder_assumed(ty, "Copyable", assumption);
+        }
+        if let Some(archetype) = ty.dyn_cast::<ParamType>(ctx) {
+            // Any but an associated type still depends on substitution or
+            // trait context, which is no proof strong enough to change an
+            // abstract method ABI.
+            return matches!(archetype.0, ParamTypeBody::Assoc { .. })
+                && self.archetype_conformance(ty, "Copyable").is_proven();
+        }
+        let Some(applied) = ty.non_pointer_struct(ctx) else {
+            return !ty.isa::<InferType>(ctx) && self.is_copyable(ty);
+        };
+        let Some(info) = self.structs.get(&applied.symbol) else {
+            // A compatibility spelling may produce an opaque nominal
+            // type without registering its declaration. That is not a
+            // Copyable proof strong enough to change a method ABI.
+            return false;
+        };
+        let Ok(arguments) = self.seam.arguments(&applied.args) else {
+            return false;
+        };
+        let arguments =
+            positional_pack_arguments(&info.decls(), &info.view_arguments(&arguments)).into_owned();
+        let environment = ConstraintEnvironment::declared(&info.decls(), &arguments);
+        if let Some(methods) = info.methods.get("__copyinit__") {
+            // A declared copy initializer suppresses the fieldwise copy
+            // path. Its method availability is therefore the real
+            // capability; do not fall through to a nominal marker and
+            // mistake an unavailable initializer for a usable copy.
+            return methods.iter().any(|method| {
+                method.availability.iter().all(|condition| {
                     self.eval_constraint_under_assumption(
                         condition,
                         &environment,
@@ -2633,15 +2609,47 @@ impl Checker<'_> {
                         &mut HashSet::new(),
                     )
                 })
-            }
-            TyKind::VariadicPack(element) => self.is_copyable_under_assumption(element, assumption),
-            // These types still depend on substitution or trait context. The
-            // ordinary capability helper defaults unknown concrete spellings to
-            // copyable for compatibility, but that is not a proof strong enough
-            // to change an abstract method ABI.
-            TyKind::Dependent(_) | TyKind::SelfType | TyKind::Infer => false,
-            _ => self.is_copyable(ty),
+            });
         }
+        info.conforms.iter().any(|declared| {
+            if !self.trait_implies(declared, "Copyable") {
+                return false;
+            }
+            let Some(condition) = info.conformance_conditions.get(declared) else {
+                return true;
+            };
+            let Ok(condition) = condition.compiled() else {
+                return false;
+            };
+            self.eval_constraint_under_assumption(
+                condition,
+                &environment,
+                assumption,
+                &mut HashSet::new(),
+            )
+        })
+    }
+
+    /// Whether `ty` is a type parameter, or a pack's spread, that `assumption`
+    /// states conforms to `required`.
+    fn binder_assumed(
+        &self,
+        ty: AstType,
+        required: &str,
+        assumption: Option<&GenericConstraint>,
+    ) -> bool {
+        assumption.is_some_and(|known| {
+            self.type_binder(ty).is_some_and(|binder| {
+                binder_conformance_assumed(&binder, required, known, &|available, required| {
+                    self.trait_implies(available, required)
+                })
+            })
+        })
+    }
+
+    /// The type parameter `ty` is, as a `where` clause names it.
+    fn type_binder(&self, ty: AstType) -> Option<ParamRef> {
+        ty.type_binder(self.ctx)?.reference().ok()
     }
 
     pub(super) fn verify_builtin_conformance(
@@ -2669,7 +2677,7 @@ impl Checker<'_> {
                 param: "Self".to_string(),
                 ty: self_ty.to_string(),
                 trait_name: tr.to_string(),
-                reason: self.trait_failure_reason(self_ty, tr),
+                reason: self.trait_failure_reason(self.asked(self_ty), tr),
             })
         }
     }
@@ -2685,9 +2693,11 @@ impl Checker<'_> {
             // A literal witnesses the type it materializes as (`comptime
             // NAME = "a"` for `comptime NAME: String`).
             CtMemberReq::Value(expected) => {
-                self.param_expr_ty(value, self_ty).is_some_and(|actual| {
-                    self.coerces_by_origins(&actual, expected.ty())
-                        || mojito_types::types::generator_converts(&actual, expected.ty())
+                let actual = self.param_expr_ty(value, self.asked(self_ty));
+                actual.is_some_and(|actual| {
+                    actual.generator_converts(self.ctx, expected.handle())
+                        || (self.seam.ty(actual))
+                            .is_ok_and(|actual| self.coerces_by_origins(&actual, expected.ty()))
                 }) || value
                     .as_constant()
                     .cloned()
@@ -2698,6 +2708,7 @@ impl Checker<'_> {
                 let Some(ty) = value.as_type() else {
                     return false;
                 };
+                let ty = self.asked(ty);
                 bounds.iter().all(|bound| {
                     self.conforms_to_under_assumption(ty, bound, conformance_assumption)
                 })
@@ -2707,7 +2718,7 @@ impl Checker<'_> {
 
     pub(super) fn conforms_to_under_assumption(
         &self,
-        ty: &Ty,
+        ty: AstType,
         required: &str,
         assumption: Option<&GenericConstraint>,
     ) -> bool {
@@ -2716,7 +2727,7 @@ impl Checker<'_> {
 
     pub(super) fn conforms_to_under_assumption_inner(
         &self,
-        ty: &Ty,
+        ty: AstType,
         required: &str,
         assumption: Option<&GenericConstraint>,
         visiting: &mut HashSet<(String, String)>,
@@ -2724,21 +2735,21 @@ impl Checker<'_> {
         if self.conforms_to(ty, required) {
             return true;
         }
-        if let TyKind::Param { binder, .. } = ty.kind() {
+        if let Some(binder) = self.type_binder(ty) {
             let needed = GenericConstraint::Conforms {
-                operand: ConstraintOperand::Param(binder.clone()),
+                operand: ConstraintOperand::Param(binder),
                 trait_name: required.to_string(),
             };
             return assumption.is_some_and(|known| self.constraint_implies(known, &needed));
         }
-        let Some((name, args)) = ty.kind().as_non_pointer_struct() else {
+        let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return false;
         };
-        let key = (name.to_string(), required.to_string());
+        let key = (applied.symbol.clone(), required.to_string());
         if !visiting.insert(key.clone()) {
             return false;
         }
-        let result = self.structs.get(name).is_some_and(|info| {
+        let result = self.structs.get(&applied.symbol).is_some_and(|info| {
             info.conforms.iter().any(|declared| {
                 if declared != required && !self.trait_refines(declared, required) {
                     return false;
@@ -2749,7 +2760,10 @@ impl Checker<'_> {
                 let Ok(condition) = condition.compiled() else {
                     return false;
                 };
-                let args = positional_pack_arguments(&info.decls(), &info.view_arguments(args))
+                let Ok(args) = self.seam.arguments(&applied.args) else {
+                    return false;
+                };
+                let args = positional_pack_arguments(&info.decls(), &info.view_arguments(&args))
                     .into_owned();
                 let environment = ConstraintEnvironment::declared(&info.decls(), &args);
                 self.eval_constraint_under_assumption(condition, &environment, assumption, visiting)
@@ -2779,28 +2793,23 @@ impl Checker<'_> {
                     TyArg::Val(_) if let Some(types) = argument.type_list_elements() => {
                         types.iter().all(|ty| {
                             self.conforms_to_under_assumption_inner(
-                                ty, trait_name, assumption, visiting,
+                                self.asked(ty),
+                                trait_name,
+                                assumption,
+                                visiting,
                             )
                         })
                     }
                     // A pack bound to another declaration's pack that is
                     // still a parameter (`Tuple[*Self.Ts]`): its elements
                     // are that pack's, whose bound or the premise decides.
-                    TyArg::Ty(pack)
-                        if let TyKind::Param { binder, .. } = pack.kind()
-                            && binder.name.starts_with('*') =>
-                    {
-                        self.conforms_to(pack, trait_name)
-                            || assumption.is_some_and(|known| {
-                                binder_conformance_assumed(
-                                    binder,
-                                    trait_name,
-                                    known,
-                                    &|available, required| self.trait_implies(available, required),
-                                )
-                            })
+                    TyArg::Ty(pack) => {
+                        let pack = self.asked(pack);
+                        pack.is_pack_spread(self.ctx)
+                            && (self.conforms_to(pack, trait_name)
+                                || self.binder_assumed(pack, trait_name, assumption))
                     }
-                    _ => false,
+                    TyArg::Val(_) | TyArg::Origin(..) => false,
                 },
             ),
             Conforms {
@@ -2810,7 +2819,10 @@ impl Checker<'_> {
                 self.constraint_value(operand, environment)
                     .is_some_and(|argument| match argument {
                         TyArg::Ty(ty) => self.conforms_to_under_assumption_inner(
-                            &ty, trait_name, assumption, visiting,
+                            self.asked(&ty),
+                            trait_name,
+                            assumption,
+                            visiting,
                         ),
                         TyArg::Val(_) | TyArg::Origin(..) => false,
                     })
@@ -2844,47 +2856,58 @@ impl Checker<'_> {
     /// The value type of a folded compile-time expression: a constant's
     /// ([`Self::ct_value_ty`]), or a symbolic value's own, a type pack's
     /// raw list included.
-    pub(super) fn param_expr_ty(&self, value: &ParamExpr, self_ty: &Ty) -> Option<Ty> {
+    pub(super) fn param_expr_ty(&self, value: &ParamExpr, self_ty: AstType) -> Option<AstType> {
         match value.as_constant() {
             Some(constant) => self.ct_value_ty(constant, self_ty),
             None => value
                 .meta()
                 .value_ty()
-                .or_else(|| self.type_pack_list_ty(value)),
+                .or_else(|| self.type_pack_list_ty(value))
+                .map(|ty| self.asked(&ty)),
         }
     }
 
-    pub(super) fn ct_value_ty(&self, value: &CtValue, self_ty: &Ty) -> Option<Ty> {
+    /// The type of the constant `value`, of a position of the type `self_ty`
+    /// where the constant alone does not say it.
+    pub(super) fn ct_value_ty(&self, value: &CtValue, self_ty: AstType) -> Option<AstType> {
+        let ctx = self.ctx;
+        let of = |ty: Ty| Some(self.asked(&ty));
+        let node = |ty: TypeHandle| Some(AstType(ty));
         match value {
-            CtValue::Int(_) => Some(Ty::int()),
+            CtValue::Int(_) => of(Ty::int()),
             // A closed raw parameter list holds its elements as a tuple.
-            CtValue::Tuple(values) if let TyKind::ParamList(element) = self_ty.kind() => {
-                let first = values.first().map_or_else(
-                    || Some(element.clone()),
-                    |value| self.ct_value_ty(value, element),
-                )?;
-                values
+            CtValue::Tuple(values)
+                if let Some(element) =
+                    self_ty.dyn_cast::<ParamListType>(ctx).map(|list| list.0) =>
+            {
+                let element = AstType(element);
+                let types = values
                     .iter()
-                    .all(|value| self.ct_value_ty(value, element).as_ref() == Some(&first))
-                    .then(|| TyKind::ParamList(first).into())
+                    .map(|value| self.ct_value_ty(value, element))
+                    .collect::<Option<Vec<_>>>()?;
+                let first = types.first().copied().unwrap_or(element);
+                types
+                    .iter()
+                    .all(|ty| ty.is_equal_canon(ctx, first))
+                    .then(|| AstType(ParamListType::get(ctx, first.0).into()))
             }
-            CtValue::UInt(_) => Some(Ty::uint()),
-            CtValue::Index(_) => Some(Ty::index()),
-            CtValue::Float(_) => Some(Ty::float64()),
-            CtValue::IntLiteral(value) => Some(Ty::int_literal_of(value)),
-            CtValue::FloatLiteral(value) => Some(Ty::float_literal_of(value)),
-            CtValue::Bool(_) => Some(Ty::bool()),
-            CtValue::None => Some(Ty::none()),
-            CtValue::Str(text) => Some(Ty::string_literal_of(text)),
-            CtValue::Dtype(_) => Some(Ty::kgen_dtype()),
-            CtValue::Trait(traits) => Some(TyKind::AnyTrait(traits.clone()).into()),
-            CtValue::KgenString(_) => Some(TyKind::KgenString.into()),
-            CtValue::PopIntLiteral(_) => Some(TyKind::PopIntLiteral.into()),
-            CtValue::PopFloatLiteral(_) => Some(TyKind::PopFloatLiteral.into()),
-            CtValue::MlirAttr(_) => Some(TyKind::KgenDeferred.into()),
-            CtValue::KgenTarget(_) => Some(TyKind::KgenTarget.into()),
-            CtValue::PopArray { .. } => value.pop_array_type(),
-            CtValue::Generator(generator) => Some(generator.ty()),
+            CtValue::UInt(_) => of(Ty::uint()),
+            CtValue::Index(_) => of(Ty::index()),
+            CtValue::Float(_) => of(Ty::float64()),
+            CtValue::IntLiteral(value) => of(Ty::int_literal_of(value)),
+            CtValue::FloatLiteral(value) => of(Ty::float_literal_of(value)),
+            CtValue::Bool(_) => of(Ty::bool()),
+            CtValue::None => of(Ty::none()),
+            CtValue::Str(text) => of(Ty::string_literal_of(text)),
+            CtValue::Dtype(_) => of(Ty::kgen_dtype()),
+            CtValue::Trait(traits) => Some(AstType::trait_metatype(ctx, traits.clone())),
+            CtValue::KgenString(_) => node(StringType::get(ctx).into()),
+            CtValue::PopIntLiteral(_) => node(IntLiteralType::get(ctx).into()),
+            CtValue::PopFloatLiteral(_) => node(FloatLiteralType::get(ctx).into()),
+            CtValue::MlirAttr(_) => node(DeferredType::get(ctx).into()),
+            CtValue::KgenTarget(_) => node(TargetType::get(ctx).into()),
+            CtValue::PopArray { .. } => value.pop_array_type().and_then(of),
+            CtValue::Generator(generator) => of(generator.ty()),
             // A function symbol holds no signature: a bare one has the type
             // of the module function or static it names, so a slot's open
             // binders solve from it (`[inc]` or `[S.triple]` at `f: def(var
@@ -2894,53 +2917,59 @@ impl Checker<'_> {
                 .is_bare()
                 .then(|| self.function_symbol_signature(&function.symbol))
                 .flatten()
-                .filter(|ty| matches!(ty.kind(), TyKind::Func(_)))
-                .or_else(|| self_ty.is_function().then(|| self_ty.clone())),
-            CtValue::Simd { dtype, lanes } => Some(mojito_types::types::canonical_simd_ty(
+                .and_then(|ty| self.seam.handle(&ty).ok())
+                .filter(|ty| ty.isa::<FuncType>(ctx))
+                .or_else(|| self_ty.callable(ctx).map(|_| self_ty)),
+            CtValue::Simd { dtype, lanes } => of(mojito_types::types::canonical_simd_ty(
                 *dtype,
                 lanes.len() as i64,
             )),
-            CtValue::Struct { name, .. } => Some(TyKind::Struct(name.clone(), Vec::new()).into()),
+            CtValue::Struct { name, .. } => node(application(ctx, name, Vec::new())),
             CtValue::Variant { alternatives, .. } => {
-                Some(TyKind::Variant(alternatives.clone()).into())
+                let alternatives = alternatives.iter().map(|ty| self.asked(ty).0).collect();
+                node(VariantType::get(ctx, alternatives).into())
             }
             CtValue::Tuple(values) => values
                 .iter()
-                .map(|v| self.ct_value_ty(v, self_ty))
+                .map(|value| self.ct_value_ty(value, self_ty).map(|ty| ty.0))
                 .collect::<Option<Vec<_>>>()
                 .map(|elements| {
-                    if matches!(self_ty.kind(), TyKind::Tuple(_) | TyKind::RuntimePack(_)) {
-                        TyKind::Tuple(elements).into()
+                    let storage = self_ty.isa::<LiteralStructType>(ctx)
+                        || self_ty.isa::<RuntimePackType>(ctx);
+                    AstType(if storage {
+                        LiteralStructType::get(ctx, elements).into()
                     } else {
-                        nominal_tuple_type(elements)
-                    }
+                        let elements = elements.into_iter().map(PayloadTyArg::Ty).collect();
+                        application(ctx, LangItem::Tuple.linked(), elements)
+                    })
                 }),
             CtValue::List(values) => {
-                let first = values.first()?;
-                let elem = self.ct_value_ty(first, self_ty)?;
-                if values.iter().skip(1).all(|v| {
-                    self.ct_value_ty(v, self_ty)
-                        .is_some_and(|ty| self.coerces_by_origins(&ty, &elem))
-                }) {
-                    Some(list_type(elem))
-                } else {
-                    None
-                }
+                let types = values
+                    .iter()
+                    .map(|value| self.ct_value_ty(value, self_ty))
+                    .collect::<Option<Vec<_>>>()?;
+                let (first, rest) = types.split_first()?;
+                let element = self.seam.ty(*first).ok()?;
+                rest.iter()
+                    .all(|ty| {
+                        (self.seam.ty(*ty)).is_ok_and(|ty| self.coerces_by_origins(&ty, &element))
+                    })
+                    .then(|| {
+                        let element = PayloadTyArg::Ty(first.0);
+                        AstType(application(ctx, LangItem::List.linked(), vec![element]))
+                    })
             }
             // A residual is typed by [`Self::param_expr_ty`].
             CtValue::Pointer { .. }
             | CtValue::StoreToMem(_)
             | CtValue::Type(_)
-            | CtValue::RemovedArg => {
-                let _ = self_ty;
-                None
-            }
+            | CtValue::RemovedArg => None,
         }
     }
 
     /// Whether `ty` is proven to conform to trait `tr`, as upstream's
     /// `provenConformsTo` asks [`Self::conformance`].
-    pub(super) fn conforms_to(&self, ty: &Ty, tr: &str) -> bool {
+    pub(super) fn conforms_to(&self, ty: AstType, tr: &str) -> bool {
         self.conformance(ty, tr).is_proven()
     }
 
@@ -2951,77 +2980,85 @@ impl Checker<'_> {
     /// unknown otherwise. A leaf type answers a built-in trait by its shape
     /// and a library trait as the upstream struct it stands in for
     /// declares.
-    pub(super) fn conformance(&self, ty: &Ty, tr: &str) -> Conformance {
-        if let Some(element) = self.opaque_element(ty) {
-            return self.conformance(&element, tr);
+    pub(super) fn conformance(&self, ty: AstType, tr: &str) -> Conformance {
+        let ctx = self.ctx;
+        if let Some(element) = self.element_view(ty) {
+            return self.conformance(element, tr);
         }
         // Every type is a `!kgen.type`, while a binder of it implies no
         // trait, not even `AnyType`.
         if tr == TYPE_OF_ALL_TYPES || self.has_assumed_conformance(ty, tr) {
             return Conformance::Proven;
         }
-        let element = &mut |element: &Ty, tr: &str| self.conformance(element, tr);
-        match ty.kind() {
-            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                self.struct_trait_conformance(ty, name, args, tr)
-            }
-            // A `SIMD` or a `Pointer` answers a trait its declaration lists
-            // as the struct it is; the traits its module does not declare yet
-            // keep the model.
-            nominal
-                if (nominal.is_simd() || nominal.is_pointer())
-                    && let Some((name, args)) = self.nominal_struct(ty)
-                    && matches!(
-                        struct_trait_rule(tr, self.traits.contains_key(tr)),
-                        StructTraitRule::Declared
-                    )
-                    && self.structs.get(name).is_some_and(|info| {
-                        info.conforms
-                            .iter()
-                            .any(|declared| self.trait_implies(declared, tr))
-                    }) =>
-            {
-                self.struct_conformance(name, &args, tr)
-            }
-            TyKind::Param { .. } | TyKind::Assoc { .. } => self.archetype_conformance(ty, tr),
-            // A spread of a tabulated list (`variadic_ptr_map` of a pack)
-            // conforms as its every element does.
-            TyKind::Dependent(_)
-                if let Some(ParamKind::ListTabulate { element, .. }) =
-                    mojito_types::types::list_spread(ty).map(ParamExpr::kind) =>
-            {
-                self.conformance(
-                    &mojito_types::types::DependentType::resolve(element.clone()),
-                    tr,
-                )
-            }
-            // A conditional type (`Int if n > 0 else Float64`) whose
-            // condition is still open conforms as both its arms agree.
-            TyKind::Dependent(dependent)
-                if let Some((then_ty, else_ty)) = dependent.conditional_arms() =>
-            {
-                match (
-                    self.conformance(&then_ty, tr),
-                    self.conformance(&else_ty, tr),
-                ) {
-                    (left, right) if left == right => left,
-                    _ => Conformance::Unknown,
-                }
-            }
-            TyKind::Dependent(_) | TyKind::SelfType | TyKind::Infer => Conformance::Unknown,
-            _ if COMPILER_TRAITS.contains(&tr) && !self.traits.contains_key(tr) => {
-                mojito_types::conformance::leaf_conformance(ty, tr, element)
-                    .unwrap_or(Conformance::Unknown)
-            }
-            _ => mojito_types::conformance::modeled_conformance(ty, tr, element),
+        if let Some(applied) = ty.non_pointer_struct(ctx) {
+            return self.struct_trait_conformance(ty, &applied, tr);
         }
+        // A `SIMD` or a `Pointer` answers a trait its declaration lists
+        // as the struct it is; the traits its module does not declare yet
+        // keep the model.
+        let declared = self.traits.contains_key(tr);
+        if let Some(applied) = ty.dyn_cast::<StructType>(ctx)
+            && struct_trait_rule(tr, declared) == StructTraitRule::Declared
+            && self.structs.get(&applied.symbol).is_some_and(|info| {
+                info.conforms
+                    .iter()
+                    .any(|declared| self.trait_implies(declared, tr))
+            })
+        {
+            return self.struct_conformance(&applied.symbol, &applied.args, tr);
+        }
+        if let Some(archetype) = ty.dyn_cast::<ParamType>(ctx) {
+            return match archetype.0 {
+                ParamTypeBody::Binder { .. } | ParamTypeBody::Assoc { .. } => {
+                    self.archetype_conformance(ty, tr)
+                }
+                ParamTypeBody::Expr(_) => self.expression_conformance(ty, tr),
+                ParamTypeBody::SelfType => Conformance::Unknown,
+            };
+        }
+        if ty.isa::<InferType>(ctx) {
+            return Conformance::Unknown;
+        }
+        let element = &mut |element: AstType, tr: &str| self.conformance(element, tr);
+        if COMPILER_TRAITS.contains(&tr) && !declared {
+            return (ty.leaf_conformance(ctx, tr, element)).unwrap_or(Conformance::Unknown);
+        }
+        ty.modeled_conformance(ctx, tr, element)
+    }
+
+    /// The bounded view of a type that is an element still a parameter
+    /// ([`Self::opaque_element`]).
+    fn element_view(&self, ty: AstType) -> Option<AstType> {
+        ty.expression(self.ctx)?;
+        let view = self.opaque_element(&self.seam.ty(ty).ok()?)?;
+        Some(self.asked(&view))
+    }
+
+    /// How the type expression `ty`, still open, conforms to `tr`.
+    fn expression_conformance(&self, ty: AstType, tr: &str) -> Conformance {
+        let ctx = self.ctx;
+        // A spread of a tabulated list (`variadic_ptr_map` of a pack)
+        // conforms as its every element does.
+        if let Some(list) = ty.list_spread(ctx)
+            && let PayloadNode::ListTabulate { element, .. } = &list.get(ctx).node
+        {
+            return self.conformance(AstType(resolve(ctx, *element)), tr);
+        }
+        // A conditional type (`Int if n > 0 else Float64`) whose
+        // condition is still open conforms as both its arms agree.
+        ty.conditional_parts(ctx)
+            .map(|(_, then_ty, else_ty)| {
+                (self.conformance(then_ty, tr), self.conformance(else_ty, tr))
+            })
+            .filter(|(left, right)| left == right)
+            .map_or(Conformance::Unknown, |(agreed, _)| agreed)
     }
 
     /// Whether the scope's assumptions state that the type parameter `ty`
     /// conforms to `required`, or to a trait implying it: an enclosing
     /// `where` clause or `comptime` condition's positive atom over its
     /// binder (see [`Self::guaranteed_facts`]).
-    pub(super) fn has_assumed_conformance(&self, ty: &Ty, required: &str) -> bool {
+    pub(super) fn has_assumed_conformance(&self, ty: AstType, required: &str) -> bool {
         self.assumed_bounds(ty).iter().any(|available| {
             available == required
                 || self.trait_refines(available, required)
@@ -3031,8 +3068,8 @@ impl Checker<'_> {
 
     /// The traits the scope's assumptions state the type parameter `ty`
     /// conforms to, innermost scope first.
-    pub(super) fn assumed_bounds(&self, ty: &Ty) -> Vec<String> {
-        let TyKind::Param { binder, .. } = ty.kind() else {
+    pub(super) fn assumed_bounds(&self, ty: AstType) -> Vec<String> {
+        let Some(binder) = ty.type_binder(self.ctx) else {
             return Vec::new();
         };
         let mut assumed: Vec<String> = Vec::new();
@@ -3042,14 +3079,41 @@ impl Checker<'_> {
             .iter()
             .rev()
             .flatten()
-            .filter_map(binder_fact)
-            .filter(|(subject, _)| *subject == binder.id)
+            .filter_map(|known| self.binder_fact(known))
+            .filter(|(subject, _)| is_declared_by(&binder, subject))
         {
             if !assumed.contains(&available) {
                 assumed.push(available);
             }
         }
         assumed
+    }
+
+    /// The binder a conformance fact states something of, and the trait it
+    /// states: a `conforms_to` or `IsTrivially*` atom (under the predicate's
+    /// spelling) over a type parameter, or a pack's `conforms_to`.
+    pub(super) fn binder_fact(&self, known: &ParamExpr) -> Option<(ParamId, String)> {
+        let binder = |subject: &ParamExpr| {
+            let ParamKind::TypeShape(ty) = subject.kind() else {
+                return None;
+            };
+            Some(self.type_binder(self.seam.handle(ty).ok()?)?.id)
+        };
+        match known.kind() {
+            ParamKind::Conforms {
+                subject,
+                trait_name,
+            } => Some((binder(subject)?, trait_name.clone())),
+            ParamKind::Trivial { lifecycle, subject } => Some((
+                binder(subject)?,
+                mojito_types::types::trivial_predicate_spelling(*lifecycle).to_string(),
+            )),
+            ParamKind::PackQuery {
+                pack,
+                query: mojito_types::param_expr::PackQuery::Conforms(trait_name),
+            } => Some((pack.as_decl_ref()?.id.clone(), trait_name.clone())),
+            _ => None,
+        }
     }
 
     /// The conformance facts the elaborator decides a `where` clause or a
@@ -3222,7 +3286,7 @@ impl Checker<'_> {
         info.fields
             .iter()
             .map(|(_, ty)| {
-                (!self.is_trivial_register_passable(ty.ty()))
+                (!self.is_trivial_register_passable(ty.handle()))
                     .then_some(mojito_ast::ast::ArgConvention::Var)
             })
             .collect()
@@ -3287,10 +3351,10 @@ impl Checker<'_> {
         let always = || vec![GenericConstraint::Bool(true)];
         let trivial = mojito_types::types::trivial_predicate_name(required);
         if info.decls().is_empty() {
-            let self_ty = Ty::new(TyKind::Struct(SymbolRef::new(name), Vec::new()));
+            let self_ty = AstType(application(self.ctx, name, Vec::new()));
             let holds = trivial.map_or_else(
-                || self.conforms_to(&self_ty, required),
-                |kind| self.is_trivially(kind, &self_ty),
+                || self.conforms_to(self_ty, required),
+                |kind| self.is_trivially(kind, self_ty),
             );
             return Some(if holds { always() } else { Vec::new() });
         }
@@ -3412,12 +3476,13 @@ impl Checker<'_> {
         // proves the facet; one a binder decides stays a conjunct.
         let mut fieldwise = Some(capability?);
         for (_, field_ty) in &info.fields {
-            let decided = if mojito_types::types::is_symbolic(field_ty.ty()) {
-                ((field_ty.ty().is_simd() || field_ty.ty().is_pointer())
-                    && self.is_trivially(kind, field_ty.ty()))
+            let held = field_ty.handle();
+            let decided = if held.is_symbolic(self.ctx) {
+                ((held.is_simd(self.ctx) || held.is_pointer(self.ctx))
+                    && self.is_trivially(kind, held))
                 .then_some(true)
             } else {
-                Some(self.is_trivially(kind, field_ty.ty()))
+                Some(self.is_trivially(kind, held))
             };
             fieldwise = match decided {
                 Some(true) => fieldwise,
@@ -3437,24 +3502,15 @@ impl Checker<'_> {
         Some(register_passable)
     }
 
-    pub(super) fn struct_conformance_applies(
-        &self,
-        name: &str,
-        args: &[TyArg],
-        required: &str,
-    ) -> bool {
-        self.struct_conformance(name, args, required).is_proven()
+    fn struct_conformance_applies(&self, applied: &StructType, required: LangItem) -> bool {
+        self.struct_conformance(&applied.symbol, &applied.args, required.linked())
+            .is_proven()
     }
 
     /// How the struct `name` applied to `args` conforms to `required` by its
     /// declared conformances: a declared trait that is `required` or refines
     /// it, under that declaration's condition.
-    pub(super) fn struct_conformance(
-        &self,
-        name: &str,
-        args: &[TyArg],
-        required: &str,
-    ) -> Conformance {
+    fn struct_conformance(&self, name: &str, args: &[PayloadTyArg], required: &str) -> Conformance {
         // A minted value specialization not registered here (the
         // specialization oracle predates the clone) answers as its template
         // applied to the baked values.
@@ -3463,7 +3519,12 @@ impl Checker<'_> {
             Some(_) => (name, args),
             None => match mojito_symbol::symbol::demangle_specialization(name) {
                 Some((template, values)) if self.structs.contains_key(template) => {
-                    demangled = values.into_iter().map(TyArg::value).collect::<Vec<_>>();
+                    let baked = |value| self.seam.argument(&TyArg::value(value));
+                    let Ok(values) = values.into_iter().map(baked).collect::<Result<Vec<_>, _>>()
+                    else {
+                        return Conformance::Refuted;
+                    };
+                    demangled = values;
                     (template, demangled.as_slice())
                 }
                 _ => return Conformance::Refuted,
@@ -3484,19 +3545,19 @@ impl Checker<'_> {
     /// arguments bound to them by identity. A residual the scope's
     /// assumptions do not prove is unknown, as upstream's
     /// `canDischargeConstraintsInScope` leaves it.
-    pub(super) fn conformance_condition(
+    fn conformance_condition(
         &self,
         info: &StructInfo,
-        args: &[TyArg],
+        args: &[PayloadTyArg],
         condition: &HeaderCondition,
     ) -> Conformance {
-        let Ok(condition) = condition.compiled() else {
+        let (Ok(condition), Ok(args)) = (condition.compiled(), self.seam.arguments(args)) else {
             return Conformance::Refuted;
         };
         // A sole variadic parameter binds every positional argument as one
         // pack.
         let arguments =
-            positional_pack_arguments(&info.decls(), &info.view_arguments(args)).into_owned();
+            positional_pack_arguments(&info.decls(), &info.view_arguments(&args)).into_owned();
         let environment = ConstraintEnvironment::declared(&info.decls(), &arguments);
         match self.constraint_verdict(condition, &environment) {
             Ok(ConstraintVerdict::Proven) => Conformance::Proven,
@@ -3557,8 +3618,7 @@ impl Checker<'_> {
         &self,
         ty: &Ty,
     ) -> Option<mojito_checked::checked::CheckedInitializer> {
-        let view = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
-        self.refined_bound(&view)
+        self.refined_bound(self.default_constructed(ty))
             .unwrap_or_default()
             .iter()
             .find_map(|bound| self.nullary_initializer(bound))
@@ -3578,12 +3638,19 @@ impl Checker<'_> {
     /// its conformance to the library's `Defaultable`, which the pin asks
     /// of a type it cannot see into.
     pub(super) fn default_constructs(&self, ty: &Ty) -> bool {
-        let view = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
-        self.refined_bound(&view).is_some_and(|bounds| {
+        let view = self.default_constructed(ty);
+        self.refined_bound(view).is_some_and(|bounds| {
             bounds
                 .iter()
                 .any(|bound| self.bound_default_constructs(bound))
-        }) || self.conforms_to(&view, LangItem::Defaultable.linked())
+        }) || self.conforms_to(view, LangItem::Defaultable.linked())
+    }
+
+    /// What a default construction of `ty` reads its bounds from: `ty`, or its
+    /// bounded view when it is an element still a parameter.
+    fn default_constructed(&self, ty: &Ty) -> AstType {
+        let ty = self.asked(ty);
+        self.element_view(ty).unwrap_or(ty)
     }
 
     /// Record `T()` at `span` (`Ts[i]()`, `FT()`) as the construction of
@@ -3639,12 +3706,12 @@ impl Checker<'_> {
     /// parameter `param`, that [`Self::default_constructs`] refutes.
     pub(super) fn not_default_constructible(&self, param: &str, ty: &Ty) -> TypeError {
         let defaultable = LangItem::Defaultable.linked();
-        let view = self.opaque_element(ty).unwrap_or_else(|| ty.clone());
+        let view = self.default_constructed(ty);
         TypeError::TraitNotSatisfied {
             param: param.to_string(),
             ty: ty.to_string(),
             trait_name: LangItem::Defaultable.name().to_string(),
-            reason: self.trait_failure_reason(&view, defaultable),
+            reason: self.trait_failure_reason(view, defaultable),
         }
     }
 
@@ -3679,8 +3746,9 @@ impl Checker<'_> {
     /// intentionally evidence-oriented: marker traits name the field that
     /// prevents fieldwise synthesis, while operation traits name the operation
     /// promised by the bound.
-    pub(super) fn trait_failure_reason(&self, ty: &Ty, tr: &str) -> Option<String> {
-        let (name, arguments) = ty.kind().as_non_pointer_struct()?;
+    pub(super) fn trait_failure_reason(&self, ty: AstType, tr: &str) -> Option<String> {
+        let applied = ty.non_pointer_struct(self.ctx)?;
+        let name = applied.symbol.as_str();
         let info = self.structs.get(name)?;
         for declared in &info.conforms {
             if declared != tr && !self.trait_refines(declared, tr) {
@@ -3690,7 +3758,7 @@ impl Checker<'_> {
                 continue;
             };
             if self
-                .conformance_condition(info, arguments, condition)
+                .conformance_condition(info, &applied.args, condition)
                 .is_proven()
             {
                 continue;
@@ -3701,14 +3769,14 @@ impl Checker<'_> {
                 return Some(message.to_string());
             }
         }
-        let field_failure = |predicate: &dyn Fn(&Ty) -> bool| {
+        let field_failure = |predicate: &dyn Fn(AstType) -> bool| {
             info.fields
                 .iter()
-                .find(|(_, field_ty)| !predicate(field_ty.ty()))
+                .find(|(_, field_ty)| !predicate(field_ty.handle()))
                 .map(|(field, field_ty)| {
                     format!(
                         "field '{field}' has type '{}', which is not {tr}",
-                        field_ty.ty()
+                        field_ty.handle().display(self.printer())
                     )
                 })
         };
@@ -3754,7 +3822,7 @@ impl Checker<'_> {
     /// Copyable, but a `struct` is Copyable only if it declares Copyable/
     /// `ImplicitlyCopyable` conformance **or defines `__copyinit__`**, and a type
     /// parameter only if bounded by Copyable/ImplicitlyCopyable.
-    pub(super) fn is_copyable(&self, ty: &Ty) -> bool {
+    pub(super) fn is_copyable(&self, ty: AstType) -> bool {
         self.conformance(ty, "Copyable").is_proven()
     }
 
@@ -3762,7 +3830,7 @@ impl Checker<'_> {
     /// copied by the ordinary implicit copy path, not only by an explicit custom
     /// copy constructor. Structs opt in by declaring the marker, and fieldwise
     /// conformance requires all fields to be implicitly copyable.
-    pub(super) fn is_implicitly_copyable(&self, ty: &Ty) -> bool {
+    pub(super) fn is_implicitly_copyable(&self, ty: AstType) -> bool {
         self.conformance(ty, "ImplicitlyCopyable").is_proven()
     }
 
@@ -3774,7 +3842,10 @@ impl Checker<'_> {
     /// may write.
     pub(super) fn borrowed_in_register(&self, declared: &Ty) -> bool {
         !self.memory_only(declared)
-            && self.is_trivially(mojito_types::types::TrivialLifecycle::Deinitable, declared)
+            && self.is_trivially(
+                mojito_types::types::TrivialLifecycle::Deinitable,
+                self.asked(declared),
+            )
     }
 
     /// Every initialized value of a concrete type is movable by default; only
@@ -3783,7 +3854,7 @@ impl Checker<'_> {
     /// parameter is movable only where its bounds prove it, as
     /// `is_deinitable` asks of `Deinitable`: the declaration is checked once
     /// for every instance, an opted-out one included.
-    pub(super) fn is_movable(&self, ty: &Ty) -> bool {
+    pub(super) fn is_movable(&self, ty: AstType) -> bool {
         self.conformance(ty, "Movable").is_proven()
     }
 
@@ -3791,36 +3862,33 @@ impl Checker<'_> {
     /// `DType`, or SIMD-valued builtin, a struct declaring the conformance, or a
     /// parameter bounded or assumed by it. The general `conforms_to` holds
     /// the trait for every other leaf type, so it cannot be asked.
-    pub(super) fn is_trivial_register_passable(&self, ty: &Ty) -> bool {
-        if let Some(element) = self.opaque_element(ty) {
-            return self.is_trivial_register_passable(&element);
+    pub(super) fn is_trivial_register_passable(&self, ty: AstType) -> bool {
+        if let Some(element) = self.element_view(ty) {
+            return self.is_trivial_register_passable(element);
         }
-        super::builtins::is_numeric(ty)
-            || ty.is_string_literal()
-            || super::builtins::simd_valued_ty(ty)
-            || match ty.kind() {
-                struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => self
-                    .struct_conformance_applies(
-                        name,
-                        args,
-                        LangItem::TrivialRegisterPassable.linked(),
-                    ),
-                // The declared `Pointer` answers through its declaration;
-                // without one, upstream's unconditional conformance.
-                kind if kind.is_pointer() => self.nominal_struct(ty).is_none_or(|(name, args)| {
-                    self.struct_conformance_applies(
-                        name,
-                        &args,
-                        LangItem::TrivialRegisterPassable.linked(),
-                    )
-                }),
-                TyKind::Param { .. } => self.refined_bound(ty).is_some_and(|bounds| {
-                    bounds.iter().any(|bound| {
-                        self.trait_implies(bound, LangItem::TrivialRegisterPassable.linked())
-                    })
-                }),
-                _ => false,
-            }
+        let (ctx, required) = (self.ctx, LangItem::TrivialRegisterPassable);
+        let conforms = |applied: &StructType| self.struct_conformance_applies(applied, required);
+        if ty.is_numeric(ctx) || ty.is_string_literal(ctx) || ty.is_simd_valued(ctx) {
+            return true;
+        }
+        if let Some(applied) = ty.dyn_cast::<StructType>(ctx) {
+            // The declared `Pointer` answers through its declaration;
+            // without one, upstream's unconditional conformance.
+            let undeclared = ty.is_pointer(ctx) && !self.structs.contains_key(&applied.symbol);
+            return undeclared || conforms(&applied);
+        }
+        self.bounded_by(ty, required)
+    }
+
+    /// Whether `ty` is a type parameter whose refined bound provides the lang
+    /// trait `item`.
+    fn bounded_by(&self, ty: AstType, item: LangItem) -> bool {
+        ty.type_binder(self.ctx).is_some()
+            && self.refined_bound(ty).is_some_and(|bounds| {
+                bounds
+                    .iter()
+                    .any(|bound| self.trait_implies(bound, item.linked()))
+            })
     }
 
     /// Whether `ty` conforms to `RegisterPassable`: a trivially
@@ -3829,58 +3897,55 @@ impl Checker<'_> {
     /// A struct whose conditional conformance does not hold, as upstream
     /// judges it whether or not its arguments are closed, and any other
     /// parameter or abstract type, only might.
-    pub(super) fn register_passability(&self, ty: &Ty) -> RegisterPassability {
+    pub(super) fn register_passability(&self, ty: AstType) -> RegisterPassability {
         use RegisterPassability::{Excluded, Possible, Proven};
-        if let Some(element) = self.opaque_element(ty) {
-            return self.register_passability(&element);
+        if let Some(element) = self.element_view(ty) {
+            return self.register_passability(element);
         }
-        if self.is_trivial_register_passable(ty) {
+        let ctx = self.ctx;
+        // An MLIR type upstream holds as a register value.
+        let in_register = || {
+            ty.isa::<NoneType>(ctx)
+                || ty.isa::<StringType>(ctx)
+                || ty.isa::<DeferredType>(ctx)
+                || ty.isa::<TargetType>(ctx)
+                || ty.isa::<GeneratorType>(ctx)
+                || ty.isa::<IntLiteralType>(ctx)
+                || ty.isa::<FloatLiteralType>(ctx)
+        };
+        if self.is_trivial_register_passable(ty) || in_register() {
             return Proven;
         }
-        let proves = |bound: &str| self.trait_implies(bound, LangItem::RegisterPassable.linked());
-        match ty.kind() {
-            kind if kind.is_string_literal() => Proven,
-            TyKind::None => Proven,
-            // An MLIR type upstream holds as a register value.
-            TyKind::KgenString
-            | TyKind::KgenDeferred
-            | TyKind::KgenTarget
-            | TyKind::Generator(_)
-            | TyKind::PopIntLiteral
-            | TyKind::PopFloatLiteral => Proven,
-            TyKind::Tuple(elements) => elements.iter().fold(Proven, |joined, element| {
-                match (joined, self.register_passability(element)) {
+        if let Some(storage) = ty.dyn_cast::<LiteralStructType>(ctx) {
+            return storage.0.iter().fold(Proven, |joined, element| {
+                match (joined, self.register_passability(AstType(*element))) {
                     (Excluded, _) | (_, Excluded) => Excluded,
                     (Possible, _) | (_, Possible) => Possible,
                     (Proven, Proven) => Proven,
                 }
-            }),
-            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                if self.struct_conformance_applies(name, args, LangItem::RegisterPassable.linked())
-                {
-                    return Proven;
-                }
-                let conditional = self.structs.get(name).is_some_and(|info| {
-                    info.conforms.iter().any(|declared| {
-                        proves(declared) && info.conformance_conditions.contains_key(declared)
-                    })
-                });
-                if conditional { Possible } else { Excluded }
+            });
+        }
+        if let Some(applied) = ty.non_pointer_struct(ctx) {
+            let required = LangItem::RegisterPassable;
+            if self.struct_conformance_applies(&applied, required) {
+                return Proven;
             }
-            TyKind::Param { .. } => {
-                if self
-                    .refined_bound(ty)
-                    .is_some_and(|bounds| bounds.iter().any(|bound| proves(bound)))
-                {
-                    Proven
-                } else {
-                    Possible
-                }
-            }
-            TyKind::Assoc { .. } | TyKind::SelfType | TyKind::Dependent(_) => Possible,
-            // A thin function is a bare pointer.
-            _ if mojito_types::conformance::thin_callable(ty) => Proven,
-            _ => Excluded,
+            let conditional = self.structs.get(&applied.symbol).is_some_and(|info| {
+                info.conforms.iter().any(|declared| {
+                    self.trait_implies(declared, required.linked())
+                        && info.conformance_conditions.contains_key(declared)
+                })
+            });
+            return if conditional { Possible } else { Excluded };
+        }
+        // A thin function is a bare pointer.
+        if self.bounded_by(ty, LangItem::RegisterPassable) || ty.is_thin_callable(ctx) {
+            return Proven;
+        }
+        if ty.isa::<ParamType>(ctx) {
+            Possible
+        } else {
+            Excluded
         }
     }
 
@@ -3896,7 +3961,7 @@ impl Checker<'_> {
     pub(super) fn is_trivially(
         &self,
         kind: mojito_types::types::TrivialLifecycle,
-        ty: &Ty,
+        ty: AstType,
     ) -> bool {
         let mut visiting = std::collections::HashSet::new();
         self.trivial_lifecycle(kind, ty, &mut visiting)
@@ -3905,7 +3970,7 @@ impl Checker<'_> {
     fn trivial_lifecycle(
         &self,
         kind: mojito_types::types::TrivialLifecycle,
-        ty: &Ty,
+        ty: AstType,
         visiting: &mut std::collections::HashSet<String>,
     ) -> bool {
         use mojito_types::types::TrivialLifecycle;
@@ -3918,16 +3983,13 @@ impl Checker<'_> {
         // The general `conforms_to` holds the trait for every leaf type, so
         // consult only a declared conformance or a parameter bound;
         // primitives already prove triviality structurally below.
-        let trp_conforms = match ty.kind() {
-            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => self
-                .struct_conformance_applies(name, args, LangItem::TrivialRegisterPassable.linked()),
-            TyKind::Param { .. } => self.refined_bound(ty).is_some_and(|bounds| {
-                bounds.iter().any(|bound| {
-                    self.trait_implies(bound, LangItem::TrivialRegisterPassable.linked())
-                })
-            }),
-            _ => false,
-        };
+        let ctx = self.ctx;
+        let applied = ty.non_pointer_struct(ctx);
+        let trp = LangItem::TrivialRegisterPassable;
+        let trp_conforms = applied.as_ref().map_or_else(
+            || self.bounded_by(ty, trp),
+            |applied| self.struct_conformance_applies(applied, trp),
+        );
         if trp_conforms {
             return true;
         }
@@ -3939,52 +4001,58 @@ impl Checker<'_> {
         if !base_holds {
             return false;
         }
-        match ty.kind() {
-            TyKind::ComptimeList(element) => self.trivial_lifecycle(kind, element, visiting),
-            TyKind::Tuple(elements) | TyKind::RuntimePack(elements) => elements
-                .iter()
-                .all(|element| self.trivial_lifecycle(kind, element, visiting)),
-            TyKind::Variant(alternatives) => alternatives
-                .iter()
-                .all(|alternative| self.trivial_lifecycle(kind, alternative, visiting)),
-            struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-                if !visiting.insert(name.to_string()) {
-                    // A cycle can only occur through indirection; the pointer
-                    // value itself is trivial.
-                    return true;
-                }
-                let result = self.structs.get(name).is_some_and(|info| {
-                    // A declared hook decides the facet at these arguments.
-                    if let Some(hook) = info
-                        .associated
-                        .get(mojito_types::types::trivial_hook_name(kind))
-                    {
-                        return self
-                            .struct_member_at(info, args, hook)
-                            .is_ok_and(|value| value.as_bool() == Some(true));
-                    }
-                    // Fields are stored at the declaration's parameters;
-                    // recurse at this instantiation's arguments so a generic
-                    // payload field answers for the concrete element.
-                    !user_lifecycle_defeats(info, kind)
-                        && info.fields.iter().all(|(_, field_ty)| {
-                            let field_ty = self.substitute_at(field_ty.ty(), info, args);
-                            self.trivial_lifecycle(kind, &field_ty, visiting)
-                        })
-                });
-                visiting.remove(name.as_str());
-                result
-            }
-            // Generic parameters and associated members have no structural
-            // proof; comptime sites see concrete types after specialization.
-            TyKind::Param { .. } | TyKind::SelfType | TyKind::Infer => false,
-            // Scalars, literals, pointers-as-values, and the remaining
-            // primitive representations move/copy bitwise and drop as no-ops.
-            _ => true,
+        if let Some(element) = ty.dyn_cast::<ComptimeListType>(ctx).map(|list| list.0) {
+            return self.trivial_lifecycle(kind, AstType(element), visiting);
         }
+        if let Some(elements) = positional_elements(ctx, ty.0) {
+            return elements
+                .into_iter()
+                .all(|element| self.trivial_lifecycle(kind, AstType(element), visiting));
+        }
+        let Some(applied) = applied else {
+            // A type parameter has no structural proof; comptime sites see
+            // concrete types after specialization. Scalars, literals,
+            // pointers-as-values, and the remaining primitive representations
+            // move/copy bitwise and drop as no-ops.
+            let open = ty.dyn_cast::<ParamType>(ctx).is_some_and(|archetype| {
+                matches!(
+                    archetype.0,
+                    ParamTypeBody::Binder { .. } | ParamTypeBody::SelfType
+                )
+            });
+            return !open && !ty.isa::<InferType>(ctx);
+        };
+        let name = applied.symbol.as_str();
+        if !visiting.insert(name.to_string()) {
+            // A cycle can only occur through indirection; the pointer
+            // value itself is trivial.
+            return true;
+        }
+        let instance = (self.structs.get(name)).zip(self.seam.arguments(&applied.args).ok());
+        let result = instance.is_some_and(|(info, args)| {
+            // A declared hook decides the facet at these arguments.
+            if let Some(hook) = info
+                .associated
+                .get(mojito_types::types::trivial_hook_name(kind))
+            {
+                return self
+                    .struct_member_at(info, &args, hook)
+                    .is_ok_and(|value| value.as_bool() == Some(true));
+            }
+            // Fields are stored at the declaration's parameters;
+            // recurse at this instantiation's arguments so a generic
+            // payload field answers for the concrete element.
+            !user_lifecycle_defeats(info, kind)
+                && info.fields.iter().all(|(_, field_ty)| {
+                    let field_ty = self.substitute_at(field_ty.ty(), info, &args);
+                    self.trivial_lifecycle(kind, self.asked(&field_ty), visiting)
+                })
+        });
+        visiting.remove(name);
+        result
     }
 
-    pub(super) fn is_deinitable(&self, ty: &Ty) -> bool {
+    pub(super) fn is_deinitable(&self, ty: AstType) -> bool {
         self.conformance(ty, "Deinitable").is_proven()
     }
 
@@ -3994,38 +4062,38 @@ impl Checker<'_> {
     /// of the body (one of its own type parameters, or an opaque pack
     /// element) is judged under its refined bound, a struct instance by its
     /// `Deinitable` condition under the scope's assumptions. The same
-    /// `TyKind::Param` at a concrete call site is the erased-dispatch
+    /// parameter at a concrete call site is the erased-dispatch
     /// spelling of a solved argument, which owes nothing. An associated
     /// projection is not asked yet (R1497).
-    pub(super) fn destruction_verdict(&self, ty: &Ty) -> Option<Linear> {
-        if let Some(element) = self.opaque_element(ty) {
-            return self.archetype_verdict(&element);
+    pub(super) fn destruction_verdict(&self, ty: AstType) -> Option<Linear> {
+        if let Some(element) = self.element_view(ty) {
+            return self.archetype_verdict(element);
         }
-        match ty.kind() {
-            TyKind::Param { binder, .. } if self.is_own_parameter(binder) => {
-                self.archetype_verdict(ty)
-            }
-            struct_ty
-                if let Some((name, _)) = struct_ty.as_non_pointer_struct()
-                    && !self.is_deinitable(ty) =>
-            {
-                let info = self.structs.get(name)?;
-                Some(Linear {
-                    message: info.explicit_destroy_message.clone().unwrap_or_else(|| {
-                        mojito_dialect::declaration::ExplicitDestroyInfo::default_message(name)
-                    }),
-                    archetype: false,
-                    destroy_type: Some(name.to_string()),
-                })
-            }
-            _ => None,
+        if let Some(binder) = ty.type_binder(self.ctx) {
+            return self
+                .is_own_parameter(&binder)
+                .then(|| self.archetype_verdict(ty))
+                .flatten();
         }
+        let applied = ty.non_pointer_struct(self.ctx)?;
+        if self.is_deinitable(ty) {
+            return None;
+        }
+        let name = applied.symbol.as_str();
+        let info = self.structs.get(name)?;
+        Some(Linear {
+            message: info.explicit_destroy_message.clone().unwrap_or_else(|| {
+                mojito_dialect::declaration::ExplicitDestroyInfo::default_message(name)
+            }),
+            archetype: false,
+            destroy_type: Some(name.to_string()),
+        })
     }
 
     /// [`Self::destruction_verdict`] for an archetype: linear unless its
     /// refined bound proves `Deinitable`, with the message of its first
     /// linear trait ([`Self::linear_trait_message`]).
-    pub(super) fn archetype_verdict(&self, ty: &Ty) -> Option<Linear> {
+    pub(super) fn archetype_verdict(&self, ty: AstType) -> Option<Linear> {
         if self.is_deinitable(ty) {
             return None;
         }
@@ -4128,12 +4196,15 @@ impl Checker<'_> {
         };
         info.methods.contains_key("__copyinit__")
             || info.fields.iter().all(|(_, ty)| {
-                self.is_copyable_under_assumption(ty.ty(), assumption)
+                let ty = ty.handle();
+                self.is_copyable_under_assumption(ty, assumption)
                     // The focused checker (no linked prelude) sees a
                     // `List[Int]`/`Tuple[*Ts]` field as an unregistered
                     // nominal spelling; the ordinary capability helper's
                     // compatibility default answers for it.
-                    || ty.ty().kind().as_non_pointer_struct().is_some_and(|(field_struct, _)| !self.structs.contains_key(field_struct) && self.is_copyable(ty.ty()))
+                    || ty.non_pointer_struct(self.ctx).is_some_and(|applied| {
+                        !self.structs.contains_key(&applied.symbol) && self.is_copyable(ty)
+                    })
             })
     }
 
@@ -4149,22 +4220,17 @@ impl Checker<'_> {
             || info.fields.iter().all(|(_, ty)| {
                 // A field of a parameter's type the conformance's own
                 // `where` clause states is implicitly copyable.
-                self.is_implicitly_copyable_under_assumption(ty.ty(), assumption)
-                    // Private storage (`__RuntimeTuple[*Self.Ts]`, an
-                    // enum's `__EnumStorage[Self.T, Self.E]`) copies as its
-                    // elements do, which the conformance's own `where`
-                    // clause states.
-                    || match ty.ty().kind() {
-                        TyKind::Tuple(elements) | TyKind::Variant(elements) => {
-                            match mojito_types::types::pack_spread(elements) {
-                                Some(pack) => self.is_implicitly_copyable_under_assumption(pack, assumption),
-                                None => elements.iter().all(|element| {
-                                    self.is_implicitly_copyable_under_assumption(element, assumption)
-                                }),
-                            }
-                        }
-                        _ => false,
-                    }
+                let copies = |ty| self.is_implicitly_copyable_under_assumption(ty, assumption);
+                // Private storage (`__RuntimeTuple[*Self.Ts]`, an enum's
+                // `__EnumStorage[Self.T, Self.E]`) copies as its elements
+                // do, which the conformance's own `where` clause states.
+                let storage = || {
+                    positional_elements(self.ctx, ty.handle().0)
+                        .filter(|_| !ty.handle().isa::<RuntimePackType>(self.ctx))
+                };
+                copies(ty.handle())
+                    || storage()
+                        .is_some_and(|elements| elements.into_iter().map(AstType).all(copies))
             })
     }
 
@@ -4173,19 +4239,52 @@ impl Checker<'_> {
     /// states.
     fn is_implicitly_copyable_under_assumption(
         &self,
-        ty: &Ty,
+        ty: AstType,
         assumption: Option<&GenericConstraint>,
     ) -> bool {
-        self.is_implicitly_copyable(ty)
-            || matches!(ty.kind(), TyKind::Param { binder, .. }
-            if assumption.is_some_and(|known| {
-                binder_conformance_assumed(
-                    binder,
-                    "ImplicitlyCopyable",
-                    known,
-                    &|available, required| self.trait_implies(available, required),
-                )
-            }))
+        self.is_implicitly_copyable(ty) || self.binder_assumed(ty, "ImplicitlyCopyable", assumption)
+    }
+
+    /// The type a struct declaring no `Deinitable` cannot destroy a field of
+    /// the type `ty` for: the type parameter `ty` is, unless its bounds prove
+    /// `Deinitable` or it is a callable's, whose closure storage destroys as
+    /// upstream's does; or a `Tuple` spreading a pack whose bounds do not.
+    fn undestroyable_field_type(&self, ty: AstType) -> Option<String> {
+        let ctx = self.ctx;
+        let undestroyable = |ty: AstType| {
+            ty.type_binder_bounds(ctx)
+                .is_some_and(|bounds| !self.bounds_prove_deinitable(&bounds))
+        };
+        if let Some(binder) = ty.unbounded_type_binder(ctx) {
+            return undestroyable(ty).then(|| binder.name.trim_start_matches('*').to_string());
+        }
+        let applied = ty.non_pointer_struct(ctx)?;
+        let [PayloadTyArg::Ty(pack)] = applied.args.as_slice() else {
+            return None;
+        };
+        let pack = AstType(*pack);
+        let tuple = LangItem::Tuple.linked();
+        (mojito_types::types::is_nominal_instance(&applied.symbol, tuple)
+            && pack.is_pack_spread(ctx)
+            && undestroyable(pack))
+        .then(|| ty.display(self.printer()).to_string())
+    }
+
+    /// The type argument an instantiation of an associated type's template is
+    /// checked with for its type parameter `param`: a parameter of its own,
+    /// bounded as `param` is.
+    fn placeholder_argument(&self, param: &mojito_ast::ast::TypeParam) -> Result<TyArg, TypeError> {
+        let binder = synthetic_binder(&format!("$placeholder:{}", param.name));
+        let placeholder = ParamType::get(
+            self.ctx,
+            ParamTypeBody::Binder {
+                binder: PayloadBinder::from_ref(&binder),
+                bounds: param.bound_names().map(str::to_string).collect(),
+                callable_bound: None,
+                trait_param: None,
+            },
+        );
+        held(self.seam.ty(AstType(placeholder.into()))).map(TyArg::Ty)
     }
 
     /// The conformances an `enum`'s payloads owe, as upstream's declaration
@@ -4203,11 +4302,11 @@ impl Checker<'_> {
         let Some(info) = self.structs.get(name) else {
             return Ok(());
         };
-        let Some(TyKind::Variant(alternatives)) = info
+        let Some(storage) = info
             .fields
             .iter()
             .find(|(field, _)| field == "__enum_storage")
-            .map(|(_, ty)| ty.ty().kind())
+            .and_then(|(_, ty)| ty.handle().dyn_cast::<VariantType>(self.ctx))
         else {
             return Ok(());
         };
@@ -4221,11 +4320,12 @@ impl Checker<'_> {
             .filter(|tr| self.trait_implies(tr, "Copyable"))
             .collect::<Vec<_>>();
         let implicitly_copyable = conforms.iter().any(|tr| tr == "ImplicitlyCopyable");
-        for (case, alternative) in cases.iter().zip(alternatives) {
+        for (case, alternative) in cases.iter().zip(&storage.0) {
+            let alternative = AstType(*alternative);
             let payloads = match case.payload.len() {
                 0 => Vec::new(),
                 1 => vec![alternative],
-                _ => mojito_types::types::tuple_elements(alternative.kind()).unwrap_or_default(),
+                _ => alternative.tuple_elements(self.ctx).unwrap_or_default(),
             };
             for ty in payloads {
                 let missing = if !self.is_deinitable(ty) {
@@ -4250,7 +4350,7 @@ impl Checker<'_> {
                     return Err(TypeError::EnumPayloadNotConforming {
                         case: case.name.clone(),
                         trait_name: trait_name.to_string(),
-                        ty: ty.to_string(),
+                        ty: ty.display(self.printer()).to_string(),
                     });
                 }
             }
@@ -4309,11 +4409,12 @@ impl Checker<'_> {
         while let ExprKind::Named { value, .. } = &source.kind {
             source = value;
         }
+        let held = self.asked(ty);
         if kind == ConsumeKind::Move
             && matches!(source.kind, ExprKind::Transfer(_))
-            && !self.is_movable(ty)
+            && !self.is_movable(held)
         {
-            let reason = if matches!(ty.kind(), TyKind::Param { .. }) {
+            let reason = if held.type_binder(self.ctx).is_some() {
                 "a value of a parameter type transfers only where a bound proves 'Movable'"
             } else {
                 "its 'Movable' conformance condition is false"
@@ -4323,7 +4424,7 @@ impl Checker<'_> {
                 ty: ty.to_string(),
                 trait_name: "Movable".to_string(),
                 reason: self
-                    .trait_failure_reason(ty, "Movable")
+                    .trait_failure_reason(held, "Movable")
                     .or_else(|| Some(reason.to_string())),
             });
         }
@@ -4331,7 +4432,7 @@ impl Checker<'_> {
         // `emitClosure` returns it, so taking it copies the storage.
         if matches!(source.kind, ExprKind::Lambda { .. })
             && super::is_closure_storage(ty)
-            && !self.is_implicitly_copyable(ty)
+            && !self.is_implicitly_copyable(held)
         {
             return Err(TypeError::ImplicitCopy {
                 ty: ty.to_string(),
@@ -4345,14 +4446,14 @@ impl Checker<'_> {
         // A place an implicit conversion borrows or reads is no consumed
         // value: the position takes the temporary the conversion builds.
         if self.designates_place(expr) && !self.converted_without_consuming(expr) {
-            if !self.is_copyable(ty) {
+            if !self.is_copyable(held) {
                 return Err(TypeError::NonCopyable {
                     ty: self.printed_type(ty),
                     context: context.to_string(),
                 });
             }
-            if !self.is_implicitly_copyable(ty) {
-                let transferable = self.is_movable(ty)
+            if !self.is_implicitly_copyable(held) {
+                let transferable = self.is_movable(held)
                     && super::places::place_path(expr)
                         .is_some_and(|(root, _)| self.is_binding_mutable(root));
                 return Err(TypeError::ImplicitCopy {
@@ -4405,11 +4506,11 @@ impl Checker<'_> {
         };
         if reference_result && projected_from_attribute {
             self.record_at(span).compile_time_load = true;
-        } else if reference_result && self.is_copyable(ty) {
+        } else if reference_result && self.is_copyable(self.asked(ty)) {
             self.copyable_reference_result_reads
                 .borrow_mut()
                 .insert(span);
-        } else if self.designates_place(value) && self.is_copyable(ty) {
+        } else if self.designates_place(value) && self.is_copyable(self.asked(ty)) {
             self.record_at(span).copy_place_value_use = true;
         }
     }
@@ -4490,9 +4591,9 @@ impl Checker<'_> {
     /// refined bound requires them, or a conditional type's (`Int if n > 0
     /// else Float64`) as every trait both its arms conform to. `None` for a
     /// type that is no archetype.
-    pub(super) fn refined_bound(&self, ty: &Ty) -> Option<Vec<String>> {
-        match ty.kind() {
-            TyKind::Param { bounds, .. } => {
+    pub(super) fn refined_bound(&self, ty: AstType) -> Option<Vec<String>> {
+        match &ty.dyn_cast::<ParamType>(self.ctx)?.0 {
+            ParamTypeBody::Binder { bounds, .. } => {
                 let mut refined = bounds.clone();
                 for assumed in self.assumed_bounds(ty) {
                     if mojito_types::types::trivial_predicate_name(&assumed).is_none()
@@ -4503,13 +4604,13 @@ impl Checker<'_> {
                 }
                 Some(refined)
             }
-            TyKind::Assoc { base, name, .. } => {
-                self.lookup_trait_assoc_type(&self.refined_bound(base)?, name)
+            ParamTypeBody::Assoc { base, name, .. } => {
+                self.lookup_trait_assoc_type(&self.refined_bound(AstType(*base))?, name)
             }
             // A conditional type whose condition is still open is the
             // archetype of every trait both its arms conform to, the join
             // of their metatypes.
-            kind if kind.is_conditional() => {
+            ParamTypeBody::Expr(_) if ty.is_conditional(self.ctx) => {
                 let proven: Vec<&str> = self
                     .traits
                     .keys()
@@ -4523,7 +4624,7 @@ impl Checker<'_> {
                     .collect();
                 Some(self.canonical_trait_set(&proven))
             }
-            _ => None,
+            ParamTypeBody::Expr(_) | ParamTypeBody::SelfType => None,
         }
     }
 
@@ -4534,16 +4635,11 @@ impl Checker<'_> {
     /// view ([`Checker::opaque_element`]) always records its bound, since no
     /// later phase sees the view: the call's receiver is the dependent
     /// element, which spells none.
-    pub(super) fn recorded_refined_bound(&self, ty: &Ty) -> Option<Vec<String>> {
+    pub(super) fn recorded_refined_bound(&self, ty: AstType) -> Option<Vec<String>> {
         let refined = self.refined_bound(ty)?;
-        match ty.kind() {
-            TyKind::Param { bounds, .. }
-                if *bounds == refined && !super::comptime_validation::is_pack_element_view(ty) =>
-            {
-                None
-            }
-            _ => Some(refined),
-        }
+        let spelled = ty.type_binder_bounds(self.ctx).as_ref() == Some(&refined);
+        let view = super::comptime_validation::is_pack_element_view(self.ctx, ty);
+        (!spelled || view).then_some(refined)
     }
 
     /// The parameter list of a parameterized associated type required by one of
@@ -4643,30 +4739,26 @@ impl Checker<'_> {
         reads.found
     }
 
-    /// How the struct type `ty` (`name` applied to `args`) conforms to `tr`,
+    /// How the struct type `ty`, the application `applied`, conforms to `tr`,
     /// by the rule [`struct_trait_rule`] names. A lifecycle trait answers by
     /// its declared conformance where the struct declares one, and otherwise
     /// as its synthesized members decide: a struct copies through its copy
     /// initializer, and moves and destroys unless it declares otherwise.
-    fn struct_trait_conformance(
-        &self,
-        ty: &Ty,
-        name: &str,
-        args: &[TyArg],
-        tr: &str,
-    ) -> Conformance {
+    fn struct_trait_conformance(&self, ty: AstType, applied: &StructType, tr: &str) -> Conformance {
+        let ctx = self.ctx;
+        let (name, args) = (applied.symbol.as_str(), applied.args.as_slice());
         match struct_trait_rule(tr, self.traits.contains_key(tr)) {
             StructTraitRule::Always => Conformance::Proven,
             StructTraitRule::Declared => self.struct_conformance(name, args, tr),
             // A struct not registered here (the focused checker's unlinked
             // nominal spelling) keeps the compatibility answer.
             StructTraitRule::Lifecycle => match (tr, self.structs.get(name)) {
-                ("ImplicitlyCopyable", None) => (mojito_types::types::list_element(ty).is_none()
-                    && mojito_types::types::dict_elements(ty).is_none()
-                    && mojito_types::types::set_element(ty).is_none()
-                    && mojito_types::types::optional_element(ty).is_none()
-                    && mojito_types::types::array_element(ty).is_none()
-                    && mojito_types::types::owned_pointer_element(ty).is_none())
+                ("ImplicitlyCopyable", None) => (ty.list_element(ctx).is_none()
+                    && ty.dict_elements(ctx).is_none()
+                    && ty.set_element(ctx).is_none()
+                    && ty.optional_element(ctx).is_none()
+                    && ty.array_element(ctx).is_none()
+                    && ty.owned_pointer_element(ctx).is_none())
                 .into(),
                 // A conditional conformance's condition decides at the
                 // instance: its fields were checked under that condition at
@@ -4719,13 +4811,13 @@ impl Checker<'_> {
     /// archetype. A `!kgen.type` binder conforms to no trait, and a closure
     /// parameter, or a binder a trait's own requirement bounds, moves and
     /// destroys as upstream's closure storage and trait archetype do.
-    fn archetype_conformance(&self, ty: &Ty, tr: &str) -> Conformance {
-        if let TyKind::Param {
+    fn archetype_conformance(&self, ty: AstType, tr: &str) -> Conformance {
+        if let Some(ParamType(ParamTypeBody::Binder {
             binder,
             bounds,
             callable_bound,
             trait_param,
-        } = ty.kind()
+        })) = ty.dyn_cast(self.ctx).as_deref()
         {
             if matches!(bounds.as_slice(), [only] if only == TYPE_OF_ALL_TYPES) {
                 return Conformance::Refuted;
@@ -4736,7 +4828,9 @@ impl Checker<'_> {
                 "Deinitable" => {
                     callable_bound.is_some()
                         || trait_param.is_some()
-                        || self.trait_bounded_binders.borrow().contains_key(&binder.id)
+                        || binder.reference().is_ok_and(|binder| {
+                            self.trait_bounded_binders.borrow().contains_key(&binder.id)
+                        })
                 }
                 _ => false,
             };
@@ -4759,7 +4853,7 @@ impl Checker<'_> {
     fn declared_conformance(
         &self,
         info: &StructInfo,
-        args: &[TyArg],
+        args: &[PayloadTyArg],
         declared: &str,
     ) -> Conformance {
         info.conformance_conditions
@@ -4903,34 +4997,6 @@ pub(super) fn refines_trait(
     )
 }
 
-/// The binder a conformance fact states something of, and the trait it
-/// states: a `conforms_to` or `IsTrivially*` atom (under the predicate's
-/// spelling) over a type parameter, or a pack's `conforms_to`.
-pub(super) fn binder_fact(known: &ParamExpr) -> Option<(ParamId, String)> {
-    let binder = |subject: &ParamExpr| match subject.kind() {
-        ParamKind::TypeShape(ty) => match ty.kind() {
-            TyKind::Param { binder, .. } => Some(binder.id.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
-    match known.kind() {
-        ParamKind::Conforms {
-            subject,
-            trait_name,
-        } => Some((binder(subject)?, trait_name.clone())),
-        ParamKind::Trivial { lifecycle, subject } => Some((
-            binder(subject)?,
-            mojito_types::types::trivial_predicate_spelling(*lifecycle).to_string(),
-        )),
-        ParamKind::PackQuery {
-            pack,
-            query: mojito_types::param_expr::PackQuery::Conforms(trait_name),
-        } => Some((pack.as_decl_ref()?.id.clone(), trait_name.clone())),
-        _ => None,
-    }
-}
-
 /// The upstream modules declaring the compiler-known lifecycle traits,
 /// which the bundled library leaves undeclared.
 const LIFECYCLE_TRAIT_MODULES: &[(&str, &str)] = &[
@@ -4999,18 +5065,29 @@ fn is_lifecycle_trait(name: &str) -> bool {
 /// literal body takes the requirement's result type, as upstream's
 /// generator conversion converts the body (`comptime get[idx: Int] = 8`
 /// for `comptime get[idx: Int]: Int`).
-fn generator_witnesses(decls: &[ParamDecl], body: &ParamExpr, expected: &Ty) -> bool {
-    let Some(required) = expected.as_generator() else {
-        return false;
-    };
+fn generator_witnesses(
+    seam: &Seam<'_>,
+    decls: &[ParamDecl],
+    body: &ParamExpr,
+    expected: &TableType,
+) -> bool {
+    let ctx = seam.ctx();
     let actual = mojito_types::ct::GeneratorValue {
         params: decls.to_vec(),
         body: body.clone(),
     }
     .ty();
+    let Ok(actual) = seam.handle(&actual) else {
+        return false;
+    };
+    let Some(required) = expected.ty().as_generator() else {
+        return false;
+    };
     match body.as_constant() {
         Some(value) => {
-            same_generator_signature(&required.params, decls)
+            (expected.handle().value_generator(ctx))
+                .zip(actual.value_generator(ctx))
+                .is_some_and(|(required, actual)| same_signature(ctx, &required, &actual))
                 && value
                     .clone()
                     .materialize_as(&rebind_generator_result(
@@ -5020,7 +5097,7 @@ fn generator_witnesses(decls: &[ParamDecl], body: &ParamExpr, expected: &Ty) -> 
                     ))
                     .is_some()
         }
-        None => mojito_types::types::generator_converts(&actual, expected),
+        None => actual.generator_converts(ctx, expected.handle()),
     }
 }
 
@@ -5200,7 +5277,7 @@ fn opt_out_reason(
 /// Whether `decl` is a value parameter whose default is a value of another
 /// type than its declared struct type, which an `@implicit` constructor
 /// converts once it classifies.
-fn unconverted_struct_default(decl: &ParamDecl) -> bool {
+fn unconverted_struct_default(seam: &Seam<'_>, decl: &ParamDecl) -> bool {
     let ParamDecl::Value {
         ty,
         default: Some(default),
@@ -5209,9 +5286,15 @@ fn unconverted_struct_default(decl: &ParamDecl) -> bool {
     else {
         return false;
     };
-    matches!(ty.kind(), TyKind::Struct(..))
-        && default.meta().as_value().is_some_and(|found| {
-            mojito_types::types::erase_origins(found) != mojito_types::types::erase_origins(ty)
+    let ctx = seam.ctx();
+    (seam.handle(ty).ok())
+        .filter(|ty| ty.isa::<StructType>(ctx))
+        .is_some_and(|ty| {
+            default.meta().as_value().is_some_and(|found| {
+                !seam.handle(found).is_ok_and(|found| {
+                    (found.erase_origins(ctx)).is_equal_canon(ctx, ty.erase_origins(ctx))
+                })
+            })
         })
 }
 

@@ -642,6 +642,20 @@ impl AstType {
 
 /// Metatypes, and the parameters a type is or names.
 impl AstType {
+    /// The metatype `AnyTrait[...]` of the composition of `traits`.
+    #[must_use]
+    pub fn trait_metatype(ctx: &Context, traits: Vec<String>) -> Self {
+        let composition = TraitType::get(ctx, traits).into();
+        Self(MetaType::get(ctx, composition).into())
+    }
+
+    /// The traits a trait's metatype `AnyTrait[...]` composes.
+    #[must_use]
+    pub fn metatype_traits(self, ctx: &Context) -> Option<Vec<String>> {
+        let composition = self.dyn_cast::<MetaType>(ctx)?.0;
+        dyn_cast::<TraitType>(ctx, composition).map(|held| held.0.clone())
+    }
+
     /// Whether the type is that of a type or a trait read as a value, which no
     /// run-time value has.
     #[must_use]

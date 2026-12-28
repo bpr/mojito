@@ -532,8 +532,8 @@ impl Checker<'_> {
         // A `where conforms_to(T, Trait)` clause or `comptime if` the body
         // is checked under declares `Trait`'s requirements on `T` as a bound
         // does.
-        let effective_bounds = self.refined_bound(obj_ty).unwrap_or_default();
-        let refined_bound = self.recorded_refined_bound(obj_ty);
+        let effective_bounds = self.refined_bound(self.asked(obj_ty)).unwrap_or_default();
+        let refined_bound = self.recorded_refined_bound(self.asked(obj_ty));
         let signatures = self.lookup_bound_methods(&effective_bounds, method, args.len())?;
         if signatures.is_empty() {
             return Err(TypeError::NoSuchMethod {
@@ -795,7 +795,7 @@ impl Checker<'_> {
                 ));
                 bounds
                     .iter()
-                    .all(|bound| self.conforms_to(&implementation, bound))
+                    .all(|bound| self.conforms_to(self.asked(&implementation), bound))
             })
             .flat_map(|(_, _, signatures)| signatures)
             .filter(|signature| signature.names.len() == requirement.names.len())
@@ -825,7 +825,7 @@ impl Checker<'_> {
             && kwargs.is_empty()
             && param_args.is_empty()
             && builtin_copy_is_value_read(obj_ty)
-            && self.is_copyable(obj_ty)
+            && self.is_copyable(self.asked(obj_ty))
         {
             // A place receiver copies out of its storage exactly like an
             // implicit place copy of an `ImplicitlyCopyable` value.

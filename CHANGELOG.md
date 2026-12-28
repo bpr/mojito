@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- Whether a type conforms to a trait is decided over the dialects' types
+  (R3575), as upstream's `ASTType` answers it: from its declaration, its bounds,
+  or its shape, and a struct's `__call__` fulfills a callable contract by the
+  dialects' one rule for a signature's identity. The elaborator and the check
+  ask one rule of a type's shape, `mojito_dialect::conformance`, and the copy in
+  `mojito_types::conformance` (`leaf_conformance`, `modeled_conformance`) is
+  gone. No program's output changes.
+
 - A call's parameters are solved over the dialects' types (R3574), as
   upstream's inference unifies `ASTType`s, and what a use binds goes into a
   declared type through the dialects' one `ParameterReplacer`. A rule of the

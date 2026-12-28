@@ -271,6 +271,12 @@ the check's `Seam` (`ast_type/seam.rs`), which makes a `Ty`'s node, and a node's
 `Ty`, exactly. It is the one place that makes a `Ty` of a handle: the dialects
 have none, and nothing below the check asks for one.
 
+What a type conforms to is decided over handles too
+(`checker/traits.rs`): by its declaration's row, by a parameter's bounds and
+what the scope assumes of it, or by the one rule of its shape that the
+elaborator also asks (`mojito_dialect::conformance`). A caller still over a `Ty`
+asks through `Checker::asked`.
+
 Two overloads are one, and a method witnesses a requirement, when their
 signatures' types are the same with each one's parameters its own by position
 (`SignatureTypes`, `ast_type/signature.rs`, over the dialects'

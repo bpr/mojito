@@ -92,7 +92,7 @@ impl SignatureTypes {
     }
 
     /// The function type of these types that says nothing else of them.
-    fn function(&self, ctx: &Context) -> TypeHandle {
+    pub(super) fn function(&self, ctx: &Context) -> TypeHandle {
         let (pogs, inputs): (Vec<PogMetadata>, Vec<TypeHandle>) = (self
             .arguments
             .iter()

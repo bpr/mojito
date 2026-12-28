@@ -203,13 +203,15 @@ impl Checker<'_> {
                     })
                 }
                 BindingMode::Var => {
-                    if !self.is_implicitly_copyable(&reference.referent) {
+                    if !self.is_implicitly_copyable(self.asked(&reference.referent)) {
                         return Err(TypeError::TraitNotSatisfied {
                             param: "loop item".to_string(),
                             ty: reference.referent.to_string(),
                             trait_name: "ImplicitlyCopyable".to_string(),
-                            reason: self
-                                .trait_failure_reason(&reference.referent, "ImplicitlyCopyable"),
+                            reason: self.trait_failure_reason(
+                                self.asked(&reference.referent),
+                                "ImplicitlyCopyable",
+                            ),
                         });
                     }
                     Ok(CheckedIterationBinding {
@@ -230,12 +232,12 @@ impl Checker<'_> {
             };
         }
 
-        if !self.is_movable(yielded_ty) {
+        if !self.is_movable(self.asked(yielded_ty)) {
             return Err(TypeError::TraitNotSatisfied {
                 param: "loop item".to_string(),
                 ty: yielded_ty.to_string(),
                 trait_name: "Movable".to_string(),
-                reason: self.trait_failure_reason(yielded_ty, "Movable"),
+                reason: self.trait_failure_reason(self.asked(yielded_ty), "Movable"),
             });
         }
         if mode == BindingMode::Var {
@@ -262,12 +264,13 @@ impl Checker<'_> {
         // `Deinitable` bound (its copies must be destroyed), so it also
         // qualifies; only a linear element with no implicit destructor is
         // rejected.
-        if !self.is_deinitable(yielded_ty) && !self.is_copyable(yielded_ty) {
+        if !self.is_deinitable(self.asked(yielded_ty)) && !self.is_copyable(self.asked(yielded_ty))
+        {
             return Err(TypeError::TraitNotSatisfied {
                 param: "loop item".to_string(),
                 ty: yielded_ty.to_string(),
                 trait_name: "Deinitable".to_string(),
-                reason: self.trait_failure_reason(yielded_ty, "Deinitable"),
+                reason: self.trait_failure_reason(self.asked(yielded_ty), "Deinitable"),
             });
         }
         Ok(CheckedIterationBinding {
@@ -432,7 +435,7 @@ impl Checker<'_> {
                 self.struct_iteration_protocol(ty, receiver, mode, raises)
             }
             TyKind::Param { .. } => {
-                let bounds = &self.refined_bound(ty).unwrap_or_default();
+                let bounds = &self.refined_bound(self.asked(ty)).unwrap_or_default();
                 let owned = mode == IterationMode::Owned;
                 let required = if owned {
                     LangItem::IterableOwned
@@ -788,7 +791,7 @@ impl Checker<'_> {
         element: &Ty,
     ) -> Result<(), TypeError> {
         if !matches!(mode, mojito_checked::checked::IterationMode::Owned)
-            || self.is_deinitable(element)
+            || self.is_deinitable(self.asked(element))
         {
             return Ok(());
         }
@@ -1110,7 +1113,9 @@ impl Checker<'_> {
         &self,
         iterator_ty: &Ty,
     ) -> Result<(MethodSig, Vec<String>), TypeError> {
-        let bounds = self.refined_bound(iterator_ty).unwrap_or_default();
+        let bounds = self
+            .refined_bound(self.asked(iterator_ty))
+            .unwrap_or_default();
         self.unique_requirement(&bounds, LangItem::Iterator.linked(), "__next__", |_| true)
             .ok_or_else(|| TypeError::TypeMismatch {
                 expected: "an iterator whose bound declares __next__".to_string(),

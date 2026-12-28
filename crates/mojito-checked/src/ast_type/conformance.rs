@@ -2,8 +2,8 @@
 //! [`mojito_dialect::conformance`], upstream's `TriBool` answers over its
 //! `ASTType`, and the closure trait a closure's storage struct shows as.
 //!
-//! `mojito-types` holds the copies over a `Ty` that the check still asks, and a
-//! change to one goes in both.
+//! A struct's conformance is its declaration's and a type parameter's its
+//! bounds', which `Checker::conformance` reads.
 
 use mojito_dialect::conformance;
 use mojito_dialect::display::{PrinterContext, storage_closure_trait};

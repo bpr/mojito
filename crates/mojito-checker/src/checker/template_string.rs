@@ -46,16 +46,16 @@ impl Checker<'_> {
                     // Each interpolation is an element of `TString`'s
                     // `Writable` pack, as upstream's initializer binds it.
                     let writable = LangItem::Writable.linked();
-                    if !self.conforms_to(&ty, writable) {
+                    if !self.conforms_to(self.asked(&ty), writable) {
                         return Err(TypeError::TraitNotSatisfied {
                             param: "Ts".to_string(),
                             ty: ty.to_string(),
                             trait_name: writable.to_string(),
-                            reason: self.trait_failure_reason(&ty, writable),
+                            reason: self.trait_failure_reason(self.asked(&ty), writable),
                         });
                     }
                     let value = value.as_ref().clone();
-                    if is_place_expr(&value) && !self.is_implicitly_copyable(&ty) {
+                    if is_place_expr(&value) && !self.is_implicitly_copyable(self.asked(&ty)) {
                         let span = value.span;
                         args.push(spelled(string_call(string, value), span));
                     } else {

@@ -520,7 +520,7 @@ impl Checker<'_> {
         for (operand, operand_ty) in [(left, &lt), (right, &rt)] {
             self.copy_selected_place(operand, operand_ty, &context)?;
         }
-        if self.register_passability(&ty) == RegisterPassability::Proven {
+        if self.register_passability(self.asked(&ty)) == RegisterPassability::Proven {
             self.record_at(span).register_passable_result = true;
         }
         Ok(ty)
@@ -1164,7 +1164,7 @@ impl Checker<'_> {
                 context: "assignment target".to_string(),
             });
         }
-        if self.is_copyable(&value_ty)
+        if self.is_copyable(self.asked(&value_ty))
             && !self.storage_conversion_borrows_source(&value_ty, Some(&element))
         {
             self.check_consuming(value, &value_ty, "assignment target")?;
@@ -1476,13 +1476,13 @@ impl Checker<'_> {
     /// second link reads, as upstream copies it.
     fn demand_chain_middle_copy(&self, operand: &Expr) -> Result<(), TypeError> {
         let ty = self.chain_operand_ty(operand)?;
-        if self.is_implicitly_copyable(&ty) {
+        if self.is_implicitly_copyable(self.asked(&ty)) {
             return Ok(());
         }
         Err(TypeError::ImplicitCopy {
             context: "middle operand of a chained comparison".to_string(),
-            transferable: self.is_movable(&ty),
-            copyable: self.is_copyable(&ty),
+            transferable: self.is_movable(self.asked(&ty)),
+            copyable: self.is_copyable(self.asked(&ty)),
             ty: ty.to_string(),
         })
     }

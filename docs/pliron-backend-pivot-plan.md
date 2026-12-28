@@ -1298,7 +1298,7 @@ package's checked syntax.
 | W7.7a | R3747 (landed 2026-12-28) | A declaration's parameter list in the checker is a list of `ParamDecl`s. Landed as `mojito_checked::ast_type::TableParams`, a list's generator beside its `ParamDecl`s, in every row, and with two declarations' lists compared by `contract_identity`. What was found is below. | No table holds a `ParamDecl` without its handle. | W7.7 |
 | W7.8 | R3573 (landed 2026-12-28) | An annotation resolves to a `Ty`. Landed with `TableType` as what an annotation resolves to, its `Ty` still what the resolver builds (W7.14a), and the checker's three printers over a declaration in the dialects' one. What was found is below. | Resolving an annotation gives an `AstType`. | W7.7 |
 | W7.9 | R3574 (landed 2026-12-28) | Generic inference unifies `Ty`s. Landed as `checker/generics/unify.rs` and `replace.rs` and the walks of `origins/subst.rs`, over handles, with `mojito_checked::ast_type::Seam` between them and the callers still over `Ty`. What was found is below. | The three files name no `TyKind`. | W7.7a, W7.8 |
-| W7.10 | R3575 | Trait conformance is decided over `Ty`. | The three files name no `TyKind`. | W7.9 |
+| W7.10 | R3575 (landed 2026-12-28) | Trait conformance is decided over `Ty`. Landed with every rule of `traits.rs` over a handle, `Checker::asked` between them and the callers still over `Ty`, and the rules' copies in `mojito-types` deleted. What was found is below. | The three files name no `TyKind`. | W7.9 |
 | W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
 | W7.12a | R3748 | Registering a declaration matches on `TyKind`. | Neither `declarations.rs` nor `checker.rs` names `TyKind`. | W7.10, W7.11, W7.12 |
@@ -2294,6 +2294,24 @@ package's checked syntax.
     asks it, the inference of an expression (R3578).
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 448
     programs. The library is checked and packaged in 8.2 s, from 7.9.
+- What R3575 (W7.10) found, on 2026-12-28:
+  - The queries that read a declaration are the `Checker`'s own methods over an
+    `AstType` (`conformance`, `is_copyable`, `refined_bound`). Upstream's are
+    `ASTType`'s, over a `SharedState`, which here is the `Checker`'s tables.
+  - An overload set has no handle, and a conformance rule is still asked of one
+    where its name is an argument. `Seam::asked` gives a function's type, which
+    every such rule answers alike. R3578 ends it, with an expression's type.
+  - Deciding whether a struct's `__call__` fulfills a contract compares two
+    generators as `contract_identity` spells them (`AstType::is_same_contract`),
+    `where` clauses included.
+  - `trait_defaults.rs` named no `TyKind`: R3574 had moved its walks.
+  - `leaf_conformance` and `modeled_conformance` over a `Ty` had no reader left,
+    so the dialects' rules are the only ones. `reflects_no_conformance` keeps
+    its copy for R3576, R3577, and R3748.
+  - The checker names `TyKind` 648 times, from 798 when the stage's second part
+    was filed.
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 361
+    programs. The library is checked and packaged in the same 8.3 s.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

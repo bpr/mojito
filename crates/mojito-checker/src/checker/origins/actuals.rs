@@ -449,7 +449,7 @@ impl Checker<'_> {
                 .consumed_parameter_reads
                 .borrow()
                 .contains(&expr.source_span())
-            && !self.is_trivial_register_passable(ty)
+            && !self.is_trivial_register_passable(self.asked(ty))
             && !self.has_fact(&expr.source_span(), |facts| facts.copy_place_value_use)
         {
             let _ = self.materialize_borrow_owner(expr, false);

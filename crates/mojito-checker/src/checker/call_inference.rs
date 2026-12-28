@@ -483,7 +483,7 @@ impl Checker<'_> {
             .materializes_to
             .as_ref()?;
         let held = self.seam.ty(ty).ok()?;
-        (self.register_passability(&held) == super::traits::RegisterPassability::Proven)
+        (self.register_passability(self.asked(&held)) == super::traits::RegisterPassability::Proven)
             .then_some(target)
     }
 
@@ -580,12 +580,12 @@ impl Checker<'_> {
                 ),
             });
         }
-        if !self.is_copyable(ty) {
+        if !self.is_copyable(self.asked(ty)) {
             return Err(TypeError::TraitNotSatisfied {
                 param: name.to_string(),
                 ty: ty.to_string(),
                 trait_name: "Copyable".to_string(),
-                reason: self.trait_failure_reason(ty, "Copyable"),
+                reason: self.trait_failure_reason(self.asked(ty), "Copyable"),
             });
         }
         let found = self.infer(&source.value)?;
@@ -2440,7 +2440,7 @@ impl Checker<'_> {
                 collector.is_some()
                     && params
                         .get(index)
-                        .is_some_and(|param| self.is_trivial_register_passable(param)),
+                        .is_some_and(|param| self.is_trivial_register_passable(self.asked(param))),
                 argument,
             );
         }

@@ -961,10 +961,12 @@ impl Checker<'_> {
             // `{var value}` performs an implicit copy at the nested-function
             // declaration. A merely explicitly Copyable value is therefore not
             // enough; current Mojo requires the stronger marker here.
-            mojito_ast::ast::CaptureKind::Copy if !self.is_implicitly_copyable(ty) => {
+            mojito_ast::ast::CaptureKind::Copy if !self.is_implicitly_copyable(self.asked(ty)) => {
                 Some("ImplicitlyCopyable")
             }
-            mojito_ast::ast::CaptureKind::Move if !self.is_movable(ty) => Some("Movable"),
+            mojito_ast::ast::CaptureKind::Move if !self.is_movable(self.asked(ty)) => {
+                Some("Movable")
+            }
             _ => None,
         };
         if let Some(trait_name) = missing {

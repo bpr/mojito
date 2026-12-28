@@ -2263,7 +2263,7 @@ impl Checker<'_> {
                 // never linear: upstream destroys its elements
                 // implicitly even for a non-`Deinitable` `T`.
                 let verdict = (m.params[param].kind != mojito_ast::ast::ParamKind::Variadic)
-                    .then(|| self.destruction_verdict(&ty))
+                    .then(|| self.destruction_verdict(self.asked(&ty)))
                     .flatten();
                 self.record_declaration_verdict(site, verdict);
             }
@@ -5463,12 +5463,12 @@ impl Checker<'_> {
                 // type before its bound.
                 let element = self.deduced_ty(act);
                 for bound in bounds {
-                    if !self.conforms_to(&element, bound) {
+                    if !self.conforms_to(self.asked(&element), bound) {
                         return Err(TypeError::TraitNotSatisfied {
                             param: binder.name.to_string(),
                             ty: element.to_string(),
                             trait_name: bound.clone(),
-                            reason: self.trait_failure_reason(&element, bound),
+                            reason: self.trait_failure_reason(self.asked(&element), bound),
                         });
                     }
                 }
@@ -5663,12 +5663,12 @@ impl Checker<'_> {
                         .ok_or_else(|| self.unsolved_binder(name, decl, patterns, actuals))?;
                     subst.insert(id.clone(), solved.clone());
                     for bound in bounds {
-                        if !self.conforms_to(&solved, bound) {
+                        if !self.conforms_to(self.asked(&solved), bound) {
                             return Err(TypeError::TraitNotSatisfied {
                                 param: pname.clone(),
                                 ty: solved.to_string(),
                                 trait_name: bound.clone(),
-                                reason: self.trait_failure_reason(&solved, bound),
+                                reason: self.trait_failure_reason(self.asked(&solved), bound),
                             });
                         }
                     }
@@ -5893,8 +5893,10 @@ impl Checker<'_> {
             let materialized = default_literal(literal);
             !bounds
                 .iter()
-                .all(|bound| self.conforms_to(&materialized, bound))
-                && bounds.iter().all(|bound| self.conforms_to(literal, bound))
+                .all(|bound| self.conforms_to(self.asked(&materialized), bound))
+                && bounds
+                    .iter()
+                    .all(|bound| self.conforms_to(self.asked(literal), bound))
         }
     }
 
@@ -5935,7 +5937,8 @@ impl Checker<'_> {
                 default
                     .as_ref()
                     .and_then(|default| default.evaluate_named(&HashMap::new()).ok())
-                    .and_then(|value| self.ct_value_ty(&value, ty))
+                    .and_then(|value| self.ct_value_ty(&value, self.asked(ty)))
+                    .and_then(|actual| self.seam.ty(actual).ok())
             }) else {
                 continue;
             };
@@ -5947,12 +5950,12 @@ impl Checker<'_> {
                     continue;
                 };
                 for bound in bounds {
-                    if !self.conforms_to(solved, bound) {
+                    if !self.conforms_to(self.asked(solved), bound) {
                         return Err(TypeError::TraitNotSatisfied {
                             param: binder.name().to_string(),
                             ty: solved.to_string(),
                             trait_name: bound.clone(),
-                            reason: self.trait_failure_reason(solved, bound),
+                            reason: self.trait_failure_reason(self.asked(solved), bound),
                         });
                     }
                 }
@@ -6220,7 +6223,8 @@ impl Checker<'_> {
                 .or_else(|| {
                     self.fold_ct_expr(expr)
                         .ok()
-                        .and_then(|value| self.param_expr_ty(&value, declared))
+                        .and_then(|value| self.param_expr_ty(&value, self.asked(declared)))
+                        .and_then(|actual| self.seam.ty(actual).ok())
                 })
                 .or_else(|| self.infer(expr).ok()),
             mojito_ast::ast::ParamArg::Named { value, .. } => {
@@ -7988,13 +7992,13 @@ impl Checker<'_> {
                 // call ([`Self::resolve_use_params`]).
                 if let Some(bound) = bounds
                     .iter()
-                    .find(|bound| !self.conforms_to(inferred, bound))
+                    .find(|bound| !self.conforms_to(self.asked(inferred), bound))
                 {
                     return Err(TypeError::TraitNotSatisfied {
                         param: pname.clone(),
                         ty: inferred.to_string(),
                         trait_name: bound.clone(),
-                        reason: self.trait_failure_reason(inferred, bound),
+                        reason: self.trait_failure_reason(self.asked(inferred), bound),
                     });
                 }
                 TyArg::Ty(inferred.clone())

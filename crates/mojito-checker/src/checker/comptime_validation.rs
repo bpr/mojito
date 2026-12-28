@@ -1429,9 +1429,9 @@ pub(super) fn listed_name(symbol: &str) -> String {
 /// Whether `ty` is a bounded element view [`Checker::opaque_element`] built:
 /// a type only the check reads capabilities through, never one a later phase
 /// sees, since the checked expression keeps the dependent element.
-pub(super) fn is_pack_element_view(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Param { binder, .. }
-        if binder.id.owner.starts_with(PACK_ELEMENT_VIEW_OWNER))
+pub(super) fn is_pack_element_view(ctx: &Context, ty: AstType) -> bool {
+    ty.type_binder(ctx)
+        .is_some_and(|binder| binder.owner.starts_with(PACK_ELEMENT_VIEW_OWNER))
 }
 
 /// The prefix of a bounded element view's binder owner, which the viewed
@@ -1847,7 +1847,7 @@ impl Checker<'_> {
                 let mut propositions = Vec::new();
                 let mut values = Vec::new();
                 for trait_name in &trait_names {
-                    let unknown = match self.conformance(&operand, trait_name) {
+                    let unknown = match self.conformance(self.asked(&operand), trait_name) {
                         Conformance::Proven => continue,
                         Conformance::Refuted => None,
                         Conformance::Unknown => self.conformance_subject(&operand),
@@ -3683,8 +3683,8 @@ impl Checker<'_> {
     fn aggregate_type(&self, value: &CtValue) -> Option<Ty> {
         let element = |value: &CtValue| {
             self.aggregate_type(value).or_else(|| {
-                self.ct_value_ty(value, &Ty::none())
-                    .map(|ty| mojito_types::types::default_literal(&ty))
+                self.ct_value_ty(value, self.asked(&Ty::none()))
+                    .and_then(|ty| self.seam.ty(ty.default_literal(self.ctx)).ok())
             })
         };
         match value {
@@ -4146,7 +4146,10 @@ impl Checker<'_> {
         if let Some(argument) = argument.filter(|argument| argument.meta().is_value_of(ty)) {
             return Some(argument);
         }
-        let source = self.ct_value_ty(&value, ty).filter(|source| source != ty)?;
+        let source = self
+            .ct_value_ty(&value, self.asked(ty))
+            .and_then(|source| self.seam.ty(source).ok())
+            .filter(|source| source != ty)?;
         self.implicit_parameter_application(&source, ty, |slot| self.applied_closed(value, slot))
             .ok()
             .flatten()
@@ -4980,7 +4983,7 @@ impl Checker<'_> {
         let expected =
             self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
         if self.coerces_by_origins(found, expected.ty())
-            || self.param_list_converts(found, expected.ty())
+            || self.param_list_converts(self.asked(found), expected.handle())
         {
             return Ok(Some(expected.into_ty()));
         }
@@ -5585,7 +5588,8 @@ impl Checker<'_> {
                 .lookup(name)
                 .map(mojito_types::types::default_literal)
                 .filter(|ty| {
-                    !mojito_types::types::is_symbolic(ty) && !self.is_implicitly_copyable(ty)
+                    !mojito_types::types::is_symbolic(ty)
+                        && !self.is_implicitly_copyable(self.asked(ty))
                 })
         {
             return Err(TypeError::ComptimeCrossing(
@@ -5609,7 +5613,7 @@ impl Checker<'_> {
                     && (mojito_types::types::list_element(ty).is_some()
                         || mojito_types::types::set_element(ty).is_some()
                         || mojito_types::types::dict_elements(ty).is_some()
-                        || !self.is_implicitly_copyable(ty))
+                        || !self.is_implicitly_copyable(self.asked(ty)))
             });
         match requested {
             Some(ty) => Err(TypeError::ComptimeCrossing(
@@ -5633,7 +5637,9 @@ impl Checker<'_> {
             return Ok(());
         }
         let resolved = mojito_types::types::default_literal(ty);
-        if mojito_types::types::is_symbolic(&resolved) || self.is_implicitly_copyable(&resolved) {
+        if mojito_types::types::is_symbolic(&resolved)
+            || self.is_implicitly_copyable(self.asked(&resolved))
+        {
             return Ok(());
         }
         Err(TypeError::ComptimeCrossing(
@@ -5812,7 +5818,7 @@ impl Checker<'_> {
         let resolved = mojito_types::types::default_literal(&ty);
         if self.crosses_to_runtime()
             && !mojito_types::types::is_symbolic(&resolved)
-            && !self.is_implicitly_copyable(&resolved)
+            && !self.is_implicitly_copyable(self.asked(&resolved))
         {
             return Err(TypeError::ComptimeCrossing(
                 materialized_collection_spelling(&resolved),
@@ -6486,7 +6492,7 @@ impl Checker<'_> {
         Self::check_unpacked_pack(callee, forwarded, collector_owned)?;
         if expected
             .iter()
-            .any(|bound| !self.conforms_to(&forwarded.pack, bound))
+            .any(|bound| !self.conforms_to(self.asked(&forwarded.pack), bound))
         {
             let declared = match forwarded.pack.kind() {
                 TyKind::Param { bounds, .. } if !bounds.is_empty() => bounds.join(" & "),
@@ -6601,7 +6607,7 @@ impl Checker<'_> {
         if retyped
             || expected
                 .iter()
-                .any(|bound| !self.conforms_to(&forwarded.pack, bound))
+                .any(|bound| !self.conforms_to(self.asked(&forwarded.pack), bound))
         {
             let declared = match forwarded.pack.kind() {
                 TyKind::Param { bounds, .. } if !bounds.is_empty() => bounds.join(" & "),
@@ -6787,7 +6793,8 @@ impl Checker<'_> {
                     subject,
                     trait_name,
                 } if subject == dependent.expr() => Some(trait_name.clone()),
-                _ => super::traits::binder_fact(known)
+                _ => self
+                    .binder_fact(known)
                     .filter(|(id, _)| pack.is_some_and(|reference| &reference.id == id))
                     .map(|(_, trait_name)| trait_name),
             };
@@ -7006,7 +7013,7 @@ impl Checker<'_> {
         if !matches!(subject.kind(), TyKind::Param { .. }) {
             return None;
         }
-        let bounds = self.refined_bound(subject)?;
+        let bounds = self.refined_bound(self.asked(subject))?;
         let declared = args
             .is_empty()
             .then(|| self.lookup_trait_assoc_value_ty(&bounds, name))

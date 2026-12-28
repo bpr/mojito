@@ -46,7 +46,7 @@ impl Checker<'_> {
                 span,
             )?;
         } else if matches!(obj_ty.kind(), TyKind::Param { .. }) || obj_ty.kind().is_conditional() {
-            let bounds = self.refined_bound(obj_ty).unwrap_or_default();
+            let bounds = self.refined_bound(self.asked(obj_ty)).unwrap_or_default();
             // Abstract trait dispatch has no concrete body: replay the union
             // of effects over every conforming implementation of the method
             // — the whole-program dispatch set. The method-name pre-filter is
@@ -214,15 +214,15 @@ impl Checker<'_> {
         if resolved.consumes_receiver
             && (self.designates_place(object) || self.infer_reference_value(object).is_some())
         {
-            if !self.is_implicitly_copyable(obj_ty) {
+            if !self.is_implicitly_copyable(self.asked(obj_ty)) {
                 let context = format!("consuming receiver of method '{method}'");
-                if !self.is_copyable(obj_ty) {
+                if !self.is_copyable(self.asked(obj_ty)) {
                     return Err(TypeError::NonCopyable {
                         ty: self.printed_type(obj_ty),
                         context,
                     });
                 }
-                let transferable = self.is_movable(obj_ty)
+                let transferable = self.is_movable(self.asked(obj_ty))
                     && crate::checker::places::place_path(object)
                         .is_some_and(|(root, _)| self.is_binding_mutable(root));
                 return Err(TypeError::ImplicitCopy {
@@ -243,14 +243,14 @@ impl Checker<'_> {
         if resolved.consumes_receiver
             && resolved.self_convention == Some(mojito_ast::ast::ArgConvention::Var)
             && !matches!(obj_ty.kind(), TyKind::Param { .. })
-            && !self.is_movable(obj_ty)
+            && !self.is_movable(self.asked(obj_ty))
         {
             return Err(TypeError::TraitNotSatisfied {
                 param: format!("receiver of method '{method}'"),
                 ty: obj_ty.to_string(),
                 trait_name: "Movable".to_string(),
                 reason: self
-                    .trait_failure_reason(obj_ty, "Movable")
+                    .trait_failure_reason(self.asked(obj_ty), "Movable")
                     .or_else(|| Some("its 'Movable' conformance condition is false".to_string())),
             });
         }
@@ -566,7 +566,7 @@ impl Checker<'_> {
         // (`CopyIteratorReference`). The generic body sees only the
         // by-value contract, so the monomorphized re-check must not
         // demand `ImplicitlyCopyable` where upstream sees no copy at all.
-        if method == "__next__" && self.is_copyable(&resolved.return_type) {
+        if method == "__next__" && self.is_copyable(self.asked(&resolved.return_type)) {
             self.copyable_reference_result_reads
                 .borrow_mut()
                 .insert(span.clone());

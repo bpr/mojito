@@ -222,7 +222,8 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         let pointer = element.is_pointer() || matches!(element.kind(), TyKind::KgenPointer { .. });
         if pointer
-            || self.register_passability(element) == super::traits::RegisterPassability::Proven
+            || self.register_passability(self.asked(element))
+                == super::traits::RegisterPassability::Proven
         {
             return Ok(());
         }
@@ -245,7 +246,7 @@ impl Checker<'_> {
     /// destroyed after the op, so a type the body cannot implicitly destroy
     /// is abandoned, as upstream reports it.
     fn check_stored_operand_destroyed(&self, operand: &Ty) -> Result<(), TypeError> {
-        let Some(linear) = self.destruction_verdict(operand) else {
+        let Some(linear) = self.destruction_verdict(self.asked(operand)) else {
             return Ok(());
         };
         let (var, message) = ("(anonymous value)".to_string(), linear.message);

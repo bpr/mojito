@@ -346,7 +346,7 @@ impl Checker<'_> {
     /// conformance of a parameter cannot be proved, any other type does not
     /// conform.
     pub(super) fn require_sized(&self, ty: &Ty) -> Result<(), TypeError> {
-        if self.conforms_to(ty, LangItem::Sized.linked()) {
+        if self.conforms_to(self.asked(ty), LangItem::Sized.linked()) {
             return Ok(());
         }
         Err(TypeError::MatchPattern(
@@ -1285,7 +1285,8 @@ impl Checker<'_> {
                 )
             )
             && tuple_elements(&read.ty).is_some()
-            && self.register_passability(&read.ty) == super::traits::RegisterPassability::Proven;
+            && self.register_passability(self.asked(&read.ty))
+                == super::traits::RegisterPassability::Proven;
         if !consumed {
             return Ok(());
         }
@@ -1515,20 +1516,20 @@ impl Checker<'_> {
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `SumType`, which makes its patterns cases.
     fn is_sum_type(&self, subject: &MatchSubject) -> bool {
-        self.conforms_to(&subject.ty, LangItem::SumType.linked())
+        self.conforms_to(self.asked(&subject.ty), LangItem::SumType.linked())
     }
 
     /// Whether `subject` is a typed value whose type declares the bundled
     /// `UnionLike`, whose cases carry payloads a pattern can match.
     fn is_union_like(&self, subject: &MatchSubject) -> bool {
-        self.conforms_to(&subject.ty, LangItem::UnionLike.linked())
+        self.conforms_to(self.asked(&subject.ty), LangItem::UnionLike.linked())
     }
 
     /// Whether `subject` is a typed value of a `union` declaration, which
     /// declares `__Union` and whose case patterns always take parentheses:
     /// upstream's `isUnionType`, keyed on the declaration, not the trait.
     fn is_union_declaration(&self, subject: &MatchSubject) -> bool {
-        self.conforms_to(&subject.ty, LangItem::Union.linked())
+        self.conforms_to(self.asked(&subject.ty), LangItem::Union.linked())
     }
 
     /// The index of the case `name` in `ty`'s `_sum_case_names`, the first
@@ -1805,7 +1806,7 @@ impl Checker<'_> {
             Binding::As => subject.owned.is_some(),
             Binding::Bare | Binding::Var => false,
         };
-        if rvalue && self.is_trivial_register_passable(&subject.ty) {
+        if rvalue && self.is_trivial_register_passable(self.asked(&subject.ty)) {
             return Err(TypeError::NoMemoryOrigin {
                 ty: subject.ty.to_string(),
                 context: "'ref' binding".into(),

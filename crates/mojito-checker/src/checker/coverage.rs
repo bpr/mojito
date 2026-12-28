@@ -256,7 +256,7 @@ impl Checker<'_> {
     /// `_sum_case_names` folds to and the `_enum_is_exhaustive` flag, each
     /// unknown when it does not fold.
     fn enum_constructors(&self, ty: &Ty) -> Result<Option<Constructors>, TypeError> {
-        if !self.conforms_to(ty, LangItem::SumType.linked()) {
+        if !self.conforms_to(self.asked(ty), LangItem::SumType.linked()) {
             return Ok(None);
         }
         let names = self.sum_type_list(ty, "_sum_case_names")?.map(|names| {

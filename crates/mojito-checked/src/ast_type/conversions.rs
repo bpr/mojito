@@ -167,6 +167,23 @@ impl AstType {
         }
     }
 
+    /// Whether the two function types are one contract: over one list of
+    /// parameters, whatever declares and spells each, their signatures convert
+    /// to each other.
+    #[must_use]
+    pub fn is_same_contract(self, ctx: &Context, other: Self) -> bool {
+        let converts =
+            |left: Self, right: Self| left.coerces(ctx, right) && right.coerces(ctx, left);
+        match (self.contract_identity(ctx), other.contract_identity(ctx)) {
+            (Some(left), Some(right)) => {
+                declared_list(ctx, &left).is_equal_canon(ctx, declared_list(ctx, &right))
+                    && converts(Self(left.body), Self(right.body))
+            }
+            (None, None) => converts(self, other),
+            _ => false,
+        }
+    }
+
     /// Whether the two are one generic function's type but for what declares
     /// and spells their parameters.
     #[must_use]
@@ -494,10 +511,16 @@ fn same_declarations(ctx: &Context, left: &GeneratorType, right: &GeneratorType)
     let declarations = |contract: &GeneratorType| {
         let mut contract = contract.clone();
         contract.params.body_constraints.clear();
-        contract.body = NoneType::get(ctx).into();
-        AstType(declared_type(ctx, contract))
+        declared_list(ctx, &contract)
     };
     declarations(left).is_equal_canon(ctx, declarations(right))
+}
+
+/// The parameters `contract` declares, `where` clauses included, over no body.
+fn declared_list(ctx: &Context, contract: &GeneratorType) -> AstType {
+    let mut contract = contract.clone();
+    contract.body = NoneType::get(ctx).into();
+    AstType(declared_type(ctx, contract))
 }
 
 /// Whether `contract` states every `where` clause `actual` does, each on the

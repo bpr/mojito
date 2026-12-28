@@ -1,6 +1,7 @@
 //! A type, a parameter, and an origin come back from their nodes as they were.
 
 use super::*;
+use mojito_types::conformance::{COMPILER_TRAITS, Conformance};
 use mojito_types::origin::{OriginParamId, OriginSeg};
 use mojito_types::types::OriginMutability;
 
@@ -127,6 +128,44 @@ fn an_overload_set_has_no_node() {
     let ctx = registered_context();
     let set: Ty = TyKind::Overload(vec![Ty::int(), Ty::bool()]).into();
     assert!(Seam::new(&ctx).handle(&set).is_err());
+}
+
+/// A conformance rule is asked of an overload set as of a function that is not
+/// thin: a lifecycle trait holds, and no library trait does.
+#[test]
+fn an_overload_set_is_asked_as_a_function() {
+    let ctx = registered_context();
+    let seam = Seam::new(&ctx);
+    assert_eq!(seam.asked(&Ty::int()).0, handle(&ctx, &Ty::int()).0);
+    let set = seam.asked(&TyKind::Overload(vec![Ty::int(), Ty::bool()]).into());
+    let element = &mut |_: AstType, _: &str| unreachable!("a function has no element");
+    for name in COMPILER_TRAITS {
+        let answer = set.leaf_conformance(&ctx, name, element);
+        assert_eq!(answer, Some(Conformance::Proven), "`{name}`");
+    }
+    for item in [
+        LangItem::Boolable,
+        LangItem::Writable,
+        LangItem::Defaultable,
+        LangItem::RegisterPassable,
+        LangItem::TrivialRegisterPassable,
+        LangItem::Sized,
+    ] {
+        let answer = set.modeled_conformance(&ctx, item.linked(), element);
+        assert_eq!(answer, Conformance::Refuted, "`{item:?}`");
+    }
+    assert!(!set.is_thin_callable(&ctx));
+    assert!(!set.reflects_no_conformance(&ctx));
+}
+
+/// A struct's arguments come back from its node as they were.
+#[test]
+fn an_applications_arguments_come_back() {
+    let ctx = registered_context();
+    let arguments = vec![TyArg::Ty(Ty::bool()), TyArg::value(CtValue::Bool(true))];
+    let held = handle(&ctx, &applied("Box", arguments.clone()));
+    let applied = held.non_pointer_struct(&ctx).expect("a struct's type");
+    assert_eq!(Seam::new(&ctx).arguments(&applied.args), Ok(arguments));
 }
 
 #[test]

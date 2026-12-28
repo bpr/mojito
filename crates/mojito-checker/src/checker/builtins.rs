@@ -6,7 +6,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::types::TyKind;
 pub use mojito_types::types::{builtin_copy_is_value_read, callable_environment_coerces, coerces};
 
-pub(super) use mojito_types::conformance::{is_numeric, is_scalar, simd_valued_ty};
+pub(super) use mojito_types::conformance::{is_numeric, is_scalar};
 pub(super) use mojito_types::types::default_literal;
 
 /// Whether a call's linked callee is the library's `len`.
@@ -63,14 +63,14 @@ impl Checker<'_> {
     /// implementation runs after type erasure.
     pub(super) fn param_has_bound(&self, ty: &Ty, bound: &str) -> bool {
         (matches!(ty.kind(), TyKind::Param { .. }) || ty.kind().is_conditional())
-            && self.conforms_to(ty, bound)
+            && self.conforms_to(self.asked(ty), bound)
     }
 
     /// Whether the type parameter `ty` is `Equatable` by its bounds or an
     /// assumed conformance, so `==` and `!=` call its requirements.
     pub(super) fn equatable_bound(&self, ty: &Ty) -> bool {
         matches!(ty.kind(), TyKind::Param { .. })
-            && self.conforms_to(ty, LangItem::Equatable.linked())
+            && self.conforms_to(self.asked(ty), LangItem::Equatable.linked())
     }
 
     /// Whether list elements of type `ty` can be compared for equality

@@ -30,7 +30,7 @@ use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{Seam, SignatureTypes, TableParams, TableType};
+use mojito_checked::ast_type::{AstType, Seam, SignatureTypes, TableParams, TableType};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
 use mojito_dialect::lit::origin::import_origin;
@@ -1124,6 +1124,12 @@ impl<'c> Checker<'c> {
         )
     }
 
+    /// `ty` as a rule of what a type conforms to is asked of it, by a caller
+    /// still over a `Ty` ([`Seam::asked`]).
+    fn asked(&self, ty: &Ty) -> AstType {
+        self.seam.asked(ty)
+    }
+
     /// [`table_type`] in the check's context.
     fn table_type(&self, ty: Ty) -> Result<TableType, TypeError> {
         table_type(self.ctx, ty)
@@ -1157,7 +1163,7 @@ impl<'c> Checker<'c> {
         let function = ty.callable().is_some();
         !mojito_types::types::trivially_register_passable_leaf(ty.kind())
             && !function
-            && self.register_passability(ty) != traits::RegisterPassability::Proven
+            && self.register_passability(self.asked(ty)) != traits::RegisterPassability::Proven
     }
 
     /// Whether a parameter declared with `convention` and type `declared`
@@ -2113,7 +2119,9 @@ impl<'c> Checker<'c> {
             callable_bound,
             ..
         } = to.kind()
-            && bounds.iter().all(|bound| self.conforms_to(from, bound))
+            && bounds
+                .iter()
+                .all(|bound| self.conforms_to(self.asked(from), bound))
             && callable_bound.as_ref().is_none_or(|contract| {
                 self.declared_callable_contract(from)
                     .is_some_and(|declared| callable_bound_accepts(&declared, contract))
@@ -2311,10 +2319,11 @@ impl<'c> Checker<'c> {
                     .cloned()
                     .collect(),
             };
-            if let Some(ty) = types
-                .into_iter()
-                .find(|ty| !traits.iter().all(|required| self.conforms_to(ty, required)))
-            {
+            if let Some(ty) = types.into_iter().find(|ty| {
+                !traits
+                    .iter()
+                    .all(|required| self.conforms_to(self.asked(ty), required))
+            }) {
                 return Err(TypeError::ParamValueType {
                     callee: Some(generic_name.to_string()),
                     param: decl.spelling().to_string(),
@@ -3355,11 +3364,11 @@ impl<'c> Checker<'c> {
                 .collect()
         };
         for referent in read_referents {
-            if self.is_implicitly_copyable(&referent) {
+            if self.is_implicitly_copyable(self.asked(&referent)) {
                 continue;
             }
             let context = "ordinary value read through a reference result".to_string();
-            if !self.is_copyable(&referent) {
+            if !self.is_copyable(self.asked(&referent)) {
                 return Err(TypeError::NonCopyable {
                     ty: self.printed_type(&referent),
                     context,
@@ -3400,7 +3409,7 @@ impl<'c> Checker<'c> {
     /// linear value. Reference-bearing values also wait for collector origin
     /// metadata instead of silently losing their loans at the call boundary.
     fn kwargs_collector_ty(&self, element: Ty, context: &str) -> Result<Ty, TypeError> {
-        if !self.is_copyable(&element) {
+        if !self.is_copyable(self.asked(&element)) {
             return Err(TypeError::TraitNotSatisfied {
                 param: "V".to_string(),
                 ty: element.to_string(),
@@ -4155,7 +4164,7 @@ fn explicit_destroy_types(
                 SymbolRef::new(name.clone()),
                 info.self_arguments(),
             ));
-            (!checker.is_deinitable(&self_ty)).then(|| {
+            (!checker.is_deinitable(checker.asked(&self_ty))).then(|| {
                 (
                     name.clone(),
                     mojito_dialect::declaration::ExplicitDestroyInfo {
@@ -4171,7 +4180,7 @@ fn explicit_destroy_types(
                                 struct_ty
                                     if let Some((field_ty, _)) =
                                         struct_ty.as_non_pointer_struct()
-                                        && !checker.is_deinitable(ty.ty()) =>
+                                        && !checker.is_deinitable(ty.handle()) =>
                                 {
                                     Some((field.clone(), field_ty.to_string()))
                                 }

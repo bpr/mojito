@@ -7,7 +7,7 @@ use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::registered_context;
 use mojito_dialect::types::import_type;
 use mojito_types::closure_trait::{self, ClosureTraits, declare_closure_trait};
-use mojito_types::conformance::{self, COMPILER_TRAITS, Conformance};
+use mojito_types::conformance;
 use mojito_types::ct::{CtValue, FuncSymbolRef};
 use mojito_types::origin::{CallableEnvironment, Mutability, Origin, RefTy};
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamExpr, ParamRef};
@@ -119,12 +119,14 @@ const FLAGS: &[Flag] = &[
     ("is_numeric", conformance::is_numeric, AstType::is_numeric),
     (
         "is_simd_valued",
-        conformance::simd_valued_ty,
+        |ty| ty.kind().is_simd() || types::simd_shape(ty).is_some(),
         AstType::is_simd_valued,
     ),
     (
         "is_thin_callable",
-        conformance::thin_callable,
+        |ty| {
+            (ty.kind().callable()).is_some_and(|func| func.environment == CallableEnvironment::Thin)
+        },
         AstType::is_thin_callable,
     ),
     (
@@ -578,37 +580,18 @@ fn each_value_is_the_one_ty_answers() {
     }
 }
 
-/// A compiler-known type conforms as the check has it, whatever a component of
-/// it answers.
+/// A trait's metatype gives back the traits it composes, and no other type does.
 #[test]
-fn each_conformance_is_the_one_ty_answers() {
+fn a_traits_metatype_names_its_traits() {
     let ctx = registered_context();
-    let modeled = [LangItem::Writable, LangItem::Defaultable, LangItem::Sized];
-    let names = COMPILER_TRAITS
-        .iter()
-        .copied()
-        .chain(modeled.iter().map(|item| item.linked()));
-    for name in names {
-        for ty in samples() {
-            let held = handle(&ctx, &ty);
-            for answer in [
-                Conformance::Proven,
-                Conformance::Refuted,
-                Conformance::Unknown,
-            ] {
-                let leaf = held.leaf_conformance(&ctx, name, &mut |_, _| answer);
-                let expected = conformance::leaf_conformance(&ty, name, &mut |_, _| answer);
-                assert_eq!(leaf, expected, "`{ty}` is `{name}`");
-                if leaf.is_some() {
-                    assert_eq!(
-                        held.modeled_conformance(&ctx, name, &mut |_, _| answer),
-                        conformance::modeled_conformance(&ty, name, &mut |_, _| answer),
-                        "`{ty}` is `{name}`"
-                    );
-                }
-            }
-        }
-    }
+    let traits = vec!["Copyable".to_string(), "Movable".to_string()];
+    let metatype = AstType::trait_metatype(&ctx, traits.clone());
+    assert_eq!(metatype.metatype_traits(&ctx), Some(traits));
+    assert_eq!(handle(&ctx, &Ty::int()).metatype_traits(&ctx), None);
+    assert_eq!(
+        handle(&ctx, &TyKind::TypeType.into()).metatype_traits(&ctx),
+        None
+    );
 }
 
 /// The diagnostic spellings are `Ty`'s, a closure's storage struct's among

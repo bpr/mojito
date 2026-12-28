@@ -43,7 +43,7 @@ impl Checker<'_> {
         places: impl FnOnce() -> Vec<OriginPlace>,
         infer: impl FnOnce() -> Result<Ty, TypeError>,
     ) -> Result<Ty, TypeError> {
-        let slot = (!self.is_movable(assigned)).then(|| ResultSlot {
+        let slot = (!self.is_movable(self.asked(assigned))).then(|| ResultSlot {
             call: value.source_span(),
             places: places(),
         });

@@ -8,7 +8,7 @@ use super::*;
 use mojito_ast::ast::{ParamArg, multi_subscript_param_args, subscript_param_args};
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::types::{FuncType, TypeType};
+use mojito_dialect::kgen::types::{FuncType, ParamListType, TypeType};
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::conformance::Conformance;
 use mojito_types::param_expr::fold::comparison_holds;
@@ -458,7 +458,10 @@ impl Checker<'_> {
                                     .then(|| self.call_result_type(&member.value))
                                     .flatten()
                             })
-                            .or_else(|| self.param_expr_ty(&value, &Ty::infer()))
+                            .or_else(|| {
+                                let found = self.param_expr_ty(&value, self.asked(&Ty::infer()))?;
+                                self.seam.ty(found).ok()
+                            })
                             .filter(|ty| matches!(ty.kind(), TyKind::ParamList(_)))
                             .map(|ty| self.table_type(ty))
                             .transpose()?,
@@ -759,21 +762,20 @@ impl Checker<'_> {
         value: &ParamExpr,
         declared: &Ty,
     ) -> Result<(), TypeError> {
+        let declared = self.asked(declared);
         let Some(actual) = self
             .param_expr_ty(value, declared)
-            .filter(|actual| matches!(actual.kind(), TyKind::ParamList(_)))
+            .filter(|actual| actual.isa::<ParamListType>(self.ctx))
         else {
             return Ok(());
         };
-        if !matches!(declared.kind(), TyKind::ParamList(_))
-            || self.param_list_converts(&actual, declared)
-        {
+        if !declared.isa::<ParamListType>(self.ctx) || self.param_list_converts(actual, declared) {
             return Ok(());
         }
         Err(TypeError::ParamListConversion {
             param: member.to_string(),
-            from: actual.to_string(),
-            to: declared.to_string(),
+            from: actual.display(self.printer()).to_string(),
+            to: declared.display(self.printer()).to_string(),
         })
     }
 
@@ -1170,7 +1172,7 @@ impl Checker<'_> {
         match subject.kind() {
             TyKind::Param { .. } => {
                 let (params, result) =
-                    self.lookup_trait_generator(&self.refined_bound(&subject)?, field)?;
+                    self.lookup_trait_generator(&self.refined_bound(self.asked(&subject))?, field)?;
                 return Some(self.generator_application(&subject, field, params, &result, args));
             }
             TyKind::SelfType => {
@@ -3956,7 +3958,7 @@ impl Checker<'_> {
             let ty = ty.ok_or_else(|| {
                 TypeError::NotComptime(format!("{name}[T] takes a type argument"))
             })?;
-            if self.is_trivially(kind, &ty) {
+            if self.is_trivially(kind, self.asked(&ty)) {
                 return Ok(context.boolean(true));
             }
             self.conformance_subject(&ty).map_or_else(
@@ -4159,7 +4161,7 @@ impl Checker<'_> {
             let conforms = !mojito_types::conformance::reflects_no_conformance(&operand)
                 && trait_names
                     .iter()
-                    .all(|trait_name| self.conforms_to(&operand, trait_name));
+                    .all(|trait_name| self.conforms_to(self.asked(&operand), trait_name));
             return self.ct_param(CtValue::Bool(conforms));
         };
         let mut propositions = trait_names
@@ -4882,7 +4884,7 @@ impl Checker<'_> {
         let subject = self.member_subject(object)?;
         match subject.kind() {
             TyKind::Param { .. } => {
-                let bounds = self.refined_bound(&subject).unwrap_or_default();
+                let bounds = self.refined_bound(self.asked(&subject)).unwrap_or_default();
                 // A parameterized requirement is generator-typed, so read
                 // unapplied it is the generator the instance's member is
                 // (`comptime g = T.get`).
@@ -5028,7 +5030,7 @@ impl Checker<'_> {
         let subject = self.member_subject(object)?;
         match subject.kind() {
             TyKind::Param { .. } => {
-                self.lookup_trait_assoc_value_ty(&self.refined_bound(&subject)?, field)
+                self.lookup_trait_assoc_value_ty(&self.refined_bound(self.asked(&subject))?, field)
             }
             TyKind::SelfType => self.trait_self_value_ty(field),
             _ if !subject.is_simd() => {
@@ -5523,7 +5525,7 @@ impl Checker<'_> {
                         let param = match &subject {
                             Ok(param) => param,
                             Err(ty) => {
-                                return match self.conformance(ty, trait_name) {
+                                return match self.conformance(self.asked(ty), trait_name) {
                                     Conformance::Proven => Ok(GenericConstraint::Bool(true)),
                                     Conformance::Refuted => Ok(GenericConstraint::Bool(false)),
                                     Conformance::Unknown => Err(TypeError::Unsupported(
@@ -5626,7 +5628,9 @@ impl Checker<'_> {
                         trait_name,
                     ),
                     TypeListReceiver::Concrete(types) => GenericConstraint::Bool(
-                        types.iter().all(|ty| self.conforms_to(ty, trait_name)),
+                        types
+                            .iter()
+                            .all(|ty| self.conforms_to(self.asked(ty), trait_name)),
                     ),
                     TypeListReceiver::Derived(list) => {
                         return Err(derived_list_query(&list, field));
@@ -6207,7 +6211,7 @@ impl Checker<'_> {
                     operand: ConstraintOperand::Param(param),
                     trait_name: trait_name.clone(),
                 },
-                ConstraintOperand::Type(ty) => Bool(self.conforms_to(&ty, trait_name)),
+                ConstraintOperand::Type(ty) => Bool(self.conforms_to(self.asked(&ty), trait_name)),
                 ConstraintOperand::Value(_)
                 | ConstraintOperand::PackLength(_)
                 | ConstraintOperand::Values(_)
@@ -6894,12 +6898,15 @@ impl Checker<'_> {
                 trait_name,
             } => match list.as_ref() {
                 ConstraintOperand::Param(param)
-                    if forwarded(param).is_some_and(|pack| self.conforms_to(pack, trait_name)) =>
+                    if forwarded(param)
+                        .is_some_and(|pack| self.conforms_to(self.asked(pack), trait_name)) =>
                 {
                     context.boolean(true)
                 }
                 list => pack(list, &|types| {
-                    types.iter().all(|ty| self.conforms_to(ty, trait_name))
+                    types
+                        .iter()
+                        .all(|ty| self.conforms_to(self.asked(ty), trait_name))
                 }),
             },
             Conforms {
@@ -6908,7 +6915,7 @@ impl Checker<'_> {
             } => match self.constraint_value(operand, environment) {
                 // An unknown answer stays the `conforms_to` proposition, as
                 // upstream's fold leaves an un-foldable conformance attribute.
-                Some(TyArg::Ty(ty)) => match self.conformance(&ty, trait_name) {
+                Some(TyArg::Ty(ty)) => match self.conformance(self.asked(&ty), trait_name) {
                     Conformance::Unknown => match self.conformance_subject(&ty) {
                         Some(subject) => context.conforms(&subject, trait_name)?,
                         None => context.boolean(false),
@@ -6919,7 +6926,9 @@ impl Checker<'_> {
                 None => unknown(),
             },
             Trivial(kind, operand) => match self.constraint_value(operand, environment) {
-                Some(TyArg::Ty(ty)) if self.is_trivially(*kind, &ty) => context.boolean(true),
+                Some(TyArg::Ty(ty)) if self.is_trivially(*kind, self.asked(&ty)) => {
+                    context.boolean(true)
+                }
                 // An archetype's triviality is unknown: its proposition.
                 Some(TyArg::Ty(ty))
                     if matches!(
@@ -7108,7 +7117,9 @@ impl Checker<'_> {
         ty: &Ty,
     ) -> bool {
         match predicate {
-            mojito_types::types::PackPredicateRef::Trivial(kind) => self.is_trivially(*kind, ty),
+            mojito_types::types::PackPredicateRef::Trivial(kind) => {
+                self.is_trivially(*kind, self.asked(ty))
+            }
             mojito_types::types::PackPredicateRef::Alias(name) => {
                 let Some((decls, template)) = self.predicate_alias(name) else {
                     return false;
@@ -7339,7 +7350,10 @@ impl Checker<'_> {
         }
         match subject.kind() {
             TyKind::Param { .. } => {
-                let ty = self.lookup_trait_assoc_value_ty(&self.refined_bound(subject)?, field)?;
+                let ty = self.lookup_trait_assoc_value_ty(
+                    &self.refined_bound(self.asked(subject))?,
+                    field,
+                )?;
                 Some(self.param_context.type_member(
                     &self.param_context.type_shape(subject.clone()),
                     field,
@@ -7365,7 +7379,7 @@ impl Checker<'_> {
         match subject.kind() {
             TyKind::Param { .. } => {
                 let ty = self
-                    .lookup_trait_assoc_value_ty(&self.refined_bound(subject)?, field)
+                    .lookup_trait_assoc_value_ty(&self.refined_bound(self.asked(subject))?, field)
                     .filter(|ty| ty.as_generator().is_some())?;
                 Some(self.param_context.type_member(
                     &self.param_context.type_shape(subject.clone()),
@@ -7508,12 +7522,12 @@ impl Checker<'_> {
         let closed = |subject: &ParamExpr| subject.as_type().filter(|ty| is_closed(ty)).cloned();
         match node.kind() {
             ParamKind::Trivial { lifecycle, subject } => {
-                closed(subject).map(|ty| self.is_trivially(*lifecycle, &ty))
+                closed(subject).map(|ty| self.is_trivially(*lifecycle, self.asked(&ty)))
             }
             ParamKind::Conforms {
                 subject,
                 trait_name,
-            } => match self.conformance(&closed(subject)?, trait_name) {
+            } => match self.conformance(self.asked(&closed(subject)?), trait_name) {
                 Conformance::Unknown => None,
                 answer => Some(answer.is_proven()),
             },
@@ -7522,9 +7536,11 @@ impl Checker<'_> {
                     .type_list_elements()
                     .filter(|types| types.iter().all(is_closed))?;
                 match query {
-                    PackQuery::Conforms(trait_name) => {
-                        Some(types.iter().all(|ty| self.conforms_to(ty, trait_name)))
-                    }
+                    PackQuery::Conforms(trait_name) => Some(
+                        types
+                            .iter()
+                            .all(|ty| self.conforms_to(self.asked(ty), trait_name)),
+                    ),
                     PackQuery::Predicate { predicate, all } => {
                         let mut holds = types
                             .iter()
