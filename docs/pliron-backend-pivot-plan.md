@@ -1297,7 +1297,7 @@ package's checked syntax.
 | W7.7 | R3572 (landed 2026-12-28) | The checker's declaration tables hold `Ty`. Landed as `mojito_checked::ast_type::TableType`, a type's handle beside its `Ty`, in every row but a parameter list (W7.7a), and an overload set as a scope's own value. What was found is below. | Each table holds `AstType`. | W7.4, W7.5, W7.6 |
 | W7.7a | R3747 (landed 2026-12-28) | A declaration's parameter list in the checker is a list of `ParamDecl`s. Landed as `mojito_checked::ast_type::TableParams`, a list's generator beside its `ParamDecl`s, in every row, and with two declarations' lists compared by `contract_identity`. What was found is below. | No table holds a `ParamDecl` without its handle. | W7.7 |
 | W7.8 | R3573 (landed 2026-12-28) | An annotation resolves to a `Ty`. Landed with `TableType` as what an annotation resolves to, its `Ty` still what the resolver builds (W7.14a), and the checker's three printers over a declaration in the dialects' one. What was found is below. | Resolving an annotation gives an `AstType`. | W7.7 |
-| W7.9 | R3574 | Generic inference unifies `Ty`s. | The three files name no `TyKind`. | W7.7a, W7.8 |
+| W7.9 | R3574 (landed 2026-12-28) | Generic inference unifies `Ty`s. Landed as `checker/generics/unify.rs` and `replace.rs` and the walks of `origins/subst.rs`, over handles, with `mojito_checked::ast_type::Seam` between them and the callers still over `Ty`. What was found is below. | The three files name no `TyKind`. | W7.7a, W7.8 |
 | W7.10 | R3575 | Trait conformance is decided over `Ty`. | The three files name no `TyKind`. | W7.9 |
 | W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
@@ -2273,6 +2273,27 @@ package's checked syntax.
   - `check` and `run` print what they did over the 3,878 fixtures. The library
     is checked and packaged in the same 7.8 s. The package format is 366, at the
     same 6.00 MB.
+- What R3574 (W7.9) found, on 2026-12-28:
+  - A rule cannot move alone while its callers hold a `Ty`, and moving them all
+    at once is the rest of the stage. So the check has a way from a handle back
+    to its `Ty`, `Seam`, which each later slice can use. It is in
+    `mojito-checked`: the dialects still have none. R3585 deletes it.
+  - A node holds all its `Ty` does. The 1,360,732 types that the check of 3,811
+    fixtures held came back equal, but for a constraint's syntax id, which no
+    rule reads. Only an overload set has no node.
+  - The solves still bind `Ty`s and `ParamExpr`s, since the maps they fill are
+    their callers' (`TySubst`, R3578, and R3583). An origin is still computed as
+    a Rust `Origin` (R3580).
+  - Each walk that puts a use's bindings into a type was a recursion of its own
+    over `TyKind`. Each is a `ParameterReplacer` now, as upstream's
+    substitutions are, and says only which parts it replaces.
+  - A trait's `Self` is replaced where a type names it, and not inside a
+    parameter: `Box[Self.K]` reads a member, which `substitute_self_members`
+    answers after.
+  - `MemoKey` names no `TyKind` and still hashes a `Ty`. It moves with what
+    asks it, the inference of an expression (R3578).
+  - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over 448
+    programs. The library is checked and packaged in 8.2 s, from 7.9.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

@@ -675,6 +675,16 @@ impl Checker<'_> {
         self.lookup_value(name).map(ScopeValue::ty)
     }
 
+    /// The functions sharing the name `name`, when it is bound to several.
+    pub(super) fn lookup_overloads(&self, name: &str) -> Option<Vec<Ty>> {
+        match self.lookup_value(name)? {
+            ScopeValue::Overloads(set) => {
+                Some(set.candidates.iter().map(|ty| ty.ty().clone()).collect())
+            }
+            ScopeValue::Value(_) => None,
+        }
+    }
+
     /// [`Self::lookup`], answering what the scope binds `name` to, an
     /// overload set among them.
     fn lookup_value(&self, name: &str) -> Option<&ScopeValue> {

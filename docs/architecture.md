@@ -256,13 +256,20 @@ does over an origin rule of the dialect (`lit::origin`).
 
 Every type in a row of the checker's declaration tables is a
 `TableType`: the type's `AstType` in the compile's context, made when the row
-is, with the `Ty` that the rules still over a `Ty` read. No rule makes a `Ty`
-of a handle, so a row keeps both until stage W7 of
-`docs/pliron-backend-pivot-plan.md` moves the last such rule. An annotation
-resolves to a `TableType` as well, which the row it declares keeps. A
+is, with the `Ty` that the rules still over a `Ty` read. A row keeps both until
+stage W7 of `docs/pliron-backend-pivot-plan.md` moves the last such rule. An
+annotation resolves to a `TableType` as well, which the row it declares keeps. A
 declaration's parameter list is a `TableParams`, the same pair: its handle is
 the generator that declares the list over nothing, as a struct's op holds its
 own, with the `ParamDecl`s beside it.
+
+Inference solves a declaration's parameters over handles
+(`checker/generics/unify.rs`), and a use's bindings go into a declared type
+through the dialects' one `ParameterReplacer` (`checker/generics/replace.rs`,
+`checker/origins/subst.rs`). A caller still over a `Ty` asks such a rule through
+the check's `Seam` (`ast_type/seam.rs`), which makes a `Ty`'s node, and a node's
+`Ty`, exactly. It is the one place that makes a `Ty` of a handle: the dialects
+have none, and nothing below the check asks for one.
 
 Two overloads are one, and a method witnesses a requirement, when their
 signatures' types are the same with each one's parameters its own by position

@@ -21,7 +21,7 @@ use mojito_dialect::kgen::declared_params::{computed_spread, type_arguments};
 use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::{self, PayloadValue};
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode, PayloadOp, order};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, PayloadOp, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{
@@ -46,10 +46,12 @@ use pliron::r#type::{Type, TypeHandle};
 
 mod conformance;
 mod conversions;
+mod seam;
 mod signature;
 mod table;
 
 pub use conformance::ElementAnswer;
+pub use seam::Seam;
 pub use signature::SignatureTypes;
 pub use table::{TableParams, TableType};
 
@@ -716,9 +718,58 @@ impl AstType {
         }
     }
 
+    /// The type parameter the type is, a pack's spread among them.
+    #[must_use]
+    pub fn type_binder(self, ctx: &Context) -> Option<PayloadBinder> {
+        match &self.dyn_cast::<ParamType>(ctx)?.0 {
+            ParamTypeBody::Binder { binder, .. } => Some(binder.clone()),
+            _ => None,
+        }
+    }
+
+    /// The traits every type the type parameter the type is stands for
+    /// conforms to.
+    #[must_use]
+    pub fn type_binder_bounds(self, ctx: &Context) -> Option<Vec<String>> {
+        match &self.dyn_cast::<ParamType>(ctx)?.0 {
+            ParamTypeBody::Binder { bounds, .. } => Some(bounds.clone()),
+            _ => None,
+        }
+    }
+
+    /// The pack the type spreads.
+    #[must_use]
+    pub fn pack_binder(self, ctx: &Context) -> Option<PayloadBinder> {
+        self.type_binder(ctx).filter(|_| self.is_pack_spread(ctx))
+    }
+
+    /// The type parameter the type is, when no callable contract bounds it, so
+    /// that a value of it is whatever its traits say.
+    #[must_use]
+    pub fn unbounded_type_binder(self, ctx: &Context) -> Option<PayloadBinder> {
+        match &self.dyn_cast::<ParamType>(ctx)?.0 {
+            ParamTypeBody::Binder {
+                binder,
+                callable_bound: None,
+                ..
+            } => Some(binder.clone()),
+            _ => None,
+        }
+    }
+
+    /// The function type a type parameter is bounded by.
+    #[must_use]
+    pub fn callable_bound(self, ctx: &Context) -> Option<Self> {
+        match &self.dyn_cast::<ParamType>(ctx)?.0 {
+            ParamTypeBody::Binder { callable_bound, .. } => callable_bound.map(Self),
+            _ => None,
+        }
+    }
+
     /// The expression a type denotes that is no type parameter, `Self`, or
     /// associated type.
-    fn expression(self, ctx: &Context) -> Option<ParamKey> {
+    #[must_use]
+    pub fn expression(self, ctx: &Context) -> Option<ParamKey> {
         match &self.dyn_cast::<ParamType>(ctx)?.0 {
             ParamTypeBody::Expr(key) => Some(*key),
             _ => None,

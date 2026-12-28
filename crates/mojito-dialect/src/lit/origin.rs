@@ -36,6 +36,9 @@ use crate::kgen::param::boolean::{as_bool, mutability_read, read_binder, truth};
 use crate::kgen::param::{ParamKey, import_key, order};
 use crate::types::dyn_cast;
 
+/// `StaticConstantOrigin`'s field of `#lit.static.origin`.
+pub const STATIC_CONSTANTS: &str = "__constants__";
+
 /// One origin's node in a Pliron context. Equal keys of one context are
 /// one payload; a clone into another context re-interns.
 pub type OriginKey = Uniqued<OriginPayload>;
@@ -932,9 +935,6 @@ fn is_closed(ctx: &Context, member: OriginKey) -> bool {
         };
     }
 }
-
-/// `StaticConstantOrigin`'s field of `#lit.static.origin`.
-const STATIC_CONSTANTS: &str = "__constants__";
 
 /// `base` with `path`'s steps applied in order, each a projection node.
 fn project(ctx: &Context, base: OriginKey, path: &[OriginSeg]) -> Result<OriginKey> {

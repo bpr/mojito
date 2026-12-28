@@ -111,7 +111,7 @@ impl Checker<'_> {
             };
         let mode = protocol.mode;
         Self::attach_borrowed_iteration_origin(source, iter_ty, mode, &mut protocol);
-        Self::resolve_iterator_origin(source, &mut protocol);
+        self.resolve_iterator_origin(source, &mut protocol);
         protocol.iterator_ty = self.settle_member_mutabilities(&protocol.iterator_ty);
         if let Some(resolved) =
             Self::resolve_borrowed_iteration_reference(source_mutable, iter_ty, &mut protocol)
@@ -977,6 +977,7 @@ impl Checker<'_> {
     /// caller's to settle beside the bound origins
     /// ([`Self::settle_member_mutabilities`]).
     fn resolve_iterator_origin(
+        &self,
         source: Option<&mojito_types::origin::Origin>,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) {
@@ -989,6 +990,7 @@ impl Checker<'_> {
         };
         let place = source.clone();
         let bound = crate::checker::origins::bind_self_origin_arguments(
+            &self.seam,
             &protocol.iterator_ty,
             &place,
             &place,
@@ -1038,7 +1040,7 @@ impl Checker<'_> {
         iter: &MethodSig,
         receiver: Option<&Expr>,
     ) -> (Ty, Vec<TyArg>) {
-        let declared = || self.resolve_assoc_ty(&substitute_self(iter.ret.ty(), ty));
+        let declared = || self.resolve_assoc_ty(&self.substitute_self(iter.ret.ty(), ty));
         let Some(receiver) = receiver.filter(|_| !iter.declared.decls().is_empty()) else {
             return (declared(), Vec::new());
         };

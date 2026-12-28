@@ -29,22 +29,22 @@ pub struct SignatureTypes {
 }
 
 impl SignatureTypes {
-    /// The types the function type `func` takes, without what it raises and
-    /// returns.
-    fn taken(ctx: &Context, func: &FuncType) -> Self {
-        let mut taken = Self::default();
+    /// The types the function type `func` spells.
+    #[must_use]
+    pub fn of(ctx: &Context, func: &FuncType) -> Self {
+        let mut spelled = Self::default();
+        let mut types = signature_types(ctx, func).into_iter().map(AstType);
         let conventions = &func.metadata.conventions;
-        for ((pog, convention), ty) in (func.args.pogs.iter().zip(conventions))
-            .zip(signature_types(ctx, func).into_iter().map(AstType))
-        {
+        for ((pog, convention), ty) in (func.args.pogs.iter().zip(conventions)).zip(&mut types) {
             match pog.variadic {
-                _ if *convention == PayloadConvention::ByrefError => {}
-                VariadicKind::NotVararg => taken.arguments.push(ty),
-                VariadicKind::KwVararg => taken.keywords = Some(ty),
-                VariadicKind::PosVararg | VariadicKind::PackVararg => taken.collector = Some(ty),
+                _ if *convention == PayloadConvention::ByrefError => spelled.error = Some(ty),
+                VariadicKind::NotVararg => spelled.arguments.push(ty),
+                VariadicKind::KwVararg => spelled.keywords = Some(ty),
+                VariadicKind::PosVararg | VariadicKind::PackVararg => spelled.collector = Some(ty),
             }
         }
-        taken
+        spelled.result = types.next();
+        spelled
     }
 
     /// Whether the types over the parameters `declared` lists are `other`'s
@@ -64,6 +64,16 @@ impl SignatureTypes {
     ) -> bool {
         self.contract(ctx, declared)
             .is_equal_canon(ctx, other.contract(ctx, other_declared))
+    }
+
+    /// The types the function type `func` takes, without what it raises and
+    /// returns.
+    fn taken(ctx: &Context, func: &FuncType) -> Self {
+        Self {
+            error: None,
+            result: None,
+            ..Self::of(ctx, func)
+        }
     }
 
     /// The function of these types, generic over the parameters of `declared`

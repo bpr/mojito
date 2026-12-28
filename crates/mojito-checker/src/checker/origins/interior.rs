@@ -285,7 +285,7 @@ impl Checker<'_> {
             // A slot nested in a type argument is no direct field's.
             for (slot, origin, _) in slots.iter().filter(|(slot, _, _)| slot.path.is_empty()) {
                 let slot = slot.slot;
-                let carries = super::field_carries_origin_param(ty.ty(), slot)
+                let carries = super::field_carries_origin_param(&self.seam, ty.handle(), slot)
                     || info.field_origin_arguments.get(field).is_some_and(|pairs| {
                         pairs.iter().any(|(_, enclosing)| *enclosing == slot.0)
                     });

@@ -630,7 +630,7 @@ impl Checker<'_> {
             )?;
             declared = declared
                 .iter()
-                .map(|parameter| bindings.substitute(parameter))
+                .map(|parameter| bindings.substitute(&self.seam, parameter))
                 .collect();
             // An own binder is bound already, to an origin whose ids are the
             // caller's; a refinement whose binder stays open refines nothing.

@@ -383,11 +383,11 @@ impl Checker<'_> {
             }
             _ => (OriginBindings::default(), obj_ty.clone()),
         };
-        let self_declared = substitute_struct_origins(&self_declared, &tail_bindings);
+        let self_declared = substitute_struct_origins(&self.seam, &self_declared, &tail_bindings);
         let declared: Vec<Ty> = resolved
             .declared_params
             .iter()
-            .map(|parameter| substitute_struct_origins(parameter, &tail_bindings))
+            .map(|parameter| substitute_struct_origins(&self.seam, parameter, &tail_bindings))
             .collect();
         let collected = self.method_collected_arguments(resolved, args);
         self.check_argument_origin_exclusivity(

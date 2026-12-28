@@ -20,6 +20,7 @@ use mojito_types::types::{
 use std::sync::Arc;
 
 mod conversions;
+mod seam;
 
 /// A flag query's name, `Ty`'s answer, and the handle's.
 type Flag = (&'static str, fn(&Ty) -> bool, fn(AstType, &Context) -> bool);

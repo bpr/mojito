@@ -1359,6 +1359,12 @@ impl Ty {
         Self::new(TyKind::Generator(Box::new(GeneratorTy { params, body })))
     }
 
+    /// The type of the function of the signature `func`, which declares no
+    /// parameters.
+    pub fn func(func: FuncTy) -> Self {
+        Self::new(TyKind::Func(Box::new(func)))
+    }
+
     /// The type of the generic function of the signature `generic`: a
     /// generator whose body is the function itself, over the binders as
     /// `generic` declares them.
@@ -1568,7 +1574,7 @@ impl Ty {
     }
 
     /// The address of the node this handle shares.
-    pub(crate) fn address(&self) -> usize {
+    pub fn address(&self) -> usize {
         self.0.address()
     }
 

@@ -1216,7 +1216,7 @@ impl Checker<'_> {
         if let Some((name, accessor)) = self.tuple_index_accessor(vt)
             && let Some(source) = source
         {
-            let receiver = Self::lent_receiver_origins(name, accessor, vt, source)?;
+            let receiver = self.lent_receiver_origins(name, accessor, vt, source)?;
             for (index, element) in plan.iter_mut().enumerate() {
                 element.accessor = Some(format!("{name}.__getitem_param__"));
                 element.param_decls = accessor.declared.decls().to_vec();
@@ -5073,6 +5073,7 @@ impl Checker<'_> {
     /// ([`Self::reference_solve_pair`]). `None` when the receiver's clause
     /// names no binder of the accessor's own list.
     fn lent_receiver_origins(
+        &self,
         tuple: &str,
         accessor: &MethodSig,
         vt: &Ty,
@@ -5096,12 +5097,13 @@ impl Checker<'_> {
             return Ok(None);
         };
         let (pattern, actual) = super::call_inference::lent_reference_solve_pair(
+            &self.seam,
             (signature, accessor.declared.decls()),
             id,
             (vt, vt),
             (source.origin.clone(), source.mutability.clone()),
             source.address_space.clone(),
-        );
+        )?;
         Self::bind_callee_origins(
             &format!("{tuple}.__getitem_param__"),
             &["self".to_string()],

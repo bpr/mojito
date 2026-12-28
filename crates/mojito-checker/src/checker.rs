@@ -30,7 +30,7 @@ use declarations::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_checked::ast_type::{SignatureTypes, TableParams, TableType};
+use mojito_checked::ast_type::{Seam, SignatureTypes, TableParams, TableType};
 use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_dialect::display::{OriginBinderName, PrinterContext, PrinterDeclarations};
 use mojito_dialect::lit::origin::import_origin;
@@ -377,6 +377,9 @@ pub struct Checker<'c> {
     /// borrowed: the driver makes it, and the emitter builds in it after the
     /// check.
     ctx: &'c Context,
+    /// The way between that context's types and the `Ty`s the rules not over
+    /// them yet read.
+    seam: Seam<'c>,
     /// Lexical scope chain, innermost last. Starts with the global scope.
     scopes: Vec<HashMap<String, scopes::ScopeValue>>,
     /// How many of `scopes` are signature scopes
@@ -1214,6 +1217,7 @@ impl<'c> Checker<'c> {
         }
         Self {
             ctx,
+            seam: Seam::new(ctx),
             scopes: vec![HashMap::new()],
             signature_scopes: 0,
             signature_arguments: RefCell::new(Vec::new()),
@@ -2723,7 +2727,7 @@ impl<'c> Checker<'c> {
                     )
                     .ok()?,
                 };
-                let parameter = origins.substitute(&parameter);
+                let parameter = origins.substitute(&self.seam, &parameter);
                 // Selected from the type alone, the source lends no place an
                 // own binder's refinement could be judged at.
                 let judged = source.is_some() || declarations::own_reference_binder(sig).is_none();
@@ -5106,13 +5110,17 @@ impl MethodInstantiation {
     /// `origin_of` of the receiver's origin
     /// ([`origins::mark_implicit_origin_of`]).
     fn bound_result(&self, checker: &Checker, ty: &Ty) -> Ty {
-        let ty = origins::mark_implicit_origin_of(ty, &self.implicit_origins);
-        let ty = generics::bind_struct_origins(&ty, &self.bracket_origins, &|_, origin| {
-            checker.bound_origin_mutability(origin)
-        });
+        let ty = origins::mark_implicit_origin_of(&checker.seam, ty, &self.implicit_origins);
+        let ty = generics::bind_struct_origins(
+            &checker.seam,
+            &ty,
+            &self.bracket_origins,
+            &|_, origin| checker.bound_origin_mutability(origin),
+        );
         match &self.origin_bindings {
-            Some(bindings) => bindings
-                .substitute_result(&ty, &|_, origin| checker.bound_origin_mutability(origin)),
+            Some(bindings) => bindings.substitute_result(&checker.seam, &ty, &|_, origin| {
+                checker.bound_origin_mutability(origin)
+            }),
             None => ty,
         }
     }

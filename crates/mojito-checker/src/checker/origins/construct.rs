@@ -234,8 +234,8 @@ pub(in crate::checker) fn uninferred_origin_parameter(
 impl ConstructorOriginBindings {
     /// Substitute the bound binders into a parameter or field type
     /// ([`substitute_struct_origins`]).
-    pub(in crate::checker) fn substitute(&self, ty: &Ty) -> Ty {
-        substitute_struct_origins(ty, &self.bound)
+    pub(in crate::checker) fn substitute(&self, seam: &Seam<'_>, ty: &Ty) -> Ty {
+        substitute_struct_origins(seam, ty, &self.bound)
     }
 
     /// [`Self::substitute`] together with the origins `own`, the
@@ -244,6 +244,7 @@ impl ConstructorOriginBindings {
     /// binder's, or the reverse, stays the caller's.
     pub(in crate::checker) fn substitute_with(
         &self,
+        seam: &Seam<'_>,
         ty: &Ty,
         own: &[(OriginParamId, Origin)],
     ) -> Ty {
@@ -251,7 +252,7 @@ impl ConstructorOriginBindings {
         for (id, origin) in own {
             bound.origins.entry(*id).or_insert_with(|| origin.clone());
         }
-        substitute_struct_origins(ty, &bound)
+        substitute_struct_origins(seam, ty, &bound)
     }
 
     /// [`Self::substitute`] for a declared result, or a compile-time
@@ -263,12 +264,13 @@ impl ConstructorOriginBindings {
     /// `mut=` binder governing it, bind.
     pub(in crate::checker) fn substitute_result(
         &self,
+        seam: &Seam<'_>,
         ty: &Ty,
         binder_mutability: &dyn Fn(OriginParamId, &Origin) -> Option<Mutability>,
     ) -> Ty {
         let mut bound = self.bound.clone();
         bound.infer_mutabilities(binder_mutability);
-        substitute_struct_origins(ty, &bound)
+        substitute_struct_origins(seam, ty, &bound)
     }
 
     /// Bind each bound binder `decls` declares immutable (`o: ImmOrigin`)
@@ -297,13 +299,14 @@ impl ConstructorOriginBindings {
     /// which the bound origin decides.
     pub(in crate::checker) fn substitute_result_all(
         &self,
+        seam: &Seam<'_>,
         tys: &[Ty],
         binder_mutability: &dyn Fn(OriginParamId, &Origin) -> Option<Mutability>,
     ) -> Vec<Ty> {
         let mut bound = self.bound.clone();
         bound.infer_mutabilities(binder_mutability);
         tys.iter()
-            .map(|ty| substitute_struct_origins(ty, &bound))
+            .map(|ty| substitute_struct_origins(seam, ty, &bound))
             .collect()
     }
 

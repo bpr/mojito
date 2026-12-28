@@ -426,7 +426,8 @@ impl PayloadReflect {
         }
     }
 
-    pub(crate) fn query(&self) -> ReflectQuery {
+    /// The query the check asks by this one.
+    pub fn query(&self) -> ReflectQuery {
         match self {
             Self::IsStruct => ReflectQuery::IsStruct,
             Self::FieldCount => ReflectQuery::FieldCount,

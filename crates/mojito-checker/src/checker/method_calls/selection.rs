@@ -178,7 +178,7 @@ impl Checker<'_> {
         if self.enclosing_param_decls.is_empty() {
             return ty;
         }
-        crate::checker::origins::map_member_origins(&ty, &|origin| {
+        crate::checker::origins::map_member_origins(&self.seam, &ty, &|origin| {
             settle(origin, &|id| self.is_implicit_ref_binder(id))
         })
     }
@@ -252,6 +252,7 @@ impl Checker<'_> {
         });
         if rebase_origins {
             self.settle_member_mutabilities(&crate::checker::origins::bind_self_origin_arguments(
+                &self.seam,
                 &rebased,
                 receiver,
                 &self.origin_of_reference(receiver.clone()),

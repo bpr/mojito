@@ -2,10 +2,9 @@
 //! an annotation resolves to it too: the dialects' handle, beside the `Ty` or
 //! the `ParamDecl`s it was imported from.
 //!
-//! No rule makes a `Ty` or a `ParamDecl` of a handle, so each keeps both until
-//! its last reader asks the handle. A reader still on the other half says so
-//! with [`TableType::ty`] or [`TableParams::decls`]; there is no `Deref` that
-//! would hide one.
+//! Each keeps both until its last reader asks the handle. A reader still on the
+//! other half says so with [`TableType::ty`] or [`TableParams::decls`]; there is
+//! no `Deref` that would hide one.
 
 use std::cell::Ref;
 

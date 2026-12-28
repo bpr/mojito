@@ -664,6 +664,7 @@ impl Checker<'_> {
                     |origin| {
                         self.settle_member_mutabilities(
                             &crate::checker::origins::bind_self_origin_arguments(
+                                &self.seam,
                                 &return_type,
                                 origin,
                                 &self.origin_of_reference(origin.clone()),

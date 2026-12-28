@@ -1,250 +1,31 @@
 //! Generic parameter classification, solving, substitution, and bound checks.
 
+mod replace;
+mod unify;
+
 use super::constraints::LACKING_EVIDENCE;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::parameter_evaluator::spread_list;
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::origin::{OriginPayload, is_symbolic_cast, uncast};
+use mojito_dialect::pop::memory::pointer_struct;
+use mojito_dialect::type_facts::same_space;
+use mojito_dialect::types::{PayloadOriginKind, PayloadTyArg};
 pub(super) use mojito_symbol::symbol::materialized_pack_element;
 use mojito_types::ct::FuncSymbolRef;
 use mojito_types::origin::{RefSig, SigOrigin};
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::TyKind;
 use mojito_types::types::{FuncGeneratorTy, FuncTy, GenericFuncTy};
+pub(super) use replace::rewritten;
+use replace::spread_bounded_by;
+use unify::ValueSolver;
+pub(super) use unify::{TypeSolver, held, is_declared_by, solve_value_args};
+
 pub use mojito_types::types::{map_tyargs, substitute};
-
-pub(super) fn unify(
-    pattern: &Ty,
-    actual: &Ty,
-    subst: &mut TySubst,
-    deduce: &dyn Fn(&Ty) -> Ty,
-) -> Result<(), TypeError> {
-    match pattern.kind() {
-        // A `_` in the type the pattern meets leaves the parameter for the
-        // call's arguments to deduce, as upstream's unbound parameter does.
-        TyKind::Param { .. } if *actual.kind() == TyKind::Infer => Ok(()),
-        // A generic function leaving its own parameters unbound is no
-        // runtime value, so it solves no type binder; only a callable
-        // binder (`F: def(Int) -> Int`) takes a function as its value.
-        TyKind::Param {
-            callable_bound: None,
-            ..
-        } if super::is_unbound_generic_function(actual) => {
-            Err(super::parametric_runtime_closure(actual))
-        }
-        TyKind::Param { binder, .. } => {
-            // An argument binds the type it materializes to, as the pin's
-            // deduction materializes a `@__nonmaterializable` struct.
-            let solved = deduce(actual);
-            match subst.get(&binder.id) {
-                None => {
-                    subst.insert(binder.id.clone(), solved);
-                }
-                Some(existing) if *existing == solved => {}
-                // A literal argument against an already-bound parameter
-                // (`Pair[Float64](0.5, 1)`) materializes to the binding, as
-                // it does against a concrete parameter type.
-                Some(existing)
-                    if actual.kind().is_numeric_literal() && coerces(actual, existing) => {}
-                Some(existing) => {
-                    return Err(TypeError::TypeMismatch {
-                        expected: existing.to_string(),
-                        found: solved.to_string(),
-                        context: format!("type parameter '{}'", binder.name),
-                    });
-                }
-            }
-            Ok(())
-        }
-        // Recurse into a parameterized struct pattern to solve nested type
-        // parameters (`Pair[T]` against `Pair[Int]` solves `T = Int`). Value
-        // arguments contribute no type solution. A structural mismatch is left
-        // for the caller's coercion check to report.
-        struct_ty if let Some((pn, pargs)) = struct_ty.as_non_pointer_struct() => {
-            // A spread of a pack against a closed element list is a whole
-            // argument list, which `solve_value_args` binds: its one slot is
-            // no element pattern. Against another spread it forwards that
-            // pack, which the slot below binds.
-            if mojito_types::types::pack_spread_argument(pargs).is_some()
-                && !actual
-                    .kind()
-                    .as_non_pointer_struct()
-                    .is_some_and(|(_, aargs)| {
-                        mojito_types::types::pack_spread_argument(aargs).is_some()
-                    })
-            {
-                return Ok(());
-            }
-            if let Some((an, aargs)) = actual.kind().as_non_pointer_struct()
-                && pn == an
-                && pargs.len() == aargs.len()
-            {
-                for (p, a) in pargs.iter().zip(aargs) {
-                    if let (TyArg::Ty(p), TyArg::Ty(a)) = (p, a) {
-                        unify(p, a, subst, deduce)?;
-                    }
-                }
-            } else if is_span_struct_name(pn)
-                && let Some(element_pattern) = pargs.iter().find_map(|argument| match argument {
-                    TyArg::Ty(element) => Some(element),
-                    _ => None,
-                })
-                && let Some(element) = list_element(actual)
-            {
-                // The checked analog of `Span`'s `@implicit` constructor from
-                // a `List`: a `List[X]` argument solves a `Span[T, _]`
-                // parameter's element (`join[T](elems: Span[T, _])` called with
-                // a `List[String]`); the argument then converts as a call
-                // argument does.
-                unify(element_pattern, element, subst, deduce)?;
-            }
-            Ok(())
-        }
-        TyKind::Variant(pattern_alternatives) => {
-            if let TyKind::Variant(actual_alternatives) = actual.kind()
-                && pattern_alternatives.len() == actual_alternatives.len()
-            {
-                for (pattern, actual) in pattern_alternatives.iter().zip(actual_alternatives) {
-                    unify(pattern, actual, subst, deduce)?;
-                }
-            }
-            Ok(())
-        }
-        TyKind::Func(func) => {
-            let FuncTy {
-                environment: pattern_environment,
-                params: pattern_params,
-                ret: pattern_ret,
-                error: pattern_error,
-                ..
-            } = &**func;
-
-            if let Some(
-                actual_func @ FuncTy {
-                    environment: actual_environment,
-                    params: actual_params,
-                    ret: actual_ret,
-                    ..
-                },
-            ) = actual.as_func()
-            {
-                if !callable_environment_coerces(actual_environment, pattern_environment) {
-                    return Ok(());
-                }
-                for (pattern, actual) in pattern_params.iter().zip(actual_params) {
-                    unify(pattern, actual, subst, deduce)?;
-                }
-                unify(pattern_ret, actual_ret, subst, deduce)?;
-                if let Some(pattern) = pattern_error {
-                    let raised = actual_func.raised_error().unwrap_or_else(Ty::never);
-                    unify(pattern, &raised, subst, deduce)?;
-                }
-            }
-            Ok(())
-        }
-        // A raw parameter list solves through its element
-        // (`KGENParamList[type]` against `KGENParamList[Int]`).
-        TyKind::ParamList(pattern_element) => match actual.kind() {
-            TyKind::ParamList(element) => unify(pattern_element, element, subst, deduce),
-            _ => Ok(()),
-        },
-        // A reference pattern solves through its referent, against another
-        // reference only.
-        TyKind::Ref(pattern_reference) => match actual.kind() {
-            TyKind::Ref(actual_reference) => unify(
-                &pattern_reference.referent,
-                &actual_reference.referent,
-                subst,
-                deduce,
-            ),
-            _ => Ok(()),
-        },
-        // A pointer pattern solves through its pointee (`Pointer[Self.T,
-        // Self.origin]` against `Pointer[Int, …]` solves `T = Int`); the
-        // provenance is bound separately (constructor origin binding).
-        pointer if let Some(pattern_element) = pointer.pointer_element() => {
-            if let Some(element) = actual.pointer_element() {
-                unify(pattern_element, element, subst, deduce)?;
-            }
-            Ok(())
-        }
-        // So does its raw `!kgen.pointer`.
-        TyKind::KgenPointer {
-            element: pattern_element,
-            ..
-        } => match actual.kind() {
-            TyKind::KgenPointer { element, .. } => unify(pattern_element, element, subst, deduce),
-            _ => Ok(()),
-        },
-        TyKind::LitRefPack {
-            elements: pattern_elements,
-            ..
-        } => match actual.kind() {
-            TyKind::LitRefPack { elements, .. } => pattern_elements
-                .iter()
-                .zip(elements)
-                .try_for_each(|(pattern, element)| unify(pattern, element, subst, deduce)),
-            _ => Ok(()),
-        },
-        // A projection solves through its base against the same projection
-        // of another base (`I.Element` against `T.IteratorOwnedType.Element`
-        // solves `I = T.IteratorOwnedType`), as the pin's deduction matches
-        // an associated-type access structurally.
-        TyKind::Assoc {
-            base: pattern_base,
-            name: pattern_name,
-            args: pattern_args,
-        } => {
-            if let TyKind::Assoc { base, name, args } = actual.kind()
-                && name == pattern_name
-                && args.len() == pattern_args.len()
-            {
-                unify(pattern_base, base, subst, deduce)?;
-                for (pattern, actual) in pattern_args.iter().zip(args) {
-                    if let (TyArg::Ty(pattern), TyArg::Ty(actual)) = (pattern, actual) {
-                        unify(pattern, actual, subst, deduce)?;
-                    }
-                }
-            }
-            Ok(())
-        }
-        // A non-parameter pattern contributes no solution; coercion is checked
-        // separately by the caller.
-        _ => Ok(()),
-    }
-}
-
-/// Reject receiver `actual` of `func` unless it is its custom receiver type
-/// `declared` (`self: Box[Int]`) up to origins, the pin's implicit
-/// `identical` clauses: a placeholder pointer origin (`Pointer[U, _]`)
-/// accepts any origin and mutability.
-fn check_custom_receiver(func: &str, declared: &Ty, actual: &Ty) -> Result<(), TypeError> {
-    let matches = match (declared.pointer_lit_ref(), actual.pointer_lit_ref()) {
-        (Some(declared), Some(actual))
-            if matches!(
-                declared.origin.uncast(),
-                mojito_types::origin::Origin::UnsafeAny { .. }
-            ) =>
-        {
-            declared.address_space == actual.address_space
-                && mojito_types::types::erase_origins(&declared.referent)
-                    == mojito_types::types::erase_origins(&actual.referent)
-        }
-        _ => {
-            mojito_types::types::erase_origins(declared)
-                == mojito_types::types::erase_origins(actual)
-        }
-    };
-    if matches {
-        return Ok(());
-    }
-    Err(TypeError::BadCall {
-        func: func.to_string(),
-        reason: format!(
-            "value passed to 'self' cannot be converted from '{actual}' to '{declared}'"
-        ),
-    })
-}
 
 /// The declaration the binder `id` belongs to, as a diagnostic names its
 /// callee; `None` for a function type's slot, which no declaration owns.
@@ -336,316 +117,6 @@ pub(super) fn solved_value_bindings(
         .collect()
 }
 
-/// Solve value parameters from a pattern/actual type pair, the value-argument
-/// counterpart of [`unify`]: a pattern's residual value argument binds to the actual's value argument in the same slot (`Array[T, length]`
-/// against `Array[Int, 3]` solves `length = 3`). First solution wins; a
-/// structural mismatch contributes nothing, exactly like `unify`.
-pub(super) fn solve_value_args(pattern: &Ty, actual: &Ty, out: &mut HashMap<String, ParamExpr>) {
-    match (pattern.kind(), actual.kind()) {
-        // A symbolic lane binds to the actual's own dtype (`Scalar[dt]`
-        // against `Scalar[DType.int32]` solves `dt`), and a numeric literal
-        // binds it at the literal's default type (`kind(3)` solves
-        // `DType.int`, `kind(2.5)` `DType.float64`), as upstream materializes
-        // it. A `Bool` is no SIMD but converts into `Scalar[DType.bool]`, so
-        // it binds `DType.bool`. The width slot holds a `SIMDLength`, so it
-        // is a struct value argument: a `SIMDLength` binder (`SIMD[dt, w]`
-        // with `w: SIMDLength`) binds to the actual's length, `SIMDLength(4)`
-        // for a four-lane vector, and an `Int` binder is solved from the
-        // construction that converted the actual's width, `SIMDLength(w)`
-        // against `SIMDLength(n)`, as at the pin. A known width, or a length
-        // no conversion spells (`m`, `m + 1`, an alias), solves no `Int`
-        // binder.
-        // `!kgen.simd` storage solves its slots as the vector it stores, but
-        // only from a slot a binder spells (`!kgen.simd<width._mlir_value,
-        // dtype._mlir_value>` in a body generic over them), as the pin's
-        // unifier does: a concrete or literal slot binds nothing, so
-        // `SIMD(mlir_value=v._mlir_value)` over a concrete `v` infers no
-        // `dtype` or `length`. A template's selection is the one every
-        // instance runs; no instance re-solves its storage patterns.
-        (TyKind::KgenSimd { .. }, TyKind::KgenSimd { .. }) => {
-            let slots = |ty: &Ty| {
-                mojito_types::types::storage_simd(ty)
-                    .and_then(|vector| mojito_types::types::simd_slots(vector.kind()))
-            };
-            if let (Some((dtype, width)), Some((actual_dtype, actual_width))) =
-                (slots(pattern), slots(actual))
-            {
-                // Only a slot that is a binder itself binds: a width an
-                // `Int` binder converts to (`SIMD[dt, n]` over `n: Int`)
-                // spells no `SIMDLength` the pin's unifier can read back.
-                let dtype_binder = matches!(&actual_dtype,
-                    SimdDtype::Expr(slot) if slot.as_decl_ref().is_some());
-                let width_binder = matches!(&actual_width,
-                    SimdWidth::Expr(slot) if slot.as_decl_ref().is_some());
-                solve_simd_slot_values(
-                    &dtype,
-                    &width,
-                    dtype_binder.then_some(actual_dtype),
-                    width_binder.then_some(actual_width),
-                    out,
-                );
-            }
-        }
-        // A vector of addresses solves its width as an `int` vector's
-        // storage of that width would.
-        (
-            TyKind::KgenAddressSimd { width },
-            TyKind::KgenAddressSimd {
-                width: actual_width,
-            },
-        ) => {
-            let storage = |width: &SimdWidth| -> Ty {
-                TyKind::KgenSimd {
-                    dtype: SimdDtype::Known(mojito_ast::ast::Dtype::Int),
-                    width: width.clone(),
-                }
-                .into()
-            };
-            solve_value_args(&storage(width), &storage(actual_width), out);
-        }
-        // A literal's value binds an `IntLiteral[v]` or `FloatLiteral[v]`
-        // pattern's binder, as a literal's text binds a `StringLiteral[v]`
-        // one's through the struct arm below.
-        (pattern_kind, actual_kind)
-            if let Some((pattern, actual)) = pattern_kind
-                .int_literal_slot()
-                .zip(actual_kind.int_literal_slot())
-                .or_else(|| {
-                    pattern_kind
-                        .float_literal_slot()
-                        .zip(actual_kind.float_literal_slot())
-                }) =>
-        {
-            if let Some(expr) = pattern.as_residual() {
-                if let Some(reference) = expr.as_decl_ref() {
-                    if let Some(actual) = actual.value_expr() {
-                        out.entry(reference.name.to_string()).or_insert(actual);
-                    }
-                } else if let Some(actual) = actual.as_residual() {
-                    solve_applied_args(expr, actual, out);
-                }
-            }
-        }
-        (pattern_kind, actual_kind)
-            if let Some(pattern) = pattern_kind.float_literal_slot()
-                && actual_kind.is_int_literal() =>
-        {
-            if let Some(expr) = pattern.as_residual()
-                && let Some(reference) = expr.as_decl_ref()
-                && let Some(value) = mojito_types::types::int_literal_as_float(actual)
-            {
-                out.entry(reference.name.to_string())
-                    .or_insert_with(|| ParamContext::shared().argument_node(value));
-            }
-        }
-        (kind, _) if let Some((dtype, width)) = kind.as_simd() => {
-            let actual_slots = match actual.kind() {
-                kind if kind.is_bool() => {
-                    Some((SimdDtype::Known(Dtype::Bool), SimdWidth::Known(1)))
-                }
-                _ => simd_slots(actual),
-            };
-            if let Some((actual_dtype, actual_width)) = actual_slots {
-                solve_simd_slot_values(&dtype, &width, Some(actual_dtype), Some(actual_width), out);
-            }
-        }
-        // A pointer's address space is a value argument of its own: a
-        // binder slot (`Pointer[T, _, address_space=a]`) binds to the
-        // actual's space, and the pointees solve as types do.
-        (pattern_kind, actual_kind)
-            if let (Some((pattern_element, pattern_space)), Some((element, address_space))) =
-                (pattern_kind.address_parts(), actual_kind.address_parts())
-                && pattern_kind.is_pointer() == actual_kind.is_pointer()
-                && std::mem::discriminant(pattern_kind) == std::mem::discriminant(actual_kind) =>
-        {
-            if let Some(reference) = pattern_space.expr().and_then(ParamExpr::as_decl_ref) {
-                out.entry(reference.name.to_string())
-                    .or_insert_with(|| address_space.parameter());
-            }
-            solve_value_args(pattern_element, element, out);
-        }
-        // A spread of a pack that is still a parameter (`Tuple[*Self.Ts]`
-        // against `Tuple[Int, Bool]`, the fieldwise constructor of a variadic
-        // struct) binds the pack to the actual's whole element list, whether
-        // the actual spells it element by element or as one bound pack. A
-        // pack forwarded from another still-open pack solves nothing here.
-        (TyKind::Struct(pn, pargs), TyKind::Struct(an, aargs))
-            if let Some(TyKind::Param { binder, .. }) =
-                (mojito_types::types::pack_spread_argument(pargs)).map(Ty::kind)
-                && mojito_types::types::pack_spread_argument(aargs).is_none()
-                && (pn == an
-                    || (pn == LangItem::Tuple.linked()
-                        && mojito_types::types::tuple_elements(actual).is_some())) =>
-        {
-            // A public Tuple actual may already be spelled by its concrete
-            // specialization symbol (a later discovery round); its retained
-            // element types are the list either way.
-            let type_list = |types: Vec<Ty>| {
-                let context = ParamContext::shared();
-                context.argument_node(context.type_list(types))
-            };
-            let elements = match aargs.as_slice() {
-                [argument] if argument.type_list_elements().is_some() => {
-                    argument.as_expr().cloned()
-                }
-                _ if pn == LangItem::Tuple.linked() => mojito_types::types::tuple_elements(actual)
-                    .map(|types| type_list(types.into_iter().cloned().collect())),
-                _ => aargs
-                    .iter()
-                    .map(|argument| match argument {
-                        TyArg::Ty(ty) => Some(ty.clone()),
-                        TyArg::Val(_) | TyArg::Origin(..) => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(type_list),
-            };
-            if let Some(elements) = elements {
-                out.entry(binder.name.trim_start_matches('*').to_string())
-                    .or_insert(elements);
-            }
-        }
-        (TyKind::Struct(pn, pargs), TyKind::Struct(an, aargs))
-            if pn == an && pargs.len() == aargs.len() =>
-        {
-            for (p, a) in pargs.iter().zip(aargs) {
-                match (p, a) {
-                    // A direct reference binds. Any other residual (`n + 1`
-                    // against `4`) is an equation this solver leaves alone:
-                    // the substituted signature compares canonically later.
-                    (p, TyArg::Val(value)) if let Some(expr) = p.as_residual() => {
-                        if let Some(reference) = expr.as_decl_ref() {
-                            out.entry(reference.name.to_string())
-                                .or_insert_with(|| value.clone());
-                        } else if let Some(actual) = a.as_residual() {
-                            solve_applied_args(expr, actual, out);
-                        }
-                    }
-                    (TyArg::Ty(p), TyArg::Ty(a)) => solve_value_args(p, a, out),
-                    _ => {}
-                }
-            }
-        }
-        (TyKind::Ref(pattern_reference), TyKind::Ref(actual_reference)) => {
-            if let Some(reference) = pattern_reference
-                .address_space
-                .expr()
-                .and_then(ParamExpr::as_decl_ref)
-            {
-                out.entry(reference.name.to_string())
-                    .or_insert_with(|| actual_reference.address_space.parameter());
-            }
-            solve_value_args(&pattern_reference.referent, &actual_reference.referent, out);
-        }
-        (TyKind::Ref(pattern_reference), _) => {
-            solve_value_args(&pattern_reference.referent, actual, out);
-        }
-        _ => {}
-    }
-}
-
-/// Replace every `TyKind::SelfType` in `ty` with `replacement` (the conforming
-/// struct type, or a bounded `T`). Recurses into struct/function types.
-pub(super) fn substitute_self(ty: &Ty, replacement: &Ty) -> Ty {
-    match ty.kind() {
-        TyKind::SelfType => replacement.clone(),
-        TyKind::Param {
-            binder,
-            bounds,
-            callable_bound,
-            trait_param,
-        } => TyKind::Param {
-            binder: binder.clone(),
-            bounds: bounds.clone(),
-            callable_bound: callable_bound
-                .as_ref()
-                .map(|bound| substitute_self(bound, replacement)),
-            trait_param: trait_param.clone(),
-        }
-        .into(),
-        struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-            ty.reusing(TyKind::Struct(
-                name.clone(),
-                map_tyargs(args, |t| substitute_self(t, replacement)),
-            ))
-        }
-        TyKind::Dependent(dependent) => dependent.map_types(|ty| substitute_self(ty, replacement)),
-        TyKind::ComptimeList(elem) => {
-            TyKind::ComptimeList(substitute_self(elem, replacement)).into()
-        }
-        TyKind::ParamList(elem) => TyKind::ParamList(substitute_self(elem, replacement)).into(),
-        TyKind::Tuple(elems) => TyKind::Tuple(
-            elems
-                .iter()
-                .map(|t| substitute_self(t, replacement))
-                .collect(),
-        )
-        .into(),
-        TyKind::RuntimePack(elems) => TyKind::RuntimePack(
-            elems
-                .iter()
-                .map(|t| substitute_self(t, replacement))
-                .collect(),
-        )
-        .into(),
-        TyKind::VariadicPack(element) => {
-            TyKind::VariadicPack(substitute_self(element, replacement)).into()
-        }
-        TyKind::Variant(alternatives) => TyKind::Variant(
-            alternatives
-                .iter()
-                .map(|ty| substitute_self(ty, replacement))
-                .collect(),
-        )
-        .into(),
-        kind if let Some(reference) = kind.pointer_lit_ref() => {
-            Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
-                referent: substitute_self(&reference.referent, replacement),
-                ..reference
-            })
-        }
-        TyKind::KgenPointer {
-            element,
-            address_space,
-        } => Ty::kgen_pointer(substitute_self(element, replacement), address_space.clone()),
-        TyKind::Ref(reference) => {
-            let mut reference = reference.clone();
-            reference.referent = substitute_self(&reference.referent, replacement);
-            TyKind::Ref(reference).into()
-        }
-        TyKind::LitRefPack {
-            elements,
-            origin,
-            mutability,
-        } => TyKind::LitRefPack {
-            elements: elements
-                .iter()
-                .map(|element| substitute_self(element, replacement))
-                .collect(),
-            origin: origin.clone(),
-            mutability: mutability.clone(),
-        }
-        .into(),
-        TyKind::Assoc { base, name, args } => TyKind::Assoc {
-            base: substitute_self(base, replacement),
-            name: name.clone(),
-            args: map_tyargs(args, |t| substitute_self(t, replacement)),
-        }
-        .into(),
-        TyKind::Func(func) => TyKind::Func(Box::new(
-            func.map_types(|ty| substitute_self(ty, replacement)),
-        ))
-        .into(),
-        TyKind::Overload(candidates) => TyKind::Overload(
-            candidates
-                .iter()
-                .map(|candidate| substitute_self(candidate, replacement))
-                .collect(),
-        )
-        .into(),
-        _ => ty.clone(),
-    }
-}
-
 /// What a function value reads: a binding in scope (`twice`), or a static
 /// method reached through its struct (`S.st`, `P[Int].st`), upstream's
 /// overload set for that attribute of the struct type, read at the
@@ -680,11 +151,14 @@ pub(super) struct AssocBindings {
 /// (`Pointer[Pointer[T, o, address_space=a], …]`), whose binders share
 /// those names. Types are substituted last, with the ordinary type
 /// substitution.
-pub(super) fn substitute_assoc(ty: &Ty, bindings: &AssocBindings) -> Ty {
+pub(super) fn substitute_assoc(seam: &Seam<'_>, ty: &Ty, bindings: &AssocBindings) -> Ty {
     let bound = mojito_types::types::bind_origin_params(ty, &bindings.origins);
     let mut values = bindings.ids.clone();
     values.bind_named_values(&bindings.values);
-    substitute(&substitute_values(&bound, &values), &bindings.types)
+    substitute(
+        &replace::substitute_values(seam, &bound, &values),
+        &bindings.types,
+    )
 }
 
 /// `ty` with every origin argument naming an explicitly bound origin
@@ -693,134 +167,16 @@ pub(super) fn substitute_assoc(ty: &Ty, bindings: &AssocBindings) -> Ty {
 /// origin, as upstream infers the binder's `mut` with the origin its
 /// bracket binds ([`super::origins::OriginBindings::inferred`]).
 pub(super) fn bind_struct_origins(
+    seam: &Seam<'_>,
     ty: &Ty,
     tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     binder_mutability: super::origins::BinderMutability<'_>,
 ) -> Ty {
     super::origins::substitute_struct_origins(
+        seam,
         ty,
         &super::origins::OriginBindings::inferred(tails.clone(), binder_mutability),
     )
-}
-
-fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings) -> Ty {
-    let recur = |t: &Ty| substitute_values(t, bindings);
-    let context = ParamContext::shared();
-    let space = |slot: &mojito_types::types::AddressSpaceSlot| {
-        slot.map_or_keep(|space| context.replace(space, bindings))
-    };
-    let mutability = |mutability: &mojito_types::origin::Mutability| {
-        mutability.replaced(|read| context.replace(read, bindings).ok())
-    };
-    let map_args = |args: &[TyArg]| -> Vec<TyArg> {
-        args.iter()
-            .map(|argument| match argument {
-                TyArg::Ty(inner) => TyArg::Ty(recur(inner)),
-                argument @ TyArg::Val(_) => {
-                    mojito_types::types::replace_argument_parameters(&context, argument, bindings)
-                        .unwrap_or_else(|_| argument.clone())
-                }
-                TyArg::Origin(origin, kind) => TyArg::Origin(origin.clone(), *kind),
-            })
-            .collect()
-    };
-    match ty.kind() {
-        struct_ty if let Some((name, args)) = struct_ty.as_non_pointer_struct() => {
-            TyKind::Struct(name.clone(), map_args(args)).into()
-        }
-        TyKind::Assoc { base, name, args } => TyKind::Assoc {
-            base: recur(base),
-            name: name.clone(),
-            args: map_args(args),
-        }
-        .into(),
-        kind if let Some(reference) = kind.pointer_lit_ref() => {
-            Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
-                referent: recur(&reference.referent),
-                address_space: space(&reference.address_space),
-                mutability: mutability(&reference.mutability),
-                ..reference
-            })
-        }
-        TyKind::KgenPointer {
-            element,
-            address_space,
-        } => Ty::kgen_pointer(recur(element), space(address_space)),
-        TyKind::Ref(reference) => {
-            let mut reference = reference.clone();
-            reference.referent = recur(&reference.referent);
-            reference.address_space = space(&reference.address_space);
-            reference.mutability = mutability(&reference.mutability);
-            TyKind::Ref(reference).into()
-        }
-        TyKind::LitRefPack {
-            elements,
-            origin,
-            mutability: own,
-        } => TyKind::LitRefPack {
-            elements: elements.iter().map(recur).collect(),
-            origin: origin.clone(),
-            mutability: mutability(own),
-        }
-        .into(),
-        TyKind::Tuple(elements) => TyKind::Tuple(elements.iter().map(recur).collect()).into(),
-        TyKind::RuntimePack(elements) => {
-            TyKind::RuntimePack(elements.iter().map(recur).collect()).into()
-        }
-        TyKind::VariadicPack(element) => TyKind::VariadicPack(recur(element)).into(),
-        TyKind::Variant(alternatives) => {
-            TyKind::Variant(alternatives.iter().map(recur).collect()).into()
-        }
-        TyKind::ComptimeList(element) => TyKind::ComptimeList(recur(element)).into(),
-        TyKind::ParamList(element) => TyKind::ParamList(recur(element)).into(),
-        // A dependent type keeps what its bound references closed (`Ts[idx]`
-        // at `idx = 0` is `Ts[0]` while `Ts` stays open).
-        TyKind::Dependent(_) => {
-            let resolved = mojito_types::types::replace_parameters(&context, ty, bindings, 0)
-                .unwrap_or_else(|_| ty.clone());
-            match resolved.kind() {
-                TyKind::Dependent(dependent) => dependent.map_types(recur),
-                _ => recur(&resolved),
-            }
-        }
-        // A raw origin's symbolic mutability reads the bound `Bool`
-        // (`_LitOriginTypeOfMut[m]` is `!lit.origin<m>`).
-        TyKind::LitOrigin(mutability) => TyKind::LitOrigin(
-            mutability
-                .try_map(|mutability| context.replace(mutability, bindings))
-                .unwrap_or_else(|_| mutability.clone()),
-        )
-        .into(),
-        // A callable contract closes over the parameters its signature
-        // names, its own binders excepted (`def(Scalar[Self.dtype])`), and
-        // an existential over a trait-valued binder (`Some[Self.Tr]`) is
-        // bounded by the trait it binds.
-        kind if kind.callable().is_some()
-            || matches!(
-                kind,
-                TyKind::Param {
-                    trait_param: Some(_),
-                    ..
-                }
-            ) =>
-        {
-            mojito_types::types::replace_parameters(&context, ty, bindings, 0)
-                .unwrap_or_else(|_| ty.clone())
-        }
-        // A symbolic lane dtype or width closes the same way and
-        // re-canonicalizes (`Scalar[Self.dt]` at `dt = DType.int` is `Int`).
-        // A symbolic literal value closes the same way.
-        kind if (kind.is_simd()
-            || kind.string_literal_value().is_some()
-            || kind.is_numeric_literal()
-            || matches!(kind, TyKind::KgenSimd { .. } | TyKind::PopArray { .. }))
-            && mojito_types::types::is_symbolic(ty) =>
-        {
-            mojito_types::types::replace_parameters(&context, ty, bindings, 0)
-                .unwrap_or_else(|_| ty.clone())
-        }
-        _ => ty.clone(),
-    }
 }
 
 /// The struct's type pack lists a receiver binds to a caller's pack still
@@ -828,28 +184,18 @@ fn substitute_values(ty: &Ty, bindings: &mojito_types::param_expr::ParamBindings
 /// member type computed from the list (`variadic_ptr_map` of `Self.Ts`)
 /// names the caller's pack.
 fn forwarded_pack_lists(
+    seam: &Seam<'_>,
     decls: &[ParamDecl],
     targs: &[TyArg],
 ) -> mojito_types::param_expr::ParamBindings {
-    let context = ParamContext::shared();
     let mut bindings = mojito_types::param_expr::ParamBindings::new();
     for (decl, argument) in ParamDecl::aligned_pairs(decls, targs) {
         if let (ParamDecl::Type { variadic: true, .. }, TyArg::Ty(spread)) = (decl, argument)
-            && let Some(TyKind::Param {
-                binder,
-                bounds,
-                trait_param,
-                ..
-            }) = mojito_types::types::pack_spread(std::slice::from_ref(spread)).map(Ty::kind)
+            && let Ok(spread) = seam.handle(spread)
+            && let Some(list) = spread_list(seam.ctx(), spread.0)
+            && let Ok(list) = seam.param(list)
         {
-            bindings.bind(
-                decl.id().clone(),
-                context.decl_ref(
-                    binder.id.clone(),
-                    &binder.name,
-                    mojito_types::param_expr::MetaTy::type_pack_of(bounds, trait_param.as_deref()),
-                ),
-            );
+            bindings.bind(decl.id().clone(), list);
         }
     }
     bindings
@@ -866,10 +212,11 @@ fn forwarded_pack_lists(
 /// solves nothing. First solution wins; any other pair of expressions
 /// contributes nothing.
 fn solve_applied_args(
+    seam: &Seam<'_>,
     pattern: &ParamExpr,
     actual: &ParamExpr,
     out: &mut HashMap<String, ParamExpr>,
-) {
+) -> Result<(), String> {
     let construction = |expr: &ParamExpr| match expr.kind() {
         ParamKind::StructValue { spelling, .. } => spelling.0.clone(),
         _ => expr.clone(),
@@ -885,7 +232,7 @@ fn solve_applied_args(
                 out.entry(name).or_insert(value);
             }
         }
-        return;
+        return Ok(());
     }
     let (
         ParamKind::Apply { function, args, .. },
@@ -896,10 +243,10 @@ fn solve_applied_args(
         },
     ) = (pattern.kind(), actual.kind())
     else {
-        return;
+        return Ok(());
     };
     if function != applied || args.len() != actuals.len() {
-        return;
+        return Ok(());
     }
     for (arg, actual) in args.iter().zip(actuals) {
         match (arg.kind(), actual.kind()) {
@@ -910,10 +257,51 @@ fn solve_applied_args(
             (
                 ParamKind::TypeShape(pattern),
                 ParamKind::TypeShape(actual) | ParamKind::Constant(CtValue::Type(actual)),
-            ) => solve_value_args(pattern, actual, out),
-            _ => solve_applied_args(arg, actual, out),
+            ) => ValueSolver { seam, out }.solve(seam.handle(pattern)?, seam.handle(actual)?)?,
+            _ => solve_applied_args(seam, arg, actual, out)?,
         }
     }
+    Ok(())
+}
+
+/// Reject receiver `actual` of `func` unless it is its custom receiver type
+/// `declared` (`self: Box[Int]`) up to origins, the pin's implicit
+/// `identical` clauses: a placeholder pointer origin (`Pointer[U, _]`)
+/// accepts any origin and mutability.
+fn check_custom_receiver(
+    seam: &Seam<'_>,
+    func: &str,
+    declared: &Ty,
+    actual: &Ty,
+) -> Result<(), TypeError> {
+    let ctx = seam.ctx();
+    let (expected, found) = (held(seam.handle(declared))?, held(seam.handle(actual))?);
+    let same_but_origins = |expected: AstType, found: AstType| {
+        expected
+            .erase_origins(ctx)
+            .is_equal_canon(ctx, found.erase_origins(ctx))
+    };
+    let matches = match (expected.pointer_lit_ref(ctx), found.pointer_lit_ref(ctx)) {
+        (Some(expected), Some(found))
+            if matches!(
+                uncast(ctx, expected.origin.origin).get(ctx),
+                OriginPayload::Any(_)
+            ) =>
+        {
+            same_space(ctx, &expected.address_space, &found.address_space)
+                && same_but_origins(AstType(expected.referent), AstType(found.referent))
+        }
+        _ => same_but_origins(expected, found),
+    };
+    if matches {
+        return Ok(());
+    }
+    Err(TypeError::BadCall {
+        func: func.to_string(),
+        reason: format!(
+            "value passed to 'self' cannot be converted from '{actual}' to '{declared}'"
+        ),
+    })
 }
 
 /// Unify a canonical operator pattern with an actual node by node: the same
@@ -953,47 +341,6 @@ fn unify_operator_pattern(
                     .all(|(operand, actual)| unify_operator_pattern(operand, actual, solved))
         }
         _ => pattern == actual,
-    }
-}
-
-/// Solve a SIMD pattern's `dtype` and `length` binders from the actual's
-/// slots; a slot given as `None` binds nothing.
-fn solve_simd_slot_values(
-    dtype: &SimdDtype,
-    width: &SimdWidth,
-    actual_dtype: Option<SimdDtype>,
-    actual_width: Option<SimdWidth>,
-    out: &mut HashMap<String, ParamExpr>,
-) {
-    let context = ParamContext::shared();
-    if let SimdDtype::Expr(lane) = dtype
-        && let Some(reference) = lane.as_decl_ref()
-        && let Some(actual_dtype) = actual_dtype
-    {
-        let value = match actual_dtype {
-            SimdDtype::Known(dtype) => {
-                context.value_argument(mojito_types::types::dtype_value(dtype))
-            }
-            SimdDtype::Expr(expr) => match expr.require_constant() {
-                Ok(value) => context.value_argument(value),
-                Err(_) => context.argument_node(expr),
-            },
-        };
-        out.entry(reference.name.to_string()).or_insert(value);
-    }
-    let (SimdWidth::Expr(length), Some(actual_width)) = (width, actual_width) else {
-        return;
-    };
-    if let Some(reference) = length.as_decl_ref() {
-        let value = match actual_width {
-            SimdWidth::Known(count) => {
-                context.value_argument(mojito_types::types::simd_length_value(count))
-            }
-            SimdWidth::Expr(actual) => context.argument_node(actual),
-        };
-        out.entry(reference.name.to_string()).or_insert(value);
-    } else if let SimdWidth::Expr(actual) = &actual_width {
-        solve_applied_args(length, actual, out);
     }
 }
 
@@ -1151,41 +498,34 @@ impl Checker<'_> {
     /// carries the struct pack's declared bounds, which a spread of the caller's
     /// collector must match exactly.
     pub(super) fn substitute_variadic_at(&self, ty: &Ty, info: &StructInfo, targs: &[TyArg]) -> Ty {
-        let TyKind::Param { binder, .. } = ty.kind() else {
+        let ctx = self.ctx;
+        let binder = (self.seam.handle(ty).ok()).and_then(|ty| ty.type_binder(ctx));
+        let declared = binder.and_then(|binder| {
+            info.params.decls().iter().find_map(|decl| match decl {
+                ParamDecl::Type {
+                    id,
+                    bounds,
+                    variadic: true,
+                    ..
+                } if is_declared_by(&binder, id) => Some(bounds),
+                _ => None,
+            })
+        });
+        let Some(declared) = declared else {
             return self.substitute_at(ty, info, targs);
         };
-        let Some(declared) = info.params.decls().iter().find_map(|decl| match decl {
-            ParamDecl::Type {
-                id,
-                bounds,
-                variadic: true,
-                ..
-            } if *id == binder.id => Some(bounds),
-            _ => None,
-        }) else {
-            return self.substitute_at(ty, info, targs);
-        };
-        let retyped = |element: &mut Ty| {
-            if matches!(element.kind(), TyKind::Param { binder, .. } if binder.name.starts_with('*'))
-            {
-                element.update(|kind| {
-                    if let TyKind::Param { bounds, .. } = kind {
-                        bounds.clone_from(declared);
-                    }
-                });
+        let retyped = |ty: AstType| Ok(AstType(spread_bounded_by(ctx, ty.0, declared)));
+        match bound_pack_elements(&info.decls(), &info.view_arguments(targs)) {
+            Some((_, elements)) => {
+                let elements = match elements.as_slice() {
+                    [element] => vec![rewritten(&self.seam, element, retyped)],
+                    _ => elements,
+                };
+                self.seam
+                    .runtime_pack(&elements)
+                    .unwrap_or_else(|_| ty.clone())
             }
-        };
-        if let Some((_, mut elements)) =
-            bound_pack_elements(&info.decls(), &info.view_arguments(targs))
-        {
-            if let [element] = elements.as_mut_slice() {
-                retyped(element);
-            }
-            TyKind::RuntimePack(elements).into()
-        } else {
-            let mut element = self.substitute_at(ty, info, targs);
-            retyped(&mut element);
-            element
+            None => rewritten(&self.seam, &self.substitute_at(ty, info, targs), retyped),
         }
     }
 
@@ -1234,14 +574,15 @@ impl Checker<'_> {
             tails.infer_mutabilities(binder_mutability);
         }
         tails.infer_mutabilities(&|_, origin| self.rooted_binder_mutability(origin));
-        let bound = substitute_struct_origins(&expanded, &tails);
+        let bound = substitute_struct_origins(&self.seam, &expanded, &tails);
         let bound = self.bind_instance_mutabilities(&bound, info, targs);
         substitute_assoc(
+            &self.seam,
             &bound,
             &AssocBindings {
                 types: struct_subst(info.params.decls(), &view),
                 values: solved_value_bindings(info.params.decls(), targs),
-                ids: forwarded_pack_lists(&info.decls(), &view),
+                ids: forwarded_pack_lists(&self.seam, &info.decls(), &view),
                 origins: HashMap::new(),
             },
         )
@@ -1262,7 +603,10 @@ impl Checker<'_> {
     ) -> Ty {
         let mut bindings = mojito_types::param_expr::ParamBindings::new();
         let open = self.instance_mutability_bindings(info, targs, &mut bindings);
-        self.defer_mutability_reads(&substitute_values(ty, &bindings), &open)
+        self.defer_mutability_reads(
+            &replace::substitute_values(&self.seam, ty, &bindings),
+            &open,
+        )
     }
 
     /// Bind into `bindings` each origin `mut=` binder the struct `info`
@@ -1367,36 +711,29 @@ impl Checker<'_> {
     /// as the pointer to `o` at the mutability `o` alone has: a pointer's
     /// `mut` names no value parameter. Any other type is `ty`.
     pub(super) fn settle_symbolic_cast_pointer(&self, ty: Ty) -> Ty {
-        let TyKind::Struct(name, args) = ty.kind() else {
+        let ctx = self.ctx;
+        let pointer = (self.seam.handle(&ty).ok())
+            .and_then(|ty| pointer_struct(ctx, ty.0))
+            .filter(|pointer| is_symbolic_cast(ctx, pointer.origin));
+        let Some(pointer) = pointer else {
             return ty;
         };
-        let [
-            TyArg::Val(_),
-            TyArg::Ty(element),
-            TyArg::Origin(origin, ..),
-            space @ TyArg::Val(_),
-        ] = args.as_slice()
-        else {
-            return ty;
-        };
-        if name != LangItem::Pointer.linked() || origin.symbolic_cast_mutability().is_none() {
-            return ty;
-        }
-        let base = origin.uncast();
-        self.bound_origin_mutability(base)
-            .and_then(|mutability| base.canonical_pointer_parts(&mutability))
-            .zip(mojito_types::types::AddressSpaceSlot::of_argument(space))
-            .map_or_else(
-                || ty.clone(),
-                |((origin, mutability), address_space)| {
-                    Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
-                        referent: element.clone(),
-                        origin,
-                        mutability,
-                        address_space,
-                    })
+        let settled = (self.seam.origin(uncast(ctx, pointer.origin)).ok()).and_then(|base| {
+            let mutability = self.bound_origin_mutability(&base)?;
+            let (origin, mutability) = base.canonical_pointer_parts(&mutability)?;
+            let args = vec![
+                PayloadTyArg::Val(self.seam.key(&mutability.mut_argument()).ok()?),
+                PayloadTyArg::Ty(pointer.element),
+                PayloadTyArg::Origin {
+                    origin: self.seam.origin_key(&origin).ok()?,
+                    kind: PayloadOriginKind::Origin,
                 },
-            )
+                pointer.address_space.clone(),
+            ];
+            let settled = application(ctx, LangItem::Pointer.linked(), args);
+            self.seam.ty(AstType(settled)).ok()
+        });
+        settled.unwrap_or(ty)
     }
 
     /// `ty` with each origin argument cast to the mutability its base
@@ -1519,6 +856,7 @@ impl Checker<'_> {
             .map(|bound| (bound.id, bound.origin.clone()))
             .collect();
         bind_callable_origins(
+            &self.seam,
             bind_callable_ref_origins(callable, &tails),
             &tails,
             &|_, origin| self.bound_origin_mutability(origin),
@@ -1605,9 +943,8 @@ impl Checker<'_> {
         {
             *signature = super::origins::bind_ref_sig_operands(signature.clone(), &tag);
         }
-        let contract = TyKind::Func(Box::new(func));
         Ok(BoundCallableValue {
-            contract: contract.into(),
+            contract: Ty::func(func),
             view: tyargs,
             declared,
             open,
@@ -1663,13 +1000,12 @@ impl Checker<'_> {
                  capture environment; call it directly or use a capture-free function"
             )));
         }
-        match callable.kind() {
+        match callable.as_generic_func() {
             // A bare reference or an empty bracket binds none of the
             // declared parameters, defaulted ones included, so the function
             // stays parametric; only inferred origins are left to bind.
-            _ if let Some(generic) = callable.as_generic_func()
-                && arguments.is_empty()
-                && ParamDecl::first_unbound(generic.decls).is_some() =>
+            Some(generic)
+                if arguments.is_empty() && ParamDecl::first_unbound(generic.decls).is_some() =>
             {
                 Ok((callable, Vec::new()))
             }
@@ -1677,7 +1013,7 @@ impl Checker<'_> {
             // generator over them, as upstream's partial binding is: each
             // call of the value infers them. Only a `_`, a `...`, or an
             // infer-only binder leaves one open.
-            _ if let Some(generic) = callable.as_generic_func() => {
+            Some(generic) => {
                 let decls = generic.decls.to_vec();
                 let BoundCallableValue {
                     contract,
@@ -1686,24 +1022,24 @@ impl Checker<'_> {
                     ..
                 } = self.bind_generic_callable_value(name, callable, arguments)?;
                 reject_unspelled_origins(name, (&decls, arguments), &open)?;
-                let contract = match contract.kind() {
-                    TyKind::Func(func) if !open.is_empty() => Ty::func_generator(GenericFuncTy {
+                let contract = match contract.as_func() {
+                    Some(func) if !open.is_empty() => Ty::func_generator(GenericFuncTy {
                         decls: open,
-                        func: (**func).clone(),
+                        func: func.clone(),
                     }),
                     _ => contract,
                 };
                 Ok((contract, bound))
             }
-            TyKind::Func(_) if arguments.is_empty() => Ok((callable, Vec::new())),
-            TyKind::Func(_) => Err(TypeError::WrongTypeArgCount {
+            None if callable.as_func().is_none() => Err(TypeError::NotCallable {
+                name: name.to_string(),
+                ty: callable.to_string(),
+            }),
+            None if arguments.is_empty() => Ok((callable, Vec::new())),
+            None => Err(TypeError::WrongTypeArgCount {
                 name: name.to_string(),
                 expected: 0,
                 got: arguments.len(),
-            }),
-            other => Err(TypeError::NotCallable {
-                name: name.to_string(),
-                ty: other.to_string(),
             }),
         }
     }
@@ -1849,7 +1185,7 @@ impl Checker<'_> {
             return self.with_declared_defaults(&function, own, ty);
         }
         match self.nested_binding_symbol(name) {
-            Some(function) if own.is_empty() && matches!(ty.kind(), TyKind::Func(_)) => {
+            Some(function) if own.is_empty() && ty.as_func().is_some() => {
                 let function = self.shared_defaults(function, Some(name), &ty);
                 holding_defaults(ty, function)
             }
@@ -1875,15 +1211,13 @@ impl Checker<'_> {
             return ty;
         }
         let mut function = declared.clone();
-        match ty.kind() {
-            _ if let Some(generic) = ty.as_generic_func()
-                && own.is_empty() =>
-            {
+        match ty.as_generic_func() {
+            Some(generic) if own.is_empty() => {
                 function
                     .arguments
                     .extend(generic.decls.iter().map(ParamDecl::own_argument));
             }
-            TyKind::Func(_) if own.is_empty() => {
+            None if own.is_empty() && ty.as_func().is_some() => {
                 function = self.shared_defaults(function, None, &ty);
             }
             _ => function.arguments.extend_from_slice(own),
@@ -1911,8 +1245,8 @@ impl Checker<'_> {
             return Ok(None);
         };
         let name = name.as_str();
-        let ((selected, instance_arguments), target) = if let TyKind::Overload(candidates) =
-            callable.kind()
+        let ((selected, instance_arguments), target) = if let ReadCallable::Overloads(candidates) =
+            &callable
         {
             let expected = expected.ok_or_else(|| TypeError::BadCall {
                 func: name.to_string(),
@@ -1959,8 +1293,11 @@ impl Checker<'_> {
             )?;
             (specialized, target)
         } else {
-            let specialized =
-                self.specialize_callable_value_candidate(name, arguments, callable)?;
+            let specialized = self.specialize_callable_value_candidate(
+                name,
+                arguments,
+                callable.into_candidates().remove(0),
+            )?;
             let target = targets
                 .into_iter()
                 .next()
@@ -1985,11 +1322,8 @@ impl Checker<'_> {
         let CallableValueCandidates {
             callable, targets, ..
         } = self.static_value_candidates(owner, method, &[]).ok()??;
-        let candidates = match callable.kind() {
-            TyKind::Overload(candidates) => candidates.clone(),
-            _ => vec![callable],
-        };
-        candidates
+        callable
+            .into_candidates()
             .into_iter()
             .zip(targets)
             .find_map(|(candidate, target)| {
@@ -2020,11 +1354,12 @@ impl Checker<'_> {
             expression.kind,
             ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
         ) || super::inference::contextual_root_span(expression).is_some();
-        if contextual
-            && !decls
+        let names_own = |ty: AstType| {
+            decls
                 .iter()
-                .any(|decl| mojito_types::types::names_binder(&pattern, &decl.binder()))
-        {
+                .any(|decl| ty.names_binder(self.ctx, decl.id()))
+        };
+        if contextual && !self.seam.handle(&pattern).is_ok_and(names_own) {
             return self
                 .infer_with_expected(expression, &pattern, false)
                 .or_else(|_| self.infer(expression));
@@ -2053,21 +1388,27 @@ impl Checker<'_> {
             return self.infer(expression);
         }
         let open = |ty: &Ty| {
-            matches!(ty.kind(), TyKind::Param { binder, .. }
-                if decls.iter().any(|decl| matches!(decl,
-                    ParamDecl::Type { id, variadic: false, .. } if *id == binder.id)))
-        };
-        let holed = Ty::new(TyKind::Struct(
-            name.clone(),
-            arguments
-                .iter()
-                .enumerate()
-                .map(|(index, argument)| match argument {
-                    TyArg::Ty(ty) if index < holes && open(ty) => TyArg::Ty(Ty::infer()),
-                    argument => argument.clone(),
+            let binder = (self.seam.handle(ty).ok()).and_then(|ty| ty.type_binder(self.ctx));
+            binder.is_some_and(|binder| {
+                decls.iter().any(|decl| {
+                    matches!(decl, ParamDecl::Type { id, variadic: false, .. }
+                        if is_declared_by(&binder, id))
                 })
-                .collect(),
-        ));
+            })
+        };
+        let holed: Vec<TyArg> = arguments
+            .iter()
+            .enumerate()
+            .map(|(index, argument)| match argument {
+                TyArg::Ty(ty) if index < holes && open(ty) => TyArg::Ty(Ty::infer()),
+                argument => argument.clone(),
+            })
+            .collect();
+        let holed = held(
+            self.seam
+                .applied(name, &holed)
+                .and_then(|ty| self.seam.ty(ty)),
+        )?;
         if holed == pattern {
             return self.infer(expression);
         }
@@ -2103,7 +1444,8 @@ impl Checker<'_> {
             .collect();
         let binder_mutability =
             |_, origin: &mojito_types::origin::Origin| self.bound_origin_mutability(origin);
-        let bind = |ty: &Ty| bind_struct_origins(ty, &bracket_origins, &binder_mutability);
+        let bind =
+            |ty: &Ty| bind_struct_origins(&self.seam, ty, &bracket_origins, &binder_mutability);
         let bracket_params: Vec<Ty> = params.iter().map(bind).collect();
         let params = bracket_params.as_slice();
         let bracket_variadic = variadic.map(bind);
@@ -2123,7 +1465,7 @@ impl Checker<'_> {
         });
         if signature.declared.decls().is_empty() {
             if let Some((declared, actual)) = &custom_receiver {
-                check_custom_receiver(name, declared, actual)?;
+                check_custom_receiver(&self.seam, name, declared, actual)?;
             }
             let BoundParameters { attributes, .. } = self.resolve_explicit_use_params(
                 name,
@@ -2200,7 +1542,7 @@ impl Checker<'_> {
                 (&receiver_pattern, receiver_ty),
                 receiver,
                 signature.declared.decls(),
-            );
+            )?;
             pattern_names.push("self".to_string());
             patterns.push(pattern);
             pattern_arguments.push(Some(receiver));
@@ -2247,7 +1589,7 @@ impl Checker<'_> {
                 (&params[index], &actual),
                 expression,
                 signature.declared.decls(),
-            );
+            )?;
             patterns.push(pattern);
             pattern_arguments.push(Some(expression));
             actuals.push(actual);
@@ -2311,7 +1653,7 @@ impl Checker<'_> {
         let bound = |ty: &Ty| {
             origin_bindings
                 .as_ref()
-                .map_or_else(|| ty.clone(), |origins| origins.substitute(ty))
+                .map_or_else(|| ty.clone(), |origins| origins.substitute(&self.seam, ty))
         };
         let params: Vec<Ty> = params.iter().map(bound).collect();
         let params = params.as_slice();
@@ -2333,25 +1675,24 @@ impl Checker<'_> {
         // `Self`'s binders to the annotation's argument by an implicit
         // `identical` clause, so no receiver conversion exists.
         if let Some((declared, actual)) = &custom_receiver {
-            check_custom_receiver(name, &resolve(&bound(declared))?, actual)?;
+            check_custom_receiver(&self.seam, name, &resolve(&bound(declared))?, actual)?;
         }
         // A method-level type pack (`*args: *Ts`) inferred from the overflow
         // arguments resolves to the heterogeneous element list, so each
         // overflow argument scores and converts against its own element
         // (the specialized-pack shape the selection pass already handles).
-        let resolved_variadic = match variadic.map(Ty::kind) {
-            Some(TyKind::Param { binder, .. }) if binder.name.starts_with('*') => {
-                let pack = signature
-                    .decls()
+        let pack = variadic
+            .and_then(|variadic| self.seam.handle(variadic).ok()?.pack_binder(self.ctx))
+            .and_then(|binder| {
+                let decls = signature.decls();
+                let index = decls
                     .iter()
-                    .position(|decl| decl.id() == &binder.id)
-                    .and_then(|index| tyargs.get(index));
-                match pack.and_then(TyArg::type_list_elements) {
-                    Some(types) => Some(TyKind::RuntimePack(types).into()),
-                    None => variadic.map(resolve).transpose()?,
-                }
-            }
-            _ => variadic.map(resolve).transpose()?,
+                    .position(|decl| is_declared_by(&binder, decl.id()))?;
+                tyargs.get(index)?.type_list_elements()
+            });
+        let resolved_variadic = match pack {
+            Some(types) => Some(held(self.seam.runtime_pack(&types))?),
+            None => variadic.map(resolve).transpose()?,
         };
         Ok(MethodInstantiation {
             params: params.iter().map(resolve).collect::<Result<Vec<_>, _>>()?,
@@ -2407,10 +1748,8 @@ impl Checker<'_> {
 
         impl mojito_types::types::TyRewrite for CloseElements<'_> {
             fn whole(&mut self, ty: &Ty) -> Option<Ty> {
-                if !matches!(ty.kind(), TyKind::Dependent(dependent) if dependent.pack_element().is_some())
-                {
-                    return None;
-                }
+                let element = self.checker.seam.handle(ty).ok()?;
+                element.pack_element(self.checker.ctx)?;
                 let closed = self
                     .checker
                     .close_pack_elements(ty.clone(), &[(self.decls, self.pack)]);
@@ -2690,22 +2029,23 @@ impl Checker<'_> {
                 receiver,
             } => self.static_value_candidates(owner, method, receiver),
             CallableValueSource::Binding(name) => {
-                let Some(callable) = self.lookup(name).cloned() else {
-                    return Ok(None);
+                let callable = match (self.lookup_overloads(name), self.lookup(name)) {
+                    (Some(candidates), _) => ReadCallable::Overloads(candidates),
+                    (None, Some(ty)) if ty.is_function() || super::is_closure_storage(ty) => {
+                        ReadCallable::One(ty.clone())
+                    }
+                    _ => return Ok(None),
                 };
-                if !callable.is_function_or_overload() && !super::is_closure_storage(&callable) {
-                    return Ok(None);
-                }
                 self.check_capture_access(name, false)?;
                 if record && let Some(owner) = self.lookup_owner(name) {
                     self.record_at(span.clone()).binding = Some(owner);
                 }
-                let targets = match callable.kind() {
-                    TyKind::Overload(candidates) => candidates
+                let targets = match &callable {
+                    ReadCallable::Overloads(candidates) => candidates
                         .iter()
                         .map(|candidate| callable_lowered_name(name, candidate))
                         .collect(),
-                    _ => vec![Some(name.to_string())],
+                    ReadCallable::One(_) => vec![Some(name.to_string())],
                 };
                 Ok(Some(CallableValueCandidates {
                     name: name.to_string(),
@@ -2739,7 +2079,11 @@ impl Checker<'_> {
         // An initializer's `out self` is its result, as upstream's
         // `__init__` is a function returning the struct it initializes; an
         // instance method's receiver is its first parameter.
-        let instance = TyKind::Struct(SymbolRef::new(owner), receiver.to_vec()).into();
+        let instance = held(
+            self.seam
+                .applied(owner, receiver)
+                .and_then(|instance| self.seam.ty(instance)),
+        )?;
         let statics = signatures.iter().collect::<Vec<_>>();
         let info = self.structs.get(owner);
         let mut types = statics
@@ -2769,8 +2113,8 @@ impl Checker<'_> {
             .collect();
         let callable = match types.len() {
             0 => return Ok(None),
-            1 => types.pop().expect("one static"),
-            _ => TyKind::Overload(types).into(),
+            1 => ReadCallable::One(types.remove(0)),
+            _ => ReadCallable::Overloads(types),
         };
         Ok(Some(CallableValueCandidates {
             name: format!("{owner}.{method}"),
@@ -3194,10 +2538,27 @@ fn holding_defaults(mut ty: Ty, function: FuncSymbolRef) -> Ty {
 struct CallableValueCandidates {
     /// The spelling diagnostics and parameter binding name the value by.
     name: String,
-    callable: Ty,
-    /// Per candidate (one for a callable that is no `Overload`), the
-    /// symbol it lowers to; `None` for a candidate that names none.
+    callable: ReadCallable,
+    /// Per candidate, the symbol it lowers to; `None` for a candidate that
+    /// names none.
     targets: Vec<Option<String>>,
+}
+
+/// What a callable read names.
+enum ReadCallable {
+    /// One callable, of its type.
+    One(Ty),
+    /// Several functions, one of which the context selects.
+    Overloads(Vec<Ty>),
+}
+
+impl ReadCallable {
+    fn into_candidates(self) -> Vec<Ty> {
+        match self {
+            Self::One(ty) => vec![ty],
+            Self::Overloads(candidates) => candidates,
+        }
+    }
 }
 
 /// The value type of the method `sig` read through its struct, the
@@ -3248,7 +2609,7 @@ fn method_value_ty(sig: &MethodSig, owner: &Ty) -> Ty {
         func = with_receiver_parameter(func, sig.self_convention, sig.self_ref.as_ref(), owner);
     }
     if sig.declared.decls().is_empty() {
-        return TyKind::Func(Box::new(func)).into();
+        return Ty::func(func);
     }
     Ty::func_generator(GenericFuncTy {
         decls: sig.declared.decls().to_vec(),
@@ -3436,6 +2797,7 @@ fn reject_unspelled_origins(
 /// that origin (`g[origin_of(xs)]` over `-> Pointer[Span[Int, o], …]`), and
 /// every pointer nested in them (`-> Pointer[Pointer[Int, o], …]`) too.
 fn bind_callable_origins(
+    seam: &Seam<'_>,
     mut callable: Ty,
     tails: &HashMap<mojito_types::origin::OriginParamId, mojito_types::origin::Origin>,
     binder_mutability: super::origins::BinderMutability<'_>,
@@ -3454,7 +2816,7 @@ fn bind_callable_origins(
             ret,
             ..
         } = func;
-        let bind = |ty: &mut Ty| *ty = bind_struct_origins(ty, tails, binder_mutability);
+        let bind = |ty: &mut Ty| *ty = bind_struct_origins(seam, ty, tails, binder_mutability);
         params.iter_mut().for_each(bind);
         variadic
             .iter_mut()

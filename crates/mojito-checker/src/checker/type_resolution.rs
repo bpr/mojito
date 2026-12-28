@@ -3248,11 +3248,13 @@ impl Checker<'_> {
             .map(|bound| (bound.id, bound.origin))
             .collect();
         let substituted = super::generics::bind_struct_origins(
-            &substitute_assoc(&template, &bindings),
+            &self.seam,
+            &substitute_assoc(&self.seam, &template, &bindings),
             &tails,
             &|_, origin| self.bound_origin_mutability(origin),
         );
-        let substituted = bind_alias_origin_placeholders(&substituted, alias.params.decls(), args);
+        let substituted =
+            bind_alias_origin_placeholders(&self.seam, &substituted, alias.params.decls(), args);
         // The symbolic template keeps canonical `Tuple[T, ...]`; a substituted
         // application must re-select the executable nominal implementation so
         // discovery can materialize it.
@@ -3480,7 +3482,8 @@ impl Checker<'_> {
         // mutability no `Mutability` spells (a cast to a value binder,
         // `o.unsafe_mut_cast[m]()`) keeps the binder's own.
         let substituted = super::generics::bind_struct_origins(
-            &substitute_assoc(&template, &bindings),
+            &self.seam,
+            &substitute_assoc(&self.seam, &template, &bindings),
             &origins,
             &|id, origin| {
                 self.bound_origin_mutability(origin)
@@ -5641,6 +5644,7 @@ fn unbound_struct_spelling(name: &str, params: &[ParamDecl]) -> Option<String> {
 /// cannot prove). An unbound slot is no pointer's origin, so the first
 /// substitution leaves pointers to the second.
 fn bind_alias_origin_placeholders(
+    seam: &Seam<'_>,
     ty: &Ty,
     decls: &[ParamDecl],
     args: &[mojito_ast::ast::ParamArg],
@@ -5670,7 +5674,8 @@ fn bind_alias_origin_placeholders(
                 .insert(*origin, Mutability::of(mutable).mut_argument());
         }
     }
-    substitute_struct_origins(&substitute_struct_origins(ty, &tails), &pointers)
+    let unbound = substitute_struct_origins(seam, ty, &tails);
+    substitute_struct_origins(seam, &unbound, &pointers)
 }
 
 fn origin_placeholder(argument: &mojito_ast::ast::ParamArg) -> bool {

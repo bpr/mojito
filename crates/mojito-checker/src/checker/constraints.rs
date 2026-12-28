@@ -4976,7 +4976,7 @@ impl Checker<'_> {
     /// trait's own value requirement (`Box[Self.K]`) becomes the subject's
     /// member: the conformer's value, or `T.K` through the bound.
     pub(super) fn substitute_self_members(&self, ty: &Ty, subject: &Ty) -> Ty {
-        let substituted = super::generics::substitute_self(ty, subject);
+        let substituted = self.substitute_self(ty, subject);
         self.answer_member_reads(&substituted, |shape| {
             matches!(
                 shape.kind(),

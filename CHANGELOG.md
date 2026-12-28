@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A call's parameters are solved over the dialects' types (R3574), as
+  upstream's inference unifies `ASTType`s, and what a use binds goes into a
+  declared type through the dialects' one `ParameterReplacer`. A rule of the
+  checker still over a `Ty` asks them through `mojito_checked::ast_type::Seam`,
+  which goes when the last such rule moves. No program's output changes.
+
 - A declaration's parameter list is held in the checker's tables as the
   dialects hold it (R3747), as upstream's is part of the declaration's
   generator type: a struct's, a method's, an alias's, and a `comptime`

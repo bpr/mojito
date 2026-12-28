@@ -1440,34 +1440,23 @@ copies.
 Track: `waist-w7b`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its second part: the
-checker's 967 mentions of `TyKind`, by file. The `waist-w7a` track's
+checker's 798 mentions of `TyKind`, by file. The `waist-w7a` track's
 intro holds the stage's rules. A table's row holds each type as a `TableType`,
 the type's `AstType` beside its `Ty`, and an annotation resolves to one. It
 holds a parameter list as a `TableParams`, the list's generator beside its
 `ParamDecl`s. A slice moves its files' readers from `.ty()` to `.handle()`, and
-from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. The stage's
-next five entries are in `waist-w7b2`.
-
-- [ ] **R3574 Generic inference unifies `Ty`s**
-
-  Slice W7.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `generics.rs` (91 matches), `call_inference.rs` (33), and
-    `origins/subst.rs` (17).
-  - `MemoKey` (`argument_memo.rs`) hashes a `Ty`, and an `AstType` has no hash:
-    a handle's own keeps sugar, which `is_equal_canon` ignores.
-  - `names_declared_binder` and `solving_argument_ty` ask `names_binder`, which
-    reports free references alone. `solve_binders_from_values` and
-    `bind_bracket_params` (`declarations.rs`) get one answer from both, over
-    the library and 700 fixtures (R3572).
-  - Done when the three files name no `TyKind`.
-  - Depends on R3573 (W7.8), R3747 (W7.7a).
-  - Model: Opus, Not Planned.
+from `.decls()` to `.generator(ctx)`, which `DeclaredParams` reads. A caller no
+slice has moved asks a moved rule through `Checker::seam`
+(`mojito_checked::ast_type::Seam`), which makes a `Ty`'s handle and a handle's
+`Ty`. The stage's next five entries are in `waist-w7b2`.
 
 - [ ] **R3575 Trait conformance is decided over `Ty`**
 
   Slice W7.10 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `traits.rs` (73 matches), `traits_support.rs`, and
     `trait_defaults.rs`.
+  - `Checker::substitute_self` (`checker/generics/replace.rs`) is asked with a
+    `Ty` by each of its callers here.
   - `generic_callable_shapes_match` (`traits_support.rs`) compares two generic
     callables over `Ty` (`erase_generic_callable_binders`).
   - Done when the three files name no `TyKind`.
@@ -1488,7 +1477,9 @@ next five entries are in `waist-w7b2`.
   - Sites: `comptime_validation.rs` (78 matches), `reflection.rs` (12),
     `method_calls/mlir_op.rs` (10), `builtin_fold.rs`, and
     `comptime_iteration.rs`.
-  - `Checker::comptime_iterator_elements` is a map keyed by `Ty` (R3574).
+  - `Checker::comptime_iterator_elements` is a map keyed by `Ty`, and an
+    `AstType` has no hash: a handle's own keeps sugar, which `is_equal_canon`
+    ignores.
   - `named_application` and `meta_names_binder` ask `names_binder`, which
     reports free references alone (R3572).
   - Done when the five files name no `TyKind`.
@@ -1521,6 +1512,10 @@ table's row holds.
     `iteration.rs` (11), and every checker file with ten or fewer.
   - An expression that names an overload set is a `ScopeValue::Overloads`
     (`scopes.rs`), not a type.
+  - What inference solves is still `Ty`s: `TySubst`, and the pairs
+    `reference_solve_pair` (`call_inference.rs`) and `solve_binders_from_values`
+    (`declarations.rs`) give the solve. `MemoKey` (`argument_memo.rs`) hashes a
+    `Ty` too.
   - Done when no file of `mojito-checker` names `TyKind` but the resolver's two
     (R3749).
   - Depends on R3748 (W7.12a).
@@ -1550,8 +1545,8 @@ table's row holds.
   - An annotation resolves to a `TableType`, but the functions below that
     result build `Ty`s: a struct's application, an associated type, a
     dependent type's resolution, and an MLIR type's operands.
-  - They cannot build a handle alone while a caller reads `.ty()`, since no
-    rule makes a `Ty` of a handle.
+  - A function that builds a handle alone gives a caller that still reads a
+    `Ty` one from `Checker::seam`.
   - Sites: `type_resolution.rs` (129 matches), `annotations.rs` (8), and what
     `constraints.rs` passes them (`denoted_type`, `body_template`).
   - Build each type with the dialects' constructors, as upstream's `ASTType`
@@ -1647,6 +1642,8 @@ compile-time value. The `waist-w7a` track's intro holds the stage's rules.
   Slice W7.20 of `docs/pliron-backend-pivot-plan.md`.
   - The facts hold attributes, and `import_param`, `import_value`, and
     `import_origin` lose their callers.
+  - `mojito_checked::ast_type::Seam`, whose last callers are the solves' over
+    `ParamExpr`s and `Origin`s, goes too.
   - The `Ty` entry points of `mojito-symbol` go with them.
   - A package has two type sections until then: the dialects'
     (`mojito_dialect::bytecode`) and the one of `Ty`s

@@ -8,7 +8,14 @@ use super::origins::{CallValues, ExclusivityCallee};
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::TyKind;
+use mojito_checked::ast_type::{AstType, Seam};
+use mojito_dialect::kgen::param::generator::declared_type;
+use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody};
+use mojito_dialect::lit::application::application;
+use mojito_dialect::lit::origin::OriginPayload;
+use mojito_dialect::lit::types::StructType;
+use mojito_dialect::mojito::RuntimePackType;
+use mojito_dialect::types::PayloadTyArg;
 use mojito_types::types::{FuncGeneratorTy, FuncTy};
 
 /// A call typed against one callable: its result, rank, error type, the
@@ -235,72 +242,79 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
-        match instance.kind() {
-            // A numeric literal's construction is its declared struct's.
-            TyKind::Struct(name, _) if instance.is_numeric_literal() => {
-                self.infer_construction_of(span, name, Some(instance), &[], args, kwargs)
-            }
-            kind if kind.as_simd().is_some() => self.infer_construction_of(
-                span,
-                LangItem::Simd.linked(),
-                Some(instance),
-                &[],
-                args,
-                kwargs,
-            ),
-            // An origin slot the arguments leave open is the instance's.
-            struct_ty if let Some((name, expected)) = struct_ty.as_non_pointer_struct() => self
-                .infer_construction_of(span, name, Some(instance), &[], args, kwargs)
-                .map(|constructed| match constructed.kind() {
-                    struct_ty
-                        if let Some((name, arguments)) = struct_ty.as_non_pointer_struct()
-                            && arguments.len() == expected.len() =>
-                    {
-                        let arguments = arguments
-                            .iter()
-                            .zip(expected)
-                            .map(|(argument, expected)| match (argument, expected) {
-                                (
-                                    TyArg::Origin(mojito_types::origin::Origin::Unbound, ..),
-                                    TyArg::Origin(..),
-                                ) => expected.clone(),
-                                _ => argument.clone(),
-                            })
-                            .collect();
-                        TyKind::Struct(name.clone(), arguments).into()
-                    }
-                    _ => constructed,
-                }),
-            // A pointer's construction is its declared initializers'; its
-            // bracket is the instance's.
-            kind if kind.is_pointer() => {
-                let constructed = self.infer_construction_of(
-                    span,
-                    LangItem::Pointer.linked(),
-                    Some(instance),
-                    &[],
-                    args,
-                    kwargs,
-                )?;
-                if self.coerces_by_origins(&constructed, instance) {
-                    Ok(instance.clone())
-                } else {
-                    Err(TypeError::TypeMismatch {
-                        expected: instance.to_string(),
-                        found: constructed.to_string(),
-                        context: "the construction of a 'Pointer'".to_string(),
-                    })
-                }
-            }
-            // A reflected field type's default construction.
-            TyKind::Dependent(_) if args.is_empty() && kwargs.is_empty() => {
-                self.construct_dependent(span.clone(), instance.clone())
-            }
-            _ => Err(TypeError::Unsupported(format!(
-                "cannot emit initializer list for '{instance}': the type has no construction \
-                 to spell"
-            ))),
+        let ctx = self.ctx;
+        let ty = held(self.seam.handle(instance))?;
+        let construct =
+            |name: &str| self.infer_construction_of(span, name, Some(instance), &[], args, kwargs);
+        // A numeric literal's construction is its declared struct's.
+        if let Some(applied) = ty
+            .dyn_cast::<StructType>(ctx)
+            .filter(|_| ty.is_numeric_literal(ctx) || ty.is_simd(ctx))
+        {
+            return construct(&applied.symbol);
         }
+        // An origin slot the arguments leave open is the instance's.
+        if let Some(expected) = ty.non_pointer_struct(ctx) {
+            let constructed = construct(&expected.symbol)?;
+            return held(self.seam.handle(&constructed).and_then(|constructed| {
+                let Some(applied) = constructed
+                    .non_pointer_struct(ctx)
+                    .filter(|applied| applied.args.len() == expected.args.len())
+                else {
+                    return self.seam.ty(constructed);
+                };
+                let arguments = applied
+                    .args
+                    .iter()
+                    .zip(&expected.args)
+                    .map(|pair| match pair {
+                        (
+                            PayloadTyArg::Origin { origin, .. },
+                            expected @ PayloadTyArg::Origin { .. },
+                        ) if *origin.get(ctx) == OriginPayload::Unbound => expected.clone(),
+                        (argument, _) => argument.clone(),
+                    })
+                    .collect();
+                self.seam
+                    .ty(AstType(application(ctx, &applied.symbol, arguments)))
+            }));
+        }
+        // A pointer's construction is its declared initializers'; its bracket
+        // is the instance's.
+        if ty.is_pointer(ctx) {
+            let constructed = construct(LangItem::Pointer.linked())?;
+            return if self.coerces_by_origins(&constructed, instance) {
+                Ok(instance.clone())
+            } else {
+                Err(TypeError::TypeMismatch {
+                    expected: instance.to_string(),
+                    found: constructed.to_string(),
+                    context: "the construction of a 'Pointer'".to_string(),
+                })
+            };
+        }
+        // A reflected field type's default construction.
+        if ty.expression(ctx).is_some() && args.is_empty() && kwargs.is_empty() {
+            return self.construct_dependent(span.clone(), instance.clone());
+        }
+        Err(TypeError::Unsupported(format!(
+            "cannot emit initializer list for '{instance}': the type has no construction \
+             to spell"
+        )))
+    }
+
+    /// Whether `ty` is a type parameter.
+    fn is_type_binder(&self, ty: &Ty) -> bool {
+        self.seam
+            .handle(ty)
+            .is_ok_and(|ty| ty.type_binder(self.ctx).is_some())
+    }
+
+    /// Whether `ty` spreads a pack of types.
+    fn spreads_pack(&self, ty: &Ty) -> bool {
+        self.seam
+            .handle(ty)
+            .is_ok_and(|ty| ty.is_pack_spread(self.ctx))
     }
 
     /// Check every member of a free-function overload set against the
@@ -397,17 +411,8 @@ impl Checker<'_> {
                 // Probe the same candidate without those availability
                 // predicates so only an otherwise call-compatible shape
                 // can contribute a retained diagnostic.
-                let mut unconstrained = candidate.clone();
-                unconstrained.update(|kind| {
-                    if let TyKind::Generator(generator) = kind {
-                        for constraints in generator
-                            .params
-                            .iter_mut()
-                            .filter_map(ParamDecl::constraints_mut)
-                        {
-                            constraints.clear();
-                        }
-                    }
+                let unconstrained = rewritten(&self.seam, candidate, |candidate| {
+                    Ok(without_constraints(self.ctx, candidate))
                 });
                 if self
                     .infer_callable_ty(
@@ -449,22 +454,37 @@ impl Checker<'_> {
     /// the attribute. `None` for a materializable type, and on a seam that
     /// links no declaration of the literal's struct.
     pub(super) fn materialization_target(&self, ty: &Ty) -> Option<Ty> {
-        let name = match ty.kind() {
-            TyKind::Struct(name, _) => name.as_str(),
-            _ => return None,
-        };
-        let target = self.structs.get(name)?.materializes_to.as_ref()?;
-        (self.register_passability(ty) == super::traits::RegisterPassability::Proven)
-            .then(|| target.ty().clone())
+        self.materializes_to(self.seam.handle(ty).ok()?)
+            .map(|target| target.ty().clone())
     }
 
     /// The type a type parameter deduced from an argument of type `actual`
-    /// binds: the materialization target, else `actual` with its literal
-    /// arguments defaulted.
+    /// binds, as [`Self::deduced_type`] decides it.
     pub(super) fn deduced_ty(&self, actual: &Ty) -> Ty {
-        self.materialization_target(actual)
-            .filter(|_| self.materializes_by_construction(actual))
-            .unwrap_or_else(|| default_literal(actual))
+        rewritten(&self.seam, actual, |actual| Ok(self.deduced_type(actual)))
+    }
+
+    /// The type a type parameter deduced from an argument of type `actual`
+    /// binds: the type its struct materializes to by a constructor, else
+    /// `actual` with its literal arguments defaulted.
+    pub(super) fn deduced_type(&self, actual: AstType) -> AstType {
+        (!actual.is_numeric_literal(self.ctx))
+            .then(|| self.materializes_to(actual))
+            .flatten()
+            .map_or_else(|| actual.default_literal(self.ctx), TableType::handle)
+    }
+
+    /// The row of [`Self::materialization_target`].
+    fn materializes_to(&self, ty: AstType) -> Option<&TableType> {
+        let applied = ty.dyn_cast::<StructType>(self.ctx)?;
+        let target = self
+            .structs
+            .get(&applied.symbol)?
+            .materializes_to
+            .as_ref()?;
+        let held = self.seam.ty(ty).ok()?;
+        (self.register_passability(&held) == super::traits::RegisterPassability::Proven)
+            .then_some(target)
     }
 
     /// Whether a value of `ty` materializes through its target's implicit
@@ -524,7 +544,8 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<Ty, TypeError> {
-        let TyKind::Param { bounds, .. } = ty.kind() else {
+        let handle = held(self.seam.handle(ty))?;
+        let Some(bounds) = handle.type_binder_bounds(self.ctx) else {
             return Err(TypeError::InvariantViolation(format!(
                 "constructing '{name}' names no type parameter"
             )));
@@ -857,21 +878,13 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<Ty, TypeError>> {
-        let bound = matches!(
-            ty.kind(),
-            TyKind::Param {
-                callable_bound: None,
-                ..
-            }
-        );
-        let declared = ty
-            .kind()
-            .as_non_pointer_struct()
-            .is_some_and(|(struct_name, _)| {
-                self.structs
-                    .get(struct_name)
-                    .is_some_and(|info| info.methods.contains_key("__call__"))
-            });
+        let handle = self.seam.handle(ty).ok()?;
+        let bound = handle.unbounded_type_binder(self.ctx).is_some();
+        let declared = handle.non_pointer_struct(self.ctx).is_some_and(|applied| {
+            self.structs
+                .get(&applied.symbol)
+                .is_some_and(|info| info.methods.contains_key("__call__"))
+        });
         if !bound && !declared {
             return None;
         }
@@ -923,7 +936,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|argument| self.infer(argument))
                 .collect::<Result<Vec<_>, _>>()
-                .map(|elements| TyKind::Tuple(elements).into());
+                .and_then(|elements| held(self.seam.tuple_storage(&elements)));
         }
         if let Some(element) = self.infer_pack_element_construction(
             span.clone(),
@@ -953,10 +966,12 @@ impl Checker<'_> {
                 .or_else(|| {
                     self.self_type()
                         .cloned()
-                        .filter(|ty| name == "Self" && matches!(ty.kind(), TyKind::Param { .. }))
+                        .filter(|ty| name == "Self" && self.is_type_binder(ty))
                 });
             if let Some(ty) = type_parameter.as_ref()
-                && let TyKind::Param { binder, bounds, .. } = ty.kind()
+                && let Ok(handle) = self.seam.handle(ty)
+                && let Some(binder) = handle.type_binder(self.ctx)
+                && let Some(bounds) = handle.type_binder_bounds(self.ctx)
                 && (!args.is_empty()
                     || !kwargs.is_empty()
                     || bounds
@@ -1002,7 +1017,7 @@ impl Checker<'_> {
             self.record_at(span.clone()).binding = Some(owner);
         }
         let origin_signatures = self.lookup_callable_origins(name).unwrap_or_default();
-        if let TyKind::Overload(candidates) = ty.kind() {
+        if let Some(candidates) = self.lookup_overloads(name) {
             return self.with_argument_memo(|| {
                 let OverloadProbes {
                     matches,
@@ -1017,7 +1032,7 @@ impl Checker<'_> {
                         args,
                         kwargs,
                     },
-                    candidates,
+                    &candidates,
                     &origin_signatures,
                 );
                 match select_callable_overload(matches) {
@@ -1082,7 +1097,7 @@ impl Checker<'_> {
                                 kwargs,
                             );
                         }
-                        if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
+                        if let Some(error) = error.filter(|ty| *ty != Ty::never()) {
                             self.require_call_error(
                                 span.clone(),
                                 format!(
@@ -1317,7 +1332,7 @@ impl Checker<'_> {
             self.record_direct_call_contract(&span, param_args, contract);
         }
         let ret = self.bind_call_result_origins(&span, ret);
-        if let Some(error) = error.filter(|ty| *ty != TyKind::Never) {
+        if let Some(error) = error.filter(|ty| *ty != Ty::never()) {
             let message = format!(
                 "call to raising function '{}'",
                 mojito_common::error::declared_spelling(name)
@@ -1541,9 +1556,37 @@ impl Checker<'_> {
                 kwargs,
             );
         }
-        let callee = ty.clone();
-        let simd = ty.is_simd();
-        let (
+        let callee = ty;
+        let handle = self.seam.handle(&callee).ok();
+        if let Some(bound) = handle.and_then(|ty| ty.callable_bound(self.ctx)) {
+            let bound = held(self.seam.ty(bound))?;
+            return self
+                .infer_callable_ty(span, name, bound, (param_args, signature), args, kwargs)
+                .map(|call| with_callee(call, callee));
+        }
+        if let Some(applied) = handle.and_then(|ty| ty.non_simd_struct(self.ctx)) {
+            let callable = self
+                .declared_callable_contract(&callee)
+                .ok_or_else(|| self.struct_not_callable(name, &applied.symbol, param_args))?;
+            return self
+                .infer_callable_ty(span, name, callable, (param_args, signature), args, kwargs)
+                .map(|call| with_callee(call, callee));
+        }
+        let Some(func) = callee.as_func() else {
+            return Err(TypeError::NotCallable {
+                name: name.to_string(),
+                ty: callee.to_string(),
+            });
+        };
+        // A non-generic function takes no compile-time parameters.
+        if !param_args.is_empty() {
+            return Err(TypeError::WrongTypeArgCount {
+                name: name.to_string(),
+                expected: 0,
+                got: param_args.len(),
+            });
+        }
+        let FuncTy {
             params,
             names,
             ret,
@@ -1553,80 +1596,12 @@ impl Checker<'_> {
             kw_variadic,
             positional_only,
             keyword_only,
-            _raises,
             error,
             conventions,
             ref_params,
             ref_return,
-        ) = match ty.into_kind() {
-            TyKind::Param {
-                callable_bound: Some(bound),
-                ..
-            } => {
-                return self
-                    .infer_callable_ty(span, name, bound, (param_args, signature), args, kwargs)
-                    .map(|call| with_callee(call, callee));
-            }
-            TyKind::Struct(struct_name, arguments) if !simd => {
-                let actual = Ty::new(TyKind::Struct(struct_name.clone(), arguments));
-                let callable = self
-                    .declared_callable_contract(&actual)
-                    .ok_or_else(|| self.struct_not_callable(name, &struct_name, param_args))?;
-                return self
-                    .infer_callable_ty(span, name, callable, (param_args, signature), args, kwargs)
-                    .map(|call| with_callee(call, callee));
-            }
-            // A non-generic function takes no compile-time parameters.
-            TyKind::Func(func) => {
-                let FuncTy {
-                    params,
-                    names,
-                    ret,
-                    required,
-                    variadic,
-                    variadic_convention,
-                    kw_variadic,
-                    positional_only,
-                    keyword_only,
-                    raises,
-                    error,
-                    conventions,
-                    ref_params,
-                    ref_return,
-                    ..
-                } = *func;
-
-                if !param_args.is_empty() {
-                    return Err(TypeError::WrongTypeArgCount {
-                        name: name.to_string(),
-                        expected: 0,
-                        got: param_args.len(),
-                    });
-                }
-                (
-                    params,
-                    names,
-                    ret,
-                    required,
-                    variadic,
-                    variadic_convention,
-                    kw_variadic,
-                    positional_only,
-                    keyword_only,
-                    raises,
-                    error,
-                    conventions,
-                    ref_params,
-                    ref_return,
-                )
-            }
-            other => {
-                return Err(TypeError::NotCallable {
-                    name: name.to_string(),
-                    ty: other.to_string(),
-                });
-            }
-        };
+            ..
+        } = func.clone();
 
         // Match positional then keyword arguments to the regular parameter slots
         // (extra positional args overflow into a `*args` parameter), then check
@@ -1806,9 +1781,13 @@ impl Checker<'_> {
                 &effective_conventions,
             ),
             (
-                gathered_at_elements(variadic.as_ref(), &overflow, (&[], &[]), |element| {
-                    Ok(element.clone())
-                }),
+                gathered_at_elements(
+                    &self.seam,
+                    variadic.as_ref(),
+                    &overflow,
+                    (&[], &[]),
+                    |element| Ok(element.clone()),
+                ),
                 variadic_convention,
             ),
             (&[], &[]),
@@ -1935,7 +1914,7 @@ impl Checker<'_> {
                 (parameter, &actual),
                 arg,
                 binders,
-            );
+            )?;
             solve_params.push(solve_param);
             solve_actuals.push(solve_actual);
             arg_tys.push(actual);
@@ -2018,7 +1997,7 @@ impl Checker<'_> {
         self.record_pack_element_conversions(decls, &tyargs, &use_params, &arg_tys, &arg_exprs)?;
         let (mut conversions, mut simd_erasures) = (0, 0);
         for ((aty, pty), expression) in arg_tys.iter().zip(&use_params).zip(arg_exprs) {
-            if matches!(pty.kind(), TyKind::Param { binder, .. } if binder.name.starts_with('*')) {
+            if self.spreads_pack(pty) {
                 // Each pack element was checked independently against the pack's
                 // bounds during inference; there is intentionally no single
                 // substituted element type to coerce every argument into.
@@ -2026,8 +2005,7 @@ impl Checker<'_> {
                 continue;
             }
             simd_erasures += usize::from(
-                matches!(pty.kind(), TyKind::Param { .. })
-                    && mojito_types::types::simd_shape(aty).is_some(),
+                self.is_type_binder(pty) && mojito_types::types::simd_shape(aty).is_some(),
             );
             let expected = resolve(pty)?;
             // Re-inferred against the solved parameter: a display argument
@@ -2125,7 +2103,7 @@ impl Checker<'_> {
             (span, name),
             (&slots, params, &bound, conventions, &effective_conventions),
             (
-                gathered_at_elements(elements, &overflow, (decls, &tyargs), resolve),
+                gathered_at_elements(&self.seam, elements, &overflow, (decls, &tyargs), resolve),
                 *variadic_convention,
             ),
             (binders, &declared),
@@ -2184,11 +2162,16 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Ty {
         use mojito_types::origin::{Origin, SigMutability};
-        let TyKind::Assoc {
+        let ctx = self.ctx;
+        let Ok(handle) = self.seam.handle(ret) else {
+            return ret.clone();
+        };
+        let held = handle.dyn_cast::<ParamType>(ctx);
+        let Some(ParamType(ParamTypeBody::Assoc {
             base,
             name,
             args: members,
-        } = ret.kind()
+        })) = held.as_deref()
         else {
             return ret.clone();
         };
@@ -2204,8 +2187,8 @@ impl Checker<'_> {
         }
         // A contract position counts the explicit parameters a signature
         // spells; the application carries the whole list.
-        let explicit: Vec<usize> = self
-            .parameterized_assoc_params(base, name)
+        let explicit: Vec<usize> = (self.seam.ty(AstType(*base)).ok())
+            .and_then(|base| self.parameterized_assoc_params(&base, name))
             .filter(|params| params.len() == members.len())
             .map_or_else(
                 || (0..members.len()).collect(),
@@ -2221,9 +2204,13 @@ impl Checker<'_> {
         let actual = self.call_slot_origins(slots, args, kwargs);
         let mut members = members.clone();
         for (position, sig) in positions {
-            let Some(slot @ TyArg::Origin(Origin::Unbound, ..)) = explicit
+            let Some(PayloadTyArg::Origin { origin: slot, .. }) = explicit
                 .get(position)
                 .and_then(|index| members.get_mut(*index))
+                .filter(|member| {
+                    matches!(member, PayloadTyArg::Origin { origin, .. }
+                        if *origin.get(ctx) == OriginPayload::Unbound)
+                })
             else {
                 continue;
             };
@@ -2233,17 +2220,26 @@ impl Checker<'_> {
             {
                 continue;
             }
-            *slot = slot.with_origin(if sig.mutability == SigMutability::Immutable {
+            let origin = if sig.mutability == SigMutability::Immutable {
                 Origin::immutable(origin)
             } else {
                 origin
-            });
+            };
+            if let Ok(origin) = self.seam.origin_key(&origin) {
+                *slot = origin;
+            }
         }
-        self.settle_member_mutabilities(&ret.reusing(TyKind::Assoc {
-            base: base.clone(),
+        let bound = ParamTypeBody::Assoc {
+            base: *base,
             name: name.clone(),
             args: members,
-        }))
+        };
+        self.seam
+            .ty(AstType(ParamType::get(ctx, bound).into()))
+            .map_or_else(
+                |_| ret.clone(),
+                |bound| self.settle_member_mutabilities(&bound),
+            )
     }
 
     /// A free call's result: `referent`, read through the reference it
@@ -2369,7 +2365,9 @@ impl Checker<'_> {
             return None;
         }
         let clone = mojito_symbol::symbol::mangle(name, &values).ok()?;
-        matches!(self.lookup(&clone).map(Ty::kind), Some(TyKind::Func(_))).then_some(clone)
+        self.lookup(&clone)
+            .is_some_and(|ty| ty.as_func().is_some())
+            .then_some(clone)
     }
 
     pub(super) fn forwarded_kwargs_element(
@@ -2626,7 +2624,7 @@ impl Checker<'_> {
         let substituted = origins.as_ref().map_or_else(
             || patterns.to_vec(),
             |origins| {
-                origins.substitute_result_all(patterns, &|_, origin| {
+                origins.substitute_result_all(&self.seam, patterns, &|_, origin| {
                     self.bound_origin_mutability(origin)
                 })
             },
@@ -2654,7 +2652,7 @@ impl Checker<'_> {
                         decl.with_value_type(origins.as_ref().map_or_else(
                             || ty.clone(),
                             |origins| {
-                                origins.substitute_result(&ty, &|_, origin| {
+                                origins.substitute_result(&self.seam, &ty, &|_, origin| {
                                     self.bound_origin_mutability(origin)
                                 })
                             },
@@ -2691,7 +2689,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         if !decls
             .iter()
-            .any(|decl| names_declared_binder(expected, decl))
+            .any(|decl| names_declared_binder(&self.seam, expected, decl))
         {
             return None;
         }
@@ -2724,14 +2722,14 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let binders: Vec<ParamDecl> = decls
             .iter()
-            .filter(|decl| names_declared_binder(pattern, decl))
+            .filter(|decl| names_declared_binder(&self.seam, pattern, decl))
             .cloned()
             .collect();
         if binders.is_empty() {
             return None;
         }
         let (solve_pattern, actual) =
-            self.reference_solve_pair(None, (pattern, found), default, &binders);
+            (self.reference_solve_pair(None, (pattern, found), default, &binders)).ok()?;
         let SolvedCall {
             bound: BoundParameters {
                 subst, arguments, ..
@@ -2746,9 +2744,10 @@ impl Checker<'_> {
                 (&[actual], &[Some(default)]),
             )
             .ok()?;
-        let pattern = origins
-            .as_ref()
-            .map_or_else(|| pattern.clone(), |origins| origins.substitute(pattern));
+        let pattern = origins.as_ref().map_or_else(
+            || pattern.clone(),
+            |origins| origins.substitute(&self.seam, pattern),
+        );
         let declared =
             self.declared_call_arguments(&binders, &arguments, &HashMap::new(), origins.as_ref());
         let view = ParamDecl::argument_view(&binders);
@@ -2762,7 +2761,7 @@ impl Checker<'_> {
             .ok()?;
         (!binders
             .iter()
-            .any(|decl| names_declared_binder(&solved, decl)))
+            .any(|decl| names_declared_binder(&self.seam, &solved, decl)))
         .then_some(solved)
     }
 
@@ -2881,9 +2880,11 @@ impl Checker<'_> {
                     TyArg::Ty(ty) if mojito_types::types::list_spread(ty).is_some());
             }
         }
-        let pack_arguments = use_params.iter().zip(arg_tys).zip(arg_exprs).filter(
-            |((pty, _), _)| matches!(pty.kind(), TyKind::Param { binder, .. } if binder.name.starts_with('*')),
-        );
+        let pack_arguments = use_params
+            .iter()
+            .zip(arg_tys)
+            .zip(arg_exprs)
+            .filter(|((pty, _), _)| self.spreads_pack(pty));
         // A plain operand concatenated with unpacked packs binds its
         // materialized type, its segment's element.
         if concatenated {
@@ -2920,14 +2921,23 @@ impl Checker<'_> {
             expected,
             got: overflow.len(),
         };
+        let pack = held(self.seam.handle(element))?
+            .dyn_cast::<RuntimePackType>(self.ctx)
+            .map(|pack| {
+                pack.0
+                    .iter()
+                    .map(|element| held(self.seam.ty(AstType(*element))))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
         let mut score = 0;
         let mut collected = Vec::new();
         for (pack_index, &position) in overflow.iter().enumerate() {
-            let expected = match element.kind() {
-                TyKind::RuntimePack(elements) => elements
+            let expected = match &pack {
+                Some(elements) => elements
                     .get(pack_index)
                     .ok_or_else(|| arity_mismatch(elements.len()))?,
-                _ => element,
+                None => element,
             };
             let argument = &args[position];
             let found = self.infer_with_expected(argument, expected, true)?;
@@ -2942,14 +2952,10 @@ impl Checker<'_> {
                 });
             }
             score += conversion_count(&found, expected);
-            let declared = match element.kind() {
-                TyKind::RuntimePack(elements) => &elements[pack_index],
-                _ => element,
-            };
-            collected.push((argument, vec![declared.clone(), found]));
+            collected.push((argument, vec![expected.clone(), found]));
         }
-        match element.kind() {
-            TyKind::RuntimePack(elements) if elements.len() != overflow.len() => {
+        match pack {
+            Some(elements) if elements.len() != overflow.len() => {
                 Err(arity_mismatch(elements.len()))
             }
             _ => Ok((score, collected)),
@@ -3092,7 +3098,7 @@ impl Checker<'_> {
         (parameter, actual): (&Ty, &Ty),
         argument: &Expr,
         decls: &[ParamDecl],
-    ) -> (Ty, Ty) {
+    ) -> Result<(Ty, Ty), TypeError> {
         use mojito_types::origin::{Mutability, Origin, SigOrigin};
         let binder = signature.and_then(|signature| match signature.origin {
             SigOrigin::Bound(Origin::Param(id))
@@ -3109,32 +3115,35 @@ impl Checker<'_> {
             signature.filter(|signature| signature.address_space.is_symbolic() || lent.is_some())
         else {
             let converted = self.view_conversion_actual((parameter, actual), argument, decls);
-            return (
+            return Ok((
                 parameter.clone(),
                 converted.unwrap_or_else(|| actual.clone()),
-            );
+            ));
         };
         let address_space = self.place_address_space(argument);
         match (binder, lent) {
             (Some(id), Some(lent)) => lent_reference_solve_pair(
+                &self.seam,
                 (signature, decls),
                 id,
                 (parameter, actual),
                 (lent.origin, lent.mutability),
                 address_space,
             ),
-            _ => (
+            _ => Ok((
                 reference_ty(
+                    &self.seam,
                     parameter,
                     (Origin::Static, Mutability::Immutable),
                     signature.address_space.clone(),
-                ),
+                )?,
                 reference_ty(
+                    &self.seam,
                     actual,
                     (Origin::Static, Mutability::Immutable),
                     address_space,
-                ),
-            ),
+                )?,
+            )),
         }
     }
 
@@ -3202,28 +3211,26 @@ impl Checker<'_> {
                 _ => None,
             })
             .collect();
-        Some(
-            TyKind::Struct(
-                name.clone(),
-                params
-                    .iter()
-                    .zip(arguments)
-                    .map(|(decl, argument)| match argument {
-                        TyArg::Origin(Origin::Param(id), ..) if own(*id) => {
-                            argument.with_origin(Origin::Unbound)
-                        }
-                        TyArg::Val(_)
-                            if open.contains(decl.id())
-                                && !matches!(argument.as_value(), Some(CtValue::Bool(_))) =>
-                        {
-                            TyArg::unsolved(decl)
-                        }
-                        argument => argument.clone(),
-                    })
-                    .collect(),
-            )
-            .into(),
-        )
+        let target: Vec<TyArg> = params
+            .iter()
+            .zip(arguments)
+            .map(|(decl, argument)| match argument {
+                TyArg::Origin(Origin::Param(id), ..) if own(*id) => {
+                    argument.with_origin(Origin::Unbound)
+                }
+                TyArg::Val(_)
+                    if open.contains(decl.id())
+                        && !matches!(argument.as_value(), Some(CtValue::Bool(_))) =>
+                {
+                    TyArg::unsolved(decl)
+                }
+                argument => argument.clone(),
+            })
+            .collect();
+        self.seam
+            .applied(name, &target)
+            .and_then(|target| self.seam.ty(target))
+            .ok()
     }
 
     /// The instance the implicit conversion of `argument`, of type
@@ -3295,18 +3302,19 @@ impl Checker<'_> {
         let bind = |tys: &[Ty]| {
             origins.map_or_else(
                 || tys.to_vec(),
-                |origins| origins.substitute_result_all(tys, &binder_mutability),
+                |origins| origins.substitute_result_all(&self.seam, tys, &binder_mutability),
             )
         };
         let variadic = func.variadic.as_ref().map(|element| {
             origins.map_or_else(
                 || element.clone(),
-                |origins| origins.substitute_result(element, &binder_mutability),
+                |origins| origins.substitute_result(&self.seam, element, &binder_mutability),
             )
         });
         let (ret, ref_return) = self.bound_callee_result(
             origins,
             &super::origins::mark_implicit_origin_of(
+                &self.seam,
                 &func.ret,
                 &super::origins::implicit_ref_origins(binders),
             ),
@@ -3334,7 +3342,9 @@ impl Checker<'_> {
             return (ret.clone(), ref_return.cloned().map(Box::new));
         };
         (
-            bindings.substitute_result(ret, &|_, origin| self.bound_origin_mutability(origin)),
+            bindings.substitute_result(&self.seam, ret, &|_, origin| {
+                self.bound_origin_mutability(origin)
+            }),
             ref_return.map(|reference| {
                 Box::new(
                     bindings.substitute_ref_sig(reference, &|owner| {
@@ -3406,6 +3416,7 @@ pub(super) struct SolvedCall {
 /// argument lends, so the solve binds `o` to the lent origin and `o`'s
 /// `mut=` binder to the lent capability.
 pub(super) fn lent_reference_solve_pair(
+    seam: &Seam<'_>,
     (signature, decls): (&mojito_types::origin::RefSig, &[ParamDecl]),
     id: mojito_types::origin::OriginParamId,
     (parameter, actual): (&Ty, &Ty),
@@ -3414,7 +3425,7 @@ pub(super) fn lent_reference_solve_pair(
         mojito_types::origin::Mutability,
     ),
     address_space: mojito_types::types::AddressSpaceSlot,
-) -> (Ty, Ty) {
+) -> Result<(Ty, Ty), TypeError> {
     use mojito_types::origin::{Mutability, Origin, SigMutability};
     let declared = match signature.mutability {
         SigMutability::BoolParam(_) => {
@@ -3422,14 +3433,15 @@ pub(super) fn lent_reference_solve_pair(
         }
         _ => Mutability::Immutable,
     };
-    (
+    Ok((
         reference_ty(
+            seam,
             parameter,
             (Origin::Param(id), declared),
             signature.address_space.clone(),
-        ),
-        reference_ty(actual, lent, address_space),
-    )
+        )?,
+        reference_ty(seam, actual, lent, address_space)?,
+    ))
 }
 
 /// A call's `ref` contracts, its parameters' and its result's, at the
@@ -3509,14 +3521,15 @@ pub(super) fn close_ref_space(
     if !signature.address_space.is_symbolic() {
         return signature;
     }
-    let closed = close(&Ty::from(TyKind::Ref(mojito_types::origin::RefTy {
+    // A pointer in the space holds it as the argument `close` reads.
+    let closed = close(&Ty::pointer_from_lit_ref(&mojito_types::origin::RefTy {
         referent: Ty::none(),
         origin: mojito_types::origin::Origin::Static,
         mutability: mojito_types::origin::Mutability::Immutable,
         address_space: signature.address_space.clone(),
-    })));
-    if let TyKind::Ref(closed) = closed.kind() {
-        signature.address_space = closed.address_space.clone();
+    }));
+    if let Some(closed) = closed.pointer_lit_ref() {
+        signature.address_space = closed.address_space;
     }
     signature
 }
@@ -3612,17 +3625,31 @@ enum CandidateOutcome {
     Rejected,
 }
 
+/// `candidate`, a generic function's type, without its declared list's `where`
+/// clauses.
+fn without_constraints(ctx: &Context, candidate: AstType) -> AstType {
+    let Some(mut generator) = candidate
+        .dyn_cast::<GeneratorType>(ctx)
+        .map(|generator| generator.clone())
+    else {
+        return candidate;
+    };
+    generator.params.body_constraints.clear();
+    AstType(declared_type(ctx, generator))
+}
+
 /// The `ref` type over `referent` at `(origin, mutability)` in
 /// `address_space`.
 fn reference_ty(
+    seam: &Seam<'_>,
     referent: &Ty,
     (origin, mutability): (
         mojito_types::origin::Origin,
         mojito_types::origin::Mutability,
     ),
     address_space: mojito_types::types::AddressSpaceSlot,
-) -> Ty {
-    Ty::from(TyKind::Ref(mojito_types::origin::RefTy {
+) -> Result<Ty, TypeError> {
+    held(seam.reference_ty(&mojito_types::origin::RefTy {
         referent: referent.clone(),
         origin,
         mutability,
@@ -3676,7 +3703,7 @@ fn reject_generic_function_value(
     expected: &Ty,
 ) -> Result<(), TypeError> {
     if found.is_generic_function()
-        && matches!(expected.kind(), TyKind::Func(_))
+        && expected.as_func().is_some()
         && (matches!(argument.kind, ExprKind::Identifier(_))
             || argument.bracket_application().is_some())
     {
@@ -3879,12 +3906,14 @@ fn reject_uninferred_origins(
 }
 
 /// Whether `ty` names the binder `decl` declares.
-fn names_declared_binder(ty: &Ty, decl: &ParamDecl) -> bool {
+fn names_declared_binder(seam: &Seam<'_>, ty: &Ty, decl: &ParamDecl) -> bool {
     match decl {
         ParamDecl::Origin { origin, .. } => {
             super::origins::names_origin_binder_in(ty, &|id| id == *origin)
         }
-        decl => mojito_types::types::names_binder(ty, &decl.binder()),
+        decl => seam
+            .handle(ty)
+            .is_ok_and(|ty| ty.names_binder(seam.ctx(), decl.id())),
     }
 }
 
@@ -3946,6 +3975,7 @@ fn converted_compile_time_places(
 /// True)` binds `*Ts` to `(Int, Bool)`), else the collector's element as
 /// `resolve` closes it. `None` when one has no element to take it.
 fn gathered_at_elements(
+    seam: &Seam<'_>,
     element: Option<&Ty>,
     overflow: &[usize],
     (decls, arguments): (&[ParamDecl], &[TyArg]),
@@ -3954,14 +3984,11 @@ fn gathered_at_elements(
     let Some(element) = element else {
         return Some(Vec::new());
     };
-    let pack = match element.kind() {
-        TyKind::Param { binder, .. } if binder.name.starts_with('*') => Some(
-            ParamDecl::aligned_pairs(decls, arguments)
-                .find(|(decl, _)| *decl.id() == binder.id)
-                .and_then(|(_, argument)| argument.type_list_elements()),
-        ),
-        _ => None,
-    };
+    let pack = (seam.handle(element).ok()?.pack_binder(seam.ctx())).map(|binder| {
+        ParamDecl::aligned_pairs(decls, arguments)
+            .find(|(decl, _)| is_declared_by(&binder, decl.id()))
+            .and_then(|(_, argument)| argument.type_list_elements())
+    });
     overflow
         .iter()
         .enumerate()

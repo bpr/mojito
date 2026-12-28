@@ -590,7 +590,7 @@ impl Checker<'_> {
         let (self_ty, saved_scope) = self.enter_trait_scope(trait_name)?;
         let types: Vec<Ty> = types
             .iter()
-            .map(|ty| super::generics::substitute_self(ty, &self_ty))
+            .map(|ty| self.substitute_self(ty, &self_ty))
             .collect();
         let saved_site = self
             .method_site
