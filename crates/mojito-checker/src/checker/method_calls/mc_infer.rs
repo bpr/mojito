@@ -5,7 +5,7 @@ use super::*;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// Infer a method call. An element of an unbound pack dispatches through
     /// its bounded view, and the result gets the dependent element back.
     /// The arguments are typed once while the method's overloads are
@@ -283,7 +283,7 @@ pub(super) fn selected_method(
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// A receiver borrows a reference result for the call rather than
     /// reading the referent out as an owned value; a consuming receiver is
     /// gated on `ImplicitlyCopyable` once the method resolves.

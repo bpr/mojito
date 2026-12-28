@@ -45,7 +45,7 @@ pub(super) fn is_bound_archetype(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::Param { .. } | TyKind::Assoc { .. }) || ty.kind().is_conditional()
 }
 
-impl Checker {
+impl Checker<'_> {
     pub(super) fn infer_prefix(
         &self,
         span: &SourceSpan,

@@ -1,5 +1,6 @@
 use mojito::ct::CtLane;
 use mojito::dialect::kgen::param::value::{PayloadLane, PayloadValue, PayloadValueField};
+use mojito::dialect::registered_context;
 use mojito::dialect::types::PayloadDtype;
 use mojito::{Binding, Compiler, CompilerError, RuntimeError, TypeError, check_program, parse};
 use std::path::Path;
@@ -189,7 +190,7 @@ fn generic_function_value_rejects_contextual_specialization() {
     )
     .expect("parse");
     assert!(matches!(
-        check_program(&program),
+        check_program(&registered_context(), &program),
         Err(TypeError::GeneratorConversion { .. })
     ));
 }
@@ -330,7 +331,7 @@ fn arity_mismatch_is_an_error() {
     let program =
         parse("def f(x: Int) -> Int:\n    return x\n\nvar a: Int = f(1, 2)\n").expect("parse");
     assert!(matches!(
-        check_program(&program),
+        check_program(&registered_context(), &program),
         Err(TypeError::ArityMismatch { .. })
     ));
 }
@@ -339,7 +340,7 @@ fn arity_mismatch_is_an_error() {
 fn type_mismatch_in_arithmetic_is_an_error() {
     let program = parse("var a: Int = 1 + True\n").expect("parse");
     assert!(matches!(
-        check_program(&program),
+        check_program(&registered_context(), &program),
         Err(TypeError::BadOperator { .. })
     ));
 }

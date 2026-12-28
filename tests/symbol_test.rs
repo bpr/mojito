@@ -8,6 +8,7 @@ mod module_ops;
 
 use mojito::Ty;
 use mojito::declarations::Declarations;
+use mojito::dialect::registered_context;
 use mojito::symbol_ref::SymbolRef;
 use std::collections::HashSet;
 
@@ -27,7 +28,7 @@ fn linked_program(src: &str) -> Vec<mojito::Stmt> {
 fn resolved_callables(
     program: &[mojito::Stmt],
 ) -> std::collections::HashMap<mojito::SourceSpan, String> {
-    mojito::check_program(program)
+    mojito::check_program(&registered_context(), program)
         .expect("check error")
         .expressions()
         .iter()
@@ -45,13 +46,16 @@ fn lowered_names(src: &str) -> HashSet<String> {
 
 /// The names of the functions the emitter emits for `program`.
 fn emitted_names(program: &[mojito::Stmt]) -> HashSet<String> {
-    let checked = mojito::check_program(program).expect("type error");
-    module_ops::emitted_names(&checked).into_iter().collect()
+    let mut ctx = registered_context();
+    let checked = mojito::check_program(&ctx, program).expect("type error");
+    module_ops::emitted_names(&mut ctx, &checked)
+        .into_iter()
+        .collect()
 }
 
 /// The declarations of `program`.
 fn declared(program: &[mojito::Stmt]) -> Declarations {
-    let checked = mojito::check_program(program).expect("type error");
+    let checked = mojito::check_program(&registered_context(), program).expect("type error");
     mojito::emit::declare_program(&checked, None).declarations
 }
 

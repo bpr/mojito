@@ -50,7 +50,7 @@ enum WithForm {
 /// copying or moving it (HIR lowers it to `KeepAlive`).
 pub const KEEP_ALIVE_BUILTIN: &str = "_mojito_keep_alive";
 
-impl Checker {
+impl Checker<'_> {
     /// Check `with items: body` by desugaring it (see the module docs),
     /// checking the desugar in a block scope, and recording it for the
     /// final splice.

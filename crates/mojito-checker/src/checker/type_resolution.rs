@@ -545,7 +545,7 @@ impl StructBracket {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The type a function-type or `__generator_type` expression spells,
     /// at a nesting level of its own, so an application spelled in its
     /// signature is one nested in the annotation. Any other expression is

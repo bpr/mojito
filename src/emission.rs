@@ -17,8 +17,9 @@ use crate::emit::{EmitInput, EmittedProgram, emit_program, emit_unit};
 use crate::timing;
 use mojito_checked::declarations::Declarations;
 
-/// Emit `checked`, declared by `declarations`, into `ctx`, registering the
-/// dialects there: its module, each site of it placed by `locate`.
+/// Emit `checked`, declared by `declarations`, into `ctx`, the context it was
+/// checked in ([`crate::dialect::registered_context`]): its module, each site
+/// of it placed by `locate`.
 ///
 /// # Errors
 ///
@@ -30,7 +31,6 @@ pub fn emit_declared_program(
     declarations: &Declarations,
     locate: Locate<'_>,
 ) -> Result<EmittedProgram, Vec<String>> {
-    crate::dialect::register(ctx).map_err(|error| vec![error.disp(ctx).to_string()])?;
     let _emit = timing::span("emit");
     emit_program(ctx, checked, declarations, locate)
 }

@@ -77,7 +77,7 @@ pub(in crate::checker) struct StructApplication<'a> {
 pub(in crate::checker) struct SuppliedOrigins<'a> {
     origins: &'a [super::super::BoundOrigin],
     receiver: Option<&'a Origin>,
-    checker: &'a Checker,
+    checker: &'a Checker<'a>,
 }
 
 impl SuppliedOrigins<'_> {
@@ -485,7 +485,7 @@ impl ConstructorOriginBindings {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// A call's solved arguments over its callee's whole declared list
     /// `decls`, as upstream's call holds a value for every declared
     /// parameter: `arguments`, the type and value binders' solutions over

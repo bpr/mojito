@@ -15,7 +15,7 @@ pub(super) struct StaticReceiver {
     pub(super) attributes: DeclaredAttributes,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The error for a static call through a type application no declared
     /// static answers. For `Pointer`, a bracket binding no origin is the
     /// partial application

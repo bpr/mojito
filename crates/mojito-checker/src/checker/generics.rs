@@ -983,7 +983,7 @@ fn solve_simd_slot_values(
 }
 
 /// Callable specialization and method-generic instantiation moved from `checker.rs`.
-impl Checker {
+impl Checker<'_> {
     /// The origin binder `name` names in the declared list `params`,
     /// classified by its annotation's resolved type as the check classifies
     /// the list ([`Self::origin_binder_at`]): its [`ParamDecl::Origin`] and
@@ -2381,7 +2381,7 @@ impl Checker {
         targs: &[TyArg],
     ) -> Option<MethodSig> {
         struct CloseElements<'a> {
-            checker: &'a Checker,
+            checker: &'a Checker<'a>,
             decls: &'a [ParamDecl],
             pack: &'a [TyArg],
             closed: bool,

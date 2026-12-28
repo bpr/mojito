@@ -45,7 +45,7 @@ pub(in crate::checker) fn validate_origin_signature(
     Ok(())
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Record that evaluating `expression` as a reference produces a fresh
     /// generation in the named interior region owned by `base`.
     pub(in crate::checker) fn record_interior_reference(

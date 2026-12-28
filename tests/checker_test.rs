@@ -1,5 +1,6 @@
 use mojito::Ty;
 use mojito::checked::{CheckedOp, ImplicitOp};
+use mojito::dialect::registered_context;
 use mojito::{CheckedSource, Compiler, CompilerError, Lexer, Parser, TypeError, check, parse};
 
 /// The prelude functions whose call makes a snippet link the library.
@@ -11057,7 +11058,8 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = CheckContext::new();
     building.record_interfaces();
-    let checked = check_program_in(&library, &mut building).expect("the library checks");
+    let ctx = registered_context();
+    let checked = check_program_in(&ctx, &library, &mut building).expect("the library checks");
     let lowered = mojito::emit::declare_program(&checked, None).declarations;
     let mut records = building
         .take_interfaces()
@@ -11083,12 +11085,13 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     let mut context = CheckContext::new();
     context.install(installed.clone());
     let own = parse("def main():\n    var n: Int = double(2)\n").expect("parse error");
-    check_program_in(&own, &mut context).expect("an undecodable record nobody names is unread");
+    check_program_in(&registered_context(), &own, &mut context)
+        .expect("an undecodable record nobody names is unread");
     assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     let own = parse("def main():\n    var n: Int = WIDTH\n").expect("parse error");
     let mut context = CheckContext::new();
     context.install(installed.clone());
-    let _ = check_program_in(&own, &mut context);
+    let _ = check_program_in(&registered_context(), &own, &mut context);
     let failures = installed.failures();
     assert!(
         failures.iter().any(|failure| failure.contains("`WIDTH`")),
@@ -11113,8 +11116,9 @@ fn overloaded_requirement_records(
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = mojito::checker::CheckContext::new();
     building.record_interfaces();
-    let checked =
-        mojito::checker::check_program_in(&library, &mut building).expect("the library checks");
+    let ctx = registered_context();
+    let checked = mojito::checker::check_program_in(&ctx, &library, &mut building)
+        .expect("the library checks");
     let mut lowered = mojito::emit::declare_program(&checked, None).declarations;
     edit(&mut lowered.traits);
     building
@@ -11191,7 +11195,8 @@ fn an_installed_module_interface_checks_like_its_statements() {
     mojito::ast::stamp_source(&mut library, library_path);
     let mut building = CheckContext::new();
     building.record_interfaces();
-    let checked = check_program_in(&library, &mut building).expect("the library checks");
+    let ctx = registered_context();
+    let checked = check_program_in(&ctx, &library, &mut building).expect("the library checks");
     let lowered = mojito::emit::declare_program(&checked, None).declarations;
     let records = building
         .take_interfaces()
@@ -11225,7 +11230,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     )
     .expect("parse error");
     let installed = reaching();
-    check_program_in(&own, &mut install(&installed))
+    check_program_in(&registered_context(), &own, &mut install(&installed))
         .expect("the importer checks against the interface");
     assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     assert!(
@@ -11234,8 +11239,8 @@ fn an_installed_module_interface_checks_like_its_statements() {
     );
     let wrong = parse("def main():\n    var n: Int = double(Square(1))\n").expect("parse error");
     let whole = check(&[library.clone(), wrong.clone()].concat()).expect_err("rejected whole");
-    let installed =
-        check_program_in(&wrong, &mut install(&reaching())).expect_err("rejected installed");
+    let installed = check_program_in(&registered_context(), &wrong, &mut install(&reaching()))
+        .expect_err("rejected installed");
     assert_eq!(installed.to_string(), whole.to_string());
 }
 
@@ -11257,7 +11262,7 @@ fn module_integer_constants_fold_once_as_at_the_pin() {
     // `IntLiteral.__truediv__`'s `FloatLiteral`, folds no integer.
     let program =
         mojito::parse("comptime A = 7 // -2\ncomptime B = 1 << 3\n").expect("parse error");
-    let checked = mojito::checker::check_program(&program).expect("checks");
+    let checked = mojito::checker::check_program(&registered_context(), &program).expect("checks");
     let constants = checked.constants();
     assert_eq!(constants.get("A"), Some(mojito::IntLiteral::from(-4_i64)));
     assert_eq!(constants.get("B"), Some(mojito::IntLiteral::from(8_i64)));

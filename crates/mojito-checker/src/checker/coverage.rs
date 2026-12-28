@@ -87,7 +87,7 @@ pub(super) struct CoverageVerdict {
     pub(super) warnings: Vec<Warning>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Credit `cases` in order against the covering space of the subject
     /// type `subject`, the match-level warning going at `span`.
     pub(super) fn match_coverage(

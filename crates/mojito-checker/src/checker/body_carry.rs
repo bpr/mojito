@@ -303,7 +303,7 @@ macro_rules! own_mark {
 
 macro_rules! define_carry_ops {
     ($($loc:ident $kind:ident $carry:ident = $field:ident;)*) => {
-        impl Checker {
+        impl Checker<'_> {
             fn store_marks(&self) -> StoreMarks {
                 let deletability = self.explicit_destroy_deletability.borrow();
                 StoreMarks {
@@ -395,7 +395,7 @@ macro_rules! define_carry_ops {
 }
 carried_stores!(define_carry_ops);
 
-impl Checker {
+impl Checker<'_> {
     /// Move the final pass's facts into the checked handoff, with
     /// `explicit_destroy_types` as the destruction facts the pass
     /// established and `conformances` as the conformance facts later phases

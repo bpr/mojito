@@ -27,7 +27,7 @@ pub(super) struct Evaluation {
     objects: usize,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Run `evaluate`, typing syntax only to evaluate it, then erase every
     /// record it created on syntax no node holds, as upstream's parameter
     /// evaluator emits speculatively and erases the ops it folded into an

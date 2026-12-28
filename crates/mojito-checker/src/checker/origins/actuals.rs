@@ -29,7 +29,7 @@ pub(in crate::checker) fn mentions_origin_param_but(
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Convert a source place into the stable, projection-sensitive identity
     /// used by checked origins. Index values are intentionally abstracted: the
     /// loan checker must conservatively treat arbitrary indices as overlapping.

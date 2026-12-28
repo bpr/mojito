@@ -7,7 +7,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 
-impl Checker {
+impl Checker<'_> {
     /// Type a template string as the construction it stands for: the call
     /// `__make_tstring(String("seg"), value, …)`, named by module path and
     /// checked as any call is. A literal segment is a `String`; an

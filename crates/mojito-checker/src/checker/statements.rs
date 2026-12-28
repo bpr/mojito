@@ -16,7 +16,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 use mojito_types::types::{FuncTy, GenericFuncTy};
 
-impl Checker {
+impl Checker<'_> {
     pub fn check_program(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         let checked = self.check_module(stmts);
         self.settle_pending_declarations(stmts);
@@ -5196,7 +5196,7 @@ fn dependent_projection_spelling(annotation: &Expr) -> String {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Erase one occurrence's record and its entries in the checker's own
     /// occurrence-keyed tables: the augmented store drops what it recorded
     /// at a synthesized receiver.

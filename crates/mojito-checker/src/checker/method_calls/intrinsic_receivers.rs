@@ -4,7 +4,7 @@
 use super::*;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// Type a call the receiver's type answers without a declared signature:
     /// the compiler-known collections, string literals, tuples, packs, pointers, and uninit
     /// storage. `None` leaves the call to signature resolution, as it does

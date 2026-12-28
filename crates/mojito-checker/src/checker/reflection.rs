@@ -18,7 +18,7 @@ use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::DependentType;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// The type of a reflection read in a value position: a count, an index,
     /// or an `is_struct()` answer, the `field_names()` list called in place
     /// (the `Array` the pin's query returns) or an element of it, the length

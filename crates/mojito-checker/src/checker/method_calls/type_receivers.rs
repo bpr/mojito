@@ -15,7 +15,7 @@ pub(in crate::checker) struct StaticMethodBracket<'e> {
     pub arguments: Vec<mojito_ast::ast::ParamArg>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Type a call whose receiver spells a type rather than a value:
     /// `Self.T()`, an applied type (`Dict[Int, Int].fromkeys(...)`), a
     /// subscripted struct name, or a bare struct name. `None` leaves the call

@@ -9,7 +9,7 @@ use mojito_ast::ast::KwArg;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::types::{TyKind, dict_elements};
 
-impl Checker {
+impl Checker<'_> {
     /// Type an initializer list or a display against the type its context
     /// expects: the `construction` of that type
     /// [`Self::display_construction`] spelled for it under an identity

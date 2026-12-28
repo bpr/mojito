@@ -82,7 +82,6 @@ mojito-parser      parsing
 mojito-module      linking + bundled stdlib root
 mojito-hir         checked-AST region-tree lowering
 mojito-native-core native target/rt_abi (below the dialects)
-mojito-checker     semantic checking (+ explicit_destroy)
 mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    required; holds the concrete program the VM runs, the
                    values an op holds, each type's native layout, the
@@ -93,6 +92,8 @@ mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's
                    HIR (upstream's IREmitter), with the rules for a call's
                    defaults, collectors, and loans it alone reads
+mojito-checker     semantic checking (+ explicit_destroy), in the Pliron
+                   context the emitter then builds in
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)

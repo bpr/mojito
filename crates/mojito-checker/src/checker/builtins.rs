@@ -53,7 +53,7 @@ pub(super) fn common_numeric(a: &Ty, b: &Ty) -> Option<Ty> {
 
 /// Typing rules for compiler-known builtin types and operations, and the
 /// dtype-inferred scalar `range` family.
-impl Checker {
+impl Checker<'_> {
     /// Whether `ty` is an opaque type parameter, or a conditional type whose
     /// condition is still open, conforming to the named trait `bound`, by a
     /// bound that is or refines it, an assumed conformance, or both arms'.

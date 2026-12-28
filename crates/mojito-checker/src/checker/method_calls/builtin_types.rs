@@ -18,7 +18,7 @@ pub(in crate::checker) fn pointer_rule_member(member: &str) -> bool {
     POINTER_RULE_MEMBERS.contains(&member)
 }
 
-impl Checker {
+impl Checker<'_> {
     /// If `recv` is a `struct` defining dunder method `name`, type the implicit
     /// call `recv.name(args…)` — the operator / subscript / builtin dispatch that
     /// turns a user struct into a first-class value type. Checks arity and argument

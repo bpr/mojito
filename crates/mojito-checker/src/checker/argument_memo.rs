@@ -38,7 +38,7 @@ pub(super) struct ArgumentMemo {
     log: Vec<MemoKey>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Run `rank` with the memo open: an expression typed twice within it,
     /// in the same positions, is typed once.
     pub(super) fn with_argument_memo<R>(&self, rank: impl FnOnce() -> R) -> R {

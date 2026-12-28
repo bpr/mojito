@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3735**.
+Next free ID: **R3736**.
 
 ## Ordered Work
 
@@ -1402,29 +1402,8 @@ copies.
 - A slice leaves the checker's diagnostics and the emitted module's text
   unchanged.
 - The first entry of each part corrects the part's other entries.
-
-- [ ] **R3566 The checker sits below the dialects, where upstream's parser
-  sits above them**
-
-  Slice W7.1 of `docs/pliron-backend-pivot-plan.md`.
-  - Add the edges from `mojito-checker` to `mojito-dialect` and `pliron`, and
-    move the checker below `mojito-emit` in the list of `AGENTS.md`. No crate
-    from the dialects to the backends depends on the checker, so there is no
-    cycle.
-  - `Compiler` makes the one Pliron context of a compile and hands it to the
-    check, the emitter, and the elaborator.
-  - The check's own types are nodes of one context per process
-    (`ParamContext::shared`, R609), which `Ty::new` reaches without being
-    handed it. The bundled package's types are decoded once per process and
-    shared by its compiles, so they cannot be nodes of a compile's context
-    until R3571 decodes them into it.
-  - Correct the entries of `waist-w7a`, `waist-w7b`, and `waist-w7c`.
-  - Done when the checker holds the context the emitter builds in.
-  - The owner approved the crate edges of stages W7 and W9 on 2026-12-25
-    (decision 10 of the pivot plan).
-  - Depends on R3565 (W6.28), R609 (one context reaches every phase that
-    builds a type), R610 (a type has no part its identity ignores).
-  - Model: Opus, Planned.
+- The checker borrows the compile's one Pliron context, `Checker`'s `ctx`,
+  since R3566 (2026-12-27).
 
 - [ ] **R3567 The checked facts sit below the dialects, so none can hold a
   dialect's type**
@@ -1435,9 +1414,17 @@ copies.
     dialects.
   - What the dialects still read of it moves into them first: the declaration
     records the import builds ops from (`declaration.rs`, `declarations.rs`),
-    `CheckedConst`, `CheckedResultAdapter`, and `ResultConvention`.
+    `CheckedConst`, `CheckedResultAdapter`, `CheckedArgumentConvention`,
+    `StructConformance`, and `ResultConvention`.
+  - `call_bindings.rs` also reads a call's checked form:
+    `CheckedCallContract`, `CheckedCallArgument`, `CheckedCallArgumentSource`,
+    `CheckedCallBoundary`, and `CheckedCompareLink`.
   - `dialect::package` reads a package's units (`Package`, `UnitProgram`).
     That half moves to `mojito-emit`, which emits them.
+  - `kgen/module.rs` builds an imported package's ops from
+    `PackageDeclarations`, the reader of the package file
+    (`mojito-checked`'s `package.rs`, 2,118 lines). This is the hard one: the
+    plan says which half of that file moves.
   - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
   - Done when `mojito-dialect` does not depend on `mojito-checked`, and
     `mojito-checked` depends on it.
@@ -1450,6 +1437,8 @@ copies.
   - Write `AstType` in `mojito-checked`, whose facts name it: a copyable
     handle with upstream's `ASTType` queries, equality ignoring sugar as
     `isEqualCanon` does.
+  - A query takes the `&Context` its type is a node of, which the checker
+    passes from its `ctx`.
   - Give it the queries of `mojito-types`' `types.rs` that the checker calls,
     as adapters over R3546 (W6.9)'s rules where one exists.
   - Done when each query answers as `Ty`'s does over the types of the corpus's
@@ -1462,6 +1451,8 @@ copies.
   Slice W7.4 of `docs/pliron-backend-pivot-plan.md`.
   - Print an `AstType` as `Ty`'s `Display` does, as upstream's `ASTPrinter`
     prints one.
+  - It prints with a `&Context`, so a diagnostic is spelled where it is
+    raised. `TypeError` holds text already.
   - Done when both spell every type of the corpus's checked programs alike.
   - Depends on R3568 (W7.3).
   - Model: Opus, Not Planned.
@@ -1481,12 +1472,38 @@ copies.
 
   Slice W7.6 of `docs/pliron-backend-pivot-plan.md`.
   - Move `crates/mojito-types/src/type_section.rs` to the dialects, where it
-    decodes an entry into the compile's context, on first use as today.
+    decodes an entry into a context, on first use as today.
+  - Two contexts read a package's types: the compile's, for the check's
+    lookups, and the package's own, for its bodies' units, until R3522 makes
+    them one. `TypeSection::decoded`, a table per process, becomes a table per
+    context.
   - An entry holds what the attribute holds, so the package version rises.
   - Done when a decoded type is a handle, and a `Ty` is made only for a reader
     `waist-w7b` has yet to move.
   - Depends on R3568 (W7.3).
   - Model: Opus, Planned.
+
+- [ ] **R3735 A compiled program read twice is emitted again, into a second
+  context**
+
+  Slice W7.1b of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's pass manager runs once over a compile's one module. Mojito's
+    `CompiledProgram::checked_module` emits the program again for a second
+    reader, from facts that will be nodes of the first context.
+  - Only tests read one twice. They are 33 functions:
+    - `tests/compiler_test.rs` (12) and `tests/artifact_exec_test.rs` (3).
+    - `mojito-native`'s `mono/tests.rs` (7).
+    - `tests/pliron_backend_test.rs` (3), `tests/heavy/` (3), and
+      `tests/pliron_opt_regression_test.rs` (2).
+    - `tests/artifact_conformance_test.rs`, `tests/corpus_test.rs`, and
+      `tests/dialect_test.rs` (1 each).
+  - `emitted` in `tests/emit_test.rs` emits a compiled program into a context
+    of its own too.
+  - `CheckedSource::into_checked` gives the program without its context.
+  - Have each test compile its program again, and make a second read an error.
+  - Done when no compile emits its program into two contexts.
+  - Depends on R3566 (W7.1).
+  - Model: Opus, Not Planned.
 
 ### The Check Types With The Dialects' Types: The Checker's Matches
 
@@ -1557,7 +1574,8 @@ intro holds the stage's rules.
   Slice W7.13 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `statements.rs` (38 matches), `inference.rs` (36), `indexing.rs`
     (28), `origins/ref_params.rs` (24), `origins/solve.rs` (14),
-    `origins/construct.rs` (13), and every checker file with ten or fewer.
+    `origins/construct.rs` (13), `iteration.rs` (11), and every checker file
+    with ten or fewer.
   - Done when no file of `mojito-checker` names `TyKind`.
   - Depends on R3575 (W7.10), R3576 (W7.11), R3577 (W7.12).
   - Model: Opus, Not Planned.
@@ -1565,12 +1583,13 @@ intro holds the stage's rules.
 - [ ] **R3579 A checked fact holds a `Ty`, which the emitter imports**
 
   Slice W7.14 of `docs/pliron-backend-pivot-plan.md`.
-  - `NodeFacts` and `CheckedTables` hold handles, and so do the emitter's 387
-    mentions of a `Ty`, with its 127 matches.
+  - `NodeFacts` and `CheckedTables` hold handles, and so do the emitter's 225
+    mentions of a `Ty`, with its 71 of `TyKind`.
   - Sites that import most: `exprs.rs`, `stmts.rs`, `calls.rs`,
     `operators.rs`, and `collectors.rs`.
   - Done when `import_type` is called by no file of `mojito-emit`.
-  - Depends on R3578 (W7.13).
+  - Depends on R3578 (W7.13), R3735 (a fact is a node of the one context its
+    program is emitted in).
   - Model: Opus, Planned.
 
 ### The Check Types With The Dialects' Types: Origins And Parameters
@@ -1793,6 +1812,8 @@ hands over tables, builds a region tree, and emits from that.
   Slice W9.1 of `docs/pliron-backend-pivot-plan.md`.
   - Hand each body to the emitter when its check ends. `mojito-checker` gains
     an edge to `mojito-emit`, as upstream's parser uses its `IREmitter`.
+  - Building an op needs `&mut Context`. The checker borrows its context as
+    `&Context`, which every type and attribute is made through.
   - `closure_analysis` reads one body at a time.
   - Correct the entries of `waist-w9a`, `waist-w9b`, and `waist-w9c`.
   - Done when `emit_program` takes no whole `CheckedProgram`.

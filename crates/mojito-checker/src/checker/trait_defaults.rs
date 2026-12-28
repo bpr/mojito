@@ -301,7 +301,7 @@ pub(super) fn default_wrappers(
         .collect())
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The stub of every default a top-level struct of `stmts` inherits,
     /// each counted among its struct's same-name methods for the overload
     /// prescan, as upstream's struct declares one per inherited default

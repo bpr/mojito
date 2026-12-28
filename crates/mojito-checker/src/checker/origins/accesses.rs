@@ -38,7 +38,7 @@ pub(in crate::checker) struct AccessSignature<'a> {
     pub(in crate::checker) result: &'a Ty,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// What a signature's `decorators` and `clause` declare of the storage
     /// and origins its callee reaches.
     ///

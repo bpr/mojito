@@ -20,7 +20,7 @@
 use super::*;
 use mojito_types::param_expr::ParamOp;
 
-impl Checker {
+impl Checker<'_> {
     /// Type the `__mlir_op` statement `lit.ownership.mark_initialized` or
     /// `lit.ownership.mark_destroyed` over `__get_mvalue_as_litref(place)`.
     /// The first marks `place` initialized, so a constructor may write its

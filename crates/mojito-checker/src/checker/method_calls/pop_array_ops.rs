@@ -15,7 +15,7 @@ pub(super) const POP_ARRAY_GET: &str = "pop.array.get";
 pub(super) const POP_ARRAY_REPLACE: &str = "pop.array.replace";
 pub(super) const POP_ARRAY_GEP: &str = "pop.array.gep";
 
-impl Checker {
+impl Checker<'_> {
     /// Type ``__mlir_op.`pop.array.<op>`[_type=T, index=i.__mlir_index__()](…)``
     /// as upstream's verifiers do, recording `MlirOpKind::ArrayRepeat`,
     /// `ArrayGet`, or `ArrayReplace`:

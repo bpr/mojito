@@ -6,7 +6,7 @@ use mojito_symbol::symbol::OverloadLookup;
 use mojito_types::types::TyKind;
 pub use mojito_types::types::splats_to;
 
-impl Checker {
+impl Checker<'_> {
     /// The declaration that owns method `m`'s own binders, the
     /// `method_index`-th of struct `declaration` (a template or one of its
     /// specializations, which shares its template's): `Struct.method`, or

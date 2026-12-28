@@ -655,7 +655,7 @@ enum OriginBinderType {
 }
 
 /// Method/function signature classification and body checking moved from `checker.rs`.
-impl Checker {
+impl Checker<'_> {
     pub(super) fn method_sig(
         &self,
         method: &Method,
@@ -7602,7 +7602,7 @@ fn binds_every_read(
         .all(|earlier| bound(earlier) || !value.names_binder(&earlier.binder()))
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The explicit-bracket binding [`Self::resolve_use_params`] and
     /// [`Self::resolve_partial_use_params`] share, over `declared`, the
     /// use's whole declared list, as upstream's binder binds it: an origin

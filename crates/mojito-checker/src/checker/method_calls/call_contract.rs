@@ -42,7 +42,7 @@ pub(in crate::checker) struct BoundCall<'a> {
     pub(in crate::checker) raises: Option<Ty>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The contract a direct call or a construction bound to `target`
     /// ([`BoundCall`]), held for its application in a compile-time
     /// position, as upstream's `emitCallInParamContext` wraps the call its

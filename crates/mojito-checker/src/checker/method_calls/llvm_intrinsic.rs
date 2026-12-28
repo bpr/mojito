@@ -7,7 +7,7 @@
 use super::*;
 use mojito_types::llvm_intrinsic::LlvmIntrinsic;
 
-impl Checker {
+impl Checker<'_> {
     /// Type ``__mlir_op.`pop.call_llvm_intrinsic`[intrin=…, _type=…,
     /// hasSideEffects=…](operands)``, recording it as
     /// `MlirOpKind::LlvmIntrinsic`. All three attributes are

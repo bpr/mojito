@@ -9,10 +9,12 @@ publish = false
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
+mojito-dialect = { path = "../mojito-dialect" }
 mojito-module = { path = "../mojito-module" }
 mojito-symbol = { path = "../mojito-symbol" }
 mojito-types = { path = "../mojito-types" }
 elsa = "1.11.2"
+pliron = "0.20.0"
 postcard.workspace = true
 serde.workspace = true
 

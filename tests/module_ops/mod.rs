@@ -57,14 +57,14 @@ pub fn callees(ctx: &Context, function: Ptr<Operation>) -> Vec<(String, usize)> 
 }
 
 /// The symbols of the functions `checked`, importing no package, emits, in
-/// the order it emits them.
-pub fn emitted_names(checked: &CheckedProgram) -> Vec<String> {
+/// the order it emits them into `ctx`, the context it was checked in.
+pub fn emitted_names(ctx: &mut Context, checked: &CheckedProgram) -> Vec<String> {
     let Declared {
         declarations,
         invariant_errors,
     } = declare_program(checked, None);
     assert!(invariant_errors.is_empty(), "{invariant_errors:?}");
-    emit_declared_program(&mut Context::new(), checked, &declarations, &|_| None)
+    emit_declared_program(ctx, checked, &declarations, &|_| None)
         .unwrap_or_else(|errors| panic!("not emitted: {errors:?}"))
         .functions
 }

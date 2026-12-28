@@ -23,7 +23,7 @@ pub(super) struct IterationMethod {
     pub(super) instantiated_args: Vec<TyArg>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Select source ownership independently from the loop target convention.
     /// A top-level transfer is the source-language request for consuming
     /// `__iter__(var self)`; every other expression uses borrowed iteration.

@@ -12,7 +12,7 @@ use super::*;
 use mojito_ast::ast::ParamArg;
 use mojito_types::mlir::PointerOp;
 
-impl Checker {
+impl Checker<'_> {
     /// Type ``__mlir_op.`name`[attributes](operands)`` for the pointer op
     /// `op`, recording it as `MlirOpKind::Pointer`.
     /// `lit.ref.to_pointer` takes a `!lit.ref<T, o>` to the

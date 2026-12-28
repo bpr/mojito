@@ -75,6 +75,7 @@ use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::registered_context;
 use mojito::dialect::transforms::verify_parameters::verify_parameters;
 use mojito::emission::emit_declared_program;
 use mojito::emit::{EmitInput, EmittedProgram, emit_unit};
@@ -9100,7 +9101,7 @@ fn emitted_names(compiled: &CompiledProgram) -> Vec<String> {
 
 /// `compiled` emitted, with the context that holds its module.
 fn emitted(compiled: &CompiledProgram) -> (Context, EmittedProgram) {
-    let mut ctx = Context::new();
+    let mut ctx = registered_context();
     let program = emit_declared_program(
         &mut ctx,
         compiled.checked(),

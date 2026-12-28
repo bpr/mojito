@@ -23,7 +23,7 @@ use mojito_checked::checked::{
     CaseCluster, ClusterGroup, CommandRef, EmittedArm, MatchEmission, ResidualCase,
 };
 
-impl Checker {
+impl Checker<'_> {
     /// Plan how the `match` whose cases are `cases` (unreachable ones
     /// included), over a subject of type `subject`, is emitted, the case at
     /// `concluding` closing the subject's covering space.

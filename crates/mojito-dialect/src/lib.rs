@@ -176,6 +176,20 @@ pub const MOJITO: &str = "mojito";
 /// Every dialect `register` adds, in registration order.
 pub const DIALECTS: [&str; 7] = [HLCF, KGEN, LIT, POP, INDEX, INTERP, MOJITO];
 
+/// A new Pliron context with every dialect in `DIALECTS` registered: the one
+/// a compilation checks, emits, and elaborates its program in, as upstream's
+/// tools make the `MLIRContext` they parse into.
+///
+/// # Panics
+///
+/// When a name in `DIALECTS` is no dialect name.
+#[must_use]
+pub fn registered_context() -> Context {
+    let mut ctx = Context::new();
+    register(&mut ctx).expect("each name in `DIALECTS` is a dialect name");
+    ctx
+}
+
 /// Register every dialect in `DIALECTS` with `ctx`. Registering again is a
 /// no-op, as Pliron's `Dialect::register` is.
 pub fn register(ctx: &mut Context) -> Result<()> {

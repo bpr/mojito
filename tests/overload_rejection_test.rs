@@ -13,6 +13,7 @@ mod module_ops;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use mojito::dialect::registered_context;
 use mojito::{Compiler, ComptimeError, ModuleError, TypeError, check, elaborate, link};
 
 /// Parse `source` with the bundled library linked, since `print`, `Bool`,
@@ -89,7 +90,9 @@ fn compiled(source: &str) -> String {
 /// preserved — a repeated name is a symbol collision).
 fn lowered_names(source: &str) -> Vec<String> {
     let program = elaborate(parse(source).expect("parse error")).expect("elaborate");
-    module_ops::emitted_names(&mojito::check_program(&program).expect("type error"))
+    let mut ctx = registered_context();
+    let checked = mojito::check_program(&ctx, &program).expect("type error");
+    module_ops::emitted_names(&mut ctx, &checked)
 }
 
 /// A throwaway directory for module-linking tests (same pattern as

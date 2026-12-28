@@ -5,7 +5,7 @@
 use super::*;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// `binder`: the enclosing struct's origin binder the parameter's clause
     /// names (`ref[Self.o] xs`), when it names one — see
     /// [`Checker::reference_parameter_struct_binder`].

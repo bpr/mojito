@@ -9,7 +9,7 @@ use mojito_ast::ast::ParamArg;
 use mojito_checked::checked::MlirOpKind;
 use mojito_types::ffi;
 
-impl Checker {
+impl Checker<'_> {
     /// Type `external_call["callee", ReturnType, num_fixed_args=n](args...)`.
     /// The callee must be a string literal naming an allowlisted libc
     /// function; the declared return type and every argument are checked

@@ -21,7 +21,7 @@ pub(super) struct MemberObjectMemo {
     built: Vec<(MemberObjectKey, Result<ParamExpr, TypeError>)>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Run `build` with `object`, the object of the member read it builds,
     /// open: the first silent build of `object` in the same positions is
     /// kept until `build` returns, and every later one reads it.

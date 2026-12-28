@@ -70,7 +70,7 @@ impl BuiltinFolds {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Make every `@always_inline("builtin")` body `stmts` declare pending
     /// ([`BuiltinFolds`]) once the module's applicable callables are listed,
     /// before its constants fold, so a call applying one demands its fold
@@ -261,7 +261,7 @@ impl Checker {
     /// spelled in a bracket is a compile-time one.
     pub(super) fn reads_run_time_value(&self, expr: &Expr) -> bool {
         struct RunTimeRead<'a> {
-            checker: &'a Checker,
+            checker: &'a Checker<'a>,
             root: *const Expr,
             constant: HashSet<*const Expr>,
             found: bool,
@@ -407,7 +407,7 @@ impl Checker {
         body: &[Stmt],
     ) -> Option<TypeError> {
         struct Calls<'a> {
-            checker: &'a Checker,
+            checker: &'a Checker<'a>,
             /// Each rejected call's source range and rejection, in source
             /// order, an enclosing call before the calls in its arguments.
             rejected: Vec<(mojito_common::token::Span, TypeError)>,
@@ -962,7 +962,7 @@ impl Checker {
         statements: &[Stmt],
     ) -> Option<(bool, Vec<SourceSpan>)> {
         struct Operations<'a> {
-            checker: &'a Checker,
+            checker: &'a Checker<'a>,
             /// The names of the body's operands typed `Self`.
             receivers: Vec<String>,
             /// The methods of the struct declaring the body.

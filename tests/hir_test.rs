@@ -3,20 +3,23 @@
 //! construct, since Phase 1 is about structure, not instruction contents.
 
 use mojito::Ty;
+use mojito::dialect::registered_context;
 use mojito::hir::{Cfg, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito::{check_program, parse};
 
 /// Check a module-scope snippet and lower its statements to a CFG.
 fn checked_cfg(src: &str) -> Cfg {
     let program = parse(src).expect("parse error");
-    let checked = check_program(&program).expect("type error");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("type error");
     Cfg::build_checked_fn(&checked, &[], checked.tables().roots())
 }
 
 /// Lower one named function body through the checked HIR handoff.
 fn checked_function_cfg(src: &str, function: &str) -> Cfg {
     let program = parse(src).expect("parse error");
-    let checked = check_program(&program).expect("type error");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
     Cfg::build_checked_fn(&checked, &params, &body)
 }
@@ -26,7 +29,8 @@ fn checked_function_cfg(src: &str, function: &str) -> Cfg {
 fn linked_function_cfg(src: &str, function: &str) -> Cfg {
     let linked = mojito::link_source(src, std::path::Path::new("hir_test.mojo")).expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
-    let checked = check_program(&program).expect("type error");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
     Cfg::build_checked_fn(&checked, &params, &body)
 }
@@ -500,7 +504,8 @@ fn checked_hir_retains_semantic_identity_and_type() {
         "@fieldwise_init\nstruct V(ImplicitlyCopyable):\n    var x: Int\n    def __add__(self, o: Self) -> Self:\n        return o\n\ndef f(v: V) -> V:\n    return v\n\ndef main(a: V):\n    var y: V = f(a + a)\n",
     )
     .expect("parse");
-    let checked = mojito::check_program(&body).expect("check");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &body).expect("check");
     let main_body = root_def_body(&checked, 2);
     let cfg = Cfg::build_checked_fn(&checked, &[], &main_body);
     let expression = cfg
@@ -547,7 +552,8 @@ fn checked_hir_places_use_owner_identity_and_typed_projections() {
     let program = mojito::parse(
         "@fieldwise_init\nstruct Cell:\n    var value: Int\n\ndef read(cell: Cell) -> Int:\n    return cell.value\n",
     ).expect("parse");
-    let checked = mojito::check_program(&program).expect("check");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("check");
     let body = root_def_body(&checked, 1);
     let cfg = Cfg::build_checked_fn(&checked, &["cell".to_string()], &body);
     let expression = cfg
@@ -572,7 +578,8 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
     )
     .expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
-    let checked = mojito::check_program(&program).expect("check");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "main");
     let cfg = Cfg::build_checked_fn(&checked, &[], &body);
     let expression = cfg
@@ -605,7 +612,8 @@ fn comprehension_targets_are_declared_apart_from_parameters() {
     )
     .expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
-    let checked = mojito::check_program(&program).expect("check");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "f");
     let params = ["a".to_string(), "l".to_string()];
     let cfg = Cfg::build_checked_fn(&checked, &params, &body);
@@ -631,7 +639,8 @@ fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
         "def main():\n    if True:\n        def choose() -> Int:\n            return 1\n        choose()\n    if True:\n        def choose(x: Int) -> Int:\n            return x\n        choose(42)\n",
     )
     .expect("parse");
-    let checked = mojito::check_program(&program).expect("check");
+    let ctx = registered_context();
+    let checked = check_program(&ctx, &program).expect("check");
     let body = root_def_body(&checked, 0);
     let cfg = Cfg::build_checked_fn(&checked, &[], &body);
 

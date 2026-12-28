@@ -7,7 +7,7 @@ use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// Rebase a symbolic `origin_of(self)` pointer origin in a method result
     /// onto the concrete receiver: the declared interior projection is
     /// appended to the receiver's place, so the returned pointer carries the

@@ -79,7 +79,7 @@ use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
 
-impl Checker {
+impl Checker<'_> {
     /// Check `match subject:` with its `cases`: anchor the subject, compile
     /// each case's pattern to commands in a scope of its own, check its
     /// body there, and record the plan at the statement.

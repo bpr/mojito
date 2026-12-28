@@ -220,7 +220,7 @@ pub(super) struct LiftSnapshot {
     counts: HashMap<String, usize>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Runs declaration item `item`, typed while `current`'s methods
     /// register when it is given, serving every demand it records before
     /// typing it again ([`DemandDriver`]). An item that fails after a

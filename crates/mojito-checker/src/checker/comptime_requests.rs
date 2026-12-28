@@ -184,7 +184,7 @@ fn is_literal(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
 
 /// The checker's view: a name a local binding shadows applies nothing, and
 /// a struct's `Self` constructs that struct.
-impl CalleeOracle for super::Checker {
+impl CalleeOracle for super::Checker<'_> {
     fn callee(&self, name: &str) -> Callee {
         let shadowed = self.binding_scope(name).is_some_and(|scope| scope != 0);
         let function = self.overload_sets.is_function(name)

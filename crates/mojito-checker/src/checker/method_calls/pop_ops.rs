@@ -15,7 +15,7 @@ use mojito_types::mlir::{
     LaneKinds, MlirLowering, MlirOp, MlirOpError, is_fastmath_attribute, storage_bits,
 };
 
-impl Checker {
+impl Checker<'_> {
     /// Type `__mlir_op.`name`[attributes](operands)` for an admitted `pop`
     /// or `index` op, recording it as `MlirOpKind::Pop` with its
     /// `fastmathFlags` attribute, which only the five ops

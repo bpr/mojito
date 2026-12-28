@@ -4,7 +4,7 @@
 use super::*;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// Whether an owner is bound BELOW the current function's scope base —
     /// enclosing-frame storage a nested def reaches through captures
     /// (`self`, parameters, or enclosing locals), as opposed to storage the
@@ -646,7 +646,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Judge a `var` initializer against the explicit origin arguments its
     /// annotation supplied (erased from the resolved type): an
     /// `ImmStaticOrigin` slot rejects any borrowed local place (the `ref`

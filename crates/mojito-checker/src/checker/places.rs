@@ -25,7 +25,7 @@ pub(super) const fn parameter_is_writable(convention: &Option<ArgConvention>) ->
 /// Whether an expression is a **place** — it names an existing binding (a variable
 /// or a field/index chain rooted at one) rather than producing a fresh value. A
 /// `^` transfer, a call result, a literal, or an operator is *not* a place.
-impl Checker {
+impl Checker<'_> {
     /// Record how a selected call's read parameters bind their arguments:
     /// the place arguments it may borrow instead of copying
     /// ([`Self::borrowable_read_arguments`]) and the owned temporaries it borrows,
@@ -743,7 +743,7 @@ pub(super) fn walrus_destination(e: &Expr) -> Option<&Expr> {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Read-convention place arguments a call may bind by borrow instead of the
     /// implicit `__copyinit__` read. An argument qualifies when its effective
     /// convention is a shared read and it names a place. An exclusive access of

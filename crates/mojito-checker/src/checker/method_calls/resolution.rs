@@ -7,7 +7,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// Resolve the method to a concrete signature (params + return + whether
     /// it mutates `self`) for this receiver, substituting the receiver's type
     /// arguments (struct) or `Self` (a bounded type parameter's trait method).

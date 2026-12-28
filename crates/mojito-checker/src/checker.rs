@@ -71,24 +71,33 @@ use mojito_types::types::{
     scalar_simd_dtype, set_element, set_type, simd_slots, tuple_elements,
     tuple_type as nominal_tuple_type,
 };
+use pliron::context::Context;
 
-/// Type-check a whole program. Convenience wrapper over [`Checker`].
+/// Type-check a whole program, in a Pliron context of its own. Convenience
+/// wrapper over [`Checker`].
 pub fn check(stmts: &[Stmt]) -> Result<(), TypeError> {
-    check_program(stmts).map(|_| ())
+    check_program(&mojito_dialect::registered_context(), stmts).map(|_| ())
 }
 
 /// Type-check and retain the semantic facts consumed by lowering/backends.
-pub fn check_program(stmts: &[Stmt]) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
-    check_program_in(stmts, &mut CheckContext::default())
+///
+/// `ctx` is the compilation's one Pliron context, its dialects registered,
+/// which the emitter then builds the program's module in.
+pub fn check_program(
+    ctx: &Context,
+    stmts: &[Stmt],
+) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
+    check_program_in(ctx, stmts, &mut CheckContext::default())
 }
 
 /// [`check_program`] in a compilation's [`CheckContext`].
 pub fn check_program_in(
+    ctx: &Context,
     stmts: &[Stmt],
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
     let _closure_traits = mojito_types::closure_trait::ClosureTraits::install();
-    let handoff = check_program_carrying(stmts, context)?;
+    let handoff = check_program_carrying(ctx, stmts, context)?;
     let _arena = timing::span("arena");
     timing::count("arena_builds", 1);
     handoff.into_program()
@@ -173,6 +182,7 @@ impl Default for CheckContext {
 /// committed effect maps and serves every body site whose effect reads are
 /// still current from that pass instead of inferring it (`body_carry`).
 fn check_program_carrying(
+    ctx: &Context,
     stmts: &[Stmt],
     context: &mut CheckContext,
 ) -> Result<HandoffStores, TypeError> {
@@ -213,7 +223,7 @@ fn check_program_carrying(
     let checker = loop {
         let _round = timing::round("transfer.round", rounds);
         let (transfer_seed, call_through_seed) = previous.as_ref().map_or_default(PassCarry::seeds);
-        let mut checker = Checker::new_seeded(transfer_seed, call_through_seed);
+        let mut checker = Checker::new_seeded(ctx, transfer_seed, call_through_seed);
         if let Some(installed) = &context.installed {
             checker.attach_interfaces(installed)?;
         }
@@ -359,7 +369,12 @@ pub(crate) fn is_unbound_generic_function(ty: &Ty) -> bool {
     clippy::struct_excessive_bools,
     reason = "TODO: group the flags into a state enum"
 )]
-pub struct Checker {
+pub struct Checker<'c> {
+    /// The compilation's one Pliron context, its dialects registered, as
+    /// upstream's `SharedState` holds the parse's `MLIRContext`. It is
+    /// borrowed: the driver makes it, and the emitter builds in it after the
+    /// check.
+    ctx: &'c Context,
     /// Lexical scope chain, innermost last. Starts with the global scope.
     scopes: Vec<HashMap<String, Ty>>,
     /// How many of `scopes` are signature scopes
@@ -1046,9 +1061,10 @@ pub struct Checker {
     site_reads: RefCell<Option<Vec<(String, body_carry::ObservedEffects)>>>,
 }
 
-impl Checker {
-    pub fn new() -> Self {
-        Self::new_seeded(HashMap::new(), HashMap::new())
+impl<'c> Checker<'c> {
+    /// A checker over `ctx`, whose dialects are registered.
+    pub fn new(ctx: &'c Context) -> Self {
+        Self::new_seeded(ctx, HashMap::new(), HashMap::new())
     }
 
     /// Whether the program's link declares the lang struct `item`, as every
@@ -1111,6 +1127,7 @@ impl Checker {
     }
 
     fn new_seeded(
+        ctx: &'c Context,
         transfer_seed: HashMap<String, Vec<mojito_checked::checked::TransferEffect>>,
         call_through_seed: HashMap<String, Vec<mojito_checked::checked::CallThroughEffect>>,
     ) -> Self {
@@ -1126,6 +1143,7 @@ impl Checker {
             }
         }
         Self {
+            ctx,
             scopes: vec![HashMap::new()],
             signature_scopes: 0,
             signature_arguments: RefCell::new(Vec::new()),
@@ -3457,12 +3475,6 @@ impl Checker {
 /// occurrences derived from its operand, past every ordinal a desugar
 /// derives, so the call's facts never meet the operand's own.
 const TRUTHINESS_CALL_ORDINAL: u32 = u32::MAX - 64;
-
-impl Default for Checker {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// The binders in scope, one level per enclosing declaration, innermost
 /// last. The three stacks move together: opening a level truncates the value

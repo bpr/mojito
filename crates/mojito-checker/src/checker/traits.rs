@@ -74,7 +74,7 @@ pub(super) fn comptime_defaults(members: &[TraitComptime]) -> Vec<StructComptime
         .collect()
 }
 
-impl Checker {
+impl Checker<'_> {
     /// A trait name is valid if it is a built-in, a user trait defined so
     /// far, or a same-module trait predeclared ahead of the struct shells.
     pub(super) fn check_trait_name(&self, name: &str) -> Result<(), TypeError> {
@@ -4602,7 +4602,7 @@ impl Checker {
         default: &Expr,
     ) -> bool {
         struct Reads<'a> {
-            checker: &'a Checker,
+            checker: &'a Checker<'a>,
             contextual: Option<&'a str>,
             found: bool,
         }

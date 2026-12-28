@@ -7,7 +7,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 
-impl Checker {
+impl Checker<'_> {
     /// Check a `comptime for` over `iter` by upstream's iterator protocol:
     /// the loop's binder is the iterator `iter.__iter__()` starts, and the
     /// variable is an alias of `paramfor_next_value` over it, which each

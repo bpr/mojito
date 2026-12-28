@@ -222,7 +222,7 @@ impl ArgumentAccess {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The within-call aliasing rules of a free call in order: a transferred
     /// value cannot bind a `mut`/`ref` slot (`reject_transfer_into_mutable`),
     /// then this module's exclusivity rule.

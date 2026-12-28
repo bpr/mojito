@@ -483,6 +483,12 @@ pub fn fragment_module(
     Ok(module)
 }
 
+/// A detached copy of `module` in its own context, for a caller that runs
+/// passes over the copy and reads the original after.
+pub fn copy_module(ctx: &mut Context, module: ModuleOp) -> ModuleOp {
+    ModuleOp::from_operation(copy(ctx, module.get_operation()))
+}
+
 /// The given name of register `reg`'s value, `r<N>`, which is already an
 /// identifier.
 ///

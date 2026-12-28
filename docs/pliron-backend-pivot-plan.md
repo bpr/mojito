@@ -1286,7 +1286,8 @@ package's checked syntax.
 
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
-| W7.1 | R3566 | The checker sits below the dialects, where upstream's parser sits above them. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores) |
+| W7.1 | R3566 (landed 2026-12-27) | The checker sits below the dialects, where upstream's parser sits above them. Landed with the context made before the check and borrowed by the checker, and with `emit_mir` and the package build in it too. What was found is below. | The checker holds the context the emitter builds in. | W6.28, R609 (one context reaches every phase that builds a type), R610 (a type has no part its identity ignores) |
+| W7.1b | R3735 | A compiled program read twice is emitted again, into a second context. | No compile emits its program into two contexts. | W7.1 |
 | W7.2 | R3567 | The checked facts sit below the dialects, so none can hold a dialect's type. | `mojito-dialect` does not depend on `mojito-checked`, and `mojito-checked` depends on it. | W7.1 |
 | W7.3 | R3568 | The checker has no wrapper over a dialect type. | Each query answers as `Ty`'s does over the types of the corpus's checked programs. | W7.2 |
 | W7.4 | R3569 | A type is spelled in a diagnostic from its `Ty`. | Both spell every type of the corpus's checked programs alike. | W7.3 |
@@ -1299,7 +1300,7 @@ package's checked syntax.
 | W7.11 | R3576 | A `where` clause is solved over `Ty`. | The two files name no `TyKind`. | W7.9 |
 | W7.12 | R3577 | Compile-time code is checked over `Ty`. | The five files name no `TyKind`. | W7.9 |
 | W7.13 | R3578 | Statements and expressions are typed over `Ty`. | No file of `mojito-checker` names `TyKind`. | W7.10, W7.11, W7.12 |
-| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.13 |
+| W7.14 | R3579 | A checked fact holds a `Ty`, which the emitter imports. | `import_type` is called by no file of `mojito-emit`. | W7.1b, W7.13 |
 | W7.15 | R3580 | A call's origins are solved over Rust `Origin`s. | The three files name no `mojito_types::origin` type. | W7.14, R589 (a method's reference contract is its argument types) |
 | W7.16 | R3581 | A construction's and an argument's origins are Rust values. | The three files name no `mojito_types::origin` type. | W7.15 |
 | W7.17 | R3582 | The rest of the checker reads Rust `Origin`s. | No file of `mojito-checker` names `mojito_types::origin`. | W7.16 |
@@ -2088,6 +2089,20 @@ package's checked syntax.
     0.21 s, against the 0.306 s R3287 measured before W6, and `hello_world`
     0.21 s, as after R3564. `writable_trait_library`, timed in turn with the
     build before this slice on a busy machine, is no slower.
+- What R3566 (W7.1) found, on 2026-12-27:
+  - The checker needs `&Context` alone: a type or an attribute is made through
+    a shared borrow. W9.1 builds ops, which needs `&mut Context`.
+  - Two production paths emitted a program into a second context: `emit_mir`,
+    which now elaborates a copy of the module, and the package build, which
+    emits the library again in the compile's own. A second read of a
+    `CompiledProgram` still does, for tests alone (R3735).
+  - The dialects read more of `mojito-checked` than W7.2 listed: a call's
+    checked form, and the package file's reader.
+  - `emit-mir`'s text is unchanged for 28 programs, `run`'s output and exit
+    code for 50 from five folders of `assets/`, and the library's package but
+    for its build id.
+  - An edit to a dialect now rebuilds the checker too, as upstream's does its
+    parser.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

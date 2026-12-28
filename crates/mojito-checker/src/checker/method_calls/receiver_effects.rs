@@ -6,7 +6,7 @@
 use super::*;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// Replay the callee's loan-transfer effects against the actuals, and
     /// resolve any higher-order call-through residues against the concrete
     /// callables this call supplies.

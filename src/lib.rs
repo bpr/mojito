@@ -81,7 +81,8 @@ pub fn parse_diagnostics(source: &str, max_errors: usize) -> ParseReport {
 /// dialects (`dialect::transforms::check_lifetimes::check_emitted`). It is
 /// root-owned because it needs the checker.
 pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
-    let checked = checker::check_program(program)
+    let mut ctx = dialect::registered_context();
+    let checked = checker::check_program(&ctx, program)
         .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
     let invalid = |errors: Vec<String>| error::OwnershipError::InvalidInput(errors.join("; "));
     let emit::Declared {
@@ -91,7 +92,6 @@ pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipErro
     if !invariant_errors.is_empty() {
         return Err(invalid(invariant_errors));
     }
-    let mut ctx = dialect::pliron::context::Context::new();
     let emitted = emission::emit_declared_program(&mut ctx, &checked, &declarations, &|_| None)
         .map_err(invalid)?;
     dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module)

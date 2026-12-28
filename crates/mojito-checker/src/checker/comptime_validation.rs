@@ -608,7 +608,7 @@ pub(in crate::checker) struct NestedScope {
     depth: usize,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Open the body `body` lowering to `symbol`, whose binders in scope are
     /// `binders` ([`NestedScope`]), before its function scope opens; `None`
     /// for a body declared where no open body names its binders.
@@ -1478,7 +1478,7 @@ fn method_entry_site(
     (listed, site)
 }
 
-impl Checker {
+impl Checker<'_> {
     /// A `comptime if` condition must be a compile-time `Bool`: a generic
     /// constraint over the parameters in scope (`T == Int`, `n == 0`,
     /// `conforms_to(T, Copyable)`, a `TypeList` proposition, a predicate
@@ -2329,7 +2329,7 @@ impl Checker {
     /// parameter member (`x.dtype`) is its type's parameter.
     fn type_only_receivers(&self, expr: &Expr) -> Vec<String> {
         struct Receivers<'c> {
-            checker: &'c Checker,
+            checker: &'c Checker<'c>,
             names: Vec<String>,
         }
         impl mojito_ast::visit::Visitor for Receivers<'_> {
@@ -5154,7 +5154,7 @@ impl Checker {
     /// `conforms_to`, `materialize`) are not.
     fn calls_builtin_function(&self, value: &Expr) -> bool {
         struct Finder<'c> {
-            checker: &'c Checker,
+            checker: &'c Checker<'c>,
             found: bool,
         }
         impl mojito_ast::visit::Visitor for Finder<'_> {

@@ -30,7 +30,7 @@ type InferredCall = (
     Ty,
 );
 
-impl Checker {
+impl Checker<'_> {
     /// Reject a reference to the module function `name` as a value when
     /// it is `@unavailable`, as a call selecting it is.
     pub(super) fn reject_unavailable_reference(&self, name: &str) -> Result<(), TypeError> {

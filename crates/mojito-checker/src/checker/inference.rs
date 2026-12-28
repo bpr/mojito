@@ -37,7 +37,7 @@ pub(super) fn contextual_parameter_base(ty: &Ty, expr: &Expr) -> Result<String, 
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Check a comprehension in its own lexical scope and cache its result type
     /// for ordinary read-only expression inference. Clauses are visited in
     /// source order, so a later iterable/filter sees earlier bindings while the

@@ -61,7 +61,7 @@ impl MemberBodyError {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Fold the closed top-level constant `statement` declares, with the
     /// one parameter-expression builder: an integer literal into the
     /// module's constants and the program's table every symbol speller
@@ -7246,7 +7246,7 @@ impl Checker {
     /// when an answer fails to rebuild.
     fn answer_member_reads(&self, ty: &Ty, subject_of: impl Fn(&ParamExpr) -> Option<Ty>) -> Ty {
         struct Answer<'a, F> {
-            checker: &'a Checker,
+            checker: &'a Checker<'a>,
             subject_of: F,
         }
 

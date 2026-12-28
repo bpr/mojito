@@ -593,7 +593,7 @@ pub(in crate::checker) fn lower_ref_convention_sig(
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// `signature`, lowered over `decls`, with each interior tag naming a
     /// declared `StringLiteral` binder
     /// ([`InteriorTag::Binder`](mojito_types::origin::InteriorTag::Binder))

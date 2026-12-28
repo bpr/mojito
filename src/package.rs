@@ -394,7 +394,7 @@ fn build(root: &Path, header: &PackageHeader) -> Result<Vec<u8>, CompilerError> 
         .collect::<Result<Vec<_>, String>>()
         .map_err(|error| CompilerError::Verify(vec![error]))?;
     let declarations = compiled.declarations();
-    let mut ctx = Context::new();
+    let mut ctx = compiled.take_context().map_err(CompilerError::Verify)?;
     let library_bodies = library_bodies(&mut ctx, &compiled).map_err(CompilerError::Verify)?;
     let functions: BTreeMap<String, usize> = library_bodies
         .iter()
@@ -1153,9 +1153,7 @@ mod tests {
     }
 
     fn dialect_context() -> Context {
-        let mut ctx = Context::new();
-        crate::dialect::register(&mut ctx).expect("the dialects register");
-        ctx
+        crate::dialect::registered_context()
     }
 
     /// The body of `name` as a caller's first `inline-parametric` reads it,

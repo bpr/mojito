@@ -5,7 +5,7 @@
 use super::*;
 use mojito_types::types::TyKind;
 
-impl Checker {
+impl Checker<'_> {
     /// The transfer effects of `callee`: this pass's, else the imported
     /// package's, which the first read records in this pass's map, so the
     /// transfer fixpoint compares what every read saw against them.
@@ -777,7 +777,7 @@ impl Checker {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// `stored`, a type over a callee's binders, at this call: its struct
     /// binders bound to the arguments of the struct instance `receiver` is,
     /// and its own binders to `bindings`. `None` where a binder of the callee

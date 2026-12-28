@@ -9,7 +9,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
-impl Checker {
+impl Checker<'_> {
     /// The type a use of `expr`, of type `ty`, reads at: `ty` refined under
     /// the scope's assumptions ([`Self::refined_use`]).
     pub(super) fn use_ty(&self, expr: &Expr, ty: Ty) -> Ty {

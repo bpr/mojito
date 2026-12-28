@@ -15,7 +15,7 @@ use super::{Checker, RaiseSite, RaiseSiteKind, SourceSpan, Stmt, Ty, TypeError};
 use mojito_ast::ast::{ExceptClause, ExceptHead, Expr, ExprKind};
 use mojito_checked::checked::{CheckedRaiseRoute, HandlerFacts, TryHandling, Warning};
 
-impl Checker {
+impl Checker<'_> {
     /// Check `try: body` with its `except` clauses `handlers`, its `else`,
     /// and its `finally`.
     pub(super) fn check_try(

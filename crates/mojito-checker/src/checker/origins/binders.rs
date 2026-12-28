@@ -5,7 +5,7 @@
 use super::*;
 use mojito_types::types::LitOriginMut;
 
-impl Checker {
+impl Checker<'_> {
     /// See [`Checker::lower_ref_sig_resolved`]. `Ok(None)` when `member` is
     /// not a delegated-call projection at all.
     /// The composed origin-binder correspondence along a `self`-rooted field
@@ -1211,7 +1211,7 @@ pub(in crate::checker) fn origin_method_receiver(value: &Expr) -> Option<&Expr> 
     }
 }
 
-impl super::OriginDecls for Checker {
+impl super::OriginDecls for Checker<'_> {
     fn value(&self, expr: &Expr) -> Option<(mojito_types::origin::Origin, bool)> {
         self.named_origin_value(&mojito_ast::ast::ParamArg::Value(expr.clone()))?
             .ok()
@@ -1245,7 +1245,7 @@ impl super::OriginDecls for Checker {
     }
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The declared binders and value of the `Origin`-valued comptime alias
     /// or struct member `expr` applies (`Elem[...]`, `H[Int]._InteriorOrigin
     /// [...]`). `None` when `expr` applies no such generator.

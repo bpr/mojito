@@ -17,7 +17,7 @@ pub(super) const ATOMIC_CMPXCHG: &str = "pop.atomic.cmpxchg";
 /// The spelling of `pop.fence`.
 pub(super) const FENCE: &str = "pop.fence";
 
-impl Checker {
+impl Checker<'_> {
     /// Type ``__mlir_op.`pop.atomic.rmw`[bin_op=…, ordering=…, syncscope=…,
     /// _type=T](p, v)``, ``__mlir_op.`pop.atomic.cmpxchg`[weak=…,
     /// success_ordering=…, failure_ordering=…, syncscope=…](p, e, d)``, or

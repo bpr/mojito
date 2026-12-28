@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker sits above the dialects and holds the Pliron context the emitter
+  builds in (R3566), as upstream's parser holds its `MLIRContext`. A compile
+  makes one context, before its check. `emit-mir` and the package build each
+  emitted the program into a second one, and `emit-mir` now elaborates a copy
+  of the module instead. `check_program`, `check_program_in`, and
+  `Checker::new` take the context, which `dialect::registered_context` makes.
+  `emit_declared_program` no longer registers the dialects. No program's output
+  changes.
+
 - Every type and parameter expression is one node, whichever phase builds it
   (R609), as an `MLIRContext` uniques them, so equality compares pointers and
   never structure. The emitter and the package decoder built nodes of their

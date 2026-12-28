@@ -33,7 +33,7 @@ pub(super) struct SignatureArguments {
 /// reads it: its convention and its `ref[...]` clause.
 pub(super) type SignatureReceiver<'a> = (Option<ArgConvention>, Option<&'a [Expr]>);
 
-impl Checker {
+impl Checker<'_> {
     /// Allocate a stable identity for a source binding's storage (or for a
     /// materialized borrow-source temporary, which has no source name).
     pub(super) fn fresh_owner(&self) -> Result<mojito_types::origin::OwnerId, TypeError> {

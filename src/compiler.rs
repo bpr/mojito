@@ -25,8 +25,9 @@ use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
-use mojito_dialect::pliron::operation::verify_operation;
+use mojito_dialect::pliron::operation::{Operation, verify_operation};
 use mojito_dialect::pliron::printable::Printable;
+use mojito_dialect::registered_context;
 use std::fmt;
 
 use crate::locations::SourceTexts;
@@ -37,10 +38,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// and ownership analysis and is therefore ready for any backend.
 ///
 /// It holds the program's one module, as the check of lifetimes left it, its
-/// destructors inserted. The first elaboration takes the module and runs the
-/// passes left before the elaborator, and the elaborator, on it in place, as
-/// upstream's pass manager runs over one module. A second one emits the
-/// program again.
+/// destructors inserted, in the context the program was checked in. The first
+/// elaboration takes the module and runs the passes left before the
+/// elaborator, and the elaborator, on it in place, as upstream's pass manager
+/// runs over one module. A second one emits the program again, into a context
+/// of its own.
 #[derive(Debug)]
 pub struct CompiledProgram {
     checked: CheckedProgram,
@@ -97,6 +99,19 @@ impl CompiledProgram {
         self.units
             .iter()
             .map(|range| self.functions[range.clone()].to_vec())
+    }
+
+    /// The context the program was checked in, its module erased from it: a
+    /// package build emits the library's bodies there once more, as its
+    /// importers read them, before any pass.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::checked_module`].
+    pub(crate) fn take_context(&self) -> Result<Context, Vec<String>> {
+        let ProgramModule { mut ctx, module } = self.checked_module()?;
+        Operation::erase(module.get_operation(), &mut ctx);
+        Ok(ctx)
     }
 
     /// The compiled package the program imports, if any.
@@ -159,18 +174,30 @@ impl CompiledProgram {
         let ProgramModule { mut ctx, module } = self
             .elaborable_module()
             .map_err(ElaborationFailure::Verify)?;
-        let entries = KgenModule::of(&ctx, module)
-            .and_then(|symbols| elaboration_roots(&ctx, module, &symbols, &self.exports))
+        let elaborated = self.elaborate_in(&mut ctx, module, place)?;
+        Ok((ctx, elaborated))
+    }
+
+    /// Elaborate `module`, this program's as the elaborator reads it, in
+    /// `ctx`, each generator placed for the reader `place` names, when given.
+    fn elaborate_in(
+        &self,
+        ctx: &mut Context,
+        module: ModuleOp,
+        place: Option<(&Placing<'_>, PlacementFor)>,
+    ) -> Result<Elaborated, ElaborationFailure> {
+        let entries = KgenModule::of(ctx, module)
+            .and_then(|symbols| elaboration_roots(ctx, module, &symbols, &self.exports))
             .map_err(|error| {
                 ElaborationFailure::Verify(vec![format!(
                     "the module's declarations do not read: {}",
-                    error.disp(&ctx)
+                    error.disp(ctx)
                 )])
             })?;
         let _elaborate = timing::span("elaborate");
         let elaborated = with_compile_time_defines(&self.defines, || {
             crate::native::elaborate::elaborate_module(
-                &mut ctx,
+                ctx,
                 &|span| self.source_point(span),
                 place,
                 module,
@@ -183,7 +210,7 @@ impl CompiledProgram {
             )
         })
         .and_then(Elaborated::whole)?;
-        Ok((ctx, elaborated))
+        Ok(elaborated)
     }
 
     /// The program's module at `stage`, with the context that holds it: the
@@ -199,7 +226,9 @@ impl CompiledProgram {
             ModuleStage::Lifetimes => self.checked_module().map_err(CompilerError::Verify)?,
             ModuleStage::Elaborable => self.elaborable_module().map_err(CompilerError::Verify)?,
             ModuleStage::Concrete => {
-                let (ctx, elaborated) = self.finished_module()?;
+                let ProgramModule { mut ctx, module } =
+                    self.elaborable_module().map_err(CompilerError::Verify)?;
+                let elaborated = self.finish_in(&mut ctx, module)?;
                 ProgramModule {
                     ctx,
                     module: elaborated.module,
@@ -228,16 +257,18 @@ impl CompiledProgram {
     /// package linked into it ([`crate::dialect::link::link_package`]) with
     /// the package bodies its elaboration reached, as a linked executable
     /// holds only what its entry points reach. `exec` runs it
-    /// ([`crate::dialect::artifact::write_artifact`]).
+    /// ([`crate::dialect::artifact::write_artifact`]). A copy of the module
+    /// is what elaborates, beside it in the program's context.
     ///
     /// # Errors
     ///
     /// When the program does not elaborate, the package does not link, or
     /// the artifact does not verify.
     pub fn emit_mir(&self) -> Result<String, CompilerError> {
-        let (_, elaborated) = self.finished_module()?;
         let ProgramModule { mut ctx, module } =
             self.elaborable_module().map_err(CompilerError::Verify)?;
+        let copy = crate::dialect::import::copy_module(&mut ctx, module);
+        let elaborated = self.finish_in(&mut ctx, copy)?;
         crate::dialect::link::link_package(
             &mut ctx,
             module,
@@ -256,7 +287,8 @@ impl CompiledProgram {
 
     /// The program's module as `check-lifetimes` leaves it, its ownership
     /// checked and its destructors inserted: the one the compile checked,
-    /// the first time, and the program emitted and checked again after.
+    /// the first time, and the program emitted and checked again after, in a
+    /// new context.
     fn checked_module(&self) -> Result<ProgramModule, Vec<String>> {
         let held = self
             .module
@@ -265,7 +297,8 @@ impl CompiledProgram {
             .take();
         held.map_or_else(
             || {
-                emit_and_check(&self.checked, &self.declarations, &self.sources)
+                let ctx = registered_context();
+                emit_and_check(ctx, &self.checked, &self.declarations, &self.sources)
                     .map(|(program, _)| program)
                     .map_err(|error| match error {
                         CompilerError::Verify(findings) => findings,
@@ -321,11 +354,16 @@ impl CompiledProgram {
         Ok(ProgramModule { ctx, module })
     }
 
-    /// The program elaborated as `run` runs it, its module finished.
-    fn finished_module(&self) -> Result<(Context, Elaborated), ElaborationFailure> {
+    /// `module`, this program's as the elaborator reads it, elaborated in
+    /// `ctx` as `run` runs it and finished.
+    fn finish_in(
+        &self,
+        ctx: &mut Context,
+        module: ModuleOp,
+    ) -> Result<Elaborated, ElaborationFailure> {
         let locate = |span: &crate::token::SourceSpan| self.source_point(span);
-        let (mut ctx, elaborated) =
-            self.elaborate_placed(Some((&locate, PlacementFor::Interpreter)))?;
+        let elaborated =
+            self.elaborate_in(ctx, module, Some((&locate, PlacementFor::Interpreter)))?;
         let roots: Vec<String> = self
             .exports
             .iter()
@@ -333,14 +371,14 @@ impl CompiledProgram {
             .cloned()
             .collect();
         finish_elaborated(
-            &mut ctx,
+            ctx,
             elaborated.module,
             &roots,
             self.concrete_pipeline(),
             &locate,
         )?;
-        self.count_elaboration(&ctx, &elaborated);
-        Ok((ctx, elaborated))
+        self.count_elaboration(ctx, &elaborated);
+        Ok(elaborated)
     }
 
     /// Record under `--timings` what `elaborated`, finished in `ctx`,
@@ -415,12 +453,17 @@ pub enum ModuleStage {
 
 /// A program checked against its imports and lowered no further, as
 /// [`Compiler::check_source`] leaves it.
-#[derive(Debug)]
 pub struct CheckedSource {
+    ctx: Context,
     own: Vec<Stmt>,
     checked: CheckedProgram,
 }
 impl CheckedSource {
+    /// The context the program was checked in, where its emission belongs.
+    #[must_use]
+    pub const fn context(&self) -> &Context {
+        &self.ctx
+    }
     /// The checked program.
     #[must_use]
     pub const fn checked(&self) -> &CheckedProgram {
@@ -436,6 +479,15 @@ impl CheckedSource {
     #[must_use]
     pub fn statements(&self) -> &[Stmt] {
         &self.own
+    }
+}
+
+impl fmt::Debug for CheckedSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheckedSource")
+            .field("own", &self.own)
+            .field("checked", &self.checked)
+            .finish_non_exhaustive()
     }
 }
 
@@ -740,8 +792,10 @@ impl Compiler {
     /// the package's installed declaration interfaces, as upstream checks a
     /// module against an imported package, and nothing is emitted.
     pub fn check_source(&self, source: &str, entry: &Path) -> Result<CheckedSource, CompilerError> {
-        let FrontEnd { own, checked, .. } = self.check_linking(source, entry)?;
-        Ok(CheckedSource { own, checked })
+        let FrontEnd {
+            ctx, own, checked, ..
+        } = self.check_linking(source, entry)?;
+        Ok(CheckedSource { ctx, own, checked })
     }
     /// Link in-memory source as `entry`, check it as [`Self::check_source`]
     /// does, and emit it: the module `lower-semantic-cf` and
@@ -887,7 +941,10 @@ impl Compiler {
     ) -> Result<CompiledProgram, CompilerError> {
         let _compile = timing::span("compile");
         let FrontEnd {
-            checked, package, ..
+            ctx,
+            checked,
+            package,
+            ..
         } = self.check_importing(linked, package, context)?;
         let declarations = declare_importing(&checked, package.as_deref())?;
         let (
@@ -895,7 +952,7 @@ impl Compiler {
             EmittedProgram {
                 functions, units, ..
             },
-        ) = emit_and_check(&checked, &declarations, &sources)?;
+        ) = emit_and_check(ctx, &checked, &declarations, &sources)?;
         timing::count("emitted_functions", functions.len() as u64);
         let param_stats = mojito_types::param_expr::ParamContext::shared().stats();
         timing::count("param_expr.interned", param_stats.interned);
@@ -978,9 +1035,12 @@ impl Compiler {
             validate_module_scope(&own).map_err(CompilerError::Type)?;
         }
         let (package, installed): (Option<_>, Option<_>) = package.unzip();
+        // The compile's one context: the check holds it, the emitter builds
+        // in it, and the passes and the elaborator run there.
+        let ctx = registered_context();
         let checked = {
             let _check = timing::span("check");
-            crate::checker::check_program_in(&own, context)
+            crate::checker::check_program_in(&ctx, &own, context)
         };
         // A package declaration whose record does not decode is missing from
         // every lookup, so its failure outranks the check's verdict.
@@ -993,6 +1053,7 @@ impl Compiler {
         }
         let checked = checked.map_err(CompilerError::Type)?;
         Ok(FrontEnd {
+            ctx,
             own,
             checked,
             package,
@@ -1200,10 +1261,12 @@ fn link_unlinked(
 /// emitted, or the verifier's finding.
 fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSource, CompilerError> {
     let FrontEnd {
-        checked, package, ..
+        mut ctx,
+        checked,
+        package,
+        ..
     } = front;
     let declarations = declare_importing(&checked, package.as_deref())?;
-    let mut ctx = Context::new();
     let EmittedProgram { module, .. } =
         crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
             sources.locate(span)
@@ -1244,9 +1307,9 @@ fn declare_importing(
     }
 }
 
-/// The module of `checked`, declared by `declarations`, emitted with its
-/// sites placed against `sources`, its ownership checked, and its
-/// destructors inserted
+/// The module of `checked`, declared by `declarations`, emitted into `ctx`,
+/// the context it was checked in, with its sites placed against `sources`, its
+/// ownership checked, and its destructors inserted
 /// ([`crate::dialect::transforms::pre_elaboration::check_lit_pipeline`]),
 /// with what the emitter defined in it.
 ///
@@ -1256,11 +1319,11 @@ fn declare_importing(
 /// [`CompilerError::Ownership`]; and as [`CompilerError::Verify`] a body
 /// that was not emitted, a pass's refusal, or a verifier's finding.
 fn emit_and_check(
+    mut ctx: Context,
     checked: &CheckedProgram,
     declarations: &Declarations,
     sources: &SourceTexts,
 ) -> Result<(ProgramModule, EmittedProgram), CompilerError> {
-    let mut ctx = Context::new();
     let emitted =
         crate::emission::emit_declared_program(&mut ctx, checked, declarations, &|span| {
             sources.locate(span)
@@ -1350,9 +1413,10 @@ type LinkedImport = (
     Option<(Arc<ImportedPackage>, InstalledInterfaces)>,
 );
 
-/// What the front half leaves: the program's own elaborated statements, its
-/// checked program, and the package it imports.
+/// What the front half leaves: the compile's context, the program's own
+/// elaborated statements, its checked program, and the package it imports.
 struct FrontEnd {
+    ctx: Context,
     own: Vec<Stmt>,
     checked: CheckedProgram,
     package: Option<Arc<ImportedPackage>>,

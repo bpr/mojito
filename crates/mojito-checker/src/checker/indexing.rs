@@ -63,7 +63,7 @@ pub(super) fn unwritable_reference(
     })
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The getter a subscript of a value of type `obj_ty` reads through: a
     /// struct's `__getitem_param__` when it declares one, else its
     /// `__getitem__`. `None` for any other type.
@@ -2023,7 +2023,7 @@ pub(super) fn simd_dtype(ty: &Ty) -> Option<Result<SimdDtype, TypeError>> {
     ty.as_simd().map(|(dtype, _)| Ok(dtype))
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The integer a tuple index folds to by the one builder: a literal, an
     /// `Int`, an alias, a `comptime` constant, or an inline-builtin call.
     /// `None` for an index that reads a run-time value or folds to a

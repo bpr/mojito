@@ -737,7 +737,7 @@ pub(super) struct ModuleBinding {
     pub(super) compile_time: bool,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// The interface of every library declaration `program` makes, from
     /// this checker's tables after it checked `program` whole.
     ///
@@ -747,7 +747,7 @@ impl Checker {
     /// declare, or a table that holds a binding owner or a hole, naming it.
     pub(super) fn export_interfaces(&self, program: &[Stmt]) -> Result<InterfaceExport, String> {
         let modules = DeclaringModules::of(program)?;
-        let builtin = Self::new();
+        let builtin = Checker::new(self.ctx);
         let mut declarations: BTreeMap<String, (DeclarationInterface, Vec<(Table, String)>)> =
             BTreeMap::new();
         let mut unplaced = Vec::new();

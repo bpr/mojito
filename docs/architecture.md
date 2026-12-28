@@ -30,9 +30,11 @@ Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
 (token/literal/errors/slot names) → `mojito-ast` (+ structural call binding and
 the lang-item table) → `mojito-types` (Ty/origins/ct) → `mojito-symbol` →
 `mojito-checked` → {`mojito-lexer` → `mojito-parser` → `mojito-module`,
-`mojito-hir`, `mojito-native-core`} → `mojito-checker` →
-`mojito-dialect` → `mojito-emit` → `mojito-vm` → {`mojito-native` →
-`mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade. Note that
+`mojito-hir`, `mojito-native-core`} → `mojito-dialect` → `mojito-emit` →
+`mojito-checker` → `mojito-vm` → {`mojito-native` →
+`mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade.
+`mojito-checker` sits on `mojito-dialect`, as upstream's `MojoParser` sits on
+its dialects, and nothing from the dialects to the backends depends on it. Note that
 the crate DAG is not the pipeline order: `mojito-native` sits **above** the VM
 because the elaborator owns its compile-time executor (`VmBackend::evaluate`),
 as upstream's elaborator owns its interpreter (what a compile-time `print`
@@ -277,10 +279,16 @@ order, each statement's in emission order; the CLI prints them after a
 successful compile) and privately retains the `CheckedProgram`, its
 declarations, and its one module, as `check-lifetimes` left it
 (`compiler::ProgramModule`, with the `Context` that holds its ops, behind a
-`Mutex`, since a `Context` is `Send` and not `Sync`). The first consumer that
+`Mutex`, since a `Context` is `Send` and not `Sync`). A compile has one such
+context, as upstream's tools make one `MLIRContext`: the driver makes it
+before the check (`mojito_dialect::registered_context`), the checker borrows it
+(`Checker`'s `ctx`, upstream's `SharedState::getContext`), and the emitter, the
+passes, and the elaborator then build and run in it. An imported package's
+bodies are still finished in a context of their own (roadmap R3522). The first consumer that
 runs passes on takes the module (`CompiledProgram::checked_module`), so `run`
 and a native compile neither export nor import the program's own bodies; a
-later one emits and checks the program again, which gives the same module. A
+later one, which only a test is, emits and checks the program again into a
+second context, which gives the same module (roadmap R3735). A
 consumer that inspects the ops takes the module itself:
 `Compiler::import_source` returns the one the emitter built, before any pass
 and with no ownership checked, and `CompiledProgram::module_at` the module at a
@@ -731,7 +739,9 @@ production run with the serialized artifact's run per fixture.
 the package linked into it with the bodies its elaboration looked up
 (`dialect::link::link_package`), in text (`dialect::artifact::write_artifact`,
 `docs/artifact-format.md`); elaborating the artifact from its
-entry roots looks up no other package body. Production
+entry roots looks up no other package body. What elaborates to find those
+bodies is a copy of the module in the same context
+(`dialect::import::copy_module`). Production
 backends therefore never re-lower checked syntax. `CompilerError` identifies
 the failing stage. Individual stage functions remain public seams for phase
 tests and diagnostic tools; every executing test goes through `Compiler`
@@ -3412,9 +3422,12 @@ Entry point:
 
 ```rust
 checker::check(program: &[Stmt]) -> Result<(), TypeError>
-checker::check_program(program: &[Stmt]) -> Result<CheckedProgram, TypeError>
-checker::check_program_in(program, context) -> Result<CheckedProgram, TypeError>
+checker::check_program(ctx: &Context, program: &[Stmt]) -> Result<CheckedProgram, TypeError>
+checker::check_program_in(ctx, program, context) -> Result<CheckedProgram, TypeError>
 ```
+
+`ctx` is the compile's one Pliron context, its dialects registered, which the
+caller keeps for the emitter. `check` returns no program and makes its own.
 
 `check` is the compatibility validation wrapper, and `check_program` the
 whole-handoff entry phase tests and direct clients use, in a default
@@ -5590,12 +5603,13 @@ Main entry points:
 
 ```rust
 mojito_emit::emit_program(ctx: &mut Context, input: ..) -> EmittedProgram
-emission::emit_declared_program(ctx, checked: &CheckedProgram, declared: Declared)
+emission::emit_declared_program(ctx, checked: &CheckedProgram, declarations: &Declarations, locate)
 emission::emit_package_unit(ctx: &mut Context, unit: &UnitProgram, declarations: &Declarations)
 ```
 
 Compilation declares the program first (`declare_program`, crate
-`mojito-emit`) and emits it with `emit_declared_program`. A construct the emitter refuses fails the compile by name.
+`mojito-emit`) and emits it with `emit_declared_program`, into the context it
+was checked in. A construct the emitter refuses fails the compile by name.
 VM-backed CTFE fragments pass through the same path.
 
 The emitted `kgen.generator` ops are the pre-elaboration waist of the compiler. HIR

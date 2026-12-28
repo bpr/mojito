@@ -17,7 +17,7 @@ pub(in crate::checker) struct ResultSlot {
     places: Vec<OriginPlace>,
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Infer `value` against the type `expected` of the storage `places` it
     /// is assigned over. When that type cannot be moved, a call that is the
     /// value constructs its result there, and its exclusivity is judged with

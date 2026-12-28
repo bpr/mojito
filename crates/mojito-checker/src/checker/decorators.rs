@@ -86,7 +86,7 @@ pub(super) fn nonmaterializable_target(decorators: &[Decorator]) -> Option<&Expr
     })
 }
 
-impl Checker {
+impl Checker<'_> {
     /// Validate `decorators` at `site`, returning the facts they state.
     pub(super) fn check_decorators(
         &self,

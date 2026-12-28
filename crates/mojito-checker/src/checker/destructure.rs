@@ -50,7 +50,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{CheckedTupleUnpackElement, DeclaredLeaf};
 use mojito_types::origin::{Mutability, Origin, OriginPlace, RefTy};
 
-impl Checker {
+impl Checker<'_> {
     /// Check the statement `stmt`, `target = value`. For a tuple target the
     /// value must be a tuple of the target's arity at every tuple level,
     /// each leaf is declared, written, or discarded, the plan recording

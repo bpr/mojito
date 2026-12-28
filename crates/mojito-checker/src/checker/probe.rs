@@ -8,7 +8,7 @@ use super::body_carry::carried_stores;
 use super::emit::EmitProbe;
 use mojito_checked::fact_store::ProbeMark;
 
-impl Checker {
+impl Checker<'_> {
     /// Run `check`, then undo every fact it recorded, whether it succeeded
     /// or not. Probes nest.
     pub(super) fn probe<R>(&self, check: impl FnOnce() -> R) -> R {
@@ -85,7 +85,7 @@ macro_rules! define_probe {
             emitter: EmitProbe,
         }
 
-        impl Checker {
+        impl Checker<'_> {
             fn open_probe_marks(&self) -> ProbeMarks {
                 let mut deletability = self.explicit_destroy_deletability.borrow_mut();
                 ProbeMarks {
