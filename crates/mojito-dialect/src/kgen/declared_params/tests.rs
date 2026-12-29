@@ -13,6 +13,7 @@ use mojito_types::types::{
 use super::*;
 use crate::kgen::func::import_generator;
 use crate::kgen::param::value::import_value;
+use crate::named_types;
 use crate::types::{import_ty_args, import_type};
 
 fn context() -> Context {
@@ -510,7 +511,7 @@ fn an_origin_parameter_answers_its_mutability_and_the_type_of_its_value() {
         };
         assert_eq!(held, origins[0]);
         let not_mutable = import_value(&ctx, &CtValue::Bool(false)).expect("imports");
-        let not_mutable = constant(&ctx, closed_type(&ctx, &Ty::bool()), not_mutable);
+        let not_mutable = constant(&ctx, named_types::bool(&ctx), not_mutable);
         assert_eq!(decided, not_mutable);
         let Some(PayloadTyArg::Val(open)) = taken(origins[1]).first().cloned() else {
             panic!("`Origin` has a mutability");

@@ -56,9 +56,7 @@ use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, Ref
 use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{
-    PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast, isa,
-};
+use crate::types::{PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 use crate::value::IntrinsicSubscript;
 
 /// The reference a value holds: what it addresses, and whether it may be
@@ -1049,10 +1047,7 @@ impl ParameterReplacer for SelfAs {
 /// storage, an `Int`'s for an `index`, a `Bool`'s for an `i1`, and a literal
 /// struct of its elements' own.
 fn signature_storage(ctx: &Context, ty: TypeHandle) -> TypeHandle {
-    let scalar = |dtype| {
-        let dtype = SimdDtypeSlot::Known(PayloadDtype(dtype));
-        SimdType::get(ctx, SimdWidthSlot::Known(1), dtype).into()
-    };
+    let scalar = |dtype| SimdType::scalar(ctx, dtype);
     if isa::<IndexType>(ctx, ty) {
         scalar(Dtype::Int)
     } else if is_bool_or_i1(ctx, ty) {

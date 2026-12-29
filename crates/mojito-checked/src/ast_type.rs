@@ -39,6 +39,7 @@ use mojito_dialect::lit::types::{
 use mojito_dialect::mangling;
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use mojito_dialect::named_types;
 use mojito_dialect::pop::memory;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use mojito_dialect::reflected_names::unqualified_type_name;
@@ -169,31 +170,31 @@ impl AstType {
     /// `Int`.
     #[must_use]
     pub fn int(ctx: &Context) -> Self {
-        Self::scalar(ctx, Dtype::Int)
+        Self(named_types::int(ctx))
     }
 
     /// `UInt`.
     #[must_use]
     pub fn uint(ctx: &Context) -> Self {
-        Self::scalar(ctx, Dtype::UInt)
+        Self(named_types::uint(ctx))
     }
 
     /// `Bool`.
     #[must_use]
     pub fn bool(ctx: &Context) -> Self {
-        Self::item(ctx, LangItem::Bool, Vec::new())
+        Self(named_types::bool(ctx))
     }
 
     /// `DType`.
     #[must_use]
     pub fn dtype(ctx: &Context) -> Self {
-        Self::item(ctx, LangItem::DType, Vec::new())
+        Self(named_types::dtype(ctx))
     }
 
     /// `SIMDLength`.
     #[must_use]
     pub fn simd_length(ctx: &Context) -> Self {
-        Self::item(ctx, LangItem::SimdLength, Vec::new())
+        Self(named_types::simd_length(ctx))
     }
 
     /// `None`.
@@ -248,19 +249,11 @@ impl AstType {
     /// literal's.
     #[must_use]
     pub fn of_literal_value(ctx: &Context, value: &PayloadValue) -> Option<Self> {
-        let (item, slot) = match value {
-            PayloadValue::IntLiteral(digits) => (
-                LangItem::IntLiteral,
-                PayloadValue::PopIntLiteral(digits.clone()),
-            ),
-            PayloadValue::FloatLiteral(text) => (
-                LangItem::FloatLiteral,
-                PayloadValue::PopFloatLiteral(text.clone()),
-            ),
+        Some(Self(match value {
+            PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
+            PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
             _ => return None,
-        };
-        let slot = value::constant_of(ctx, slot).ok()?;
-        Some(Self::item(ctx, item, vec![PayloadTyArg::Val(slot)]))
+        }))
     }
 
     /// The storage of a tuple of the element types `elements`.
@@ -312,17 +305,9 @@ impl AstType {
     }
 
     /// The type of the string literal `text`.
-    ///
-    /// # Panics
-    ///
-    /// Never: a string is a constant.
     #[must_use]
     pub fn string_literal_of(ctx: &Context, text: &str) -> Self {
-        let slot = PayloadValue::KgenString(text.to_string());
-        Self::string_literal(
-            ctx,
-            value::constant_of(ctx, slot).expect("a string is a constant"),
-        )
+        Self(named_types::string_literal_of(ctx, text.to_string()))
     }
 
     /// The builtin `index`.
@@ -334,13 +319,13 @@ impl AstType {
     /// The builtin `i1`.
     #[must_use]
     pub fn i1(ctx: &Context) -> Self {
-        Self(IntegerType::get(ctx, 1, Signedness::Signless).into())
+        Self(named_types::i1(ctx))
     }
 
     /// The builtin `ui8`.
     #[must_use]
     pub fn ui8(ctx: &Context) -> Self {
-        Self(IntegerType::get(ctx, 8, Signedness::Unsigned).into())
+        Self(named_types::ui8(ctx))
     }
 
     /// `!kgen.dtype`.
@@ -352,11 +337,7 @@ impl AstType {
     /// `!kgen.scalar<dtype>`, what a `Scalar[dtype]` stores.
     #[must_use]
     pub fn scalar_storage(ctx: &Context, dtype: Dtype) -> Self {
-        Self::lanes(
-            ctx,
-            SimdWidthSlot::Known(1),
-            SimdDtypeSlot::Known(PayloadDtype(dtype)),
-        )
+        Self(SimdType::scalar(ctx, dtype))
     }
 
     /// The `!kgen.simd` of `width` lanes of `dtype`.

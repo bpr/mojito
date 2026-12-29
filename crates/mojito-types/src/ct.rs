@@ -71,7 +71,6 @@ impl CtLane {
     /// dtype is its own lane, and a host `Int`, `UInt`, or `Float64` wraps or
     /// rounds into the lane.
     pub fn from_value(value: &CtValue, dtype: mojito_ast::ast::Dtype) -> Option<Self> {
-        use mojito_ast::ast::Dtype;
         match (dtype, value) {
             (_, CtValue::IntLiteral(literal)) => Self::of_int_literal(literal, dtype),
             (_, CtValue::FloatLiteral(literal)) => Self::of_float_literal(literal, dtype),
@@ -79,26 +78,29 @@ impl CtLane {
                 [lane] => Some(lane.clone()),
                 _ => None,
             },
-            (Dtype::Bool, CtValue::Bool(value)) => Some(Self::Bool(*value)),
+            (_, CtValue::Simd { .. }) => None,
+            (_, host) => Self::of_scalar(host)?.1.converted(dtype),
+        }
+    }
+
+    /// The lane of `dtype` this lane of a host scalar converts to: a `Bool`
+    /// or an integer wraps into an integer lane, a number rounds into a float
+    /// lane, and a `Bool` alone is a `bool` lane.
+    pub fn converted(&self, dtype: mojito_ast::ast::Dtype) -> Option<Self> {
+        use mojito_ast::ast::Dtype;
+        let rounded = |value| Some(Self::Float(dtype.round_lane(value).to_bits()));
+        let wrapped = |value| Some(Self::Int(wrap_lane(dtype, value)));
+        match (dtype, self) {
+            (Dtype::Bool, Self::Bool(value)) => Some(Self::Bool(*value)),
             (Dtype::Bool, _) => None,
-            (Dtype::Float16 | Dtype::Float32 | Dtype::Float64, value) => {
-                let value = match value {
-                    CtValue::Float(bits) => f64::from_bits(*bits),
-                    CtValue::Int(value) => *value as f64,
-                    CtValue::UInt(value) => *value as f64,
-                    _ => return None,
-                };
-                Some(Self::Float(dtype.round_lane(value).to_bits()))
-            }
-            (integer, value) => {
-                let wide: i128 = match value {
-                    CtValue::Int(value) => i128::from(*value),
-                    CtValue::UInt(value) => i128::from(*value),
-                    CtValue::Bool(value) => i128::from(*value),
-                    _ => return None,
-                };
-                Some(Self::Int(wrap_lane(integer, wide)))
-            }
+            (Dtype::Float16 | Dtype::Float32 | Dtype::Float64, lane) => match lane {
+                Self::Float(bits) => rounded(f64::from_bits(*bits)),
+                Self::Int(value) => rounded(*value as f64),
+                Self::Bool(_) => None,
+            },
+            (_, Self::Int(value)) => wrapped(*value),
+            (_, Self::Bool(value)) => wrapped(i128::from(*value)),
+            (_, Self::Float(_)) => None,
         }
     }
 
@@ -608,6 +610,13 @@ impl fmt::Display for FuncSymbolRef {
 /// `DefaultPlugin.name`.
 pub const DEFAULT_STDLIB_PLUGIN: &str = "default";
 
+/// What `target_get_field` reads of a target: a `!kgen.string` or an `index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetField {
+    Text(String),
+    Index(i64),
+}
+
 /// Upstream's `#kgen.target<…>` attribute: a compilation target's fields.
 ///
 /// `#kgen.param.expr<target_get_field>` and
@@ -652,7 +661,7 @@ impl KgenTarget {
     /// for the bit widths. `None` for any other name. `triple_arch` is
     /// the canonical architecture name, so `arm64` reads `aarch64` and
     /// `i686` reads `i386`.
-    pub fn field(&self, name: &str) -> Option<CtValue> {
+    pub fn field(&self, name: &str) -> Option<TargetField> {
         let component = |at: usize| {
             self.triple
                 .split('-')
@@ -662,13 +671,13 @@ impl KgenTarget {
                 .to_string()
         };
         Some(match name {
-            "triple" => CtValue::KgenString(self.triple.clone()),
-            "stdlib_plugin" => CtValue::KgenString(self.stdlib_plugin.clone()),
-            "arch" => CtValue::KgenString(self.arch.clone()),
-            "triple_arch" => CtValue::KgenString(canonical_triple_arch(&component(0)).to_string()),
-            "os" => CtValue::KgenString(component(2)),
-            "index_bit_width" => CtValue::Index(self.index_bit_width),
-            "simd_bit_width" => CtValue::Index(self.simd_bit_width),
+            "triple" => TargetField::Text(self.triple.clone()),
+            "stdlib_plugin" => TargetField::Text(self.stdlib_plugin.clone()),
+            "arch" => TargetField::Text(self.arch.clone()),
+            "triple_arch" => TargetField::Text(canonical_triple_arch(&component(0)).to_string()),
+            "os" => TargetField::Text(component(2)),
+            "index_bit_width" => TargetField::Index(self.index_bit_width),
+            "simd_bit_width" => TargetField::Index(self.simd_bit_width),
             _ => return None,
         })
     }

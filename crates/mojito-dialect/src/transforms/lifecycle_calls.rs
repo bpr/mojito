@@ -41,8 +41,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::types::Ty;
-
 use crate::call_bindings::addressed_operand;
 use crate::consumes::is_destroy_requirement;
 use crate::effects::op_effects;
@@ -61,11 +59,12 @@ use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
+use crate::named_types;
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
 use crate::rewriter::PatternRewriter;
-use crate::types::{PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// What a copy constructor's call passes for the value a
 /// `mojito.value_copy` copies ([`copy_source`]).
@@ -174,7 +173,7 @@ pub fn destroy_witness(ctx: &Context, op: Ptr<Operation>) -> Option<CallParamOp>
 ///
 /// # Errors
 ///
-/// When `call` has no result, or the `Int` type does not import.
+/// When `call` has no result.
 pub fn fold_destroy_witness(
     ctx: &mut Context,
     rewriter: &mut PatternRewriter<'_>,
@@ -184,7 +183,7 @@ pub fn fold_destroy_witness(
     let Some(result) = call.value_result(ctx) else {
         return pliron::input_err_noloc!("a destroy witness call without its result");
     };
-    let int = import_type(ctx, &Ty::int())?;
+    let int = named_types::int(ctx);
     let mut made = Vec::new();
     let zero = ParamAttr::constant(ctx, int, PayloadValue::Int(0));
     materialize_constant(ctx, zero.into(), &mut |_, op| made.push(op))?;

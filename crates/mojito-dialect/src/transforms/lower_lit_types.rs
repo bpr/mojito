@@ -71,8 +71,6 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_types::types::Ty;
-
 use crate::call_bindings::{
     ParameterBinding, addressed_operand, entry_value, parameter_bindings_of,
 };
@@ -85,7 +83,7 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, Rai
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::ParamAttr;
-use crate::kgen::param::domain::{closed_type, spelled_type};
+use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::{same_lowered, same_type};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
@@ -108,6 +106,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
     TryErrorSlotsAttr,
 };
+use crate::named_types;
 use crate::place::{Place, place_holds_reference};
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
@@ -1117,7 +1116,7 @@ impl Walk<'_, '_> {
             return Ok(());
         }
         let reference = self.untracked_reference(ctx, op, address, ty, true);
-        let int = closed_type(ctx, &Ty::int());
+        let int = named_types::int(ctx);
         let constant = ParamAttr::constant(ctx, int, PayloadValue::Int(0));
         let index = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
         let index_value = self.rewriter.define_unspanned(ctx, op, index);

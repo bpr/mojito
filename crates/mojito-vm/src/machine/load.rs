@@ -2275,7 +2275,7 @@ fn address(ctx: &Context, ty: TypeHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_dialect::kgen::param::domain::closed_type;
+    use mojito_dialect::types::import_type;
     use mojito_types::origin::{Mutability, Origin, RefTy};
     use mojito_types::symbol_ref::SymbolRef;
     use mojito_types::types::{AddressSpaceSlot, Ty, TyKind};
@@ -2304,7 +2304,7 @@ mod tests {
 
     fn form(binding: Binding, entry: &Ty, operand: &Ty) -> OperandForm {
         let ctx = Context::new();
-        let held = |ty| Some(closed_type(&ctx, ty));
+        let held = |ty| Some(import_type(&ctx, ty).expect("imports"));
         operand_form(&ctx, binding, (held(entry), Some(8)), (held(operand), 8))
     }
 

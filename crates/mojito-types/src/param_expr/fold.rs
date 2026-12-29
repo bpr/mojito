@@ -26,7 +26,7 @@
 //! predicate).
 
 use super::{ParamError, ParamOp};
-use crate::ct::{CtLane, CtValue, lane_compare};
+use crate::ct::{CtLane, CtValue, TargetField, lane_compare};
 use crate::mlir::{Lane, binary_lane, unary_lane};
 use crate::types::{Ty, TyKind, same_type};
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
@@ -120,7 +120,12 @@ pub fn fold_infix(op: InfixOp, left: &CtValue, right: &CtValue) -> Result<CtValu
         (CtValue::Int(a), CtValue::Int(b)) => fold_int(op, *a, *b).map(CtValue::Int),
         (CtValue::UInt(a), CtValue::UInt(b)) => fold_uint(op, *a, *b).map(CtValue::UInt),
         (CtValue::Index(a), CtValue::Index(b)) => fold_int(op, *a, *b).map(CtValue::Index),
-        (CtValue::IntLiteral(a), CtValue::IntLiteral(b)) => fold_int_literal(op, a, b),
+        (CtValue::IntLiteral(a), CtValue::IntLiteral(b)) => {
+            fold_int_literal(op, a, b).map(|value| match value {
+                ExactNumber::Int(value) => CtValue::IntLiteral(value),
+                ExactNumber::Float(value) => CtValue::FloatLiteral(value),
+            })
+        }
         (CtValue::FloatLiteral(a), CtValue::FloatLiteral(b)) => {
             fold_float_literal(op, a, b).map(CtValue::FloatLiteral)
         }
@@ -423,6 +428,10 @@ pub fn fold_target_get_field(target: &CtValue, name: &CtValue) -> Result<CtValue
     let (target, name) = target_operands("target_get_field", target, name)?;
     target
         .field(name)
+        .map(|field| match field {
+            TargetField::Text(text) => CtValue::KgenString(text),
+            TargetField::Index(value) => CtValue::Index(value),
+        })
         .ok_or_else(|| unsupported(&format!("'target_get_field' reads no field '{name}'")))
 }
 
@@ -763,28 +772,35 @@ pub fn fold_uint(op: InfixOp, a: u64, b: u64) -> Result<u64, ParamError> {
     }
 }
 
+/// An exact number a fold of literals gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExactNumber {
+    Int(IntLiteral),
+    Float(FloatLiteral),
+}
+
 /// Fold `a op b` over two exact integers: an integer, or `/`'s exact
 /// quotient.
 pub fn fold_int_literal(
     op: InfixOp,
     a: &IntLiteral,
     b: &IntLiteral,
-) -> Result<CtValue, ParamError> {
+) -> Result<ExactNumber, ParamError> {
     let value = match op {
-        InfixOp::Add => Some(CtValue::IntLiteral(a.add(b))),
-        InfixOp::Sub => Some(CtValue::IntLiteral(a.sub(b))),
-        InfixOp::Mul => Some(CtValue::IntLiteral(a.mul(b))),
+        InfixOp::Add => Some(ExactNumber::Int(a.add(b))),
+        InfixOp::Sub => Some(ExactNumber::Int(a.sub(b))),
+        InfixOp::Mul => Some(ExactNumber::Int(a.mul(b))),
         InfixOp::Div => FloatLiteral::from_int(a)
             .div(&FloatLiteral::from_int(b))
-            .map(CtValue::FloatLiteral),
-        InfixOp::FloorDiv => a.floor_div(b).map(CtValue::IntLiteral),
-        InfixOp::Mod => a.floor_mod(b).map(CtValue::IntLiteral),
-        InfixOp::Pow => a.pow(b).map(CtValue::IntLiteral),
-        InfixOp::Shl => a.shl(b).map(CtValue::IntLiteral),
-        InfixOp::Shr => a.shr(b).map(CtValue::IntLiteral),
-        InfixOp::BitAnd => Some(CtValue::IntLiteral(a.bitand(b))),
-        InfixOp::BitOr => Some(CtValue::IntLiteral(a.bitor(b))),
-        InfixOp::BitXor => Some(CtValue::IntLiteral(a.bitxor(b))),
+            .map(ExactNumber::Float),
+        InfixOp::FloorDiv => a.floor_div(b).map(ExactNumber::Int),
+        InfixOp::Mod => a.floor_mod(b).map(ExactNumber::Int),
+        InfixOp::Pow => a.pow(b).map(ExactNumber::Int),
+        InfixOp::Shl => a.shl(b).map(ExactNumber::Int),
+        InfixOp::Shr => a.shr(b).map(ExactNumber::Int),
+        InfixOp::BitAnd => Some(ExactNumber::Int(a.bitand(b))),
+        InfixOp::BitOr => Some(ExactNumber::Int(a.bitor(b))),
+        InfixOp::BitXor => Some(ExactNumber::Int(a.bitxor(b))),
         _ => return Err(unsupported("unsupported exact compile-time operator")),
     };
     value.ok_or_else(|| arithmetic("invalid exact compile-time arithmetic"))

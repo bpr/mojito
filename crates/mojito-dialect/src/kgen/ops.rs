@@ -44,14 +44,12 @@ use pliron::verify_err;
 
 use crate::declaration::InlineLevel;
 
-use mojito_types::origin::CallableEnvironment;
-
 use super::declared_signature::verify_declaration;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::param::domain::spelled_type;
 use super::pog::{PogList, VariadicKind};
 use super::types::{FuncType, GeneratorType, ParamType, ParamTypeBody, PointerType};
-use crate::lit::signature::FnOriginMetadata;
+use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::location::without_arguments;
 use crate::mojito::slot::{ATTR_KEY_MOJITO_SLOTS, referent};
 use crate::mojito::{
@@ -558,7 +556,10 @@ pub fn concrete_signature(
             conventions.len()
         );
     }
-    let origins = FnOriginMetadata::import(ctx, &CallableEnvironment::default(), 0)?;
+    let origins = FnOriginMetadata {
+        implicit_origins: 0,
+        environment: PayloadEnvironment::Default,
+    };
     let metadata = FnMetadata {
         conventions,
         effects,

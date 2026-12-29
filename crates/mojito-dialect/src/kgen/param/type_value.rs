@@ -10,14 +10,14 @@ use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
 
 use mojito_types::param_expr::ReflectError;
-use mojito_types::types::Ty;
 
-use super::domain::{closed_type, spelled_type};
+use super::domain::spelled_type;
 use super::value::{PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect, PayloadTypeName};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
+use crate::named_types;
 use crate::types::dyn_cast;
 
 /// The type `ty` as a parameter of the type `kind`, `!kgen.type` or a trait:
@@ -66,8 +66,8 @@ pub fn type_expr(ctx: &Context, ty: TypeHandle) -> ParamKey {
 /// answers.
 pub fn reflect(ctx: &Context, subject: ParamKey, query: PayloadReflect) -> ParamKey {
     let ty = match &query {
-        PayloadReflect::IsStruct => closed_type(ctx, &Ty::bool()),
-        PayloadReflect::FieldCount | PayloadReflect::FieldIndex(_) => closed_type(ctx, &Ty::int()),
+        PayloadReflect::IsStruct => named_types::bool(ctx),
+        PayloadReflect::FieldCount | PayloadReflect::FieldIndex(_) => named_types::int(ctx),
         PayloadReflect::FieldTypes => ParamListType::get(ctx, TypeType::get(ctx).into()).into(),
         PayloadReflect::FieldNames => ParamListType::get(ctx, StringType::get(ctx).into()).into(),
         PayloadReflect::FieldNamed(_) => TypeType::get(ctx).into(),

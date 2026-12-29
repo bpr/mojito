@@ -920,12 +920,11 @@ fn level_fields(
 mod tests {
     use mojito_ast::ast::ArgConvention;
     use mojito_ast::call::CallLayout;
-    use mojito_types::types::Ty;
 
     use super::*;
     use crate::call_contract::{Input, InputAddress};
-    use crate::kgen::param::domain::closed_type;
     use crate::lit::types as lit;
+    use crate::named_types;
 
     fn tuple(ctx: &Context, items: Vec<TypeHandle>) -> TypeHandle {
         StructType::get(ctx, items).into()
@@ -1122,7 +1121,7 @@ mod tests {
     fn consuming_receivers_are_droppable_roots_of_the_callee() {
         let ctx = &Context::new();
         let input = |convention| Input {
-            ty: closed_type(ctx, &Ty::int()),
+            ty: named_types::int(ctx),
             convention,
             reference: false,
             writes: false,

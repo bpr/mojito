@@ -20,6 +20,7 @@
 //! expression, typed by its own type (`Bool`, a gap the note lists).
 
 use crate::mojito::IndexType;
+use crate::named_types;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
@@ -43,7 +44,7 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::param_expr::ParamError;
-use mojito_types::types::{Ty, is_nominal_instance};
+use mojito_types::types::is_nominal_instance;
 
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::boolean::truth;
@@ -51,9 +52,7 @@ use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
 use super::param::value::PayloadValue;
 use super::param::{ParamAttr, ParamKey, PayloadNode};
 use super::pog::OptionalType;
-use super::types::{
-    GeneratorType, ParamListType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
-};
+use super::types::{GeneratorType, ParamListType, SimdType, StringType};
 use crate::attr_type_replacer::Replacement;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
@@ -68,7 +67,7 @@ use crate::mojito::constant::{
 };
 use crate::pop::memory::holds_reference;
 use crate::type_facts::has_no_llvm_type;
-use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 use crate::value::Const;
 
 pliron::dict_key!(
@@ -743,8 +742,7 @@ impl Verify for SourceLocOp {
             );
         };
         let count = count.get_type(ctx);
-        let int = import_type(ctx, &Ty::int())?;
-        if !isa::<IndexType>(ctx, count) && count != int {
+        if !isa::<IndexType>(ctx, count) && count != named_types::int(ctx) {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.source_loc`'s `inlineCount` is an `index`, not {}",
@@ -822,12 +820,7 @@ pub fn decided_condition(ctx: &Context, cond: &ParamAttr) -> Option<bool> {
 
 /// `!kgen.scalar<bool>`.
 pub fn bool_scalar(ctx: &Context) -> TypeHandle {
-    SimdType::get(
-        ctx,
-        SimdWidthSlot::Known(1),
-        SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool)),
-    )
-    .into()
+    SimdType::scalar(ctx, Dtype::Bool)
 }
 
 /// Set `constant` on `op` under `value_key`, its form gap, if any, under

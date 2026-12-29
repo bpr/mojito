@@ -3,15 +3,13 @@
 //! of `ParamOperatorAttr::get`.
 
 use pliron::context::Context;
-use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_types::ct::CtLane;
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{KGEN_STRING_TYPE_SPELLING, Ty, static_string_address_ty, storage_ty};
+use mojito_types::types::KGEN_STRING_TYPE_SPELLING;
 
 use super::ParamKey;
-use super::domain::closed_type;
 use super::operator::node;
 use super::scalar::{unsupported, vector};
 use super::value::{
@@ -19,6 +17,8 @@ use super::value::{
     typed_constant,
 };
 use crate::kgen::types::StringType;
+use crate::lit::application::{scalar, static_pointer};
+use crate::pop::scalar::index_scalar;
 
 /// `op`, `data_to_str` over a string view and a list of views, or
 /// `#pop.string_concat` over two strings: the `!kgen.string` of their text
@@ -50,12 +50,11 @@ pub fn joined_text(
 /// its bytes once the string is constant, and otherwise the node.
 pub fn string_read(ctx: &Context, op: ParamOp, string: ParamKey) -> Result<ParamKey, ParamError> {
     let sizes = op == ParamOp::StringSize;
-    let result = if sizes {
-        storage_ty(&Ty::int())
+    let ty = if sizes {
+        index_scalar(ctx)
     } else {
-        static_string_address_ty()
+        static_pointer(ctx, scalar(ctx, Dtype::UInt8))
     };
-    let ty: TypeHandle = closed_type(ctx, &result);
     let Some(value) = string.get(ctx).node.as_constant() else {
         return Ok(node(ctx, ty, op, vec![string]));
     };

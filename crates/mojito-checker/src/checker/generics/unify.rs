@@ -335,9 +335,8 @@ impl ValueSolver<'_, '_> {
         {
             if let PayloadAddressSpace::Expr(key) = space
                 && let Some(binder) = read_binder(ctx, key)
-                && let Some(space) = address_space_key(ctx, &actual_space)
             {
-                self.bind(binder, space);
+                self.bind(binder, address_space_key(ctx, &actual_space));
             }
             return self.solve(element, actual_element);
         }
@@ -440,9 +439,7 @@ impl ValueSolver<'_, '_> {
             return;
         };
         if let Some(binder) = read_binder(ctx, *length) {
-            if let Some(value) = width_key(ctx, width) {
-                self.bind(binder, value);
-            }
+            self.bind(binder, width_key(ctx, width));
         } else if let SimdWidthSlot::Expr(actual) = width {
             self.applied(*length, *actual);
         }

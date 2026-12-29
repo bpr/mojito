@@ -10,6 +10,7 @@ use super::func::FnMetadata;
 use super::param::{ParamKey, PayloadBinder};
 use super::pog::{DeclExtra, PogList};
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
+use mojito_ast::ast::Dtype;
 
 /// `!kgen.none`: the type of `None`.
 #[pliron_type(name = "kgen.none", format, generate_get = true, verifier = "succ")]
@@ -58,6 +59,14 @@ pub struct TypeType;
 pub struct SimdType {
     pub width: SimdWidthSlot,
     pub dtype: SimdDtypeSlot,
+}
+
+impl SimdType {
+    /// `!kgen.scalar<dtype>`, the storage of one lane of `dtype`.
+    pub fn scalar(ctx: &Context, dtype: Dtype) -> TypeHandle {
+        let dtype = SimdDtypeSlot::Known(PayloadDtype(dtype));
+        Self::get(ctx, SimdWidthSlot::Known(1), dtype).into()
+    }
 }
 
 /// A `!kgen.simd`'s size: a lane count, or the `SIMDLength`-valued

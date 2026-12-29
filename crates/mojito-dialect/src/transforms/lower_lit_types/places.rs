@@ -25,7 +25,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::{Ty, storage_ty};
 
 use super::Walk;
 use crate::export::value_register;
@@ -34,7 +33,7 @@ use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::param::ParamAttr;
-use crate::kgen::param::domain::{closed_type, spelled_type};
+use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{PointerType, VariantType};
@@ -48,7 +47,7 @@ use crate::mojito::slot::{
 };
 use crate::place::Place;
 use crate::pop::memory::{ArrayGepOp, LoadOp, StoreOp, address_parts, pointer_layout};
-use crate::pop::scalar::OffsetOp;
+use crate::pop::scalar::{OffsetOp, index_scalar};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::pop::variant::VariantBitcastOp;
 use crate::type_facts::simd_storage;
@@ -367,7 +366,7 @@ impl Walk<'_, '_> {
             if !matches!(size, ArraySizeSlot::Known(size) if within(size)) {
                 return Err(absent());
             }
-            let int = closed_type(ctx, &storage_ty(&Ty::int()));
+            let int = index_scalar(ctx);
             let k = PayloadValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
             let constant = ParamAttr::constant(ctx, int, k);
             let made = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
@@ -439,7 +438,7 @@ impl Walk<'_, '_> {
         first: Value,
         index: Value,
     ) -> Result<Value> {
-        let int = closed_type(ctx, &storage_ty(&Ty::int()));
+        let int = index_scalar(ctx);
         let index_ty = index.get_type(ctx);
         let delta = if same_type(ctx, index_ty, int) {
             index

@@ -36,16 +36,14 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::Ty;
-
 use super::call::OptionalBound;
 use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
-use crate::kgen::param::domain::{is_numeric_literal, spelled_type};
+use crate::kgen::param::domain::{is_numeric_literal, is_struct, spelled_type};
 use crate::pop::scalar::operator_folds;
 use crate::type_facts::contains_type_param;
-use crate::types::import_type;
+use mojito_ast::lang_items::LangItem;
 
 pliron::dict_key!(
     /// The key of a `fastmathFlags` constant's form
@@ -170,7 +168,7 @@ impl SideEffects for ScalarTruthOp {
 impl Verify for ScalarTruthOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let ty = self.get_result(ctx).get_type(ctx);
-        if import_type(ctx, &Ty::bool()).is_ok_and(|bool| bool == ty) {
+        if is_struct(ctx, ty, LangItem::Bool) {
             return Ok(());
         }
         verify_err!(

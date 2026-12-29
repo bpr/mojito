@@ -645,10 +645,9 @@ mod tests {
         passes_positionally,
     };
     use mojito_common::literal::IntLiteral;
-    use mojito_dialect::kgen::param::domain::closed_type;
     use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
+    use mojito_dialect::named_types;
     use mojito_dialect::value::Const;
-    use mojito_types::types::Ty;
 
     use crate::call_shape::tests::{context, declaration, shape};
 
@@ -671,14 +670,14 @@ mod tests {
             panic!("one slot is left out, not {}", omitted.len());
         };
         assert_eq!((default.slot, default.name.as_str()), (1, "b"));
-        assert_eq!(default.ty, closed_type(&ctx, &Ty::int()));
+        assert_eq!(default.ty, named_types::int(&ctx));
         assert!(!default.owned);
         let OmittedDefault::Constant(literal) = default.default else {
             panic!("a literal default is a constant");
         };
         assert_eq!(
             literal_type(&ctx, literal),
-            closed_type(&ctx, &Ty::int_literal_of(&IntLiteral::from(2)))
+            named_types::int_literal(&ctx, &IntLiteral::from(2))
         );
         assert!(matches!(
             literal_constant(&ctx, literal),

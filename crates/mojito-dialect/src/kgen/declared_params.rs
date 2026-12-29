@@ -18,11 +18,12 @@ use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
+use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::param_expr::{ParamId, ParamRef};
-use mojito_types::types::{Ty, binds_pack_elementwise};
+use mojito_types::types::binds_pack_elementwise;
 
 use super::param::boolean::read_binder;
-use super::param::domain::{closed_type, is_function, value_type};
+use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
 use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic, unsolved};
 use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
@@ -35,6 +36,7 @@ use super::pog::{
     OptionalType, PassingKind, PogDefault, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::param::boolean::bool_constant;
 use crate::lit::origin::{OriginKey, OriginPayload, static_mutability};
 use crate::lit::types::{OriginMutSlot, OriginSetType, OriginType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
@@ -650,14 +652,7 @@ impl DeclaredParam<'_> {
             DeclExtra::Origin { lit: true, .. } => self.input,
             DeclExtra::Origin { origin, .. } => {
                 dyn_cast::<OriginType>(ctx, self.input).map_or(self.input, |ty| {
-                    let mutability = match &ty.0 {
-                        OriginMutSlot::Known(mutable) => constant(
-                            ctx,
-                            closed_type(ctx, &Ty::bool()),
-                            PayloadValue::Bool(*mutable),
-                        ),
-                        OriginMutSlot::Expr(read) => *read,
-                    };
+                    let mutability = ty.0.argument(ctx);
                     let own = PayloadTyArg::Origin {
                         origin: Uniqued::new(ctx, OriginPayload::Binder(*origin)),
                         kind: PayloadOriginKind::Origin,
@@ -718,8 +713,7 @@ impl DeclaredParam<'_> {
         if let Some(mutable) = static_mutability(ctx, origin)
             && let Some(binder) = self.mutability_binder(ctx)
         {
-            let bool = closed_type(ctx, &Ty::bool());
-            let decided = constant(ctx, bool, PayloadValue::Bool(mutable));
+            let decided = bool_constant(ctx, BoolDomain::Bool, mutable);
             evaluator.set_decl_binding(&binder.owner, binder.slot, decided);
         }
         evaluator.rebound_type(ctx, self.value_type(ctx)).ok()

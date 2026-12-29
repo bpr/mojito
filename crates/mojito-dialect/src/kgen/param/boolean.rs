@@ -14,13 +14,14 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::{CtLane, MLIR_VALUE_FIELD};
 use mojito_types::param_expr::domain::BoolDomain;
 use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION};
-use mojito_types::types::Ty;
 
-use super::domain::{bool_domain, closed_type, erased, same_kind, spelled};
+use super::domain::{bool_domain, erased, same_kind, spelled};
 use super::operator::node;
 use super::struct_value::{apply, creation, one_field, read};
 use super::value::{PayloadLane, PayloadValue, constant};
 use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
+use crate::kgen::types::SimdType;
+use crate::named_types;
 use crate::types::PayloadDtype;
 
 /// `and` or `or`: flattened, constants folded, duplicates dropped, and
@@ -168,7 +169,7 @@ pub fn short_circuit(
 /// cast is its operand, and any other operand is one atom. A `Bool` operand
 /// casts its storage.
 pub fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
-    let i1 = closed_type(ctx, &Ty::i1());
+    let i1 = named_types::i1(ctx);
     let storage = domain_type(ctx, BoolDomain::Storage);
     let ty = operand.get(ctx).ty;
     let (operand, to, inverse) = match op {
@@ -336,7 +337,10 @@ pub fn bool_constant(ctx: &Context, domain: BoolDomain, value: bool) -> ParamKey
 
 /// The type of a value of `domain`.
 pub fn domain_type(ctx: &Context, domain: BoolDomain) -> TypeHandle {
-    closed_type(ctx, &domain.ty())
+    match domain {
+        BoolDomain::Bool => named_types::bool(ctx),
+        BoolDomain::Storage => SimdType::scalar(ctx, Dtype::Bool),
+    }
 }
 
 /// The one `Bool` domain every operand is in, if any.
@@ -374,7 +378,7 @@ fn require_shared_domain(
         None => Ok(domain),
         Some(operand) => Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
-            expected: domain.meta().to_string(),
+            expected: spelled(ctx, domain_type(ctx, domain)),
             found: spelled(ctx, operand.get(ctx).ty),
         }),
     }

@@ -119,7 +119,7 @@ const fn lane_size(dtype: Dtype) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mojito_dialect::kgen::param::domain::closed_type;
+    use mojito_dialect::types::import_type;
     use mojito_types::types::{Ty, TyKind};
 
     fn shape(dtype: Dtype, width: usize) -> Shape {
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn a_lane_type_has_its_shape() {
         let ctx = Context::new();
-        let shape_of = |ty: &Ty| Shape::of(&ctx, closed_type(&ctx, ty));
+        let shape_of = |ty: &Ty| Shape::of(&ctx, import_type(&ctx, ty).expect("imports"));
         assert_eq!(shape_of(&Ty::int()), Some(shape(Dtype::Int, 1)));
         assert_eq!(shape_of(&Ty::bool()), Some(shape(Dtype::Bool, 1)));
         assert_eq!(shape_of(&TyKind::Index.into()), Some(shape(Dtype::Int, 1)));

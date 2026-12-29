@@ -414,12 +414,12 @@ fn leaves_unbound(
 #[cfg(test)]
 mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
-    use mojito_dialect::kgen::param::domain::closed_type;
     use mojito_dialect::kgen::param::list::{concat, type_list};
     use mojito_dialect::kgen::param::{ParamKey, import_param};
     use mojito_dialect::kgen::types::{ParamType, ParamTypeBody};
+    use mojito_dialect::named_types;
     use mojito_dialect::place::{Place, Proj};
-    use mojito_dialect::types::PayloadTyArg;
+    use mojito_dialect::types::{PayloadTyArg, import_type};
     use mojito_types::param_expr::{MetaTy, ParamContext, ParamId, ParamRef};
     use mojito_types::types::{Ty, TyKind};
     use pliron::context::Context;
@@ -493,7 +493,7 @@ mod tests {
             }],
             self_type: None,
         };
-        (closed_type(ctx, &element), bindings)
+        (import_type(ctx, &element).expect("imports"), bindings)
     }
 
     fn open_pack(ctx: &Context, owner: &str) -> ParamKey {
@@ -502,8 +502,8 @@ mod tests {
         import_param(ctx, &list).expect("imports").0
     }
 
-    fn known(ctx: &Context, types: &[Ty]) -> ParamKey {
-        let types: Vec<TypeHandle> = types.iter().map(|ty| closed_type(ctx, ty)).collect();
+    fn known(ctx: &Context, types: &[fn(&Context) -> TypeHandle]) -> ParamKey {
+        let types: Vec<TypeHandle> = types.iter().map(|ty| ty(ctx)).collect();
         type_list(ctx, &types)
     }
 
@@ -513,23 +513,25 @@ mod tests {
         let (element, bindings) = concatenating(
             &ctx,
             &[
-                known(&ctx, &[Ty::int(), Ty::bool()]),
+                known(&ctx, &[named_types::int, named_types::bool]),
                 open_pack(&ctx, "caller"),
                 open_pack(&ctx, "other"),
-                known(&ctx, &[Ty::float64()]),
+                known(&ctx, &[named_types::float64]),
             ],
         );
         let concatenation =
             Concatenation::of(&ctx, element, &bindings, &[false, false, true, true, false])
                 .expect("the call concatenates");
-        let ty = |ty: Ty| closed_type(&ctx, &ty);
         assert_eq!(
             concatenation.segments,
             vec![
-                Segment::Run(vec![(0, ty(Ty::int())), (1, ty(Ty::bool()))]),
+                Segment::Run(vec![
+                    (0, named_types::int(&ctx)),
+                    (1, named_types::bool(&ctx))
+                ]),
                 Segment::Unpacked(2),
                 Segment::Unpacked(3),
-                Segment::Run(vec![(4, ty(Ty::float64()))]),
+                Segment::Run(vec![(4, named_types::float64(&ctx))]),
             ]
         );
     }
@@ -537,7 +539,7 @@ mod tests {
     #[test]
     fn a_binding_of_other_segments_is_no_concatenation() {
         let ctx = context();
-        let lists = [known(&ctx, &[Ty::int()]), open_pack(&ctx, "caller")];
+        let lists = [known(&ctx, &[named_types::int]), open_pack(&ctx, "caller")];
         let (element, bindings) = concatenating(&ctx, &lists);
         let of = |unpacked: &[bool]| Concatenation::of(&ctx, element, &bindings, unpacked);
         assert!(of(&[false, true]).is_some());
@@ -549,7 +551,7 @@ mod tests {
     #[test]
     fn whole_slots_are_kept_arguments_then_latest_first_once_and_parts_each_time() {
         let ctx = Context::new();
-        let int = closed_type(&ctx, &Ty::int());
+        let int = named_types::int(&ctx);
         let part = |root| {
             let mut place = Place::root(root, Some(int));
             place.project(Proj::Field("x".into()), int);

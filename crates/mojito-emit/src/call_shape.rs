@@ -206,9 +206,8 @@ pub mod tests {
     };
     use mojito_dialect::kgen::decl::import_declaration;
     use mojito_dialect::kgen::module::Callee;
-    use mojito_dialect::kgen::param::domain::closed_type;
     use mojito_dialect::kgen::pog::ArgDefaultKey;
-    use mojito_types::types::Ty;
+    use mojito_dialect::named_types;
     use pliron::context::Context;
 
     /// A context with the dialects registered.
@@ -228,7 +227,7 @@ pub mod tests {
         keyword_only: Option<usize>,
         variadic: bool,
     ) -> DeclaredFunction {
-        let int = closed_type(ctx, &Ty::int());
+        let int = named_types::int(ctx);
         let two = ArgDefaultKey::new(ctx, (&CheckedConst::Int(IntLiteral::from(2))).into());
         let params = names.iter().map(|name| ((*name).to_string(), int));
         let positional = DeclaredFunction::positional(ctx, "f", params, int);

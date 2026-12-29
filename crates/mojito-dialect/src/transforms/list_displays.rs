@@ -19,7 +19,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_ast::lang_items::{LangItem, LangMethod};
-use mojito_types::types::Ty;
 
 use crate::import::pointer_conversion;
 use crate::kgen::call::{CallOp, FuncSymbolAttr};
@@ -27,11 +26,11 @@ use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamAttr;
-use crate::kgen::param::domain::closed_type;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType, PointerType};
 use crate::mojito::call::CallAttr;
+use crate::named_types;
 use crate::pop::array::ArrayCreateOp;
 use crate::pop::memory::{StackAllocLifetimeStartOp, StackAllocationOp, StoreOp};
 use crate::rewriter::PatternRewriter;
@@ -98,7 +97,7 @@ pub fn construct_display(
     let none = NoneType::get(ctx).into();
     let value = ParamAttr::constant(ctx, none, PayloadValue::None);
     let none = writer.constant(ctx, value.into(), none);
-    let none_type = closed_type(ctx, &Ty::none_type());
+    let none_type = named_types::none_type(ctx);
     let marker = writer.call(
         ctx,
         (LangMethod::NoneFromNone.symbol(), Vec::new()),

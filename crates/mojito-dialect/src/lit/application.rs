@@ -16,28 +16,26 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::ct::CtValue;
 use mojito_types::param_expr::ParamError;
 use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::{
-    ADDRESS_SPACE_VALUE_FIELD, address_space_ty, address_space_value, binds_pack_elementwise,
-    dtype_value, simd_length_ty, simd_length_value,
-};
+use mojito_types::types::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
 
-use super::origin::{OriginKey, OriginPayload};
+use super::origin::{OriginKey, static_at, untracked};
 use super::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
-    closed_type, dtype_value as dtype_of_value, is_simd_length, is_struct, spelled,
+    address_space_constant, dtype_constant, dtype_value as dtype_of_value, is_simd_length,
+    is_struct, length_constant, spelled,
 };
 use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::scalar::integer_value;
 use crate::kgen::param::struct_value::field;
-use crate::kgen::param::value::{PayloadValue, constant_of, hole, import_value, spelled_value};
+use crate::kgen::param::value::{PayloadValue, constant, constant_of, hole, spelled_value};
 use crate::kgen::param::{ParamKey, PayloadHole, PayloadNode};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
+use crate::named_types;
 use crate::pop::memory::PointerStruct;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast};
 
@@ -95,7 +93,7 @@ impl PayloadAddressSpace {
     /// The `address_space=_` wildcard of an initialized local's annotation,
     /// which the initializer's space solves.
     pub fn inferred(ctx: &Context) -> Self {
-        let ty = closed_type(ctx, &address_space_ty());
+        let ty = named_types::address_space(ctx);
         Self::Expr(hole(ctx, PayloadHole::Unbound, ty))
     }
 
@@ -107,46 +105,30 @@ impl PayloadAddressSpace {
 }
 
 /// `Scalar[dtype]`, the vector of one lane.
-///
-/// # Panics
-///
-/// When a known dtype or lane count is no constant, which each is.
 pub fn scalar(ctx: &Context, dtype: Dtype) -> TypeHandle {
-    let slots = [dtype_value(dtype), simd_length_value(1)].map(|slot| {
-        PayloadTyArg::Val(closed(ctx, &slot).expect("a known slot of a vector is a constant"))
-    });
+    simd(ctx, dtype, 1)
+}
+
+/// `SIMD[dtype, lanes]` of a known dtype and lane count.
+pub fn simd(ctx: &Context, dtype: Dtype, lanes: i64) -> TypeHandle {
+    let slots = [known_dtype(ctx, dtype), known_length(ctx, lanes)].map(PayloadTyArg::Val);
     StructType::get(ctx, LangItem::Simd.linked().to_string(), slots.to_vec()).into()
 }
 
 /// The `Pointer` to `element` at the untracked, mutable origin, in
 /// `address_space`.
-///
-/// # Panics
-///
-/// When a known address space is no constant, which each is.
 pub fn untracked_pointer(
     ctx: &Context,
     element: TypeHandle,
     address_space: &PayloadAddressSpace,
 ) -> TypeHandle {
-    let slot = OriginMutSlot::Known(true);
-    let origin = OriginPayload::Untracked(OriginType::get(ctx, slot).into());
-    let space = match address_space {
-        PayloadAddressSpace::Known(known) => {
-            closed(ctx, &address_space_value(*known)).expect("a known address space is a constant")
-        }
-        PayloadAddressSpace::Expr(space) => *space,
-    };
-    let args = vec![
-        PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, true)),
-        PayloadTyArg::Ty(element),
-        PayloadTyArg::Origin {
-            origin: OriginKey::new(ctx, origin),
-            kind: PayloadOriginKind::Origin,
-        },
-        PayloadTyArg::Val(space),
-    ];
-    application(ctx, LangItem::Pointer.linked(), args)
+    pointer_at(ctx, element, (untracked(ctx, true), true), address_space)
+}
+
+/// The `Pointer` to an immutable `element` in static storage.
+pub fn static_pointer(ctx: &Context, element: TypeHandle) -> TypeHandle {
+    let origin = static_at(ctx, false).origin;
+    pointer_at(ctx, element, (origin, false), &PayloadAddressSpace::GENERIC)
 }
 
 /// The `Pointer` over the reference `held`, in its canonical form.
@@ -159,7 +141,7 @@ pub fn pointer_over(ctx: &Context, held: &RefType) -> Option<TypeHandle> {
 pub fn vector(ctx: &Context, dtype: &SimdDtypeSlot, width: &SimdWidthSlot) -> Option<TypeHandle> {
     let args = vec![
         PayloadTyArg::Val(dtype_key(ctx, dtype)?),
-        PayloadTyArg::Val(width_key(ctx, width)?),
+        PayloadTyArg::Val(width_key(ctx, width)),
     ];
     Some(application(ctx, LangItem::Simd.linked(), args))
 }
@@ -168,7 +150,7 @@ pub fn vector(ctx: &Context, dtype: &SimdDtypeSlot, width: &SimdWidthSlot) -> Op
 /// `None` for KGEN's `address`, which no `DType` is.
 pub fn dtype_key(ctx: &Context, dtype: &SimdDtypeSlot) -> Option<ParamKey> {
     match dtype {
-        SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, *known),
+        SimdDtypeSlot::Known(PayloadDtype(known)) => Some(known_dtype(ctx, *known)),
         SimdDtypeSlot::Expr(dtype) => Some(*dtype),
         SimdDtypeSlot::Address => None,
     }
@@ -176,19 +158,22 @@ pub fn dtype_key(ctx: &Context, dtype: &SimdDtypeSlot) -> Option<ParamKey> {
 
 /// The `SIMDLength` value the slot `width` holds, the inverse of
 /// [`width_slot`].
-pub fn width_key(ctx: &Context, width: &SimdWidthSlot) -> Option<ParamKey> {
+pub fn width_key(ctx: &Context, width: &SimdWidthSlot) -> ParamKey {
     match width {
-        SimdWidthSlot::Known(lanes) => closed(ctx, &simd_length_value(*lanes)),
-        SimdWidthSlot::Expr(length) => Some(*length),
+        SimdWidthSlot::Known(lanes) => known_length(ctx, *lanes),
+        SimdWidthSlot::Expr(length) => *length,
     }
 }
 
 /// The `AddressSpace` value the slot `space` holds, the inverse of
 /// [`address_space_slot`].
-pub fn address_space_key(ctx: &Context, space: &PayloadAddressSpace) -> Option<ParamKey> {
+pub fn address_space_key(ctx: &Context, space: &PayloadAddressSpace) -> ParamKey {
     match space {
-        PayloadAddressSpace::Known(known) => closed(ctx, &address_space_value(*known)),
-        PayloadAddressSpace::Expr(space) => Some(*space),
+        PayloadAddressSpace::Known(known) => {
+            let ty = named_types::address_space(ctx);
+            constant(ctx, ty, address_space_constant(*known))
+        }
+        PayloadAddressSpace::Expr(space) => *space,
     }
 }
 
@@ -237,7 +222,7 @@ pub fn address_space_slot(
             found: spelled(ctx, ty),
         });
     }
-    let length_ty = closed_type(ctx, &simd_length_ty());
+    let length_ty = named_types::simd_length(ctx);
     let known = field(ctx, space, ADDRESS_SPACE_VALUE_FIELD, length_ty)
         .and_then(|index| match known_count(ctx, index) {
             Some(_) => Ok(index),
@@ -266,10 +251,10 @@ fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadT
         return None;
     }
     let dtype = match dtype_slot(ctx, *dtype).ok()? {
-        SimdDtypeSlot::Known(PayloadDtype(known)) => dtype_constant(ctx, known)?,
+        SimdDtypeSlot::Known(PayloadDtype(known)) => known_dtype(ctx, known),
         _ => *dtype,
     };
-    let length = width_key(ctx, &width_slot(ctx, *length).ok()?)?;
+    let length = width_key(ctx, &width_slot(ctx, *length).ok()?);
     Some(vec![PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)])
 }
 
@@ -283,7 +268,7 @@ fn pointer_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<Payload
 
 /// The arguments of the `Pointer` over the reference `held`.
 fn reference_arguments(ctx: &Context, held: &RefType) -> Option<Vec<PayloadTyArg>> {
-    let space = address_space_key(ctx, &held.address_space)?;
+    let space = address_space_key(ctx, &held.address_space);
     let mutability = match dyn_cast::<OriginType>(ctx, held.origin.ty)?.0 {
         OriginMutSlot::Known(mutable) => bool_constant(ctx, BoolDomain::Bool, mutable),
         OriginMutSlot::Expr(read) => read,
@@ -326,13 +311,34 @@ fn literal_argument(
         .map(|slot| vec![PayloadTyArg::Val(slot)])
 }
 
-fn dtype_constant(ctx: &Context, dtype: Dtype) -> Option<ParamKey> {
-    closed(ctx, &dtype_value(dtype))
+/// The `Pointer` to `element` at `origin`, known to be mutable or not, in
+/// `address_space`.
+fn pointer_at(
+    ctx: &Context,
+    element: TypeHandle,
+    (origin, mutable): (OriginKey, bool),
+    address_space: &PayloadAddressSpace,
+) -> TypeHandle {
+    let args = vec![
+        PayloadTyArg::Val(bool_constant(ctx, BoolDomain::Bool, mutable)),
+        PayloadTyArg::Ty(element),
+        PayloadTyArg::Origin {
+            origin,
+            kind: PayloadOriginKind::Origin,
+        },
+        PayloadTyArg::Val(address_space_key(ctx, address_space)),
+    ];
+    application(ctx, LangItem::Pointer.linked(), args)
 }
 
-/// The constant the closed `value` is, typed by itself.
-fn closed(ctx: &Context, value: &CtValue) -> Option<ParamKey> {
-    constant_of(ctx, import_value(ctx, value).ok()?).ok()
+/// The `DType` value `dtype` is.
+fn known_dtype(ctx: &Context, dtype: Dtype) -> ParamKey {
+    constant(ctx, named_types::dtype(ctx), dtype_constant(dtype))
+}
+
+/// The `SIMDLength` value of `lanes` lanes.
+fn known_length(ctx: &Context, lanes: i64) -> ParamKey {
+    constant(ctx, named_types::simd_length(ctx), length_constant(lanes))
 }
 
 #[cfg(test)]

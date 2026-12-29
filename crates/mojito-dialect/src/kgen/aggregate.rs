@@ -17,6 +17,7 @@
 //! ([`verify_struct_creations`]).
 
 use crate::mojito::IndexType;
+use crate::named_types;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
@@ -36,7 +37,6 @@ use pliron::verify_err;
 
 use mojito_ast::ast::InfixOp;
 use mojito_ast::lang_items::LangItem;
-use mojito_types::types::Ty;
 
 use super::constant::{Constant, ConstantAttr, constant_of, replace_constant, set_constant};
 use super::declared_params::is_spread;
@@ -54,7 +54,7 @@ use crate::lit::types::{RefPackType, RefType, StructType as NominalStructType};
 use crate::mojito::aggregate::{ATTR_KEY_MOJITO_INDEX_FORM, FieldGetOp};
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::type_facts::{accessible_as, types_compatible};
-use crate::types::{dyn_cast, import_type, isa};
+use crate::types::{dyn_cast, isa};
 
 /// The elements of a literal struct type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -543,7 +543,7 @@ pub(crate) fn index_value(
         return verify_err!(op.loc(ctx), "`{name}` carries a `kgen.param_expr` `index`");
     };
     let ty = pliron::builtin::attr_interfaces::TypedAttrInterface::get_type(attr, ctx);
-    if !is_index(ctx, ty)? {
+    if !is_index(ctx, ty) {
         return verify_err!(
             op.loc(ctx),
             "`{name}`'s `index` is an `index`, not {}",
@@ -577,8 +577,8 @@ fn is_open(ctx: &Context, elements: &[TypeHandle]) -> bool {
 }
 
 /// Whether `ty` is upstream's `index`, or the `Int` struct.
-fn is_index(ctx: &Context, ty: TypeHandle) -> Result<bool> {
-    Ok(isa::<IndexType>(ctx, ty) || ty == import_type(ctx, &Ty::int())?)
+fn is_index(ctx: &Context, ty: TypeHandle) -> bool {
+    isa::<IndexType>(ctx, ty) || ty == named_types::int(ctx)
 }
 
 /// Each `kgen.struct_create` of a nominal `!lit.struct` beneath `op`,

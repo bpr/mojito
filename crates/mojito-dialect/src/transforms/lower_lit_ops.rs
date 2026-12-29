@@ -43,11 +43,11 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
-use mojito_ast::ast::{ArgConvention, Dtype, InfixOp};
+use mojito_ast::ast::{ArgConvention, InfixOp};
 use mojito_common::timing;
 use mojito_types::ct::MLIR_VALUE_FIELD;
-use mojito_types::types::{Ty, kgen_simd_ty};
 
+use crate::call_contract::no_binders;
 use crate::consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
 };
@@ -57,13 +57,11 @@ use crate::fold::defined_by;
 use crate::import::import_pop_binary;
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{CallOp, CallParamOp};
-use crate::kgen::constant::ParamConstantOp;
-use crate::kgen::func::import_generator;
+use crate::kgen::constant::{ParamConstantOp, bool_scalar};
 use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::param::ParamAttr;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::types::NoneType;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
 use crate::lit::types::RefType;
@@ -78,13 +76,14 @@ use crate::mojito::loan::{InteriorsInvalidateOp, LoansEstablishOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::ScalarTruthOp;
 use crate::mojito::slot::is_place_step;
+use crate::named_types;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, nested_ops, operands, results};
 use crate::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
 use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::{lower_drop, plain_gap};
 use crate::transforms::trivial_types::TrivialTypes;
-use crate::types::{import_type, isa};
+use crate::types::isa;
 
 /// The op phase over each body of `module`. Returns the symbol of each function it changed, in the
 /// module's order.
@@ -411,14 +410,14 @@ fn lower_truth_tests(
                 zero,
             } => (storage, in_storage, zero),
         };
-        let mask_type = import_type(ctx, &kgen_simd_ty(Dtype::Bool, 1))?;
+        let mask_type = bool_scalar(ctx);
         // `Self(0)` at a symbolic `dtype` is `#pop.int_literal_convert<0>`
         // at the storage, which each instance folds.
         let (literal, zero) = if let Some(zero) = zero {
             (None, constant(ctx, zero, storage))
         } else {
             let literal = zero_literal();
-            let literal_type = import_type(ctx, &Ty::int_literal_of(&literal))?;
+            let literal_type = named_types::int_literal(ctx, &literal);
             let literal = constant(
                 ctx,
                 PayloadValue::IntLiteral(literal.to_string()),
@@ -524,7 +523,7 @@ fn destroy_witness_call(
         result_adapter: PayloadResultAdapter::import(None),
         recv_writes: true,
         receiver_convention: OptionalConvention::import(Some(ArgConvention::Deinit)),
-        param_decls: import_generator(ctx, &[], NoneType::get(ctx).into())?,
+        param_decls: no_binders(ctx),
         instantiated_args: Vec::new(),
         spread: import_spread(None)?,
         param_args: Vec::new(),

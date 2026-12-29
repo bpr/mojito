@@ -13,10 +13,9 @@ use mojito_ast::lang_items::LangMethod;
 use mojito_common::literal::FloatLiteral;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::Ty;
 
 use super::domain::{
-    closed_type, int_domain, known, lane_type, spelled, spelled_type, storage, value_type, vector,
+    int_domain, known, lane_type, spelled, spelled_type, storage, value_type, vector,
 };
 use super::operator::node;
 use super::scalar::{lane_vector, unsupported};
@@ -27,6 +26,7 @@ use super::value::{
 use super::{ParamKey, ParamPayload, PayloadField, PayloadNode};
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
+use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 
 /// `op`, `#pop.int_literal_convert` or `#pop<float_literal_convert>`, of
@@ -93,7 +93,7 @@ pub fn literal_attribute(
     let (operand, ty) = match op {
         ParamOp::IntToFloatLiteral => (int, float),
         ParamOp::FloatToIntLiteral => (float, int),
-        _ => (float, closed_type(ctx, &Ty::bool())),
+        _ => (float, named_types::bool(ctx)),
     };
     require_type(ctx, op, literal, operand)?;
     let folded = match literal.get(ctx).node.as_constant() {

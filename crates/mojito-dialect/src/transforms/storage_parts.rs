@@ -22,7 +22,6 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use mojito_types::symbol_ref::SymbolRef;
-use mojito_types::types::Ty;
 
 use crate::hlcf::ops::{IfOp, YieldOp};
 use crate::import::pointer_conversion;
@@ -34,12 +33,13 @@ use crate::lit::types::{OriginMutSlot, RefType};
 use crate::location::value_location;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::variant::VariantCopyOp;
+use crate::named_types;
 use crate::pop::memory::LoadOp;
 use crate::pop::variant::VariantBitcastOp;
 use crate::rewriter::PatternRewriter;
 use crate::storage_parts::{DestroyedPart, Destruction};
 use crate::transforms::lifecycle_calls::{member_symbol, plain_gap};
-use crate::types::{PayloadAddressSpace, import_type};
+use crate::types::PayloadAddressSpace;
 
 /// Write the destroy `call`, of storage of type `element` through the
 /// reference it passes, as the `destruction` its parts run, and erase it.
@@ -216,7 +216,7 @@ impl PartWriter<'_, '_> {
         (address, storage): (Value, Value),
         part: &DestroyedPart,
     ) -> Result<()> {
-        let holds = self.holds(ctx, place, storage, index(part))?;
+        let holds = self.holds(ctx, place, storage, index(part));
         let test = IfOp::new(ctx, holds, Vec::new(), 0).get_operation();
         self.rewriter.locate_at(ctx, self.site, test);
         self.insert(ctx, place, test);
@@ -252,7 +252,7 @@ impl PartWriter<'_, '_> {
         if first + 1 >= switch.constructors.len() {
             return Ok(payload_copy(ctx));
         }
-        let holds = self.holds(ctx, place, switch.storage, GepIndex::Known(first as u64))?;
+        let holds = self.holds(ctx, place, switch.storage, GepIndex::Known(first as u64));
         let test = IfOp::new(ctx, holds, vec![switch.ty], 0).get_operation();
         let arm = new_arm(ctx, test, 0);
         let copied = payload_copy(ctx);
@@ -266,16 +266,10 @@ impl PartWriter<'_, '_> {
     }
 
     /// Whether the `Variant` `storage` holds alternative `index`.
-    fn holds(
-        &mut self,
-        ctx: &mut Context,
-        place: Place,
-        storage: Value,
-        index: GepIndex,
-    ) -> Result<Value> {
-        let bool = import_type(ctx, &Ty::bool())?;
+    fn holds(&mut self, ctx: &mut Context, place: Place, storage: Value, index: GepIndex) -> Value {
+        let bool = named_types::bool(ctx);
         let test = VariantIsOp::new(ctx, storage, index, bool).get_operation();
-        Ok(self.define(ctx, place, test))
+        self.define(ctx, place, test)
     }
 
     /// End `arm` in an `hlcf.yield` of `values`.

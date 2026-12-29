@@ -16,7 +16,6 @@ use pliron::builtin::attributes::{StringAttr, VecAttr};
 use pliron::builtin::op_interfaces::{
     IsTerminatorInterface, NResultsInterface, SingleBlockRegionInterface,
 };
-use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
@@ -31,7 +30,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
-use mojito_types::types::Ty;
 
 use super::interfaces::{
     ControlFlowNode, ControlFlowTarget, ControlFlowTerminator, ReturnLikeInterface, op_name,
@@ -41,13 +39,13 @@ use crate::kgen::constant::constant_bool;
 use crate::kgen::ops::{
     FuncOp, FunctionLikeInterface, GeneratorOp, body_function_type, returns_reference,
 };
-use crate::kgen::param::domain::spelled_type;
+use crate::kgen::param::domain::{is_bool_or_i1, spelled_type};
 use crate::kgen::param::{ParamAttr, ParamDeclAttr};
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mojito::slot::referent;
 use crate::place::LoopLabel;
 use crate::type_facts::types_compatible;
-use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
+use crate::types::{PayloadDtype, dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a loop's, a `break`'s, a `continue`'s, a `lit.try`'s, or
@@ -147,9 +145,7 @@ pub fn is_bool_scalar(ctx: &Context, ty: TypeHandle) -> bool {
 /// gap, the `Bool` struct or the `i1` an inlined `-> Bool` body returns, which
 /// Mojito's conditions are.
 pub fn is_condition(ctx: &Context, ty: TypeHandle) -> bool {
-    is_bool_scalar(ctx, ty)
-        || import_type(ctx, &Ty::bool()).is_ok_and(|bool| bool == ty)
-        || IntegerType::get(ctx, 1, Signedness::Signless).to_handle() == ty
+    is_bool_scalar(ctx, ty) || is_bool_or_i1(ctx, ty)
 }
 
 /// A new op of `T` with `results`, `operands`, and `regions` empty

@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A rule of the dialects builds each type and constant it names with the
+  dialects' own constructors (R3782), where it spelled a Rust `Ty` or `CtValue`
+  and imported it. `mojito_dialect::named_types` holds the types, which
+  `AstType` answers from too, and `kgen::param::domain::closed_type` is gone. A
+  reflected name no longer looks for values baked in a struct's symbol, which no
+  phase writes. No program's output changes.
+
 - A lowered declaration holds its parameter list, `where` clauses, members'
   values, and receiver's type as the nodes its op holds (R3781), where it held
   Rust `ParamDecl`s, `GenericConstraint`s, `ParamExpr`s, and a `RefTy` that the

@@ -33,10 +33,10 @@ use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
     SameOperandsAndResultType, SameOperandsType, SameResultsType,
 };
-use pliron::builtin::types::{IntegerType, Signedness};
 
 use crate::effects::{Effects, MemoryEffectsInterface};
 use crate::mojito::IndexType;
+use crate::named_types;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
@@ -53,8 +53,8 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use mojito_ast::ast::Dtype;
+use mojito_ast::lang_items::LangItem;
 use mojito_types::mlir::{CmpPredicate, LaneKinds};
-use mojito_types::types::{Ty, storage_ty};
 
 use crate::export::{ScalarForm, scalar_form};
 use crate::fold::rules::Side;
@@ -62,14 +62,14 @@ use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{is_bool_scalar, new_op};
 use crate::kgen::constant::{Constant, constant_of, set_constant};
-use crate::kgen::param::domain::{known, storage, vector};
+use crate::kgen::param::domain::{is_struct, known, storage, vector};
 use crate::kgen::types::{
     DTypeType, PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
 };
 use crate::mojito::scalar::ATTR_KEY_MOJITO_FASTMATH_FORM;
 use crate::pop::memory::pointer_struct;
 use crate::type_facts::held_alike;
-use crate::types::{PayloadDtype, dyn_cast, import_type, isa};
+use crate::types::{PayloadDtype, dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a compare's predicate ([`CmpPredAttr`], or
@@ -176,15 +176,15 @@ pub fn simd_lanes(ctx: &Context, ty: TypeHandle) -> Option<(SimdWidthSlot, Lanes
 pub fn builtin_of(ctx: &Context, dtype: Dtype) -> Option<TypeHandle> {
     Some(match dtype {
         Dtype::Int => IndexType::get(ctx).into(),
-        Dtype::Bool => IntegerType::get(ctx, 1, Signedness::Signless).into(),
-        Dtype::UInt8 => IntegerType::get(ctx, 8, Signedness::Unsigned).into(),
+        Dtype::Bool => named_types::i1(ctx),
+        Dtype::UInt8 => named_types::ui8(ctx),
         _ => return None,
     })
 }
 
 /// `!kgen.scalar<index>`, upstream's `IndexScalar`: an `Int`'s storage.
-pub fn index_scalar(ctx: &Context) -> Result<TypeHandle> {
-    import_type(ctx, &storage_ty(&Ty::int()))
+pub fn index_scalar(ctx: &Context) -> TypeHandle {
+    SimdType::scalar(ctx, Dtype::Int)
 }
 
 /// What the built-in operator `op` folds to (upstream's `pop.add`,
@@ -570,7 +570,7 @@ fn verify_cmp(op: CmpOp, ctx: &Context) -> Result<()> {
     }
     let operand = op.get_operation().deref(ctx).get_operand(0).get_type(ctx);
     let result = op.result_type(ctx);
-    let bool_struct = |ty| import_type(ctx, &Ty::bool()).is_ok_and(|b| b == ty);
+    let bool_struct = |ty| is_struct(ctx, ty, LangItem::Bool);
     let width = match simd_lanes(ctx, operand) {
         Some((width, _)) => width,
         None if bool_struct(operand) => SimdWidthSlot::Known(1),
@@ -646,7 +646,7 @@ fn verify_string_size(op: StringSizeOp, ctx: &Context) -> Result<()> {
         &op,
         ctx,
         StringType::get(ctx).into(),
-        index_scalar(ctx)?,
+        index_scalar(ctx),
         "a `!kgen.string`",
         "a `!kgen.scalar<index>`",
     )
@@ -687,7 +687,7 @@ fn verify_dtype_to_ui8(op: DTypeToUi8Op, ctx: &Context) -> Result<()> {
         &op,
         ctx,
         DTypeType::get(ctx).into(),
-        IntegerType::get(ctx, 8, Signedness::Unsigned).into(),
+        named_types::ui8(ctx),
         "a `!kgen.dtype`",
         "a `ui8`",
     )
@@ -698,7 +698,7 @@ fn verify_dtype_from_ui8(op: DTypeFromUi8Op, ctx: &Context) -> Result<()> {
     verify_unary_types(
         &op,
         ctx,
-        IntegerType::get(ctx, 8, Signedness::Unsigned).into(),
+        named_types::ui8(ctx),
         DTypeType::get(ctx).into(),
         "a `ui8`",
         "a `!kgen.dtype`",
@@ -717,7 +717,7 @@ fn verify_pointer_to_index(op: PointerToIndexOp, ctx: &Context) -> Result<()> {
         );
     }
     let result = op.result_type(ctx);
-    if result != index_scalar(ctx)? {
+    if result != index_scalar(ctx) {
         return verify_err!(
             op.loc(ctx),
             "`pop.pointer_to_index` yields a `!kgen.scalar<index>`, not {}",
@@ -741,7 +741,7 @@ fn verify_offset(op: OffsetOp, ctx: &Context) -> Result<()> {
             pointer.disp(ctx)
         );
     }
-    if index != index_scalar(ctx)? {
+    if index != index_scalar(ctx) {
         return verify_err!(
             op.loc(ctx),
             "`pop.offset`'s index is a `!kgen.scalar<index>`, not {}",

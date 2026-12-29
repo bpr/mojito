@@ -23,19 +23,21 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_types::ct::{CtLane, CtValue, KgenTarget};
 use mojito_types::param_expr::ParamError;
-use mojito_types::types::{GeneratorTy, Ty, TyKind, canonical_simd_ty, is_nominal_instance};
+use mojito_types::types::{GeneratorTy, TyKind, is_nominal_instance};
 
 use super::{
     ParamKey, ParamPayload, PayloadBinder, PayloadHole, PayloadNode, domain, generator, import_key,
 };
 use crate::display::source;
 use crate::kgen::types::{
-    DTypeType, DeferredType, ParamListType, StringType, TargetType, TypeType, VariantType,
+    DTypeType, DeferredType, NoneType, ParamListType, StringType, TargetType, TypeType, VariantType,
 };
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
+use crate::lit::application::simd;
 use crate::lit::origin::OriginKey;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
+use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_ty_args, import_type, isa};
 
@@ -625,37 +627,20 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
             .map(|value| type_of(ctx, value))
             .collect::<Result<Vec<_>>>()
     };
-    let closed = |ty: Ty| import_type(ctx, &ty);
-    let literal = |item: LangItem, slot: PayloadValue| -> Result<TypeHandle> {
-        let slot = constant(ctx, type_of(ctx, &slot)?, slot);
-        let symbol = item.linked().to_string();
-        Ok(StructType::get(ctx, symbol, vec![PayloadTyArg::Val(slot)]).into())
-    };
     Ok(match value {
-        PayloadValue::Int(_) => closed(Ty::int())?,
-        PayloadValue::UInt(_) => closed(Ty::uint())?,
+        PayloadValue::Int(_) => named_types::int(ctx),
+        PayloadValue::UInt(_) => named_types::uint(ctx),
         PayloadValue::Index(_) => IndexType::get(ctx).into(),
-        PayloadValue::Float(_) => closed(Ty::float64())?,
-        PayloadValue::IntLiteral(digits) => literal(
-            LangItem::IntLiteral,
-            PayloadValue::PopIntLiteral(digits.clone()),
-        )?,
-        PayloadValue::FloatLiteral(text) => literal(
-            LangItem::FloatLiteral,
-            PayloadValue::PopFloatLiteral(text.clone()),
-        )?,
-        PayloadValue::Str(text) => literal(
-            LangItem::StringLiteral,
-            PayloadValue::KgenString(text.clone()),
-        )?,
-        PayloadValue::Bool(_) => closed(Ty::bool())?,
-        PayloadValue::None => closed(Ty::none())?,
+        PayloadValue::Float(_) => named_types::float64(ctx),
+        PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
+        PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
+        PayloadValue::Str(text) => named_types::string_literal_of(ctx, text.clone()),
+        PayloadValue::Bool(_) => named_types::bool(ctx),
+        PayloadValue::None => NoneType::get(ctx).into(),
         PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)?).into(),
         PayloadValue::List(values) => MetaListType::get(ctx, types(values)?).into(),
         PayloadValue::Dtype(_) => DTypeType::get(ctx).into(),
-        PayloadValue::Simd { dtype, lanes } => {
-            closed(canonical_simd_ty(dtype.0, lanes.len() as i64))?
-        }
+        PayloadValue::Simd { dtype, lanes } => simd(ctx, dtype.0, lanes.len() as i64),
         PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
         PayloadValue::Variant { alternatives, .. } => {
             VariantType::get(ctx, alternatives.clone()).into()

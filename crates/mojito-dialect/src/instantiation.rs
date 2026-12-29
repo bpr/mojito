@@ -28,7 +28,6 @@ use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_initializer_symbol, split_method_symbol};
 use mojito_types::param_expr::ParamError;
 use mojito_types::param_expr::domain::BoolDomain;
-use mojito_types::types::Ty;
 
 use crate::attr_type_replacer::Replacement;
 use crate::call_contract::CalleeResults;
@@ -38,7 +37,7 @@ use crate::kgen::declared_params::{
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
-use crate::kgen::param::domain::{LiteralKind, closed_type, is_function, literal_slot, spelled};
+use crate::kgen::param::domain::{LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, constant_of};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, spelled_param};
@@ -56,6 +55,7 @@ use crate::lit::origin::{
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::slot::peeled;
 use crate::mojito::{RuntimePackType, VariadicPackType};
+use crate::named_types;
 use crate::splice::ParamIdentity;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
@@ -919,8 +919,8 @@ impl ParameterReplacer for DefaultLiterals {
     ) -> Replaced<TypeHandle> {
         let ctx = walk.context();
         let materialized = match literal_slot(ctx, ty) {
-            Some((LiteralKind::Int, _)) => closed_type(ctx, &Ty::int()),
-            Some((LiteralKind::Float, _)) => closed_type(ctx, &Ty::float64()),
+            Some((LiteralKind::Int, _)) => named_types::int(ctx),
+            Some((LiteralKind::Float, _)) => named_types::float64(ctx),
             _ => {
                 let holds_values = dyn_cast::<StructType>(ctx, ty).is_some()
                     || isa::<RuntimePackType>(ctx, ty)

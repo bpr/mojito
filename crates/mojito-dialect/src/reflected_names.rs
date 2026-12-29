@@ -11,7 +11,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_symbol::symbol::{demangle_specialization, specialization_template};
+use mojito_symbol::symbol::specialization_template;
 use mojito_types::types::{
     SimdDtype, is_nominal_instance, struct_template, unqualified_struct_name,
 };
@@ -22,7 +22,7 @@ use crate::kgen::param::domain::{
     LiteralKind, dtype_value, is_struct, known_dtype, literal_slot, vector,
 };
 use crate::kgen::param::list::known_types;
-use crate::kgen::param::value::{PayloadValue, import_value};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadNode, PayloadTypeName};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, VariantType};
@@ -153,23 +153,21 @@ impl TypeNameSpeller<'_> {
     /// The struct `symbol` applied to `arguments`. The list its pack binds
     /// prints as upstream's printer shows a parameter list.
     fn structure(&self, symbol: &str, arguments: &[PayloadTyArg]) -> String {
-        let (template, mut spelled) =
-            baked_arguments(self.ctx, struct_template(symbol), |value| self.value(value));
+        let template = struct_template(symbol);
         let list = pack_list(self.ctx, arguments);
-        spelled.extend(
-            arguments
-                .iter()
-                .enumerate()
-                .map(|(index, argument)| match argument {
-                    _ if Some(index) == list => UNPRINTABLE.to_string(),
-                    PayloadTyArg::Ty(ty) => self.name(*ty),
-                    PayloadTyArg::Val(key) => spelled_value(self.ctx, *key).map_or_else(
-                        || source(self.ctx, *key).to_string(),
-                        |value| self.value(&value),
-                    ),
-                    PayloadTyArg::Origin { .. } => "{}".to_string(),
-                }),
-        );
+        let spelled: Vec<_> = arguments
+            .iter()
+            .enumerate()
+            .map(|(index, argument)| match argument {
+                _ if Some(index) == list => UNPRINTABLE.to_string(),
+                PayloadTyArg::Ty(ty) => self.name(*ty),
+                PayloadTyArg::Val(key) => spelled_value(self.ctx, *key).map_or_else(
+                    || source(self.ctx, *key).to_string(),
+                    |value| self.value(&value),
+                ),
+                PayloadTyArg::Origin { .. } => "{}".to_string(),
+            })
+            .collect();
         self.applied(
             &(self.module_of)(template).unwrap_or_default(),
             declared_name(template),
@@ -357,12 +355,7 @@ impl UnqualifiedSpeller<'_> {
                 .collect();
             return bracketed(unqualified_struct_name(symbol), &spelled);
         }
-        let (template, mut spelled) =
-            baked_arguments(ctx, struct_template(symbol), |value| self.value(value));
-        if !self.whole_instance {
-            spelled.clear();
-        }
-        spelled.extend(arguments.iter().filter_map(|argument| {
+        let spelled = arguments.iter().filter_map(|argument| {
             match argument {
                 PayloadTyArg::Ty(ty) => Some(self.name(*ty)),
                 // A bound type pack spells its element types.
@@ -377,8 +370,9 @@ impl UnqualifiedSpeller<'_> {
                     .whole_instance
                     .then(|| self.printer.source(origin).to_string()),
             }
-        }));
-        bracketed(unqualified_struct_name(template), &spelled)
+        });
+        let spelled: Vec<_> = spelled.collect();
+        bracketed(unqualified_struct_name(struct_template(symbol)), &spelled)
     }
 
     /// A value argument inside a name: a scalar `value : Type`, a `Bool` bare,
@@ -401,23 +395,6 @@ impl UnqualifiedSpeller<'_> {
             other => self.printer.source(other).to_string(),
         }
     }
-}
-
-/// The template `symbol` specializes, itself if none, beside the values its
-/// suffix bakes, each as `spell` spells it.
-fn baked_arguments<'s>(
-    ctx: &Context,
-    symbol: &'s str,
-    spell: impl Fn(&PayloadValue) -> String,
-) -> (&'s str, Vec<String>) {
-    let (template, baked) = demangle_specialization(symbol).unwrap_or((symbol, Vec::new()));
-    let baked = baked
-        .iter()
-        .map(|value| {
-            import_value(ctx, value).map_or_else(|_| value.to_string(), |value| spell(&value))
-        })
-        .collect();
-    (template, baked)
 }
 
 /// The value a name spells the argument `key` by: the constant it is, or the
@@ -482,7 +459,6 @@ fn bool_text(value: bool) -> String {
 mod tests {
     use super::*;
     use crate::types::import_type;
-    use mojito_symbol::symbol::mangle;
     use mojito_types::ct::CtValue;
     use mojito_types::origin::Origin;
     use mojito_types::symbol_ref::SymbolRef;
@@ -497,8 +473,6 @@ mod tests {
         let module_of = |name: &str| (name != "List").then(|| "probe".to_string());
         let applied =
             |name: &str, arguments| Ty::new(TyKind::Struct(SymbolRef::new(name), arguments));
-        let hasher =
-            mangle("Hasher", &[CtValue::Int(3), CtValue::Bool(true)]).expect("a closed key");
         let point = vec![
             TyArg::Ty(Ty::int()),
             TyArg::value(CtValue::Int(3)),
@@ -555,15 +529,6 @@ mod tests {
                      3 : std.simd.SIMD[std.builtin.dtype.DType.int, 1], True, {}]",
                     "Point",
                     "Point[SIMD[DType.int, 1], 3 : SIMD[DType.int, 1], True, ImmStaticOrigin]",
-                ],
-            ),
-            (
-                applied(&hasher, Vec::new()),
-                [
-                    "probe.Hasher[3 : SIMD[DType.int, 1], True]",
-                    "probe.Hasher[3 : std.simd.SIMD[std.builtin.dtype.DType.int, 1], True]",
-                    "Hasher",
-                    "Hasher[3 : SIMD[DType.int, 1], True]",
                 ],
             ),
         ] {

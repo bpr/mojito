@@ -59,7 +59,8 @@
 //! read ([`inline_cost`], [`splice`], [`instantiation`], [`parameter_rules`],
 //! [`parameter_reads`], [`symbol_table`], [`call_order`], [`fold::rules`]).
 //! [`display`] is what a type or an attribute reads as in source,
-//! [`mangling`] the symbols one names, and [`reflected_names`] the name
+//! [`named_types`] the types a rule names, [`mangling`] the symbols a type
+//! names, and [`reflected_names`] the name
 //! `reflect` answers; [`conformance`] is what a type's shape decides of its
 //! traits. [`layout`] is the native layout each type answers for,
 //! [`materialize`] the bytes a constant holds at one, and [`bytecode`] how a
@@ -118,6 +119,7 @@ pub mod materialize;
 pub mod memory_rules;
 pub mod mojito;
 pub mod move_lattice;
+pub mod named_types;
 pub mod pack_deaths;
 pub mod pack_spreads;
 pub mod package;

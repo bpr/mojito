@@ -22,11 +22,10 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::IntLiteral;
 use mojito_types::param_expr::domain::IntDomain;
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{Ty, kgen_simd_ty};
 
 use super::domain::{
-    closed_type, int_domain, int_literal_slot, is_list_of, is_numeric_literal, is_scalar,
-    is_type_list, named_type, spelled, storage, value_type,
+    int_domain, int_literal_slot, is_list_of, is_numeric_literal, is_scalar, is_type_list,
+    named_type, spelled, storage, value_type,
 };
 use super::literal::{literal_at, literal_convert};
 use super::polynomial::{Polynomial, ZeroTerms};
@@ -36,7 +35,10 @@ use super::{
     ParamKey, ParamPayload, PayloadNode, PayloadOp, boolean, comparison, dtype, list, literal,
     memory, order, scalar, string, target,
 };
+use crate::kgen::types::SimdType;
 use crate::lit::types::StructType;
+use crate::mojito::IndexType;
+use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadTyArg, isa};
 
@@ -233,9 +235,30 @@ pub(super) fn node(
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
 
+/// The type of a value of `domain`. The literal domain has no one type, each
+/// of its values being of an `IntLiteral` of its own.
+pub(super) fn domain_type(ctx: &Context, domain: IntDomain) -> Option<TypeHandle> {
+    match domain {
+        IntDomain::Int => Some(named_types::int(ctx)),
+        IntDomain::UInt => Some(named_types::uint(ctx)),
+        IntDomain::IntStorage => Some(SimdType::scalar(ctx, Dtype::Int)),
+        IntDomain::UIntStorage => Some(SimdType::scalar(ctx, Dtype::UInt)),
+        IntDomain::Index => Some(IndexType::get(ctx).into()),
+        IntDomain::Literal => None,
+    }
+}
+
 /// The type of a value of a machine domain.
 pub(super) fn machine_type(ctx: &Context, domain: IntDomain) -> TypeHandle {
-    closed_type(ctx, &domain.ty().unwrap_or_else(Ty::int))
+    domain_type(ctx, domain).unwrap_or_else(|| named_types::int(ctx))
+}
+
+/// `domain` as a diagnostic names it.
+pub(super) fn domain_name(ctx: &Context, domain: IntDomain) -> String {
+    domain_type(ctx, domain).map_or_else(
+        || LangItem::IntLiteral.linked().to_string(),
+        |ty| spelled(ctx, ty),
+    )
 }
 
 /// The integer domain `op`'s operands share, after converting literal
@@ -265,8 +288,8 @@ pub(super) fn arithmetic_domain(
         if domain != machine && !converts {
             return Err(ParamError::TypeMismatch {
                 operation: op.name().to_string(),
-                expected: machine.name(),
-                found: domain.name(),
+                expected: domain_name(ctx, machine),
+                found: domain_name(ctx, domain),
             });
         }
     }
@@ -358,8 +381,8 @@ fn integer(ctx: &Context, domain: IntDomain, value: &IntLiteral) -> ParamKey {
         }
         IntDomain::Literal => PayloadValue::IntLiteral(value.to_string()),
     };
-    let ty = domain.ty().unwrap_or_else(|| Ty::int_literal_of(value));
-    constant(ctx, closed_type(ctx, &ty), payload)
+    let ty = domain_type(ctx, domain).unwrap_or_else(|| named_types::int_literal(ctx, value));
+    constant(ctx, ty, payload)
 }
 
 /// `+` and `*`: over one integer domain a sum of products with collected
@@ -454,7 +477,7 @@ fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<ParamKey, Param
     if domain_of(ctx, operand) != Some(from) {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
-            expected: from.name(),
+            expected: domain_name(ctx, from),
             found: spelled(ctx, operand.get(ctx).ty),
         });
     }
@@ -470,8 +493,8 @@ fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<ParamKey, Param
 /// builtin `ui8`: a constant retypes, and a cast of the inverse cast is its
 /// operand. `None` when `operand` is in neither domain of the pair.
 fn ui8_cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
-    let ui8 = closed_type(ctx, &Ty::ui8());
-    let storage = closed_type(ctx, &kgen_simd_ty(Dtype::UInt8, 1));
+    let ui8 = named_types::ui8(ctx);
+    let storage = SimdType::scalar(ctx, Dtype::UInt8);
     let payload = operand.get(ctx);
     let (to, inverse) = match op {
         ParamOp::CastToBuiltin if payload.ty == storage => (ui8, ParamOp::CastFromBuiltin),
@@ -514,10 +537,7 @@ fn joined(ctx: &Context, domain: IntDomain, op: ParamOp, operands: Vec<ParamKey>
     if let [operand] = operands.as_slice() {
         return *operand;
     }
-    let ty = domain.ty().map_or_else(
-        || literal_type(ctx, op, &operands),
-        |ty| closed_type(ctx, &ty),
-    );
+    let ty = domain_type(ctx, domain).unwrap_or_else(|| literal_type(ctx, op, &operands));
     node(ctx, ty, op, operands)
 }
 
@@ -548,7 +568,7 @@ fn literal_type(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> TypeHandle
                 .flatten()
         })
         .map_or_else(
-            || closed_type(ctx, &Ty::int()),
+            || named_types::int(ctx),
             |image| {
                 let symbol = LangItem::IntLiteral.linked().to_string();
                 StructType::get(ctx, symbol, vec![PayloadTyArg::Val(image)]).into()
@@ -606,7 +626,7 @@ fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<Para
         )));
     };
     let ty = if compares {
-        closed_type(ctx, &Ty::bool())
+        named_types::bool(ctx)
     } else {
         literal
     };

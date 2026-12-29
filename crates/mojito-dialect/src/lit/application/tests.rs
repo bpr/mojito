@@ -1,7 +1,7 @@
 //! A slot and the value it holds are inverses.
 
 use mojito_types::param_expr::{MetaTy, ParamContext, ParamId};
-use mojito_types::types::{Ty, address_space_ty};
+use mojito_types::types::{Ty, address_space_ty, simd_length_ty};
 
 use super::*;
 use crate::kgen::param::import_param;
@@ -34,7 +34,7 @@ fn a_slot_reads_back_from_the_value_it_holds() {
         SimdWidthSlot::Known(4),
         SimdWidthSlot::Expr(read("width", simd_length_ty())),
     ] {
-        let value = width_key(ctx, &slot).expect("a `SIMDLength`");
+        let value = width_key(ctx, &slot);
         assert_eq!(width_slot(ctx, value).expect("a slot"), slot);
     }
 
@@ -42,7 +42,7 @@ fn a_slot_reads_back_from_the_value_it_holds() {
         PayloadAddressSpace::Known(3),
         PayloadAddressSpace::Expr(read("space", address_space_ty())),
     ] {
-        let value = address_space_key(ctx, &slot).expect("an `AddressSpace`");
+        let value = address_space_key(ctx, &slot);
         assert_eq!(address_space_slot(ctx, value).expect("a slot"), slot);
     }
 }
@@ -54,7 +54,7 @@ fn the_wildcard_space_is_solved_by_no_other() {
     assert!(wildcard.is_inferred(ctx));
     assert!(!PayloadAddressSpace::GENERIC.is_inferred(ctx));
     assert_ne!(wildcard, PayloadAddressSpace::inferred(ctx));
-    let value = address_space_key(ctx, &wildcard).expect("an `AddressSpace`");
+    let value = address_space_key(ctx, &wildcard);
     assert_eq!(address_space_slot(ctx, value).expect("a slot"), wildcard);
     let checked = mojito_types::types::AddressSpaceSlot::inferred(&ParamContext::shared());
     let imported = PayloadAddressSpace::import(ctx, &checked).expect("imports");

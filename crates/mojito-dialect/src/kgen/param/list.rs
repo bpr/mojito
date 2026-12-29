@@ -15,12 +15,11 @@ use mojito_common::literal::IntLiteral;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{LIST_LENGTH_FUNCTION, ParamError, ParamOp};
-use mojito_types::types::{Ty, simd_length_ty};
 
 use super::boolean::bool_constant;
 use super::domain::{
-    LiteralKind, closed_type, holds_value, int_domain, is_function, is_list_of, is_simd_length,
-    is_trait, is_type, is_type_list, literal_slot, named_type, spelled,
+    LiteralKind, holds_value, int_domain, is_function, is_list_of, is_simd_length, is_trait,
+    is_type, is_type_list, literal_slot, named_type, spelled,
 };
 use super::operator::{closed_value, get, node};
 use super::proposition::conforms;
@@ -37,6 +36,7 @@ use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
 use crate::kgen::types::{ParamListType, PointerType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
+use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, dyn_cast, isa};
 
@@ -47,7 +47,7 @@ use crate::types::{PayloadAddressSpace, dyn_cast, isa};
 /// list the elaborator evaluates.
 pub fn length(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamError> {
     let payload = list.get(ctx);
-    let int = || closed_type(ctx, &Ty::int());
+    let int = || named_types::int(ctx);
     let is_list = isa::<ParamListType>(ctx, payload.ty);
     let count = |count: usize| {
         let count = i64::try_from(count).map_err(|_| {
@@ -489,7 +489,7 @@ pub fn type_list(ctx: &Context, elements: &[TypeHandle]) -> ParamKey {
         let types = elements.iter().copied().map(PayloadValue::Type).collect();
         return constant(ctx, ty, PayloadValue::Tuple(types));
     }
-    let int = closed_type(ctx, &Ty::int());
+    let int = named_types::int(ctx);
     let count = constant(ctx, int, PayloadValue::Int(elements.len() as i64));
     let element = open_select(ctx, elements, tabulate_index(ctx), kind);
     tabulation(ctx, count, element)
@@ -541,12 +541,11 @@ pub fn pack_query(
         return split;
     }
     let ty = match &query {
-        PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => Ty::int(),
+        PayloadPackQuery::Length | PayloadPackQuery::IndexOf(_) => named_types::int(ctx),
         PayloadPackQuery::Conforms(_)
         | PayloadPackQuery::Predicate { .. }
-        | PayloadPackQuery::Contains(_) => Ty::bool(),
+        | PayloadPackQuery::Contains(_) => named_types::bool(ctx),
     };
-    let ty = closed_type(ctx, &ty);
     let node = PayloadNode::PackQuery { pack, query };
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
@@ -584,7 +583,7 @@ pub fn length_of_lanes(
     conversion: &str,
     lanes: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let length = closed_type(ctx, &simd_length_ty());
+    let length = named_types::simd_length(ctx);
     let spelling = apply(ctx, conversion, vec![lanes], length);
     let field = PayloadField {
         name: MLIR_VALUE_FIELD.to_string(),
@@ -672,7 +671,7 @@ fn pointee(ctx: &Context, element: ParamKey) -> Option<TypeHandle> {
 
 /// The index of a tabulation's own scope, which its element is a function of.
 fn tabulate_index(ctx: &Context) -> ParamKey {
-    let ty = closed_type(ctx, &Ty::int());
+    let ty = named_types::int(ctx);
     let node = PayloadNode::IndexRef { depth: 0, index: 0 };
     Uniqued::new(ctx, ParamPayload { ty, node })
 }
@@ -729,8 +728,8 @@ fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
         None => dyn_cast::<MetaListType>(ctx, ty)?.0.clone(),
     };
     let family = |ty: TypeHandle| match literal_slot(ctx, ty)?.0 {
-        LiteralKind::Int => Some(Ty::int()),
-        LiteralKind::Float => Some(Ty::float64()),
+        LiteralKind::Int => Some(named_types::int(ctx)),
+        LiteralKind::Float => Some(named_types::float64(ctx)),
         LiteralKind::String => None,
     };
     let first = *members.first()?;
@@ -741,8 +740,8 @@ fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
         let merged = family(first)?;
         members
             .iter()
-            .all(|member| family(*member).as_ref() == Some(&merged))
-            .then(|| closed_type(ctx, &merged))
+            .all(|member| family(*member) == Some(merged))
+            .then_some(merged)
     })
 }
 

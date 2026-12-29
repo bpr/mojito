@@ -1327,7 +1327,7 @@ package's checked syntax.
 | W7.19 | R3584 (landed 2026-12-29) | The checker holds a compile-time value as a `CtValue`. Landed with module constants, defaults, `__mlir_attr`s, and function symbols over the dialects' `PayloadValue`. What was found is below. | Neither crate names `CtValue`. | W7.18d |
 | W7.20 | R3585 (landed 2026-12-29) | The emitter imports the parameters, values, and origins the check hands it. Landed with every checked fact holding the dialects' attributes, and with the emitter's constants, binders, and conditions built of them. The rest is W7.20b to W7.20e. What was found is below. | No checked fact holds a `ParamExpr`, a `CtValue`, or a `ParamDecl`, and the emitter imports only what a lowered declaration holds. | W7.17, W7.19 |
 | W7.20b | R3781 (landed 2026-12-29) | A lowered declaration holds its parameter list, its members' values, and its receiver's reference as Rust values. Landed with every reader of a list below the check asking the declaration's op. What was found is below. | `declaration.rs` names no type of `mojito-types`'s lattice. | W7.14d |
-| W7.20c | R3782 | A rule of the dialects spells a closed type or a constant as a Rust value and imports it. | `kgen::param::domain::closed_type` is gone. | Nothing |
+| W7.20c | R3782 (landed 2026-12-29) | A rule of the dialects spells a closed type or a constant as a Rust value and imports it. Landed with one module of the types a rule names. What was found is below. | `kgen::param::domain::closed_type` is gone. | Nothing |
 | W7.20d | R3783 | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. | `mojito-comptime` names no type of the lattice. | Nothing |
 | W7.20e | R3784 | The seam, the second type section, and each `import_*` stay for their last callers. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
 | W7.21 | R3586 | `mojito-types` defines a second type lattice with no reader. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
@@ -2847,6 +2847,20 @@ package's checked syntax.
     is 4.23 MB and was 4.57, and its format is 384.
   - `run` and `emit-mir` over 81 fixtures print what they did, in the time they
     took.
+- What R3782 (W7.20c) found, on 2026-12-29:
+  - Other sites imported a type with no `closed_type`: the verifiers of `hlcf`,
+    `kgen`, `pop`, and `mojito` ops, `type_of`, and three passes. A test that a type
+    is `Bool` asks `is_struct`, and imports nothing.
+  - `mojito_dialect::named_types` holds the types a rule names. `AstType::int`
+    and its kin call it, so the check and the dialects build one form.
+  - The folds the dialects share with a `ParamExpr` gave a `CtValue`
+    (`fold_int_literal`, `CtLane::from_value`, `KgenTarget::field`). They give
+    an `ExactNumber`, a `CtLane`, and a `TargetField`, and the check's copy
+    alone makes a `CtValue`.
+  - A reflected name read the values a struct's symbol bakes, and no phase
+    writes such a symbol any more, so that is gone.
+  - `run` and `emit-mir` over 42 fixtures and `check` over 114 refused ones
+    print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

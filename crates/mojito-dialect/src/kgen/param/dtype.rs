@@ -7,14 +7,15 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_types::ct::CtLane;
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{KGEN_DTYPE_TYPE_SPELLING, MLIR_UI8_TYPE_SPELLING, Ty};
+use mojito_types::types::{KGEN_DTYPE_TYPE_SPELLING, MLIR_UI8_TYPE_SPELLING};
 
 use super::ParamKey;
-use super::domain::{closed_type, spelled};
+use super::domain::spelled;
 use super::operator::{cast_operand, node};
 use super::scalar::{unsupported, vector};
 use super::value::{PayloadLane, PayloadValue, typed_constant};
 use crate::kgen::types::DTypeType;
+use crate::named_types;
 use crate::types::PayloadDtype;
 
 /// `op`, `pop.dtype.to_ui8` over a `!kgen.dtype` or `pop.dtype.from_ui8`
@@ -28,7 +29,7 @@ pub fn dtype_conversion(
     operand: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let dtype: TypeHandle = DTypeType::get(ctx).into();
-    let code = closed_type(ctx, &Ty::ui8());
+    let code = named_types::ui8(ctx);
     let (from, spelling, to, inverse) = if op == ParamOp::DtypeToUi8 {
         (dtype, KGEN_DTYPE_TYPE_SPELLING, code, ParamOp::DtypeFromUi8)
     } else {

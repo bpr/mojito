@@ -10,11 +10,11 @@ use pliron::context::Context;
 
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_types::ct::{CtLane, CtValue, lane_compare};
+use mojito_types::ct::{CtLane, lane_compare};
 use mojito_types::mlir::{SimdReduction, cast_lane, unary_lane};
 use mojito_types::param_expr::fold::{
-    fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs, fold_uint,
-    machine_float, machine_int, machine_uint, neg_lane,
+    ExactNumber, fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs,
+    fold_uint, machine_float, machine_int, machine_uint, neg_lane,
 };
 use mojito_types::param_expr::{ParamError, ParamOp};
 use mojito_types::types::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
@@ -104,9 +104,8 @@ pub fn fold_infix(
         (Float(a), Float(b)) => fold_float(op, f64::from_bits(*a), f64::from_bits(*b)).map(machine),
         (PayloadValue::IntLiteral(a), PayloadValue::IntLiteral(b)) => {
             match fold_int_literal(op, &literal(a)?, &literal(b)?)? {
-                CtValue::IntLiteral(value) => Ok(PayloadValue::IntLiteral(value.to_string())),
-                CtValue::FloatLiteral(value) => Ok(exact_float(value)),
-                _ => Err(unsupported("unsupported exact compile-time operator")),
+                ExactNumber::Int(value) => Ok(PayloadValue::IntLiteral(value.to_string())),
+                ExactNumber::Float(value) => Ok(exact_float(value)),
             }
         }
         (PayloadValue::FloatLiteral(a), PayloadValue::FloatLiteral(b)) => {
@@ -461,23 +460,26 @@ pub fn vector(dtype: Dtype, lanes: &[CtLane]) -> PayloadValue {
 }
 
 /// The lane of `dtype` `value` converts to as the single argument of a
-/// construction ([`CtLane::from_value`]), or `None` when it does not fit the
+/// construction ([`CtLane::converted`]), or `None` when it does not fit the
 /// lane.
 pub fn converted_lane(value: &PayloadValue, dtype: Dtype) -> Option<CtLane> {
-    let value = match value {
-        PayloadValue::IntLiteral(digits) => CtValue::IntLiteral(int_literal(digits).ok()?),
-        PayloadValue::FloatLiteral(text) => CtValue::FloatLiteral(float_literal(text).ok()?),
-        PayloadValue::Int(value) => CtValue::Int(*value),
-        PayloadValue::UInt(value) => CtValue::UInt(*value),
-        PayloadValue::Float(bits) => CtValue::Float(*bits),
-        PayloadValue::Bool(value) => CtValue::Bool(*value),
-        PayloadValue::Simd { dtype, lanes } => CtValue::Simd {
-            dtype: dtype.0,
-            lanes: lanes.iter().map(PayloadLane::lane).collect(),
+    match value {
+        PayloadValue::IntLiteral(digits) => {
+            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)
+        }
+        PayloadValue::FloatLiteral(text) => {
+            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)
+        }
+        PayloadValue::Int(value) => CtLane::Int((*value).into()).converted(dtype),
+        PayloadValue::UInt(value) => CtLane::Int((*value).into()).converted(dtype),
+        PayloadValue::Float(bits) => CtLane::Float(*bits).converted(dtype),
+        PayloadValue::Bool(value) => CtLane::Bool(*value).converted(dtype),
+        PayloadValue::Simd { dtype: own, lanes } => match lanes.as_slice() {
+            [lane] if own.0 == dtype => Some(lane.lane()),
+            _ => None,
         },
-        _ => return None,
-    };
-    CtLane::from_value(&value, dtype)
+        _ => None,
+    }
 }
 
 pub(super) fn unsupported(message: &str) -> ParamError {

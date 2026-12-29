@@ -8,19 +8,19 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::ct::{CtValue, KgenTarget};
+use mojito_types::ct::{KgenTarget, TargetField};
 use mojito_types::param_expr::fold::compile_time_define;
 use mojito_types::param_expr::{CURRENT_TARGET_FUNCTION, LayoutQuery, ParamError, ParamOp};
-use mojito_types::types::Ty;
 
 use super::ParamKey;
-use super::domain::{closed_type, lane_type, spelled, spelled_type, value_type};
+use super::domain::{lane_type, spelled, spelled_type, value_type};
 use super::operator::node;
 use super::scalar::unsupported;
 use super::struct_value::apply;
 use super::value::{PayloadValue, constant_of, typed_constant};
 use crate::kgen::types::{StringType, TargetType};
 use crate::mojito::IndexType;
+use crate::named_types;
 use crate::types::isa;
 
 /// `op`, `target_get_field` or `target_has_feature` over a target and a
@@ -40,7 +40,7 @@ pub fn target_read(
         return constant_of(ctx, fold_target_read(op, target, name)?);
     }
     let ty: TypeHandle = match (op, field) {
-        (ParamOp::TargetHasFeature, _) => closed_type(ctx, &Ty::bool()),
+        (ParamOp::TargetHasFeature, _) => named_types::bool(ctx),
         (_, Some(PayloadValue::KgenString(name))) if KgenTarget::is_index_field(name) => {
             IndexType::get(ctx).into()
         }
@@ -110,8 +110,8 @@ fn fold_target_read(
         return Ok(PayloadValue::Bool(target.has_feature(name)));
     }
     match target.field(name) {
-        Some(CtValue::KgenString(text)) => Ok(PayloadValue::KgenString(text)),
-        Some(CtValue::Index(value)) => Ok(PayloadValue::Index(value)),
+        Some(TargetField::Text(text)) => Ok(PayloadValue::KgenString(text)),
+        Some(TargetField::Index(value)) => Ok(PayloadValue::Index(value)),
         _ => Err(unsupported(&format!(
             "'target_get_field' reads no field '{name}'"
         ))),
@@ -123,7 +123,7 @@ fn fold_target_read(
 /// name is an error, as at the pin.
 fn fold_get_env(ctx: &Context, ty: TypeHandle, name: &str) -> Result<PayloadValue, ParamError> {
     let value = compile_time_define(name);
-    if ty == closed_type(ctx, &Ty::bool()) {
+    if ty == named_types::bool(ctx) {
         return Ok(PayloadValue::Bool(value.is_some()));
     }
     let value = value.ok_or_else(|| {

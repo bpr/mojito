@@ -50,7 +50,7 @@ use pliron::r#type::{TypeHandle, Typed};
 
 use mojito_symbol::symbol::is_inflated_function_name;
 use mojito_types::param_expr::{COMPTIME_FOR_OWNER, ParamId};
-use mojito_types::types::{Ty, address_space_ty, binds_pack_elementwise, simd_length_ty};
+use mojito_types::types::binds_pack_elementwise;
 
 use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::export::{body_removals, param_id};
@@ -63,8 +63,8 @@ use crate::kgen::module::Callee;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::domain::{
-    closed_type, holds_value, is_list_of, is_trait_metatype, is_type, is_type_list,
-    is_unresolved_struct, same_kind, spelled, vector,
+    holds_value, is_list_of, is_trait_metatype, is_type, is_type_list, is_unresolved_struct,
+    same_kind, spelled, vector,
 };
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
@@ -77,7 +77,7 @@ use crate::kgen::pog::{
     PayloadOperand, PogDefault,
 };
 use crate::kgen::types::{
-    self, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType,
+    self, DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType,
     SimdDtypeSlot, SimdType, SimdWidthSlot, TypeType,
 };
 use crate::kgen::utils::{elements, function, signature_types, space_expr};
@@ -91,6 +91,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, ConditionsAttr, FnDeclAttr, IndexType,
     PayloadAssociatedParameter,
 };
+use crate::named_types;
 use crate::parameter_rules::method_struct;
 use crate::pop::memory::{StackAllocationOp, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
@@ -804,25 +805,25 @@ impl<'a> ParameterCollector<'a> {
             };
         }
         if let Some(vector) = vector(ctx, ty) {
-            let lane = closed_type(ctx, &Ty::dtype());
-            return self.vector(&vector, &[lane], &[length(ctx)]);
+            let lane = named_types::dtype(ctx);
+            return self.vector(&vector, &[lane], &[named_types::simd_length(ctx)]);
         }
         // The storage may hold the raw attribute of either slot, as
         // upstream's `!pop.simd` does.
         if let Some(storage) = dyn_cast::<SimdType>(ctx, ty) {
-            let widths = [length(ctx), IndexType::get(ctx).into()];
+            let widths = [named_types::simd_length(ctx), IndexType::get(ctx).into()];
             let widths = match storage.dtype {
                 SimdDtypeSlot::Address => &widths[..1],
                 _ => &widths[..],
             };
-            let lanes = [Ty::dtype(), Ty::kgen_dtype()].map(|ty| closed_type(ctx, &ty));
+            let lanes = [named_types::dtype(ctx), DTypeType::get(ctx).into()];
             return self.vector(&storage, &lanes, widths);
         }
         if let Some(origin) = dyn_cast::<OriginType>(ctx, ty) {
             return match &origin.0 {
                 OriginMutSlot::Known(_) => Ok(()),
                 OriginMutSlot::Expr(mutability) => {
-                    let accepted = closed_type(ctx, &Ty::bool());
+                    let accepted = named_types::bool(ctx);
                     self.slot("mutability", *mutability, &[accepted])
                 }
             };
@@ -900,7 +901,7 @@ impl<'a> ParameterCollector<'a> {
     /// points to.
     fn pointee(&mut self, element: TypeHandle, address_space: &PayloadAddressSpace) -> Held {
         if let Some(space) = space_expr(address_space) {
-            let accepted = closed_type(self.ctx, &address_space_ty());
+            let accepted = named_types::address_space(self.ctx);
             self.slot("address space", space, &[accepted])?;
         }
         self.ty(element)
@@ -1017,7 +1018,7 @@ impl<'a> ParameterCollector<'a> {
                 self.expression(*count)?;
                 let index = Slot {
                     id: None,
-                    ty: Some(closed_type(ctx, &Ty::int())),
+                    ty: Some(named_types::int(ctx)),
                 };
                 return self.signature(vec![index], |uses| uses.expression(*element));
             }
@@ -1128,11 +1129,6 @@ impl<'a> ParameterCollector<'a> {
             _ => Ok(()),
         }
     }
-}
-
-/// The type of a vector's length.
-fn length(ctx: &Context) -> TypeHandle {
-    closed_type(ctx, &simd_length_ty())
 }
 
 /// The type of a list of types.

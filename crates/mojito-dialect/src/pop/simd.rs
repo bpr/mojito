@@ -663,7 +663,7 @@ fn verify_lane(
 
 /// A lane position is upstream's `IndexScalar`, `!kgen.scalar<index>`.
 fn verify_position(op: &dyn Op, ctx: &Context, ty: TypeHandle) -> Result<()> {
-    if ty == index_scalar(ctx)? {
+    if ty == index_scalar(ctx) {
         return Ok(());
     }
     verify_err!(

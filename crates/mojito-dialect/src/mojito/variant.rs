@@ -33,16 +33,15 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use mojito_types::types::Ty;
-
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::{selected, verify_selected};
+use crate::named_types;
 use crate::type_facts::accessible_as;
-use crate::types::{import_type, isa};
+use crate::types::isa;
 
 pliron::dict_key!(
     /// The key of the member a `kgen.variant_create` or a
@@ -134,7 +133,7 @@ impl Verify for VariantTagOp {
             );
         }
         let result = self.result_type(ctx);
-        if result != import_type(ctx, &Ty::int())? {
+        if result != named_types::int(ctx) {
             return verify_err!(
                 self.loc(ctx),
                 "`mojito.variant_tag` yields an `Int`, not {}",

@@ -1451,26 +1451,9 @@ Track: `waist-w7c`.
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, its last part: the checker's
 some 1,800 mentions of an origin, and what still holds a parameter or a value as
 a Rust value. The checked facts hold the dialects' attributes (R3585,
-2026-12-29), and so does a lowered declaration (R3781, 2026-12-29). The
-`waist-w7a` track's intro holds the stage's rules.
-
-- [ ] **R3782 A rule of the dialects spells a closed type as a Rust `Ty` and
-  imports it**
-
-  Slice W7.20c of `docs/pliron-backend-pivot-plan.md`.
-  - `kgen::param::domain::closed_type` imports a `Ty` such as `Ty::int()`. Its
-    callers are 38 lines in 15 files, most in `kgen/param/{operator,list}.rs` and
-    `transforms/verify_parameters.rs`. `IntDomain::ty` answers with a `Ty`.
-  - `pop::scalar::index_scalar` imports an `Int`'s storage, and a constructor is
-    asked of its type at `pop/scalar.rs:573`.
-  - `lit/application.rs` (`closed`), `kgen/param/{scalar,target}.rs`, and
-    `reflected_names.rs` (`baked_arguments`) make a `CtValue` and import it.
-  - Build each from the dialects' own constructors, as `AstType::int` does, which
-    sits above them in `mojito-checked`.
-  - Done when `closed_type` is gone, and `import_type` and `import_value` are
-    called only by an import.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
+2026-12-29), and so does a lowered declaration (R3781, 2026-12-29). The rules of
+the dialects build the types they name (R3782, 2026-12-29). The `waist-w7a`
+track's intro holds the stage's rules.
 
 - [ ] **R3783 `mojito-comptime` reads a package's parameters and spells a KGEN
   type as Rust types**
@@ -1528,9 +1511,12 @@ a Rust value. The checked facts hold the dialects' attributes (R3585,
     `ParamId` and `ParamRef` are left too: they name a parameter, and the
     checker and the dialects both read them.
   - Probe: no phase names a clone with `mojito_symbol::symbol::{mangle,
-    mangle_parts}` any more, so `demangle_specialization` and the callers of
-    `specialization_template` in the checker, the emitter, the elaborator, and
-    the dialects ask about names that do not exist. Delete all four.
+    mangle_parts}` any more, so the callers of `specialization_template` in the
+    checker, the emitter, the elaborator, and the dialects ask about names that
+    do not exist, and `demangle_specialization` has none but a test since R3782
+    (2026-12-29). Delete all four.
+  - `param_expr::domain::{IntDomain, BoolDomain}` serve the dialects' folds, but
+    their `of`, `ty`, `meta`, `name`, and `constant` serve a `ParamExpr` alone.
   - Done when a type, a parameter, a value, and an origin each have one form.
   - Depends on R3784 (W7.20e).
   - Model: Opus, Not Planned.

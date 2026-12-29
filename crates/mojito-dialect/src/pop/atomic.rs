@@ -522,14 +522,10 @@ impl Verify for AtomicCmpxchgOp {
         }
         verify_scalar(self, ctx, expected, Lanes::IndexOrInt)?;
         let result = self.result_type(ctx);
-        let flag = SimdType::get(
-            ctx,
-            SimdWidthSlot::Known(1),
-            SimdDtypeSlot::Known(PayloadDtype(Dtype::Bool)),
-        );
+        let flag = SimdType::scalar(ctx, Dtype::Bool);
         let fits = dyn_cast::<KgenStructType>(ctx, result).is_some_and(|pair| {
             matches!(pair.0.as_slice(), [held, stored]
-                if atomic_holds(ctx, *held, expected) && *stored == flag.into())
+                if atomic_holds(ctx, *held, expected) && *stored == flag)
         });
         if !fits {
             return verify_err!(

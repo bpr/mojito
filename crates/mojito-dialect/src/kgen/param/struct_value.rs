@@ -15,7 +15,7 @@ use mojito_types::param_expr::{ParamError, ParamOp, SCALAR_FROM_STORAGE_FUNCTION
 
 use super::boolean::{domain_type, image};
 use super::domain::{LiteralKind, bool_domain, int_domain, literal_slot, spelled, vector};
-use super::operator::{arithmetic, closed_value, get, machine_type, map_polynomial};
+use super::operator::{arithmetic, closed_value, domain_name, get, machine_type, map_polynomial};
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{PayloadValue, PayloadValueField, constant_of, spelled_value, typed_constant};
 use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, order, spelled_param};
@@ -148,7 +148,7 @@ pub fn create(
     let domain = scalar.storage().ok_or_else(|| ParamError::TypeMismatch {
         operation: "struct value".to_string(),
         expected: "an `Int` or a `UInt`".to_string(),
-        found: scalar.name(),
+        found: domain_name(ctx, scalar),
     })?;
     let ty = machine_type(ctx, scalar);
     let spelling = spelling.filter(|_| {

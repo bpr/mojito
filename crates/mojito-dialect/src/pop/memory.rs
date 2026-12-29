@@ -39,8 +39,6 @@ use pliron::verify_err;
 use mojito_ast::lang_items::LangItem;
 use mojito_types::mlir::AtomicOp;
 
-use mojito_types::types::{Ty, storage_ty};
-
 use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
@@ -61,8 +59,9 @@ use crate::lit::origin::{
 };
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
+use crate::pop::scalar::index_scalar;
 use crate::type_facts::{accessible_as, atomic_holds};
-use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.stack_allocation`'s element count.
@@ -436,7 +435,7 @@ impl Verify for ArrayGepOp {
                 array.disp(ctx)
             );
         };
-        let expected = import_type(ctx, &storage_ty(&Ty::int()))?;
+        let expected = index_scalar(ctx);
         if index != expected {
             return verify_err!(
                 self.loc(ctx),

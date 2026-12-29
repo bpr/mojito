@@ -16,7 +16,9 @@ use mojito_ast::lang_items::LangItem;
 use mojito_types::ct::MLIR_VALUE_FIELD;
 use mojito_types::param_expr::domain::{BoolDomain, IntDomain};
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::{Ty, is_stdlib_string_struct, laneless_simd_message, struct_template};
+use mojito_types::types::{
+    ADDRESS_SPACE_VALUE_FIELD, is_stdlib_string_struct, laneless_simd_message, struct_template,
+};
 
 use super::value::{PayloadValue, PayloadValueField};
 use super::{ParamKey, PayloadNode};
@@ -29,7 +31,7 @@ use crate::kgen::utils::mentions;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, import_type, isa};
+use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
 
 /// The kinds of literal whose type carries its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,15 +39,6 @@ pub enum LiteralKind {
     String,
     Int,
     Float,
-}
-
-/// A type that holds no parameter, in `ctx`.
-///
-/// # Panics
-///
-/// When `ty` has no Pliron type, which every type a fold names has.
-pub fn closed_type(ctx: &Context, ty: &Ty) -> TypeHandle {
-    import_type(ctx, ty).expect("a closed type of the folds has a Pliron type")
 }
 
 /// `ty` as a diagnostic spells it.
@@ -230,7 +223,11 @@ pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
 /// The `DType` value `dtype` is, whose one field is upstream's
 /// `#kgen.dtype.constant`.
 pub fn dtype_constant(dtype: Dtype) -> PayloadValue {
-    struct_of(LangItem::DType, PayloadValue::Dtype(PayloadDtype(dtype)))
+    struct_of(
+        LangItem::DType,
+        MLIR_VALUE_FIELD,
+        PayloadValue::Dtype(PayloadDtype(dtype)),
+    )
 }
 
 /// The dtype of a vector or storage in `ty`, itself or nested, that no lane
@@ -454,15 +451,28 @@ pub fn length_value(value: &PayloadValue) -> Option<i64> {
 
 /// The closed `SIMDLength` value of `lanes` lanes.
 pub fn length_constant(lanes: i64) -> PayloadValue {
-    struct_of(LangItem::SimdLength, PayloadValue::Index(lanes))
+    struct_of(
+        LangItem::SimdLength,
+        MLIR_VALUE_FIELD,
+        PayloadValue::Index(lanes),
+    )
 }
 
-/// The `item` struct value whose one field, its MLIR value, is `value`.
-fn struct_of(item: LangItem, value: PayloadValue) -> PayloadValue {
+/// The closed `AddressSpace(space)`, over its one `SIMDLength` field.
+pub fn address_space_constant(space: u32) -> PayloadValue {
+    struct_of(
+        LangItem::AddressSpace,
+        ADDRESS_SPACE_VALUE_FIELD,
+        length_constant(space.into()),
+    )
+}
+
+/// The `item` struct value whose one field, `field`, is `value`.
+fn struct_of(item: LangItem, field: &str, value: PayloadValue) -> PayloadValue {
     PayloadValue::Struct {
         name: item.linked().to_string(),
         fields: vec![PayloadValueField {
-            name: MLIR_VALUE_FIELD.to_string(),
+            name: field.to_string(),
             value,
         }],
     }

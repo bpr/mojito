@@ -4,15 +4,13 @@
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use mojito_types::origin::{Mutability, Origin};
 use mojito_types::param_expr::{ParamError, ParamOp};
-use mojito_types::types::AddressSpaceSlot;
 
 use super::ParamKey;
 use super::domain::{holds_value, spelled, value_type};
 use super::operator::{cast_operand, node};
 use super::value::{PayloadValue, constant_of};
-use crate::lit::origin::TypedOrigin;
+use crate::lit::origin::static_at;
 use crate::lit::types::RefType;
 use crate::types::{PayloadAddressSpace, dyn_cast};
 
@@ -32,8 +30,7 @@ pub fn store_to_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamE
             found: spelled(ctx, payload.ty),
         });
     }
-    let ty = static_reference(ctx, payload.ty)
-        .map_err(|error| ParamError::Unsupported(error.to_string()))?;
+    let ty = static_reference(ctx, payload.ty);
     Ok(node(ctx, ty, op, vec![operand]))
 }
 
@@ -75,8 +72,12 @@ pub fn referent(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
 }
 
 /// The immutable reference to a `referent` in static memory.
-fn static_reference(ctx: &Context, referent: TypeHandle) -> pliron::result::Result<TypeHandle> {
-    let origin = TypedOrigin::import(ctx, &Origin::Static, &Mutability::Immutable)?;
-    let space = PayloadAddressSpace::import(ctx, &AddressSpaceSlot::GENERIC)?;
-    Ok(RefType::get(ctx, referent, origin, space).into())
+fn static_reference(ctx: &Context, referent: TypeHandle) -> TypeHandle {
+    RefType::get(
+        ctx,
+        referent,
+        static_at(ctx, false),
+        PayloadAddressSpace::GENERIC,
+    )
+    .into()
 }
