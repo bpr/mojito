@@ -1250,95 +1250,6 @@ impl RefTy {
     }
 }
 
-/// An origin in a callable contract. Unlike [`Origin`], roots name parameter
-/// slots rather than checker-local bindings, so the contract survives overload
-/// storage and can be substituted with caller places.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum SigOrigin {
-    Self_,
-    Param(usize),
-    /// A concrete caller-side origin captured by an explicitly specialized
-    /// function value. Unlike `Param`, this contract is no longer relative to
-    /// the eventual call's argument slots.
-    Bound(Origin),
-    Static,
-    /// `ImmUntrackedOrigin` / `MutUntrackedOrigin`: an exact origin that only
-    /// an untracked actual (an untracked pointer's dereference) satisfies.
-    Untracked {
-        mutable: bool,
-    },
-    /// `ImmUnsafeAnyOrigin` / `MutUnsafeAnyOrigin`: any actual origin binds;
-    /// only the permission is retained.
-    UnsafeAny {
-        mutable: bool,
-    },
-    Projected(Box<Self>, Vec<OriginSeg>),
-    Union(Vec<Self>),
-    Infer,
-    /// Every origin a value of this type names once the callable's binders
-    /// are bound: the source of a transfer effect whose body stores a value
-    /// of a type over those binders. It is never a reference contract's
-    /// origin.
-    Carried(crate::types::Ty),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-/// What an origin slot of a callable's view result names, over the
-/// callable's argument positions: the origin and its mutability.
-pub struct RefSig {
-    pub origin: SigOrigin,
-    /// The origin's own, [`Mutability::unsolved`] where a call's argument
-    /// decides it.
-    pub mutability: Mutability,
-    pub address_space: crate::types::AddressSpaceSlot,
-}
-
-/// How a callee reaches the origins its argument types carry, apart from
-/// those an [`OriginAccessSet`] refines: upstream's `NestedOriginAccess`,
-/// without the modes only a `NestedOriginAccess` value names (R3690).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum NestedOriginAccess {
-    /// As each origin allows: a mutable origin is reached mutably.
-    #[default]
-    Unrestricted,
-    /// `@__unsafe_nested_origins_read_only`: immutably, as is a `ref`
-    /// argument's own place whatever its clause. The body is trusted.
-    UncheckedReadOnly,
-    /// `@__unsafe_nested_origins_read_none`: not at all; a `ref` argument's
-    /// own place is still reached immutably. The body is trusted.
-    UncheckedReadNone,
-}
-
-/// The accesses a signature's `__accesses(...)` clause allows below one
-/// origin, in place of every default access there: upstream's
-/// `#lit.origin.access_set`. No access at all is `none`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct OriginAccessSet {
-    /// An argument's own storage (`Self_`, `Param`) or an origin the
-    /// argument types name (`Bound`), never a projection.
-    pub root: SigOrigin,
-    pub accesses: Vec<OriginAccess>,
-}
-
-/// One access an [`OriginAccessSet`] allows: its set's root or a
-/// projection of it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct OriginAccess {
-    pub origin: SigOrigin,
-    /// Whether the access may write; `None` when the origin's own `mut`
-    /// binder decides.
-    pub mutable: Option<bool>,
-}
-
-/// What a signature says of the storage and origins its callee reaches, as
-/// upstream's `FnOriginMetadataAttr` holds it. The default says nothing:
-/// the conventions and types of the arguments decide.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct AccessContract {
-    pub nested: NestedOriginAccess,
-    pub sets: Vec<OriginAccessSet>,
-}
-
 impl Origin {
     /// Construct a canonical union: flatten nesting, remove duplicates, and
     /// sort members independently of source order.
@@ -1392,56 +1303,6 @@ impl Origin {
             _ => false,
         }
     }
-}
-
-impl SigOrigin {
-    /// Construct a canonical signature-origin union. Callable contracts are
-    /// compared structurally, so union order and duplicate spelling must not
-    /// make otherwise identical contracts differ. Canonicalization recurses
-    /// through projected bases because those are the common nontrivial union
-    /// members in reference-return signatures.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the deduplicated member set is empty after the arity match
-    /// selected the single-member arm.
-    pub fn union(origins: impl IntoIterator<Item = Self>) -> Self {
-        let mut members = Vec::new();
-        for origin in origins {
-            match canonical_sig_origin(origin) {
-                Self::Union(inner) => members.extend(inner),
-                other => members.push(other),
-            }
-        }
-        members.sort_by(cmp_sig_origin);
-        members.dedup();
-        match members.len() {
-            0 => Self::Union(Vec::new()),
-            1 => members.pop().expect("one signature-origin union member"),
-            _ => Self::Union(members),
-        }
-    }
-}
-
-/// `path` with the operand of each interior and element segment rewritten by
-/// `rewrite`.
-///
-/// # Errors
-/// When `rewrite` fails.
-pub fn try_map_path_exprs(
-    path: &[OriginSeg],
-    rewrite: &mut dyn FnMut(
-        &crate::param_expr::ParamExpr,
-    )
-        -> Result<crate::param_expr::ParamExpr, crate::param_expr::ParamError>,
-) -> Result<Vec<OriginSeg>, crate::param_expr::ParamError> {
-    path.iter()
-        .map(|segment| match segment {
-            OriginSeg::Interior(tag) => tag.try_map(&mut *rewrite).map(OriginSeg::Interior),
-            OriginSeg::Element(index) => index.try_map(&mut *rewrite).map(OriginSeg::Element),
-            other => Ok(other.clone()),
-        })
-        .collect()
 }
 
 /// Whether two projected owner places may designate overlapping storage in
@@ -1602,6 +1463,27 @@ fn union_provenance_coerces(
         }
 }
 
+/// `path` with the operand of each interior and element segment rewritten by
+/// `rewrite`.
+///
+/// # Errors
+/// When `rewrite` fails.
+fn try_map_path_exprs(
+    path: &[OriginSeg],
+    rewrite: &mut dyn FnMut(
+        &crate::param_expr::ParamExpr,
+    )
+        -> Result<crate::param_expr::ParamExpr, crate::param_expr::ParamError>,
+) -> Result<Vec<OriginSeg>, crate::param_expr::ParamError> {
+    path.iter()
+        .map(|segment| match segment {
+            OriginSeg::Interior(tag) => tag.try_map(&mut *rewrite).map(OriginSeg::Interior),
+            OriginSeg::Element(index) => index.try_map(&mut *rewrite).map(OriginSeg::Element),
+            other => Ok(other.clone()),
+        })
+        .collect()
+}
+
 fn cmp_origin(left: &Origin, right: &Origin) -> Ordering {
     const fn tag(origin: &Origin) -> u8 {
         match origin {
@@ -1660,56 +1542,6 @@ fn cmp_lit_origin_mut(left: &LitOriginMut, right: &LitOriginMut) -> Ordering {
         (LitOriginMut::Expr(_), LitOriginMut::Known(_)) => Ordering::Greater,
         (LitOriginMut::Expr(a), LitOriginMut::Expr(b)) => a.to_string().cmp(&b.to_string()),
     }
-}
-
-fn canonical_sig_origin(origin: SigOrigin) -> SigOrigin {
-    match origin {
-        SigOrigin::Projected(base, path) => {
-            SigOrigin::Projected(Box::new(canonical_sig_origin(*base)), path)
-        }
-        SigOrigin::Union(members) => SigOrigin::union(members),
-        other => other,
-    }
-}
-
-fn cmp_sig_origin(left: &SigOrigin, right: &SigOrigin) -> Ordering {
-    const fn tag(origin: &SigOrigin) -> u8 {
-        match origin {
-            SigOrigin::Self_ => 0,
-            SigOrigin::Param(_) => 1,
-            SigOrigin::Bound(_) => 2,
-            SigOrigin::Static => 3,
-            SigOrigin::Untracked { .. } => 4,
-            SigOrigin::Projected(_, _) => 5,
-            SigOrigin::Infer => 6,
-            SigOrigin::Union(_) => 7,
-            SigOrigin::UnsafeAny { .. } => 8,
-            SigOrigin::Carried(_) => 9,
-        }
-    }
-
-    tag(left)
-        .cmp(&tag(right))
-        .then_with(|| match (left, right) {
-            (SigOrigin::Param(a), SigOrigin::Param(b)) => a.cmp(b),
-            (SigOrigin::Bound(a), SigOrigin::Bound(b)) => cmp_origin(a, b),
-            (SigOrigin::Untracked { mutable: a }, SigOrigin::Untracked { mutable: b })
-            | (SigOrigin::UnsafeAny { mutable: a }, SigOrigin::UnsafeAny { mutable: b }) => {
-                a.cmp(b)
-            }
-            (SigOrigin::Projected(a_base, a_path), SigOrigin::Projected(b_base, b_path)) => {
-                cmp_sig_origin(a_base, b_base).then_with(|| a_path.cmp(b_path))
-            }
-            (SigOrigin::Union(a), SigOrigin::Union(b)) => a.len().cmp(&b.len()).then_with(|| {
-                a.iter()
-                    .zip(b)
-                    .map(|(x, y)| cmp_sig_origin(x, y))
-                    .find(|ordering| !ordering.is_eq())
-                    .unwrap_or(Ordering::Equal)
-            }),
-            (SigOrigin::Carried(a), SigOrigin::Carried(b)) => a.to_string().cmp(&b.to_string()),
-            _ => Ordering::Equal,
-        })
 }
 
 thread_local! {
@@ -1792,28 +1624,6 @@ mod tests {
             CaptureOriginSet(vec![
                 CaptureOrigin::write(first),
                 CaptureOrigin::read(second),
-            ])
-        );
-    }
-
-    #[test]
-    fn signature_unions_order_projected_members_canonically() {
-        let left = SigOrigin::Projected(
-            Box::new(SigOrigin::Param(0)),
-            vec![OriginSeg::Field("value".into())],
-        );
-        let right = SigOrigin::Projected(
-            Box::new(SigOrigin::Param(1)),
-            vec![OriginSeg::Field("value".into())],
-        );
-        assert_eq!(
-            SigOrigin::union([right.clone(), left.clone(), right]),
-            SigOrigin::Union(vec![
-                left,
-                SigOrigin::Projected(
-                    Box::new(SigOrigin::Param(1)),
-                    vec![OriginSeg::Field("value".into())],
-                )
             ])
         );
     }

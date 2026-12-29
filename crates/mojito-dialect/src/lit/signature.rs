@@ -4,7 +4,8 @@
 //!
 //! Upstream's metadata holds `numImplicitOriginDecls`, `captureOrigins`, and
 //! the access promises (`definesInteriorOrigins`, `nestedOriginAccess`,
-//! `accessSets`), which Mojito keeps with its checked declarations. A `ref`
+//! `accessSets`), which Mojito keeps with its checked declarations as an
+//! [`AccessContract`]. A `ref`
 //! argument's or result's origin is its type's, `!lit.ref<T, o>`, where an
 //! implicit origin is `*[0,k]` ([`OriginPayload::Implicit`]).
 //!
@@ -16,7 +17,8 @@ use pliron::result::Result;
 
 use mojito_types::origin::{CallableEnvironment, CaptureAccess, CaptureOriginSet};
 
-use super::origin::{OriginKey, OriginPayload, compare_members, import_origin};
+use super::origin::{OriginKey, OriginPayload, TypedOrigin, compare_members, import_origin};
+use crate::kgen::param::order;
 
 /// `#lit.fn_origin_metadata`: the implicit origins' count and the captures.
 #[format("`<` $implicit_origins `, ` $environment `>`")]
@@ -126,5 +128,63 @@ impl PayloadCapture {
             same
         });
         members
+    }
+}
+
+/// How a callee reaches the origins its argument types carry, apart from
+/// those an [`OriginAccessSet`] refines: upstream's `NestedOriginAccess`,
+/// without the modes only a `NestedOriginAccess` value names (R3690).
+#[format]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, Default, CloneIntoContext, StableHash)]
+pub enum NestedOriginAccess {
+    /// As each origin allows: a mutable origin is reached mutably.
+    #[default]
+    Unrestricted,
+    /// `@__unsafe_nested_origins_read_only`: immutably, as is a `ref`
+    /// argument's own place whatever its clause. The body is trusted.
+    UncheckedReadOnly,
+    /// `@__unsafe_nested_origins_read_none`: not at all; a `ref` argument's
+    /// own place is still reached immutably. The body is trusted.
+    UncheckedReadNone,
+}
+
+/// `#lit.origin.access_set`: the accesses a signature's `__accesses(...)`
+/// clause allows below one origin, in place of every default access there.
+#[format("`<` $root `, [` vec($accesses, CharSpace(`,`)) `]>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
+pub struct OriginAccessSet {
+    /// An argument's own storage, its implicit origin, or an origin the
+    /// argument types name: never a cast or a projection.
+    pub root: OriginKey,
+    /// The root or a projection of it, each as mutable as its type says: an
+    /// `imm` access is a cast. None is no access at all.
+    pub accesses: Vec<TypedOrigin>,
+}
+
+/// What a signature says of the storage and origins its callee reaches:
+/// `nestedOriginAccess` and `accessSets` of upstream's
+/// `#lit.fn_origin_metadata`.
+///
+/// The default says nothing: the conventions and types of the arguments
+/// decide.
+#[format("`<` $nested `, [` vec($sets, CharSpace(`,`)) `]>`")]
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Default, CloneIntoContext, StableHash)]
+pub struct AccessContract {
+    pub nested: NestedOriginAccess,
+    pub sets: Vec<OriginAccessSet>,
+}
+
+impl AccessContract {
+    /// Whether the two allow the same accesses, whatever spells the
+    /// parameters their origins read.
+    pub fn is_same(&self, ctx: &Context, other: &Self) -> bool {
+        let same_access = |(left, right): (&TypedOrigin, &TypedOrigin)| left.is_same(ctx, right);
+        self.nested == other.nested
+            && self.sets.len() == other.sets.len()
+            && self.sets.iter().zip(&other.sets).all(|(left, right)| {
+                order::same_origin(ctx, left.root, right.root)
+                    && left.accesses.len() == right.accesses.len()
+                    && left.accesses.iter().zip(&right.accesses).all(same_access)
+            })
     }
 }

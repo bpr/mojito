@@ -3,10 +3,10 @@
 //!
 //! A record holds the declaration's lowered part — the checked struct and
 //! function declarations it lowers to, as the emitter and the backends consume
-//! them, and its callables' effect summaries — followed by its checker
-//! residue: what of the checker's table rows for the declaration the lowered
-//! part does not say, which only the check reads, and which the check joins
-//! with the lowered part when it decodes the residue. The lowered part holds
+//! them — followed by its checker residue: what of the checker's table rows for
+//! the declaration the lowered part does not say, with its callables' effect
+//! summaries, which only the check reads, and which the check joins with the
+//! lowered part when it decodes the residue. The lowered part holds
 //! no path-stamped syntax, so it decodes once per process, the first time any
 //! phase looks one of its names up; the residue holds expressions stamped with
 //! the path an importer reached the module by, so each compilation decodes it
@@ -22,9 +22,9 @@
 //! the lowered part.
 //!
 //! The lowered part also holds the one exact value of the declaration's
-//! own integer constant, which the residue does not repeat, and names each
-//! effect summary's callable by its function's index in the record. It
-//! holds no overload set: as upstream does, an importer finds
+//! own integer constant, which the residue does not repeat. A residue names
+//! each effect summary's callable by its function's index in the lowered part.
+//! A record holds no overload set: as upstream does, an importer finds
 //! a name's overload set by looking up the declarations under the name,
 //! after its program's own sets miss, and the build
 //! refuses a library whose lowered declarations say other than its check's
@@ -45,8 +45,8 @@
 
 use crate::bytecode;
 use crate::declaration::{
-    CallThroughEffect, DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration,
-    FunctionTypes, StructDeclaration, StructTypes, TraitDeclaration, TransferEffect,
+    DeclaredFunction, DeclaredStruct, DeclaredTrait, FunctionDeclaration, FunctionTypes,
+    StructDeclaration, StructTypes, TraitDeclaration,
 };
 use crate::kgen::decl::FunctionForm;
 use crate::lit::structs::StructForm;
@@ -312,16 +312,16 @@ impl InterfaceTable {
 /// The lowered part of a declaration's record.
 ///
 /// Every struct and function declaration it lowers to — its own, its
-/// methods, and the functions nested in or lifted from it — the effect
-/// summaries of its callables, and its constant's value.
+/// methods, and the functions nested in or lifted from it — and its
+/// constant's value.
 /// [`DeclarationRecords`] keeps every list sorted.
 ///
 /// Encoded, it names nothing the directory holds, as an MLIR bytecode op
 /// names its symbol by an index into the one string section: each function
 /// by its row in the function table, its struct and trait by the
 /// declaration's own row, and each reference mask is its conventions'
-/// ([`FunctionDeclaration::conventions_mask`]), each effect summary is its
-/// function's by index, and its constant is the declaration's own.
+/// ([`FunctionDeclaration::conventions_mask`]), and its constant is the
+/// declaration's own.
 /// Decoding joins them back.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct LoweredDeclaration {
@@ -339,11 +339,6 @@ pub struct LoweredDeclaration {
     pub function_rows: Vec<u32>,
     /// Its own trait, with the traits it refines, when it declares one.
     pub traits: Vec<TraitDeclaration>,
-    /// The transfer effects the package's bodies record for each callable
-    /// it declares, by its function's index in `functions`, sorted.
-    pub transfer_effects: Vec<(u32, Vec<TransferEffect>)>,
-    /// The call-through effects of each callable it declares, likewise.
-    pub call_through_effects: Vec<(u32, Vec<CallThroughEffect>)>,
     /// The exact value of the declaration's own module integer constant,
     /// when it is one: the constant's one value, which the check's integer
     /// row and the elaboration's value join back from.
@@ -361,16 +356,6 @@ impl LoweredDeclaration {
                 declaration.lowered_name.as_bytes().cmp(name.as_bytes())
             })
             .ok()
-    }
-
-    /// The transfer effects of the callable `name`.
-    pub fn transfer_effects(&self, name: &str) -> Option<&Vec<TransferEffect>> {
-        indexed_get(&self.transfer_effects, self.function_index(name)?)
-    }
-
-    /// The call-through effects of the callable `name`.
-    pub fn call_through_effects(&self, name: &str) -> Option<&Vec<CallThroughEffect>> {
-        indexed_get(&self.call_through_effects, self.function_index(name)?)
     }
 
     /// The exact value of the module integer constant `name`.
@@ -1438,13 +1423,9 @@ impl DeclarationRecords {
     /// Put `declared` in the record of the declaration it belongs to, its
     /// types nodes of `ctx`.
     ///
-    /// A record's effect summaries name its functions by index, so every
-    /// function is placed before any summary.
-    ///
     /// # Errors
     ///
-    /// No library declaration owns its lowered name, its form is refused, or
-    /// its record already holds an effect summary.
+    /// No library declaration owns its lowered name, or its form is refused.
     pub fn place_function(
         &mut self,
         ctx: &Context,
@@ -1454,12 +1435,6 @@ impl DeclarationRecords {
             .map_err(|error| unplaced(ctx, &declared.declaration.lowered_name, &error))?;
         let declaration = declared.declaration;
         let DeclarationRecord { lowered, forms, .. } = self.record_of(&declaration.lowered_name)?;
-        if !lowered.transfer_effects.is_empty() || !lowered.call_through_effects.is_empty() {
-            return Err(format!(
-                "function `{}` is placed after its record's effect summaries",
-                declaration.lowered_name
-            ));
-        }
         let functions = &mut lowered.functions;
         let position = functions
             .binary_search_by(|placed| {
@@ -1496,40 +1471,22 @@ impl DeclarationRecords {
         Ok(())
     }
 
-    /// Put the transfer effects of the callable `name` in the record of the
-    /// declaration it belongs to, under its function's index there.
+    /// The declaration the callable `name` belongs to, and its function's
+    /// index in that record, which holds once every function is placed.
     ///
     /// # Errors
     ///
     /// No library declaration owns `name`, or no function of its record is
     /// `name`.
-    pub fn place_transfer_effects(
-        &mut self,
-        name: &str,
-        effects: Vec<TransferEffect>,
-    ) -> Result<(), String> {
-        let lowered = &mut self.record_of(name)?.lowered;
-        let index = summarized_function(lowered, name)?;
-        indexed_insert(&mut lowered.transfer_effects, index, effects);
-        Ok(())
-    }
-
-    /// Put the call-through effects of the callable `name` in the record of
-    /// the declaration it belongs to, likewise.
-    ///
-    /// # Errors
-    ///
-    /// No library declaration owns `name`, or no function of its record is
-    /// `name`.
-    pub fn place_call_through_effects(
-        &mut self,
-        name: &str,
-        effects: Vec<CallThroughEffect>,
-    ) -> Result<(), String> {
-        let lowered = &mut self.record_of(name)?.lowered;
-        let index = summarized_function(lowered, name)?;
-        indexed_insert(&mut lowered.call_through_effects, index, effects);
-        Ok(())
+    pub fn function_index(&mut self, name: &str) -> Result<(String, u32), String> {
+        let lowered = &self.record_of(name)?.lowered;
+        lowered
+            .function_index(name)
+            .and_then(|index| u32::try_from(index).ok())
+            .map(|index| (lowered.name.clone(), index))
+            .ok_or_else(|| {
+                format!("the effect summary of `{name}` names no function of its record")
+            })
     }
 
     /// Put the exact value of the module integer constant `name`, as the
@@ -1959,32 +1916,6 @@ fn unplaced(ctx: &Context, name: &str, error: &pliron::result::Error) -> String 
     format!("the declaration of `{name}` has no op: {}", error.disp(ctx))
 }
 
-/// The value at the function index `index` in `entries`, which are sorted
-/// by index.
-fn indexed_get<V>(entries: &[(u32, V)], index: usize) -> Option<&V> {
-    let index = u32::try_from(index).ok()?;
-    entries
-        .binary_search_by_key(&index, |(entry, _)| *entry)
-        .ok()
-        .map(|position| &entries[position].1)
-}
-
-/// Insert `value` at the function index `index` in `entries`, kept sorted
-/// by index.
-fn indexed_insert<V>(entries: &mut Vec<(u32, V)>, index: u32, value: V) {
-    match entries.binary_search_by_key(&index, |(entry, _)| *entry) {
-        Ok(position) => entries[position].1 = value,
-        Err(position) => entries.insert(position, (index, value)),
-    }
-}
-
-/// The index in `lowered` of the function `name` an effect summary is of.
-fn summarized_function(lowered: &LoweredDeclaration, name: &str) -> Result<u32, String> {
-    lowered
-        .function_index(name)
-        .and_then(|index| u32::try_from(index).ok())
-        .ok_or_else(|| format!("the effect summary of `{name}` names no function of its record"))
-}
 /// A table of a package's declaration directory.
 #[derive(Debug, Clone, Copy)]
 enum Section {

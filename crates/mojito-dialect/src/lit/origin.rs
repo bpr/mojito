@@ -223,6 +223,13 @@ pub struct TypedOrigin {
 }
 
 impl TypedOrigin {
+    /// Whether the two are one origin at one mutability, whatever spells the
+    /// parameters they read.
+    pub fn is_same(&self, ctx: &Context, other: &Self) -> bool {
+        order::same_origin(ctx, self.origin, other.origin)
+            && order::same_type(ctx, self.ty, other.ty)
+    }
+
     /// `origin` typed by `mutability`.
     pub fn new(ctx: &Context, origin: OriginKey, mutability: OriginMutSlot) -> Self {
         Self {

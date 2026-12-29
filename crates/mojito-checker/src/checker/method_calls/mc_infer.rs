@@ -230,7 +230,7 @@ impl Checker<'_> {
                     reference_result,
                     boundary,
                 },
-            )?;
+            );
         }
         if let Some(reference) = reference_result {
             return Ok(AstType(reference.referent));

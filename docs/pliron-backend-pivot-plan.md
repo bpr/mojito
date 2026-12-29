@@ -2553,7 +2553,7 @@ package's checked syntax.
 - What R3580 (W7.15) found, on 2026-12-28:
   - The entry's test, that its three files name no `mojito_types::origin` type,
     cannot be met in them. A transfer effect, an access contract, and a view
-    result name origins by argument slot, in types of `mojito-types` (R3766).
+    result name origins by argument slot, in types of `mojito-types` (R3766, landed 2026-12-29).
     `origins/references.rs`, which R3764 added after the entry was written, holds
     what a call solves and had to move with them.
   - An origin's attribute holds a cast, a projection, and a union as nodes of
@@ -2597,7 +2597,7 @@ package's checked syntax.
     cannot be met by moving the checker alone. What names it now is a form
     another entry owns:
     - an origin named by argument slot, with the paths and access contracts
-      made of them (R3766);
+      made of them (R3766, landed 2026-12-29);
     - a `FuncTy`'s captures and a `ParamDecl`'s mutability (R3750);
     - a bracket's `TyArg` (R3763), and a lowered declaration's `receiver_ref`
       (R3781, landed 2026-12-29).
@@ -2894,6 +2894,26 @@ package's checked syntax.
     library's package is 4.20 MB and was 4.23, and its format is 385.
   - `check` over the 3,811 fixtures and `emit-mir` over the 397 programs
     sampled print what they did.
+- What R3766 found, on 2026-12-29:
+  - Origins by argument slot are numbered two ways. An access contract's
+    `*[0,k]` is the signature's own implicit origin `k`, as upstream's is. A view
+    result and an effect name an argument by its position, the receiver at 0 and
+    regular argument `i` at `i + 1`, since the receiver and a register argument
+    may have no implicit origin (`origins::{argument_slot, slot_argument}`).
+  - The package held a view result too, not only the access contract and the
+    effects.
+  - An effect could not hold a node in the lowered part of a declaration's
+    record, which is decoded once per process and belongs to no context. The two
+    kinds are the checker's own now (`checker/effects.rs`), in the residue, by
+    the index of their function.
+  - `SigOrigin::Carried` was no origin but the type a body stores
+    (`TransferSource::Stored`).
+  - Upstream has neither a view result nor an effect beside a signature. R3785
+    ends the first and R3588 and R3589 the second.
+  - `Seam` keeps the three callers R3784 lists. The package's `Ty` section has no
+    entry, and the format is 386.
+  - `check` over the 3,846 fixtures and `emit-mir` over the 558 programs sampled
+    print what they did.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

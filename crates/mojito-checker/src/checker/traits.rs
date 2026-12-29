@@ -820,7 +820,7 @@ impl Checker<'_> {
                 view_return,
                 implicit: false,
                 synthesized_default: false,
-                accesses: mojito_types::origin::AccessContract::default(),
+                accesses: AccessContract::default(),
                 overload: None,
                 generated: false,
             };
@@ -1819,7 +1819,7 @@ impl Checker<'_> {
 
     /// The implicit origins of member `sig` declared where `Self` is
     /// `self_ty`.
-    fn method_implicit_origins(
+    pub(super) fn method_implicit_origins(
         &self,
         sig: &MethodSig,
         self_ty: AstType,
@@ -2244,7 +2244,7 @@ impl Checker<'_> {
                     })?;
             for req_sig in req_sigs {
                 let want = self.requirement_at(
-                    &own_origins_past(&self.seam, req_sig, struct_info.params.len(self.ctx))?,
+                    &own_origins_past(self.ctx, req_sig, struct_info.params.len(self.ctx)),
                     self_ty,
                 );
                 let satisfies = |got: &MethodSig| {

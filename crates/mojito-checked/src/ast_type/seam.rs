@@ -1,15 +1,15 @@
-//! The edge between the check's rules, which read the dialects' types and
-//! origins, and the records that hold a Rust origin.
+//! The way between a Rust type, parameter, or origin and its node in the
+//! dialects.
 //!
-//! A transfer effect, an access contract, and a view result hold their origins
-//! as `SigOrigin`s, and a carried one holds a `Ty`. A [`Seam`] turns such an
-//! origin, a parameter it names, or that `Ty` into its node and back. The way
-//! back is what `import_*` of the dialects undoes, exactly: a
-//! node holds every field its `Ty` holds, so `ty(handle(t))` is `t`.
+//! The check's rules and records hold nodes alone. What still asks a [`Seam`]
+//! is a diagnostic that prints an origin, the `mut=` binder a permission
+//! names, and tests that spell a type as a `Ty`. The way back is what
+//! `import_*` of the dialects undoes, exactly: a node holds every field its
+//! `Ty` holds, so `ty(handle(t))` is `t`.
 //!
 //! The dialects have no way back, since nothing below the check reads a `Ty`.
 //! This one goes with its last caller (`docs/pliron-backend-pivot-plan.md`,
-//! stage W7), when those records hold the dialects' origins.
+//! stage W7).
 
 mod origins;
 mod params;
@@ -19,14 +19,14 @@ use std::cell::RefCell;
 
 use mojito_dialect::kgen::param::{ParamKey, import_param};
 use mojito_dialect::kgen::types as kgen;
-use mojito_dialect::lit::origin::{OriginKey, PayloadSeg, TypedOrigin, import_origin, import_path};
+use mojito_dialect::lit::origin::{OriginKey, TypedOrigin, import_origin};
 use mojito_dialect::lit::types as lit;
 use mojito_dialect::mojito::{self, IndexType};
 use mojito_dialect::pop::types as pop;
 use mojito_dialect::types::{
     PayloadAddressSpace, PayloadOriginKind, PayloadTyArg, dyn_cast, import_type, isa,
 };
-use mojito_types::origin::{Mutability, Origin, OriginSeg, RefTy};
+use mojito_types::origin::{Mutability, Origin, RefTy};
 use mojito_types::param_expr::ParamExpr;
 use mojito_types::symbol_ref::SymbolRef;
 use mojito_types::types::{
@@ -126,24 +126,6 @@ impl<'c> Seam<'c> {
         })
     }
 
-    /// The reference `ty` is the type of. `None` for a type that is no
-    /// `!lit.ref`.
-    #[must_use]
-    pub fn held_reference(&self, ty: AstType) -> Option<RefTy> {
-        let held = ty.dyn_cast::<lit::RefType>(self.ctx)?;
-        self.exported_reference(&held).ok()
-    }
-
-    /// The record of the reference `held` is.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn reference_record(&self, held: &lit::RefType) -> Result<RefTy, String> {
-        self.exported_reference(held)
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
     /// The arguments that `arguments` are the nodes of.
     ///
     /// # Errors
@@ -212,25 +194,6 @@ impl<'c> Seam<'c> {
     pub fn mutability_slot(&self, mutability: &Mutability) -> Result<lit::OriginMutSlot, String> {
         lit::OriginMutSlot::import(self.ctx, mutability)
             .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// The path that `path` is the steps of.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::ty`].
-    pub fn path(&self, path: &[PayloadSeg]) -> Result<Vec<OriginSeg>, String> {
-        self.exported_path(path)
-            .map_err(|error| error.disp(self.ctx).to_string())
-    }
-
-    /// `path` as the dialects hold it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Self::handle`].
-    pub fn path_steps(&self, path: &[OriginSeg]) -> Result<Vec<PayloadSeg>, String> {
-        import_path(self.ctx, path).map_err(|error| error.disp(self.ctx).to_string())
     }
 
     /// `origin` as a reference of the permission `mutability` holds it.

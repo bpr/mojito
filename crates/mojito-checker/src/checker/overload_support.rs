@@ -335,13 +335,11 @@ pub(super) fn same_callable_signature(ctx: &Context, a: AstType, b: AstType) -> 
 /// pointer intrinsics the body-level store rule cannot see; their transfer
 /// effects are seeded here (the declared-metadata pattern used for interior
 /// projections) instead of inferred from bodies.
-pub(super) fn seeded_transfer_effects()
--> HashMap<String, Vec<mojito_dialect::declaration::TransferEffect>> {
-    use mojito_types::origin::SigOrigin;
+pub(super) fn seeded_transfer_effects(ctx: &Context) -> HashMap<String, Vec<TransferEffect>> {
     let effect = |src: usize| {
-        vec![mojito_dialect::declaration::TransferEffect {
-            dest: SigOrigin::Self_,
-            src: SigOrigin::Param(src),
+        vec![TransferEffect {
+            dest: argument_slot(ctx, CalleeArgument::Receiver),
+            src: TransferSource::Origin(argument_slot(ctx, CalleeArgument::Regular(src))),
             // `var` element parameters own a moved value: only carried
             // loans transfer, never the parameter slot's own storage.
             src_is_place: false,

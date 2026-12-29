@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3785**.
+Next free ID: **R3786**.
 
 ## Ordered Work
 
@@ -1445,27 +1445,24 @@ track's intro holds the stage's rules.
 
   Slice W7.20e of `docs/pliron-backend-pivot-plan.md`. Delete what the slices
   before it leave with no caller.
-  - `mojito_checked::ast_type::Seam`, `Checker::seam`, and `seam/`. Most of what
-    asks it since R3761 (2026-12-29) reads a `SigOrigin`, a `RefSig`, or an access
-    path (R3766). Only the source a transfer effect carries
-    (`SigOrigin::Carried`, `origins/transfer.rs`) asks it for a `Ty`.
-  - Three more callers in the checker are this entry's: a diagnostic that prints an
+  - `mojito_checked::ast_type::Seam`, `Checker::seam`, and `seam/`. Most
+    functions that take a `Seam` read its context alone.
+  - Three callers in the checker still convert: a diagnostic that prints an
     origin (`origins/construct.rs`), and the `mut=` binder a slot names
-    (`checker.rs::mutability_binder`, and `declarations.rs` over
-    `origin_mut_argument`).
+    (`checker.rs::mutability_binder`, `param_lists.rs`, and `declarations.rs`
+    over `origin_mut_argument`).
   - `import_type`, `import_param`, `import_value`, `import_origin`,
     `import_generator`, `import_reference`, `import_ty_args`, `import_meta`, and
     `import_constraint`, with the tests that compare an import with the check's
     form.
-  - `mojito_types::type_section`, a package's second type section, 181 bytes of
-    the library's package since R3761 (2026-12-29). The `Ty`s in it are those
-    that the origins of R3766 name. The package format changes.
+  - `mojito_types::type_section`, a package's second type section, which has no
+    entry since R3766 (2026-12-29). The package format changes.
   - `TableParams::new` and `declaration/tests.rs`, whose callers are tests that
     write a declaration's parameters and types as Rust ones.
   - The entry points of `mojito-symbol` that take a `Ty` or a `CtValue`
     (`symbol.rs`, and `TyForm` in `type_key.rs`).
   - Done when no `import_*` of a type or an attribute has a caller.
-  - Depends on R3766.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3586 `mojito-types` defines a second type lattice with no reader**
@@ -1529,6 +1526,9 @@ cannot be emitted at its check until both are gone.
     `forwarded_callable_binder_argument`, and
     `trait_default_typed_raises_parameter`.
   - R49 and R167 are defects of the same inference.
+  - Ask too about an effect whose source is a union or a projection of an
+    argument. `call_actual` (`origins/transfer.rs`) finds no actual for one, so
+    the replay installs no loan. No program that shows it was found (R3766).
   - Done when the list and the pin's answers are in the pivot plan, and this
     track's other entries agree with it.
   - Depends on R3582 (W7.17).
@@ -2546,12 +2546,15 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Upstream keeps the contract on the function type (`FnOriginMetadataAttr`).
   - Lever: a part of `FnOriginMetadata`
     (`crates/mojito-dialect/src/lit/signature.rs`) that the emitter's
-    declarations fill from the checked signature. `import_sig` already
-    carries a `SigOrigin`.
+    declarations fill from the checked signature. The contract is
+    already the dialects' (`AccessContract`, in the same file).
   - The part must print nothing at its default. About 1,700 files under
     `tests/` and `assets/` print this metadata inside a function type.
   - Test: a `tests/emission/` case over a `Pointer` comparison, and a
     dialect round trip of a `none`, an `imm`, and a projected `mut`.
+  - Check the arguments a call takes by value: `CallReferences::owner`
+    (`origins/references.rs`) knows no implicit origin of one, so a contract
+    naming its storage would refine nothing. No signature spells that today.
   - Found while landing R2959 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -10043,8 +10046,8 @@ Track: `divergences`.
   - The pin does not solve an origin binder through a projection or a
     conversion of it; R1916's `StringSpan[o]` probe is the same rule for
     `ImmOrigin(o)`.
-  - Sites: the origin solving that matches a parameter's
-    `SigOrigin::Projected` against the argument's projected origin
+  - Sites: the origin solving that matches a parameter's projected origin
+    against the argument's
     (`crates/mojito-checker/src/checker/origins/solve.rs`).
   - Found while landing R2932 (2026-12-07).
   - Depends on nothing.
@@ -13978,30 +13981,48 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3766 A transfer effect, an access contract, and a view result name
-  their origins by argument slot**
+- [ ] **R3785 A view result's origin is recorded beside its type, where
+  upstream's result type names it**
 
-  Each keeps `SigOrigin`s, which upstream has no counterpart of, where a
-  signature names an argument's origin as `*[0,k]`.
-  - Sites: `TransferEffect` and `CallThroughArg`
-    (`crates/mojito-dialect/src/declaration.rs`), `AccessContract`
-    (`crates/mojito-types/src/origin.rs`), `ViewReturnOrigin::sig`
-    (`checker.rs`), and their readers `origins/transfer.rs` and
-    `origins/accesses.rs`, and the rules in `origins/{subst,solve,sig}.rs` that
-    read one (`substitute_sig_origin_with_self`, `bind_sig_origin`,
-    `translate_call_through`, `abstract_body_origin`, `view_return_origins`).
-  - An access path's steps are `OriginSeg`s and its place an `OriginPlace`
-    (`origins/accesses.rs`), and a requirement's view result is a rewritten
-    `SigOrigin` (`canonical_view_return`, `OwnBinders::path`,
-    `traits_support.rs`). These are the checker's last places and steps of a
-    Rust origin.
-  - A view result's slot is lowered as a clause is, to an `Origin`, then
-    rewritten by position (`view_slot_origin`, `origins/sig.rs`).
-  - Done when `SigOrigin` and `RefSig` are deleted.
-  - The package holds the first two, so its format changes.
-  - Found while landing R589 (2026-12-28).
-  - Depends on nothing.
+  Upstream types `def f(h: H) -> P[origin_of(h)]` as returning `P[*[0,0]]`.
+  Mojito leaves the slot unbound or partly bound, and keeps a
+  `ViewReturnOrigin` (`checker.rs`) to fill it at each call.
+  - The type leaves out an `imm` or a `mut` argument's slot, which is `Unbound`
+    (`-> P[origin_of(h)]`, `-> Q[origin_of(h.b)]`), and a receiver's field,
+    which is the receiver (`-> P[origin_of(self.a)]`).
+  - Probe: the program below stops with "`kgen.call` of `VariadicList.__init__`
+    leaves a placeholder (origin_unbound)", where the pin prints 7.
+  - Lever: lower the return annotation in the scope `reference_types` builds,
+    where each argument is declared at the origin its own type is over.
+  - Done when `view_return`, `call_result_origins`, and
+    `record_call_result_origins` are deleted, and a call substitutes its
+    arguments' origins into the result type.
+  - Found while planning R3766 (2026-12-29).
+  - Depends on R3767, which gives the receiver an implicit origin in a body.
   - Model: Opus, Planned.
+
+  ```mojo
+  # display
+  struct Q[o: ImmOrigin](Copyable):
+      var v: Int
+
+      def __init__(out self, ref[Self.o] x: Int):
+          self.v = x
+
+  struct H:
+      var a: Int
+
+      def __init__(out self, a: Int):
+          self.a = a
+
+  def nested(mut x: H) -> List[Q[origin_of(x.a)]]:
+      return [Q[origin_of(x.a)](x.a)]
+
+  def main():
+      var h = H(7)
+      var l = nested(h)
+      print(l[0].v)
+  ```
 
 - [ ] **R3767 A bound receiver's origin is `Origin::SelfParam`, not the
   method's receiver origin**

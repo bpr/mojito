@@ -693,19 +693,6 @@ impl Checker<'_> {
             },
         };
         let receiver = self.signature_receiver(method)?;
-        let accesses = self.access_contract(
-            &method.decorators,
-            method.accesses.as_ref(),
-            &super::origins::AccessSignature {
-                declared: &self.enclosing_params,
-                struct_params: self.enclosing_struct_type_params.get(),
-                receiver: receiver
-                    .map(|ty| (method.self_convention, method.self_origin.as_ref(), ty)),
-                params: &method.params,
-                types: all_types,
-                result: ret,
-            },
-        )?;
         let sig = MethodSig {
             availability,
             declared,
@@ -762,7 +749,7 @@ impl Checker<'_> {
                 method.provenance,
                 mojito_ast::ast::MethodProvenance::SynthesizedDefault(_)
             ),
-            accesses,
+            accesses: AccessContract::default(),
             overload: None,
             generated: false,
         };
@@ -770,7 +757,29 @@ impl Checker<'_> {
         let self_ty = self
             .self_type()
             .unwrap_or_else(|| AstType::self_type(self.ctx));
-        self.with_reference_types(sig, &clauses, self_ty)
+        let sig = self.with_reference_types(sig, &clauses, self_ty)?;
+        let references = (sig.has_self.then_some(sig.receiver_ref.clone()).into_iter())
+            .chain((0..sig.arguments.len()).map(|at| sig.ref_argument(self.ctx, at)))
+            .collect::<Vec<_>>();
+        let storage = self.method_implicit_origins(&sig, self_ty).storage(
+            self.ctx,
+            sig.has_self,
+            references.iter().map(Option::as_ref),
+        );
+        let accesses = self.access_contract(
+            &method.decorators,
+            method.accesses.as_ref(),
+            &super::origins::AccessSignature {
+                declared: &self.enclosing_params,
+                struct_params: self.enclosing_struct_type_params.get(),
+                receiver: receiver.map(|ty| (method.self_convention, ty)),
+                params: &method.params,
+                types: all_types,
+                result: ret,
+                storage,
+            },
+        )?;
+        Ok(MethodSig { accesses, ..sig })
     }
 
     /// The refined result type an initializer's `out self` annotation
@@ -2735,13 +2744,11 @@ impl Checker<'_> {
             if !frame.effects.is_empty() {
                 // A bundled seed is never inferred from the body, so what
                 // the body records joins it.
-                let mut effects = seeded_transfer_effects()
+                let mut effects = seeded_transfer_effects(self.ctx)
                     .remove(&frame.callable)
                     .unwrap_or_default();
                 for effect in frame.effects {
-                    if !effects.contains(&effect) {
-                        effects.push(effect);
-                    }
+                    add_effect(self.ctx, &mut effects, effect);
                 }
                 self.transfer_effects
                     .borrow_mut()
@@ -3958,9 +3965,9 @@ impl Checker<'_> {
                             view_return: Vec::new(),
                             declared_return: None,
                             declared_params: sig.param_tys(self.ctx),
-                            accesses: bind_access_contract(&self.seam, &sig.accesses, &|id| {
+                            accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
                                 origin_bindings.bound.origins.get(&id).copied()
-                            })?,
+                            }),
                             bracket_attributes,
                             refined_bound: None,
                         });
@@ -4274,9 +4281,9 @@ impl Checker<'_> {
                         .map(|parameter| pointer_origins.bind(&self.seam, *parameter))
                         .collect(),
                     bound,
-                    accesses: bind_access_contract(&self.seam, &sig.accesses, &|id| {
+                    accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
                         pointer_origins.bound.origins.get(&id).copied()
-                    })?,
+                    }),
                     gathered: self.signature_collected_arguments(sig, &[], args, Ok)?,
                 };
                 let error = sig
@@ -4903,9 +4910,9 @@ impl Checker<'_> {
                         .map(|parameter| pointer_origins.bind(&self.seam, parameter))
                         .collect(),
                     bound,
-                    accesses: bind_access_contract(&self.seam, &sig.accesses, &|id| {
+                    accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
                         pointer_origins.bound.origins.get(&id).copied()
-                    })?,
+                    }),
                     gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve)?,
                 };
                 self.record_constructor_call(
@@ -5134,7 +5141,7 @@ impl Checker<'_> {
                 .map(|(_, ty)| origin_bindings.bind(&self.seam, *ty))
                 .collect(),
             bound,
-            accesses: mojito_types::origin::AccessContract::default(),
+            accesses: AccessContract::default(),
             gathered: CollectedArguments::none(),
         };
         self.record_constructor_call(
@@ -7860,7 +7867,7 @@ struct ConstructorExclusivity<'a> {
     declared: Vec<AstType>,
     /// The parameter type each slot binds, aligned with the slots.
     bound: Vec<AstType>,
-    accesses: mojito_types::origin::AccessContract,
+    accesses: AccessContract,
     gathered: CollectedArguments<'a>,
 }
 

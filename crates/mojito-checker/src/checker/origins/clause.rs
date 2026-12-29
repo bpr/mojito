@@ -436,9 +436,8 @@ impl Checker<'_> {
 }
 
 impl<'s> ClauseScope<'s> {
-    /// The scope of a view result's origin slot over `clauses`, whose
-    /// receiver is at the implicit origin 0 and whose `i`-th regular argument
-    /// is at `i + 1`, whether or not each is passed by address, each as
+    /// The scope of a view result's origin slot over `clauses`, each argument
+    /// at its [`argument_slot`], whether or not it is passed by address, as
     /// mutable as `mutability` says its convention makes it.
     pub(super) fn of_view_result(
         ctx: &Context,
@@ -446,21 +445,19 @@ impl<'s> ClauseScope<'s> {
         mutability: &dyn Fn(Option<ArgConvention>) -> OriginMutSlot,
         receiver: Option<ArgConvention>,
     ) -> Self {
-        let argument = |index, name, convention| ScopedArgument {
+        let argument = |argument, name, convention| ScopedArgument {
             name,
             ty: AstType::none(ctx),
-            origin: Some((implicit_origin(ctx, index), mutability(convention))),
+            origin: Some((argument_slot(ctx, argument), mutability(convention))),
         };
         let regular = (clauses.params.iter()).filter(|param| is_regular_argument(param));
         Self {
             declared: clauses.declared,
             struct_params: clauses.struct_params,
-            arguments: std::iter::once(argument(0, "self", receiver))
-                .chain(
-                    (1..)
-                        .zip(regular)
-                        .map(|(index, param)| argument(index, &param.name, param.convention)),
-                )
+            arguments: std::iter::once(argument(CalleeArgument::Receiver, "self", receiver))
+                .chain(regular.enumerate().map(|(at, param)| {
+                    argument(CalleeArgument::Regular(at), &param.name, param.convention)
+                }))
                 .collect(),
             collector: None,
             encloses: false,
@@ -730,6 +727,26 @@ impl ImplicitOrigins {
             }
         }
         self
+    }
+
+    /// The origin each argument is stored at, the receiver's first when the
+    /// signature takes one, each typed by its entry of `references`: its
+    /// `ref` type's, else its own, which one typed by its value has too.
+    /// `None` for an argument held in a register.
+    pub(in crate::checker) fn storage<'r>(
+        &self,
+        ctx: &Context,
+        receiver: bool,
+        references: impl IntoIterator<Item = Option<&'r RefType>>,
+    ) -> Vec<Option<OriginKey>> {
+        (receiver.then_some(&self.receiver).into_iter())
+            .chain(&self.regular)
+            .zip(references)
+            .map(|(own, reference)| {
+                (reference.map(|reference| reference.origin.origin))
+                    .or_else(|| own.as_ref().map(|own| own.origin(ctx)))
+            })
+            .collect()
     }
 }
 

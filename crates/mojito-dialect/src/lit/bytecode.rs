@@ -3,7 +3,10 @@
 //! fields, in the order they are written.
 
 use super::origin::{OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, TypedOrigin};
-use super::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
+use super::signature::{
+    AccessContract, FnOriginMetadata, NestedOriginAccess, OriginAccessSet, PayloadCapture,
+    PayloadEnvironment,
+};
 use super::structs::{ConformanceForm, MemberForm, StructForm};
 use super::traits::{RequirementForm, TraitForm};
 use super::types::{
@@ -51,6 +54,7 @@ bytecode! {
     enum PayloadTag { 0 Known(name), 1 Expr(tag) }
     enum PayloadSeg { 0 Field(name), 1 AnyIndex, 2 Element(index), 3 Interior(tag), 4 Subtree }
     enum PayloadEnvironment { 0 Default, 1 Thin, 2 Capturing(captures) }
+    enum NestedOriginAccess { 0 Unrestricted, 1 UncheckedReadOnly, 2 UncheckedReadNone }
 }
 
 bytecode! {
@@ -58,6 +62,8 @@ bytecode! {
     struct RefType { referent, origin, address_space }
     struct FnOriginMetadata { implicit_origins, environment }
     struct PayloadCapture { origin, write }
+    struct AccessContract { nested, sets }
+    struct OriginAccessSet { root, accesses }
     struct StructForm {
         name,
         params,

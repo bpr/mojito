@@ -277,12 +277,16 @@ Inference solves a declaration's parameters over handles
 `SolvedTypes`, each parameter's handle, which goes into a declared type through
 the dialects' `ParameterEvaluator`, as upstream's `getReboundType` puts it.
 Values, origins, and `Self` go in through `ParameterReplacer`s of the check's
-own (`checker/generics/replace.rs`, `checker/origins/subst.rs`). A transfer effect, an access contract, and a view result still hold their
-origins as Rust ones (`SigOrigin`), and the rules that read them make each one's
-node, and a node's origin, through the check's `Seam` (`ast_type/seam.rs`),
-exactly. It is the one place that makes a `Ty` of a handle, for the source a
-transfer effect carries (`SigOrigin::Carried`): the dialects have none, and
-nothing below the check asks for one.
+own (`checker/generics/replace.rs`, `checker/origins/subst.rs`). An access
+contract is the dialects' (`lit::signature::AccessContract`), its roots and
+accesses the signature's own origins, as upstream's `LIT_OriginAccessSetAttr`
+holds them. A view result and an effect name an argument by its position
+instead (`origins::argument_slot`): the receiver at `*[0,0]` and regular
+argument `i` at `*[0,i+1]`, whether or not the signature gives that argument an
+implicit origin. Upstream has no record of either: the callee's types say it.
+The check's `Seam` (`ast_type/seam.rs`) makes a Rust origin or permission of a
+node for a diagnostic and for the `mut=` binder a slot names, and nothing below
+the check asks for one.
 
 A resolved call holds its types as handles: the selected method, the parameter
 types an argument is bound at, the result, and the error
@@ -422,8 +426,8 @@ build (once per compiler build, then cached):
     the module value constants it folded) -> check (exporting each library
     declaration's rows) -> MIR -> ownership
     -> std package: interface + one record per library declaration
-       (its MIR declarations and effect summaries, then the checker
-       rows they do not say) + module table (each module's link
+       (its MIR declarations, then the checker rows they do not say
+       and its effect summaries) + module table (each module's link
        record) + one checked record per lowering unit (its checked
        nodes and site facts; the build refuses a unit that, lowered
        alone, gives any function other than the library's MIR)
@@ -486,9 +490,8 @@ import (every compilation that links the bundled library):
   through `Declarations::function_types`), as nodes of the context it runs in,
   as upstream's importer reads them off the op.
 - **The type section** (`mojito_types::type_section`) holds every `Ty`
-  a package's record holds once. No checked fact, lowered declaration, or row of
-  the checker's residue holds one, only an origin of an access contract or a
-  transfer effect, so the section goes with those (R3766, R3784). A record
+  a package's record holds once. No record holds one, so the section has no
+  entry and goes with R3784. A record
   refers to a type by its index, and an entry holds the
   type's variant with each child an index of an earlier entry. The
   package write runs every record encode, the checker residues included,
@@ -542,10 +545,11 @@ import (every compilation that links the bundled library):
   declaration once, as upstream's package holds it in one op every phase of its importer reads.
   Its lowered part (`LoweredDeclaration`) is every struct and function
   declaration it lowers to (its own, its methods, the functions nested in or
-  lifted from it) and its callables' effect summaries; it holds no path-stamped
+  lifted from it); it holds no path-stamped
   syntax and decodes once per process, for the emitter, the elaborator, and the
   check alike. The checker residue follows: the declaration's rows of the
-  checker's tables, less what the lowered part says. The package build's check
+  checker's tables, less what the lowered part says, and its callables' effect
+  summaries, whose origins and types are nodes of the context reading them. The package build's check
   exports the rows (`checker::InterfaceExport`); once the library is lowered,
   `InterfaceExport::records` places every declaration and summary in the record
   of the declaration its name belongs to (`DeclaringModules::declaration_of`,
@@ -4495,7 +4499,7 @@ canonicalizers, and every `TyRewrite` that does not opt in through
 
 An `origin_of(self)` argument on a trait method's *abstract* signature has no
 bound `self` place, so it lowers to the symbolic `Origin::SelfParam` — the
-`Origin`-level analog of the signature contract's `SigOrigin::Self_` — which
+origin a view result names as its receiver's slot `*[0,0]` — which
 carries the receiver origin through the associated-type application and, like
 every non-`Place` origin, erases from the runtime ABI (collapsing to the single
 mangling marker). A conforming struct then resolves the origin-parameterized
@@ -7615,7 +7619,8 @@ A callee that stores a loan-carrying value into `self` or a `mut`/`ref`
 parameter changes the caller's loan picture, so the checker owns that fact and
 replays it at every call. When the store-outward escape rule accepts such a
 store, the body records a `TransferEffect { dest, src, src_is_place, mutable }`
-in signature-origin terms (`Self_`/`Param(k)`) on the current callable's frame;
+(`checker/effects.rs`) on the current callable's frame, each origin an
+argument's slot (`origins::argument_slot`);
 the bundled `List.append`/`insert`/`__setitem__` are seeded directly because
 their pointer-mediated stores never reach that acceptance point. Effects live
 in a callable-identity-keyed side map: bare names for unique callables and
@@ -7643,7 +7648,7 @@ as latent: the frame keeps it, in order, beside the published effects
 (`TransferFrame::record`) and never publishes it; the elaborator's instance
 of the body carries the loan where the substituted type does. The same store
 publishes one effect whose source is the stored type itself
-(`SigOrigin::Carried`), as does a symbolic value handed by value to a callee
+(`TransferSource::Stored`), as does a symbolic value handed by value to a callee
 that stores it. A call closes that type with the arguments of the struct
 instance its receiver is and with the types it binds to the callee's own
 binders, and the destination borrows, shared, the places the closed type
@@ -7656,8 +7661,8 @@ covers both the frame's outliving owners (`self`, `mut`/`ref` parameters and
 the capture-reachable extensions of the escape context) and ANY
 enclosing-frame binding a nested def reaches through captures — storing a
 closure-locally rooted loan into a captured enclosing local dangles just as
-surely once the closure returns. A store through a captured owner records a
-concrete `SigOrigin::Bound` destination (owner ids are checker-global):
+surely once the closure returns. A store through a captured owner records
+that owner's own place as its destination (owner ids are checker-global):
 invocation sites ground it directly, intermediate frames propagate it
 verbatim, and the frame whose signature covers the owner re-abstracts it, so
 a method whose closure stores into captured `self` carries the effect to the
@@ -7701,7 +7706,7 @@ loans, derives a transitive effect onto the enclosing callable when the
 destination roots at its parameter or receiver, and records a span-keyed
 `CheckedCallTransfer { dest, dest_path, sources, mutable }` on `CheckedProgram`
 for the emitter. Destinations are interior-precise: the store's path below the
-destination root survives on the effect (`SigOrigin::Projected`), composes with
+destination root survives on the effect as steps below its slot, composes with
 the actual's own projection at each call site, and lowers as the generation's
 destination domain — `EstablishLoans { reference, loans, marker, dest_interior
 }`, where `None` means the whole root. A root-domain generation replaces every
@@ -7712,7 +7717,7 @@ interior domains, so sibling fields keep independent generations, and a
 root's survive. Repeated transfers into one domain still merge (union, never
 replacement), so a second `append` extends that generation. Lowering skips
 destinations rooted at the current function's own parameters, which the derived
-effect covers at the caller where the storage lives; a `Bound` destination
+effect covers at the caller where the storage lives; a captured owner's place
 resolves through the owner-variable map only in the frame that owns the
 storage. Ownership and drop analysis then reject mutating or dropping the loan
 root while the stored alias lives and keep borrowed sources alive under carrier

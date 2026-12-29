@@ -28,12 +28,11 @@
 //! A type section holds every type the records hold once, and a record
 //! refers to a type by its index there, as MLIR bytecode's attribute and
 //! type section holds each type once per file; an importer decodes an
-//! entry the first time a record refers to it. There are two until no
-//! record holds a `Ty` (`docs/pliron-backend-pivot-plan.md`, stage W7): the
-//! dialects' own, which what each declaration's ops hold and a checker
-//! residue's types read into a context ([`mojito_dialect::bytecode`]), and
-//! the one of the `Ty`s an access contract's origins and a transfer
-//! effect's carried source name (`mojito_types::type_section`).
+//! entry the first time a record refers to it. The dialects' own section is
+//! what each declaration's ops hold and a checker residue's types and origins
+//! read into a context ([`mojito_dialect::bytecode`]). The one of `Ty`s
+//! (`mojito_types::type_section`) has no entry, since no record holds a `Ty`,
+//! and goes with stage W7 of `docs/pliron-backend-pivot-plan.md`.
 //!
 //! The header names the package and the compiler that built it, and holds
 //! the payload ranges of the type sections and of the declaration directory
@@ -65,7 +64,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 /// The container format this compiler writes and reads.
-pub const PACKAGE_FORMAT: &str = "mojito-package 385";
+pub const PACKAGE_FORMAT: &str = "mojito-package 386";
 
 /// Who built a package from what: an importer refuses a package another
 /// compiler built, whose identity covers the library's sources.

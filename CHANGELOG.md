@@ -21,6 +21,15 @@ to evolve under the `0.x` compatibility rules.
   name are asked of the rules the verifiers and the passes read, and the copies
   over a `Ty` are gone. The package format is 385. No program's output changes.
 
+- An access contract, a view result, and a transfer or call-through effect hold
+  their origins as the dialects' nodes (R3766), as upstream's signatures name an
+  argument's origin `*[0,k]`, where each held a Rust `SigOrigin`. That type and
+  `RefSig` are gone. The access contract is
+  `mojito_dialect::lit::signature::AccessContract`, in the shape of upstream's
+  `LIT_OriginAccessSetAttr`, and the effects are the checker's own
+  (`checker/effects.rs`), which a package keeps in the checker's part of a
+  declaration's record. The package format is 386. No program's output changes.
+
 - `mojito-comptime` reads a package's parameters off the generator that declares
   them (R3783), as upstream's `addImplicitTypeParams` reads the resolved struct
   type, where the checker made Rust `ParamDecl`s for it. What a type or a

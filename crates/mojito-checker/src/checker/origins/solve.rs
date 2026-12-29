@@ -7,8 +7,8 @@ use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OriginPayload, OwnerId, PayloadSeg, TypedOrigin, coerces_to,
-    implicit_origins, is_static, is_untracked, place_owner, provenance_coerces, root_and_path,
-    static_mutability, substitute_implicit, uncast, union,
+    implicit_origins, is_static, is_untracked, owner_origin, place_owner, provenance_coerces,
+    root_and_path, static_mutability, stepped, substitute_implicit, uncast, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType};
 use mojito_dialect::types::dyn_cast;
@@ -213,44 +213,37 @@ impl Checker<'_> {
     /// (static/untracked storage) or the origin is not signature-expressible.
     /// Interior paths abstract to their root — a coarser, sound
     /// over-approximation of the transferred loan. A capture-reachable
-    /// enclosing owner abstracts to a concrete `Bound` origin (owner ids are
-    /// checker-global), grounded where the storage lives.
+    /// enclosing owner keeps its place (owner ids are checker-global),
+    /// grounded where the storage lives.
     pub(in crate::checker) fn abstract_body_origin(
         &self,
         origin: OriginKey,
         param_owners: &[OwnerId],
         self_owner: Option<OwnerId>,
-    ) -> Option<mojito_types::origin::SigOrigin> {
-        use mojito_types::origin::SigOrigin;
+    ) -> Option<OriginKey> {
         let abstracted = |origin| self.abstract_body_origin(origin, param_owners, self_owner);
         if let Some(owner) = place_owner(self.ctx, origin) {
-            if Some(owner) == self_owner {
-                return Some(SigOrigin::Self_);
-            }
-            if let Some(index) = param_owners.iter().position(|param| *param == owner) {
-                return Some(SigOrigin::Param(index));
-            }
-            return (self.owner_in_enclosing_scope(owner))
-                .then(|| self.owner_sig(owner, &[]).ok())
-                .flatten();
+            return super::transfer::frame_argument(param_owners, self_owner, owner)
+                .map(|argument| super::argument_slot(self.ctx, argument))
+                .or_else(|| {
+                    (self.owner_in_enclosing_scope(owner)).then(|| owner_origin(self.ctx, owner))
+                });
         }
         match origin.get(self.ctx) {
-            OriginPayload::SelfRef => Some(SigOrigin::Self_),
+            OriginPayload::SelfRef => {
+                Some(super::argument_slot(self.ctx, CalleeArgument::Receiver))
+            }
             OriginPayload::MutCast { operand, .. } => abstracted(*operand),
             OriginPayload::Union(origins) => {
-                let mut members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
-                match members.len() {
-                    0 => None,
-                    1 => members.pop(),
-                    _ => Some(SigOrigin::union(members)),
-                }
+                let members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
+                (!members.is_empty()).then(|| union(self.ctx, members))
             }
             _ => {
                 let (root, path) = root_and_path(self.ctx, origin);
                 if path.is_empty() {
                     return None;
                 }
-                self.projected_sig(abstracted(root)?, &path).ok()
+                Some(stepped(self.ctx, abstracted(root)?, path))
             }
         }
     }

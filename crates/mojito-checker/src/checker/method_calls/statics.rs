@@ -408,7 +408,7 @@ impl Checker<'_> {
                 self.substitute_at_instance(sig.result_ty(self.ctx), info, &instance),
             );
             let enclosing = info.instance_substitution(self.ctx, &instance);
-            let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
+            let accesses = instantiated.bound_accesses(self.ctx, &sig.accesses, &enclosing);
             let MethodInstantiation {
                 params,
                 variadic,
@@ -625,9 +625,9 @@ impl Checker<'_> {
                 .is_none()
             {
                 accesses =
-                    super::super::origins::bind_access_contract(&self.seam, &accesses, &|id| {
+                    super::super::origins::bind_access_contract(self.ctx, &accesses, &|id| {
                         bindings.bound.origins.get(&id).copied()
-                    })?;
+                    });
             }
             self.record_constructor_reference_borrows(&span, &selected.references, &selected.slots);
         }

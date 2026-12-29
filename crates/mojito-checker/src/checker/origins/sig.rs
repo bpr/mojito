@@ -5,7 +5,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::lit::origin::{OriginParamId, PayloadSeg, PayloadTag, root_and_path, union};
+use mojito_dialect::lit::origin::{
+    OriginParamId, PayloadSeg, PayloadTag, root_and_path, uncast, union,
+};
 use mojito_dialect::types::PayloadAddressSpace;
 
 /// The origin `X` a raw-origin argument `X._mlir_origin` reads: upstream's
@@ -443,29 +445,30 @@ impl Checker<'_> {
             Some(ArgConvention::Ref) => OriginMutSlot::unsolved(self.ctx),
             _ => OriginMutSlot::Known(false),
         };
-        let conventions: Vec<_> = std::iter::once(self_convention)
-            .chain(
-                (clauses.params.iter())
-                    .filter(|param| is_regular_argument(param))
-                    .map(|param| param.convention),
-            )
+        let conventions: Vec<_> = (clauses.params.iter())
+            .filter(|param| is_regular_argument(param))
+            .map(|param| param.convention)
             .collect();
-        let place_mutability = |origin| match root_and_path(self.ctx, origin).0.get(self.ctx) {
-            OriginPayload::Implicit { index, .. } => {
-                conventions.get(*index as usize).map(|own| held(*own))
+        let place_mutability = |origin| {
+            let root = root_and_path(self.ctx, origin).0;
+            match super::slot_argument(self.ctx, root)? {
+                CalleeArgument::Receiver => Some(held(self_convention)),
+                CalleeArgument::Regular(at) => conventions.get(at).map(|own| held(*own)),
             }
-            _ => None,
         };
         // A binder the result names stands for the `ref` arguments whose
         // clause names it alone, as a call binds it.
         let mut bound = HashMap::<OriginParamId, Vec<OriginKey>>::new();
         let clause_of = |param: &FnParam| (param.convention, param.origin.clone());
-        for (index, (convention, clause)) in (0..).zip(
-            std::iter::once((self_convention, clauses.receiver.cloned())).chain(
-                (clauses.params.iter())
-                    .filter(|param| is_regular_argument(param))
-                    .map(clause_of),
-            ),
+        let regular = (clauses.params.iter()).filter(|param| is_regular_argument(param));
+        for (argument, (convention, clause)) in std::iter::once((
+            CalleeArgument::Receiver,
+            (self_convention, clauses.receiver.cloned()),
+        ))
+        .chain(
+            regular
+                .enumerate()
+                .map(|(at, param)| (CalleeArgument::Regular(at), clause_of(param))),
         ) {
             if convention == Some(ArgConvention::Ref)
                 && let Some(operands) =
@@ -474,14 +477,14 @@ impl Checker<'_> {
                 && let Some(id) = origin_binder_name(operand)
                     .and_then(|name| origin_named(self.ctx, clauses.declared, name))
             {
-                (bound.entry(id).or_default()).push(super::implicit_origin(self.ctx, index));
+                (bound.entry(id).or_default()).push(super::argument_slot(self.ctx, argument));
             }
         }
         let scope = ClauseScope::of_view_result(self.ctx, clauses, &held, self_convention);
         // A slot's argument as a contract. A struct's own origin binder
         // (`Self.origin`) names no place of the callee, so it is no view
         // slot.
-        let contract = |expression: &Expr| -> Option<mojito_types::origin::RefSig> {
+        let contract = |expression: &Expr| -> Option<TypedOrigin> {
             if matches!(&expression.kind, ExprKind::Identifier(name) if name == "_" || name == "...")
                 || expression.self_member().is_some()
             {
@@ -502,16 +505,7 @@ impl Checker<'_> {
                 .filter(|mutability| !mutability.is_unsolved(self.ctx))
                 .or_else(|| place_mutability(origin))
                 .unwrap_or_else(|| OriginMutSlot::unsolved(self.ctx));
-            let reference = RefType {
-                origin: TypedOrigin::new(self.ctx, origin, mutability),
-                ..reference
-            };
-            let record = self.seam.reference_record(&reference).ok()?;
-            Some(mojito_types::origin::RefSig {
-                origin: view_slot_origin(&record.origin),
-                mutability: record.mutability,
-                address_space: record.address_space,
-            })
+            Some(TypedOrigin::new(self.ctx, origin, mutability))
         };
         // An associated application (`-> C.IteratorType[origin_of(items)]`):
         // each explicit origin argument, which a free call binds before the
@@ -527,9 +521,9 @@ impl Checker<'_> {
                     mojito_ast::ast::ParamArg::Value(expression)
                         if crate::checker::type_resolution::syntactic_origin_argument(argument) =>
                     {
-                        contract(expression).map(|sig| ViewReturnOrigin {
+                        contract(expression).map(|origin| ViewReturnOrigin {
                             slot: ViewReturnSlot::Member(position),
-                            sig,
+                            origin,
                         })
                     }
                     _ => None,
@@ -552,7 +546,7 @@ impl Checker<'_> {
     fn struct_view_return_slots(
         &self,
         ty: &Expr,
-        contract: &dyn Fn(&Expr) -> Option<mojito_types::origin::RefSig>,
+        contract: &dyn Fn(&Expr) -> Option<TypedOrigin>,
         path: &mut Vec<usize>,
         slots: &mut Vec<ViewReturnOrigin>,
     ) {
@@ -588,13 +582,13 @@ impl Checker<'_> {
             };
             match origin_number(param) {
                 Some(slot) if !param.is_origin_set(self.ctx) => {
-                    if let Some(sig) = contract(expression) {
+                    if let Some(origin) = contract(expression) {
                         slots.push(ViewReturnOrigin {
                             slot: ViewReturnSlot::Struct(ResultOriginSlot {
                                 path: path.clone(),
                                 slot,
                             }),
-                            sig,
+                            origin,
                         });
                     }
                 }
@@ -625,29 +619,28 @@ pub(in crate::checker) fn check_member_view_return(
     ret: AstType,
     method: bool,
 ) -> Result<(), TypeError> {
-    use mojito_types::origin::SigOrigin;
     // Whether `origin` roots at a parameter, and whether at a projection of
     // the receiver.
-    fn roots(origin: &SigOrigin) -> (bool, bool) {
-        match origin {
-            SigOrigin::Param(_) => (true, false),
-            SigOrigin::Projected(base, path) => match base.as_ref() {
-                SigOrigin::Self_ => (false, !path.is_empty()),
-                base => roots(base),
-            },
-            SigOrigin::Union(members) => members.iter().map(roots).fold(
+    fn roots(ctx: &Context, origin: OriginKey) -> (bool, bool) {
+        if let OriginPayload::Union(members) = origin.get(ctx) {
+            return (members.iter()).map(|member| roots(ctx, *member)).fold(
                 (false, false),
                 |(param, field), (member_param, member_field)| {
                     (param || member_param, field || member_field)
                 },
-            ),
-            _ => (false, false),
+            );
+        }
+        let (root, path) = root_and_path(ctx, uncast(ctx, origin));
+        match super::slot_argument(ctx, root) {
+            Some(CalleeArgument::Regular(_)) => (true, false),
+            Some(CalleeArgument::Receiver) => (false, !path.is_empty()),
+            None => (false, false),
         }
     }
     let (param, field) = contract
         .iter()
-        .filter(|origin| matches!(origin.slot, ViewReturnSlot::Member(_)))
-        .map(|origin| roots(&origin.sig.origin))
+        .filter(|view| matches!(view.slot, ViewReturnSlot::Member(_)))
+        .map(|view| roots(ctx, view.origin.origin))
         .fold(
             (false, false),
             |(param, field), (member_param, member_field)| {
@@ -819,25 +812,5 @@ fn clause_roots<'a>(
             roots.extend(place_path(operand).map(|(root, _)| root));
         }
         _ => origin_roots(expression, values, roots),
-    }
-}
-
-/// The origin `origin` of a view result's slot by argument slot, its
-/// receiver's the implicit origin 0 and its `i`-th regular argument's `i + 1`
-/// ([`ClauseScope::of_view_result`]): a view result still names its arguments
-/// by position ([`ViewReturnOrigin`], R3766).
-fn view_slot_origin(origin: &mojito_types::origin::Origin) -> mojito_types::origin::SigOrigin {
-    use mojito_types::origin::{Origin, SigOrigin};
-    match origin {
-        Origin::Implicit { depth: 0, index: 0 } => SigOrigin::Self_,
-        Origin::Implicit { depth: 0, index } => SigOrigin::Param(*index as usize - 1),
-        Origin::Static => SigOrigin::Static,
-        Origin::Untracked { mutable } => SigOrigin::Untracked { mutable: *mutable },
-        Origin::UnsafeAny { mutable } => SigOrigin::UnsafeAny { mutable: *mutable },
-        Origin::Projected(base, path) => {
-            SigOrigin::Projected(Box::new(view_slot_origin(base)), path.clone())
-        }
-        Origin::Union(members) => SigOrigin::union(members.iter().map(view_slot_origin)),
-        other => SigOrigin::Bound(other.clone()),
     }
 }

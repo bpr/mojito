@@ -498,11 +498,8 @@ impl Checker<'_> {
             };
             let references = instantiated.references(self, sig, None)?;
             let declared_ret = instantiated.bound_result(self, sig.result_ty(self.ctx));
-            let accesses = instantiated.bound_accesses(
-                &self.seam,
-                &sig.accesses,
-                &OriginBindings::default(),
-            )?;
+            let accesses =
+                instantiated.bound_accesses(self.ctx, &sig.accesses, &OriginBindings::default());
             let MethodInstantiation {
                 params,
                 variadic,

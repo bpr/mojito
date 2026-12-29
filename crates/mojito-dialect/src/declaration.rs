@@ -445,59 +445,6 @@ impl CheckedConst {
     }
 }
 
-/// A loan-transfer effect inferred from a callable's body: an accepted store
-/// into an outliving destination (`self` or a parameter) whose loan roots at
-/// another parameter or `self`.
-///
-/// Call sites replay the effect against their actuals, installing the
-/// caller-side loan the callee's store implies.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct TransferEffect {
-    pub dest: mojito_types::origin::SigOrigin,
-    pub src: mojito_types::origin::SigOrigin,
-    /// Whether the loan roots at the source parameter's own (borrowed)
-    /// storage — a `mut`/`ref` actual's place is loaned at the call — as
-    /// opposed to loans merely carried by an owned value moving through.
-    pub src_is_place: bool,
-    pub mutable: bool,
-}
-
-/// A higher-order transfer residue.
-///
-/// The callable's body calls through one of its own callable parameters, whose
-/// transfer effects are unknowable in the body (a `def(...)` annotation cannot
-/// spell effects).
-///
-/// Each call site — which knows the concrete callable — translates that
-/// callable's effects through the recorded argument mapping into effects of
-/// THIS callable and replays them against its own actuals.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CallThroughEffect {
-    pub callee: CallThroughCallee,
-    /// Signature abstraction of each inner-call argument slot.
-    pub args: Vec<CallThroughArg>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum CallThroughCallee {
-    /// An ordinary runtime parameter with a function type (its slot index).
-    RuntimeParam(usize),
-    /// A compile-time callable value parameter (its declaration name).
-    ValueParam(String),
-}
-
-/// How one inner-call actual maps to the enclosing signature.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct CallThroughArg {
-    /// The actual's own place, when rooted at the enclosing signature.
-    pub place: Option<mojito_types::origin::SigOrigin>,
-    /// Origins carried by the actual that abstract to the signature.
-    pub carried: Vec<mojito_types::origin::SigOrigin>,
-    /// Whether the actual's place or carried loans root at frame-local
-    /// storage — an escape if the inner callee stores them outward.
-    pub local: bool,
-}
-
 /// One entry of [`StructDeclaration::witness_tables`].
 ///
 /// It is the struct's conformance to `trait_name` and the member satisfying

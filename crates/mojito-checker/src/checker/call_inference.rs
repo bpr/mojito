@@ -1066,7 +1066,7 @@ impl Checker<'_> {
                                 origin_signatures.get(selected_index),
                                 args,
                                 kwargs,
-                            )?;
+                            );
                         }
                         if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
                             self.require_call_error(
@@ -1268,7 +1268,7 @@ impl Checker<'_> {
         {
             self.record_at(span.clone()).declared_result = Some(AstType(results.returned));
         }
-        self.record_free_call_result_origins(&span, ty, origin_signatures.first(), args, kwargs)?;
+        self.record_free_call_result_origins(&span, ty, origin_signatures.first(), args, kwargs);
         // A call through a module constant's function value (`comptime g =
         // twice[4]`, `g()`, or an overload its annotation selected), typed
         // by the selected signature, is the call of that function, as
@@ -1402,10 +1402,6 @@ impl Checker<'_> {
     /// `CallableOriginSignature::view_return`) against its arguments and
     /// record the result's origin slots; see `record_call_result_origins`.
     /// The slots are matched exactly as the call typing matched them.
-    ///
-    /// # Errors
-    ///
-    /// What [`Seam`] refuses of an actual's origin.
     fn record_free_call_result_origins(
         &self,
         span: &SourceSpan,
@@ -1413,15 +1409,15 @@ impl Checker<'_> {
         signature: Option<&super::CallableOriginSignature>,
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<(), TypeError> {
+    ) {
         let Some(signature) = signature.filter(|signature| !signature.view_return.is_empty())
         else {
-            return Ok(());
+            return;
         };
         let shape =
             (callee.callable(self.ctx)).and_then(|func| CallShape::of_value(self.ctx, &func));
         let Some(shape) = shape else {
-            return Ok(());
+            return;
         };
         let kw_names: Vec<&str> = kwargs
             .iter()
@@ -1429,7 +1425,7 @@ impl Checker<'_> {
             .map(|argument| argument.name.as_str())
             .collect();
         let Ok(matched) = shape.match_slots(0, args.len(), &kw_names) else {
-            return Ok(());
+            return;
         };
         self.record_call_result_origins(
             span,
@@ -1438,7 +1434,7 @@ impl Checker<'_> {
             args,
             kwargs,
             None,
-        )
+        );
     }
 
     /// Type the bare element-call spelling `call` — `objs[0](3)`,
@@ -2024,10 +2020,9 @@ impl Checker<'_> {
             .collect();
         let collected =
             self.generic_collected_arguments(collector, variadic, &overflow, args, resolve_type)?;
-        let accesses = signature
-            .map(|signature| signature.bound_accesses(&self.seam, &bracket, origins.as_ref()))
-            .transpose()?
-            .unwrap_or_default();
+        let accesses = signature.map_or_else(AccessContract::default, |signature| {
+            signature.bound_accesses(self.ctx, &bracket, origins.as_ref())
+        });
         let accesses = std::borrow::Cow::Owned(accesses);
         let (slot_types, gathers) = ((&params[..], &bound[..]), Some(&collected));
         let site = (span, name);
@@ -2150,8 +2145,8 @@ impl Checker<'_> {
         };
         let mut positions = contract
             .iter()
-            .filter_map(|origin| match &origin.slot {
-                super::ViewReturnSlot::Member(position) => Some((*position, &origin.sig)),
+            .filter_map(|view| match &view.slot {
+                super::ViewReturnSlot::Member(position) => Some((*position, &view.origin)),
                 super::ViewReturnSlot::Struct(_) => None,
             })
             .peekable();
@@ -2174,11 +2169,9 @@ impl Checker<'_> {
                         .collect()
                 },
             );
-        let Ok(actual) = self.call_slot_origins(slots, args, kwargs) else {
-            return ret;
-        };
+        let actual = self.call_slot_origins(slots, args, kwargs);
         let mut members = members.clone();
-        for (position, sig) in positions {
+        for (position, view) in positions {
             let Some(PayloadTyArg::Origin { origin: slot, .. }) = explicit
                 .get(position)
                 .and_then(|index| members.get_mut(*index))
@@ -2189,17 +2182,18 @@ impl Checker<'_> {
             else {
                 continue;
             };
-            let Ok(origin) =
-                super::origins::substitute_sig_origin(&self.seam, &sig.origin, &actual)
-            else {
-                continue;
-            };
+            let origin =
+                super::origins::at_arguments(ctx, view.origin, &|argument| match argument {
+                    CalleeArgument::Receiver => None,
+                    CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
+                });
             if matches!(origin.get(ctx), OriginPayload::Union(members) if members.is_empty())
                 || super::origins::mentions_origin_param(ctx, origin)
             {
                 continue;
             }
-            *slot = if sig.mutability.known() == Some(false) {
+            let mutability = view.mutability(ctx).and_then(|slot| slot.known());
+            *slot = if mutability == Some(false) {
                 mut_cast(ctx, origin, OriginMutSlot::Known(false))
             } else {
                 origin

@@ -197,7 +197,7 @@ fn parameter_packs(ctx: &Context, sig: &MethodSig) -> Vec<bool> {
 ///
 /// # Errors
 ///
-/// What [`Seam`] refuses.
+/// What [`canonical_references`] refuses.
 pub(super) fn method_satisfies_requirement(
     seam: &Seam<'_>,
     got: &MethodSig,
@@ -240,8 +240,8 @@ pub(super) fn method_satisfies_requirement(
     {
         return Ok(false);
     }
-    got_shape.view_return = held(canonical_view_return(seam, got))?;
-    required_shape.view_return = held(canonical_view_return(seam, required))?;
+    got_shape.view_return = canonical_view_return(seam, got);
+    required_shape.view_return = canonical_view_return(seam, required);
     for shape in [&mut got_shape, &mut required_shape] {
         shape.declared.clone_from(&required.declared);
         shape.arguments.clone_from(&required.arguments);
@@ -282,16 +282,7 @@ pub(super) fn method_satisfies_requirement(
 /// binders numbered past `offset` parameters, as a conformer's own method
 /// numbers its own past its struct's: at the conformer, `Self`'s origin
 /// binders then never alias the requirement's.
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
-pub(super) fn own_origins_past(
-    seam: &Seam<'_>,
-    requirement: &MethodSig,
-    offset: usize,
-) -> Result<MethodSig, TypeError> {
-    let ctx = seam.ctx();
+pub(super) fn own_origins_past(ctx: &Context, requirement: &MethodSig, offset: usize) -> MethodSig {
     let shifted =
         |id: OriginParamId| OriginParamId(id.0 + u32::try_from(offset).unwrap_or(u32::MAX - id.0));
     let origins: HashMap<OriginParamId, OriginKey> =
@@ -299,7 +290,7 @@ pub(super) fn own_origins_past(
             .map(|origin| (origin, binder_origin(ctx, shifted(origin))))
             .collect();
     if offset == 0 || origins.is_empty() {
-        return Ok(requirement.clone());
+        return requirement.clone();
     }
     let mut renamed = ParameterEvaluator::new();
     for (id, origin) in &origins {
@@ -319,15 +310,13 @@ pub(super) fn own_origins_past(
         });
     let mut declared = shifted_sig.declared.list(ctx);
     declared.number_origins_past(offset);
-    shifted_sig.declared = TableParams::of(seam.ctx(), declared);
+    shifted_sig.declared = TableParams::of(ctx, declared);
     for view in &mut shifted_sig.view_return {
-        view.sig.origin = held(super::origins::bind_sig_origin(
-            seam,
-            &view.sig.origin,
-            &origins,
-        ))?;
+        let origin = &mut view.origin.origin;
+        *origin =
+            super::origins::substitute_origin_params(ctx, *origin, &|id| origins.get(&id).copied());
     }
-    Ok(shifted_sig)
+    shifted_sig
 }
 
 /// Whether `a` and `b` return one `ref` type up to their own binders, each
@@ -335,7 +324,7 @@ pub(super) fn own_origins_past(
 ///
 /// # Errors
 ///
-/// What [`Seam`] refuses.
+/// What [`canonical_references`] refuses.
 pub(super) fn same_ref_return(
     seam: &Seam<'_>,
     a: &MethodSig,
@@ -357,7 +346,7 @@ pub(super) fn same_ref_return(
 ///
 /// # Errors
 ///
-/// What [`Seam`] refuses.
+/// What [`canonical_references`] refuses.
 pub(super) fn ref_return_within_subtree(
     seam: &Seam<'_>,
     got: &MethodSig,
@@ -606,38 +595,23 @@ fn rebound_key(ctx: &Context, key: ParamKey, solved: &SolvedValues) -> ParamKey 
 ///
 /// # Errors
 ///
-/// What [`Seam`] refuses.
+/// A reference whose origin's type holds no mutability.
 fn canonical_references(seam: &Seam<'_>, method: &MethodSig) -> Result<CallReferences, String> {
     let ctx = seam.ctx();
     let binders = OwnBinders::of(seam.ctx(), method);
     let references = CallReferences::of_method(seam, method, &|_| false, &|_| Ok(None))?;
-    let named = |index: u32| match references.owner(index) {
-        Some(CalleeArgument::Receiver) => 0,
-        Some(CalleeArgument::Regular(at)) => at as u32 + 1,
-        None => index,
-    };
     let canonical = |reference: RefType| {
         let origin = substitute_implicit(ctx, reference.origin.origin, &|index| {
-            let index = named(index);
-            Some(Uniqued::new(
-                ctx,
-                OriginPayload::Implicit { depth: 0, index },
-            ))
+            (references.owner(index)).map(|argument| super::origins::argument_slot(ctx, argument))
         });
         let mutability = (reference.origin.mutability(ctx))
-            .ok_or("a reference's origin has a mutability")
-            .map(|slot| binders.mutability(seam, &slot))?;
-        let ty: TypeHandle = RefType::get(
-            ctx,
-            AstType::none(ctx).0,
-            TypedOrigin::new(ctx, binders.key(seam, origin), mutability),
-            binders.address_space(ctx, &reference.address_space),
-        )
-        .into();
-        let held = seam
-            .held_reference(AstType(ty))
-            .ok_or("a reference type exports as one")?;
-        seam.held_ref(&held)
+            .map(|slot| binders.mutability(seam, &slot))
+            .ok_or("a reference's origin has a mutability")?;
+        Ok(RefType {
+            referent: AstType::none(ctx).0,
+            origin: TypedOrigin::new(ctx, binders.key(seam, origin), mutability),
+            address_space: binders.address_space(ctx, &reference.address_space),
+        })
     };
     references.clone().try_map(&canonical)
 }
@@ -661,57 +635,23 @@ pub(super) fn same_reference(ctx: &Context, a: Option<&RefType>, b: Option<&RefT
 
 /// The origins `method`'s view result binds, its own binders named by
 /// position ([`OwnBinders`]).
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
-fn canonical_view_return(
-    seam: &Seam<'_>,
-    method: &MethodSig,
-) -> Result<Vec<ViewReturnOrigin>, String> {
-    use mojito_types::origin::{RefSig, SigOrigin};
-    use mojito_types::types::AddressSpaceSlot;
-    fn contract(
-        seam: &Seam<'_>,
-        origin: &SigOrigin,
-        binders: &OwnBinders<'_>,
-    ) -> Result<SigOrigin, String> {
-        Ok(match origin {
-            SigOrigin::Bound(origin) => {
-                SigOrigin::Bound(seam.origin(binders.key(seam, seam.origin_key(origin)?))?)
-            }
-            SigOrigin::Projected(base, path) => SigOrigin::Projected(
-                Box::new(contract(seam, base, binders)?),
-                binders.path(seam, path),
-            ),
-            SigOrigin::Union(members) => SigOrigin::Union(
-                (members.iter())
-                    .map(|member| contract(seam, member, binders))
-                    .collect::<Result<_, _>>()?,
-            ),
-            other => other.clone(),
-        })
-    }
-    let binders = OwnBinders::of(seam.ctx(), method);
+fn canonical_view_return(seam: &Seam<'_>, method: &MethodSig) -> Vec<ViewReturnOrigin> {
+    let ctx = seam.ctx();
+    let binders = OwnBinders::of(ctx, method);
+    let canonical = |origin: &TypedOrigin| {
+        let named = binders.key(seam, origin.origin);
+        (origin.mutability(ctx)).map_or_else(
+            || TypedOrigin {
+                origin: named,
+                ty: origin.ty,
+            },
+            |slot| TypedOrigin::new(ctx, named, binders.mutability(seam, &slot)),
+        )
+    };
     (method.view_return.iter())
-        .map(|view| {
-            Ok(ViewReturnOrigin {
-                sig: RefSig {
-                    origin: contract(seam, &view.sig.origin, &binders)?,
-                    mutability: seam.mutability(
-                        &binders.mutability(seam, &seam.mutability_slot(&view.sig.mutability)?),
-                    )?,
-                    address_space: match binders
-                        .address_space(seam.ctx(), &seam.address_space(&view.sig.address_space)?)
-                    {
-                        PayloadAddressSpace::Known(space) => AddressSpaceSlot::Known(space),
-                        PayloadAddressSpace::Expr(space) => {
-                            AddressSpaceSlot::Expr(seam.param(space)?)
-                        }
-                    },
-                },
-                ..view.clone()
-            })
+        .map(|view| ViewReturnOrigin {
+            slot: view.slot.clone(),
+            origin: canonical(&view.origin),
         })
         .collect()
 }
@@ -743,20 +683,6 @@ impl<'m> OwnBinders<'m> {
             (self.origins.get(&id)).map(|id| Uniqued::new(ctx, OriginPayload::Binder(id.0)))
         });
         super::origins::bind_origin_operands(ctx, renumbered, &self.values)
-    }
-
-    fn path(
-        &self,
-        seam: &Seam<'_>,
-        path: &[mojito_types::origin::OriginSeg],
-    ) -> Vec<mojito_types::origin::OriginSeg> {
-        mojito_types::origin::try_map_path_exprs(path, &mut |operand| {
-            (seam.key(operand))
-                .map(|key| rebound_key(seam.ctx(), key, &self.values))
-                .and_then(|key| seam.param(key))
-                .map_err(ParamError::Unsupported)
-        })
-        .unwrap_or_else(|_| path.to_vec())
     }
 
     fn mutability(&self, seam: &Seam<'_>, mutability: &OriginMutSlot) -> OriginMutSlot {

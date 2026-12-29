@@ -5,7 +5,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::lit::origin::TypedOrigin;
 
 mod accesses;
 mod actuals;
@@ -38,8 +37,8 @@ pub(in crate::checker) use exclusivity::{
     CollectedArguments, CollectedElements, ExclusivityCallee, ExclusivityReceiver,
 };
 pub(in crate::checker) use references::{
-    CallReferences, CalleeArgument, OriginOperand, at_origin, implicit_origin,
-    infer_bare_references,
+    CallReferences, CalleeArgument, OriginOperand, argument_slot, at_origin, implicit_origin,
+    infer_bare_references, slot_argument,
 };
 pub(in crate::checker) use result_alias::ResultSlot;
 pub(in crate::checker) use sig::*;

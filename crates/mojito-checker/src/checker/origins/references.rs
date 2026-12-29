@@ -105,7 +105,7 @@ impl CallReferences {
     ///
     /// # Errors
     ///
-    /// What [`Seam`] and `bound` refuse.
+    /// What `bound` refuses.
     pub(in crate::checker) fn of_method(
         seam: &Seam<'_>,
         sig: &MethodSig,
@@ -575,6 +575,33 @@ pub(in crate::checker) fn implicit_origin(ctx: &Context, index: u32) -> OriginKe
     Uniqued::new(ctx, OriginPayload::Implicit { depth: 0, index })
 }
 
+/// How a view result and a transfer effect name `argument` of the callable
+/// that declares them: the receiver at the implicit origin 0 and the `i`-th
+/// regular argument at `i + 1`, whether or not the signature gives the
+/// argument an implicit origin of its own.
+pub(in crate::checker) fn argument_slot(ctx: &Context, argument: CalleeArgument) -> OriginKey {
+    let index = match argument {
+        CalleeArgument::Receiver => 0,
+        CalleeArgument::Regular(at) => at as u32 + 1,
+    };
+    implicit_origin(ctx, index)
+}
+
+/// The argument `origin` is the [`argument_slot`] of. `None` for any other
+/// origin, a projection of a slot among them.
+pub(in crate::checker) fn slot_argument(
+    ctx: &Context,
+    origin: OriginKey,
+) -> Option<CalleeArgument> {
+    match origin.get(ctx) {
+        OriginPayload::Implicit { depth: 0, index: 0 } => Some(CalleeArgument::Receiver),
+        OriginPayload::Implicit { depth: 0, index } => {
+            Some(CalleeArgument::Regular(*index as usize - 1))
+        }
+        _ => None,
+    }
+}
+
 /// `reference` at `origin`, as mutable as it is.
 pub(in crate::checker) const fn at_origin(reference: RefType, origin: OriginKey) -> RefType {
     RefType {
@@ -657,4 +684,70 @@ fn holds_field(ctx: &Context, origin: OriginKey, allowed: OriginKey) -> bool {
         && place_owner(ctx, root).is_none()
         && (path.iter()).all(|segment| matches!(segment, PayloadSeg::Field(_)))
         && holds_field(ctx, root, allowed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::exclusivity::{ArgumentAccess, ArgumentSlot};
+    use super::*;
+    use crate::checker::Checker;
+    use mojito_dialect::lit::origin::{owner_origin, step};
+    use mojito_dialect::lit::signature::OriginAccessSet;
+    use mojito_dialect::types::PayloadAddressSpace;
+
+    /// Over `def f(mut self, x: Int, mut y: Int)`, whose `y` is its second
+    /// regular argument and holds its second implicit origin, a contract's
+    /// `*[0,1]` is the storage of `y`, where a view result's names `x`.
+    #[test]
+    fn a_contracts_implicit_root_is_the_storage_of_the_argument_it_belongs_to() {
+        let ctx = &Context::new();
+        let int = AstType::int(ctx).0;
+        let over = |origin, mutable| RefType {
+            referent: int,
+            origin: TypedOrigin::new(ctx, origin, OriginMutSlot::Known(mutable)),
+            address_space: PayloadAddressSpace::GENERIC,
+        };
+        let written = Some(ArgConvention::Mut);
+        let signature = Signature {
+            receiver: Some((over(implicit_origin(ctx, 0), true), written)),
+            arguments: vec![
+                (None, None),
+                (Some(over(implicit_origin(ctx, 1), true)), written),
+            ],
+            result: None,
+            names: &["x".to_string(), "y".to_string()],
+            params: &TableParams::empty(ctx),
+            implicit_origins: 2,
+        };
+        let references = CallReferences::of_signature(ctx, &signature, &|_| true, &|_| Ok(None))
+            .expect("a signature");
+        let accesses = [
+            (ArgumentSlot::Receiver, OwnerId(1)),
+            (ArgumentSlot::Parameter(0), OwnerId(2)),
+            (ArgumentSlot::Parameter(1), OwnerId(3)),
+        ]
+        .map(|(slot, owner)| ArgumentAccess {
+            slot: Some(slot),
+            own: vec![(owner_origin(ctx, owner), true)],
+            ..ArgumentAccess::default()
+        });
+        let checker = Checker::new(ctx);
+        let below = |origin| step(ctx, origin, PayloadSeg::Field("items".to_string()));
+        for (index, owner) in [(0, OwnerId(1)), (1, OwnerId(3))] {
+            let root = implicit_origin(ctx, index);
+            let set = OriginAccessSet {
+                root,
+                accesses: vec![over(below(root), false).origin],
+            };
+            let set = checker.specialized_access_set(&set, &references, &accesses);
+            let place = owner_origin(ctx, owner);
+            assert!(set.storage);
+            assert_eq!(set.root, [place]);
+            assert_eq!(set.accesses, [(below(place), false)]);
+        }
+        let second = argument_slot(ctx, CalleeArgument::Regular(0));
+        assert_eq!(second, implicit_origin(ctx, 1));
+        assert_eq!(slot_argument(ctx, second), Some(CalleeArgument::Regular(0)));
+        assert_eq!(slot_argument(ctx, below(second)), None);
+    }
 }

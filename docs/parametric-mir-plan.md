@@ -449,7 +449,7 @@ reaches, and no `def` is compile-time-keyed (R8, 2026-10-08).
 - **Loan-carrying instances (2026-10-02).** An instance over a loan-carrying
   argument clones no more than a plain-data one. A template's store of a
   symbolic value publishes the stored type as the summary's source
-  (`SigOrigin::Carried`, text schema 1.10), and a call closes it with the
+  (`TransferSource::Stored`, text schema 1.10), and a call closes it with the
   receiver's arguments
   ([`notes/generator-contract.md`](notes/generator-contract.md) §Carried
   sources). `assets/ok/bundled_instance_loan_carrying_argument.mojo` mints

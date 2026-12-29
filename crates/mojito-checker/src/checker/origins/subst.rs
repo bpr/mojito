@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_checked::ast_type::{AstType, Seam};
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::param::boolean::{read_binder, truth};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -13,12 +13,11 @@ use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OwnerId, PayloadSeg, TypedOrigin, is_specialized_within,
     is_symbolic_cast, is_untracked, mut_cast, origin_of, overlaps, place_owner, place_parts,
     places, pointer_parts, projected_binder, reference_mutability, replace_origins, reprojected,
-    same_step, static_at, static_mutability, step, symbolic_cast, try_replace_origins, uncast,
-    union, untracked, without_subtree,
+    root_and_path, same_step, static_mutability, step, stepped, symbolic_cast, try_replace_origins,
+    uncast, union, without_subtree,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefPackType, RefType, StructType};
 use mojito_dialect::types::PayloadTyArg;
-use mojito_types::origin::SigOrigin;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
@@ -368,37 +367,6 @@ pub(in crate::checker) fn map_delegated_origin(
     .map_err(TypeError::Unsupported)
 }
 
-/// `signature` with each contract over an origin binder `tails` binds
-/// naming the bound origin instead (`g[origin_of(xs)]` over
-/// `-> ref [o] Int`).
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
-pub(in crate::checker) fn bind_sig_origin(
-    seam: &Seam<'_>,
-    signature: &SigOrigin,
-    tails: &HashMap<OriginParamId, OriginKey>,
-) -> Result<SigOrigin, String> {
-    Ok(match signature {
-        SigOrigin::Bound(origin) => {
-            let bound = substitute_origin_params(seam.ctx(), seam.origin_key(origin)?, &|id| {
-                tails.get(&id).copied()
-            });
-            SigOrigin::Bound(seam.origin(bound)?)
-        }
-        SigOrigin::Projected(base, path) => {
-            SigOrigin::Projected(Box::new(bind_sig_origin(seam, base, tails)?), path.clone())
-        }
-        SigOrigin::Union(members) => SigOrigin::union(
-            (members.iter())
-                .map(|member| bind_sig_origin(seam, member, tails))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        _ => signature.clone(),
-    })
-}
-
 /// `origin`, a callee's, with each value parameter an interior tag or an
 /// element index of it reads replaced by what `bound` binds it to, as
 /// upstream's call substitutes `name` in `#lit.interior.origin<o,
@@ -589,54 +557,31 @@ pub(in crate::checker) fn try_substitute_origin_params(
     })
 }
 
-/// The origin `signature` names over `actual`, each argument's.
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
-pub(in crate::checker) fn substitute_sig_origin(
-    seam: &Seam<'_>,
-    signature: &SigOrigin,
-    actual: &[Option<OriginKey>],
-) -> Result<OriginKey, String> {
-    substitute_sig_origin_with_self(seam, signature, actual, None)
-}
-
-/// [`substitute_sig_origin`] at a receiver whose own origin is `self_origin`.
-///
-/// # Errors
-///
-/// What [`Seam`] refuses.
-pub(in crate::checker) fn substitute_sig_origin_with_self(
-    seam: &Seam<'_>,
-    signature: &SigOrigin,
-    actual: &[Option<OriginKey>],
-    self_origin: Option<OriginKey>,
-) -> Result<OriginKey, String> {
-    let ctx = seam.ctx();
-    let none = || union(ctx, []);
-    Ok(match signature {
-        SigOrigin::Self_ => self_origin.unwrap_or_else(none),
-        SigOrigin::Carried(_) => none(),
-        SigOrigin::Bound(origin) => seam.origin_key(origin)?,
-        SigOrigin::Param(index) => actual.get(*index).copied().flatten().unwrap_or_else(none),
-        SigOrigin::Static => static_at(ctx, false).origin,
-        SigOrigin::Untracked { mutable } | SigOrigin::UnsafeAny { mutable } => {
-            untracked(ctx, *mutable)
-        }
-        SigOrigin::Projected(base, path) => project_origin(
+/// `origin`, a callee's view result's, with each argument it names by its
+/// [`argument_slot`](super::argument_slot) at the origin `actual` gives it,
+/// projected as a place is ([`project_origin`]). An argument given none lends
+/// nothing: the empty union.
+pub(in crate::checker) fn at_arguments(
+    ctx: &Context,
+    origin: OriginKey,
+    actual: &dyn Fn(CalleeArgument) -> Option<OriginKey>,
+) -> OriginKey {
+    match origin.get(ctx) {
+        OriginPayload::Union(members) => union(
             ctx,
-            substitute_sig_origin_with_self(seam, base, actual, self_origin)?,
-            &seam.path_steps(path)?,
+            (members.iter()).map(|member| at_arguments(ctx, *member, actual)),
         ),
-        SigOrigin::Union(members) => {
-            let members = (members.iter())
-                .map(|member| substitute_sig_origin_with_self(seam, member, actual, self_origin))
-                .collect::<Result<Vec<_>, _>>()?;
-            union(ctx, members)
+        _ if let Some((operand, mutability)) = cast_parts(ctx, origin) => {
+            mut_cast(ctx, at_arguments(ctx, operand, actual), mutability)
         }
-        SigOrigin::Infer => union(ctx, actual.iter().copied().flatten()),
-    })
+        _ => {
+            let (root, path) = root_and_path(ctx, origin);
+            super::slot_argument(ctx, root).map_or(origin, |argument| {
+                let lent = actual(argument).unwrap_or_else(|| union(ctx, []));
+                project_origin(ctx, lent, &path)
+            })
+        }
+    }
 }
 
 /// `origin` with the receiver's symbolic origin (`origin_of(self)`) read as
@@ -730,94 +675,78 @@ pub(in crate::checker) fn origin_is_declared(
 /// Translate a concrete callable's effects through a recorded call-through
 /// mapping into effects of the OUTER callee. A frame-local source flowing
 /// into a signature destination rejects: the body-local loan would dangle
-/// once the higher-order body returns. `Self_` terms of a callable-struct's
-/// `__call__` map to the callable slot itself (its runtime-parameter
+/// once the higher-order body returns. The receiver of a callable-struct's
+/// `__call__` maps to the callable slot itself (its runtime-parameter
 /// storage); for a compile-time callable value there is no such storage, so
 /// those terms stay a documented permissive residue.
 pub(in crate::checker) fn translate_call_through(
-    effects: &[mojito_dialect::declaration::TransferEffect],
-    through: &mojito_dialect::declaration::CallThroughEffect,
-) -> Result<Vec<mojito_dialect::declaration::TransferEffect>, TypeError> {
-    use mojito_dialect::declaration::{CallThroughCallee, TransferEffect};
-    use mojito_types::origin::SigOrigin;
+    ctx: &Context,
+    effects: &[TransferEffect],
+    through: &CallThroughEffect,
+) -> Result<Vec<TransferEffect>, TypeError> {
     let callee_slot = match &through.callee {
-        CallThroughCallee::RuntimeParam(index) => Some(*index),
+        CallThroughCallee::RuntimeParam(index) => {
+            Some(super::argument_slot(ctx, CalleeArgument::Regular(*index)))
+        }
         CallThroughCallee::ValueParam(_) => None,
     };
     let mut translated: Vec<TransferEffect> = Vec::new();
-    let mut push = |effect: TransferEffect| {
-        if effect.dest != effect.src && !translated.contains(&effect) {
-            translated.push(effect);
+    let mut push = |dest: OriginKey, src: OriginKey, src_is_place: bool, mutable: bool| {
+        if !same_origin(ctx, dest, src) {
+            let effect = TransferEffect {
+                dest,
+                src: TransferSource::Origin(src),
+                src_is_place,
+                mutable,
+            };
+            add_effect(ctx, &mut translated, effect);
         }
     };
     for effect in effects {
-        let translate_base = |base: &SigOrigin| match base {
-            SigOrigin::Self_ => callee_slot.map(SigOrigin::Param),
-            SigOrigin::Param(index) => through
-                .args
-                .get(*index)
-                .and_then(|argument| argument.place.clone()),
-            // A concrete captured owner survives frame boundaries verbatim.
-            bound @ SigOrigin::Bound(_) => Some(bound.clone()),
-            _ => None,
-        };
-        let dest = match &effect.dest {
-            SigOrigin::Projected(base, path) => translate_base(base)
-                .map(|translated| SigOrigin::Projected(Box::new(translated), path.clone())),
-            dest => translate_base(dest),
+        let (base, path) = root_and_path(ctx, effect.dest);
+        let base = match super::slot_argument(ctx, base) {
+            Some(CalleeArgument::Receiver) => callee_slot,
+            Some(CalleeArgument::Regular(index)) => {
+                (through.args.get(index)).and_then(|argument| argument.place)
+            }
+            // A captured owner survives frame boundaries verbatim.
+            None => place_owner(ctx, base).map(|_| base),
         };
         // A frame-local destination dies with the higher-order body; there
         // is nothing for the caller to install (documented residue).
-        let Some(dest) = dest else {
+        let Some(dest) = base.map(|base| stepped(ctx, base, path)) else {
             continue;
         };
-        match &effect.src {
-            SigOrigin::Param(index) => {
-                let Some(argument) = through.args.get(*index) else {
+        let TransferSource::Origin(src) = effect.src else {
+            continue;
+        };
+        match super::slot_argument(ctx, src) {
+            Some(CalleeArgument::Regular(index)) => {
+                let Some(argument) = through.args.get(index) else {
                     continue;
                 };
                 if argument.local {
                     return Err(TypeError::StoredReferenceEscapesOrigin);
                 }
                 if effect.src_is_place
-                    && let Some(place) = &argument.place
+                    && let Some(place) = argument.place
                 {
-                    push(TransferEffect {
-                        dest: dest.clone(),
-                        src: place.clone(),
-                        src_is_place: true,
-                        mutable: effect.mutable,
-                    });
+                    push(dest, place, true, effect.mutable);
                 }
                 for sig in &argument.carried {
-                    push(TransferEffect {
-                        dest: dest.clone(),
-                        src: sig.clone(),
-                        src_is_place: false,
-                        mutable: effect.mutable,
-                    });
+                    push(dest, *sig, false, effect.mutable);
                 }
             }
-            SigOrigin::Self_ => {
+            Some(CalleeArgument::Receiver) => {
                 if let Some(slot) = callee_slot {
-                    push(TransferEffect {
-                        dest,
-                        src: SigOrigin::Param(slot),
-                        src_is_place: effect.src_is_place,
-                        mutable: effect.mutable,
-                    });
+                    push(dest, slot, effect.src_is_place, effect.mutable);
                 }
             }
-            // A concrete captured owner survives frame boundaries verbatim.
-            bound @ SigOrigin::Bound(_) => {
-                push(TransferEffect {
-                    dest,
-                    src: bound.clone(),
-                    src_is_place: effect.src_is_place,
-                    mutable: effect.mutable,
-                });
+            // A captured owner survives frame boundaries verbatim.
+            None if place_owner(ctx, src).is_some() => {
+                push(dest, src, effect.src_is_place, effect.mutable);
             }
-            _ => {}
+            None => {}
         }
     }
     Ok(translated)

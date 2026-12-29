@@ -4,8 +4,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::lit::origin::{
-    PayloadSeg, append_origins, is_static, is_untracked, loan_origin, owner_origin, place_parts,
-    places, stepped,
+    PayloadSeg, append_origins, is_static, is_untracked, loan_origin, owner_origin, place_owner,
+    place_parts, places, root_and_path, stepped,
 };
 
 impl Checker<'_> {
@@ -15,11 +15,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn callee_transfer_effects(
         &self,
         callee: &str,
-    ) -> Option<Vec<mojito_dialect::declaration::TransferEffect>> {
+    ) -> Option<Vec<TransferEffect>> {
         if let Some(effects) = self.transfer_effects.borrow().get(callee) {
             return Some(effects.clone());
         }
-        let effects = self.installed.as_ref()?.0.transfer_effects(callee)?.clone();
+        let effects = (self.installed.as_ref()?.0.transfer_effects(callee)?).to_vec();
         self.transfer_effects
             .borrow_mut()
             .insert(callee.to_string(), effects.clone());
@@ -31,16 +31,11 @@ impl Checker<'_> {
     pub(in crate::checker) fn callee_call_through_effects(
         &self,
         callee: &str,
-    ) -> Option<Vec<mojito_dialect::declaration::CallThroughEffect>> {
+    ) -> Option<Vec<CallThroughEffect>> {
         if let Some(effects) = self.call_through_effects.borrow().get(callee) {
             return Some(effects.clone());
         }
-        let effects = self
-            .installed
-            .as_ref()?
-            .0
-            .call_through_effects(callee)?
-            .clone();
+        let effects = (self.installed.as_ref()?.0.call_through_effects(callee)?).to_vec();
         self.call_through_effects
             .borrow_mut()
             .insert(callee.to_string(), effects.clone());
@@ -91,7 +86,6 @@ impl Checker<'_> {
         callee: AstType,
         args: &[Expr],
     ) {
-        use mojito_dialect::declaration::{CallThroughCallee, CallThroughEffect};
         if callee.callable_contract(self.ctx).is_none() {
             return;
         }
@@ -125,10 +119,8 @@ impl Checker<'_> {
             .collect();
         let effect = CallThroughEffect { callee, args };
         let mut frames = self.transfer_frames.borrow_mut();
-        if let Some(frame) = frames.last_mut()
-            && !frame.call_throughs.contains(&effect)
-        {
-            frame.call_throughs.push(effect);
+        if let Some(frame) = frames.last_mut() {
+            add_effect(self.ctx, &mut frame.call_throughs, effect);
         }
     }
 
@@ -140,10 +132,10 @@ impl Checker<'_> {
         arg: &Expr,
         param_owners: &[OwnerId],
         self_owner: Option<OwnerId>,
-    ) -> mojito_dialect::declaration::CallThroughArg {
+    ) -> CallThroughArg {
         let named =
             |origin: OriginKey| !is_static(self.ctx, origin) && !is_untracked(self.ctx, origin);
-        let mut out = mojito_dialect::declaration::CallThroughArg::default();
+        let mut out = CallThroughArg::default();
         if let Ok(origin) = self.place_origin(arg)
             && named(origin)
         {
@@ -158,11 +150,7 @@ impl Checker<'_> {
         }
         for origin in carried.into_iter().filter(|origin| named(*origin)) {
             match self.abstract_body_origin(origin, param_owners, self_owner) {
-                Some(sig) => {
-                    if !out.carried.contains(&sig) {
-                        out.carried.push(sig);
-                    }
-                }
+                Some(sig) => out.carry(self.ctx, [sig]),
                 None => out.local = true,
             }
         }
@@ -183,7 +171,6 @@ impl Checker<'_> {
         args: &[Expr],
         span: &SourceSpan,
     ) -> Result<(), TypeError> {
-        use mojito_dialect::declaration::CallThroughCallee;
         let throughs = self.callee_call_through_effects(callee);
         self.note_body_effect_read(
             callee,
@@ -218,7 +205,7 @@ impl Checker<'_> {
             // The supplied callable is itself a callable parameter of the
             // CURRENT frame: derive a composed residue instead of replaying.
             if let Some(identity) = self.frame_callable_identity(&concrete) {
-                let composed = mojito_dialect::declaration::CallThroughEffect {
+                let composed = CallThroughEffect {
                     callee: identity,
                     args: through
                         .args
@@ -227,10 +214,8 @@ impl Checker<'_> {
                         .collect(),
                 };
                 let mut frames = self.transfer_frames.borrow_mut();
-                if let Some(frame) = frames.last_mut()
-                    && !frame.call_throughs.contains(&composed)
-                {
-                    frame.call_throughs.push(composed);
+                if let Some(frame) = frames.last_mut() {
+                    add_effect(self.ctx, &mut frame.call_throughs, composed);
                 }
                 continue;
             }
@@ -238,7 +223,7 @@ impl Checker<'_> {
             if effects.is_empty() {
                 continue;
             }
-            let translated = translate_call_through(&effects, through)?;
+            let translated = translate_call_through(self.ctx, &effects, through)?;
             if !translated.is_empty() {
                 self.replay_transfer_effects(
                     &translated,
@@ -254,11 +239,7 @@ impl Checker<'_> {
 
     /// The current frame's callable-parameter identity of a name, when the
     /// name denotes one (the composition trigger).
-    pub(super) fn frame_callable_identity(
-        &self,
-        name: &str,
-    ) -> Option<mojito_dialect::declaration::CallThroughCallee> {
-        use mojito_dialect::declaration::CallThroughCallee;
+    pub(super) fn frame_callable_identity(&self, name: &str) -> Option<CallThroughCallee> {
         let frames = self.transfer_frames.borrow();
         let frame = frames.last()?;
         if frame
@@ -280,12 +261,9 @@ impl Checker<'_> {
 
     /// Committed transfer effects of a named concrete callable: the
     /// name-keyed entry for a `def`, or the `Struct.__call__` entry for a
-    /// callable-struct binding (whose `Self_` terms the translation maps to
-    /// the callable slot itself). Records the fixpoint observation.
-    pub(super) fn named_callable_effects(
-        &self,
-        name: &str,
-    ) -> Vec<mojito_dialect::declaration::TransferEffect> {
+    /// callable-struct binding (whose receiver the translation maps to the
+    /// callable slot itself). Records the fixpoint observation.
+    pub(super) fn named_callable_effects(&self, name: &str) -> Vec<TransferEffect> {
         let key = self
             .lookup(name)
             .and_then(|ty| ty.non_pointer_struct(self.ctx))
@@ -313,11 +291,10 @@ impl Checker<'_> {
     /// own place joins the carried set.
     pub(super) fn compose_call_through_arg(
         &self,
-        arg: &mojito_dialect::declaration::CallThroughArg,
+        arg: &CallThroughArg,
         receiver: Option<&Expr>,
         args: &[Expr],
-    ) -> mojito_dialect::declaration::CallThroughArg {
-        use mojito_types::origin::SigOrigin;
+    ) -> CallThroughArg {
         let (param_owners, self_owner) = {
             let frames = self.transfer_frames.borrow();
             match frames.last() {
@@ -325,43 +302,28 @@ impl Checker<'_> {
                 None => (Vec::new(), None),
             }
         };
-        let actual_for = |sig: &SigOrigin| -> Option<&Expr> {
-            match sig {
-                SigOrigin::Self_ => receiver,
-                SigOrigin::Param(index) => args.get(*index),
-                _ => None,
-            }
-        };
-        let mut out = mojito_dialect::declaration::CallThroughArg {
-            place: None,
-            carried: Vec::new(),
+        let actual_for = |sig: OriginKey| call_actual(self.ctx, sig, receiver, args);
+        let mut out = CallThroughArg {
             local: arg.local,
+            ..CallThroughArg::default()
         };
-        if let Some(sig) = &arg.place {
+        if let Some(sig) = arg.place {
             match actual_for(sig) {
                 Some(actual) => {
                     let mapped = self.call_through_arg(actual, &param_owners, self_owner);
                     out.place = mapped.place;
                     out.local |= mapped.local;
-                    for sig in mapped.carried {
-                        if !out.carried.contains(&sig) {
-                            out.carried.push(sig);
-                        }
-                    }
+                    out.carry(self.ctx, mapped.carried);
                 }
                 None => out.local = true,
             }
         }
-        for sig in &arg.carried {
+        for sig in arg.carried.iter().copied() {
             match actual_for(sig) {
                 Some(actual) => {
                     let mapped = self.call_through_arg(actual, &param_owners, self_owner);
                     out.local |= mapped.local;
-                    for sig in mapped.place.into_iter().chain(mapped.carried) {
-                        if !out.carried.contains(&sig) {
-                            out.carried.push(sig);
-                        }
-                    }
+                    out.carry(self.ctx, mapped.place.into_iter().chain(mapped.carried));
                 }
                 None => out.local = true,
             }
@@ -375,43 +337,34 @@ impl Checker<'_> {
     /// callee's own binders.
     pub(in crate::checker) fn replay_transfer_effects(
         &self,
-        effects: &[mojito_dialect::declaration::TransferEffect],
+        effects: &[TransferEffect],
         receiver: Option<&Expr>,
         args: &[Expr],
         span: &SourceSpan,
         bindings: &SolvedTypes,
     ) -> Result<(), TypeError> {
         use mojito_checked::checked::{CheckedCallTransfer, CheckedTransferDest};
-        use mojito_types::origin::SigOrigin;
         let mut call_transfers = Vec::new();
         for effect in effects {
-            let actual = |origin: &SigOrigin| match origin {
-                SigOrigin::Self_ => receiver,
-                SigOrigin::Param(index) => args.get(*index),
-                _ => None,
+            let actual = |origin| call_actual(self.ctx, origin, receiver, args);
+            // A captured owner's place needs no actual expression, and it
+            // always outlives the callee frame (it lives in an ancestor of
+            // the closure's declaration).
+            let (dest_base, effect_path) = root_and_path(self.ctx, effect.dest);
+            let captured = place_owner(self.ctx, dest_base);
+            let (dest_root_owner, dest_path) = if captured.is_some() {
+                (captured, effect_path)
+            } else {
+                let Some(expr) = actual(dest_base) else {
+                    continue;
+                };
+                // Compose the actual's own interior path with the
+                // effect's: `feed(t.a, ...)` storing into its param's
+                // `.items` lands at `t.a.items`.
+                let (root, mut path) = self.stored_into(expr);
+                path.extend(effect_path);
+                (root, path)
             };
-            // A `Bound` destination is a concrete captured owner: it needs
-            // no actual expression, and it always outlives the callee frame
-            // (it lives in an ancestor of the closure's declaration).
-            let (dest_root_owner, dest_path) = match &effect.dest {
-                dest if let Some((owner, path)) = self.bound_place(dest) => (Some(owner), path),
-                dest => {
-                    let (base, effect_path) = match dest {
-                        SigOrigin::Projected(base, path) => (base.as_ref(), path.as_slice()),
-                        other => (other, [].as_slice()),
-                    };
-                    let Some(expr) = actual(base) else {
-                        continue;
-                    };
-                    // Compose the actual's own interior path with the
-                    // effect's: `feed(t.a, ...)` storing into its param's
-                    // `.items` lands at `t.a.items`.
-                    let (root, mut path) = self.stored_into(expr);
-                    path.extend(held(self.seam.path_steps(effect_path))?);
-                    (root, path)
-                }
-            };
-            // A `Bound` source is already a concrete caller-side origin.
             // Only a borrowed parameter's own place, or a mutable reference
             // value, lends exclusively: a forwarded value (`bag.push(Span(xs))`)
             // carries the shared loans its construction took, and the
@@ -420,16 +373,17 @@ impl Checker<'_> {
             // The type of a source handed over by value while its loans are
             // still unknown: a parameter type, or a type built over one.
             let mut symbolic_value = None;
-            let mut sources = match &effect.src {
-                SigOrigin::Bound(origin) => vec![held(self.seam.origin_key(origin))?],
+            let mut sources = match effect.src {
+                // A captured owner's place is a caller-side origin already.
+                TransferSource::Origin(origin) if place_owner(self.ctx, origin).is_some() => {
+                    vec![origin]
+                }
                 // The stored type is spelled over the callee's binders: the
                 // receiver's arguments and the call's own bindings close it,
                 // and the places it then names are what the destination
                 // borrows.
-                SigOrigin::Carried(stored) => {
-                    let Some(stored) =
-                        self.call_closed(held(self.seam.handle(stored))?, receiver, bindings)
-                    else {
+                TransferSource::Stored(stored) => {
+                    let Some(stored) = self.call_closed(stored, receiver, bindings) else {
                         continue;
                     };
                     let origins = named_place_origins(self.ctx, stored);
@@ -438,7 +392,7 @@ impl Checker<'_> {
                     }
                     origins
                 }
-                src => {
+                TransferSource::Origin(src) => {
                     let Some(src_expr) = actual(src) else {
                         continue;
                     };
@@ -487,7 +441,7 @@ impl Checker<'_> {
             }
             // The store-outward rule, across the call: a destination rooted
             // at an outliving owner must not receive an escaping loan. A
-            // `Bound` destination participates through its concrete owner —
+            // captured destination participates through its own owner —
             // outliving when the invocation frame's context says so, an
             // ordinary local store when invoked in the owning frame itself.
             let dest_outlives = matches!(
@@ -510,35 +464,27 @@ impl Checker<'_> {
             // callable's parameter or `self` re-abstracts, so wrappers carry
             // their callees' effects outward.
             if let Some(owner) = dest_root_owner {
-                let (dest_sig, param_owners, self_owner) = {
+                let (dest_argument, param_owners, self_owner) = {
                     let frames = self.transfer_frames.borrow();
                     match frames.last() {
-                        Some(frame) => {
-                            let dest_sig = if Some(owner) == frame.self_owner {
-                                Some(SigOrigin::Self_)
-                            } else {
-                                frame
-                                    .param_owners
-                                    .iter()
-                                    .position(|candidate| *candidate == owner)
-                                    .map(SigOrigin::Param)
-                            };
-                            (dest_sig, frame.param_owners.clone(), frame.self_owner)
-                        }
+                        Some(frame) => (
+                            frame_argument(&frame.param_owners, frame.self_owner, owner),
+                            frame.param_owners.clone(),
+                            frame.self_owner,
+                        ),
                         None => (None, Vec::new(), None),
                     }
                 };
                 // A destination owned by an ANCESTOR frame — captured
-                // enclosing storage — derives a concrete `Bound` effect
-                // (verbatim for an already-`Bound` dest); the frame that
-                // owns the storage re-abstracts it above.
-                let derived_dest = match dest_sig {
-                    Some(base) => Some(self.projected_sig(base, &dest_path)?),
-                    None if self.owner_in_enclosing_scope(owner) => {
-                        Some(self.owner_sig(owner, &dest_path)?)
-                    }
-                    None => None,
-                };
+                // enclosing storage — keeps its place; the frame that owns
+                // the storage re-abstracts it above.
+                let derived_dest = dest_argument
+                    .map(|argument| super::argument_slot(self.ctx, argument))
+                    .or_else(|| {
+                        (self.owner_in_enclosing_scope(owner))
+                            .then(|| owner_origin(self.ctx, owner))
+                    })
+                    .map(|base| stepped(self.ctx, base, dest_path.iter().cloned()));
                 if let Some(dest_sig) = derived_dest {
                     // A value handed over while its type is still symbolic
                     // names its loans only at an instance: the frame's own
@@ -549,9 +495,10 @@ impl Checker<'_> {
                         && let [frame] = self.transfer_frames.borrow_mut().as_mut_slice()
                     {
                         frame.record(
-                            mojito_dialect::declaration::TransferEffect {
-                                dest: dest_sig.clone(),
-                                src: SigOrigin::Carried(held(self.seam.ty(stored))?),
+                            self.ctx,
+                            TransferEffect {
+                                dest: dest_sig,
+                                src: TransferSource::Stored(stored),
                                 src_is_place: false,
                                 mutable: false,
                             },
@@ -565,21 +512,17 @@ impl Checker<'_> {
                         // which self-loans no caller.
                         if let Some(src_sig) =
                             self.abstract_body_origin(*origin, &param_owners, self_owner)
-                            && sig_root(&src_sig) != sig_root(&dest_sig)
+                            && !same_origin(
+                                self.ctx,
+                                summary_root(self.ctx, src_sig),
+                                summary_root(self.ctx, dest_sig),
+                            )
                         {
-                            let src_is_place = {
-                                let frames = self.transfer_frames.borrow();
-                                match (&src_sig, frames.last()) {
-                                    (SigOrigin::Param(index), Some(frame)) => {
-                                        frame.param_borrowed.get(*index).copied().unwrap_or(false)
-                                    }
-                                    (SigOrigin::Self_, _) => true,
-                                    _ => false,
-                                }
-                            };
-                            let derived = mojito_dialect::declaration::TransferEffect {
-                                dest: dest_sig.clone(),
-                                src: src_sig,
+                            let src_is_place = (self.transfer_frames.borrow().last())
+                                .is_some_and(|frame| frame.lends_place(self.ctx, src_sig));
+                            let derived = TransferEffect {
+                                dest: dest_sig,
+                                src: TransferSource::Origin(src_sig),
                                 src_is_place,
                                 mutable: effect.mutable,
                             };
@@ -588,23 +531,17 @@ impl Checker<'_> {
                             // instance's type carries a loan.
                             let latent = symbolic_value.filter(|_| src_is_place);
                             if let Some(frame) = self.transfer_frames.borrow_mut().last_mut() {
-                                frame.record(derived, latent);
+                                frame.record(self.ctx, derived, latent);
                             }
                         }
                     }
                 }
             }
-            let dest_base = match &effect.dest {
-                SigOrigin::Projected(base, _) => base.as_ref(),
-                dest => dest,
-            };
-            let dest = match dest_base {
-                SigOrigin::Self_ => CheckedTransferDest::Receiver,
-                SigOrigin::Param(index) => CheckedTransferDest::Argument(*index),
-                dest if let Some((owner, _)) = self.bound_place(dest) => {
-                    CheckedTransferDest::Owner(owner)
-                }
-                _ => continue,
+            let dest = match (super::slot_argument(self.ctx, dest_base), captured) {
+                (Some(CalleeArgument::Receiver), _) => CheckedTransferDest::Receiver,
+                (Some(CalleeArgument::Regular(at)), _) => CheckedTransferDest::Argument(at),
+                (None, Some(owner)) => CheckedTransferDest::Owner(owner),
+                (None, None) => continue,
             };
             if sources.is_empty() {
                 continue;
@@ -663,138 +600,77 @@ impl Checker<'_> {
         origins: &[OriginKey],
         reference: Option<&RefType>,
         latent: Option<AstType>,
-    ) -> Result<(), TypeError> {
-        use mojito_types::origin::SigOrigin;
+    ) {
         if self.self_initializing {
-            return Ok(());
+            return;
         }
         // The interior path below the destination root survives on the
         // effect, so call sites can install domain-precise loans.
         let (Some(owner), dest_path) = self.stored_into(place) else {
-            return Ok(());
+            return;
         };
         let mut frames = self.transfer_frames.borrow_mut();
         let nested = frames.len() > 1;
         let Some(frame) = frames.last_mut() else {
-            return Ok(());
+            return;
         };
-        let dest = if Some(owner) == frame.self_owner {
-            SigOrigin::Self_
-        } else if let Some(index) = frame
-            .param_owners
-            .iter()
-            .position(|candidate| *candidate == owner)
-        {
-            SigOrigin::Param(index)
-        } else if self.owner_in_enclosing_scope(owner) {
-            // A store through a CAPTURED enclosing owner (`self`/parameters
-            // reached from a nested def) is not expressible relative to this
-            // frame's signature. Owner ids are checker-global, so record the
-            // concrete owner; invocation sites ground it directly and
-            // enclosing frames propagate it verbatim until the frame that
-            // owns the storage re-abstracts it.
-            self.owner_sig(owner, &dest_path)?
-        } else {
-            // The remaining accepted-outward owners (e.g. the callee's own
-            // variadic collector) are callee-owned storage: no caller-side
-            // loan is implied.
-            return Ok(());
-        };
-        let dest = match dest {
-            bound @ SigOrigin::Bound(_) => bound,
-            base => self.projected_sig(base, &dest_path)?,
-        };
+        let base =
+            if let Some(argument) = frame_argument(&frame.param_owners, frame.self_owner, owner) {
+                super::argument_slot(self.ctx, argument)
+            } else if self.owner_in_enclosing_scope(owner) {
+                // A store through a CAPTURED enclosing owner (`self`/parameters
+                // reached from a nested def) is not expressible relative to this
+                // frame's signature. Owner ids are checker-global, so record the
+                // concrete owner; invocation sites ground it directly and
+                // enclosing frames propagate it verbatim until the frame that
+                // owns the storage re-abstracts it.
+                owner_origin(self.ctx, owner)
+            } else {
+                // The remaining accepted-outward owners (e.g. the callee's own
+                // variadic collector) are callee-owned storage: no caller-side
+                // loan is implied.
+                return;
+            };
+        let dest = stepped(self.ctx, base, dest_path);
         let mutable = reference.is_none_or(|reference| reference.is_mutable(self.ctx));
         if let Some(stored) = latent
             && !nested
         {
             frame.record(
-                mojito_dialect::declaration::TransferEffect {
-                    dest: dest.clone(),
-                    src: SigOrigin::Carried(held(self.seam.ty(stored))?),
+                self.ctx,
+                TransferEffect {
+                    dest,
+                    src: TransferSource::Stored(stored),
                     src_is_place: false,
                     mutable: false,
                 },
                 None,
             );
         }
-        let (param_owners, param_borrowed, self_owner) = (
-            frame.param_owners.clone(),
-            frame.param_borrowed.clone(),
-            frame.self_owner,
-        );
+        let (param_owners, self_owner) = (frame.param_owners.clone(), frame.self_owner);
         for origin in origins {
             let Some(src) = self.abstract_body_origin(*origin, &param_owners, self_owner) else {
                 continue;
             };
-            if src == dest {
+            if same_origin(self.ctx, src, dest) {
                 continue;
             }
             // A loan rooted at a borrowed (`mut`/`ref`) parameter's own
             // place is a loan on the CALLER's storage bound to that slot; an
             // owned parameter only forwards loans its moved value carries.
-            let src_is_place = match &src {
-                SigOrigin::Param(index) => param_borrowed.get(*index).copied().unwrap_or(false),
-                SigOrigin::Self_ => true,
-                _ => false,
-            };
-            let effect = mojito_dialect::declaration::TransferEffect {
-                dest: dest.clone(),
-                src,
+            let src_is_place = frame.lends_place(self.ctx, src);
+            let effect = TransferEffect {
+                dest,
+                src: TransferSource::Origin(src),
                 src_is_place,
                 mutable,
             };
-            frame.record(effect, latent);
+            frame.record(self.ctx, effect, latent);
         }
-        Ok(())
     }
 }
 
 impl Checker<'_> {
-    /// The place below `owner` at `path`, as a transfer effect names a
-    /// concrete owner (R3766).
-    pub(super) fn owner_sig(
-        &self,
-        owner: OwnerId,
-        path: &[PayloadSeg],
-    ) -> Result<mojito_types::origin::SigOrigin, TypeError> {
-        let place = stepped(
-            self.ctx,
-            owner_origin(self.ctx, owner),
-            path.iter().cloned(),
-        );
-        held(self.seam.origin(place)).map(mojito_types::origin::SigOrigin::Bound)
-    }
-
-    /// `base` projected by `path`, as a transfer effect names a signature's
-    /// slot.
-    pub(super) fn projected_sig(
-        &self,
-        base: mojito_types::origin::SigOrigin,
-        path: &[PayloadSeg],
-    ) -> Result<mojito_types::origin::SigOrigin, TypeError> {
-        if path.is_empty() {
-            return Ok(base);
-        }
-        let path = held(self.seam.path(path))?;
-        Ok(mojito_types::origin::SigOrigin::Projected(
-            Box::new(base),
-            path,
-        ))
-    }
-
-    /// The owner of the place the transfer effect origin `origin` binds, and
-    /// its path below the owner. `None` for a signature's slot.
-    fn bound_place(
-        &self,
-        origin: &mojito_types::origin::SigOrigin,
-    ) -> Option<(OwnerId, Vec<PayloadSeg>)> {
-        let mojito_types::origin::SigOrigin::Bound(origin) = origin else {
-            return None;
-        };
-        place_parts(self.ctx, self.seam.origin_key(origin).ok()?)
-    }
-
     /// `stored`, a type over a callee's binders, at this call: its struct
     /// binders bound to the arguments of the struct instance `receiver` is,
     /// and its own binders to `bindings`. `None` where a binder of the callee
@@ -836,11 +712,42 @@ impl Checker<'_> {
     }
 }
 
-/// The signature slot a projected origin is rooted at, or the origin itself.
-fn sig_root(origin: &mojito_types::origin::SigOrigin) -> &mojito_types::origin::SigOrigin {
-    match origin {
-        mojito_types::origin::SigOrigin::Projected(base, _) => sig_root(base),
-        other => other,
+/// The argument of the callable whose body binds its regular arguments at
+/// `param_owners` and its receiver at `self_owner` that `owner` is.
+pub(super) fn frame_argument(
+    param_owners: &[OwnerId],
+    self_owner: Option<OwnerId>,
+    owner: OwnerId,
+) -> Option<CalleeArgument> {
+    if self_owner == Some(owner) {
+        return Some(CalleeArgument::Receiver);
+    }
+    (param_owners.iter())
+        .position(|candidate| *candidate == owner)
+        .map(CalleeArgument::Regular)
+}
+
+/// The actual a call gives the argument the effect origin `origin` is the
+/// slot of. `None` for a captured owner's place, a projection, and a union.
+fn call_actual<'a>(
+    ctx: &Context,
+    origin: OriginKey,
+    receiver: Option<&'a Expr>,
+    args: &'a [Expr],
+) -> Option<&'a Expr> {
+    match super::slot_argument(ctx, origin)? {
+        CalleeArgument::Receiver => receiver,
+        CalleeArgument::Regular(at) => args.get(at),
+    }
+}
+
+/// The slot an effect's origin is rooted at. A captured owner's place is
+/// itself: each place below one owner is an origin of its own.
+fn summary_root(ctx: &Context, origin: OriginKey) -> OriginKey {
+    if place_owner(ctx, origin).is_some() {
+        origin
+    } else {
+        root_and_path(ctx, origin).0
     }
 }
 

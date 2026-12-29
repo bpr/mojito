@@ -332,7 +332,7 @@ impl Checker<'_> {
                 self.substitute_at_instance(sig.result_ty(self.ctx), info, targs),
             );
             let enclosing = info.instance_substitution(self.ctx, targs);
-            let accesses = instantiated.bound_accesses(&self.seam, &sig.accesses, &enclosing)?;
+            let accesses = instantiated.bound_accesses(self.ctx, &sig.accesses, &enclosing);
             let MethodInstantiation {
                 params,
                 variadic,
@@ -649,7 +649,7 @@ impl Checker<'_> {
                 view_return: Vec::new(),
                 declared_return: None,
                 declared_params: Vec::new(),
-                accesses: mojito_types::origin::AccessContract::default(),
+                accesses: AccessContract::default(),
                 bracket_attributes,
                 refined_bound: refined_bound.clone(),
             });
@@ -801,7 +801,7 @@ fn value_read_resolution(return_type: AstType, no_params: TableParams) -> Method
         view_return: Vec::new(),
         declared_return: None,
         declared_params: Vec::new(),
-        accesses: mojito_types::origin::AccessContract::default(),
+        accesses: AccessContract::default(),
         bracket_attributes: DeclaredAttributes::default(),
         refined_bound: None,
     }

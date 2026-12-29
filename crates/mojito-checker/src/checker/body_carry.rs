@@ -19,6 +19,7 @@
 //! only verified against.
 
 use super::Checker;
+use super::effects::{CallThroughEffect, TransferEffect, same_effects};
 use super::emit::{EmitMark, Emitter};
 use crate::explicit_destroy::CheckedDeletability;
 use mojito_checked::ast_type::AstType;
@@ -30,7 +31,7 @@ use mojito_checked::fact_store::{FactMap, FactSet};
 use mojito_common::error::TypeError;
 use mojito_common::timing;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::declaration::{CallThroughEffect, ExplicitDestroyInfo, TransferEffect};
+use mojito_dialect::declaration::ExplicitDestroyInfo;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::lit::origin::OriginKey;
 use mojito_dialect::lit::origin::OwnerId;
@@ -106,10 +107,29 @@ impl BodyRecord {
 }
 
 /// One effect entry as a body read it: absent and empty are the same read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ObservedEffects {
     Transfers(Vec<TransferEffect>),
     CallThroughs(Vec<CallThroughEffect>),
+}
+
+impl ObservedEffects {
+    /// Whether `callee`'s entry of `transfers` or `throughs` is still what
+    /// was read.
+    fn is_current(
+        &self,
+        ctx: &Context,
+        callee: &str,
+        transfers: &FactMap<String, Vec<TransferEffect>>,
+        throughs: &FactMap<String, Vec<CallThroughEffect>>,
+    ) -> bool {
+        match self {
+            Self::Transfers(effects) => (transfers.get(callee))
+                .map_or(effects.is_empty(), |now| same_effects(ctx, now, effects)),
+            Self::CallThroughs(effects) => (throughs.get(callee))
+                .map_or(effects.is_empty(), |now| same_effects(ctx, now, effects)),
+        }
+    }
 }
 
 /// Why a site was not carried, for the timing notes.
@@ -555,23 +575,14 @@ impl Checker<'_> {
         let record = previous.records.get(key).ok_or(CarryRefusal::NoRecord)?;
         let transfers = self.transfer_effects.borrow();
         let throughs = self.call_through_effects.borrow();
-        let current = record
-            .reads
-            .iter()
-            .all(|(callee, observed)| match observed {
-                ObservedEffects::Transfers(effects) => transfers
-                    .get(callee)
-                    .map_or(effects.is_empty(), |now| now == effects),
-                ObservedEffects::CallThroughs(effects) => throughs
-                    .get(callee)
-                    .map_or(effects.is_empty(), |now| now == effects),
-            });
+        let current = (record.reads.iter())
+            .all(|(callee, observed)| observed.is_current(self.ctx, callee, &transfers, &throughs));
         if !current {
             timing::note("body_facts.stale_read", || {
                 format!(
                     "{}: {}",
                     record.display,
-                    stale_reads(&record.reads, &transfers, &throughs)
+                    stale_reads(self.ctx, &record.reads, &transfers, &throughs)
                 )
             });
             return Err(CarryRefusal::StaleRead);
@@ -642,20 +653,14 @@ fn copy_set<K: Eq + Hash + Clone>(keys: &[K], from: &HashSet<K>, to: &mut FactSe
 }
 
 fn stale_reads(
+    ctx: &Context,
     reads: &[(String, ObservedEffects)],
     transfers: &FactMap<String, Vec<TransferEffect>>,
     throughs: &FactMap<String, Vec<CallThroughEffect>>,
 ) -> String {
     reads
         .iter()
-        .filter(|(callee, observed)| match observed {
-            ObservedEffects::Transfers(effects) => !transfers
-                .get(callee)
-                .map_or(effects.is_empty(), |now| now == effects),
-            ObservedEffects::CallThroughs(effects) => !throughs
-                .get(callee)
-                .map_or(effects.is_empty(), |now| now == effects),
-        })
+        .filter(|(callee, observed)| !observed.is_current(ctx, callee, transfers, throughs))
         .map(|(callee, _)| callee.as_str())
         .collect::<Vec<_>>()
         .join(", ")

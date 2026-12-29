@@ -43,8 +43,8 @@ use mojito_dialect::lit::origin::{
     PayloadIndex, is_untracked, may_overlap, place_owner, places, pointer_parts, root_and_path,
     static_mutability, stepped, uncast, without_subtree,
 };
+use mojito_dialect::lit::signature::{AccessContract, NestedOriginAccess};
 use mojito_dialect::lit::types::RefType;
-use mojito_types::origin::{AccessContract, NestedOriginAccess};
 
 /// What a call's exclusivity is judged against besides its arguments: the
 /// callee's name, its parameter names and types, and how it reaches the
@@ -415,7 +415,7 @@ impl Checker<'_> {
                 .accesses
                 .sets
                 .iter()
-                .map(|set| self.specialized_access_set(set, &accesses))
+                .map(|set| self.specialized_access_set(set, callee.references, &accesses))
                 .collect();
             super::accesses::refine_accesses(self.ctx, &mut accesses, &sets);
         }

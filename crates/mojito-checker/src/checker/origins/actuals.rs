@@ -537,26 +537,25 @@ impl Checker<'_> {
         slots: &[ArgSlot],
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
-    ) -> Result<Vec<Option<OriginKey>>, TypeError> {
+    ) -> Vec<Option<OriginKey>> {
         slots
             .iter()
             .map(|slot| {
                 let expression = match slot {
                     ArgSlot::Positional(position) => &args[*position],
                     ArgSlot::Keyword(position) => &kwargs[*position].value,
-                    ArgSlot::Default => return Ok(None),
+                    ArgSlot::Default => return None,
                 };
                 if !crate::checker::places::is_place_expr(expression) {
                     let carried = self.carried_argument_origins(expression);
                     if !carried.is_empty() {
-                        return Ok(Some(union(self.ctx, carried)));
+                        return Some(union(self.ctx, carried));
                     }
                 }
                 if let Some((id, _)) = self.clause_bound_place(expression) {
-                    return Ok(Some(binder_origin(self.ctx, id)));
+                    return Some(binder_origin(self.ctx, id));
                 }
-                Ok((self.reference_actual(expression).ok())
-                    .map(|reference| reference.origin.origin))
+                (self.reference_actual(expression).ok()).map(|reference| reference.origin.origin)
             })
             .collect()
     }
@@ -570,10 +569,6 @@ impl Checker<'_> {
     /// pointer field is judged by the callee's capability, as upstream
     /// judges it. Nothing is recorded for a slot that resolves to no
     /// concrete place.
-    ///
-    /// # Errors
-    ///
-    /// What [`Seam`] refuses.
     pub(in crate::checker) fn record_call_result_origins(
         &self,
         span: &SourceSpan,
@@ -582,11 +577,11 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
         receiver: Option<&Expr>,
-    ) -> Result<(), TypeError> {
+    ) {
         if contract.is_empty() {
-            return Ok(());
+            return;
         }
-        let actual = self.call_slot_origins(slots, args, kwargs)?;
+        let actual = self.call_slot_origins(slots, args, kwargs);
         // A receiver place, or a temporary receiver the view-result rule has
         // already materialized; a temporary is never materialized here, so
         // the slot's capability stays what its borrower needs.
@@ -599,16 +594,14 @@ impl Checker<'_> {
             .filter_map(|origin| projected_binder(self.ctx, uncast(self.ctx, *origin)))
             .collect();
         let mut resolved = Vec::new();
-        for (slot, sig) in contract.iter().filter_map(|origin| match &origin.slot {
-            ViewReturnSlot::Struct(slot) => Some((slot, &origin.sig)),
+        for (slot, view) in contract.iter().filter_map(|view| match &view.slot {
+            ViewReturnSlot::Struct(slot) => Some((slot, &view.origin)),
             ViewReturnSlot::Member(_) => None,
         }) {
-            let origin = held(super::subst::substitute_sig_origin_with_self(
-                &self.seam,
-                &sig.origin,
-                &actual,
-                self_origin,
-            ))?;
+            let origin = super::at_arguments(self.ctx, view.origin, &|argument| match argument {
+                CalleeArgument::Receiver => self_origin,
+                CalleeArgument::Regular(at) => actual.get(at).copied().flatten(),
+            });
             let origin = receiver.map_or(origin, |receiver| {
                 self.resolve_receiver_origin_arguments(origin, receiver)
             });
@@ -622,7 +615,9 @@ impl Checker<'_> {
             if mentions_origin_param_but(self.ctx, origin, &lent) {
                 continue;
             }
-            let mutability = sig.mutability.known().map(OriginMutSlot::Known);
+            let mutability = (view.mutability(self.ctx))
+                .and_then(|slot| slot.known())
+                .map(OriginMutSlot::Known);
             // A slot the callee binds over a read parameter or receiver is
             // an `Origin[mut=False]` value, whatever the caller's place
             // allows.
@@ -639,7 +634,6 @@ impl Checker<'_> {
                 .borrow_mut()
                 .insert(span.clone(), resolved);
         }
-        Ok(())
     }
 
     /// The hidden owner a call result has been materialized as, if any.

@@ -658,10 +658,10 @@ impl Checker<'_> {
         };
         let want = self.requirement_at(
             &own_origins_past(
-                &self.seam,
+                self.ctx,
                 &self.default_requirement(wrapper)?,
                 info.params.len(self.ctx),
-            )?,
+            ),
             self_ty,
         );
         let spelled = spelled.get(method).copied().unwrap_or_default();

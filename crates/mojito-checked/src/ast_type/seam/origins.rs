@@ -2,7 +2,7 @@
 //! the way back of `import_origin`.
 
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, STATIC_CONSTANTS, TypedOrigin,
+    OriginKey, OriginPayload, PayloadIndex, PayloadTag, STATIC_CONSTANTS, TypedOrigin,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType};
 use mojito_dialect::types::dyn_cast;
@@ -43,21 +43,6 @@ impl Seam<'_> {
                 "a reference's origin type `!lit.origin<{read}>` holds no open `Bool`"
             ),
         }
-    }
-
-    /// The segments that `path` is the steps of.
-    pub(super) fn exported_path(&self, path: &[PayloadSeg]) -> Result<Vec<OriginSeg>> {
-        path.iter()
-            .map(|step| {
-                Ok(match step {
-                    PayloadSeg::Field(name) => OriginSeg::Field(name.clone()),
-                    PayloadSeg::AnyIndex => OriginSeg::AnyIndex,
-                    PayloadSeg::Element(index) => OriginSeg::Element(self.index(index)?),
-                    PayloadSeg::Interior(tag) => OriginSeg::Interior(self.tag(tag)?),
-                    PayloadSeg::Subtree => OriginSeg::Subtree,
-                })
-            })
-            .collect()
     }
 
     fn index(&self, index: &PayloadIndex) -> Result<ElementIndex> {

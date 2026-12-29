@@ -1161,7 +1161,7 @@ impl Checker<'_> {
             // Accepted: every origin is caller-visible. Record the
             // transfer so later call sites install the caller-side
             // loan this store implies.
-            self.record_transfer_effect(place, &origins, reference, None)?;
+            self.record_transfer_effect(place, &origins, reference, None);
         } else if outward && found.is_symbolic(self.ctx) && self.type_may_carry_loans(found) {
             // A symbolic value carries no loan here, but an instance at a
             // loan-carrying argument records this store's effect: keep it
@@ -1171,9 +1171,9 @@ impl Checker<'_> {
                 if let Some(frame) = self.transfer_frames.borrow_mut().last_mut() {
                     frame.latent_escapes = true;
                 }
-                self.record_transfer_effect(place, &[], reference, Some(found))?;
+                self.record_transfer_effect(place, &[], reference, Some(found));
             } else {
-                self.record_transfer_effect(place, &origins, reference, Some(found))?;
+                self.record_transfer_effect(place, &origins, reference, Some(found));
             }
         }
         Ok(())
@@ -4186,8 +4186,8 @@ impl Checker<'_> {
         let pos_only = regular_marker_index(params, *positional_only);
         let kw_only = effective_keyword_only_index(params, *keyword_only, *variadic_idx);
         let ret = ret_anno.as_ref();
-        let (param_tys, ret_ty, compiled, referents, references) =
-            self.in_signature_scope(None, |this| {
+        let (param_tys, ret_ty, compiled, referents, (references, storage)) = self
+            .in_signature_scope(None, |this| {
                 this.declare_signature_arguments(None, params);
                 let generated = this.generated_declaration.replace(name.contains('$'));
                 let param_tys = this.param_tys(params, owner, &mut declared);
@@ -4252,7 +4252,18 @@ impl Checker<'_> {
                     result: ret_ty,
                 };
                 let references = this.reference_types(&clauses, &types, &implicit)?;
-                Ok((param_tys, ret_ty, compiled, referents, references))
+                let storage = implicit.storage(
+                    this.ctx,
+                    false,
+                    references.arguments.iter().map(Option::as_ref),
+                );
+                Ok((
+                    param_tys,
+                    ret_ty,
+                    compiled,
+                    referents,
+                    (references, storage),
+                ))
             })?;
         let mut function_assumptions = Vec::new();
         let mut list = declared.list(self.ctx);
@@ -4377,6 +4388,7 @@ impl Checker<'_> {
                 params,
                 types: &param_tys,
                 result: ret_ty,
+                storage,
             },
         )?;
         let origin_signature = CallableOriginSignature {

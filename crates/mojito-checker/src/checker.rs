@@ -27,6 +27,10 @@ use comptime_validation::*;
 use constraints::ConstraintEnvironment;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use declarations::*;
+use effects::{
+    CallThroughArg, CallThroughCallee, CallThroughEffect, Effect, TransferEffect, TransferSource,
+    add_effect,
+};
 use function_symbol::FunctionSymbol;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
@@ -60,9 +64,9 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{
-    OriginKey, OriginParamId, OriginPayload, OwnerId, cast_parts, coerces_to,
+    OriginKey, OriginParamId, OriginPayload, OwnerId, TypedOrigin, cast_parts, coerces_to,
 };
-use mojito_dialect::lit::signature::PayloadCapture;
+use mojito_dialect::lit::signature::{AccessContract, PayloadCapture};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
 use mojito_dialect::mangling::{contract_target, inflated_function_name};
 use mojito_dialect::mojito::{
@@ -223,15 +227,17 @@ fn check_program_carrying(
     // guards checker defects, not user programs.
     const TRANSFER_EFFECT_ROUNDS: usize = 4;
 
-    fn first_stale<E: PartialEq + Clone>(
+    fn first_stale<E: Effect>(
+        ctx: &Context,
         committed: &HashMap<String, Vec<E>>,
         observations: &HashMap<String, Vec<E>>,
     ) -> Option<String> {
         observations
             .iter()
             .find(|(name, seen)| {
-                let now = committed.get(*name).cloned().unwrap_or_default();
-                now.len() != seen.len() || now.iter().any(|effect| !seen.contains(effect))
+                let now = committed.get(*name).map_or(&[][..], Vec::as_slice);
+                let known = |effect: &E| seen.iter().any(|seen| seen.is_same(ctx, effect));
+                now.len() != seen.len() || !now.iter().all(known)
             })
             .map(|(name, _)| name.clone())
     }
@@ -275,11 +281,13 @@ fn check_program_carrying(
             checker.check_reference_result_reads()?;
         }
         let stale = first_stale(
+            ctx,
             &checker.transfer_effects.borrow(),
             &checker.effect_observations.borrow(),
         )
         .or_else(|| {
             first_stale(
+                ctx,
                 &checker.call_through_effects.borrow(),
                 &checker.call_through_observations.borrow(),
             )
@@ -328,6 +336,7 @@ mod argument_memo;
 mod body_carry;
 mod declaration_table;
 mod demand;
+mod effects;
 mod emit;
 mod function_symbol;
 mod member_object_memo;
@@ -879,19 +888,17 @@ pub struct Checker<'c> {
     transfer_frames: RefCell<Vec<TransferFrame>>,
     /// Inferred per-callable transfer effects, keyed by callable name
     /// (`name` / `Struct.method`); consulted at later call sites.
-    transfer_effects: RefCell<FactMap<String, Vec<mojito_dialect::declaration::TransferEffect>>>,
+    transfer_effects: RefCell<FactMap<String, Vec<TransferEffect>>>,
     /// First-seen callee effects per `apply_transfer_effects` lookup. The
     /// two-phase pass reruns the check when a callee's final committed
     /// effects differ from what its stalest call-site query observed.
-    effect_observations: RefCell<HashMap<String, Vec<mojito_dialect::declaration::TransferEffect>>>,
+    effect_observations: RefCell<HashMap<String, Vec<TransferEffect>>>,
     /// Inferred higher-order call-through residues per callable, keyed like
     /// `transfer_effects`; each call site resolves them against the concrete
     /// callable it supplies.
-    call_through_effects:
-        RefCell<FactMap<String, Vec<mojito_dialect::declaration::CallThroughEffect>>>,
+    call_through_effects: RefCell<FactMap<String, Vec<CallThroughEffect>>>,
     /// First-seen call-through observations, mirroring `effect_observations`.
-    call_through_observations:
-        RefCell<HashMap<String, Vec<mojito_dialect::declaration::CallThroughEffect>>>,
+    call_through_observations: RefCell<HashMap<String, Vec<CallThroughEffect>>>,
     /// Origins transferred into a binding by a callee's store (keyed by the
     /// binding's owner) — an interior-mutability overlay over the
     /// aggregate-origin scopes, merged on lookup.
@@ -1325,18 +1332,16 @@ impl<'c> Checker<'c> {
 
     fn new_seeded(
         ctx: &'c Context,
-        transfer_seed: HashMap<String, Vec<mojito_dialect::declaration::TransferEffect>>,
-        call_through_seed: HashMap<String, Vec<mojito_dialect::declaration::CallThroughEffect>>,
+        transfer_seed: HashMap<String, Vec<TransferEffect>>,
+        call_through_seed: HashMap<String, Vec<CallThroughEffect>>,
     ) -> Self {
         // The bundled seeds are never inferred from bodies, so a prior
         // round's committed map overlays them rather than replacing them.
-        let mut transfer_effects = seeded_transfer_effects();
+        let mut transfer_effects = seeded_transfer_effects(ctx);
         for (callable, effects) in transfer_seed {
             let entry = transfer_effects.entry(callable).or_default();
             for effect in effects {
-                if !entry.contains(&effect) {
-                    entry.push(effect);
-                }
+                add_effect(ctx, entry, effect);
             }
         }
         Self {
@@ -3667,7 +3672,8 @@ struct MethodSig {
     /// the elaborator mints no per-instance clone of it.
     synthesized_default: bool,
     /// The storage and origins the signature declares the method reaches.
-    accesses: mojito_types::origin::AccessContract,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    accesses: AccessContract,
     /// The signature qualifier of the overload this method is
     /// (`$ov$T$Copyable$Int`), when it is one of several same-named
     /// overloads: what a call selecting that overload records. `None` for
@@ -3919,7 +3925,7 @@ impl MethodSig {
             view_return: Vec::new(),
             implicit: false,
             synthesized_default: false,
-            accesses: mojito_types::origin::AccessContract::default(),
+            accesses: AccessContract::default(),
             overload: None,
             generated: false,
         }
@@ -3990,13 +3996,22 @@ impl MethodSig {
             && same_optional_type(ctx, *custom_self, other.custom_self)
             && *receiver_ref == other.receiver_ref
             && *view_return_interior == other.view_return_interior
-            && *view_return == other.view_return
+            && same_each(view_return, &other.view_return, |l, r| l.is_same(ctx, r))
             && *implicit == other.implicit
             && *synthesized_default == other.synthesized_default
-            && *accesses == other.accesses
+            && accesses.is_same(ctx, &other.accesses)
             && *overload == other.overload
             && *generated == other.generated
     }
+}
+
+/// Whether the two lists are as long, each pair being one by `same`.
+fn same_each<T>(left: &[T], right: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| same(left, right))
 }
 
 /// The `mut=` binder that alone decides `slot`.
@@ -4823,31 +4838,28 @@ struct TransferFrame {
     /// Compile-time callable value parameters (decl names) in scope in this
     /// body — call-through recording keys on them.
     value_callables: Vec<String>,
-    effects: Vec<mojito_dialect::declaration::TransferEffect>,
+    effects: Vec<TransferEffect>,
     /// Every effect recorded on this frame, in order, with the stored type
     /// of each latent one: an outward store of a symbolic value that may
     /// carry a loan once instantiated. A latent effect is not published; it
     /// is kept for an instance derived from this body, whose own check would
     /// record it at a loan-carrying argument.
-    recorded: Vec<(mojito_dialect::declaration::TransferEffect, Option<AstType>)>,
+    recorded: Vec<(TransferEffect, Option<AstType>)>,
     /// A latent store whose origin would escape: an instance at a
     /// loan-carrying argument rejects the store, so the body's facts are not
     /// captured for one to be derived from.
     latent_escapes: bool,
-    call_throughs: Vec<mojito_dialect::declaration::CallThroughEffect>,
+    call_throughs: Vec<CallThroughEffect>,
 }
 
 impl TransferFrame {
     /// Record `effect`, published unless `latent` names the stored type
     /// that makes it latent. An effect already recorded keeps its place in
     /// the order, and a latent one recorded again for real is published.
-    fn record(
-        &mut self,
-        effect: mojito_dialect::declaration::TransferEffect,
-        latent: Option<AstType>,
-    ) {
+    fn record(&mut self, ctx: &Context, effect: TransferEffect, latent: Option<AstType>) {
         let published = latent.is_none();
-        if let Some((_, kept_latent)) = self.recorded.iter_mut().find(|(kept, _)| *kept == effect) {
+        let kept = (self.recorded.iter_mut()).find(|(kept, _)| kept.is_same(ctx, &effect));
+        if let Some((_, kept_latent)) = kept {
             if published && kept_latent.take().is_some() {
                 self.effects.push(effect);
             }
@@ -4857,6 +4869,20 @@ impl TransferFrame {
             self.effects.push(effect.clone());
         }
         self.recorded.push((effect, latent));
+    }
+
+    /// Whether the summary origin `src` is an argument's slot whose own
+    /// storage the caller lends: a borrowed (`mut`/`ref`) parameter's or the
+    /// receiver's. An owned parameter only forwards loans its moved value
+    /// carries.
+    fn lends_place(&self, ctx: &Context, src: OriginKey) -> bool {
+        match slot_argument(ctx, src) {
+            Some(CalleeArgument::Regular(at)) => {
+                self.param_borrowed.get(at).copied().unwrap_or(false)
+            }
+            Some(CalleeArgument::Receiver) => true,
+            None => false,
+        }
     }
 }
 
@@ -4912,7 +4938,7 @@ struct MethodCallResolution {
     declared_params: Vec<AstType>,
     /// See [`MethodSig::accesses`]; the callee's origin binders are bound
     /// as the call binds them.
-    accesses: mojito_types::origin::AccessContract,
+    accesses: AccessContract,
     /// What each of the call's bracket arguments bound to.
     bracket_attributes: DeclaredAttributes,
     /// See [`mojito_checked::checked::CheckedCallContract::refined_bound`].
@@ -4954,15 +4980,26 @@ impl MethodCallResolution {
 }
 
 /// One origin slot of a view return (`-> P[origin_of(xs)]`,
-/// `-> C.IteratorType[origin_of(items)]`): the slot and the contract its
-/// argument lowers to, whose mutability is the callee's own capability over
-/// that place (`mut xs` writes, a read parameter or receiver does not). A
-/// call site substitutes its actual places to learn what the result's
-/// pointer fields designate.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// `-> C.IteratorType[origin_of(items)]`): the slot and the origin its
+/// argument lowers to, each argument of the callee named by its
+/// [`argument_slot`](origins::argument_slot).
+///
+/// The origin's type is as mutable as the callee's own capability over that
+/// place (`mut xs` writes, a read parameter or receiver does not), unsolved
+/// where a call's argument decides it. A call site substitutes its actual
+/// places to learn what the result's pointer fields designate.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ViewReturnOrigin {
     slot: ViewReturnSlot,
-    sig: mojito_types::origin::RefSig,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    origin: TypedOrigin,
+}
+
+impl ViewReturnOrigin {
+    /// Whether the two bind one slot to one origin.
+    fn is_same(&self, ctx: &Context, other: &Self) -> bool {
+        self.slot == other.slot && self.origin.is_same(ctx, &other.origin)
+    }
 }
 
 /// Where a [`ViewReturnOrigin`]'s origin lands in the result.
@@ -5167,7 +5204,8 @@ struct CallableOriginSignature {
     /// out solves them from it, as from an argument of that type.
     default_solves: Vec<Option<AstType>>,
     /// See [`MethodSig::accesses`].
-    accesses: mojito_types::origin::AccessContract,
+    #[serde(with = "mojito_dialect::bytecode::recorded")]
+    accesses: AccessContract,
 }
 
 impl CallableOriginSignature {
@@ -5175,11 +5213,11 @@ impl CallableOriginSignature {
     /// arguments bound, in one step.
     fn bound_accesses(
         &self,
-        seam: &Seam<'_>,
+        ctx: &Context,
         bracket: &HashMap<OriginParamId, OriginKey>,
         solved: Option<&origins::ConstructorOriginBindings>,
-    ) -> Result<mojito_types::origin::AccessContract, TypeError> {
-        origins::bind_access_contract(seam, &self.accesses, &|id| {
+    ) -> AccessContract {
+        origins::bind_access_contract(ctx, &self.accesses, &|id| {
             (bracket.get(&id))
                 .or_else(|| solved?.bound.origins.get(&id))
                 .copied()
@@ -5323,17 +5361,13 @@ impl MethodInstantiation {
     /// `enclosing`, its struct at a receiver, and the method's own bound in
     /// one step: what the call bound an own binder to is the caller's,
     /// whose binder ids may coincide with the struct's.
-    ///
-    /// # Errors
-    ///
-    /// What [`Seam`] refuses.
     fn bound_accesses(
         &self,
-        seam: &Seam<'_>,
-        contract: &mojito_types::origin::AccessContract,
+        ctx: &Context,
+        contract: &AccessContract,
         enclosing: &origins::OriginBindings,
-    ) -> Result<mojito_types::origin::AccessContract, TypeError> {
-        origins::bind_access_contract(seam, contract, &|id| {
+    ) -> AccessContract {
+        origins::bind_access_contract(ctx, contract, &|id| {
             let own = self.origin_bindings.as_ref();
             self.bracket_origins
                 .get(&id)
